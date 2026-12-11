@@ -258,22 +258,42 @@ test('an @all notice is a mention: it lands in Needs you, and a person also ment
   assert.equal(both.length, 5);
 });
 
-test('an @all is a tag, so it wins over a keyword: a member whose keyword it matches gets one notice, the broadcast mention', async (t) => {
-  if (unavailable) return t.skip(unavailable);
-  // Max (All messages) watches the keyword "drill". Through the route nobody has a live socket, so @here would
-  // promote nobody; @all reaches every active human member, which is the same broadcast path.
-  const { rows: [saved] } = await client!.query('SELECT notification_preferences FROM users WHERE id=$1', [ids.Max]);
+/** Runs `fn` while `name` watches the keyword "drill", then restores their saved preferences. */
+async function watchingDrill(name: Name, fn: () => Promise<void>) {
+  const saved = (await client!.query('SELECT notification_preferences FROM users WHERE id=$1', [ids[name]])).rows[0];
+  assert.ok(saved, `${name} exists`);
   await client!.query(`UPDATE users SET notification_preferences = coalesce(notification_preferences, '{}'::jsonb)
-    || '{"keywords":["drill"]}'::jsonb WHERE id=$1`, [ids.Max]);
+    || '{"keywords":["drill"]}'::jsonb WHERE id=$1`, [ids[name]]);
   try {
-    const id = await post('Owen', '@all drill practice at 4');
-    const { rows } = await client!.query(`SELECT type, title, metadata FROM notifications WHERE org_id=$1 AND user_id=$2
-      AND (metadata->>'message_id'=$3 OR link LIKE $4)`, [orgId, ids.Max, id, `%${id}%`]);
+    await fn();
+  } finally {
+    await client!.query('UPDATE users SET notification_preferences=$2 WHERE id=$1', [ids[name], saved.notification_preferences]);
+  }
+}
+async function noticesFor(name: Name, messageId: string) {
+  return (await client!.query(`SELECT type, title, metadata FROM notifications WHERE org_id=$1 AND user_id=$2
+    AND (metadata->>'message_id'=$3 OR link LIKE $4)`, [orgId, ids[name], messageId, `%${messageId}%`])).rows;
+}
+
+// Through the route nobody has a live socket, so @here would reach nobody; @all takes the same broadcast path.
+test('an @all that matches a keyword: the watcher gets one notice, the keyword alert (a mention), and no room notice', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await watchingDrill('Max', async () => {
+    const rows = await noticesFor('Max', await post('Owen', '@all drill practice at 4'));
     assert.equal(rows.length, 1, 'exactly one notice for Max');
     assert.equal(rows[0].type, 'mention');
-    assert.notEqual(rows[0].metadata?.keyword_alert, true, 'the broadcast notice, not a keyword alert');
-    assert.equal(rows[0].title, 'Owen in #ops');
-  } finally {
-    await client!.query('UPDATE users SET notification_preferences=$2 WHERE id=$1', [ids.Max, saved.notification_preferences]);
-  }
+    assert.equal(rows[0].metadata?.keyword_alert, true, 'the keyword alert');
+    assert.equal(rows[0].title, 'Owen said "drill" in #ops');
+  });
+});
+
+test('on Do Not Disturb, an @all that matches a keyword still leaves one Inbox item, the keyword alert', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  // Dana is on Do Not Disturb and on Mentions only: the @all notice alone would not reach her.
+  await watchingDrill('Dana', async () => {
+    const rows = await noticesFor('Dana', await post('Owen', '@all drill practice at 5'));
+    assert.equal(rows.length, 1, 'exactly one Inbox item for Dana');
+    assert.equal(rows[0].type, 'mention');
+    assert.equal(rows[0].metadata?.keyword_alert, true, 'the keyword alert');
+  });
 });

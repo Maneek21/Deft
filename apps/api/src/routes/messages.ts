@@ -673,8 +673,8 @@ messageRoutes.post('/:spaceId', async (c) => {
     if (await isPrivateDeftySpace(user.org_id, spaceId)) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
 
     // A top-level @all / @here from a full member reaches its people as a mention
-    // (the room notice below). It is a tag, so it wins over a keyword: those
-    // people get the broadcast notice, not a keyword alert.
+    // (the room notice below). A keyword watcher it matches gets the keyword
+    // alert instead, which is also a mention: nobody gets two notices.
     const promoted = parsed.data.parent_id
       ? new Set<string>()
       : await broadcastMentionRecipients(user.org_id, spaceId, user.id, normalizedContent)
@@ -685,7 +685,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     const keywordRecipients = await notifyKeywordWatchers({
       orgId: user.org_id, spaceId, messageId: message!.id, parentId: parsed.data.parent_id ?? null,
       senderId: user.id, senderName: userData?.name, content: normalizedContent,
-      excludeUserIds: [...mentionedUserIds, ...nativeRecipients, ...promoted],
+      excludeUserIds: [...mentionedUserIds, ...nativeRecipients],
     }).catch(() => { console.error('Failed to send keyword alerts:'); return new Set<string>(); });
 
     if (parsed.data.parent_id) {
