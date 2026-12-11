@@ -33,7 +33,22 @@ export async function markDeliveredMentionSeenIfRead(params: { orgId: string; us
   return (await markSeen(params.orgId, params.userId, sql`ai.id = ${params.itemId}`)) > 0;
 }
 
+/** Items are taken in pages of PAGE, newest first, until none are left (at most PAGES pages per read). */
+const PAGE = 100;
+const PAGES = 10;
+
 async function markSeen(orgId: string, userId: string, which: SQL): Promise<number> {
+  let seen = 0;
+  for (let page = 0; page < PAGES; page += 1) {
+    const { picked, changed } = await markSeenPage(orgId, userId, which);
+    seen += changed;
+    // A short page is the last; a page where nothing could change would only be picked again.
+    if (picked < PAGE || changed === 0) break;
+  }
+  return seen;
+}
+
+async function markSeenPage(orgId: string, userId: string, which: SQL): Promise<{ picked: number; changed: number }> {
   try {
     const result = await db.execute(sql`SELECT ai.id FROM attention_items ai
       JOIN native_mention_deliveries nd ON nd.id = ai.source_id AND nd.org_id = ai.org_id AND nd.recipient_user_id = ai.user_id
@@ -49,16 +64,16 @@ async function markSeen(orgId: string, userId: string, which: SQL): Promise<numb
             AND tr.user_id = ${userId} AND tr.last_read_at >= m.created_at) END
         AND ${nativeDeliveryAccessSql(userId, sql`ai.source_id`, sql`ai.org_id`)}
       ORDER BY ai.last_event_at DESC
-      LIMIT 100`);
+      LIMIT ${PAGE}`);
     const ids = ((result as { rows?: Array<{ id: string }> }).rows ?? []).map(row => row.id);
-    let seen = 0;
+    let changed = 0;
     for (const itemId of ids) {
       const item = await transitionAttentionItem({ orgId, userId, itemId, state: 'open_seen', actorUserId: userId, viewerId: userId });
-      if (item) seen += 1;
+      if (item) changed += 1;
     }
-    return seen;
+    return { picked: ids.length, changed };
   } catch {
     console.error('[chat-mention-seen] mentions read in chat could not be marked seen');
-    return 0;
+    return { picked: 0, changed: 0 };
   }
 }
