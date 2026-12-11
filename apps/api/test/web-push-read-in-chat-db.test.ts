@@ -289,8 +289,10 @@ test('a mention made through native mentions follows the same read marker', asyn
   if (unavailable) return t.skip(unavailable);
   const native = async (messageId: string) => {
     const state = randomUUID();
-    await q(`INSERT INTO native_reference_states(id,org_id,source_kind,source_id,content_hash,publication_revision)
-      VALUES($1,$2,'message',$3,'test',1)`, [state, orgId, messageId]);
+    // The message still tags Ben: its current references name him, as a publication writes them.
+    await q(`INSERT INTO native_reference_states(id,org_id,source_kind,source_id,content_hash,publication_revision,current_refs)
+      VALUES($1,$2,'message',$3,'test',1,jsonb_build_array(jsonb_build_object('resource_type','person','resource_id',$4::text)))`,
+    [state, orgId, messageId, ids.ben]);
     const deliveryId = randomUUID();
     await q(`INSERT INTO native_mention_deliveries(id,org_id,source_state_id,publication_revision,recipient_user_id,actor_user_id,status)
       VALUES($1,$2,$3,1,$4,$5,'delivered')`, [deliveryId, orgId, state, ids.ben, ids.ana]);
