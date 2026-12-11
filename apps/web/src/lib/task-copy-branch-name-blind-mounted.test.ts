@@ -67,6 +67,8 @@ async function withPage(fn: (page: any) => Promise<void>) {
     page.on('pageerror', (error: Error) => errors.push(error.message));
     await page.setContent(appHtml({ theme: 'light', css }));
     await page.addScriptTag({ content: js });
+    // tsx names the functions it compiles with a helper the page doesn't have; functions defined inside evaluate need it.
+    await page.addScriptTag({ content: 'window.__name = (value) => value;' });
     await page.getByRole('button', { name: 'Copy branch name' }).waitFor();
     await fn(page);
     assert.deepEqual(errors, [], 'no page errors');

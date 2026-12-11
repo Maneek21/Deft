@@ -104,7 +104,7 @@ function Preview({ file, onDownload }: { file: DriveFileDto; onDownload: () => v
   if (choice.kind === 'text') return <TextPreview file={file} csv={null} />;
   if (choice.kind === 'csv') return <TextPreview file={file} csv={choice.delimiter} />;
   const reason = choice.reason === 'pdf'
-    ? 'PDF preview is coming soon. Download the file to view it.'
+    ? 'PDF preview is turned off on this server. Download the file to view it.'
     : choice.reason === 'download_only'
       ? 'This kind of file is kept for download only.'
       : 'There’s no preview for this kind of file.';

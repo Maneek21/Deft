@@ -61,6 +61,8 @@ export const SESSION_EXEMPT_ROUTES: ReadonlyArray<{ methods?: readonly string[];
   { path: '/api/app-resource-observations/runtime/*' },
   // Exact routes that share a prefix with session-gated routers.
   { methods: ['POST'], path: '/api/agent-webhooks/:slug' },
+  // Incoming channel webhooks: the token in the path is the credential.
+  { methods: ['POST'], path: '/api/hooks/:id/:token' },
   { methods: ['GET', 'HEAD'], path: '/api/ics/feed/:token' },
   // Browser error reports (routes/telemetry.ts): signed in or not, changes nothing.
   { methods: ['POST'], path: '/api/telemetry/client-error' },
