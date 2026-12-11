@@ -6,6 +6,11 @@ import { taskBranchName } from '@deft/shared/task-refs';
 
 type CopyState = 'idle' | 'copied' | 'failed';
 
+/** The key a task's branch name uses: the task's own project key, else the page's. */
+export function branchNameKey(taskPrefix: string | null | undefined, pagePrefix: string | null | undefined): string {
+  return taskPrefix || pagePrefix || '';
+}
+
 /**
  * "Copy branch name" in the task header: copies `PREFIX-N-short-slug`. When a PR from that branch is merged, the
  * GitHub sync reads the key back from the branch and closes the task (apps/api/src/workers/github-sync.ts).
@@ -17,23 +22,24 @@ export function CopyBranchNameButton({ prefix, number, title }: { prefix: string
   const [state, setState] = useState<CopyState>('idle');
   const timer = useRef<number | null>(null);
   const button = useRef<HTMLButtonElement>(null);
-  // The name a copy was started for; a copy that settles after the task changed or the panel closed shows nothing.
-  const current = useRef<string | null>(name);
+  // Counts copies and task changes: a copy shows its result only while it is still the latest of both, so a copy
+  // that settles after a later copy, another task (even back to this one) or the panel closing shows nothing.
+  const latest = useRef(0);
 
   const clearTimer = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
   };
   useEffect(() => {
-    current.current = name;
+    latest.current += 1;
     setState('idle');
-    return () => { current.current = null; clearTimer(); };
+    return () => { latest.current += 1; clearTimer(); };
   }, [name]);
 
   if (!name) return null;
 
-  const show = (copied: string, next: Exclude<CopyState, 'idle'>) => {
-    if (current.current !== copied) return;
+  const show = (copy: number, next: Exclude<CopyState, 'idle'>) => {
+    if (latest.current !== copy) return;
     clearTimer();
     setState(next);
     if (next === 'copied') timer.current = window.setTimeout(() => setState('idle'), 2000);
@@ -43,13 +49,15 @@ export function CopyBranchNameButton({ prefix, number, title }: { prefix: string
     button.current?.focus();
   };
   const copy = () => {
+    latest.current += 1;
+    const mine = latest.current;
     let write: Promise<void>;
     try {
       write = navigator.clipboard.writeText(name);
     } catch (error) {
       write = Promise.reject(error); // no clipboard here (an insecure page, an old browser)
     }
-    void write.then(() => show(name, 'copied'), () => show(name, 'failed'));
+    void write.then(() => show(mine, 'copied'), () => show(mine, 'failed'));
   };
 
   return (

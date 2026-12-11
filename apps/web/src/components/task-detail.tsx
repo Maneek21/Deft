@@ -28,7 +28,7 @@ import { TagPicker } from './tag-picker';
 import { LabelPicker } from './label-picker';
 import { TaskReactionBar } from './task-card-unified';
 import { TaskModuleRecordLinks } from './task-module-record-links';
-import { CopyBranchNameButton } from './copy-branch-name-button';
+import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
 import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
 import { useEditorNames } from './documents/space-docs-tab';
 import { ProtectedDownload } from './protected-file';
@@ -1411,8 +1411,8 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             )}
           </div>
           <div className="flex items-center gap-2">
-            {(projectPrefix || task.project_prefix) && (
-              <CopyBranchNameButton prefix={projectPrefix || task.project_prefix} number={task.number} title={task.title} />
+            {branchNameKey(task.project_prefix, projectPrefix) && (
+              <CopyBranchNameButton prefix={branchNameKey(task.project_prefix, projectPrefix)} number={task.number} title={task.title} />
             )}
             {task.source_message_id && (
               <button
