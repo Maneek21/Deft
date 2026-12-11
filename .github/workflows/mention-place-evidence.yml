@@ -66,9 +66,9 @@ jobs:
             | tee "$DEFT_MENTION_EVIDENCE_DIR/db-tests.log"
       - name: Separate browser database
         run: |
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE deft_mention_place_browser"
-          echo "DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_mention_place_browser" >> "$GITHUB_ENV"
-          echo "DEFT_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_mention_place_browser" >> "$GITHUB_ENV"
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE deft_mention_place_browser_test"
+          echo "DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_mention_place_browser_test" >> "$GITHUB_ENV"
+          echo "DEFT_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_mention_place_browser_test" >> "$GITHUB_ENV"
       - name: Browser journey
         run: |
           set -euo pipefail
