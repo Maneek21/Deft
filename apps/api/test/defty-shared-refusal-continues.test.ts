@@ -16,13 +16,14 @@ const REFUSAL = 'Other people can read this conversation, and this lookup could 
 const ALLOWED_HERE = new Set(['search_tasks', 'search_messages', 'remember', 'create_plan']);
 let ran: string[] = [];
 let citeReads = true;
+let rememberFails = false;
 mock.module(new URL('../src/lib/agent-context.ts', import.meta.url).href, { namedExports: { buildModuleReadActor: async () => ({}),
   executeToolCall: async (name: string, _params: unknown, _org: string, _user: string, _conversation: string, _employee: unknown, _plan: unknown, audience: any) => {
     if (audience?.shared && !ALLOWED_HERE.has(name)) {
       return { result: { error: REFUSAL, code: 'SHARED_CONVERSATION_READ_UNAVAILABLE' }, citations: [], sharedConversationRefused: true };
     }
     ran.push(name);
-    if (name === 'remember') return { result: { saved: true }, citations: [] };
+    if (name === 'remember') return { result: rememberFails ? { error: 'Memory is full' } : { saved: true }, citations: [] };
     if (name === 'search_messages') {
       return { result: { messages: [{ content: 'CI: build 412 passed on main' }] },
         citations: citeReads ? [{ type: 'message', id: 'm1', title: 'CI post' }] : [] };
@@ -30,6 +31,13 @@ mock.module(new URL('../src/lib/agent-context.ts', import.meta.url).href, { name
     return { result: { tasks: [{ key: 'OPS-7', title: 'Status page DNS cutover', status: 'blocked', assignee: 'Rui' }] },
       citations: citeReads ? [{ type: 'task', id: 't7', title: 'OPS-7' }] : [] };
   },
+} });
+
+const EDIT_REFUSAL = 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.';
+const actualEdits = await import('../src/lib/agent-document-write-tools.js');
+mock.module(new URL('../src/lib/agent-document-write-tools.ts', import.meta.url).href, { namedExports: { ...actualEdits,
+  runDocumentEditCall: async () => ({ reply: { error: EDIT_REFUSAL, code: 'SHARED_CONVERSATION_READ_UNAVAILABLE' },
+    failed: true, executed: { actionId: null, success: false }, sharedConversationRefused: true }),
 } });
 
 type Step = { tools?: string[]; text?: string };
@@ -63,8 +71,8 @@ mock.module(new URL('../src/lib/retrieve-context.ts', import.meta.url).href, { n
 const { runAgentQuery } = await import('../src/lib/agent-runner.js');
 const { SHARED_CONVERSATION_REFUSAL } = await import('../src/lib/defty-audience.js');
 
-async function ask(content: string, steps: Step[], { shared = true, cite = true, maxIterations = 4, followed = false } = {}) {
-  script = steps; requests = []; ran = []; citeReads = cite;
+async function ask(content: string, steps: Step[], { shared = true, cite = true, maxIterations = 4, followed = false, failRemember = false } = {}) {
+  script = steps; requests = []; ran = []; citeReads = cite; rememberFails = failRemember;
   return runAgentQuery({ orgId: 'org', userId: 'owner', orgName: 'Test', conversationId: 'room',
     audience: { orgId: 'org', conversationId: 'room', askerId: 'owner', shared,
       readerIds: shared ? ['owner', 'reader'] : ['owner'], narrowReaderIds: [], agentProjectScopes: [] },
@@ -178,5 +186,22 @@ test('review 1: a followed turn that stays silent after a refusal posts nothing'
 test('review 2: remember is not a read: a refused tool, remember, then words: the fixed refusal', async () => {
   const result = await ask(BLOCKERS, [{ tools: ['find_expert'] }, { tools: ['remember'] }, { text: 'Rui owns that.' }]);
   assert.deepEqual(ran, ['remember']);
+  assert.equal(result.text, SHARED_CONVERSATION_REFUSAL);
+});
+
+test('blind 1: search_blockers runs as the held search_messages: after a refusal it counts as a read', async () => {
+  const result = await ask(BLOCKERS, [{ tools: ['find_expert'] }, { tools: ['search_blockers'] }, { text: ANSWER_BLOCKERS }]);
+  assert.deepEqual(ran, ['search_messages']);
+  assert.equal(result.text, ANSWER_BLOCKERS);
+  assert.ok(result.citations.length > 0);
+});
+
+test('blind 2: a refused edit, then a refused lookup in one batch: the lookup\'s words first, then the edit\'s', async () => {
+  const result = await ask('tidy the plan and check my calendar, just do it', [{ tools: ['edit_document', 'check_calendar'] }, { text: 'CanaryAnswer' }]);
+  assert.equal(result.text, `${SHARED_CONVERSATION_REFUSAL}\n\n${EDIT_REFUSAL}`);
+});
+
+test('blind 3: a failed remember is not a failed lookup: a refused tool, remember fails, then words: the fixed refusal', async () => {
+  const result = await ask(BLOCKERS, [{ tools: ['find_expert'] }, { tools: ['remember'] }, { text: 'Rui owns that.' }], { failRemember: true });
   assert.equal(result.text, SHARED_CONVERSATION_REFUSAL);
 });
