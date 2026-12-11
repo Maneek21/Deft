@@ -16,7 +16,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { nativeMentionRef, nativeMentionToken, type NativeMentionSource } from '@deft/shared';
 import { attentionItems, messages, nativeMentionDeliveries, nativeReferenceStates, notifications, orgMembers, spaceMembers, users } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
-import { deliverNativeMention, handleNativeMentionPublication, nativeContentHash } from '../src/lib/native-mentions.js';
+import { deliverNativeMention, enqueueNativeMentionPublication, handleNativeMentionPublication, nativeContentHash } from '../src/lib/native-mentions.js';
 import { createNativeMentionFixture, cleanupNativeMentionFixture } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -44,10 +44,24 @@ async function post(content: string) {
   return message!.id;
 }
 
-/** An edit as PATCH /api/messages/:id saves it, then its publish job. */
+/** An edit as PATCH /api/messages/:id saves it (the update and the queued publication in one transaction), then the queued job. */
 async function edit(messageId: string, content: string) {
-  await db.update(messages).set({ content, edited_at: new Date() }).where(eq(messages.id, messageId));
-  await publish(messageId);
+  const source: NativeMentionSource = { kind: 'message', id: messageId };
+  await db.transaction(async (tx) => {
+    await tx.update(messages).set({ content, edited_at: new Date() }).where(eq(messages.id, messageId));
+    await enqueueNativeMentionPublication(tx, { orgId: fixture.orgId, userId: fixture.ownerId }, source, content);
+  });
+  const jobs = await db.execute(sql`SELECT id, data FROM job_queue WHERE org_id = ${fixture.orgId} AND status = 'pending'
+    AND name = 'native-mention-publish' AND data->'source'->>'id' = ${messageId} ORDER BY created_at, id`) as unknown as { rows: Array<{ id: string; data: any }> };
+  assert.ok(jobs.rows.length > 0, 'the edit queued its publication');
+  for (const job of jobs.rows) {
+    await db.execute(sql`UPDATE job_queue SET status = 'completed', completed_at = now() WHERE id = ${job.id}`);
+    await handleNativeMentionPublication(job.data);
+  }
+  const pending = await db.select({ id: nativeMentionDeliveries.id }).from(nativeMentionDeliveries)
+    .innerJoin(nativeReferenceStates, eq(nativeReferenceStates.id, nativeMentionDeliveries.source_state_id))
+    .where(and(eq(nativeReferenceStates.org_id, fixture.orgId), eq(nativeReferenceStates.source_id, messageId), eq(nativeMentionDeliveries.status, 'pending')));
+  for (const { id } of pending) await deliverNativeMention(fixture.orgId, id);
 }
 
 /** What `userId` was told about `messageId`: the stored bodies of their attention item and notification. */
@@ -106,6 +120,7 @@ test('someone whose tag the edit took out never gets the new text; the one still
   const sam = await told(fixture.samId, id);
   assert.match(sam.item ?? '', /final budget is 14k/);
   const riley = await told(rileyId, id);
+  assert.match(riley.item ?? '', /draft budget is 10k/, 'Riley keeps the words they were tagged in');
   assert.equal(`${riley.item} ${riley.notice}`.includes('14k'), false, 'Riley, no longer tagged, is never sent the new text');
 });
 
@@ -134,8 +149,22 @@ test('an edit with no change to the text writes nothing new', { skip: !enabled }
   const id = await post(content);
   const [before] = await db.select({ updated: attentionItems.updated_at }).from(attentionItems).where(and(
     eq(attentionItems.org_id, fixture.orgId), eq(attentionItems.user_id, fixture.samId), sql`${attentionItems.body} LIKE '%same words.%'`));
+  assert(before, 'the notice holds the text');
   await edit(id, content);
   const [afterRow] = await db.select({ updated: attentionItems.updated_at }).from(attentionItems).where(and(
     eq(attentionItems.org_id, fixture.orgId), eq(attentionItems.user_id, fixture.samId), sql`${attentionItems.body} LIKE '%same words.%'`));
-  assert.equal(afterRow?.updated?.getTime(), before?.updated?.getTime());
+  assert(afterRow, 'and still does');
+  assert.equal(afterRow.updated.getTime(), before.updated.getTime());
+});
+
+test('an edit back to earlier words (A, then B, then A again) shows A again: each edit is its own publication', { skip: !enabled }, async () => {
+  const a = `${tag(fixture.samId)} meet at 3.`;
+  const id = await post(a);
+  await edit(id, a); // an edit that changes nothing, with A's words
+  await edit(id, `${tag(fixture.samId)} meet at 3, door code 4471.`);
+  assert.match((await told(fixture.samId, id)).item ?? '', /door code 4471/);
+  await edit(id, a);
+  const back = await told(fixture.samId, id);
+  assert.match(back.item ?? '', /meet at 3\./);
+  assert.equal(`${back.item} ${back.notice}`.includes('4471'), false, 'the words taken out are gone from the notice');
 });
