@@ -1,0 +1,105 @@
+name: Channel Webhooks Evidence
+# Photo and video evidence for PR #847: incoming webhooks for channels
+# (server part). An owner makes a webhook for a channel through the API (the
+# admin panel is a follow-up PR), a curl-style post to its URL appears in the
+# channel, she revokes it and the next post is refused. A member and a guest
+# can't make one. Made-up people; no AI model runs. Evidence is made here, on
+# GitHub Actions, against a made-up workspace; nothing in it is real.
+on:
+  pull_request:
+    branches: [feat/channel-incoming-webhooks]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  channel-hooks-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_channel_hooks_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_channel_hooks_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_channel_hooks_evidence_test
+      # CI-only values, used by nothing else. No AI key: no model runs.
+      JWT_SECRET: channel-hooks-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: channel-hooks-evidence-ci-only-refresh
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the fixture and the evidence go
+        run: |
+          echo "DEFT_CHANNEL_HOOKS_FIXTURE_PATH=$RUNNER_TEMP/channel-hooks-evidence-fixture.json" >> "$GITHUB_ENV"
+          echo "DEFT_CHANNEL_HOOKS_EVIDENCE_DIR=$RUNNER_TEMP/channel-hooks-evidence" >> "$GITHUB_ENV"
+      - name: Fresh schema and a made-up workspace
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_CHANNEL_HOOKS_EVIDENCE_DIR"
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-channel-hooks-evidence.ts
+      - name: Start the API and the web app
+        run: |
+          set -euo pipefail
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_CHANNEL_HOOKS_EVIDENCE_DIR/api.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_CHANNEL_HOOKS_EVIDENCE_DIR/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+      - name: The journey
+        run: node scripts/channel-hooks-browser-evidence.mjs
+      - name: The video is 30 to 60 seconds and under 10 MB
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf "$DEFT_CHANNEL_HOOKS_EVIDENCE_DIR/videos/raw"
+          ls -la "$DEFT_CHANNEL_HOOKS_EVIDENCE_DIR" "$DEFT_CHANNEL_HOOKS_EVIDENCE_DIR/videos"
+          cat "$DEFT_CHANNEL_HOOKS_EVIDENCE_DIR/summary.json"
+          command -v ffprobe >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+          fail=0
+          count=0
+          for video in "$DEFT_CHANNEL_HOOKS_EVIDENCE_DIR"/videos/*.webm; do
+            count=$((count + 1))
+            bytes=$(stat -c %s "$video")
+            seconds=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 "$video" | tail -n 1 | cut -d, -f1)
+            echo "$(basename "$video"): ${seconds} s, ${bytes} bytes"
+            awk -v s="$seconds" 'BEGIN { exit !(s >= 30 && s <= 60) }' || { echo "::error::$(basename "$video") is not 30 to 60 seconds long"; fail=1; }
+            [ "$bytes" -lt 10485760 ] || { echo "::error::$(basename "$video") is 10 MB or more"; fail=1; }
+          done
+          [ "$count" -eq 1 ] || { echo "::error::expected 1 video, found $count"; fail=1; }
+          [ "$fail" -eq 0 ]
+      - name: Keep the screenshots, video and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: channel-hooks-evidence
+          path: ${{ runner.temp }}/channel-hooks-evidence
+          retention-days: 14
+          if-no-files-found: warn
