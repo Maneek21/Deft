@@ -592,6 +592,7 @@ can supply its own AI independently of Deft's provider configuration.
 | Apps flags | No | See "Apps feature flags" below; all are off by default | off |
 | `DEFT_SHEETS_ENABLED` | No | Spreadsheets in Drive; `false` or `0` switches them off and hides every spreadsheet without deleting it | on |
 | `DEFT_DRIVE_FILES_ENABLED` | No | Files in drives; `false` or `0` switches them off and hides them without deleting rows or bytes | on |
+| `DEFT_PDF_VIEWER_ENABLED` | No | The file page's PDF viewer (only while files in drives are on); `false` or `0` switches it off and PDFs download instead | on |
 | `DEFT_DOCS_IMPORT_EXPORT_ENABLED` | No | Document import and export; `false` or `0` switches them off | on |
 | `DATABASE_URL` | No for Compose | External Postgres URL for non-Compose installs | derived |
 | `DEFT_DATABASE_POOL_MAX_LIFETIME_SECONDS` | No | Seconds after which the API closes a pooled database connection, when it is next idle (never while in use), so memory a Postgres connection kept is given back; 30 to 86400, anything else stops startup | `300` |

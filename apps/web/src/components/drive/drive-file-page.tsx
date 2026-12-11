@@ -9,7 +9,7 @@
 // from a Blob whose type comes from this app's own allowlist; text and CSV
 // through GET /api/drive-files/:id/preview, as plain text or a table; a PDF in
 // the sandboxed PDF viewer (pdf-viewer.tsx) only when the API's capabilities
-// say pdf_viewer (off by default), otherwise as a download. Nothing else is
+// say pdf_viewer (on by default), otherwise as a download. Nothing else is
 // shown here: a Blob of any other type would open on Deft's origin.
 
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
@@ -104,7 +104,7 @@ function Preview({ file, onDownload }: { file: DriveFileDto; onDownload: () => v
   if (choice.kind === 'text') return <TextPreview file={file} csv={null} />;
   if (choice.kind === 'csv') return <TextPreview file={file} csv={choice.delimiter} />;
   const reason = choice.reason === 'pdf'
-    ? 'PDF preview is coming soon. Download the file to view it.'
+    ? 'PDF preview is turned off on this server. Download the file to view it.'
     : choice.reason === 'download_only'
       ? 'This kind of file is kept for download only.'
       : 'There’s no preview for this kind of file.';
