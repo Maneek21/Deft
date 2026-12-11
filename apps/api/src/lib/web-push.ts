@@ -24,6 +24,8 @@ import { db } from './db.js';
 import { env } from './env.js';
 import { toPlainText } from './plain-text.js';
 import { mentionSafeEnd } from './preview-cut.js';
+import { nativeMentionChipsToTokens, wholeCharacterEnd } from '@deft/shared';
+import type { MentionLabelResolver } from './mention-preview-text.js';
 import { revealPushSubscription } from './push-subscription.js';
 import { pushAgentFor } from './push-endpoint.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
@@ -156,8 +158,12 @@ export const PUSH_PAYLOAD_MAX_BYTES = 3000;
 
 /** Plain text of a chat message for a lock screen: no HTML, mention tokens or common Markdown marks. */
 export function pushPreviewText(content: string): string {
-  return toPlainText(content)
-    .replace(/\[\[deft:[a-z_]+:[^\]]*\]\]/g, ' ')
+  return withoutMarkdown(toPlainText(content).replace(/\[\[deft:[a-z_]+:[^\]]*\]\]/g, ' '));
+}
+
+/** `text` without common Markdown marks, on one line. */
+function withoutMarkdown(text: string): string {
+  return text
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/(\*\*|__|~~|`+)/g, '')
     .replace(/\s+/g, ' ')
@@ -170,7 +176,25 @@ export function cutAlertText(value: string, max: number): string {
   const chars = Array.from(value);
   if (chars.length <= max) return value;
   const kept = chars.slice(0, max - 1).join('');
-  return `${value.slice(0, mentionSafeEnd(value, kept.length)).trimEnd()}…`;
+  return `${value.slice(0, mentionSafeEnd(value, wholeCharacterEnd(value, kept.length))).trimEnd()}…`;
+}
+
+/**
+ * A chat message's alert text for `reader`: plain text (HTML read once, then
+ * Markdown marks taken out), with each mention (a token, the chat composer's
+ * chip, an older `<@id|Name>`) written as the name the reader may be told, or
+ * its kind. At most PUSH_PREVIEW_MAX_CHARS, cut as shown: a name is kept whole
+ * or left out, never a bare "@" or half a name, and no character is split.
+ */
+export async function alertMessageText(
+  reader: { orgId: string; userId: string }, content: string, resolve?: MentionLabelResolver,
+): Promise<string> {
+  const { mentionPreviewStarts, mentionPreviewTexts } = await import('./mention-preview-text.js');
+  const plain = withoutMarkdown(toPlainText(nativeMentionChipsToTokens(content)));
+  const [whole = ''] = await mentionPreviewTexts(reader, [plain], resolve);
+  if (Array.from(whole).length <= PUSH_PREVIEW_MAX_CHARS) return whole;
+  const [start = ''] = await mentionPreviewStarts(reader, [plain], PUSH_PREVIEW_MAX_CHARS - 1, resolve);
+  return `${start.trimEnd()}…`;
 }
 
 /** The body of a chat alert for a person who turned "Show message text in alerts" off. */
@@ -182,11 +206,12 @@ export const MESSAGE_TEXT_HIDDEN_BODY = 'New message';
  */
 export function messagePushPayload(
   item: Pick<AttentionItem, 'link' | 'lane' | 'id'>,
-  preview: { senderName: string; spaceName: string | null; content: string },
+  preview: { senderName: string; spaceName: string | null; content: string; text?: string },
   { withText = true }: { withText?: boolean } = {},
 ): string | null {
   const sender = cutAlertText(preview.senderName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS);
-  const body = withText ? cutAlertText(pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS) : MESSAGE_TEXT_HIDDEN_BODY;
+  // `text`, when given, is the alert text already made (alertMessageText); otherwise the content's own.
+  const body = withText ? cutAlertText(preview.text ?? pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS) : MESSAGE_TEXT_HIDDEN_BODY;
   if (!sender || !body) return null;
   const space = preview.spaceName ? cutAlertText(preview.spaceName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS) : '';
   const payload = JSON.stringify({
@@ -265,13 +290,14 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
       ? row.metadata as Record<string, unknown> : {};
     if (metadata.schema_version === 'deft.private_defty_message.v1') return generic;
     const named = row.space_type === 'public' || row.space_type === 'private';
-    const { messagePreviewFor } = await import('./mention-preview-text.js');
+    const withText = messageText && normalizedPreferences(row.recipient_preferences).push.message_previews !== false;
     return messagePushPayload(item, {
       senderName: row.sender_name,
       spaceName: named ? row.space_name : null,
-      // The mentions named for the recipient, as the Inbox shows them: never a bare "@" or a chip's placeholder.
-      content: await messagePreviewFor({ orgId: item.org_id, userId: item.user_id }, row.content),
-    }, { withText: messageText && normalizedPreferences(row.recipient_preferences).push.message_previews !== false }) ?? generic;
+      content: row.content,
+      // The mentions named for the recipient, as the Inbox shows them, cut as shown.
+      text: withText ? await alertMessageText({ orgId: item.org_id, userId: item.user_id }, row.content) : undefined,
+    }, { withText }) ?? generic;
   } catch {
     return generic;
   }

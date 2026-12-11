@@ -19,7 +19,7 @@ import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './docume
 import { documentLinkedIn } from './document-links.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { upsertAttentionItem } from './attention.js';
-import { messagePreviewFor } from './mention-preview-text.js';
+import { storedMessagePreview } from './preview-cut.js';
 import { nativeSourceAccessSql, nativeTaskAccessSql, nativeDeliveryAccessSql } from './native-mention-visibility.js';
 import { canSeePerson, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
 
@@ -554,12 +554,11 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
   if (delivery.source.kind === 'document') return deliverDocumentMention(orgId, deliveryId, delivery);
   // A mention in a chat message shows the message, as an ordinary chat mention does (routes/messages.ts): the
   // same 200 characters, stored with the notice and shown only while the reader may still read that message
-  // (nativeDeliveryAccessSql, checked on every read). It is stored as the recipient reads it (messagePreviewFor):
-  // plain text with every mention named for them, so no reader of the stored text (the notification list, the
-  // assistant tools, the live event) sees a token or a chip's markup, and the cut counts what is shown. A task,
-  // comment or wiki mention keeps its title alone, and an agent's passive feed is unchanged.
+  // (nativeDeliveryAccessSql, checked on every read). It is stored as plain text with each mention (a chip
+  // included) kept as its token (storedMessagePreview), which every reader names for themselves when they read it.
+  // A task, comment or wiki mention keeps its title alone, and an agent's passive feed is unchanged.
   const body = delivery.source.kind === 'message' && !delivery.agent
-    ? (await messagePreviewFor({ orgId, userId: delivery.pending.recipient_user_id }, delivery.current.content, 200)) || null
+    ? storedMessagePreview(delivery.current.content) || null
     : null;
   // Stable sourceEventId makes attention repair idempotent after an uncertain response.
   const attention = await upsertAttentionItem({

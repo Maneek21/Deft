@@ -341,6 +341,26 @@ export function cutsCharacterInHalf(text: string, at: number): boolean {
   return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
 }
 
+const graphemes = typeof Intl !== 'undefined' && 'Segmenter' in Intl
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+/**
+ * The last place at or before `at` where `text` can be cut without splitting
+ * a character as a person sees it: an emoji's two halves, a flag, a joined
+ * emoji (family, skin tone), a letter and its accent.
+ */
+export function wholeCharacterEnd(text: string, at: number): number {
+  if (at <= 0) return 0;
+  if (at >= text.length) return text.length;
+  if (!graphemes) return cutsCharacterInHalf(text, at) ? at - 1 : at;
+  let end = 0;
+  for (const { index } of graphemes.segment(text)) {
+    if (index > at) break;
+    end = index;
+  }
+  return end;
+}
+
 function cutOffTokenStart(content: string): number {
   const start = content.lastIndexOf('[[');
   if (start < 0 || content[start - 1] === '\\') return content.length;
@@ -426,7 +446,7 @@ export function nativeMentionTokensToText(
   const addText = (text: string) => {
     if (length + text.length > room) {
       const keep = room - length;
-      chunks.push(text.slice(0, cutsCharacterInHalf(text, keep) ? keep - 1 : keep));
+      chunks.push(text.slice(0, wholeCharacterEnd(text, keep)));
       length = room;
       full = true;
     } else {
