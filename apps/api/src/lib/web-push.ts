@@ -56,9 +56,14 @@ function normalizedPreferences(value: unknown): UserNotificationPreferences {
   };
 }
 
+/** An approval, as the push category and the hourly cap both recognise it. */
+function isApprovalItem(item: Pick<AttentionItem, 'kind' | 'source_type'>) {
+  return item.kind === 'approval' || item.source_type === 'agent_action';
+}
+
 function pushCategory(item: AttentionItem): keyof Omit<UserNotificationPreferences['push'], 'enabled' | 'quiet_hours'> | null {
   if (item.source_type === 'app_integration_source' || item.source_type === 'email' || item.kind === 'email_new_message') return 'email';
-  if (item.kind === 'approval' || item.source_type === 'agent_action') return 'approvals';
+  if (isApprovalItem(item)) return 'approvals';
   if (item.source_type === 'task' || item.kind.startsWith('task') || item.kind === 'blocked') return 'tasks';
   if (item.source_type === 'calendar' || item.kind === 'reminder') return 'calendar';
   if (item.source_type === 'agent' || item.kind.startsWith('agent_')) return 'agents';
@@ -129,8 +134,9 @@ function baseDelay(item: AttentionItem) {
 }
 
 /**
- * The most browser alerts a person gets in an hour. Past it an alert is
- * dropped (marked rate_limited); its Inbox item stays.
+ * Once this many browser alerts have been sent to a person in the hour,
+ * further ordinary alerts are dropped (marked rate_limited); their Inbox items
+ * stay. Alerts that skipsHourlyCap spares still count toward it.
  */
 export const PUSH_HOURLY_CAP = 8;
 
@@ -140,7 +146,7 @@ export const PUSH_HOURLY_CAP = 8;
  * counts toward it, and these are the ones a person must not miss.
  */
 function skipsHourlyCap(item: AttentionItem) {
-  return item.priority === 'critical' || item.priority === 'high' || item.kind === 'approval';
+  return item.priority === 'critical' || item.priority === 'high' || isApprovalItem(item);
 }
 
 function preferenceAllows(item: AttentionItem, preferences: UserNotificationPreferences) {
