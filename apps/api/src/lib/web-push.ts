@@ -108,14 +108,21 @@ function quietHoursDelay(now: Date, timezone: string, start: string, end: string
   return 24 * 60 * 60_000;
 }
 
+/**
+ * How long a browser alert waits before it leaves, for every kind that waits
+ * (a mention, an approval, an assigned task, anything high priority, all the
+ * rest). Long enough that a message read on a computer, or the item handled,
+ * in the meantime sends nothing (`readInChat`, the delivery's own checks);
+ * quiet hours can still hold it longer.
+ */
+export const PUSH_WAIT_MS = 10_000;
+
 function baseDelay(item: AttentionItem) {
   if (item.priority === 'critical') return 0;
-  if (item.priority === 'high') return 2 * 60_000;
-  if (item.kind === 'approval') return 5 * 60_000;
-  if (item.kind === 'mention') return 2 * 60_000;
-  if (item.kind === 'task_assigned') return 15 * 60_000;
+  // Checked in the order it always was: a high-priority reminder waited, and waits PUSH_WAIT_MS.
+  if (item.priority === 'high') return PUSH_WAIT_MS;
   if (item.kind === 'reminder' || item.kind === 'huddle_started') return 0;
-  return 5 * 60_000;
+  return PUSH_WAIT_MS;
 }
 
 function preferenceAllows(item: AttentionItem, preferences: UserNotificationPreferences) {
