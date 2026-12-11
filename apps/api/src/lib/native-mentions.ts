@@ -552,11 +552,16 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
   });
   if (!delivery) return;
   if (delivery.source.kind === 'document') return deliverDocumentMention(orgId, deliveryId, delivery);
+  // A mention in a chat message shows the message, as an ordinary chat mention does (routes/messages.ts): the
+  // same 200-character cut, stored with the notice and shown only while the reader may still read that message
+  // (nativeDeliveryAccessSql, checked on every read). A task, comment or wiki mention keeps its title alone, and
+  // an agent's passive feed is unchanged.
+  const body = delivery.source.kind === 'message' && !delivery.agent ? delivery.current.content.slice(0, 200) : null;
   // Stable sourceEventId makes attention repair idempotent after an uncertain response.
   const attention = await upsertAttentionItem({
     orgId, userId: delivery.pending.recipient_user_id, kind: 'mention', lane: 'needs_you', priority: 'normal',
     dedupeKey: `native-mention:${deliveryId}`, sourceType: 'native_mention', sourceId: deliveryId,
-    sourceEventId: `native-mention:${deliveryId}`, title: delivery.title, link: delivery.current.href,
+    sourceEventId: `native-mention:${deliveryId}`, title: delivery.title, body, link: delivery.current.href,
     metadata: { native_mention_delivery_id: deliveryId, native_mention_source: delivery.source, passive: true },
   }, { deliver: !delivery.agent });
   // Publish the legacy notification after attention has its durable source event.
@@ -564,7 +569,7 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
   await db.transaction(async tx => {
     if (!delivery.agent) await tx.insert(notifications).values({
       id: deliveryId, org_id: orgId, user_id: delivery.pending.recipient_user_id,
-      type: 'mention', title: delivery.title, body: null, link: delivery.current.href,
+      type: 'mention', title: delivery.title, body, link: delivery.current.href,
       metadata: { native_mention_delivery_id: deliveryId, native_mention_source: delivery.source },
     }).onConflictDoNothing();
     await tx.update(nativeMentionDeliveries).set({

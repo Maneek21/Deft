@@ -199,9 +199,12 @@ export function messagePushPayload(
  * The push payload for one delivery, built at the moment of sending.
  *
  * Only an item whose source is a chat message gets a sender-and-preview
- * payload, and only when, in the same query, the message still exists, is not
- * deleted, and the recipient may read it under the Inbox's own visibility rule
- * (`visibleAttentionCondition`) while an active member of the workspace.
+ * payload: an ordinary chat item, or a native mention made in a chat message
+ * (channel, direct message or thread reply; never a task, comment, wiki or
+ * document mention). And only when, in the same query, the message still
+ * exists, is not deleted, and the recipient may read it under the Inbox's own
+ * visibility rule for that item (`visibleAttentionCondition`) while an active
+ * member of the workspace.
  * Everything else, and every doubtful case (a thread reply whose source is
  * the recipient's own message, a system sender, a private Defty turn), gets
  * the generic payload.
@@ -213,7 +216,8 @@ export function messagePushPayload(
  */
 export async function attentionPushPayload(item: AttentionItem, { messageText = true }: { messageText?: boolean } = {}): Promise<string> {
   const generic = safeAttentionPushPayload(item);
-  if (!env.PUSH_MESSAGE_PREVIEWS_ENABLED || item.source_type !== 'message') return generic;
+  if (!env.PUSH_MESSAGE_PREVIEWS_ENABLED || (item.source_type !== 'message' && item.source_type !== 'native_mention')) return generic;
+  const sourceType = item.source_type === 'native_mention' ? 'native_mention' as const : 'message' as const;
   try {
     const { visibleAttentionCondition } = await import('./attention.js');
     const recipients = alias(users, 'recipient');
@@ -229,7 +233,10 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
         space_type: spaces.type,
       })
       .from(attentionItems)
-      .innerJoin(messages, and(eq(messages.id, attentionItems.source_id), eq(messages.org_id, attentionItems.org_id)))
+      .innerJoin(messages, and(
+        sourceType === 'message' ? eq(messages.id, attentionItems.source_id) : sql`${messages.id} = ${nativeMentionMessageIdSql(item)}`,
+        eq(messages.org_id, attentionItems.org_id),
+      ))
       .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
       .innerJoin(users, eq(users.id, messages.user_id))
       .innerJoin(recipients, eq(recipients.id, attentionItems.user_id))
@@ -242,9 +249,9 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
         eq(attentionItems.id, item.id),
         eq(attentionItems.org_id, item.org_id),
         eq(attentionItems.user_id, item.user_id),
-        eq(attentionItems.source_type, 'message'),
+        eq(attentionItems.source_type, sourceType),
         eq(messages.is_deleted, false),
-        visibleAttentionCondition(item.user_id, ['message']),
+        visibleAttentionCondition(item.user_id, [sourceType]),
       ))
       .limit(1);
     if (!row || row.sender_id === item.user_id || row.sender_kind === 'system') return generic;
@@ -263,6 +270,20 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
 }
 
 /**
+ * The id of the chat message a native mention item was made in: its delivery's
+ * source, when that source is a message and the delivery is to the item's
+ * owner. NULL for a task, comment, wiki or document mention.
+ */
+function nativeMentionMessageIdSql(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'source_id'>): SQL {
+  return sql`(SELECT ${nativeReferenceStates.source_id} FROM ${nativeMentionDeliveries}
+      JOIN ${nativeReferenceStates} ON ${nativeReferenceStates.id} = ${nativeMentionDeliveries.source_state_id}
+        AND ${nativeReferenceStates.org_id} = ${nativeMentionDeliveries.org_id}
+      WHERE ${nativeMentionDeliveries.id} = ${item.source_id} AND ${nativeMentionDeliveries.org_id} = ${item.org_id}
+        AND ${nativeMentionDeliveries.recipient_user_id} = ${item.user_id}
+        AND ${nativeReferenceStates.source_kind} = 'message')`;
+}
+
+/**
  * Whether the person has already read, in chat, the message this item is
  * about: for a message in a room (a channel or a direct message), the room's
  * read marker is at or after it; for a thread reply, the thread's read marker
@@ -276,14 +297,8 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
 export async function readInChat(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'source_type' | 'source_id'>): Promise<boolean> {
   let messageId: SQL;
   if (item.source_type === 'message') messageId = sql`${item.source_id}`;
-  else if (item.source_type === 'native_mention') {
-    messageId = sql`(SELECT ${nativeReferenceStates.source_id} FROM ${nativeMentionDeliveries}
-      JOIN ${nativeReferenceStates} ON ${nativeReferenceStates.id} = ${nativeMentionDeliveries.source_state_id}
-        AND ${nativeReferenceStates.org_id} = ${nativeMentionDeliveries.org_id}
-      WHERE ${nativeMentionDeliveries.id} = ${item.source_id} AND ${nativeMentionDeliveries.org_id} = ${item.org_id}
-        AND ${nativeMentionDeliveries.recipient_user_id} = ${item.user_id}
-        AND ${nativeReferenceStates.source_kind} = 'message')`;
-  } else return false;
+  else if (item.source_type === 'native_mention') messageId = nativeMentionMessageIdSql(item);
+  else return false;
   const [read] = await db.select({ id: messages.id }).from(messages).where(and(
     eq(messages.org_id, item.org_id),
     sql`${messages.id} = ${messageId}`,
