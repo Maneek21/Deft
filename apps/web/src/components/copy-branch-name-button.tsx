@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Check, GitBranch, X } from 'lucide-react';
 import { taskBranchName } from '@deft/shared/task-refs';
 
@@ -37,7 +37,9 @@ export function CopyBranchNameButton({ prefix, number, title }: { prefix: string
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
   };
-  useEffect(() => {
+  // A layout effect, so the count moves in the same step that shows the other task: a copy that settles right after
+  // can't land there (a plain effect runs a moment later, after the page paints).
+  useLayoutEffect(() => {
     latest.current += 1;
     return () => { latest.current += 1; clearTimer(); };
   }, [name]);
