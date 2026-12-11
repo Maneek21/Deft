@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { notifications, tasks } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { taskRoutes } from '../src/routes/tasks.js';
+import { reserveNextTaskNumber } from '../src/lib/task-numbering.js';
 import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -44,10 +45,10 @@ const saveDescription = (taskId: string, description: string) => app(f.ownerId).
   method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ description }),
 });
 
-let nextNumber = 2000;
 async function newTask() {
   const id = randomUUID();
-  await db.insert(tasks).values({ id, org_id: f.orgId, project_id: f.projectId, number: nextNumber++,
+  const number = await reserveNextTaskNumber({ projectId: f.projectId, orgId: f.orgId });
+  await db.insert(tasks).values({ id, org_id: f.orgId, project_id: f.projectId, number,
     title: 'Plain mention ' + id.slice(0, 6), created_by: f.ownerId });
   return id;
 }
