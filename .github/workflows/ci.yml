@@ -319,6 +319,8 @@ jobs:
         run: node --test apps/web/test/agent-access-page-mounted.test.mjs
       - name: Test thread pictures, the private-channel lock and huddle controls
         run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-pictures-hostile-mounted.test.mjs
+      - name: Test a voice message is sent with its recorded length
+        run: node --test apps/web/test/clip-recorder-mounted.test.mjs
       - name: Test a message refused for length keeps the draft
         run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
       - name: Test in-app links that open a thread
