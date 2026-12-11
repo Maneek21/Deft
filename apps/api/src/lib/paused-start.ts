@@ -202,6 +202,7 @@ export function serverStartupPlan(paused: boolean = setting.paused): {
   migrateLegacyMcpCredentials: boolean;
   initScheduler: boolean;
   backfillDeftyEmployees: boolean;
+  closeAgentAccountSignIn: boolean;
 } {
-  return { migrateLegacyMcpCredentials: !paused, initScheduler: !paused, backfillDeftyEmployees: !paused };
+  return { migrateLegacyMcpCredentials: !paused, initScheduler: !paused, backfillDeftyEmployees: !paused, closeAgentAccountSignIn: !paused };
 }

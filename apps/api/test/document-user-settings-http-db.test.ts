@@ -163,8 +163,8 @@ test('otherHumansOpen is true only while another active human has the document o
   await fx!.share(doc, { user: people.agentUser }, 'edit');
   const open =(askerId: string) => otherHumansOpen({ orgId, documentId: doc, askerId });
   const connected = () => getCollabServer().connectedUserIds(doc);
-  const join = async (userId: string) => {
-    const client = connectCollab({ url: srv!.url, documentId: doc, token: await tokenFor(userId, orgId) });
+  const join = async (userId: string, token?: string) => {
+    const client = connectCollab({ url: srv!.url, documentId: doc, token: token ?? await tokenFor(userId, orgId) });
     t.after(() => client.destroy());
     await client.waitSynced();
     await pollUntil(() => connected().includes(userId), `${userId} is connected`);
@@ -174,7 +174,11 @@ test('otherHumansOpen is true only while another active human has the document o
   assert.equal(await open(people.member), false, 'nobody is in the document');
   await join(people.member);
   assert.equal(await open(people.member), false, 'only the asker is in');
-  await join(people.agentUser);
+  // Agent accounts can't sign in: the agent holds a session from before its account became an agent's.
+  await fx!.client.query(`UPDATE users SET kind = 'human' WHERE id = $1`, [people.agentUser]);
+  const agentToken = await tokenFor(people.agentUser, orgId);
+  await fx!.client.query(`UPDATE users SET kind = 'agent' WHERE id = $1`, [people.agentUser]);
+  await join(people.agentUser, agentToken);
   assert.equal(await open(people.member), false, 'an agent user is no one else');
   const colleague = await join(people.member2);
   assert.equal(await open(people.member), true, 'a colleague is in');

@@ -233,8 +233,10 @@ test('search aborted while waiting settles rollback and expired signedcursor nev
 test('search scope and snippets remain exactowner only across org agent credentials and retired SID wait', {skip:!safe},async()=>{
  const h=await harness();let release=()=>{};try{const path=`/read/bindings/${h.binding_id}/search`;
   for(const auth of['',h.runtimeAuth,`Bearer ${h.owner.refreshToken}`])assert.equal((await h.call(path,auth,'POST',request('Private'))).status,401);
-  const agentId=randomUUID();await h.db.insert(h.schema.users).values({id:agentId,name:'Search agent',email:`${agentId}@example.test`,kind:'agent',is_agent:true});
+  const agentId=randomUUID();await h.db.insert(h.schema.users).values({id:agentId,name:'Search agent',email:`${agentId}@example.test`});
+  // Agent accounts can't sign in: the agent holds a session from before its account became an agent's.
   await h.db.insert(h.schema.orgMembers).values({org_id:h.org_id,user_id:agentId,role:'member',is_active:true});const agent=await h.token(agentId);
+  await h.db.update(h.schema.users).set({kind:'agent',is_agent:true}).where(h.eq(h.schema.users.id,agentId));
   assert.equal((await h.call(path,`Bearer ${agent.accessToken}`,'POST',request('Private'))).status,403);
   const foreign=randomUUID();await h.db.insert(h.schema.orgs).values({id:foreign,name:'Search foreign',slug:foreign});await h.db.insert(h.schema.orgMembers).values({org_id:foreign,user_id:h.owner_user_id,role:'owner',is_active:true});const other=await h.token(h.owner_user_id,foreign);
   assert.equal((await h.call(path,`Bearer ${other.accessToken}`,'POST',request('Private'))).status,404);

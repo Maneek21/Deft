@@ -24,6 +24,7 @@ import { isSetupTokenValid, SETUP_TOKEN_ERROR, SETUP_TOKEN_MAX_LENGTH, SETUP_UNA
 import { isSetupTokenUsed, markSetupTokenUsed, SetupTokenUseError } from '../lib/setup-token-use.js';
 import { ensureDeftyEmployeeRow, ensureDeftyDm } from '../lib/ensure-defty-membership.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
+import { canSignIn, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { OrgMembershipError, requireActiveOrgMembership } from '../lib/org-membership.js';
 import { revokeWebSession, changeWebPassword, verifyWebAccess, WebCredentialsChangedError } from '../lib/web-sessions.js';
 import { issueSession, issuedSessionBody } from '../lib/session-issuance.js';
@@ -88,6 +89,10 @@ authRoutes.post('/signup', async (c) => {
   }
 
   const { name, email, password, org_name } = parsed.data;
+  // Defty's email is reserved for Defty, in any letter case.
+  if (isReservedAccountEmail(email)) {
+    return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+  }
 
   // Hosted mode — the first signup makes its caller the owner of a paid
   // workspace, so it must carry the one-time setup token. This fails closed:
@@ -268,7 +273,8 @@ authRoutes.post('/login', async (c) => {
   }
 
   const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-  if (!user || !user.password_hash) {
+  // An agent or system account never signs in: the answer an unknown account gets.
+  if (!user || !user.password_hash || !canSignIn(user.kind)) {
     return c.json({ error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' }, 401);
   }
 

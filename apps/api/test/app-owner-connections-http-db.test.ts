@@ -49,10 +49,11 @@ test('reviewed owner connection admission enables only each eligible member’s 
   const tokens: Record<keyof typeof people, string> = {} as Record<keyof typeof people, string>;
   for (const key of Object.keys(people) as (keyof typeof people)[]) {
     const person = people[key], email = `connect-${key}-${suffix}@example.test`;
-    await db.insert(s.users).values({ id: person.id, name: `Connection ${key}`, email,
-      kind: key === 'agent' ? 'agent' : 'human', is_agent: key === 'agent' });
+    await db.insert(s.users).values({ id: person.id, name: `Connection ${key}`, email });
     await db.insert(s.orgMembers).values({ id: randomUUID(), org_id: person.org, user_id: person.id, role: person.role, is_active: true });
     tokens[key] = (await web.createWebSession({ id: person.id, org_id: person.org, email })).accessToken;
+    // Agent accounts can't sign in: the agent holds a session from before its account became an agent's.
+    if (key === 'agent') await db.update(s.users).set({ kind: 'agent', is_agent: true }).where(eq(s.users.id, person.id));
   }
   const membership = (id: string) => and(eq(s.orgMembers.org_id, org), eq(s.orgMembers.user_id, id));
   await db.update(s.orgMembers).set({ is_active: false }).where(membership(people.inactive.id));
