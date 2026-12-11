@@ -53,15 +53,17 @@ async function placeCaret(pg, needle) {
     if (needle === null) {
       const last = doc.lastChild;
       if (!(last && last.type.name === 'paragraph' && last.content.size === 0)) ed.commands.insertContentAt(doc.content.size, { type: 'paragraph' });
-      ed.chain().focus().setTextSelection(ed.state.doc.content.size - 1).run();
+      ed.commands.setTextSelection(ed.state.doc.content.size - 1); ed.view.focus();
       const $f = ed.state.selection.$from;
+      if (!ed.view.hasFocus()) return 'the editor does not have focus';
       return $f.depth === 1 && $f.parent.type.name === 'paragraph' && $f.parent.content.size === 0 && $f.index(0) === ed.state.doc.childCount - 1 ? 'ok' : 'caret is not in the empty last paragraph';
     }
     let pos = null;
     doc.forEach((n, offset) => { if (pos === null && n.type.name === 'paragraph' && n.textContent.includes(needle)) pos = offset + n.nodeSize - 1; });
     if (pos === null) return 'paragraph not found';
-    ed.chain().focus().setTextSelection(pos).run();
+    ed.commands.setTextSelection(pos); ed.view.focus();
     const $f = ed.state.selection.$from;
+    if (!ed.view.hasFocus()) return 'the editor does not have focus';
     return $f.depth === 1 && $f.parent.textContent.includes(needle) && $f.parentOffset === $f.parent.content.size ? 'ok' : 'caret is not at the end of the paragraph';
   }, needle);
   if (r !== 'ok') throw new Error(`caret: ${r}`);
@@ -159,6 +161,7 @@ export const MORE = [
         // Jonah's line goes on its own new paragraph straight after the "Who it's for" paragraph.
         await placeCaret(g, WHO_FOR);
         await g.keyboard.press('Enter');
+        await pause(150);
         await checkNewLineAfter(g, WHO_FOR);
         await g.keyboard.type(JONAH_LINE, { delay: 95 });
       })();
