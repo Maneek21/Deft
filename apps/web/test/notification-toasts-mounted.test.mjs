@@ -173,7 +173,14 @@ test('pop-ups: markup in a notification shows as literal text, never as markup',
     await card.waitFor();
     assert.equal(await card.locator('[data-toast-title]').textContent(), 'Ana <b>Example</b> & co mentioned you', 'the title as typed');
     assert.match(await card.textContent(), /<img src=x onerror="window\.__xss=1;alert\(1\)"> and <b>bold<\/b> & more/, 'the typed markup reads as text');
-    assert.equal(await card.locator('img, b, i, script, iframe, svg').count(), 0, 'and makes no element');
+    // The title and the text are each one run of text with no element inside (the dismiss button's × is an icon).
+    const runs = await card.evaluate((node) => {
+      const title = node.querySelector('[data-toast-title]');
+      return [title.childElementCount, title.nextElementSibling.childElementCount, title.nextElementSibling.textContent];
+    });
+    assert.deepEqual(runs.slice(0, 2), [0, 0], 'the title and the text hold no element');
+    assert.match(runs[2], /^<img src=x/, 'the text run is the body');
+    assert.equal(await card.locator('img, b, i, script, iframe').count(), 0, 'and the markup makes no element anywhere in the card');
     await page.clock.runFor(1000);
     assert.equal(await page.evaluate(() => window.__xss), undefined, 'nothing in it ran');
     assert.equal(dialogs, 0);
