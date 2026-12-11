@@ -177,6 +177,15 @@ test('a refresh body padded past 16 KB is refused, so padding cannot get around 
     assert.equal(body.code, 'VALIDATION_ERROR');
   }
   assert.equal(stores.session.size, 0);
+  assert.equal([...stores.ip.values()].reduce((sum, bucket) => sum + bucket.count, 0), 2, 'refused bodies still count towards the address ceiling');
+  // A declared Content-Length over the cap is refused before any of the body is read.
+  const declared = await app.fetch(new Request('http://api.test/api/auth/refresh', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'content-length': '20000' },
+    body: JSON.stringify({ refreshToken: refreshToken() }),
+  }), { incoming: { socket: { remoteAddress: '203.0.113.10' } } });
+  assert.equal(declared.status, 413);
+  assert.equal(stores.session.size, 0);
   // A real refresh body (the longest token allowed is 8192 characters) is well under the cap.
   const longest = JSON.stringify({ refreshToken: 'a'.repeat(8192) });
   assert.equal((await streamedRefresh(app, longest)).status, 200);
