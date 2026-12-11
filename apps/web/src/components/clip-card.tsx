@@ -265,7 +265,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
       {/* Player */}
       <div className="px-4 py-2">
         <div className="flex items-center gap-2.5">
-          <button onClick={togglePlay}
+          <button onClick={togglePlay} aria-label={playing ? 'Pause voice message' : 'Play voice message'}
             className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0"
             style={{ background: 'var(--accent-fill)' }}>
             {playing
@@ -275,9 +275,9 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
           </button>
 
           {/* Waveform / progress bar */}
-          <div className="flex-1 h-8 flex items-center cursor-pointer" onClick={seekTo}>
+          <div data-clip-seek className="flex-1 h-8 flex items-center cursor-pointer" onClick={seekTo}>
             <div className="w-full h-1.5 rounded-full relative" style={{ background: 'var(--surface-container-high)' }}>
-              <div className="h-full rounded-full transition-all duration-100"
+              <div data-clip-progress className="h-full rounded-full transition-all duration-100"
                 style={{ background: 'var(--primary-container)', width: `${progress}%` }} />
             </div>
           </div>
