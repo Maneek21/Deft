@@ -148,8 +148,13 @@ try {
   // The description saves itself about 0.8 s after the last keystroke. Wait for
   // a save answered after this burst of typing ended (up to 10 s), then until
   // no save for 2 s; an earlier burst's save does not count.
+  // When each burst of typing ended, kept with every save's answer time: a save
+  // answered while keys were still going in would show up between them.
+  facts.typingEnded = [];
+  facts.saves = saves;
   const quiet = async () => {
     const typedAt = Date.now();
+    facts.typingEnded.push(typedAt);
     for (let waited = 0; waited < 10_000 && !saves.some((save) => save.at >= typedAt); waited += 250) {
       await jordan.page.waitForTimeout(250);
     }
