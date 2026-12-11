@@ -571,6 +571,10 @@ function ApprovalContinuationControl({
   );
 }
 
+// Alert level changes save one at a time, in the order made, so the last choice is the one kept (#769). One queue for
+// the page, not per chat, so a chat that is left and opened again mid-save still waits its turn (review r10).
+const levelWrites = serialWrites();
+
 export function SpaceChat({
   spaceId,
   spaceName,
@@ -637,21 +641,24 @@ export function SpaceChat({
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [notifyLevel, setNotifyLevel] = useState<NotifyLevel>('all');
-  // Level changes save one at a time, so quick changes keep the last one (#769).
-  const [saveLevel] = useState(() => serialWrites());
   // What the server last confirmed for each space, the level and mute apart (as stored).
   const confirmed = useRef(new Map<string, { level: NotifyLevel; muted: boolean }>());
   const shownLevel = (id: string): NotifyLevel => { const saved = confirmed.current.get(id); return !saved ? 'all' : saved.muted ? 'nothing' : saved.level; };
-  // Saves still on their way, per space. A space list fetched meanwhile is older than the choice, so it neither
-  // replaces what was confirmed nor moves the picker (review r9). While saves are on their way the picker shows the
-  // latest choice; once the last one for a space settles, saved or not, the picker of that space (if it is on screen)
+  // Saves still on their way, per space. While the space on screen has a save on its way, the picker keeps the choice
+  // made there (coming back to a space whose save is still on its way shows its confirmed level until the save
+  // settles). Once the last save for a space settles, saved or not, the picker of that space (if it is on screen)
   // shows what the server confirmed: the last choice saved, or the level before the ones that failed (blind tester).
   const saving = useRef(new Map<string, number>());
+  // Spaces saved since the queue was last idle. A space list read before one of their saves landed is older than it,
+  // so it does not replace what was confirmed (review r9, r10). When the queue goes idle the list is loaded again;
+  // that load makes any older load still on its way drop its answer (the layout's loadSpaces), so the hold can end.
+  const held = useRef(new Set<string>());
   const spaceOnScreen = useRef(spaceId);
   useEffect(() => { spaceOnScreen.current = spaceId; }, [spaceId]);
   const queueLevelSave = (space: string, write: () => Promise<Response>, saved: () => void): Promise<Response> => {
     saving.current.set(space, (saving.current.get(space) ?? 0) + 1);
-    const result = saveLevel(write, refreshSpaces);
+    held.current.add(space);
+    const result = levelWrites(write, () => { held.current.clear(); refreshSpaces(); });
     void result
       .then((response) => { if (response.ok) saved(); }, () => undefined)
       .finally(() => {
@@ -924,7 +931,7 @@ export function SpaceChat({
   // The space list is what the server confirmed when it was fetched; going to another space reads it, not reloads it.
   useEffect(() => {
     for (const s of spaces) {
-      if (saving.current.has(s.id)) continue; // a save for this space is still on its way: the list is older than it
+      if (held.current.has(s.id)) continue; // saved, or saving, since the queue was last idle: the list may be older
       confirmed.current.set(s.id, { level: s.notification_level === 'mentions' || s.notification_level === 'nothing' ? s.notification_level : 'all', muted: !!s.is_muted });
     }
   }, [spaces]);
