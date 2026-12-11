@@ -29,7 +29,7 @@ import { env } from '../src/lib/env.js';
 import { deliverNativeMention, nativeContentHash, publishNativeMentions } from '../src/lib/native-mentions.js';
 import { createNotificationIfAllowed, explainNotificationPolicy } from '../src/lib/notification-policy.js';
 import { asStoredNotificationType } from '../src/lib/notification-types.js';
-import { sendAttentionDelivery } from '../src/lib/web-push.js';
+import { PUSH_WAIT_MS, sendAttentionDelivery } from '../src/lib/web-push.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -197,7 +197,7 @@ test('not being in the room still means nothing arrives', { skip }, async () => 
   await db.insert(spaces).values({ id: lobby, org_id: fx.orgId, name: 'lobby', type: 'public', created_by: fx.people.member });
   await db.insert(spaceMembers).values({ space_id: lobby, user_id: fx.people.member });
   const outside = await tag(lobby, 'not a member here.');
-  if (outside.delivery) assert.equal(outside.delivery.status, 'suppressed', `suppressed (${outside.delivery.reason})`);
+  assert.equal(outside.delivery?.status, 'suppressed', `suppressed (${outside.delivery?.reason})`);
   assert.equal(outside.item, undefined);
   assert.equal(outside.notice, undefined);
 });
@@ -219,12 +219,15 @@ test('a document mention gets a browser alert after the same short wait as a cha
   const documentId = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Q3 plan', json: {
     type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Secret margin is 41 percent.' }] }],
   } as never });
+  const startedAt = Date.now();
   const item = await documentMention(documentId, 'Q3 plan');
+  const endedAt = Date.now();
   assert(item, 'it is in the Inbox');
   const [queued] = await db.select().from(attentionDeliveries).where(eq(attentionDeliveries.attention_item_id, item.id));
   assert(queued, 'an alert is queued for the document mention');
-  const wait = queued.next_attempt_at!.getTime() - queued.created_at.getTime();
-  assert(wait >= 8_000 && wait <= 12_000, `it waits about 10 s, not ${wait} ms`);
+  // Both ends on the app's clock: the alert leaves PUSH_WAIT_MS after it was queued.
+  const leaves = queued.next_attempt_at!.getTime();
+  assert(leaves >= startedAt + PUSH_WAIT_MS && leaves <= endedAt + PUSH_WAIT_MS, `it waits about 10 s, not ${leaves - startedAt} ms`);
   const before = sends.length;
   assert.deepEqual((await sendAlert(item.id)).result, { sent: 1, failed: 0 });
   assert.equal(sends.length, before + 1);
@@ -233,15 +236,24 @@ test('a document mention gets a browser alert after the same short wait as a cha
   assert.equal(JSON.stringify(sends.at(-1)).includes('41 percent'), false);
 });
 
-test('without access to the document, its mention sends no alert', { skip }, async () => {
+test('without access to the document, its mention queues no alert', { skip }, async () => {
   const privateDrive = await fx.insertDrive({ kind: 'personal', ownerUserId: fx.people.member, name: 'Member drive' });
   const documentId = await fx.insertDocument({ driveId: privateDrive, title: 'Private notes' });
   const item = await documentMention(documentId, 'Private notes');
-  const before = sends.length;
   const [queued] = item ? await db.select().from(attentionDeliveries).where(eq(attentionDeliveries.attention_item_id, item.id)) : [];
-  if (queued) {
-    const result = await sendAttentionDelivery(queued.id);
-    assert.deepEqual(result, { skipped: true, reason: 'source_access_revoked' });
-  }
+  assert.equal(queued, undefined, 'no alert is queued for a document the person cannot open');
+});
+
+test('access to the document lost after the alert is queued: it does not leave', { skip }, async () => {
+  const sharedDrive = await fx.insertDrive({ kind: 'private', name: 'Board drive' });
+  await fx.addDriveMember(sharedDrive, { user: tagged() }, 'view');
+  const documentId = await fx.insertDocument({ driveId: sharedDrive, title: 'Board notes' });
+  const item = await documentMention(documentId, 'Board notes');
+  assert(item, 'it is in the Inbox while the person can open it');
+  const [queued] = await db.select().from(attentionDeliveries).where(eq(attentionDeliveries.attention_item_id, item.id));
+  assert(queued, 'an alert is queued');
+  await db.execute(sql`DELETE FROM drive_members WHERE drive_id = ${sharedDrive} AND principal_type = 'user' AND principal_id = ${tagged()}`);
+  const before = sends.length;
+  assert.deepEqual(await sendAttentionDelivery(queued.id), { skipped: true, reason: 'source_access_revoked' });
   assert.equal(sends.length, before, 'nothing leaves');
 });

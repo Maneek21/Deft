@@ -207,7 +207,7 @@ test('deleted sources suppress pending delivery and malformed publication JSON r
   assert.equal((await invalid.json()).code, 'VALIDATION_ERROR');
 });
 
-test('notification preferences and rollout pause preserve durable effects without delivery', { skip: !enabled }, async () => {
+test('the rollout pause keeps durable effects without delivery, and Do Not Disturb no longer drops a tag', { skip: !enabled }, async () => {
   const body = token('person', fixture.samId);
   const [message] = await db.insert(messages).values({ org_id: fixture.orgId, space_id: fixture.publicSpaceId, user_id: fixture.ownerId, content: body }).returning();
   const source = { kind: 'message' as const, id: message!.id };
