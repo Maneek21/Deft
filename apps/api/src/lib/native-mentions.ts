@@ -21,7 +21,7 @@ import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './docume
 import { documentLinkedIn } from './document-links.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { upsertAttentionItem } from './attention.js';
-import { emitToUser } from '../socket.js';
+import { storedMessagePreview } from './preview-cut.js';
 import { nativeSourceAccessSql, nativeTaskAccessSql, nativeDeliveryAccessSql } from './native-mention-visibility.js';
 import { canSeePerson, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
 
@@ -613,11 +613,19 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
   });
   if (!delivery) return;
   if (delivery.source.kind === 'document') return deliverDocumentMention(orgId, deliveryId, delivery);
+  // A mention in a chat message shows the message, as an ordinary chat mention does (routes/messages.ts): the
+  // same 200 characters, stored with the notice and shown only while the reader may still read that message
+  // (nativeDeliveryAccessSql, checked on every read). It is stored as plain text with each mention (a chip
+  // included) kept as its token (storedMessagePreview), which every reader names for themselves when they read it.
+  // A task, comment or wiki mention keeps its title alone, and an agent's passive feed is unchanged.
+  const body = delivery.source.kind === 'message' && !delivery.agent
+    ? storedMessagePreview(delivery.current.content) || null
+    : null;
   // Stable sourceEventId makes attention repair idempotent after an uncertain response.
   const attention = await upsertAttentionItem({
     orgId, userId: delivery.pending.recipient_user_id, kind: 'mention', lane: 'needs_you', priority: 'normal',
     dedupeKey: `native-mention:${deliveryId}`, sourceType: 'native_mention', sourceId: deliveryId,
-    sourceEventId: `native-mention:${deliveryId}`, title: delivery.title, link: delivery.current.href,
+    sourceEventId: `native-mention:${deliveryId}`, title: delivery.title, body, link: delivery.current.href,
     metadata: { native_mention_delivery_id: deliveryId, native_mention_source: delivery.source, passive: true },
   }, { deliver: !delivery.agent });
   // Publish the legacy notification after attention has its durable source event.
@@ -625,7 +633,7 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
   await db.transaction(async tx => {
     if (!delivery.agent) await tx.insert(notifications).values({
       id: deliveryId, org_id: orgId, user_id: delivery.pending.recipient_user_id,
-      type: 'mention', title: delivery.title, body: null, link: delivery.current.href,
+      type: 'mention', title: delivery.title, body, link: delivery.current.href,
       metadata: { native_mention_delivery_id: deliveryId, native_mention_source: delivery.source },
     }).onConflictDoNothing();
     await tx.update(nativeMentionDeliveries).set({
@@ -633,8 +641,9 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
     }).where(and(eq(nativeMentionDeliveries.id, deliveryId), eq(nativeMentionDeliveries.org_id, orgId)));
   });
   if (!delivery.agent && delivery.pending.status !== 'delivered') {
-    const [notification] = await db.select().from(notifications).where(eq(notifications.id, deliveryId));
-    if (notification) emitToUser(notification.org_id, delivery.pending.recipient_user_id, 'notification:new', notification);
+    // Reloaded under the reader's access rule right before it leaves: it may carry the message's text now.
+    await emitVisibleNotifications([{ id: deliveryId, org_id: orgId, user_id: delivery.pending.recipient_user_id }])
+      .catch(() => console.error('[native-mentions] a mention notification could not be sent'));
   }
 }
 
