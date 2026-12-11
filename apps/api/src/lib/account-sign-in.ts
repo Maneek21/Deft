@@ -1,3 +1,6 @@
+import { and, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
+import { users, webSessions } from '@deft/db/schema';
+import { db } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 
 /**
@@ -13,4 +16,20 @@ export function canSignIn(kind: string | null | undefined): boolean {
 /** Defty's email, in any letter case, can't be used to sign up or be invited. */
 export function isReservedAccountEmail(email: string): boolean {
   return email.trim().toLowerCase() === DEFTY_EMAIL.toLowerCase();
+}
+
+/**
+ * At startup: end any web session an agent or system account still holds and
+ * clear any password one was given before agent accounts were closed to
+ * sign-in. Idempotent; a second run changes nothing.
+ */
+export async function closeAgentAccountSignIn(): Promise<{ sessions: number; passwords: number }> {
+  const agentAccounts = db.select({ id: users.id }).from(users).where(ne(users.kind, 'human'));
+  const sessions = await db.update(webSessions).set({ revoked_at: new Date() })
+    .where(and(isNull(webSessions.revoked_at), inArray(webSessions.user_id, agentAccounts)))
+    .returning({ id: webSessions.id });
+  const passwords = await db.update(users).set({ password_hash: null })
+    .where(and(ne(users.kind, 'human'), isNotNull(users.password_hash)))
+    .returning({ id: users.id });
+  return { sessions: sessions.length, passwords: passwords.length };
 }

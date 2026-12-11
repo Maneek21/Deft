@@ -93,6 +93,19 @@ const server = serve({ fetch: app.fetch, port }, async (info) => {
     console.warn('[startup] Defty employee backfill failed');
   }
 
+  // Agent accounts can't sign in (lib/account-sign-in.ts): any session one
+  // still holds ends here, and any password one was given is cleared.
+  // Idempotent; a paused start writes nothing.
+  if (startupPlan.closeAgentAccountSignIn) try {
+    const { closeAgentAccountSignIn } = await import('./lib/account-sign-in.js');
+    const closed = await closeAgentAccountSignIn();
+    if (closed.sessions > 0 || closed.passwords > 0) {
+      console.log(`[startup] Agent accounts: ended ${logNumber(closed.sessions)} session(s), cleared ${logNumber(closed.passwords)} password(s)`);
+    }
+  } catch (err) {
+    console.warn('[startup] Closing agent account sign-in failed');
+  }
+
   // Startup maintenance is idempotent. A transient database outage must not
   // leave an otherwise reachable server with a permanently unclaimed queue.
   const workersReady = await workerStartup.start(async () => {

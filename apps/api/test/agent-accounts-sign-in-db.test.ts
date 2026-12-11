@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { Hono } from 'hono';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gte, isNull, sql } from 'drizzle-orm';
 import { isSafeTestDatabaseTarget } from './fixtures/safe-test-database-target.js';
 import { ensureTwoStepTables } from './fixtures/two-step-tables.js';
 
@@ -28,7 +28,8 @@ test('agent accounts can\'t sign in or receive password links', { skip: !databas
 
   const { db, closeDb } = await import('../src/lib/db.js');
   const { env } = await import('../src/lib/env.js');
-  const { users, orgs, orgMembers, invites } = await import('@deft/db/schema');
+  const { users, orgs, orgMembers, invites, webSessions } = await import('@deft/db/schema');
+  const { closeAgentAccountSignIn } = await import('../src/lib/account-sign-in.js');
   const { authRoutes } = await import('../src/routes/auth.js');
   const { inviteRoutes } = await import('../src/routes/invites.js');
   const { memberRoutes } = await import('../src/routes/members.js');
@@ -60,6 +61,8 @@ test('agent accounts can\'t sign in or receive password links', { skip: !databas
   };
   const answer = (res: { status: number; json: Json }) => ({ status: res.status, json: res.json });
 
+  // Rows this run makes: an earlier run on the same database may have left others.
+  const startedAt = new Date(Date.now() - 60_000);
   const passwordHash = await bcrypt.hash(PASSWORD, 4);
   const orgId = randomUUID();
   await db.insert(orgs).values({ id: orgId, name: 'Agent accounts', slug: `agent-accounts-${orgId}` });
@@ -125,9 +128,13 @@ test('agent accounts can\'t sign in or receive password links', { skip: !databas
     const login = await request('POST', '/api/auth/login', { email, password: PASSWORD });
     assert.ok(login.json.refreshToken, 'signed in while a person');
     await db.update(users).set({ kind: 'agent', is_agent: true }).where(eq(users.id, id));
+    const garbage = await request('POST', '/api/auth/refresh', { refreshToken: 'not-a-token' });
     const refreshed = await request('POST', '/api/auth/refresh', { refreshToken: login.json.refreshToken });
-    assert.equal(refreshed.status, 401);
+    assert.deepEqual(answer(refreshed), answer(garbage), 'the answer a refresh token that is no good gets');
     assert.equal(refreshed.json.accessToken, undefined, 'no new session');
+    const open = await db.select({ id: webSessions.id }).from(webSessions)
+      .where(and(eq(webSessions.user_id, id), isNull(webSessions.revoked_at)));
+    assert.equal(open.length, 0, 'the session is ended');
   });
 
   await t.test('invite: an agent account is not invited, and no link is made', async () => {
@@ -153,7 +160,7 @@ test('agent accounts can\'t sign in or receive password links', { skip: !databas
       assert.equal(links.length, 0, `${email}: no invite link`);
     }
     const copies = await db.select({ id: users.id }).from(users)
-      .where(and(sql`lower(${users.email}) = ${DEFTY_EMAIL.toLowerCase()}`, sql`${users.email} <> ${DEFTY_EMAIL}`));
+      .where(and(sql`lower(${users.email}) = ${DEFTY_EMAIL.toLowerCase()}`, sql`${users.email} <> ${DEFTY_EMAIL}`, gte(users.created_at, startedAt)));
     assert.equal(copies.length, 0, 'no second account with Defty\'s email in another case');
   });
 
@@ -180,6 +187,27 @@ test('agent accounts can\'t sign in or receive password links', { skip: !databas
       const refused = await request('POST', '/api/auth/signup', { name: 'Someone', email, password: PASSWORD, org_name: 'Another' });
       assert.deepEqual(answer(refused), answer(invalid), `${email}: the answer a bad email gets`);
     }
+  });
+
+  await t.test('at startup, a session an agent account holds ends and its password is cleared; a person keeps theirs', async () => {
+    const turned = randomUUID();
+    const turnedEmail = `agent-accounts-startup-${turned}@test.local`;
+    await db.insert(users).values({ id: turned, name: 'Turned at startup', email: turnedEmail, email_verified: true, password_hash: passwordHash });
+    await db.insert(orgMembers).values({ org_id: orgId, user_id: turned, role: 'member' });
+    const login = await request('POST', '/api/auth/login', { email: turnedEmail, password: PASSWORD });
+    assert.ok(login.json.refreshToken, 'signed in while a person');
+    await db.update(users).set({ kind: 'agent', is_agent: true }).where(eq(users.id, turned));
+    const first = await closeAgentAccountSignIn();
+    assert.ok(first.sessions >= 1 && first.passwords >= 1, JSON.stringify(first));
+    const open = await db.select({ id: webSessions.id }).from(webSessions)
+      .where(and(eq(webSessions.user_id, turned), isNull(webSessions.revoked_at)));
+    assert.equal(open.length, 0, "the agent account's session is ended");
+    assert.equal(await passwordOf(turned), null, "the agent account's password is cleared");
+    const ownerOpen = await db.select({ id: webSessions.id }).from(webSessions)
+      .where(and(eq(webSessions.user_id, ownerId), isNull(webSessions.revoked_at)));
+    assert.ok(ownerOpen.length > 0, "the owner's session is untouched");
+    assert.ok(await passwordOf(ownerId), "the owner's password is untouched");
+    assert.deepEqual(await closeAgentAccountSignIn(), { sessions: 0, passwords: 0 }, 'a second run changes nothing');
   });
 
   await t.test('a person in the same workspace still signs in, resets and is invited as before', async () => {
