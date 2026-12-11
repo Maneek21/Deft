@@ -36,6 +36,7 @@ import {
   sanitizeAgentReplyActionMetadata,
   validateRegisteredProposalAction,
 } from '../../lib/agent-action-proposals.js';
+import { prepareCreateTaskRecordLink } from '../../lib/agent-actions.js';
 import { getMessageAttachmentContext } from '../../lib/agent-message-attachments.js';
 import { compileMessageModuleCsvImport } from '../../lib/module-csv-import.js';
 import { compileMessageWorkspacePlanImport } from '../../lib/workspace-plan-import.js';
@@ -427,6 +428,15 @@ export async function resolvePendingActionTargets(
           }
           continue;
         }
+      }
+
+      // A task for an app record is linked to it by the same approval; a record
+      // this person cannot link to drops the proposal with a warning.
+      try {
+        await prepareCreateTaskRecordLink('create_task', params, orgId, userId);
+      } catch {
+        warnings.push('I could not link that task to the app record: it was not found, or you cannot link tasks to it.');
+        continue;
       }
 
       resolvedActions.push({

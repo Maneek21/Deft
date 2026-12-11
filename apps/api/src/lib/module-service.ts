@@ -100,7 +100,7 @@ import { getIO } from '../socket.js';
 import { getBundledModule, listBundledModules } from './bundled-modules.js';
 import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
 import { ModuleError } from './module-errors.js';
-import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, isAdmin } from './module-access-policy.js';
+import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, assertNotGuestLookup, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
@@ -328,6 +328,7 @@ async function findInstallation(
   mode: AccessMode,
   options?: { allowDisabledForAdmin?: boolean; lock?: boolean },
 ): Promise<InstallationVersionRow> {
+  assertNotGuestLookup(actor);
   const identityConditions: SQL[] = [];
   if (identifier.slug) identityConditions.push(eq(moduleInstallations.slug, identifier.slug));
   if (identifier.moduleId) identityConditions.push(eq(moduleInstallations.module_id, identifier.moduleId));
@@ -814,6 +815,7 @@ async function findMutationReplay(
   inputDigest: string,
   expectedInstallationId?: string,
 ): Promise<ModuleMutationResult | null> {
+  assertNotGuestLookup(actor);
   const [receipt] = await executor
     .select()
     .from(moduleMutationReceipts)
@@ -878,6 +880,7 @@ async function assertMutationIdempotencyAvailable(
   operation: ModuleMutationOperation,
   input: { idempotency_key?: string },
 ): Promise<void> {
+  assertNotGuestLookup(actor);
   if (!input.idempotency_key) return;
   const [receipt] = await executor
     .select({ input_digest: moduleMutationReceipts.input_digest })
@@ -1324,6 +1327,8 @@ async function expirePendingModuleActions(
   decision: 'approved' | 'auto_executed' | 'expired';
   result: ModuleMutationResult | null;
   reason: string;
+  /** A person's own bulk import, proposed with their personal MCP access. */
+  proposedByPerson: boolean;
 }>> {
   const pending = await executor
     .select({
@@ -1332,6 +1337,7 @@ async function expirePendingModuleActions(
       params: agentActions.params,
       user_id: agentActions.user_id,
       agent_employee_id: agentActions.agent_employee_id,
+      source: agentActions.source,
       approval_status: agentActions.approval_status,
       approved_by_user_id: agentActions.approved_by_user_id,
     })
@@ -1382,7 +1388,9 @@ async function expirePendingModuleActions(
     decision: 'approved' | 'auto_executed' | 'expired';
     result: ModuleMutationResult | null;
     reason: string;
+    proposedByPerson: boolean;
   }> = [];
+  const { hasHumanMcpBulkProvenance } = await import('./module-record-bulk-create.js');
   for (const action of pending) {
     const params = action.params as Record<string, unknown>;
     const belongsToInstallation = action.action === 'module_record_create'
@@ -1414,6 +1422,12 @@ async function expirePendingModuleActions(
         }))).digest('hex')}`,
       }
       : sanitizeModuleActionParamsForHistory(action.action, params);
+    // A person's own import keeps naming that person (kind and client only).
+    const proposedByPerson = hasHumanMcpBulkProvenance(action);
+    if (proposedByPerson) {
+      const { client_id: clientId } = params.__deft_human_mcp_principal as { client_id: string };
+      terminalParams.__deft_human_mcp_principal = { kind: 'human_mcp_v1', client_id: clientId };
+    }
     if (action.action !== 'module_record_bulk_create' && typeof params.idempotency_key === 'string') {
       const digestActor = action.agent_employee_id
         ? employeeModuleActor({
@@ -1484,6 +1498,7 @@ async function expirePendingModuleActions(
             decision: action.approved_by_user_id ? 'approved' : 'auto_executed',
             result: committed.mutation,
             reason: 'Recovered an app record change that was already saved when access was turned off',
+            proposedByPerson,
           });
         }
         continue;
@@ -1525,6 +1540,7 @@ async function expirePendingModuleActions(
         decision: 'expired',
         result: null,
         reason,
+        proposedByPerson,
       });
     }
   }
@@ -1747,6 +1763,7 @@ export async function assertModuleAuditReadAccess(
   entityId: string,
 ): Promise<void> {
   const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
   if (entityType === 'module_installation') {
     await findInstallation(
       db,
@@ -2313,6 +2330,7 @@ export async function installBundledModule(
   actorValue: ModuleActor,
   slug: string,
 ): Promise<ModuleInstallationView> {
+  assertNotGuestLookup(actorValue);
   const manifest = getBundledModule(slug);
   if (!manifest) throw new ModuleError('Bundled app not found', 'MODULE_NOT_FOUND', 404);
   return installModuleFromManifest(actorValue, manifest, { source: 'bundled' });
@@ -2698,6 +2716,7 @@ export async function updateBundledModule(
   actorValue: ModuleActor,
   slug: string,
 ): Promise<ModuleInstallationView> {
+  assertNotGuestLookup(actorValue);
   const manifest = getBundledModule(slug);
   if (!manifest) throw new ModuleError('Bundled app not found', 'MODULE_NOT_FOUND', 404);
   return upgradeModuleInstallationToManifest(actorValue, slug, manifest, { source: 'bundled' });
@@ -2709,6 +2728,7 @@ export async function updateModuleInstallation(
   changes: { enabled?: boolean; agent_access?: 'none' | 'read' | 'write' },
 ): Promise<ModuleInstallationView> {
   const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
   assertLifecycleAccess(actor);
   if (changes.enabled === undefined && changes.agent_access === undefined) {
     throw new ModuleError('No app setting was provided', 'MODULE_VALIDATION_ERROR', 400);
@@ -2809,7 +2829,7 @@ export async function updateModuleInstallation(
         actionId: expired.id,
         orgId: actor.org_id,
         employeeId: expired.employeeId,
-        proposer: expired.employeeId ? 'employee' : 'defty',
+        proposer: expired.proposedByPerson ? 'user' : expired.employeeId ? 'employee' : 'defty',
         proposerId: expired.employeeId ?? expired.userId,
         approverId: expired.decision === 'approved'
           ? expired.approverId
@@ -2889,6 +2909,7 @@ export async function preflightModuleMutationWithExecutor(
   }
 
   const recordInput = input as ModuleRecordUpdateRequest | ModuleRecordArchiveRequest;
+  assertNotGuestLookup(actor);
   const [current] = await executor
     .select()
     .from(moduleRecords)
@@ -3086,6 +3107,7 @@ async function locateModuleRecordInstallation(
   recordId: string,
   expectedInstallationId?: string,
 ): Promise<string> {
+  assertNotGuestLookup(actor);
   const [locator] = await executor
     .select({ installation_id: moduleRecords.installation_id })
     .from(moduleRecords)
@@ -3403,6 +3425,7 @@ export async function getModuleRecord(
   recordId: string,
 ): Promise<ModuleRecord> {
   const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
   const [row] = await db
     .select()
     .from(moduleRecords)
@@ -4102,6 +4125,7 @@ export async function listModuleRecords(
 }
 
 function assertPersonalViewActor(actor: ModuleActor, mode: AccessMode): asserts actor is Extract<ModuleActor, { kind: 'human' }> {
+  assertNotGuestLookup(actor);
   if (mode === 'write') assertBaseWriteAccess(actor);
   else assertBaseReadAccess(actor);
   if (actor.kind !== 'human') {
@@ -4314,6 +4338,7 @@ async function moduleRecordForRelation(
   recordId: string,
   expectedInstallationId?: string,
 ): Promise<RecordRow> {
+  assertNotGuestLookup(actor);
   const [record] = await executor
     .select()
     .from(moduleRecords)

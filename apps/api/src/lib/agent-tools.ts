@@ -187,6 +187,13 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
           description:
             'Optional — id of the chat message that prompted this task. Usually set automatically; leave empty unless you are linking to a specific different message.',
         },
+        link_record: {
+          type: 'string',
+          description:
+            'Optional — the resource_id (module_record:...) of an app record to link the new task to, from module_record_search or module_record_get. '
+            + 'Set it whenever the user asks for a task for, from or linked to an app record: the same approval creates the task and links it. '
+            + 'Do not plan a separate module_record_task_link for a task you are creating; it does not exist until approval.',
+        },
       },
       required: ['title', 'project_name'],
     },

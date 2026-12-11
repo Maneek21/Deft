@@ -617,14 +617,17 @@ export async function assertPlanStepsAllowedFor(orgId: string, userId: string, s
   }
 }
 
-function planStepRequestKey(
+export function planStepRequestKey(
   planId: string,
   stepId: string,
   action: string,
   params: Record<string, any>,
 ): string {
+  // create_task's link_record_title is the linked record's current name, for
+  // the card only: a rename while review is pending is not a changed input.
+  const { link_record_title: _displayOnly, ...reviewed } = params;
   const digest = createHash('sha256')
-    .update(canonicalCapabilityJson({ action, params }))
+    .update(canonicalCapabilityJson({ action, params: reviewed }))
     .digest('hex');
   return `plan-step:${planId}:${stepId}:${digest}`;
 }

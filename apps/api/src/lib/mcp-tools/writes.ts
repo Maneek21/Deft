@@ -23,6 +23,7 @@ import { sql, eq, and, inArray } from 'drizzle-orm';
 import { canSeePerson, peopleViewer, visiblePersonIds } from '../people-visibility.js';
 import { db } from '../db.js';
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
+import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
 import {
   tasks,
   taskComments,
@@ -61,6 +62,7 @@ import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInp
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
 import { visibleTaskCondition } from '../task-visibility.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
+import { isPostMessagesOnly, postingOnlyWriteAllowedSql } from '../agent-posting-only.js';
 import { verifiedCitedMessage } from './cited-message.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
@@ -1011,16 +1013,18 @@ export async function executeMessagePost(
       }
     }
 
-    const [row] = await db
-      .insert(messages)
-      .values({
-        org_id: ctx.org_id,
-        space_id: args.space_id,
-        user_id: shadowUserId,
-        content: args.content,
-        parent_id: args.parent_id ?? null,
-      })
-      .returning();
+    // A "Post messages only" employee's channel rule is checked again inside
+    // the insert, on the live rows (lib/agent-posting-only.ts).
+    const messageId = crypto.randomUUID();
+    const inserted = await db.execute(sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
+      select ${messageId}, ${ctx.org_id}, ${args.space_id}, ${shadowUserId}, ${args.content}, ${args.parent_id ?? null}
+      where ${postingOnlyWriteAllowedSql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
+      returning id`);
+    const insertedRows = Array.isArray(inserted) ? inserted : (inserted as { rows?: unknown[] }).rows ?? [];
+    if (insertedRows.length === 0) {
+      return errorResult(`message_post: space ${args.space_id} is not accessible to this employee`);
+    }
+    const [row] = await db.select().from(messages).where(eq(messages.id, messageId)).limit(1);
 
     // Best-effort broadcast. Socket.io might not be initialized in tests.
     try {
@@ -1081,6 +1085,8 @@ export async function messagePost(
   if (!args.space_id) return errorResult('message_post requires space_id');
   if (isMessageTooLong(args.content)) return errorResult(MESSAGE_TOO_LONG_ERROR);
   if (typeof args.content !== 'string' || !args.content.trim()) return errorResult('message_post requires content');
+  const postingOnlyRefusal = await postingOnlyTargetRefusal('message_post', args as Record<string, unknown>, ctx);
+  if (postingOnlyRefusal) return errorResult(postingOnlyRefusal);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
   if ('refusal' in cited) return errorResult(`message_post: ${cited.refusal}`);
 
@@ -1099,6 +1105,67 @@ export async function messagePost(
   }
 
   return executeMessagePost(args, ctx);
+}
+
+/**
+ * The "Post messages only" target rule (lib/agent-posting-only.ts), read from
+ * the employee's current row. Returns a refusal for a posting-only employee's
+ * post that names a person, cites a message, or targets a channel (or a
+ * thread in one) outside its list; null otherwise, and always null for an
+ * employee without the marker. dispatchTool runs it before the daily cap is
+ * charged, and the tool runs it again before any side effect; the insert
+ * checks once more (postingOnlyWriteAllowedSql).
+ */
+export async function postingOnlyTargetRefusal(
+  tool: 'send_message' | 'message_post',
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+): Promise<string | null> {
+  const [employee] = await db
+    .select({ disabled_tools: agentEmployees.disabled_tools })
+    .from(agentEmployees)
+    .where(and(eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id)))
+    .limit(1);
+  if (!employee || !isPostMessagesOnly(employee.disabled_tools)) return null;
+
+  if (args.source_message_id !== undefined && args.source_message_id !== null) {
+    return `${tool}: citing a message is not allowed for this employee`;
+  }
+  // Native references ([[deft:task:...]] and the like) are resolved against
+  // the workspace, so whether one is accepted would tell it what exists.
+  let referenceCount: number;
+  try { referenceCount = agentMentionWriteRefs(tool, args).length; } catch { referenceCount = 1; }
+  if (referenceCount > 0) return `${tool}: references are not allowed for this employee`;
+  const str = (value: unknown) => (typeof value === 'string' && value ? value : null);
+  const target = (args.target && typeof args.target === 'object' ? args.target : {}) as Record<string, unknown>;
+  let spaceId: string | null;
+  if (tool === 'message_post') {
+    spaceId = str(args.space_id);
+  } else if (str(target.space_id) ?? (args.target ? null : str(args.space_id))) {
+    spaceId = str(target.space_id) ?? str(args.space_id);
+  } else if (str(target.thread_id) ?? (args.target ? null : str(args.thread_id))) {
+    const threadId = (str(target.thread_id) ?? str(args.thread_id))!;
+    const [parent] = await db
+      .select({ space_id: messages.space_id })
+      .from(messages)
+      .where(and(eq(messages.id, threadId), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
+      .limit(1);
+    // A thread outside its channels is answered exactly like a missing one,
+    // so the answer names no room and says nothing about the message.
+    if (!parent || !(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, parent.space_id))) {
+      return `${tool}: thread_id not found`;
+    }
+    return null;
+  } else if (str(target.user_id) ?? (args.target ? null : str(args.user_id))) {
+    return `${tool}: direct messages are not accessible to this employee`;
+  } else {
+    return null; // the tool's own argument check answers
+  }
+  if (!spaceId) return null;
+  if (!(await employeeCanAccessSpace(ctx.employee_id, ctx.org_id, spaceId))) {
+    return `${tool}: space ${spaceId} is not accessible to this employee`;
+  }
+  return null;
 }
 
 // ─── send_message (Phase 3 unified tool) ─────────────────────────────────
@@ -1144,6 +1211,8 @@ export async function sendMessage(
   if (!target) {
     return errorResult('send_message: target must include space_id, thread_id, or user_id');
   }
+  const postingOnlyRefusal = await postingOnlyTargetRefusal('send_message', args as Record<string, unknown>, ctx);
+  if (postingOnlyRefusal) return errorResult(postingOnlyRefusal);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
   if ('refusal' in cited) return errorResult(`send_message: ${cited.refusal}`);
 
@@ -1247,6 +1316,7 @@ export async function executeSendMessage(opts: {
             and internal_employee.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} and internal_employee.is_byoa = false
             and internal_space.type = 'public' and internal_space.is_archived = false))
         and ${ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`}
+        and ${postingOnlyWriteAllowedSql(sql`${orgId}`, sql`${ctx.employee_id}`, sql`${spaceId}`)}
       returning id`);
     const insertedRows = Array.isArray(inserted) ? inserted : (inserted as { rows?: unknown[] }).rows ?? [];
     if (insertedRows.length === 0) return errorResult('send_message: source or destination is no longer accessible');

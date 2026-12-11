@@ -17,6 +17,9 @@ import { TaskFilters, type Filters } from '@/components/task-filters';
 import { TaskQuickCreate } from '@/components/task-quick-create';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
+import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
+import { TaskViewPills } from '@/components/documents/task-view-pills';
+import { useProjectDocsEnabled } from '@/components/documents/linked-docs';
 import { statusLabel } from '@/lib/task-status-labels';
 import { useProjectResolvedConfig } from '@/hooks/use-project-resolved-config';
 import {
@@ -117,7 +120,7 @@ const PRIORITY_OPTIONS = [
 ];
 
 export default function TasksPage() {
-  const { user } = useAuth();
+  const { user, sessionCacheScope } = useAuth();
   const searchParams = useSearchParams();
   const router = useRouter();
   const routeIdentity = searchParams.toString();
@@ -225,6 +228,10 @@ export default function TasksPage() {
 
   const currentProjectId = searchParams.get('project');
   const isMyTasksView = searchParams.get('view') === 'my';
+  // A project's Docs tab (?view=docs): behind the server's switch, and only with a project open.
+  const projectDocsEnabled = useProjectDocsEnabled(sessionCacheScope);
+  const docsTabOffered = projectDocsEnabled && Boolean(selectedProject) && !isMyTasksView;
+  const docsView = docsTabOffered && requestedView === 'docs';
 
   // Central project defaults keep status labels and view behavior consistent.
   const { config: resolvedConfig } = useProjectResolvedConfig(selectedProject?.id ?? null);
@@ -1063,8 +1070,8 @@ export default function TasksPage() {
                 aria-haspopup="menu"
                 aria-expanded={viewMenuOpen}
               >
-                {activeViewOption.icon}
-                <span>{activeViewOption.label}</span>
+                {docsView ? <FileText size={14} /> : activeViewOption.icon}
+                <span>{docsView ? 'Docs' : activeViewOption.label}</span>
                 <ChevronDown size={12} style={{ color: 'var(--muted)' }} />
               </button>
               <AppMenu
@@ -1072,14 +1079,21 @@ export default function TasksPage() {
                 onClose={() => setViewMenuOpen(false)}
                 anchorRef={viewMenuButtonRef}
                 ariaLabel="Task view"
-                items={mobileViewOptions.map((option) => ({
+                items={[...mobileViewOptions.map((option) => ({
                   label: option.label,
                   icon: option.icon,
                   onSelect: () => {
                     setQuery({ view: option.value });
                     setUserSelectedView(true);
                   },
-                }))}
+                })), ...(docsTabOffered ? [{
+                  label: 'Docs',
+                  icon: <FileText size={14} />,
+                  onSelect: () => {
+                    setQuery({ view: 'docs' });
+                    setUserSelectedView(true);
+                  },
+                }] : [])]}
               />
             </div>
             <TabStrip
@@ -1088,24 +1102,8 @@ export default function TasksPage() {
               className="hidden md:flex items-center"
               style={{}}
             >
-              {primaryViewOptions.map((option) => (
-                <button
-                  key={option.value}
-                  aria-label={`${option.label} view`}
-                  aria-pressed={view === option.value}
-                  onClick={() => { setQuery({ view: option.value }); setUserSelectedView(true); }}
-                  className="deft-pill"
-                  data-active={view === option.value}
-                  style={{
-                    background: view === option.value ? 'var(--accent-fill)' : 'transparent',
-                    color: view === option.value ? 'white' : 'var(--muted)',
-                    fontFamily: 'var(--font-heading)',
-                  }}
-                >
-                  {option.icon}
-                  <span className="hidden md:inline">{option.label}</span>
-                </button>
-              ))}
+              <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
+                onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
             </TabStrip>
 
             {/* Select toggle */}
@@ -1231,7 +1229,9 @@ export default function TasksPage() {
 
         {/* Primary and secondary task views */}
         <div className="flex-1 overflow-hidden">
-          {isMyTasksView ? (
+          {docsView && selectedProject ? (
+            <ProjectDocsTab sessionScope={sessionCacheScope} projectId={selectedProject.id} projectName={selectedProject.name} />
+          ) : isMyTasksView ? (
             /* My Tasks: grouped by project */
             <div className="h-full overflow-y-auto">
               {groupedByProject.length === 0 && (

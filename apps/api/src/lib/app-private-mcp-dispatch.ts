@@ -1,6 +1,7 @@
 import type { ResolvedMcpPrincipal } from './mcp-token.js';
 import { createPrivateMcpInvocation, firstClassMcpAuthentication } from './mcp-token.js';
 import { privateMcpEnabled } from './app-private-mcp-authority.js';
+import { isAgentToolDisabled } from './agent-tool-policy.js';
 import { getAppRunRuntime } from './app-run-runtime.js';
 import { AppPrivateMcpService } from './app-private-mcp-service.js';
 import { PRIVATE_MCP_TOOL_NAMES, PRIVATE_MCP_WIRE_LIMITS, PrivateMcpReadInput, PrivateMcpCiteInput } from './app-private-mcp-contract.js';
@@ -27,12 +28,18 @@ export function privateMcpCatalog(principal: ResolvedMcpPrincipal) {
       type: 'object', additionalProperties: false,
       properties: { schema_version: { const: 'deft.app_private_mcp_search.v1', type: 'string' }, grant_id: { type: 'string', format: 'uuid' }, query: { type: 'string', minLength: 1, maxLength: 200 }, field_keys: { type: 'array', minItems: 1, maxItems: 32, uniqueItems: true, items: { type: 'string', minLength: 1, maxLength: 48 } }, cursor: { type: 'string', maxLength: 2048 } }, required: ['schema_version', 'grant_id', 'query', 'field_keys'],
     },
-  })).filter(tool => principal.kind !== 'agent' || principal.gateway_employees.every(employee => !employee.unhealthy && !(employee.disabled_tools ?? []).includes(tool.name)));
+  })).filter(tool => principal.kind !== 'agent' || principal.gateway_employees.every(employee => !employee.unhealthy && !isAgentToolDisabled(employee.disabled_tools, tool.name, {}, { source: 'external' })));
 }
 
 /** Private branch returns after its own in-transaction audit/final authority.
  * Generic dispatch must not add an audit await after this result. */
 export async function dispatchPrivateMcpTool(principal: ResolvedMcpPrincipal, name: typeof PRIVATE_MCP_TOOL_NAMES[number], raw: unknown, signal: AbortSignal): Promise<ToolResult> {
+  // The same rule as privateMcpCatalog, before any grant, checkpoint or cursor
+  // is read, so a disabled tool says nothing about the App's state.
+  if (principal.kind === 'agent' && principal.gateway_employees.some(employee =>
+    isAgentToolDisabled(employee.disabled_tools, name, {}, { source: 'external' }))) {
+    return { isError: true, content: [{ type: 'text', text: `Tool '${name}' is disabled for this agent employee` }] };
+  }
   try {
     if (Buffer.byteLength(JSON.stringify(raw)) > PRIVATE_MCP_WIRE_LIMITS.input_bytes) throw new Error('Invalid private MCP arguments');
     const invocation = createPrivateMcpInvocation(principal, signal);

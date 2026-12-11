@@ -6,9 +6,10 @@ import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { apiKeys, agentEmployees, agentActions, orgMembers, spaceMembers, spaces } from '@deft/db/schema';
 import { executeToolCall } from '../lib/agent-context.js';
 import { shouldAutoExecute, getApprovalTier } from '../lib/agent-approval.js';
-import { executeActionDirect } from '../lib/agent-actions.js';
+import { executeActionDirect, prepareCreateTaskRecordLink } from '../lib/agent-actions.js';
 import { ACTION_TOOLS } from '../lib/agent-tools.js';
 import { isAgentToolDisabled } from '../lib/agent-tool-policy.js';
+import { isPostMessagesOnly } from '../lib/agent-posting-only.js';
 import { sourceMessageRoomSql, visibleAgentActionSourceSql } from '../lib/module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from '../lib/plan-room-access.js';
 import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
@@ -282,7 +283,9 @@ mcpServerRoutes.get('/tools', async (c) => {
 
   const tools = ALL_TOOLS.filter((tool) => (
     keyGrantsPermission(keyRecord.permissions, tool.permission)
-    && !isAgentToolDisabled(actor.disabledTools, tool.name.replace(/^deft_/, ''))
+    // The legacy route's tools are never Deft's exact posting tools, so a
+    // "Post messages only" key lists none here (lib/agent-posting-only.ts).
+    && !isAgentToolDisabled(actor.disabledTools, tool.name.replace(/^deft_/, ''), undefined, { source: 'external' })
   ));
 
   return c.json({ tools });
@@ -330,7 +333,7 @@ mcpServerRoutes.post('/call', async (c) => {
     return c.json({ error: { code: 'forbidden', message: 'Agent employee is inactive or unavailable' } }, 403);
   }
   const { userId, trustLevel, agentEmployeeId } = actor;
-  if (isAgentToolDisabled(actor.disabledTools, internalToolName)) {
+  if (isAgentToolDisabled(actor.disabledTools, internalToolName, undefined, { source: 'external' })) {
     return c.json({ error: { code: 'forbidden', message: `Tool '${internalToolName}' is disabled for this agent employee` } }, 403);
   }
 
@@ -373,7 +376,13 @@ mcpServerRoutes.post('/call', async (c) => {
       );
       result = actionResult;
     } else {
-      // Create pending action for approval
+      // Create pending action for approval. A task for an App record gets the
+      // same record and link checks (and checked title) as every other proposal.
+      try {
+        await prepareCreateTaskRecordLink(internalToolName, params, orgId, userId, agentEmployeeId);
+      } catch {
+        return c.json({ error: { code: 'bad_request', message: 'The task cannot be linked to that App record: it was not found, or linking to it is not allowed' } }, 400);
+      }
       const tier = getApprovalTier(internalToolName);
       const [actionRecord] = await db
         .insert(agentActions)
@@ -426,6 +435,10 @@ mcpServerRoutes.get('/actions/:id/status', async (c) => {
   const actor = await resolveActiveApiKeyActor(keyRecord);
   if (!actor) {
     return c.json({ error: { code: 'forbidden', message: 'Agent employee is inactive or unavailable' } }, 403);
+  }
+  // "Post messages only" covers every key the employee has: no reads.
+  if (isPostMessagesOnly(actor.disabledTools)) {
+    return c.json({ error: { code: 'forbidden', message: 'This employee can only post messages' } }, 403);
   }
 
   const actionId = c.req.param('id');

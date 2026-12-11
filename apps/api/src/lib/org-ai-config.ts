@@ -30,7 +30,7 @@ import { orgs } from '@deft/db/schema';
 import { encrypt, decrypt } from './encryption.js';
 import { env } from './env.js';
 import { DEFAULT_DEFTY_OPENAI_MODEL, type ModelRoute } from '@deft/shared';
-import { aiProviderAddress, environmentAiAddress } from './ai-provider-address.js';
+import { aiProviderAddress, environmentAiAddress, isCustomAiProviderAddress } from './ai-provider-address.js';
 import { DEFAULT_ANTHROPIC_REASON_MODEL } from './anthropic-model.js';
 
 export type LLMProvider = 'anthropic' | 'openai' | 'openrouter' | 'ollama';
@@ -210,6 +210,20 @@ export function selectReasonProvider(input: ReasonProviderSelectionInput): Reaso
       };
     }
 
+    // A custom base URL only ever receives the workspace's own key; the
+    // install's environment key is used for standard addresses only.
+    if (isCustomAiProviderAddress(route.provider, route.baseUrl)) {
+      const hasOrgKey = Boolean(orgApiKeys[route.provider]?.trim());
+      const label = route.provider === 'openai' ? 'OpenAI' : route.provider === 'openrouter' ? 'OpenRouter' : 'Anthropic';
+      return {
+        ready: hasOrgKey,
+        provider: route.provider,
+        model: route.model,
+        source: 'org_route',
+        reason: hasOrgKey ? undefined : `This ${label} route uses a custom address, so it needs a workspace API key. Add one in Settings → AI.`,
+      };
+    }
+
     const hasKey = Boolean(orgApiKeys[route.provider]?.trim() || envApiKeys[route.provider]?.trim());
     return {
       ready: hasKey,
@@ -293,7 +307,9 @@ export function resolveReasonProviderFromConfig(cfg: OrgAIConfigRuntime | null):
   const model = selected.model;
 
   let apiKey = apiKeys[provider]?.trim() ?? '';
-  if (!apiKey) {
+  // A route with a custom base URL uses the workspace key only (empty when unset).
+  const customRouteAddress = Boolean(route && route.provider === provider && isCustomAiProviderAddress(provider, route.baseUrl));
+  if (!apiKey && !customRouteAddress) {
     switch (provider) {
       case 'anthropic':
         apiKey = env.ANTHROPIC_API_KEY?.trim() || '';
@@ -310,7 +326,10 @@ export function resolveReasonProviderFromConfig(cfg: OrgAIConfigRuntime | null):
     }
   }
 
-  let baseUrl = route?.baseUrl;
+  let baseUrl = typeof route?.baseUrl === 'string' ? route.baseUrl.trim() || undefined : route?.baseUrl;
+  if (baseUrl !== undefined && typeof baseUrl !== 'string') {
+    return { provider: 'anthropic', model: HARDCODED_DEFAULTS.reason, apiKey: '', baseUrl: undefined };
+  }
   if (provider === 'openai' && !baseUrl) baseUrl = OPENAI_BASE_URL;
   if (provider === 'openrouter' && !baseUrl) baseUrl = OPENROUTER_BASE_URL;
   if (provider === 'ollama' && !baseUrl) baseUrl = ollamaUrl || environmentAiAddress(env.OLLAMA_URL);

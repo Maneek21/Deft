@@ -14,15 +14,18 @@ import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-action
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
+import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
+import { chatDraftKey } from '@/lib/chat-drafts';
 import { X, Smile, ArrowLeft, FileText } from 'lucide-react';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer } from './rich-composer';
 import { UploadProgress, useFileUpload } from './file-upload';
-import { ProtectedDownload } from './protected-file';
+import { ProtectedDownload, ProtectedImage } from './protected-file';
+import { Lightbox } from './lightbox';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
@@ -97,7 +100,9 @@ function formatAttachmentSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function ThreadMessageFiles({ files }: { files?: FileAttachment[] }) {
+function ThreadMessageFiles({ files, onImageClick, onImageRevoked }: {
+  files?: FileAttachment[]; onImageClick: (src: string) => void; onImageRevoked: (src: string) => void;
+}) {
   if (!files?.length) return null;
   const uniqueFiles = Array.from(files.reduce((byId, file) => {
     if (!byId.has(file.id)) byId.set(file.id, file);
@@ -105,7 +110,16 @@ function ThreadMessageFiles({ files }: { files?: FileAttachment[] }) {
   }, new Map<string, FileAttachment>()).values());
   return (
     <div className="flex flex-wrap gap-2 mt-2">
-      {uniqueFiles.map((file) => (
+      {uniqueFiles.map((file) => file.type.startsWith('image/') ? (
+        <ProtectedImage
+          key={file.id}
+          file={file}
+          onOpen={onImageClick}
+          onRevoke={onImageRevoked}
+          buttonClassName="rounded-lg overflow-hidden"
+          className="max-w-full max-h-[300px] object-cover"
+        />
+      ) : (
         <ProtectedDownload
           key={file.id}
           file={file}
@@ -260,11 +274,16 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
   // Committed space only: events and reads use it, never a render not yet committed.
   const spaceIdRef = useRef(spaceId);
   useEffect(() => { spaceIdRef.current = spaceId; }, [spaceId]);
-  const { user, sessionCacheScope } = useAuth();
+  const { user, org, sessionCacheScope } = useAuth();
   const { orgMembers } = useChatContext();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
+  // An open picture belongs to its thread: another thread never shows it.
+  const [lightbox, setLightbox] = useState<{ threadId: string; src: string } | null>(null);
+  const lightboxSrc = lightbox?.threadId === messageId ? lightbox.src : null;
+  // Leaving a thread closes its picture, so coming back never reopens it.
+  useEffect(() => { setLightbox(null); }, [messageId]);
   const [loading, setLoading] = useState(true);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const repliesEndRef = useRef<HTMLDivElement>(null);
@@ -508,6 +527,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
         if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         const fetched: Message[] = data.replies || data.messages || [];
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
+        // Replies sent while the socket was down: the live reader learns how far the screen now goes.
+        const newestReply = newestShown(fetched, { replies: true });
+        if (newestReply) announceShown(window, { kind: 'thread', key: messageId, messageId: newestReply.id, createdAt: newestReply.createdAt });
         const readSpaceId = spaceIdRef.current;
         setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
         setLoadError(false);
@@ -540,14 +562,49 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
     };
   }, [messageId, pendingBySpaceKey, scrollToBottom, failLatestRead, applyLive]);
 
-  // Escape to close
+  // An open thread is read as replies arrive while the person is at it, so a
+  // delayed phone alert for one of them is not sent as well
+  // (lib/chat-read-while-open.ts).
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    const reader = createLiveReader((parentId, through) => {
+      void api.post(`/api/messages/${parentId}/thread-read`, { through }).catch(() => {});
+    }, () => document, () => messageId);
+    const onReply = (msg: { id?: string; parent_id?: string | null; user_id?: string; created_at?: string }) => {
+      if (msg.id && msg.parent_id === messageId && msg.user_id !== user?.id) reader.arrived(messageId, msg.id, msg.created_at);
+    };
+    const onShown = (event: Event) => {
+      const shown = shownFor(event, 'thread');
+      if (shown && shown.key === messageId) reader.arrived(messageId, shown.messageId, shown.createdAt);
+    };
+    const onReturn = () => reader.returned();
+    const personActed = createActivityFilter();
+    const onActivity = (event: Event) => { if (personActed(event as PointerEvent)) reader.interacted(); };
+    socket.on('message:new', onReply);
+    window.addEventListener(CHAT_SHOWN_EVENT, onShown);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    for (const event of ACTIVITY_EVENTS) window.addEventListener(event, onActivity, { capture: true, passive: true });
+    return () => {
+      socket.off('message:new', onReply);
+      window.removeEventListener(CHAT_SHOWN_EVENT, onShown);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, onActivity, { capture: true });
+      reader.dispose();
+    };
+  }, [messageId, user?.id]);
+
+  // Escape to close; an open picture closes first.
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') closeThread();
+      if (e.key === 'Escape' && !lightboxSrc) closeThread();
     }
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
-  }, [closeThread]);
+  }, [closeThread, lightboxSrc]);
 
   const handleRichSend = async (html: string, _text: string) => {
     const requestMessageId = messageId;
@@ -692,7 +749,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
                 )}
               </div>
 
-              <ThreadMessageFiles files={messageFiles} />
+              <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })}
+                // A picture that leaves the thread (its reply deleted or edited) closes its preview.
+                onImageRevoked={(src) => setLightbox((open) => (open?.src === src ? null : open))} />
 
               <MessageDocuments metadata={msg.metadata} sessionScope={sessionCacheScope} text={msg.content}
                 author={messageAuthor(msg, orgMembers)} selfId={user?.id ?? null}
@@ -868,6 +927,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
         <RichComposer
           key={messageId}
+          draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
           placeholder="Reply..."
           onSend={handleRichSend}
           pendingFiles={pendingFiles}
@@ -903,6 +963,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
           {noteToast}
         </div>
       )}
+      {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightbox(null)} />}
     </div>
   );
 }

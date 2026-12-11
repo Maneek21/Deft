@@ -21,6 +21,7 @@ import { CapabilityProviderDiscoverySnapshotSchema } from '@deft/shared';
 import type { ModuleActor, ModuleSummary } from '@deft/shared/modules';
 import { db } from './db.js';
 import { canonicalMcpToolName, isMcpToolEnabled } from './mcp-tool-identity.js';
+import { isAgentToolDisabled } from './agent-tool-policy.js';
 
 const MAX_DISCOVERED_APPS = 25;
 
@@ -58,9 +59,7 @@ export function appDiscoveryActorCanUseBinding(
     && !employee.unhealthy
     && employee.membership_active
     && (employee.mcp_connection_ids ?? []).includes(binding.mcp_connection_id)
-    && !(employee.disabled_tools ?? []).some(
-      (toolName) => canonicalMcpToolName(toolName) === binding.operation_name,
-    )
+    && !isAgentToolDisabled(employee.disabled_tools, binding.operation_name, {}, { source: 'external' })
     && (binding.risk_class === 'read' || employee.daily_action_count < employee.max_daily_actions),
   );
 }

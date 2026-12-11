@@ -4,9 +4,11 @@
 // tabs and the channel's actions.
 // - On a desktop (md and up) it is one row, as before: the name, the topic, the
 //   tabs, then pins, members, mute, the huddle slot, Catch Up and Knowledge.
-// - On a phone nothing may clip. The first row is the name and three 44 px
-//   icon actions: Catch up, Knowledge and "More" (a menu with Members and
-//   Mute). The Chat and Docs tabs take their own row under the name.
+// - On a phone nothing may clip. One row: the name and three 44 px icon
+//   actions: Catch up, Knowledge and "More". More holds the views first (Chat
+//   and Docs, the current one checked), then Members and Mute; there is no tab
+//   row. While Docs is open a small "Docs" chip follows the name, and tapping it
+//   goes back to Chat.
 // The pins, members and mute pills sit in a wrapper that hides on a phone: a
 // `.deft-pill` sets its own display (globals.css, outside the Tailwind layers),
 // so `hidden` on the pill itself never hid it.
@@ -30,7 +32,8 @@ export type SpaceChatHeaderProps = {
   activeTab: ChatTab;
   onTab: (tab: ChatTab) => void;
   pinCount: number;
-  memberCount: number;
+  /** The space's own member count; null while it loads, so no stale or 0 count shows. */
+  memberCount: number | null;
   onMembers: () => void;
   isMuted: boolean;
   onToggleMute: () => void;
@@ -50,7 +53,7 @@ export function SpaceChatHeader({
   const [moreOpen, setMoreOpen] = useState(false);
   return (
     <>
-      {/* Row 1: channel name + topic + tabs (desktop) + actions. On a phone the tabs wrap to their own row. */}
+      {/* Row 1: channel name + topic + tabs (desktop) + actions. On a phone the views are in More. */}
       <div data-chat-header="" className="relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:h-[48px] md:flex-nowrap md:py-0">
         {!isDm && <Hash size={15} strokeWidth={1.5} className="flex-shrink-0" style={{ color: 'var(--on-surface-variant)' }} />}
         {/* The name takes what is left of the first row on a phone, and its own width on a desktop. */}
@@ -67,6 +70,23 @@ export function SpaceChatHeader({
               {name}
             </h2>
           )}
+          {/* Phone, in Docs: the chip that goes back to Chat. A wrapper hides it on a desktop (a .deft-pill sets its own
+              display). */}
+          {activeTab === 'docs' && (
+            <span className="ml-1.5 flex flex-shrink-0 md:hidden">
+              <button
+                type="button"
+                onClick={() => onTab('chat')}
+                aria-label="Back to chat"
+                title="Back to chat"
+                data-docs-chip=""
+                className="deft-pill"
+                style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}
+              >
+                Docs
+              </button>
+            </span>
+          )}
         </div>
 
         {/* Topic (truncated) */}
@@ -81,9 +101,9 @@ export function SpaceChatHeader({
           </div>
         )}
 
-        {/* Chat and Docs tabs (F13): inline on a desktop, their own row under the name on a phone. */}
+        {/* Chat and Docs tabs (F13): inline on a desktop; on a phone they are in "More". */}
         <div role="tablist" aria-label="Chat and documents" data-chat-tabs=""
-          className="order-last flex w-full flex-shrink-0 items-center gap-1.5 pb-1 md:order-none md:w-auto md:pb-0">
+          className="hidden flex-shrink-0 items-center gap-1.5 md:flex">
           {(['chat', 'docs'] as const).map((tab) => (
             <button
               key={tab}
@@ -123,7 +143,7 @@ export function SpaceChatHeader({
             title="View members"
           >
             <Users size={13} strokeWidth={1.5} />
-            <span>{memberCount}</span>
+            <span className="min-w-[1ch]">{memberCount ?? ''}</span>
           </button>
 
           {/* Mute toggle */}
@@ -167,7 +187,7 @@ export function SpaceChatHeader({
             <BookOpen size={14} strokeWidth={1.5} />
           </button>
 
-          {/* More (phone only): members and mute */}
+          {/* More (phone only): the views, then members and mute */}
           <div className="md:hidden">
             <button
               ref={moreRef}
@@ -187,7 +207,9 @@ export function SpaceChatHeader({
               anchorRef={moreRef}
               ariaLabel="Channel actions"
               items={[
-                { label: `Members (${memberCount})`, icon: <Users size={14} strokeWidth={1.5} />, onSelect: onMembers },
+                { label: 'Chat', checked: activeTab === 'chat', onSelect: () => onTab('chat') },
+                { label: 'Docs', checked: activeTab === 'docs', onSelect: () => onTab('docs') },
+                { label: memberCount === null ? 'Members' : `Members (${memberCount})`, icon: <Users size={14} strokeWidth={1.5} />, onSelect: onMembers, separatorBefore: true },
                 {
                   label: isMuted ? 'Unmute channel' : 'Mute channel',
                   icon: isMuted ? <Bell size={14} strokeWidth={1.5} /> : <BellOff size={14} strokeWidth={1.5} />,
