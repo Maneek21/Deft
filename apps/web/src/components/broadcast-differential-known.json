@@ -1,0 +1,212 @@
+[
+  {
+    "input": "x<pre> @all",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "A raw pre, code, script, style or textarea tag inside a paragraph: the API hides what follows it, as rich text does; the web leaves the tag out and shows the text.",
+    "covers": "<(?:pre|code|script|style|textarea)(?:\\s[^<>]*)?>[^@]{0,3}{H}",
+    "api": "quieter"
+  },
+  {
+    "input": "_[@all<pre>]()",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A raw tag inside a link's or image's text, after the handle: the API does not read the brackets as a link; the web does.",
+    "covers": "\\[{H}<[a-z][a-z0-9-]*>[^\\]\\n]*\\]\\(",
+    "api": "louder"
+  },
+  {
+    "input": "@all<pre>``r``",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A raw pre, code, script, style or textarea tag right after the handle: the API hides the marks that follow it; the web reads them.",
+    "covers": "{H}[^\\s<]{0,2}<(?:pre|code|script|style|textarea)>",
+    "api": "louder"
+  },
+  {
+    "input": "_@all<pre>_",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "A raw pre tag right after the handle, before an emphasis mark: the API hides the mark that would end the emphasis; the web reads it.",
+    "covers": "[*_]{H}<(?:pre|code|script|style|textarea)>[*_]",
+    "api": "quieter"
+  },
+  {
+    "input": "@<e>all",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "A raw tag inside a word: the API ends a run of text at the tag; the web leaves the tag out and joins the word.",
+    "covers": "(?:@|&#0*64;|&#x0*40;|&commat;)(?:<[a-z][a-z0-9-]*>here|h<[a-z][a-z0-9-]*>ere|he<[a-z][a-z0-9-]*>re|her<[a-z][a-z0-9-]*>e|<[a-z][a-z0-9-]*>all|a<[a-z][a-z0-9-]*>ll|al<[a-z][a-z0-9-]*>l|<[a-z][a-z0-9-]*>channel|c<[a-z][a-z0-9-]*>hannel|ch<[a-z][a-z0-9-]*>annel|cha<[a-z][a-z0-9-]*>nnel|chan<[a-z][a-z0-9-]*>nel|chann<[a-z][a-z0-9-]*>el|channe<[a-z][a-z0-9-]*>l)(?![a-z])",
+    "api": "quieter"
+  },
+  {
+    "input": "</pre>\n@all",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A line that starts with a closing tag or CDATA opens an HTML block on the web, which hides the next line; the API reads that line.",
+    "covers": "^(?:</[a-z][a-z0-9-]*>|<!\\[CDATA\\[[^\\n]*)\\n[^\\n]*{H}",
+    "api": "louder"
+  },
+  {
+    "input": ",<?@channel>a",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A handle inside an unfinished processing instruction that the web links as an address: the API reads the handle.",
+    "covers": "<\\?{H}",
+    "api": "louder"
+  },
+  {
+    "input": "@here<ps:>",
+    "mirror": {
+      "here": true,
+      "all": false
+    },
+    "reason": "A link the web will not open, next to or around the handle: the web shows only its text, with no break around it; the API ends a run of text at the link.",
+    "covers": "{H}(?:[*_\\]()]{0,4}|<!-->)<(?!(?:https?|mailto):)[a-z][a-z0-9+.-]{1,31}:[^\\s<>]*>|<(?!(?:https?|mailto):)[a-z][a-z0-9+.-]{1,31}:[^\\s<>]*>_?{H}|<(?!(?:https?|mailto):)[a-z][a-z0-9+.-]{1,31}:[^\\s<>]*{H}[^\\s<>]*>",
+    "api": "louder"
+  },
+  {
+    "input": "@<here:>",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "A link the web will not open whose text completes a handle: the web shows the text joined to the @; the API ends a run of text at the link.",
+    "covers": "@<(?:here|all|channel):[^\\s<>]*>",
+    "api": "quieter"
+  },
+  {
+    "input": "@here<x@v>",
+    "mirror": {
+      "here": true,
+      "all": false
+    },
+    "reason": "An address in angle brackets, next to or around the handle: the web links it, the API reads the brackets as a tag.",
+    "covers": "{H}<[^\\s<>@]*@[^\\s<>]*>|<[^\\s<>@]*@[^\\s<>]*>{H}|<[^\\s<>@]*{H}>",
+    "api": "louder"
+  },
+  {
+    "input": "*<r*@all>",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "An address in angle brackets whose domain is a handle, after emphasis marks: the web links it and the marks stay text; the API reads the brackets as a tag and pairs the marks.",
+    "covers": "[*_]<[^\\s<>@]*{H}>",
+    "api": "quieter"
+  },
+  {
+    "input": "@all.@.L",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A bare address with a dot beside its @: the web's address finder links it, the API's does not.",
+    "covers": "{H}\\.@\\.|_@\\.[a-z][^_@]{0,2}_?{H}",
+    "api": "louder"
+  },
+  {
+    "input": "_@all _@.L@_",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "A bare address with a dot beside its @ that holds the closing emphasis mark: the web links it, so the mark stays text; the API pairs the marks."
+  },
+  {
+    "input": "http://l``>@all``",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "A handle inside, right after or right before a bare web address: what the web's address finder keeps as written there (references, backslashes, brackets, emphasis and code marks) differs from the API's reading. Here the web keeps the code marks as text, so the handle shows; the API reads code.",
+    "covers": "(?:https?://|www\\.)[^\\s<]*{H}|{H}[~*_]?(?:https?://|www\\.)",
+    "api": "quieter"
+  },
+  {
+    "input": "_@all http://b/_@",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A bare web address that holds the closing emphasis mark: the web keeps the mark inside the address, the API pairs it with the opener before the handle."
+  },
+  {
+    "input": "[^1]:)@here",
+    "mirror": {
+      "here": true,
+      "all": false
+    },
+    "reason": "A footnote definition the web does not show (no space after its colon, or a handle as its label): the API reads its text.",
+    "covers": "\\[\\^[^\\]\\n]*\\]:[^\\n]{0,3}{H}|{H}\\[\\^[^\\]\\n]*\\]\\n\\[\\^[^\\]\\n]*\\]:|\\[\\^{H}\\]:",
+    "api": "louder"
+  },
+  {
+    "input": "[^1]:\n@all",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "A line that holds only a footnote label and colon: the web and the API end the paragraph or code span around it differently.",
+    "covers": "\\[\\^[^\\]\\n]*\\]:\\n[^\\n@]{0,2}{H}|{H}\\n\\[\\^[^\\]\\n]*\\]:",
+    "api": "quieter"
+  },
+  {
+    "input": "~ @here*p;~*~",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "Strikethrough and emphasis marks that cross around the handle: the web pairs whichever kind comes first in the paragraph first, the API pairs both kinds in one list.",
+    "covers": "~[*_~]*{H}[^\\n]{0,2}~|{H}[*_][^\\n]{0,4}~[*_]~|[*_]~[*_]~{H}",
+    "api": "quieter"
+  },
+  {
+    "input": "s~_~_@all~",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "Strikethrough and emphasis marks that cross around the handle: the web pairs whichever kind comes first in the paragraph first, the API pairs both kinds in one list.",
+    "covers": "~[*_~]*{H}[^\\n]{0,2}~|{H}[*_][^\\n]{0,4}~[*_]~|[*_]~[*_]~{H}",
+    "api": "louder"
+  },
+  {
+    "input": "    x\n> -\n    @all",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "After indented code, a line that opens a container: the API and the web differ on whether a later indented line continues a paragraph or starts code."
+  },
+  {
+    "input": "    x\n-\n===\n    @all",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "After indented code, a line that opens a container: the API and the web differ on whether a later indented line continues a paragraph or starts code."
+  },
+  {
+    "input": "    x\n> 2)\n> |-|\n      @all",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "After indented code, a line that opens a container: the API and the web differ on whether a later indented line continues a paragraph or starts code."
+  }
+]

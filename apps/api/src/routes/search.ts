@@ -18,6 +18,95 @@ import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords }
 
 export const searchRoutes = new Hono();
 
+/** Messages listed in the first page of GET /api/search, before "Show more". */
+export const MESSAGE_SEARCH_FIRST_PAGE = 10;
+/** One page of GET /api/search/messages: `limit` defaults to this... */
+export const MESSAGE_SEARCH_PAGE_DEFAULT = 20;
+/** ...and may be at most this. */
+export const MESSAGE_SEARCH_PAGE_MAX = 50;
+
+type MessageSearchUser = { id: string; org_id: string };
+type MessageSearchFilters = { authorId?: string; spaceId?: string; dateFrom?: string; dateTo?: string };
+/** Where the next page starts: the last row's time (to the microsecond, as Postgres keeps it) and id. */
+type MessageCursor = { at: string; id: string };
+
+const CURSOR_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}$/;
+
+/** The cursor a client sends back for the next page: opaque base64url JSON. */
+export function encodeMessageCursor(cursor: MessageCursor): string {
+  return Buffer.from(JSON.stringify([cursor.at, cursor.id]), 'utf8').toString('base64url');
+}
+
+/** The cursor in `raw`, or null when it isn't one this route made. */
+export function decodeMessageCursor(raw: string): MessageCursor | null {
+  if (raw.length > 512) return null;
+  try {
+    const value: unknown = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if (!Array.isArray(value) || value.length !== 2) return null;
+    const [at, id] = value;
+    if (typeof at !== 'string' || !CURSOR_AT.test(at)) return null;
+    // A real calendar time: Date rolls 2026-02-30 over to 2 March, so the round trip must match.
+    const asDate = new Date(`${at.slice(0, 23)}Z`);
+    if (Number.isNaN(asDate.getTime()) || asDate.toISOString().slice(0, 23) !== at.slice(0, 23)) return null;
+    // Postgres has no year 0.
+    if (asDate.getUTCFullYear() < 1) return null;
+    // Postgres text can't hold NUL; no id has control characters.
+    if (typeof id !== 'string' || id.length < 1 || id.length > 200 || /[\u0000-\u001f]/.test(id)) return null;
+    return { at, id };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The messages group of search, one page at a time, newest first (ties by id):
+ * messages of the caller's org whose text contains `q`, never a deleted one,
+ * only in a space the caller may read (a space they are in, or a public space
+ * a member of the workspace, never a guest, may read before joining: the same
+ * rule as the spaces group). Optional filters: author, space, dates. With a
+ * cursor, the page starts after that row. Fetches one row more than `limit`
+ * to tell whether another page follows.
+ */
+export async function searchMessagesPage(i: {
+  user: MessageSearchUser; q: string; filters?: MessageSearchFilters; cursor?: MessageCursor | null; limit: number;
+}): Promise<{ messages: Array<{ id: string; content: string; user_name: string; space_id: string; space_name: string; created_at: Date }>; next_cursor: string | null }> {
+  const { user, q, filters = {}, cursor, limit } = i;
+  const readableSpace = or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(user.id));
+  const conditions: any[] = [
+    eq(messages.org_id, user.org_id),
+    eq(messages.is_deleted, false),
+    ilike(messages.content, `%${escapeSearchLike(q)}%`),
+  ];
+  if (filters.authorId) conditions.push(eq(messages.user_id, filters.authorId));
+  if (filters.spaceId) conditions.push(eq(messages.space_id, filters.spaceId));
+  if (filters.dateFrom) conditions.push(gte(messages.created_at, new Date(filters.dateFrom)));
+  if (filters.dateTo) conditions.push(lte(messages.created_at, new Date(filters.dateTo)));
+  if (cursor) conditions.push(sql`(${messages.created_at}, ${messages.id}) < (${cursor.at}::timestamp, ${cursor.id})`);
+
+  const rows = await db.select({
+    id: messages.id, content: messages.content,
+    user_name: users.name, space_id: messages.space_id,
+    space_name: spaces.name,
+    created_at: messages.created_at,
+    cursor_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
+  })
+    .from(messages)
+    .innerJoin(users, eq(messages.user_id, users.id))
+    .innerJoin(spaces, eq(messages.space_id, spaces.id))
+    .leftJoin(spaceMembers, and(
+      eq(messages.space_id, spaceMembers.space_id),
+      eq(spaceMembers.user_id, user.id),
+    ))
+    .where(and(...conditions, readableSpace))
+    .orderBy(desc(messages.created_at), desc(messages.id))
+    .limit(limit + 1);
+
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  const next_cursor = rows.length > limit && last ? encodeMessageCursor({ at: last.cursor_at, id: last.id }) : null;
+  return { messages: page.map(({ cursor_at: _cursor, ...row }) => row), next_cursor };
+}
+
 /**
  * The documents group of GET /api/search (a temporary group until H2's
  * search, F15), which the command palette lists: the documents `userId` can
@@ -55,6 +144,52 @@ export function searchRouteDocumentsQuery(i: { orgId: string; userId: string; q:
     .limit(i.limit ?? 8);
 }
 
+function messageFilters(c: { req: { query: (name: string) => string | undefined } }): MessageSearchFilters {
+  return {
+    authorId: c.req.query('author_id') || undefined,
+    spaceId: c.req.query('space_id') || undefined,
+    dateFrom: c.req.query('date_from') || undefined,
+    dateTo: c.req.query('date_to') || undefined,
+  };
+}
+
+const badMessageDates = (c: { req: { query: (name: string) => string | undefined } }) => {
+  const dateFrom = c.req.query('date_from');
+  const dateTo = c.req.query('date_to');
+  return (dateFrom && Number.isNaN(Date.parse(dateFrom))) || (dateTo && Number.isNaN(Date.parse(dateTo)));
+};
+
+// GET /api/search/messages?q=&cursor=&limit= — more of the messages group: the page after `cursor`
+// (GET /api/search's messages_next_cursor, or this route's next_cursor), `limit` messages (default
+// MESSAGE_SEARCH_PAGE_DEFAULT, at most MESSAGE_SEARCH_PAGE_MAX), with the same rules and filters.
+searchRoutes.get('/messages', async (c) => {
+  try {
+    const user = c.get('user');
+    const q = c.req.query('q') || '';
+    if (q.length < 1) return c.json({ messages: [], next_cursor: null });
+    // Postgres text can't hold NUL.
+    if (q.includes('\u0000')) return c.json({ error: 'q is not valid', code: 'VALIDATION_ERROR' }, 400);
+    if (badMessageDates(c)) {
+      return c.json({ error: 'date_from and date_to must be dates', code: 'VALIDATION_ERROR' }, 400);
+    }
+    const rawLimit = c.req.query('limit');
+    let limit = MESSAGE_SEARCH_PAGE_DEFAULT;
+    if (rawLimit !== undefined) {
+      if (!/^\d{1,3}$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > MESSAGE_SEARCH_PAGE_MAX) {
+        return c.json({ error: `limit must be a whole number from 1 to ${MESSAGE_SEARCH_PAGE_MAX}`, code: 'VALIDATION_ERROR' }, 400);
+      }
+      limit = Number(rawLimit);
+    }
+    const rawCursor = c.req.query('cursor');
+    const cursor = rawCursor ? decodeMessageCursor(rawCursor) : null;
+    if (rawCursor && !cursor) return c.json({ error: 'cursor is not valid', code: 'VALIDATION_ERROR' }, 400);
+    return c.json(await searchMessagesPage({ user, q, filters: messageFilters(c), cursor, limit }));
+  } catch (err) {
+    console.error('Message search error:');
+    return c.json({ error: 'Search failed', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
 // GET /api/search?q=query — search across all types
 searchRoutes.get('/', async (c) => {
   try {
@@ -67,13 +202,14 @@ searchRoutes.get('/', async (c) => {
         wiki: [], privateNotes: [], decisions: [], modules: [],
       });
     }
+    // Postgres text can't hold NUL.
+    if (q.includes('\u0000')) return c.json({ error: 'q is not valid', code: 'VALIDATION_ERROR' }, 400);
 
-    const pattern = `%${q}%`;
+    // `%`, `_` and `\` in q match themselves (lib/search-like.ts).
+    const pattern = `%${escapeSearchLike(q)}%`;
 
     // Message date filters must be dates; anything else is the caller's error.
-    const dateFrom = c.req.query('date_from');
-    const dateTo = c.req.query('date_to');
-    if ((dateFrom && Number.isNaN(Date.parse(dateFrom))) || (dateTo && Number.isNaN(Date.parse(dateTo)))) {
+    if (badMessageDates(c)) {
       return c.json({ error: 'date_from and date_to must be dates', code: 'VALIDATION_ERROR' }, 400);
     }
 
@@ -148,43 +284,18 @@ searchRoutes.get('/', async (c) => {
       .limit(5);
     const peopleResults = peopleRows.map((person) => ({ ...person, email: emailFor(viewer, person.id, person.email) }));
 
-    // Search messages (with optional filters: author_id, space_id, date_from, date_to)
-    const authorId = c.req.query('author_id');
-    const spaceFilter = c.req.query('space_id');
-
-    const msgConditions: any[] = [
-      eq(messages.org_id, user.org_id),
-      eq(messages.is_deleted, false),
-      ilike(messages.content, pattern),
-    ];
-    if (authorId) msgConditions.push(eq(messages.user_id, authorId));
-    if (spaceFilter) msgConditions.push(eq(messages.space_id, spaceFilter));
-    if (dateFrom) msgConditions.push(gte(messages.created_at, new Date(dateFrom)));
-    if (dateTo) msgConditions.push(lte(messages.created_at, new Date(dateTo)));
-
-    const messageResults = await db.select({
-      id: messages.id, content: messages.content,
-      user_name: users.name, space_id: messages.space_id,
-      space_name: spaces.name,
-      created_at: messages.created_at,
-    })
-      .from(messages)
-      .innerJoin(users, eq(messages.user_id, users.id))
-      .innerJoin(spaces, eq(messages.space_id, spaces.id))
-      .leftJoin(spaceMembers, and(
-        eq(messages.space_id, spaceMembers.space_id),
-        eq(spaceMembers.user_id, user.id),
-      ))
-      .where(and(...msgConditions, readableSpace))
-      .orderBy(desc(messages.created_at))
-      .limit(10);
+    // Search messages (with optional filters: author_id, space_id, date_from, date_to): the first page;
+    // GET /api/search/messages?cursor=messages_next_cursor lists the rest.
+    const messagePage = await searchMessagesPage({
+      user, q, filters: messageFilters(c), limit: MESSAGE_SEARCH_FIRST_PAGE,
+    });
 
     // Search tags (by name, only if query starts with # or matches tag names)
     const tagQuery = q.startsWith('#') ? q.slice(1) : q;
     const tagResults = await db.select({
       id: tags.id, name: tags.name, color: tags.color,
     }).from(tags)
-      .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${tagQuery}%`)))
+      .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${escapeSearchLike(tagQuery)}%`)))
       .limit(5);
 
     // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for
@@ -263,7 +374,8 @@ searchRoutes.get('/', async (c) => {
       spaces: spaceResults,
       tasks: taskResults,
       people: peopleResults,
-      messages: messageResults,
+      messages: messagePage.messages,
+      messages_next_cursor: messagePage.next_cursor,
       tags: tagResults,
       documents: documentResults.map((row) => ({ ...row, url: `/d/${row.id}` })),
       notes: [],

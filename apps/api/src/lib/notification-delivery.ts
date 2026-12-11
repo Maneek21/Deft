@@ -4,6 +4,7 @@ import { db } from './db.js';
 import { nativeNotificationAccessSql } from './native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from './reply-notification-text.js';
 import { withoutHiddenRequesters } from './access-request-notice-people.js';
+import { withMentionNames } from './mention-preview-text.js';
 import { emitToUser } from '../socket.js';
 
 type NotificationTarget = { id: string; org_id: string; user_id: string };
@@ -18,7 +19,8 @@ export async function emitVisibleNotifications(targets: NotificationTarget[]): P
   ));
   let sent = 0;
   // Owner review (c): a request's requester only for a recipient who can see them.
-  for (const current of await withoutHiddenRequesters(visible)) {
+  // A body's mentions are named for its own recipient, never sent as tokens.
+  for (const current of await withMentionNames(await withoutHiddenRequesters(visible))) {
     const target = expected.get(current.id);
     if (target?.org_id !== current.org_id || target.user_id !== current.user_id) continue;
     emitToUser(current.org_id, current.user_id, 'notification:new', withoutUnverifiableReplyText(current));

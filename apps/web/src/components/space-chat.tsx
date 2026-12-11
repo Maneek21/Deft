@@ -632,7 +632,13 @@ export function SpaceChat({
   const [recapSummary, setRecapSummary] = useState<string | null>(null);
   const [recapLoading, setRecapLoading] = useState(false);
   const [showScheduled, setShowScheduled] = useState(false);
-  const [clipRecording, setClipRecording] = useState(false);
+  // The chat a voice message is being recorded in. Opening another chat closes
+  // the recorder, which sends nothing: a clip is never posted to a chat it was
+  // not recorded in.
+  const [clipRecordingSpace, setClipRecordingSpace] = useState<string | null>(null);
+  if (clipRecordingSpace !== null && clipRecordingSpace !== spaceId) setClipRecordingSpace(null);
+  const clipRecording = clipRecordingSpace !== null;
+  const setClipRecording = (on: boolean) => setClipRecordingSpace(on ? spaceId : null);
   const { uploadFile, uploadFiles, uploading, progress, error: uploadError, setError: setUploadError } = useFileUpload();
   const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(new Set());
   // The count belongs to the space it was read for; none is shown until then.
@@ -2587,7 +2593,7 @@ export function SpaceChat({
               case 'unmute': {
                 const space = spaceId;
                 const response = await queueLevelSave(space, () => api.patch(`/api/spaces/${space}/mute`, { muted: false }), () => {
-                  // As the server does: unmuting keeps Direct mentions only, and a muted level goes back to all.
+                  // As the server does: unmuting keeps Mentions only, and a muted level goes back to all.
                   const level = confirmed.current.get(space)?.level;
                   confirmed.current.set(space, { level: !level || level === 'nothing' ? 'all' : level, muted: false });
                 });

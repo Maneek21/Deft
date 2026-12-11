@@ -12,11 +12,28 @@
  * Names are looked up when the preview is read, so a rename or a lost access
  * shows at once and nothing is stored.
  */
-import { cutsCharacterInHalf, nativeMentionKey, nativeMentionTextRefs, nativeMentionTokensToText, type NativeMentionRef } from '@deft/shared';
+import { nativeMentionKey, nativeMentionTextRefs, nativeMentionTokensToText, wholeCharacterEnd, type NativeMentionRef } from '@deft/shared';
 
 export type MentionPreviewReader = { orgId: string; userId: string };
 export type MentionLabelResolver = (reader: MentionPreviewReader, refs: NativeMentionRef[]) =>
   Promise<Array<{ ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string }>>;
+
+/**
+ * How a text is shown once named:
+ * - `html`: the text is HTML text (a notification's body), and each name is
+ *   written escaped, so it reads as the name when read as HTML once;
+ * - `limit`: at most this many characters as shown, names included, cut on
+ *   whole names and whole characters, ending in "…" when cut.
+ */
+export type NamedTextShape = { html?: boolean; limit?: number };
+
+/** A mention's Inbox text: at most this many characters as shown, its names included. */
+export const MENTION_BODY_MAX_CHARS = 200;
+
+/** A notification's body (HTML), and a mention's at most MENTION_BODY_MAX_CHARS. */
+export function notificationBodyShape(isMention: boolean): NamedTextShape {
+  return isMention ? { html: true, limit: MENTION_BODY_MAX_CHARS } : { html: true };
+}
 
 /** The most references named for one reader in one call; the rest show their kind. */
 export const MENTION_PREVIEW_REF_LIMIT = 200;
@@ -66,18 +83,29 @@ async function mentionLabels(
   return labels;
 }
 
+function namedText(text: string, label: (ref: NativeMentionRef) => string | undefined, shape: NamedTextShape = {}): string {
+  const options = { html: shape.html === true };
+  const whole = nativeMentionTokensToText(text, label, undefined, options);
+  if (shape.limit === undefined) return whole;
+  if (nativeMentionTokensToText(text, label, shape.limit, options) === whole) return whole;
+  return `${nativeMentionTokensToText(text, label, Math.max(0, shape.limit - 1), options)}…`;
+}
+
 /**
- * `texts` for one reader, each with its mentions named. A lookup that fails
- * leaves the kinds in place of the names; it never fails the read.
+ * `texts` for one reader, each with its mentions named, and shown as `shape`
+ * says (one shape for all, or one per text). A lookup that fails leaves the
+ * kinds in place of the names; it never fails the read.
  */
 export async function mentionPreviewTexts(
   reader: MentionPreviewReader, texts: ReadonlyArray<string | null>, resolve: MentionLabelResolver = liveResolver,
+  shape?: NamedTextShape | ReadonlyArray<NamedTextShape | undefined>,
 ): Promise<Array<string | null>> {
   if (!texts.some(mayHoldToken)) return [...texts];
   const labels = await mentionLabels(reader, texts, resolve);
-  return texts.map((text) => mayHoldToken(text)
-    ? nativeMentionTokensToText(text, (ref) => labels.get(nativeMentionKey(ref)))
-    : text);
+  const label = (ref: NativeMentionRef) => labels.get(nativeMentionKey(ref));
+  const shapeAt = (at: number): NamedTextShape | undefined =>
+    (Array.isArray(shape) ? (shape as ReadonlyArray<NamedTextShape | undefined>)[at] : shape as NamedTextShape | undefined);
+  return texts.map((text, at) => mayHoldToken(text) ? namedText(text, label, shapeAt(at)) : text);
 }
 
 /**
@@ -92,12 +120,12 @@ const PREVIEW_START_FACTOR = 5;
  * two brackets that open one, it would leave a bracket that reads as text,
  * and an "@" typed before it: it stops before them. A token escaped with a
  * backslash is literal text, so its first bracket is kept. It never stops
- * between the two halves of an emoji either.
+ * inside a character either (an emoji, a flag, a keycap).
  */
 function previewStart(text: string, limit: number): string {
   let end = limit * PREVIEW_START_FACTOR;
   if (text.length <= end) return text;
-  if (cutsCharacterInHalf(text, end)) end -= 1;
+  end = wholeCharacterEnd(text, end);
   if (text[end - 1] === '[' && text[end] === '[' && text[end - 2] !== '\\') end -= 1;
   if (text[end - 1] === '@' && text.startsWith('[[', end)) end -= 1;
   return text.slice(0, end);
@@ -126,12 +154,19 @@ export async function mentionPreviewStarts(
   });
 }
 
+/** A mention's row: a native mention's attention item, a mention notification. */
+function isMentionRow(item: { type?: unknown; kind?: unknown; source_type?: unknown }): boolean {
+  return item.source_type === 'native_mention' || item.type === 'mention' || item.kind === 'mention';
+}
+
 /**
  * `items` with the mentions in each body named for that item's own reader
  * (its `user_id` in its `org_id`): one lookup per reader, whatever the number
- * of items. Items with no token are returned as they are.
+ * of items. A body is HTML (notificationBodyShape), so each name is written
+ * escaped, and a mention's body is at most MENTION_BODY_MAX_CHARS as shown,
+ * names included. Items with no token are returned as they are.
  */
-export async function withMentionNames<T extends { org_id: string; user_id: string; body: string | null }>(
+export async function withMentionNames<T extends { org_id: string; user_id: string; body: string | null; type?: unknown; kind?: unknown; source_type?: unknown }>(
   items: readonly T[], resolve: MentionLabelResolver = liveResolver,
 ): Promise<T[]> {
   const readers = new Map<string, { reader: MentionPreviewReader; at: number[] }>();
@@ -144,7 +179,8 @@ export async function withMentionNames<T extends { org_id: string; user_id: stri
   });
   const shown = [...items];
   for (const { reader, at } of readers.values()) {
-    const bodies = await mentionPreviewTexts(reader, at.map((index) => items[index]!.body), resolve);
+    const bodies = await mentionPreviewTexts(reader, at.map((index) => items[index]!.body), resolve,
+      at.map((index) => notificationBodyShape(isMentionRow(items[index]!))));
     at.forEach((index, n) => { shown[index] = { ...items[index]!, body: bodies[n] ?? null }; });
   }
   return shown;
