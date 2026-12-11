@@ -71,6 +71,10 @@ export async function askDefty({ page, state, base, asker, spaceId, question }) 
     await page.locator(`[data-message-id="${q.id}"]`).getByText(/thread repl/i).first().click().catch(() => {});
   }
   await pause(2500); // let the streamed text settle on screen
+  // A refusal to answer in a shared conversation is a reply, not an answer: the check fails on it.
+  if (/ask me in a direct message|send this request in a direct message/i.test(plain(found.reply))) {
+    throw new Error(`Defty declined in the channel: "${plain(found.reply).slice(0, 160)}"`);
+  }
   return found.reply;
 }
 
