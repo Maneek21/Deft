@@ -718,8 +718,10 @@ test('a drive notification that is also a readable mention delivery is listed an
   // A mention of member2 in a message of the team chat, which member2 can read: the delivery stays readable.
   await q(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'a mention')`, [message, fx.orgId, fx.spaces.team, member]);
   try {
-    await q(`INSERT INTO native_reference_states (id, org_id, source_kind, source_id, content_hash) VALUES ($1, $2, 'message', $3, 'hash')`,
-      [state, fx.orgId, message]);
+    // The message still tags member2: its current references name them, as a publication writes them.
+    await q(`INSERT INTO native_reference_states (id, org_id, source_kind, source_id, content_hash, current_refs)
+      VALUES ($1, $2, 'message', $3, 'hash', jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', $4::text)))`,
+      [state, fx.orgId, message, member2]);
     await q(`INSERT INTO native_mention_deliveries (id, org_id, source_state_id, publication_revision, recipient_user_id, actor_user_id, status)
       VALUES ($1, $2, $3, 1, $4, $5, 'delivered')`, [delivery, fx.orgId, state, member2, member]);
     await q(`INSERT INTO notifications (id, org_id, user_id, type, title, metadata)
