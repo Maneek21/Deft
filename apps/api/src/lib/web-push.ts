@@ -125,6 +125,21 @@ function baseDelay(item: AttentionItem) {
   return PUSH_WAIT_MS;
 }
 
+/**
+ * The most browser alerts a person gets in an hour. Past it an alert is
+ * dropped (marked rate_limited); its Inbox item stays.
+ */
+export const PUSH_HOURLY_CAP = 8;
+
+/**
+ * Critical, high-priority and approval alerts are never dropped for the
+ * hourly cap: with alerts leaving after PUSH_WAIT_MS, nearly every alert
+ * counts toward it, and these are the ones a person must not miss.
+ */
+function skipsHourlyCap(item: AttentionItem) {
+  return item.priority === 'critical' || item.priority === 'high' || item.kind === 'approval';
+}
+
 function preferenceAllows(item: AttentionItem, preferences: UserNotificationPreferences) {
   const category = pushCategory(item);
   return preferences.push.enabled && category !== null && preferences.push[category] === true;
@@ -135,6 +150,7 @@ export const webPushPolicy = {
   preferenceAllows,
   pushCategory,
   quietHoursDelay,
+  skipsHourlyCap,
   failureStatus: (attempt: number) => attempt >= PUSH_MAX_ATTEMPTS ? 'failed' as const : 'queued' as const,
 };
 
@@ -522,7 +538,9 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       eq(attentionDeliveries.status, 'sent'),
       gte(attentionDeliveries.sent_at, oneHourAgo),
     ));
-  if ((sameItem || Number(recentDeliveryCount?.sentCount ?? 0) >= 8) && row.item.priority !== 'critical') {
+  // A second alert for the same item within the hour is dropped unless critical; the hourly cap spares skipsHourlyCap.
+  const overCap = !skipsHourlyCap(row.item) && Number(recentDeliveryCount?.sentCount ?? 0) >= PUSH_HOURLY_CAP;
+  if ((sameItem || overCap) && row.item.priority !== 'critical') {
     await db.update(attentionDeliveries).set({ status: 'rate_limited', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'rate_limited' };
   }
