@@ -33,6 +33,13 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
   // chat also end the recorder, by stopping the microphone; those send nothing.
   const sendSecondsRef = useRef<number | null>(null);
   const uploadClipRef = useRef<(blob: Blob, seconds: number) => void>(() => undefined);
+  // Recording starts on mount, so a clip goes to the chat, task or thread it was
+  // recorded in, even if the props change before Send.
+  const targetRef = useRef({ spaceId, contextType, contextId, parentId });
+  // Set once this recorder is closed (Cancel or unmount), so a microphone that
+  // is granted only after that is released at once and nothing is recorded.
+  const closedRef = useRef(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
   const MAX_DURATION = 300; // 5 minutes
 
@@ -45,10 +52,17 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     }
     mediaRecorderRef.current = null;
     analyserRef.current = null;
+    void audioCtxRef.current?.close().catch(() => undefined);
+    audioCtxRef.current = null;
   }, []);
 
   useEffect(() => {
-    return cleanup;
+    // Set again on mount: React's development double mount runs the cleanup once in between.
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+      cleanup();
+    };
   }, [cleanup]);
 
   const startRecording = useCallback(async () => {
@@ -58,10 +72,15 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (closedRef.current) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
       streamRef.current = stream;
 
       // Set up audio analysis for level meter
       const audioCtx = new AudioContext();
+      audioCtxRef.current = audioCtx;
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 256;
@@ -149,11 +168,12 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     try {
       const formData = new FormData();
       formData.append('file', blob, 'clip.webm');
-      formData.append('context_type', contextType);
-      formData.append('context_id', contextId);
-      formData.append('space_id', spaceId);
+      const target = targetRef.current;
+      formData.append('context_type', target.contextType);
+      formData.append('context_id', target.contextId);
+      formData.append('space_id', target.spaceId);
       formData.append('duration', String(seconds));
-      if (parentId) formData.append('parent_id', parentId);
+      if (target.parentId) formData.append('parent_id', target.parentId);
 
       const token = localStorage.getItem('deft-access-token');
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -178,13 +198,14 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
       setState('error');
       cleanup();
     }
-  }, [contextType, contextId, spaceId, parentId, cleanup, onComplete]);
+  }, [cleanup, onComplete]);
 
   useEffect(() => {
     uploadClipRef.current = uploadClip;
   }, [uploadClip]);
 
   const cancel = useCallback(() => {
+    closedRef.current = true;
     cleanup();
     setDuration(0);
     onCancel?.();

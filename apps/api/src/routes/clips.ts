@@ -15,6 +15,7 @@ import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { WorkspaceLimitError, isDiskFullError, limitResponse, reserveStorage, storageFullError, storageLimitApplies } from '../lib/workspace-limits.js';
+import { parseRecordedSeconds } from '../lib/clip-summary.js';
 
 export const clipRoutes = new Hono();
 export const MAX_CLIP_BYTES = 50 * 1024 * 1024;
@@ -269,7 +270,7 @@ clipRoutes.post(
       context_id: contextId,
       mode: 'async',
       created_by: user.id,
-      duration_s: durationStr ? parseInt(durationStr, 10) : null,
+      duration_s: parseRecordedSeconds(durationStr),
       file_key: fileKey,
       file_size: file.size,
       mime_type: file.type || 'audio/webm',
