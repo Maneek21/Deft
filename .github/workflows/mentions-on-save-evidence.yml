@@ -1,0 +1,142 @@
+name: Mentions On Save Evidence
+# Evidence for PR #858: tagging a person in a task description or a wiki page
+# tells them when it is saved, with no "Notify mentions" button. You're told
+# about 8 s after you stop typing (task descriptions); at once on Save (wiki).
+# 1. Failing first: the final DB test runs against master's task, wiki and
+#    project routes and native mention code, then against this branch. The
+#    named tests must fail on master's files and everything must pass here.
+# 2. The real app: Jordan tags Sam; Sam's Inbox and the delivery rows show
+#    when Sam was told. Two captioned videos, screenshots, summary.json.
+# Made here, on GitHub Actions, against made-up people; nothing in it is real.
+on:
+  pull_request:
+    branches: [fix/mentions-notify-on-save]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mentions-on-save-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_mentions_save_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_mentions_save_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_mentions_save_test
+      # CI-only values, used by nothing else. No AI key: no model runs.
+      JWT_SECRET: mentions-on-save-ci-only-secret
+      JWT_REFRESH_SECRET: mentions-on-save-ci-only-refresh
+      DEFT_NATIVE_MENTIONS_ENABLED: 'true'
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the fixture and the evidence go
+        run: |
+          echo "DEFT_MENTION_FIXTURE_PATH=$RUNNER_TEMP/mentions-on-save-fixture.json" >> "$GITHUB_ENV"
+          echo "DEFT_MENTIONS_ON_SAVE_EVIDENCE_DIR=$RUNNER_TEMP/mentions-on-save-evidence" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/mentions-on-save-evidence/failing-first"
+      - name: Failing first - the final DB test against master's files, then this branch
+        run: |
+          set -euo pipefail
+          pnpm db:push-full
+          git fetch --no-tags origin master
+          dir="$DEFT_MENTIONS_ON_SAVE_EVIDENCE_DIR/failing-first"
+          files="apps/api/src/routes/tasks.ts apps/api/src/routes/wiki.ts apps/api/src/routes/projects.ts apps/api/src/lib/native-mentions.ts"
+          git checkout origin/master -- $files
+          set +e
+          pnpm --filter @deft/api exec tsx --test test/mentions-notify-on-save-db.test.ts > "$dir/master.tap" 2>&1
+          master=$?
+          set -e
+          git checkout HEAD -- $files
+          set +e
+          pnpm --filter @deft/api exec tsx --test test/mentions-notify-on-save-db.test.ts > "$dir/branch.tap" 2>&1
+          branch=$?
+          set -e
+          {
+            echo "master's files: exit $master"; grep -E '^(not )?ok [0-9]+ - ' "$dir/master.tap" || true
+            echo "this branch: exit $branch"; grep -E '^(not )?ok [0-9]+ - ' "$dir/branch.tap" || true
+          } | tee "$dir/summary.txt"
+          fail=0
+          for name in \
+            "is told once, about 8 s after the save" \
+            "autosaves while typing tell the tagged person once" \
+            "is told once, right after Save" \
+            "tagged when a task is created is told once" \
+            "tagged when a wiki page is created is told once" \
+            "project task form in the app tells the tagged person" \
+            "typing back to earlier text still tells the tagged person"; do
+            if grep -F -- "not ok" "$dir/master.tap" | grep -F -- "$name" >/dev/null; then
+              echo "PASS: on master's files, fails: $name" | tee -a "$dir/summary.txt"
+            else
+              echo "::error::expected to fail on master's files: $name"; echo "FAIL: did not fail on master: $name" | tee -a "$dir/summary.txt"; fail=1
+            fi
+          done
+          if [ "$branch" -eq 0 ]; then echo "PASS: every test passes on this branch" | tee -a "$dir/summary.txt"; else echo "::error::tests fail on this branch"; fail=1; fi
+          { echo "## Mentions on save failing-first"; echo; echo '```'; cat "$dir/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$fail" -eq 0 ]
+      - name: Separate browser database and the made-up workspace
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE deft_mentions_save_browser_test"
+          export DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_mentions_save_browser_test
+          export DEFT_TEST_DATABASE_URL="$DATABASE_URL"
+          echo "DATABASE_URL=$DATABASE_URL" >> "$GITHUB_ENV"
+          echo "DEFT_TEST_DATABASE_URL=$DATABASE_URL" >> "$GITHUB_ENV"
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-native-mention-evidence.ts
+      - name: Start the API and the web app
+        run: |
+          set -euo pipefail
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_MENTIONS_ON_SAVE_EVIDENCE_DIR/api.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_MENTIONS_ON_SAVE_EVIDENCE_DIR/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          # Compile the pages the journey uses before its clock starts.
+          for route in /login /inbox /tasks /knowledge; do curl -fsS -o /dev/null --max-time 240 "http://localhost:4010$route" || true; done
+      - name: The journey
+        run: node scripts/mentions-on-save-evidence.mjs
+      - name: Videos
+        if: always()
+        run: |
+          rm -rf "$DEFT_MENTIONS_ON_SAVE_EVIDENCE_DIR/videos/raw"
+          ls -la "$DEFT_MENTIONS_ON_SAVE_EVIDENCE_DIR" "$DEFT_MENTIONS_ON_SAVE_EVIDENCE_DIR/videos" || true
+          cat "$DEFT_MENTIONS_ON_SAVE_EVIDENCE_DIR/summary.json" || true
+      - name: Keep the screenshots, videos, test output and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mentions-on-save-evidence
+          path: ${{ runner.temp }}/mentions-on-save-evidence
+          retention-days: 14
+          if-no-files-found: warn
