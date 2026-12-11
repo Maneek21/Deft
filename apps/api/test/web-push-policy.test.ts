@@ -37,6 +37,7 @@ test('push categories and preference toggles are deterministic', async () => {
   assert.equal(webPushPolicy.pushCategory(item({ kind: 'task_assigned', source_type: 'task' })), 'tasks');
   assert.equal(webPushPolicy.pushCategory(item({ kind: 'reminder', source_type: 'calendar' })), 'calendar');
   assert.equal(webPushPolicy.pushCategory(item({ kind: 'agent_failure', source_type: 'agent' })), 'agents');
+  assert.equal(webPushPolicy.pushCategory(item({ kind: 'document_mention', source_type: 'document' })), 'chat', 'a document mention, in the body or a comment');
   const email = item({ kind: 'email_new_message', source_type: 'email', title: 'New email', body: null,
     link: '/email?account=mailbox&message=mail-id', metadata: { account_id: 'mailbox', subject: 'private subject', from: 'private@example.test' } });
   assert.equal(DEFAULT_NOTIFICATION_PREFERENCES.push.email, false);

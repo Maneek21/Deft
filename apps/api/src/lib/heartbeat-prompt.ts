@@ -21,6 +21,7 @@
  * timestamp so two identical ticks hash identically.
  */
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { messageAuthorForAgents } from './message-author-for-agents.js';
 import crypto from 'node:crypto';
 import { db } from './db.js';
 import {
@@ -186,7 +187,7 @@ export async function buildHeartbeatPrompt(
         .select({
           id: messages.id,
           space_id: messages.space_id,
-          user_name: users.name,
+          user_name: messageAuthorForAgents,
           content: messages.content,
           created_at: messages.created_at,
         })

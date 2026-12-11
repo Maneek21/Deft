@@ -26,6 +26,15 @@ type ClipData = {
   created_at: string;
 };
 
+/**
+ * The playing clip's length in seconds. A recording made in the browser usually
+ * has no length in its file, so the browser reports Infinity (or NaN) until it has
+ * read to the end; the length stored with the clip stands in.
+ */
+function playbackSeconds(audio: HTMLAudioElement, storedSeconds: number): number {
+  return Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : storedSeconds;
+}
+
 type ClipCardProps = {
   clipId: string;
   clipStatus?: string; // from message metadata for initial render
@@ -49,6 +58,11 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
   const status = clip?.status || clipStatus || 'processing';
   const summary = clip?.summary || clipSummary;
   const durationS = clip?.duration_s || clipDuration || 0;
+  // Read by the audio callbacks, which are made once per clip.
+  const durationRef = useRef(durationS);
+  useEffect(() => {
+    durationRef.current = durationS;
+  }, [durationS]);
 
   // Fetch full clip data when needed (transcript view or if no metadata)
   const fetchClip = useCallback(async () => {
@@ -104,8 +118,9 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
 
         audio.onplay = () => {
           progressInterval.current = setInterval(() => {
-            if (audio.duration) {
-              setProgress((audio.currentTime / audio.duration) * 100);
+            const total = playbackSeconds(audio, durationRef.current);
+            if (total > 0) {
+              setProgress(Math.min(100, (audio.currentTime / total) * 100));
               setCurrentTime(audio.currentTime);
             }
           }, 100);
@@ -144,12 +159,14 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
   }, []);
 
   const seekTo = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    if (!audioRef.current || !audioRef.current.duration) return;
+    const audio = audioRef.current;
+    const total = audio ? playbackSeconds(audio, durationRef.current) : 0;
+    if (!audio || !(total > 0)) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = (e.clientX - rect.left) / rect.width;
-    audioRef.current.currentTime = ratio * audioRef.current.duration;
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    audio.currentTime = ratio * total;
     setProgress(ratio * 100);
-    setCurrentTime(audioRef.current.currentTime);
+    setCurrentTime(audio.currentTime);
   }, []);
 
   // Cleanup audio on unmount
@@ -265,7 +282,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
       {/* Player */}
       <div className="px-4 py-2">
         <div className="flex items-center gap-2.5">
-          <button onClick={togglePlay}
+          <button onClick={togglePlay} aria-label={playing ? 'Pause voice message' : 'Play voice message'}
             className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0"
             style={{ background: 'var(--accent-fill)' }}>
             {playing
@@ -275,9 +292,9 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
           </button>
 
           {/* Waveform / progress bar */}
-          <div className="flex-1 h-8 flex items-center cursor-pointer" onClick={seekTo}>
+          <div data-clip-seek className="flex-1 h-8 flex items-center cursor-pointer" onClick={seekTo}>
             <div className="w-full h-1.5 rounded-full relative" style={{ background: 'var(--surface-container-high)' }}>
-              <div className="h-full rounded-full transition-all duration-100"
+              <div data-clip-progress className="h-full rounded-full transition-all duration-100"
                 style={{ background: 'var(--primary-container)', width: `${progress}%` }} />
             </div>
           </div>
