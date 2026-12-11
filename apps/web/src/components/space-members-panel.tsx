@@ -139,6 +139,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
   const [loading, setLoading] = useState(true);
   const [addingMemberId, setAddingMemberId] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [leaveError, setLeaveError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
@@ -267,6 +268,9 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
       const data = await res.json().catch(() => ({}));
       setAddError(data.error || 'Could not add this member.');
       return false;
+    } catch {
+      setAddError('Could not add this member. Check your connection and try again.');
+      return false;
     } finally {
       setAddingMemberId(null);
     }
@@ -281,11 +285,19 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
   };
 
   const removeMember = async (userId: string) => {
-    const res = await api.delete(`/api/spaces/${spaceId}/members/${userId}`);
-    if (res.ok) {
-      setMembers(prev => prev.filter(m => m.id !== userId));
-      setReloadKey((k) => k + 1); // the server's list after the removal
-      membersChanged.current?.();
+    setRemoveError(null);
+    try {
+      const res = await api.delete(`/api/spaces/${spaceId}/members/${userId}`);
+      if (res.ok) {
+        setMembers(prev => prev.filter(m => m.id !== userId));
+        setReloadKey((k) => k + 1); // the server's list after the removal
+        membersChanged.current?.();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      setRemoveError(data.error || 'Could not remove this member.');
+    } catch {
+      setRemoveError('Could not remove this member. Check your connection and try again.');
     }
   };
 
@@ -396,6 +408,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
                   );
                 })}
               </div>
+
+              {removeError && (
+                <p role="alert" className="px-5 pb-2 text-[12px]" style={{ color: 'var(--danger)' }}>{removeError}</p>
+              )}
 
               {/* Add member section — DMs spawn a fresh group DM (chat semantics);
                   channels mutate in place. */}
