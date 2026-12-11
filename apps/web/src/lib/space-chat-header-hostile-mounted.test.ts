@@ -207,7 +207,13 @@ const requests = [];
 window.__fixture = {
   requests, hold: false,
   offline: false,
-  get: async url => { if (window.__fixture.offline) throw new TypeError('Failed to fetch'); return response(url === '/api/spaces' ? snapshot() : url.startsWith('/api/messages/') ? { messages: [], next_cursor: null } : []); },
+  // holdGet keeps a space list read as it was when asked for, until heldGets[i]() lets it land (an older list).
+  holdGet: false, heldGets: [],
+  get: async url => {
+    if (window.__fixture.offline) throw new TypeError('Failed to fetch');
+    if (url === '/api/spaces' && window.__fixture.holdGet) { const list = snapshot(); return new Promise(resolve => window.__fixture.heldGets.push(() => resolve(response(list)))); }
+    return response(url === '/api/spaces' ? snapshot() : url.startsWith('/api/messages/') ? { messages: [], next_cursor: null } : []);
+  },
   patch: (url, body) => window.__fixture.offline ? Promise.reject(new TypeError('Failed to fetch')) : new Promise(resolve => {
     const request = { url, body, done: false, release() {
       if (request.done) throw new Error('request already released');
@@ -228,7 +234,12 @@ function Harness() {
   const [spaces, setSpaces] = useState(snapshot);
   const [id, setId] = useState('cedar');
   const [generation, setGeneration] = useState(0);
-  const refreshSpaces = () => { window.__refreshes = (window.__refreshes || 0) + 1; return window.__fixture.get('/api/spaces').then(r => r.json()).then(setSpaces, () => { window.__refreshFailed = true; }); };
+  // As the app's layout does: a newer load of the list makes an older one that has not landed yet drop its answer.
+  const refreshSpaces = () => {
+    window.__refreshes = (window.__refreshes || 0) + 1;
+    const load = window.__loads = (window.__loads || 0) + 1;
+    return window.__fixture.get('/api/spaces').then(r => r.json()).then(list => { if (load === window.__loads) setSpaces(list); }, () => { window.__refreshFailed = true; });
+  };
   const current = spaces.find(s => s.id === id);
   window.__snapshot = snapshot;
   return <ChatContext.Provider value={{ spaces, activeSpaceId: id, setActiveSpaceId: setId,
@@ -484,6 +495,38 @@ test('R9: a list refresh during a pending Mute keeps Mute; the save then shows M
     await waitLevel(page, 'nothing');
     assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mute', 'a failed choice goes back to the saved Mute');
     assert.deepEqual(await page.evaluate(() => { const s = (window as any).__snapshot()[0]; return [s.notification_level, s.is_muted]; }), ['nothing', true]);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+// Review r10: a list asked for before a save landed, and landing while another space's save is still on its way, is
+// older than that save: it must not replace it, even when the list fetched after the last save cannot be had.
+test('R10: an older list landing while another space saves does not undo a saved level', async () => {
+  const { browser, page, errors } = await mountedChat();
+  try {
+    await waitLevel(page, 'mentions');
+    await page.evaluate(() => { (window as any).__fixture.holdGet = true; });
+    await page.getByRole('button', { name: 'Refresh spaces', exact: true }).click();
+    await page.waitForFunction(() => (window as any).__fixture.heldGets.length === 1);
+    await page.evaluate(() => { (window as any).__fixture.holdGet = false; (window as any).__fixture.hold = true; });
+    await page.getByRole('combobox').selectOption('all');
+    await settled(page, 1);
+    await page.getByRole('button', { name: 'Visit Birch DM', exact: true }).click();
+    await page.getByRole('heading', { name: 'Nori Reed', exact: true }).waitFor();
+    await page.getByRole('combobox').selectOption('mentions');
+    await release(page, 0);
+    await settled(page, 2);
+    assert.deepEqual(await page.evaluate(() => { const s = (window as any).__snapshot()[0]; return [s.notification_level, s.is_muted]; }), ['all', false], 'Cedar\'s All messages is saved');
+    // The list asked for before that save lands now, while Birch's save is still on its way.
+    await page.evaluate(() => (window as any).__fixture.heldGets[0]());
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    await page.evaluate(() => { (window as any).__fixture.offline = true; });
+    await release(page, 1);
+    await page.waitForFunction(() => (window as any).__refreshFailed === true);
+    await page.getByRole('button', { name: 'Visit Cedar', exact: true }).click();
+    await page.getByRole('heading', { name: 'cedar-room', exact: true }).waitFor();
+    await waitLevel(page, 'all');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: All messages');
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });
