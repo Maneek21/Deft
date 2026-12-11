@@ -231,6 +231,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [connectionInterrupted, setConnectionInterrupted] = useState(false);
   /** Set while a rate-limited identity check waits to retry: the delay before it does. */
   const [quietRetryMs, setQuietRetryMs] = useState<number | null>(null);
+  const signedIn = useRef(false);
+  signedIn.current = user !== null;
   const [sessionCacheScope, setSessionCacheScope] = useState<string | null>(null);
   const router = useRouter();
   const pathname = usePathname();
@@ -265,7 +267,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     identityRequest.current = generation;
     let retryingQuietly = false;
     try {
-      const res = await api.fetch('/api/auth/me', { signal: AbortSignal.timeout(10_000) });
+      // Each request times out on its own: a refresh that waits out a 429 must not use up /me's time.
+      const res = await api.fetch('/api/auth/me', { requestTimeoutMs: 10_000 });
       if (!authGeneration.current.isCurrent(generation)) return;
       if (res.ok) {
         const data = await res.json();
@@ -312,6 +315,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Keep what is on screen (or the loading screen on a first load, so
         // the page never looks signed out) and try again after the wait.
         retryingQuietly = true;
+        // The server answered, so this is not a lost connection.
+        setConnectionInterrupted(false);
+        // Nobody signed in yet: show the loading screen, never a signed-out page.
+        if (!signedIn.current) setLoading(true);
         setQuietRetryMs(Math.max(1000, failure.afterMs));
         return;
       }

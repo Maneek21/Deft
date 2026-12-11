@@ -113,6 +113,28 @@ test('the per-address ceiling limits every refresh from one address, valid or no
   assert.equal((await refresh(app, refreshToken(), '198.51.100.20')).status, 200, 'another address has its own ceiling');
 });
 
+test("refreshes refused at one session's limit do not use up the address ceiling for everyone else", async () => {
+  const { middleware } = limiter({ ipLimit: 15 });
+  const app = appWith(middleware);
+  const hammer = randomUUID();
+  const statuses = [];
+  for (let i = 0; i < 300; i++) statuses.push((await refresh(app, refreshToken(hammer))).status);
+  assert.equal(statuses.filter((status) => status === 200).length, 10);
+  // The 290 refused requests counted nothing towards the ceiling: five more people still get in.
+  for (let i = 0; i < 5; i++) assert.equal((await refresh(app, refreshToken())).status, 200, `person ${i + 1}`);
+  assert.equal((await refresh(app, refreshToken())).status, 429, 'the ceiling still holds at 15');
+});
+
+test('once the address ceiling is reached, further requests are refused before their token is checked', async () => {
+  const { middleware, stores } = limiter({ ipLimit: 2 });
+  const app = appWith(middleware);
+  assert.equal((await refresh(app, refreshToken())).status, 200);
+  assert.equal((await refresh(app, refreshToken())).status, 200);
+  assert.equal(stores.session.size, 2);
+  assert.equal((await refresh(app, refreshToken())).status, 429);
+  assert.equal(stores.session.size, 2, 'a refused request makes no session bucket');
+});
+
 test('a token with a forged session id never gets a session budget of its own', async () => {
   const { middleware, stores } = limiter();
   const app = appWith(middleware);

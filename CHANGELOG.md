@@ -12,7 +12,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ### Security and access
 
-- Limit `POST /api/auth/refresh` per signed-in session (10 a minute) with a per-address ceiling of 300 a minute, instead of the shared 10-a-minute auth limit per address, so many people behind one address can refresh at once. The limits can be changed with `DEFT_AUTH_REFRESH_SESSION_RATE_LIMIT_PER_MINUTE` and `DEFT_AUTH_REFRESH_IP_RATE_LIMIT_PER_MINUTE`; `DEFT_AUTH_RATE_LIMIT_PER_MINUTE` no longer applies to refresh. Signup, logout, forgot-password, reset-password and app-developer keep their limit. When a refresh is answered 429, the web app waits as asked and tries again, keeping the page in use, instead of showing the reconnect screen.
+- Limit `POST /api/auth/refresh` per signed-in session (10 a minute) with a per-address ceiling of 300 a minute (requests a session's own limit refuses don't count towards it), instead of the shared 10-a-minute auth limit per address, so many people behind one address can refresh at once. The limits can be changed with `DEFT_AUTH_REFRESH_SESSION_RATE_LIMIT_PER_MINUTE` and `DEFT_AUTH_REFRESH_IP_RATE_LIMIT_PER_MINUTE`; `DEFT_AUTH_RATE_LIMIT_PER_MINUTE` no longer applies to refresh. Signup, logout, forgot-password, reset-password and app-developer keep their limit. When a refresh is answered 429, the web app waits as `Retry-After` asks (up to a minute, with a little random spread; every open tab waits too) and tries again, keeping the page in use with a small "Reconnecting…" note, instead of showing the full-page reconnect screen.
 
 ## [0.3.0-preview.168] — 2026-12-11 (prerelease)
 

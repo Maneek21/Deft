@@ -427,6 +427,7 @@ export interface AuthRefreshRateLimits {
 // lets about 300 people behind one address all refresh in the same minute,
 // while each refresh with a token that does not verify costs only a signature
 // check, and a valid token is still held to its own session's budget.
+// Requests a session's own limit refuses do not count towards the ceiling.
 export function resolveAuthRefreshRateLimits(
   source: Record<string, string | undefined> = process.env,
 ): AuthRefreshRateLimits {
@@ -470,9 +471,11 @@ export function createAuthRefreshRateLimiter(options: AuthRefreshRateLimiterOpti
       return;
     }
     const currentNow = now();
-    const ipBucket = incrementFixedWindowBucket(byIp, `ip:${await resolveIp(c)}`, currentNow, windowMs, maxBuckets);
-    if (ipBucket.count > ipLimit) {
-      return authRefreshLimitResponse(c, ipBucket.windowStart + windowMs - currentNow);
+    const ipKey = `ip:${await resolveIp(c)}`;
+    // Once the address is at its ceiling, refuse before reading the token.
+    const ipSoFar = byIp.get(ipKey);
+    if (ipSoFar && currentNow >= ipSoFar.windowStart && currentNow - ipSoFar.windowStart < windowMs && ipSoFar.count >= ipLimit) {
+      return authRefreshLimitResponse(c, ipSoFar.windowStart + windowMs - currentNow);
     }
     // The route reads the same parsed body afterwards (Hono caches it).
     const body = await c.req.json().catch(() => null) as { refreshToken?: unknown } | null;
@@ -485,6 +488,12 @@ export function createAuthRefreshRateLimiter(options: AuthRefreshRateLimiterOpti
       if (sessionBucket.count > sessionLimit) {
         return authRefreshLimitResponse(c, sessionBucket.windowStart + windowMs - currentNow);
       }
+    }
+    // Counted only now, so one session hammering refresh (already refused
+    // above) cannot use up the address ceiling for everyone behind it.
+    const ipBucket = incrementFixedWindowBucket(byIp, ipKey, currentNow, windowMs, maxBuckets);
+    if (ipBucket.count > ipLimit) {
+      return authRefreshLimitResponse(c, ipBucket.windowStart + windowMs - currentNow);
     }
     await next();
   };
