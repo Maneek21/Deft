@@ -179,7 +179,7 @@ try {
     JSON.stringify(saves));
   const plainText = await savedDescription();
   facts.plainDescription = plainText;
-  check('The saved description has "@Sam" as plain text, with no picker tag', plainText.includes('@Sam') && !plainText.includes('[[deft:person:'),
+  check('The saved description has "@Sam" as plain text, with no picker tag', plainText.includes('@Sam') && !plainText.includes('[[deft:person:') && !plainText.includes('data-deft-ref-kind'),
     plainText);
   await caption(jordan.page, 'The description has saved itself several times with "@Sam" typed as text.', 0);
   await shot(jordan.page, 'plain-at-sam-typed');
@@ -205,7 +205,9 @@ try {
   await jordan.page.waitForTimeout(300);
   await quiet();
   const taggedText = await savedDescription();
-  check('The saved description now carries a picker tag for Sam', taggedText.includes(`[[deft:person:${fixture.samId}]]`), taggedText);
+  // The description stores a picked person as <span data-deft-ref-kind="person" data-deft-ref-id="…">.
+  check('The saved description now carries a picker tag for Sam', (taggedText.includes(`data-deft-ref-kind="person" data-deft-ref-id="${fixture.samId}"`)
+    || taggedText.includes(`[[deft:person:${fixture.samId}]]`)), taggedText);
   let told = [];
   for (let attempt = 0; attempt < 60 && told.length === 0; attempt += 1) {
     await jordan.page.waitForTimeout(500);
