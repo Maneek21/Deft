@@ -88,20 +88,29 @@ describe('CSV import with formulas and a header row', () => {
     assert.equal(shown(snap, 2, 1), 7);
   });
 
-  it('turns a range that lies wholly in the header row into #REF!', () => {
-    const snap = importCsv('A,B,C,Out\r\n1,2,3,=SUM(A1:C1)\r\n', true);
-    assert.equal(raw(snap, 0, 3), '=SUM(#REF!)');
-    assert.equal(shown(snap, 0, 3), '#REF!');
+  // A range end that cannot be placed stays #REF! in place, as when the formula is typed. The cell then shows
+  // an error in every function: a whole-range #REF! would be counted as a one-cell range by SUMIF, COUNTIF and
+  // others, which would show 0 instead of an error.
+  it('keeps each end of a range wholly in the header row as #REF!, so the cell shows an error', () => {
+    const snap = importCsv('A,B,C,Sum,If\r\n1,2,3,=SUM(A1:C1),"=SUMIF(A1:C1,"">0"")"\r\n', true);
+    assert.equal(raw(snap, 0, 3), '=SUM(#REF!:#REF!)');
+    assert.equal(shown(snap, 0, 3), '#PARSE!');
+    assert.equal(shown(snap, 0, 4), '#PARSE!');
   });
 
-  it('turns a range with an end past the last row into #REF!, not #PARSE!', () => {
+  it('keeps a range end past the last row as #REF!, as a typed formula does', () => {
     const snap = importCsv('V,Past,Header and past\r\n1,=SUM(A2:A100),=SUM(A1:A9)\r\n2,=SUM(A100:A2),=SUM(A9:A1)\r\n', true);
-    for (const row of [0, 1]) {
-      for (const col of [1, 2]) {
-        assert.equal(raw(snap, row, col), '=SUM(#REF!)');
-        assert.equal(shown(snap, row, col), '#REF!');
-      }
-    }
+    assert.equal(raw(snap, 0, 1), `=SUM(${ref(snap, 0, 0)}:#REF!)`);
+    assert.equal(raw(snap, 0, 2), `=SUM(${ref(snap, 0, 0)}:#REF!)`);
+    assert.equal(raw(snap, 1, 1), `=SUM(#REF!:${ref(snap, 0, 0)})`);
+    assert.equal(raw(snap, 1, 2), `=SUM(#REF!:${ref(snap, 0, 0)})`);
+    for (const row of [0, 1]) for (const col of [1, 2]) assert.equal(shown(snap, row, col), '#PARSE!');
+  });
+
+  it('shows an error, never 0, when a criteria function gets a range past the last row', () => {
+    const csv = 'A,B,Sumif,Countif,Sumif sum range\r\n10,1,"=SUMIF(A2:A9,"">5"")","=COUNTIF(A2:A9,"">5"")","=SUMIF(A2:A3,"">5"",B2:B9)"\r\n20,2,,,\r\n';
+    const snap = importCsv(csv, true);
+    for (const col of [2, 3, 4]) assert.equal(shown(snap, 0, col), '#PARSE!');
   });
 
   it('still reports a real cycle in the file as #CYCLE!', () => {
@@ -131,12 +140,13 @@ describe('CSV import with formulas and no header row', () => {
     assert.equal(raw(snap, 1, 1), a1ToCanonical('=SUM(A2:A1)+A9', snap.rows, snap.cols));
   });
 
-  it('turns a range with an end past the last row into #REF!, not #PARSE!', () => {
-    const snap = importCsv('1,=SUM(A1:A9)\r\n2,=SUM(A9:A1)\r\n', false);
-    assert.equal(raw(snap, 0, 1), '=SUM(#REF!)');
-    assert.equal(raw(snap, 1, 1), '=SUM(#REF!)');
-    assert.equal(shown(snap, 0, 1), '#REF!');
-    assert.equal(shown(snap, 1, 1), '#REF!');
+  it('keeps a range end past the last row as #REF!, exactly as a typed formula does', () => {
+    const snap = importCsv('1,=SUM(A1:A9),"=COUNTIF(A1:A9,"">0"")"\r\n2,=SUM(A9:A1),\r\n', false);
+    assert.equal(raw(snap, 0, 1), a1ToCanonical('=SUM(A1:A9)', snap.rows, snap.cols));
+    assert.equal(raw(snap, 1, 1), a1ToCanonical('=SUM(A9:A1)', snap.rows, snap.cols));
+    assert.equal(shown(snap, 0, 1), '#PARSE!');
+    assert.equal(shown(snap, 1, 1), '#PARSE!');
+    assert.equal(shown(snap, 0, 2), '#PARSE!');
   });
 
   it('reports a self-reference as #CYCLE!', () => {
