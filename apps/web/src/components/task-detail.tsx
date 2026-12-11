@@ -1,6 +1,5 @@
 'use client';
 import { NativeMentionContent } from '@/components/native-mention-content';
-import { NativeMentionPublish } from '@/components/native-mention-publish';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -2188,12 +2187,6 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               }}
             />
             {['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice) && <button onClick={() => void flushDescription()}>Save description</button>}
-            <NativeMentionPublish source={{ kind: 'task', id: taskId }} content={descValue}
-              prepare={async () => {
-                clearTimeout(descriptionDebounce.current);
-                pendingDescriptionSave.current = null;
-                await saveDescription(descValue);
-              }} />
             {/* Fix 4: quick comment entry point always visible on description tab */}
             <div
               className="mt-4 pt-3"

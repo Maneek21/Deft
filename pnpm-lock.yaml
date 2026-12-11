@@ -83,6 +83,15 @@ importers:
       bcryptjs:
         specifier: ^3.0.3
         version: 3.0.3
+      character-entities:
+        specifier: 2.0.2
+        version: 2.0.2
+      character-entities-legacy:
+        specifier: 3.0.0
+        version: 3.0.0
+      character-reference-invalid:
+        specifier: 2.0.1
+        version: 2.0.1
       crossws:
         specifier: 0.4.17
         version: 0.4.17

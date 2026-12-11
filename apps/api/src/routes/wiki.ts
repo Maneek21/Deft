@@ -27,6 +27,7 @@ import { decorateEmailKnowledgeCitations } from '../lib/email-knowledge-citation
 import {getAppIntegrationCaptureRuntime} from '../lib/app-integration-capture-service.js';
 import {resourceSyncWebAuthority} from '../lib/app-resource-sync-web-authority.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../lib/guest-org-memory.js';
+import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 
 /** Notify current wiki readers (except the actor), using the GET/list rule. */
 async function notifyWikiChange(orgId: string, actorId: string, title: string, body: string, slug: string, pageId: string) {
@@ -1078,23 +1079,31 @@ wikiRoutes.post('/', async (c) => {
       slug = `${slug}-${Date.now().toString(36)}`;
     }
 
-    const [page] = await db.insert(wikiPages).values({
-      org_id: user.org_id,
-      scope,
-      space_id: scope === 'space' ? space_id : null,
-      origin_space_id: scope === 'space' ? space_id : null,
-      origin_user_id: user.id,
-      created_via: 'manual',
-      user_id: scope === 'user' ? user.id : null,
-      type,
-      title,
-      slug,
-      summary: summary || null,
-      content,
-      metadata: metadata ?? null,
-      confidence: confidence ?? 1.0,
-      tags: tags && tags.length > 0 ? tags : [],
-    }).returning();
+    const page = await db.transaction(async (tx) => {
+      const [created] = await tx.insert(wikiPages).values({
+        org_id: user.org_id,
+        scope,
+        space_id: scope === 'space' ? space_id : null,
+        origin_space_id: scope === 'space' ? space_id : null,
+        origin_user_id: user.id,
+        created_via: 'manual',
+        user_id: scope === 'user' ? user.id : null,
+        type,
+        title,
+        slug,
+        summary: summary || null,
+        content,
+        metadata: metadata ?? null,
+        confidence: confidence ?? 1.0,
+        tags: tags && tags.length > 0 ? tags : [],
+      }).returning();
+      // A person tagged in the new page is told without a separate action.
+      if (created && !isGuestRole(user.role)) {
+        await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+          { kind: 'wiki_page', id: created.id }, created.content);
+      }
+      return created;
+    });
 
     // Create links to related pages
     if (related_slugs && related_slugs.length > 0) {
@@ -1206,6 +1215,12 @@ wikiRoutes.patch('/:slug', async (c) => {
 
       if (Object.keys(updates).length > 0) {
         await tx.update(wikiPages).set(updates).where(eq(wikiPages.id, existing.id));
+      }
+      // A person tagged in the saved page is told without a separate action.
+      // Guests cannot publish wiki mentions.
+      if (typeof updates.content === 'string' && !isGuestRole(user.role)) {
+        await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+          { kind: 'wiki_page', id: existing.id }, updates.content, { revision: String(updates.version) });
       }
 
       // Update links if provided

@@ -191,6 +191,8 @@ jobs:
           src/lib/app-upload-routing.test.ts
           src/lib/tool-display.test.ts
           src/components/apps/home/apps-home.test.tsx
+          src/components/broadcast-display-probes.test.tsx
+          src/components/broadcast-differential.test.tsx
           src/lib/settings-navigation.test.ts
           src/lib/module-navigation.test.ts
           src/lib/modules.test.ts
@@ -324,6 +326,8 @@ jobs:
         run: node --test apps/web/test/agent-access-page-mounted.test.mjs
       - name: Test thread pictures, the private-channel lock and huddle controls
         run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-pictures-hostile-mounted.test.mjs
+      - name: Test a voice message is sent and played with its recorded length
+        run: node --test apps/web/test/clip-recorder-mounted.test.mjs apps/web/test/clip-card-playback-mounted.test.mjs
       - name: Test a message refused for length keeps the draft
         run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
       - name: Test in-app links that open a thread
@@ -388,6 +392,8 @@ jobs:
           src/lib/pending-comment-preview-mounted.test.ts
           src/lib/comment-mention-placement-mounted.test.ts
           src/lib/controls-mounted.test.ts
+          src/lib/command-palette-more-messages-mounted.test.ts
+          src/lib/command-palette-hostile-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
           src/lib/dashboard-attention-chips-mounted.test.ts
           src/lib/task-rules-read-only-mounted.test.ts
@@ -397,6 +403,8 @@ jobs:
           src/lib/report-problem-mounted.test.ts
           src/lib/report-problem-reopen-mounted.test.ts
           src/lib/chat-kept-drafts-mounted.test.ts
+          src/lib/space-member-count-mounted.test.ts
+          src/lib/space-member-count-blind-mounted.test.ts
           src/lib/signup-install-ping-mounted.test.ts
           src/lib/welcome-first-message-mounted.test.ts
           src/components/native-mention-markdown-fallback-mounted.test.ts

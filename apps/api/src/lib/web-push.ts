@@ -23,10 +23,14 @@ import {
 import { db } from './db.js';
 import { env } from './env.js';
 import { toPlainText } from './plain-text.js';
+import { mentionSafeEnd } from './preview-cut.js';
+import { nativeMentionChipsToTokens, wholeCharacterEnd } from '@deft/shared';
+import type { MentionLabelResolver } from './mention-preview-text.js';
 import { revealPushSubscription } from './push-subscription.js';
 import { pushAgentFor } from './push-endpoint.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { assertNotPaused } from './paused-start.js';
+import { isDoNotDisturb } from './do-not-disturb.js';
 
 type AttentionItem = typeof attentionItems.$inferSelect;
 export const PUSH_MAX_ATTEMPTS = 4;
@@ -66,6 +70,8 @@ function pushCategory(item: AttentionItem): keyof Omit<UserNotificationPreferenc
   if (item.source_type === 'task' || item.kind.startsWith('task') || item.kind === 'blocked') return 'tasks';
   if (item.source_type === 'calendar' || item.kind === 'reminder') return 'calendar';
   if (item.source_type === 'agent' || item.kind.startsWith('agent_')) return 'agents';
+  // A mention in a document's body or a comment alerts like a chat mention, with the fixed body (no document text).
+  if (item.kind === 'document_mention') return 'chat';
   if (item.source_type === 'message' || item.source_type === 'space' || ['mention', 'message', 'huddle_started'].includes(item.kind)) return 'chat';
   return null;
 }
@@ -184,8 +190,12 @@ export const PUSH_PAYLOAD_MAX_BYTES = 3000;
 
 /** Plain text of a chat message for a lock screen: no HTML, mention tokens or common Markdown marks. */
 export function pushPreviewText(content: string): string {
-  return toPlainText(content)
-    .replace(/\[\[deft:[a-z_]+:[^\]]*\]\]/g, ' ')
+  return withoutMarkdown(toPlainText(content).replace(/\[\[deft:[a-z_]+:[^\]]*\]\]/g, ' '));
+}
+
+/** `text` without common Markdown marks, on one line. */
+function withoutMarkdown(text: string): string {
+  return text
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/(\*\*|__|~~|`+)/g, '')
     .replace(/\s+/g, ' ')
@@ -193,9 +203,30 @@ export function pushPreviewText(content: string): string {
     .replace(/^(#{1,6}|>)\s+/, '');
 }
 
-function cutChars(value: string, max: number): string {
+/** `value` cut to at most `max` characters, ending in "…"; never inside a mention token (lib/preview-cut.ts). */
+export function cutAlertText(value: string, max: number): string {
   const chars = Array.from(value);
-  return chars.length <= max ? value : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
+  if (chars.length <= max) return value;
+  const kept = chars.slice(0, max - 1).join('');
+  return `${value.slice(0, mentionSafeEnd(value, wholeCharacterEnd(value, kept.length))).trimEnd()}…`;
+}
+
+/**
+ * A chat message's alert text for `reader`: plain text (HTML read once, then
+ * Markdown marks taken out), with each mention (a token, the chat composer's
+ * chip, an older `<@id|Name>`) written as the name the reader may be told, or
+ * its kind. At most PUSH_PREVIEW_MAX_CHARS, cut as shown: a name is kept whole
+ * or left out, never a bare "@" or half a name, and no character is split.
+ */
+export async function alertMessageText(
+  reader: { orgId: string; userId: string }, content: string, resolve?: MentionLabelResolver,
+): Promise<string> {
+  const { mentionPreviewStarts, mentionPreviewTexts } = await import('./mention-preview-text.js');
+  const plain = withoutMarkdown(toPlainText(nativeMentionChipsToTokens(content)));
+  const whole = (await mentionPreviewTexts(reader, [plain], resolve))[0] ?? '';
+  if (Array.from(whole).length <= PUSH_PREVIEW_MAX_CHARS) return whole;
+  const start = (await mentionPreviewStarts(reader, [plain], PUSH_PREVIEW_MAX_CHARS - 1, resolve))[0] ?? '';
+  return `${start.trimEnd()}…`;
 }
 
 /** The body of a chat alert for a person who turned "Show message text in alerts" off. */
@@ -207,13 +238,14 @@ export const MESSAGE_TEXT_HIDDEN_BODY = 'New message';
  */
 export function messagePushPayload(
   item: Pick<AttentionItem, 'link' | 'lane' | 'id'>,
-  preview: { senderName: string; spaceName: string | null; content: string },
+  preview: { senderName: string; spaceName: string | null; content: string; text?: string },
   { withText = true }: { withText?: boolean } = {},
 ): string | null {
-  const sender = cutChars(preview.senderName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS);
-  const body = withText ? cutChars(pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS) : MESSAGE_TEXT_HIDDEN_BODY;
+  const sender = cutAlertText(preview.senderName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS);
+  // `text`, when given, is the alert text already made (alertMessageText); otherwise the content's own.
+  const body = withText ? cutAlertText(preview.text ?? pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS) : MESSAGE_TEXT_HIDDEN_BODY;
   if (!sender || !body) return null;
-  const space = preview.spaceName ? cutChars(preview.spaceName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS) : '';
+  const space = preview.spaceName ? cutAlertText(preview.spaceName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS) : '';
   const payload = JSON.stringify({
     title: space ? `${sender} in #${space}` : sender,
     body,
@@ -228,9 +260,12 @@ export function messagePushPayload(
  * The push payload for one delivery, built at the moment of sending.
  *
  * Only an item whose source is a chat message gets a sender-and-preview
- * payload, and only when, in the same query, the message still exists, is not
- * deleted, and the recipient may read it under the Inbox's own visibility rule
- * (`visibleAttentionCondition`) while an active member of the workspace.
+ * payload: an ordinary chat item, or a native mention made in a chat message
+ * (channel, direct message or thread reply; never a task, comment, wiki or
+ * document mention). And only when, in the same query, the message still
+ * exists, is not deleted, and the recipient may read it under the Inbox's own
+ * visibility rule for that item (`visibleAttentionCondition`) while an active
+ * member of the workspace.
  * Everything else, and every doubtful case (a thread reply whose source is
  * the recipient's own message, a system sender, a private Defty turn), gets
  * the generic payload.
@@ -242,7 +277,8 @@ export function messagePushPayload(
  */
 export async function attentionPushPayload(item: AttentionItem, { messageText = true }: { messageText?: boolean } = {}): Promise<string> {
   const generic = safeAttentionPushPayload(item);
-  if (!env.PUSH_MESSAGE_PREVIEWS_ENABLED || item.source_type !== 'message') return generic;
+  if (!env.PUSH_MESSAGE_PREVIEWS_ENABLED || (item.source_type !== 'message' && item.source_type !== 'native_mention')) return generic;
+  const sourceType = item.source_type === 'native_mention' ? 'native_mention' as const : 'message' as const;
   try {
     const { visibleAttentionCondition } = await import('./attention.js');
     const recipients = alias(users, 'recipient');
@@ -258,7 +294,12 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
         space_type: spaces.type,
       })
       .from(attentionItems)
-      .innerJoin(messages, and(eq(messages.id, attentionItems.source_id), eq(messages.org_id, attentionItems.org_id)))
+      .innerJoin(messages, and(
+        sourceType === 'message'
+          ? eq(messages.id, attentionItems.source_id)
+          : sql`${messages.id} = ${nativeMentionMessageIdSql(item, sql`${attentionItems.source_id}`)}`,
+        eq(messages.org_id, attentionItems.org_id),
+      ))
       .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
       .innerJoin(users, eq(users.id, messages.user_id))
       .innerJoin(recipients, eq(recipients.id, attentionItems.user_id))
@@ -271,9 +312,9 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
         eq(attentionItems.id, item.id),
         eq(attentionItems.org_id, item.org_id),
         eq(attentionItems.user_id, item.user_id),
-        eq(attentionItems.source_type, 'message'),
+        eq(attentionItems.source_type, sourceType),
         eq(messages.is_deleted, false),
-        visibleAttentionCondition(item.user_id, ['message']),
+        visibleAttentionCondition(item.user_id, [sourceType]),
       ))
       .limit(1);
     if (!row || row.sender_id === item.user_id || row.sender_kind === 'system') return generic;
@@ -281,14 +322,32 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
       ? row.metadata as Record<string, unknown> : {};
     if (metadata.schema_version === 'deft.private_defty_message.v1') return generic;
     const named = row.space_type === 'public' || row.space_type === 'private';
+    const withText = messageText && normalizedPreferences(row.recipient_preferences).push.message_previews !== false;
     return messagePushPayload(item, {
       senderName: row.sender_name,
       spaceName: named ? row.space_name : null,
       content: row.content,
-    }, { withText: messageText && normalizedPreferences(row.recipient_preferences).push.message_previews !== false }) ?? generic;
+      // The mentions named for the recipient, as the Inbox shows them, cut as shown.
+      text: withText ? await alertMessageText({ orgId: item.org_id, userId: item.user_id }, row.content) : undefined,
+    }, { withText }) ?? generic;
   } catch {
     return generic;
   }
+}
+
+/**
+ * The id of the chat message a native mention item was made in: the source of
+ * delivery `deliveryId` (the item's source id), when that source is a message
+ * and the delivery is to the item's owner. NULL for a task, comment, wiki or
+ * document mention.
+ */
+function nativeMentionMessageIdSql(item: Pick<AttentionItem, 'org_id' | 'user_id'>, deliveryId: SQL): SQL {
+  return sql`(SELECT ${nativeReferenceStates.source_id} FROM ${nativeMentionDeliveries}
+      JOIN ${nativeReferenceStates} ON ${nativeReferenceStates.id} = ${nativeMentionDeliveries.source_state_id}
+        AND ${nativeReferenceStates.org_id} = ${nativeMentionDeliveries.org_id}
+      WHERE ${nativeMentionDeliveries.id} = ${deliveryId} AND ${nativeMentionDeliveries.org_id} = ${item.org_id}
+        AND ${nativeMentionDeliveries.recipient_user_id} = ${item.user_id}
+        AND ${nativeReferenceStates.source_kind} = 'message')`;
 }
 
 /**
@@ -305,14 +364,8 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
 export async function readInChat(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'source_type' | 'source_id'>): Promise<boolean> {
   let messageId: SQL;
   if (item.source_type === 'message') messageId = sql`${item.source_id}`;
-  else if (item.source_type === 'native_mention') {
-    messageId = sql`(SELECT ${nativeReferenceStates.source_id} FROM ${nativeMentionDeliveries}
-      JOIN ${nativeReferenceStates} ON ${nativeReferenceStates.id} = ${nativeMentionDeliveries.source_state_id}
-        AND ${nativeReferenceStates.org_id} = ${nativeMentionDeliveries.org_id}
-      WHERE ${nativeMentionDeliveries.id} = ${item.source_id} AND ${nativeMentionDeliveries.org_id} = ${item.org_id}
-        AND ${nativeMentionDeliveries.recipient_user_id} = ${item.user_id}
-        AND ${nativeReferenceStates.source_kind} = 'message')`;
-  } else return false;
+  else if (item.source_type === 'native_mention') messageId = nativeMentionMessageIdSql(item, sql`${item.source_id}`);
+  else return false;
   const [read] = await db.select({ id: messages.id }).from(messages).where(and(
     eq(messages.org_id, item.org_id),
     sql`${messages.id} = ${messageId}`,
@@ -491,7 +544,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   assertNotPaused('web push');
   if (!webPushConfigured()) throw new Error('Web Push is not configured');
   const [row] = await db
-    .select({ delivery: attentionDeliveries, item: attentionItems, preferences: users.notification_preferences })
+    .select({ delivery: attentionDeliveries, item: attentionItems, preferences: users.notification_preferences, statusText: users.status_text })
     .from(attentionDeliveries)
     .innerJoin(attentionItems, eq(attentionItems.id, attentionDeliveries.attention_item_id))
     .innerJoin(users, eq(users.id, attentionDeliveries.user_id))
@@ -511,6 +564,11 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   if (!preferenceAllows(row.item, normalizedPreferences(row.preferences))) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'preference' };
+  }
+  // Do Not Disturb when the alert would leave holds it; the Inbox item stays (do-not-disturb.ts).
+  if (row.item.priority !== 'critical' && isDoNotDisturb(row.statusText)) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'do_not_disturb' };
   }
   if (row.item.source_type === 'email' && !(await emailNotificationPushStillCurrent(row.item))) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
