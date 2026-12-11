@@ -92,7 +92,7 @@ export const scenes = {
       const n = (Array.isArray(list) ? list : list?.templates ?? list?.data ?? []).length;
       if (n === 0) throw new Error('no task templates in a new workspace');
       await page.goto(`/tasks?project=${state.ids.projects.cs}`);
-      await page.keyboard.press('c');
+      await page.getByRole('button', { name: /New task/ }).first().click();
       await page.getByText('+ from template').click();
       await page.getByRole('button', { name: 'Apply template' }).waitFor({ timeout: 10_000 });
       await rec.shot(page, { name: 'template-picker', ids: ['tasks.templates'], persona: 'nadia', caption: 'Starting from a template' });
@@ -169,7 +169,12 @@ export const scenes = {
         if (await open.isVisible({ timeout: 3000 }).catch(() => false)) await open.click();
         await c.page.getByRole('button', { name: 'Turn camera on' }).click({ timeout: 15_000 });
       }
-      await mei.page.locator('[aria-label^="Kai Moreno, camera on"]').first().waitFor({ timeout: 45_000 });
+      // Kai's tile reports "camera on" once his video arrives; then open the full view for the picture.
+      await mei.page.locator('[aria-label^="Kai Moreno, camera on"]').first().waitFor({ state: 'attached', timeout: 45_000 });
+      for (const c of [mei, kai]) {
+        const expand = c.page.getByRole('button', { name: /^(Expand huddle|Open huddle in)/ }).first();
+        if (await expand.isVisible().catch(() => false)) await expand.click().catch(() => {});
+      }
       await pause(2500);
       await rec.shot(mei.page, { name: 'huddle-video', ids: ['calls.video'], persona: 'mei', caption: 'A design review huddle' });
       await rec.shot(kai.page, { name: 'huddle-video-kai', ids: ['calls.video'], persona: 'kai', caption: 'A design review huddle' });

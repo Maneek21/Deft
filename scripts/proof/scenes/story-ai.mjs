@@ -163,9 +163,22 @@ export const scenes = {
       await mcp.call('send_message', { caller_employee_slug: forge.slug, target: { thread_id: root.id }, content: 'Progress: queue-growth alert done and tested against last week\'s data, 0 false pages. Ready for review.' });
     });
     const plan = state.ids.docs.plan ?? state.ids.docs.brief;
+    const nadiaApi = api(state, base, 'nadia');
     let suggested = false;
-    await rec.prove(['agents.doc_suggestion', 'docs.suggestions'], 'Forge suggests an edit to the plan for review', async () => {
-      const r = await mcp.call('document_edit', { caller_employee_slug: forge.slug, document_id: plan, mode: 'suggest', summary: 'Add the alerting line to Owners',
+    // Agents see a document only when it is shared with them (open drives are for people). Nadia shares the plan,
+    // then asks Forge in the channel; Forge edits only against that ask (its pending mention is the work item).
+    await rec.prove(['docs.share_agent', 'agents.doc_access'], 'the plan shared with an agent', async () => {
+      await nadiaApi.post(`/api/documents/${plan}/shares`, { principal_type: 'user', principal_id: forge.userId, role: 'edit' });
+      await nadiaApi.post(`/api/documents/${state.ids.sheets.pricing}/shares`, { principal_type: 'user', principal_id: scout.userId, role: 'comment' });
+    });
+    await rec.prove(['agents.doc_suggestion', 'docs.suggestions'], 'asked in chat, Forge suggests an edit to the plan', async () => {
+      await nadiaApi.post(`/api/messages/${state.ids.spaces.launch}`, { content: `<p><@${forge.userId}|Forge> please add a line for queue-growth alerting to the Owners list in the Beacon 2.0 launch plan, as a suggestion I can review.</p>` });
+      const item = await until(async () => {
+        const r = await mcp.call('fetch_unread', { caller_employee_slug: forge.slug });
+        const j = typeof r === 'string' ? JSON.parse(r) : r;
+        return (j?.pending_actions ?? []).find((a) => a.action === 'chat_mention' && JSON.stringify(a).includes('queue-growth alerting')) ?? null;
+      }, (a) => Boolean(a?.id), { tries: 15, waitMs: 3000, what: 'the mention as a work item' });
+      const r = await mcp.call('document_edit', { caller_employee_slug: forge.slug, document_id: plan, mode: 'suggest', work_item_id: item.id, summary: 'Add the alerting line to Owners',
         ops: [{ op: 'append', markdown: 'Queue-growth alerting: Forge (agent), reviewed by Kai' }] });
       suggested = true;
       return JSON.stringify(r).slice(0, 200);

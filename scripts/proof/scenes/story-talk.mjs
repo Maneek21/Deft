@@ -312,8 +312,10 @@ export const scenes = {
       await rec.shot(jonah.page, { name: 'scheduled-arrived', ids: ['chat.schedule_send'], persona: 'jonah', caption: 'A scheduled message, posted on time' });
     }, { page: jonah.page });
     await rec.prove(['reminders.fire', 'inbox.all'], 'a reminder fires into the inbox', async () => {
-      await until(() => kaiApi.get('/api/inbox'), (j) => has(j, 'EU-west probe dashboard'), { tries: 30, waitMs: 5000, what: 'reminder in the inbox' });
+      // A fired reminder is an Updates item in the inbox (kind "system"), not a "needs you" one.
+      await until(() => kaiApi.get('/api/inbox?kind=system'), (j) => has(j, 'EU-west probe dashboard'), { tries: 30, waitMs: 5000, what: 'reminder in the inbox' });
       await kai.page.goto('/inbox');
+      await kai.page.getByRole('button', { name: /Updates/ }).first().click().catch(() => {});
       await expectText(kai.page, 'EU-west probe dashboard');
       await rec.shot(kai.page, { name: 'reminder-fired', ids: ['reminders.fire'], persona: 'kai', caption: 'A reminder, on time' });
     }, { page: kai.page });
