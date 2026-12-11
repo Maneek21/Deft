@@ -140,7 +140,13 @@ const settle = (page: any) => page.waitForTimeout(500);
 
 /** Opens the palette with Ctrl+K and searches "pine": 10 messages and the "Show more" row. */
 async function openAndSearch(page: any, q = 'pine') {
-  await page.keyboard.press('Control+k');
+  // The shortcut's handler is attached by an effect after React's first commit, which on a busy runner can come
+  // after addScriptTag returns: a press before then does nothing. Press again only while the palette is still
+  // closed after a wait (the shortcut toggles, so a press while it is opening would close it), a bounded number of times.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    await page.keyboard.press('Control+k');
+    if (await input(page).waitFor({ timeout: 2000 }).then(() => true, () => false)) break;
+  }
   await input(page).waitFor();
   await input(page).fill(q);
   if (q === 'pine') {
