@@ -74,6 +74,11 @@ jobs:
             if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
             sleep 1
           done
+      - name: Compile the pages first, so the videos show the app, not the dev compiler
+        run: |
+          for page in signup setup-ai login chat; do
+            curl -s -o /dev/null --max-time 240 -w "$page %{http_code} %{time_total}s\n" "http://localhost:4010/$page" || true
+          done
       - name: The journey
         run: node scripts/defty-mention-search-browser-evidence.mjs
       - name: The video is 30 to 60 seconds and under 10 MB
