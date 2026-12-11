@@ -16,6 +16,7 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
+import { onMemberJoined } from '@/lib/public-spaces';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
@@ -948,18 +949,41 @@ export function SpaceChat({
     setIsMuted(level === 'nothing');
   }, [spaceId, spaces]);
 
-  // Fetch member count and pin count for header
+  // Fetch member count for header; again when someone joins this space from Browse spaces, and when the members
+  // panel adds or removes someone (rereadMemberCount). Every read is numbered: an answer shows only if no later read
+  // has shown yet, so an older answer never replaces a newer one and a failed read never discards a good one.
+  const rereadMemberCount = useRef<() => void>(() => {});
+  useEffect(() => {
+    let cancelled = false;
+    let reads = 0;
+    let shown = 0;
+    const read = () => {
+      const mine = ++reads;
+      void api.get(`/api/spaces/${spaceId}/members`).then(async (res) => {
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && mine > shown && activeSpaceIdRef.current === spaceId) {
+          shown = mine;
+          setMemberCount({ spaceId, count: Array.isArray(data) ? data.length : 0 });
+        }
+      }).catch(() => {});
+    };
+    read();
+    rereadMemberCount.current = read;
+    const token = localStorage.getItem('deft-access-token');
+    const stopJoined = token ? onMemberJoined(getSocket(token), (event) => event.space_id === spaceId, read) : () => {};
+    return () => {
+      cancelled = true;
+      stopJoined();
+      if (rereadMemberCount.current === read) rereadMemberCount.current = () => {};
+    };
+  }, [spaceId]);
+
+  // Fetch pin count for header
   useEffect(() => {
     let cancelled = false;
     setPinCount(0);
 
-    void api.get(`/api/spaces/${spaceId}/members`).then(async (res) => {
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!cancelled && activeSpaceIdRef.current === spaceId) {
-        setMemberCount({ spaceId, count: Array.isArray(data) ? data.length : 0 });
-      }
-    }).catch(() => {});
     void api.get(`/api/spaces/${spaceId}/pins`).then(async (res) => {
       if (!res.ok) return;
       const data = await res.json();
@@ -1645,6 +1669,7 @@ export function SpaceChat({
             spaceName={spaceName}
             spaceType={spaceType}
             onClose={() => setShowMembers(false)}
+            onMembersChanged={() => rereadMemberCount.current()}
           />
         )}
         {/* Pinned messages bar — persistent at top of chat */}
