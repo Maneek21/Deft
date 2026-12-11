@@ -35,7 +35,8 @@ test('refresh completes with all other ordinary connections waiting on its sessi
     CREATE TABLE ${namespace}.web_sessions (id text PRIMARY KEY, user_id text, org_id text,
       refresh_token_hash text, expires_at timestamptz, revoked_at timestamptz, created_at timestamptz DEFAULT now());
     CREATE TABLE ${namespace}.org_members (id text, org_id text, user_id text, role text, is_active boolean);
-    CREATE TABLE ${namespace}.user_two_step (user_id text PRIMARY KEY, confirmed_at timestamptz);`);
+    CREATE TABLE ${namespace}.user_two_step (user_id text PRIMARY KEY, confirmed_at timestamptz);
+    CREATE TABLE ${namespace}.users (id text PRIMARY KEY, kind text NOT NULL DEFAULT 'human');`);
   const database = drizzle(pool, { schema });
   const secret = 'disposable-refresh-pool-regression';
   mock.module(new URL('../src/lib/db.ts', import.meta.url).href, { namedExports: { db: database } });
@@ -46,6 +47,7 @@ test('refresh completes with all other ordinary connections waiting on its sessi
   await pool.query('INSERT INTO web_sessions(id,user_id,org_id,refresh_token_hash,expires_at) VALUES($1,$2,$3,$4,now()+interval \'10 minutes\')',
     [sid, user, org, createHash('sha256').update(token).digest('hex')]);
   await pool.query('INSERT INTO org_members VALUES($1,$2,$3,\'owner\',true)', [randomUUID(), org, user]);
+  await pool.query('INSERT INTO users(id) VALUES($1)', [user]);
 
   // Delay delivery of the real FOR UPDATE result until three real readers have
   // used the remaining pool slots and are blocked behind that transaction.
