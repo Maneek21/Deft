@@ -10,6 +10,7 @@ import { handleNativeMentionPublication } from '../src/lib/native-mentions.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { wikiRoutes } from '../src/routes/wiki.js';
 import { projectRoutes } from '../src/routes/projects.js';
+import { knowledgeRoutes } from '../src/routes/knowledge.js';
 import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -56,6 +57,7 @@ function app(userId: string) {
   hono.route('/api/tasks', taskRoutes);
   hono.route('/api/wiki', wikiRoutes);
   hono.route('/api/projects', projectRoutes);
+  hono.route('/api/spaces', knowledgeRoutes);
   return hono;
 }
 const tag = (userId: string) => nativeMentionToken(nativeMentionRef('person', userId));
@@ -256,4 +258,45 @@ test('a description with more references than one publication carries still save
   assert.equal((await publishJobs(taskId)).length, 0);
   const [saved] = await db.select({ description: tasks.description }).from(tasks).where(eq(tasks.id, taskId));
   assert.ok((saved!.description ?? '').includes(tag(f.samId)));
+});
+
+test('the tagged person editing the description is not told again when someone else saves next', { skip: !enabled }, async () => {
+  const taskId = await newTask();
+  await patch(f.ownerId, `/api/tasks/${taskId}`, { description: `<p>Checklist for ${tag(f.samId)}: wiring</p>` });
+  await runPublications(taskId);
+  assert.equal(await toldOn(taskId, f.samId), 1);
+  // Sam ticks off an item; then Jordan edits again.
+  const bySam = await patch(f.samId, `/api/tasks/${taskId}`, { description: `<p>Checklist for ${tag(f.samId)}: wiring (done)</p>` });
+  assert.equal(bySam.status, 200, await bySam.text());
+  await runPublications(taskId);
+  await patch(f.ownerId, `/api/tasks/${taskId}`, { description: `<p>Checklist for ${tag(f.samId)}: wiring (done), plaster</p>` });
+  await runPublications(taskId);
+  assert.equal(await toldOn(taskId, f.samId), 1, 'Sam is told once in all');
+});
+
+test('the tagged person editing a wiki page is not told again when someone else saves next', { skip: !enabled }, async () => {
+  const res = await post(f.ownerId, '/api/wiki', { title: 'Handover ' + randomUUID().slice(0, 6), type: 'procedure',
+    content: `Handover to ${tag(f.samId)}` });
+  assert.equal(res.status, 201, await res.text());
+  const { id, slug } = await res.json() as { id: string; slug: string };
+  await runPublications(id);
+  assert.equal(await toldOn(id, f.samId), 1);
+  const bySam = await patch(f.samId, `/api/wiki/${slug}`, { content: `Handover to ${tag(f.samId)}. Keys collected.` });
+  assert.equal(bySam.status, 200, await bySam.text());
+  await runPublications(id);
+  await patch(f.ownerId, `/api/wiki/${slug}`, { content: `Handover to ${tag(f.samId)}. Keys collected. Alarm code changed.` });
+  await runPublications(id);
+  assert.equal(await toldOn(id, f.samId), 1, 'Sam is told once in all');
+});
+
+test('a person tagged in a wiki page saved from the chat Knowledge panel is told once', { skip: !enabled }, async () => {
+  const pageId = randomUUID();
+  await db.insert(wikiPages).values({ id: pageId, org_id: f.orgId, title: 'Room notes', slug: `room-notes-${pageId}`,
+    content: 'Room notes', type: 'procedure', scope: 'space', space_id: f.publicSpaceId });
+  const res = await app(f.ownerId).request(`/api/spaces/${f.publicSpaceId}/knowledge/${pageId}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: `Room notes, owner ${tag(f.samId)}` }),
+  });
+  assert.equal(res.status, 200, await res.text());
+  assert.equal((await runPublications(pageId)).length, 1);
+  assert.equal(await toldOn(pageId, f.samId), 1);
 });
