@@ -2,7 +2,7 @@ import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-detai
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
 import { stripNativeMentionAtoms, NativeMentionLimitError } from '@deft/shared';
-import { enqueueNativeMentionPublication } from '../lib/native-mentions.js';
+import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { isGuestRole } from '../lib/guest-org-memory.js';
 import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, or, isNull, type SQL } from 'drizzle-orm';
@@ -1916,7 +1916,7 @@ async function createTaskForProject(
     const created = await createNativeTask(tx,{...data,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
     // A person tagged in the new task's description is told without a separate action.
     if (publishMentions && typeof created.description === 'string') {
-      await enqueueNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description);
+      await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description);
     }
     return created;
   } });
@@ -2303,8 +2303,8 @@ taskRoutes.patch('/:id', async (c) => {
           .where(eq(tasks.id, taskId))
           .returning();
         if (updated && publishDescription && typeof updated.description === 'string') {
-          await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-            { kind: 'task', id: taskId }, updated.description, { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS });
+          await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+            { kind: 'task', id: taskId }, updated.description, { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS, revision: crypto.randomUUID() });
         }
         if (labelsChanged && nextLabelIds) {
           await tx.delete(taskLabels).where(eq(taskLabels.task_id, taskId));

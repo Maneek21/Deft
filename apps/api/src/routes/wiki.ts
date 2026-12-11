@@ -27,7 +27,7 @@ import { decorateEmailKnowledgeCitations } from '../lib/email-knowledge-citation
 import {getAppIntegrationCaptureRuntime} from '../lib/app-integration-capture-service.js';
 import {resourceSyncWebAuthority} from '../lib/app-resource-sync-web-authority.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../lib/guest-org-memory.js';
-import { enqueueNativeMentionPublication } from '../lib/native-mentions.js';
+import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 
 /** Notify current wiki readers (except the actor), using the GET/list rule. */
 async function notifyWikiChange(orgId: string, actorId: string, title: string, body: string, slug: string, pageId: string) {
@@ -1099,7 +1099,7 @@ wikiRoutes.post('/', async (c) => {
       }).returning();
       // A person tagged in the new page is told without a separate action.
       if (created && !isGuestRole(user.role)) {
-        await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+        await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'wiki_page', id: created.id }, created.content);
       }
       return created;
@@ -1219,8 +1219,8 @@ wikiRoutes.patch('/:slug', async (c) => {
       // A person tagged in the saved page is told without a separate action.
       // Guests cannot publish wiki mentions.
       if (typeof updates.content === 'string' && !isGuestRole(user.role)) {
-        await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-          { kind: 'wiki_page', id: existing.id }, updates.content);
+        await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+          { kind: 'wiki_page', id: existing.id }, updates.content, { revision: String(updates.version) });
       }
 
       // Update links if provided

@@ -287,7 +287,7 @@ export async function handleNativeMentionReconciliation(data: { orgId: string; s
 export async function enqueueNativeMentionPublication(
   executor: CoreDatabaseTransaction,
   ctx: NativeMentionContext, source: NativeMentionSource, content: string,
-  options: { delay?: number } = {},
+  options: { delay?: number; revision?: string } = {},
 ) {
   if (!nativeMentionsEnabled()) return;
   const actor = await activeActor(ctx, executor);
@@ -302,8 +302,28 @@ export async function enqueueNativeMentionPublication(
   const contentHash = nativeContentHash(content);
   await enqueue(QUEUE_NAMES.AGENT_JOBS, 'native-mention-publish',
     { orgId: ctx.orgId, actorUserId: ctx.userId, source, contentHash },
-    { orgId: ctx.orgId, dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}`, executor, maxAttempts: 5,
-      ...(options.delay ? { delay: options.delay } : {}) });
+    { orgId: ctx.orgId, executor, maxAttempts: 5, ...(options.delay ? { delay: options.delay } : {}),
+      // A dedupe key stays taken until its finished row is pruned. A save that
+      // returns to earlier content must still queue, so saves add their revision.
+      dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}${options.revision ? ':' + options.revision : ''}` });
+}
+
+/**
+ * The publication for a person's save of a task or wiki page. A save with more
+ * references than one publication carries still saves; it tells nobody, as
+ * before saves published, instead of failing the save.
+ */
+export async function enqueueSavedNativeMentionPublication(
+  executor: CoreDatabaseTransaction,
+  ctx: NativeMentionContext, source: NativeMentionSource, content: string,
+  options: { delay?: number; revision?: string } = {},
+) {
+  try {
+    await enqueueNativeMentionPublication(executor, ctx, source, content, options);
+  } catch (error) {
+    if (error instanceof NativeMentionLimitError) return;
+    throw error;
+  }
 }
 
 export async function handleNativeMentionPublication(data: {
