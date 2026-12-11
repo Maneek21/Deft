@@ -83,6 +83,8 @@ test('every alert that waits waits the same 10 seconds; the immediate ones stay 
     item({ kind: 'approval', source_type: 'agent_action' }),
     item({ kind: 'task_assigned', source_type: 'task' }),
     item({ kind: 'agent_failure', source_type: 'agent' }),
+    // Approved: a high-priority reminder waits like any high-priority alert.
+    item({ kind: 'reminder', priority: 'high', source_type: 'calendar' }),
     item({ kind: 'message', lane: 'updates' }),
   ];
   for (const waiting of waits) assert.equal(webPushPolicy.baseDelay(waiting), 10_000, `${waiting.kind}/${waiting.priority}`);

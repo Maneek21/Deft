@@ -10,13 +10,13 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-### Changed
-
-- Browser alerts now arrive after about 10 seconds, instead of waiting 2 to 15 minutes. A message you read on a computer in those seconds still sends no alert, and quiet hours still hold alerts.
-
 ### Before you upgrade
 
 - The file page's PDF viewer is now **on by default**. To keep it off, set `DEFT_PDF_VIEWER_ENABLED` to `false` (or `0`) before upgrading. Other values such as `off` or `no` do not turn it off (#843).
+
+### Push
+
+- Browser alerts that waited 2 to 15 minutes now wait about 10 seconds; urgent alerts, reminders and huddles still arrive at once. A message you read in chat in those seconds still sends no alert, and quiet hours still hold alerts (#848).
 
 ## [0.3.0-preview.167] — 2026-12-10 (prerelease)
 

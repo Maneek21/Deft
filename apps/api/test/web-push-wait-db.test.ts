@@ -116,9 +116,9 @@ after(async () => {
   await closeDb();
 });
 
-/** About 10 seconds: the time the call itself took is all the slack there is. */
+/** About 10 seconds: never less, and the time the call itself took is all the slack there is. */
 function aboutTenSeconds(wait: number, what: string) {
-  assert(wait >= 9_000 && wait <= 12_000, `${what} waits about 10 s, not ${wait} ms`);
+  assert(wait >= 10_000 && wait <= 12_000, `${what} waits about 10 s, not ${wait} ms`);
 }
 
 test('a mention\'s alert waits about 10 seconds', async (t) => {
@@ -161,7 +161,7 @@ test('quiet hours still hold an alert past the 10 seconds', async (t) => {
   } finally { await setBen({}); }
 });
 
-test('a mention read on a computer within the 10 seconds sends nothing', async (t) => {
+test('a mention read before its alert leaves sends nothing', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { sendAttentionDelivery } = await import('../src/lib/web-push.js');
   const { wait, delivery } = await waitFor({ kind: 'mention', source_type: 'message', source_id: await message() });
