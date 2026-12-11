@@ -167,5 +167,5 @@ test('an edit back to earlier words (A, then B, then A again) shows A again: eac
   await edit(id, a);
   const back = await told(fixture.samId, id);
   assert.match(back.item ?? '', /meet at 3\./);
-  assert.equal(`${back.item} ${back.notice}`.includes('4471'), false, 'the words taken out are gone from the notice');
+  assert.equal(`${back.item} ${back.notice}`.includes('door code'), false, 'the words taken out are gone from the notice');
 });

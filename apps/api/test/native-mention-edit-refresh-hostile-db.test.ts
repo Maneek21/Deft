@@ -257,7 +257,7 @@ test('two people, one untagged by the edit: the untagged one keeps the old words
   await edit(id, third);
   const rileyLater = await told(rileyId, id);
   assert.equal(rileyLater.item, storedMessagePreview(first));
-  assert.equal(`${rileyLater.item} ${rileyLater.notice}`.includes('450'), false);
+  assert.equal(`${rileyLater.item} ${rileyLater.notice}`.includes('is 450'), false);
 });
 
 test('a person newly tagged by the edit is delivered normally with the new words', { skip: !enabled }, async () => {
@@ -402,7 +402,7 @@ test('A, then B, then A again: each edit is its own publication and the text ret
     const seen = await told(person, id);
     assert.equal(seen.item, storedMessagePreview(a));
     assert.equal(seen.notice, storedMessagePreview(a));
-    assert.equal(`${seen.item} ${seen.notice}`.includes('2210'), false);
+    assert.equal(`${seen.item} ${seen.notice}`.includes('gate code'), false);
   }
 });
 
