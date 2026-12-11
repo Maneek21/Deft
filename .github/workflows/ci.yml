@@ -373,6 +373,7 @@ jobs:
           src/lib/docs-ui-polish2-mounted.test.ts
           src/lib/docs-ui-polish3-mounted.test.ts
           src/lib/inbox-chat-names-mounted.test.ts
+          src/lib/inbox-mention-places-mounted.test.ts
           src/lib/document-comments-mounted.test.ts
           src/lib/access-request-decision-mounted.test.ts
           src/lib/access-request-closed-refresh-mounted.test.ts
