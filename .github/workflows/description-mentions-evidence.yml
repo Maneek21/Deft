@@ -1,0 +1,157 @@
+name: Description Mentions Evidence
+# Evidence for PR #861: with native mentions on, a task description tags people
+# only with the @ picker. "@Name" typed as text files no alert, on any
+# autosave; a tag picked from the @ list tells the person once.
+# 1. Failing first: the final DB tests run against master's task routes, then
+#    against this branch. Every test must run on master's file (a file that
+#    fails to load is not a red), the named tests must fail there, and every
+#    test must pass here.
+# 2. The real app, native mentions on: Jordan types "@Sam" as text, then picks
+#    Sam from the @ list. Sam's notification rows and Inbox show what Sam was
+#    told. Two captioned videos, screenshots, summary.json.
+# Made here, on GitHub Actions, against made-up people; nothing in it is real.
+on:
+  pull_request:
+    branches: [fix/description-mentions-native]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  description-mentions-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_description_mentions_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_description_mentions_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_description_mentions_test
+      # CI-only values, used by nothing else. No AI key: no model runs.
+      JWT_SECRET: description-mentions-ci-only-secret
+      JWT_REFRESH_SECRET: description-mentions-ci-only-refresh
+      DEFT_NATIVE_MENTIONS_ENABLED: 'true'
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the fixture and the evidence go
+        run: |
+          echo "DEFT_MENTION_FIXTURE_PATH=$RUNNER_TEMP/description-mentions-fixture.json" >> "$GITHUB_ENV"
+          echo "DEFT_DESCRIPTION_MENTIONS_EVIDENCE_DIR=$RUNNER_TEMP/description-mentions-evidence" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/description-mentions-evidence/failing-first"
+      - name: Failing first - the final DB tests against master's task routes, then this branch
+        run: |
+          set -euo pipefail
+          pnpm db:push-full
+          git fetch --no-tags origin master
+          dir="$DEFT_DESCRIPTION_MENTIONS_EVIDENCE_DIR/failing-first"
+          tests="test/description-plain-mentions-db.test.ts"
+          if [ -f apps/api/test/description-mentions-blind-db.test.ts ]; then tests="$tests test/description-mentions-blind-db.test.ts"; fi
+          files="apps/api/src/routes/tasks.ts"
+          git checkout origin/master -- $files
+          set +e
+          pnpm --filter @deft/api exec tsx --test $tests > "$dir/master.tap" 2>&1
+          master=$?
+          set -e
+          git checkout HEAD -- $files
+          set +e
+          pnpm --filter @deft/api exec tsx --test $tests test/restricted-task-routes-db.test.ts > "$dir/branch.tap" 2>&1
+          branch=$?
+          pnpm --filter @deft/api exec tsx --test $tests > "$dir/branch-same-files.tap" 2>&1
+          set -e
+          {
+            echo "master's task routes: exit $master"; grep -E '^(not )?ok [0-9]+ - ' "$dir/master.tap" || true
+            echo "this branch: exit $branch"; grep -E '^(not )?ok [0-9]+ - ' "$dir/branch.tap" || true
+          } | tee "$dir/summary.txt"
+          fail=0
+          # Every test must have run on master's file: a file that stops at
+          # import reports one line for the whole file, which is no red.
+          ran_master=$(grep -cE '^(not )?ok [0-9]+ - ' "$dir/master.tap" || true)
+          ran_branch=$(grep -cE '^(not )?ok [0-9]+ - ' "$dir/branch-same-files.tap" || true)
+          if [ "$ran_master" -ge 4 ] && [ "$ran_master" -eq "$ran_branch" ] && ! grep -qE '^not ok [0-9]+ - test/' "$dir/master.tap"; then
+            echo "PASS: all $ran_master tests ran on master's task routes" | tee -a "$dir/summary.txt"
+          else
+            echo "::error::the tests did not all run on master's task routes ($ran_master of $ran_branch)"; echo "FAIL: the tests did not all run on master's task routes ($ran_master of $ran_branch)" | tee -a "$dir/summary.txt"; fail=1
+          fi
+          for name in \
+            'a plain "@Sam" typed in a description files no alert' \
+            'autosaves of a description with "@Sam" file no alerts' \
+            'part of a name ("@Sa") alerts nobody'; do
+            if grep -F -- "not ok" "$dir/master.tap" | grep -F -- "$name" >/dev/null; then
+              echo "PASS: on master's task routes, fails: $name" | tee -a "$dir/summary.txt"
+            else
+              echo "::error::expected to fail on master's task routes: $name"; echo "FAIL: did not fail on master: $name" | tee -a "$dir/summary.txt"; fail=1
+            fi
+          done
+          if grep -F -- "ok" "$dir/master.tap" | grep -vF -- "not ok" | grep -F -- 'native mentions off: a plain "@Sam" in a description alerts Sam, as before' >/dev/null; then
+            echo "PASS: on master's task routes, the switch-off test passes too (nothing changed there)" | tee -a "$dir/summary.txt"
+          else
+            echo "::error::the switch-off test should pass on master"; echo "FAIL: the switch-off test did not pass on master" | tee -a "$dir/summary.txt"; fail=1
+          fi
+          if [ "$branch" -eq 0 ]; then echo "PASS: every test passes on this branch, the restricted-task routes test included" | tee -a "$dir/summary.txt"; else echo "::error::tests fail on this branch"; fail=1; fi
+          { echo "## Description mentions failing-first"; echo; echo '```'; cat "$dir/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$fail" -eq 0 ]
+      - name: Separate browser database and the made-up workspace
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE deft_description_mentions_browser_test"
+          export DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_description_mentions_browser_test
+          export DEFT_TEST_DATABASE_URL="$DATABASE_URL"
+          echo "DATABASE_URL=$DATABASE_URL" >> "$GITHUB_ENV"
+          echo "DEFT_TEST_DATABASE_URL=$DATABASE_URL" >> "$GITHUB_ENV"
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-native-mention-evidence.ts
+      - name: Start the API and the web app
+        run: |
+          set -euo pipefail
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_DESCRIPTION_MENTIONS_EVIDENCE_DIR/api.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_DESCRIPTION_MENTIONS_EVIDENCE_DIR/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          # Compile the pages the journey uses before its clock starts.
+          for route in /login /inbox /tasks; do curl -fsS -o /dev/null --max-time 240 "http://localhost:4010$route" || true; done
+      - name: The journey
+        run: node scripts/description-mentions-evidence.mjs
+      - name: Videos
+        if: always()
+        run: |
+          rm -rf "$DEFT_DESCRIPTION_MENTIONS_EVIDENCE_DIR/videos/raw"
+          ls -la "$DEFT_DESCRIPTION_MENTIONS_EVIDENCE_DIR" "$DEFT_DESCRIPTION_MENTIONS_EVIDENCE_DIR/videos" || true
+          cat "$DEFT_DESCRIPTION_MENTIONS_EVIDENCE_DIR/summary.json" || true
+      - name: Keep the screenshots, videos, test output and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: description-mentions-evidence
+          path: ${{ runner.temp }}/description-mentions-evidence
+          retention-days: 14
+          if-no-files-found: warn
