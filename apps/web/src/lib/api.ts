@@ -23,6 +23,7 @@ function sendToLoginAfterExpiry() {
 // A burst of concurrent 401 responses must only trigger ONE refresh call.
 // Subsequent callers await the same in-flight promise and share the result.
 let _refreshPromise: Promise<string | null> | null = null;
+const RATE_LIMITED = Symbol('refresh-rate-limited');
 
 /** The server could not establish session status; this is not a logout. */
 export class SessionRefreshUnavailableError extends Error {
@@ -30,6 +31,125 @@ export class SessionRefreshUnavailableError extends Error {
     super('Connection interrupted. Your session will be checked again when Deft reconnects.');
     this.name = 'SessionRefreshUnavailableError';
   }
+}
+
+/**
+ * The server asked this browser to wait before refreshing again (429). Still a
+ * SessionRefreshUnavailableError, so every caller keeps the login and tries
+ * later; `retryAfterMs` says when the next refresh may be sent.
+ */
+export class SessionRefreshRateLimitedError extends SessionRefreshUnavailableError {
+  readonly retryAfterMs: number;
+  constructor(retryAfterMs: number) {
+    super();
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+export const REFRESH_BACKOFF_CAP_MS = 30_000;
+/** The longest Retry-After honoured: the server's limit windows are a minute. */
+const REFRESH_RETRY_AFTER_MAX_MS = 60_000;
+/** Refresh requests one refreshAccessToken call sends while answered 429. */
+const REFRESH_RATE_LIMIT_TRIES = 4;
+// After a 429 no refresh is sent before this time, by any caller in this tab
+// or (through storage) in another tab of this browser.
+const REFRESH_NOT_BEFORE_KEY = 'deft-refresh-not-before';
+// No wait this client sets is longer than this, so a stored time further
+// ahead (the clock moved back since) is never honoured beyond it.
+const REFRESH_NOT_BEFORE_MAX_AHEAD_MS = REFRESH_RETRY_AFTER_MAX_MS + 1000;
+let refreshNotBefore = 0;
+let refreshRateLimitStreak = 0;
+
+function sharedRefreshNotBefore(): number {
+  let stored = 0;
+  try {
+    stored = Number(typeof window !== 'undefined' ? localStorage.getItem(REFRESH_NOT_BEFORE_KEY) : null) || 0;
+  } catch { /* storage unavailable: this tab's own wait still applies */ }
+  // A time further ahead than any wait this client sets (the clock moved
+  // back) is kept no later than that. Each is brought back on its own, so
+  // this tab's own value never overwrites another tab's shorter wait.
+  const latest = Date.now() + REFRESH_NOT_BEFORE_MAX_AHEAD_MS;
+  if (refreshNotBefore > latest) refreshNotBefore = latest;
+  if (stored > latest) {
+    stored = latest;
+    try { localStorage.setItem(REFRESH_NOT_BEFORE_KEY, String(latest)); } catch { /* storage unavailable */ }
+  }
+  return Math.max(refreshNotBefore, stored);
+}
+
+type RefreshWaitingListener = (waiting: boolean) => void;
+const refreshWaitingListeners = new Set<RefreshWaitingListener>();
+
+/**
+ * Hear when a refresh starts waiting out a 429 (true) and when that refresh
+ * is over (false), so a signed-in page can show a quiet note at once.
+ * Returns the unsubscribe function.
+ */
+export function subscribeRefreshWaiting(listener: RefreshWaitingListener): () => void {
+  refreshWaitingListeners.add(listener);
+  return () => { refreshWaitingListeners.delete(listener); };
+}
+
+function announceRefreshWaiting(waiting: boolean) {
+  for (const listener of refreshWaitingListeners) {
+    try { listener(waiting); } catch { /* a listener must not break refresh */ }
+  }
+}
+
+function setSharedRefreshNotBefore(at: number) {
+  refreshNotBefore = at;
+  try {
+    if (typeof window === 'undefined') return;
+    if (at > 0) localStorage.setItem(REFRESH_NOT_BEFORE_KEY, String(at));
+    else localStorage.removeItem(REFRESH_NOT_BEFORE_KEY);
+  } catch { /* storage unavailable */ }
+}
+
+/** A Retry-After header (seconds or an HTTP date) in milliseconds; 0 when absent or unreadable. */
+export function parseRetryAfterMs(header: string | null, now = Date.now()): number {
+  const value = header?.trim();
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - now) : 0;
+}
+
+/**
+ * How long to wait before the next refresh after `attempt` earlier 429s:
+ * exponential from 1 s with jitter (half to all of it), capped at 30 s, and
+ * never sooner than Retry-After (honoured up to a minute, the server's limit
+ * window, plus up to a second of spread so limited browsers do not return
+ * together). Retrying before Retry-After would only be refused again.
+ */
+export function refreshBackoffDelayMs(attempt: number, retryAfterMs: number, random: () => number = Math.random): number {
+  const r = Math.min(1, Math.max(0, random()));
+  const exponential = Math.min(REFRESH_BACKOFF_CAP_MS, 1000 * 2 ** Math.max(0, attempt));
+  const jittered = exponential * (0.5 + 0.5 * r);
+  const floor = retryAfterMs > 0
+    ? Math.min(retryAfterMs, REFRESH_RETRY_AFTER_MAX_MS) + r * 1000
+    : 0;
+  return Math.round(Math.max(floor, jittered));
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** A fresh timeout for one request, still cancelled by the caller's own signal. */
+function requestSignal(callerSignal: AbortSignal | null | undefined, timeoutMs: number): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!callerSignal) return timeout;
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([callerSignal, timeout]);
+  // Older browsers: whichever of the two aborts first cancels the request,
+  // and nothing stays listening on the caller's signal after that.
+  const combined = new AbortController();
+  if (callerSignal.aborted) {
+    combined.abort(callerSignal.reason);
+    return combined.signal;
+  }
+  const onCaller = () => { timeout.removeEventListener('abort', onTimeout); combined.abort(callerSignal.reason); };
+  const onTimeout = () => { callerSignal.removeEventListener('abort', onCaller); combined.abort(timeout.reason); };
+  callerSignal.addEventListener('abort', onCaller, { once: true });
+  timeout.addEventListener('abort', onTimeout, { once: true });
+  return combined.signal;
 }
 
 function webSessionIdentity(token: string | null): string | null {
@@ -67,6 +187,8 @@ function hasWebSessionChanged(
  * Returns the new access token, or null for missing/denied authority.
  * Throws SessionRefreshUnavailableError for unavailable transport or an
  * unconfirmed response. Callers must not turn that uncertainty into logout.
+ * A 429 is waited out (Retry-After, jittered exponential back-off) before
+ * SessionRefreshRateLimitedError is thrown.
  *
  * Exported so socket.ts can import it directly without coupling to the class.
  */
@@ -75,7 +197,27 @@ export async function refreshAccessToken(): Promise<string | null> {
   const observedRefresh = typeof window !== 'undefined'
       ? localStorage.getItem('deft-refresh-token')
       : null;
+  let announcedWaiting = false;
+  const announceWaiting = () => {
+    if (announcedWaiting) return;
+    announcedWaiting = true;
+    announceRefreshWaiting(true);
+  };
   const rotate = async () => {
+    for (let tries = 1; ; tries++) {
+      const wait = sharedRefreshNotBefore() - Date.now();
+      if (wait > 0) {
+        announceWaiting();
+        await sleep(wait);
+      }
+      const outcome = await rotateOnce();
+      if (outcome !== RATE_LIMITED) return outcome;
+      if (tries >= REFRESH_RATE_LIMIT_TRIES) {
+        throw new SessionRefreshRateLimitedError(Math.max(0, sharedRefreshNotBefore() - Date.now()));
+      }
+    }
+  };
+  const rotateOnce = async (): Promise<string | null | typeof RATE_LIMITED> => {
     const refresh = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : null;
     if (!refresh) return null;
     // Another tab may have rotated while this caller waited for the lock.
@@ -91,6 +233,16 @@ export async function refreshAccessToken(): Promise<string | null> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refreshToken: refresh }),
       });
+      if (r.status === 429) {
+        // Busy, not unreachable: wait as asked, longer each time, then try again.
+        const delay = refreshBackoffDelayMs(refreshRateLimitStreak, parseRetryAfterMs(r.headers.get('Retry-After')));
+        refreshRateLimitStreak += 1;
+        setSharedRefreshNotBefore(Date.now() + delay);
+        announceWaiting();
+        return RATE_LIMITED;
+      }
+      refreshRateLimitStreak = 0;
+      setSharedRefreshNotBefore(0);
       if (r.status === 401 || r.status === 403) return null;
       if (!r.ok) throw new SessionRefreshUnavailableError();
       const j = await r.json();
@@ -106,11 +258,15 @@ export async function refreshAccessToken(): Promise<string | null> {
     }
   };
   const locks = typeof window !== 'undefined' ? window.navigator?.locks : undefined;
+  // Another tab may hold the lock while it waits out a 429: say so now, not
+  // only once this tab gets the lock.
+  if (sharedRefreshNotBefore() > Date.now()) announceWaiting();
   _refreshPromise = locks ? locks.request('deft-web-session-refresh', rotate) : rotate();
   try {
     return await _refreshPromise;
   } finally {
     _refreshPromise = null;
+    if (announcedWaiting) announceRefreshWaiting(false);
   }
 }
 
@@ -145,13 +301,13 @@ class ApiClient {
     return this.accessToken;
   }
 
-  private async fetchWithRetry(url: string, options: RequestInit): Promise<Response> {
+  private async fetchWithRetry(url: string, options: RequestInit, timeoutMs?: number): Promise<Response> {
     const method = (options.method ?? 'GET').toUpperCase();
     const retries = method === 'GET' || method === 'HEAD' ? 2 : 0;
 
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
-        return await fetch(url, options);
+        return await fetch(url, timeoutMs ? { ...options, signal: requestSignal(options.signal, timeoutMs) } : options);
       } catch (err) {
         // Only retry safe reads after network errors, never ambiguous writes.
         if (attempt === retries || !(err instanceof TypeError)) throw err;
@@ -161,7 +317,13 @@ class ApiClient {
     throw new Error('Request failed after retries');
   }
 
-  async fetch(path: string, options: RequestInit = {}): Promise<Response> {
+  /**
+   * `requestTimeoutMs` times out each network request on its own, so waiting
+   * for a session refresh (which can take a while after a 429) never uses up
+   * the time of the request sent after it.
+   */
+  async fetch(path: string, requestOptions: RequestInit & { requestTimeoutMs?: number } = {}): Promise<Response> {
+    const { requestTimeoutMs, ...options } = requestOptions;
     if (typeof window !== 'undefined') {
       this.accessToken = localStorage.getItem('deft-access-token');
       this.refreshToken = localStorage.getItem('deft-refresh-token');
@@ -192,7 +354,7 @@ class ApiClient {
       headers.set('Content-Type', 'application/json');
     }
 
-    let response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers });
+    let response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs);
 
     // Reactive 401 interceptor: access token was present but has since expired.
     // Attempt a silent refresh (concurrency-guarded) and retry the original
@@ -206,7 +368,7 @@ class ApiClient {
       if (fresh) {
         if (!isSameWebSession(requestAccessToken, fresh)) return response;
         headers.set('Authorization', `Bearer ${fresh}`);
-        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers });
+        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs);
       } else {
         const latestAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
         if (latestAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, latestAccessToken)) {

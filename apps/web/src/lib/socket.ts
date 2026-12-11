@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import { refreshAccessToken, SessionRefreshUnavailableError } from './api';
+import { refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError } from './api';
 import { reportPausedRefusal } from './paused-notice';
 
 const WS_URL = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';
@@ -99,10 +99,12 @@ export function getSocket(token: string): Socket {
         if (socket !== createdSocket) return;
         if (error instanceof SessionRefreshUnavailableError && !authRetry) {
           notifyConnectionChange(false);
+          // A rate-limited refresh says how long to wait; never retry sooner.
+          const delay = error instanceof SessionRefreshRateLimitedError ? Math.max(5000, error.retryAfterMs) : 5000;
           authRetry = setTimeout(() => {
             authRetry = null;
             if (socket === createdSocket && !refusedWhilePaused) createdSocket.connect();
-          }, 5000);
+          }, delay);
         }
         return;
       }

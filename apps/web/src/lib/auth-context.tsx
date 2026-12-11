@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api } from './api';
+import { api, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -152,6 +152,17 @@ export function adoptSessionIfCurrent(generation: AuthRequestGeneration, ticket:
   return true;
 }
 
+/**
+ * What a failed identity check means for the page. A rate-limited refresh is
+ * the sign-in service asking for a pause, not a lost connection: retry quietly
+ * after the wait it asked for and keep what is already on screen. Anything
+ * else may be a lost connection and shows the reconnect screen.
+ */
+export function identityCheckFailure(error: unknown): { kind: 'retry-quietly'; afterMs: number } | { kind: 'interrupted' } {
+  if (error instanceof SessionRefreshRateLimitedError) return { kind: 'retry-quietly', afterMs: error.retryAfterMs };
+  return { kind: 'interrupted' };
+}
+
 export function isCurrentRefreshStorageEvent(eventValue: string | null, storedValue: string | null): boolean {
   return eventValue === storedValue;
 }
@@ -218,6 +229,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [paused, setPaused] = useState<PausedNotice | null>(null);
   const [loading, setLoading] = useState(true);
   const [connectionInterrupted, setConnectionInterrupted] = useState(false);
+  /** Set while a rate-limited identity check waits to retry: the delay before it does. */
+  const [quietRetryMs, setQuietRetryMs] = useState<number | null>(null);
+  /** True while a session refresh waits out a 429 (any request may be held behind it). */
+  const [refreshWaiting, setRefreshWaiting] = useState(false);
+  const signedIn = useRef(false);
+  signedIn.current = user !== null;
   const [sessionCacheScope, setSessionCacheScope] = useState<string | null>(null);
   const router = useRouter();
   const pathname = usePathname();
@@ -250,8 +267,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const generation = authGeneration.current.capture();
     if (identityRequest.current === generation) return;
     identityRequest.current = generation;
+    let retryingQuietly = false;
     try {
-      const res = await api.fetch('/api/auth/me', { signal: AbortSignal.timeout(10_000) });
+      // Each request times out on its own: a refresh that waits out a 429 must not use up /me's time.
+      const res = await api.fetch('/api/auth/me', { requestTimeoutMs: 10_000 });
       if (!authGeneration.current.isCurrent(generation)) return;
       if (res.ok) {
         const data = await res.json();
@@ -276,12 +295,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setOrg(data.org);
         setPaused(parsePausedNotice(data.paused));
         setConnectionInterrupted(false);
+        setQuietRetryMs(null);
         // Use browser timezone if DB has default 'UTC' (means not yet auto-detected)
         const storedTz = data.user.timezone;
         const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
         setUserTimezone(storedTz && storedTz !== 'UTC' ? storedTz : browserTz);
       } else if (res.status === 401 || res.status === 403) {
         setConnectionInterrupted(false);
+        setQuietRetryMs(null);
         clearSessionCacheScope();
         setUser(null);
         setOrg(null);
@@ -289,14 +310,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         setConnectionInterrupted(true);
       }
-    } catch {
+    } catch (error) {
       if (!authGeneration.current.isCurrent(generation)) return;
+      const failure = identityCheckFailure(error);
+      if (failure.kind === 'retry-quietly') {
+        // Keep what is on screen (or the loading screen on a first load, so
+        // the page never looks signed out) and try again after the wait.
+        retryingQuietly = true;
+        // The server answered, so this is not a lost connection.
+        setConnectionInterrupted(false);
+        // Nobody signed in yet: show the loading screen, never a signed-out page.
+        if (!signedIn.current) setLoading(true);
+        setQuietRetryMs(Math.max(1000, failure.afterMs));
+        return;
+      }
       // Unavailable identity checks cannot establish either access or logout.
       // Hide workspace content while retrying, retaining credentials and drafts.
       setConnectionInterrupted(true);
     } finally {
       if (identityRequest.current === generation) identityRequest.current = null;
-      if (authGeneration.current.isCurrent(generation)) setLoading(false);
+      if (authGeneration.current.isCurrent(generation) && !retryingQuietly) setLoading(false);
     }
   }, [clearSessionCacheScope, mutateCache]);
 
@@ -309,6 +342,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
     }
   }, [clearSessionCacheScope, fetchMe]);
+
+  useEffect(() => subscribeRefreshWaiting(setRefreshWaiting), []);
+
+  useEffect(() => {
+    if (quietRetryMs === null) return;
+    const timer = setTimeout(() => {
+      setQuietRetryMs(null);
+      void fetchMe();
+    }, quietRetryMs);
+    return () => clearTimeout(timer);
+  }, [quietRetryMs, fetchMe]);
 
   useEffect(() => {
     if (!connectionInterrupted) return;
@@ -494,6 +538,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async (options: LogoutOptions = {}) => {
     setConnectionInterrupted(false);
+    setQuietRetryMs(null);
     clearEnrolToken();
     const refreshToken = localStorage.getItem('deft-refresh-token');
     authGeneration.current.advance();
@@ -526,6 +571,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           <button type="button" onClick={() => { void fetchMe(); }} className="min-h-11 rounded-full border border-[var(--outline-variant)] px-5 text-sm">Try again</button>
         </div>
       </main> : children}
+      {(quietRetryMs !== null || refreshWaiting) && user && !connectionInterrupted ? (
+        <div role="status" className="pointer-events-none fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[var(--outline-variant)] bg-[var(--surface-container)] px-4 py-2 text-xs text-[var(--on-surface-variant)] shadow-sm">
+          Reconnecting…
+        </div>
+      ) : null}
     </AuthContext.Provider>
   );
 }

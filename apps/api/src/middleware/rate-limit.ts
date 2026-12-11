@@ -147,7 +147,8 @@ function withAuditBypass(limiter: MiddlewareHandler): MiddlewareHandler {
   };
 }
 
-// Per-IP for unauthenticated routes (login, signup, forgot-password).
+// Per-IP for unauthenticated routes (signup, logout, forgot-password,
+// reset-password, app-developer). Refresh has its own per-session limiter.
 // 10 requests / minute is enough for a human and brutal on a brute-forcer.
 export const authLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,
@@ -412,6 +413,137 @@ export function createIcsFeedRateLimiter(options: IcsFeedRateLimiterOptions = {}
 }
 
 export const icsFeedLimiter = createIcsFeedRateLimiter();
+
+export interface AuthRefreshRateLimits {
+  sessionPerMinute: number;
+  ipPerMinute: number;
+}
+
+// POST /api/auth/refresh is limited per signed-in session, not per address:
+// a whole office behind one address opens Deft at the same time after its
+// access tokens expire, and every browser refreshes once (the web client
+// keeps one refresh in flight per browser). 10 a minute per session is far
+// above that. The address ceiling only stops abuse: 300 a minute (5 a second)
+// lets about 300 people behind one address all refresh in the same minute,
+// while each refresh with a token that does not verify costs only a signature
+// check, and a valid token is still held to its own session's budget.
+// Requests a session's own limit refuses do not count towards the ceiling.
+export function resolveAuthRefreshRateLimits(
+  source: Record<string, string | undefined> = process.env,
+): AuthRefreshRateLimits {
+  const prod = source.NODE_ENV === 'production';
+  return {
+    sessionPerMinute: positiveIntFrom(source, 'DEFT_AUTH_REFRESH_SESSION_RATE_LIMIT_PER_MINUTE', prod ? 10 : 100),
+    ipPerMinute: positiveIntFrom(source, 'DEFT_AUTH_REFRESH_IP_RATE_LIMIT_PER_MINUTE', prod ? 300 : 3000),
+  };
+}
+
+export interface AuthRefreshRateLimiterOptions {
+  sessionLimit?: number;
+  ipLimit?: number;
+  windowMs?: number;
+  maxBuckets?: number;
+  now?: () => number;
+  resolveIp?: (c: Context) => string | Promise<string>;
+  /** The bucket maps; keys are hashed session ids and client-address keys. */
+  stores?: { session: Map<string, FixedWindowBucket>; ip: Map<string, FixedWindowBucket> };
+}
+
+// A refresh body is a JSON object holding a token of at most 8192 characters,
+// so a larger body is refused: otherwise padding would hide the token from
+// the session limit while the route (64 KB body limit) still refreshed.
+const REFRESH_BODY_PEEK_MAX_BYTES = 16 * 1024;
+const REFRESH_BODY_TOO_LARGE = Symbol('refresh body too large');
+
+/**
+ * The refresh token from a copy of the request body, reading at most
+ * REFRESH_BODY_PEEK_MAX_BYTES. The request's own body stream is left
+ * untouched for body limits and the route that run after this.
+ */
+async function peekRefreshToken(c: Context): Promise<unknown> {
+  const declared = Number(c.req.header('content-length'));
+  if (Number.isFinite(declared) && declared > REFRESH_BODY_PEEK_MAX_BYTES) return REFRESH_BODY_TOO_LARGE;
+  try {
+    const copy = c.req.raw.clone().body;
+    if (!copy) return null;
+    const reader = copy.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > REFRESH_BODY_PEEK_MAX_BYTES) return REFRESH_BODY_TOO_LARGE;
+        chunks.push(value);
+      }
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    const body = JSON.parse(new TextDecoder().decode(bytes)) as { refreshToken?: unknown } | null;
+    return body?.refreshToken;
+  } catch {
+    return null;
+  }
+}
+
+function authRefreshLimitResponse(c: Context, remainingMs: number): Response {
+  c.header('Retry-After', String(Math.max(1, Math.ceil(remainingMs / 1000))));
+  return c.json({ error: 'Too many requests. Try again shortly.', code: 'RATE_LIMITED' }, 429);
+}
+
+export function createAuthRefreshRateLimiter(options: AuthRefreshRateLimiterOptions = {}): MiddlewareHandler {
+  const defaults = resolveAuthRefreshRateLimits();
+  const sessionLimit = resolvePositiveOption(options.sessionLimit, defaults.sessionPerMinute);
+  const ipLimit = resolvePositiveOption(options.ipLimit, defaults.ipPerMinute);
+  const windowMs = resolvePositiveOption(options.windowMs, 60 * 1000);
+  const maxBuckets = resolvePositiveOption(options.maxBuckets, 10_000);
+  const now = options.now ?? Date.now;
+  const resolveIp = options.resolveIp ?? createRateLimitClientKey();
+  const bySession = options.stores?.session ?? new Map<string, FixedWindowBucket>();
+  const byIp = options.stores?.ip ?? new Map<string, FixedWindowBucket>();
+
+  return async (c, next) => {
+    if (shouldBypassRateLimitForAudit(c)) {
+      await next();
+      return;
+    }
+    const currentNow = now();
+    const ipKey = `ip:${await resolveIp(c)}`;
+    // Once the address is at its ceiling, refuse before reading the token.
+    const ipSoFar = byIp.get(ipKey);
+    if (ipSoFar && currentNow >= ipSoFar.windowStart && currentNow - ipSoFar.windowStart < windowMs && ipSoFar.count >= ipLimit) {
+      return authRefreshLimitResponse(c, ipSoFar.windowStart + windowMs - currentNow);
+    }
+    const token = await peekRefreshToken(c);
+    if (token === REFRESH_BODY_TOO_LARGE) {
+      incrementFixedWindowBucket(byIp, ipKey, currentNow, windowMs, maxBuckets);
+      return c.json({ error: 'Request body is too large', code: 'VALIDATION_ERROR' }, 413);
+    }
+    // Loaded on first use: it reads the signing secret (lib/env.ts), which
+    // importing this module must not require.
+    const { refreshSessionRateLimitKey } = await import('../lib/refresh-session-key.js');
+    const sessionKey = refreshSessionRateLimitKey(token);
+    if (sessionKey) {
+      const sessionBucket = incrementFixedWindowBucket(bySession, sessionKey, currentNow, windowMs, maxBuckets);
+      if (sessionBucket.count > sessionLimit) {
+        return authRefreshLimitResponse(c, sessionBucket.windowStart + windowMs - currentNow);
+      }
+    }
+    // Counted only now, so one session hammering refresh (already refused
+    // above) cannot use up the address ceiling for everyone behind it.
+    const ipBucket = incrementFixedWindowBucket(byIp, ipKey, currentNow, windowMs, maxBuckets);
+    if (ipBucket.count > ipLimit) {
+      return authRefreshLimitResponse(c, ipBucket.windowStart + windowMs - currentNow);
+    }
+    await next();
+  };
+}
+
+export const authRefreshLimiter = createAuthRefreshRateLimiter();
 
 const oauthLimitResponse = (c: Context) => c.json({
   error: 'temporarily_unavailable',
