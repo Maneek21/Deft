@@ -9,7 +9,7 @@
  *
  * A post wakes no one: it creates no notification, attention item, agent
  * action, wake or mention job, and the server never fetches a URL in it.
- * Text is converted by `slackPayloadToMarkdown` (@deft/shared), which keeps
+ * Text is converted by `readSlackPayload` (@deft/shared), which keeps
  * literal text inert, and a converted post over MAX_MESSAGE_CONTENT_LENGTH is
  * refused, never cut (see hookContentRefusal).
  *
@@ -22,13 +22,14 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { channelHooks, type ChannelHookRow } from '@deft/db/channel-hooks';
 import { messages, orgs, spaceMembers, spaces, users } from '@deft/db/schema';
-import { slackPayloadToMarkdown } from '@deft/shared';
+import { readSlackPayload } from '@deft/shared';
 import { db } from './db.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import {
   HOOK_TOKEN_PREFIX,
   HookAllowance,
   channelHookLimits,
+  checkHookNameShape,
   generateHookToken,
   hashHookToken,
   hookContentRefusal,
@@ -39,7 +40,6 @@ import {
 export * from './channel-hook-core.js';
 
 const HOOK_SPACE_TYPES = ['public', 'private'] as const;
-const NAME_MAX = 80;
 // Compared against when the id is unknown, so both paths do the same work.
 const DUMMY_HASH = createHash('sha256').update(`${HOOK_TOKEN_PREFIX}not-a-hook`).digest();
 
@@ -143,22 +143,11 @@ export async function listChannelHooks(orgId: string, spaceId: string) {
     .orderBy(desc(channelHooks.created_at));
 }
 
-/** A name for a hook, or why not. Names that read as Deft's own agent are refused. */
+/** A name for a hook, or why not (see checkHookNameShape). Names that read
+ * as Deft's own agent are refused. */
 export async function checkHookName(orgId: string, raw: unknown): Promise<{ name: string } | HookAnswer> {
-  const name = typeof raw === 'string' ? raw.trim() : '';
-  if (!name || name.length > NAME_MAX) {
-    return { status: 400, error: `Give the webhook a name of 1 to ${NAME_MAX} characters`, code: 'VALIDATION_ERROR' };
-  }
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(name)) {
-    return { status: 400, error: 'The name cannot hold line breaks or control characters', code: 'VALIDATION_ERROR' };
-  }
   const [org] = await db.select({ agent_name: orgs.agent_name }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
-  const reserved = new Set(['defty', 'deft', (org?.agent_name ?? '').trim().toLowerCase()].filter(Boolean));
-  if (reserved.has(name.toLowerCase())) {
-    return { status: 400, error: 'That name belongs to the workspace\'s AI assistant. Choose another.', code: 'RESERVED_NAME' };
-  }
-  return { name };
+  return checkHookNameShape(raw, org?.agent_name ? [org.agent_name] : []);
 }
 
 /** Makes the hook and its sender in one transaction. The token is returned
@@ -253,8 +242,9 @@ export async function hookChannelState(hook: Pick<ChannelHookRow, 'org_id' | 'sp
  * SHARE: the same parent-then-child order a channel delete uses. A revoke or
  * archive that commits first refuses the post; one that comes later waits. */
 export async function postToChannelHook(hook: ChannelHookRow, payload: unknown): Promise<HookPostAnswer> {
-  const content = slackPayloadToMarkdown(payload) ?? '';
-  const refused = hookContentRefusal(content);
+  const read = readSlackPayload(payload);
+  const content = read.content ?? '';
+  const refused = hookContentRefusal(content, read.textTooLong);
   if (refused) return refused;
 
   const outcome = await db.transaction(async (tx) => {

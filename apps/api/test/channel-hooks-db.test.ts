@@ -445,6 +445,11 @@ test('H1-14: content over 10,000 characters after conversion is refused, never c
   const expanded = await post(hook.id, hook.token, { text: raw });
   assert.equal(expanded.status, 413, expanded.text);
   assert.equal(expanded.json.code, 'MESSAGE_TOO_LONG');
+  // More than 40,000 characters of text is refused before conversion, and
+  // the answer states that limit.
+  const heavy = await post(hook.id, hook.token, { text: 'y'.repeat(40_001) });
+  assert.equal(heavy.status, 413, heavy.text);
+  assert.deepEqual(heavy.json, { error: 'Webhook text is too long (40,000 characters max).', code: 'MESSAGE_TOO_LONG' });
   const stored = (await messagesIn(alerts)).filter((m) => (m.metadata as any)?.channel_hook?.hook_id === hook.id);
   assert.equal(stored.length, 1, 'only the 10,000-character post was stored');
   assert.equal(stored[0]!.content.length, 10_000);
@@ -469,12 +474,13 @@ test('H1-15: not JSON, or nothing to post, gives 400 NO_TEXT; the form payload= 
 test('H1-16: a hook named like Defty, Deft or the workspace\'s agent is refused; other names are fine', async () => {
   await db.update(orgs).set({ agent_name: 'Atlas' }).where(eq(orgs.id, orgId));
   try {
-    for (const name of ['Defty', 'deft', ' DEFTY ', 'Atlas', 'atlas']) {
+    // Hidden characters and compatibility forms don't change what a name reads as.
+    for (const name of ['Defty', 'deft', ' DEFTY ', 'Atlas', 'atlas', 'Def\u200bty', 'At\u00adlas', '\uff21tlas', 'Def\u034fty', 'Atlas\ufe0f', 'Atlas\u3164']) {
       const made = await makeHook(nadia, deploys, name);
       assert.equal(made.res.status, 400, `${name}: ${JSON.stringify(made.body)}`);
       assert.equal(made.body.code, 'RESERVED_NAME', name);
     }
-    for (const name of ['', ' ', 'x'.repeat(81)]) {
+    for (const name of ['', ' ', 'x'.repeat(81), '\u202eAtlas', '\u200b', '\u3164']) {
       const made = await makeHook(nadia, deploys, name);
       assert.equal(made.res.status, 400, `${JSON.stringify(name)}: ${JSON.stringify(made.body)}`);
       assert.equal(made.body.code, 'VALIDATION_ERROR');

@@ -285,3 +285,37 @@ test('a rich_text link element is a working link with its label; another scheme 
   assert.deepEqual(hrefs, ['https://ci.example/run/7']);
   assertPlain(view, 'rich_text link');
 });
+
+test('an email address or www. name before a native reference never lets it draw a chip, in any branch', () => {
+  for (const body of [
+    { text: 'a@b.co[[deft:person:user-1]]' },
+    { text: 'Reporter: ops@acme.example [[deft:person:user-1]]' },
+    { text: 'see www.acme.example [[deft:task:t-1]]' },
+    { text: 'a@b.co @[[deft:person:user-1]]' },
+    { text: 'a@b.co\n[[deft:document:d-1]]' },
+    { text: 'ops@acme.example [[file:f1:a.png:image/png:1:/x]] [[clip:c1:ready]]' },
+    { attachments: [{ fields: [{ title: 'Reporter', value: 'ops@acme.example [[deft:person:user-1]]' }] }] },
+    { attachments: [{ title: 'ops@acme.example [[deft:person:user-1]]' }] },
+    { attachments: [{ title: 'ops@acme.example [[deft:person:user-1]]', title_link: 'https://x.example/a' }] },
+    { blocks: [{ type: 'section', text: { type: 'plain_text', text: 'www.acme.example [[deft:task:t-1]]' } }] },
+    { blocks: [{ type: 'header', text: { type: 'plain_text', text: 'www.acme.example [[deft:task:t-1]]' } }] },
+    { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'a@b.co [[deft:person:user-1]]' }] }] }] },
+    { blocks: [{ type: 'image', image_url: 'https://img.example/a.png', alt_text: 'a@b.co [[deft:person:user-1]]' }] },
+  ]) {
+    const view = shown(body);
+    assertPlain(view, JSON.stringify(body));
+  }
+  // Positive control: the address is still a link and the words still show.
+  const view = shown({ text: 'Reporter: ops@acme.example [[deft:person:user-1]]' });
+  assert.match(view.html, /<a href="mailto:ops@acme\.example"/);
+  assert.match(view.html, /deft:person:user-1/);
+});
+
+test('a Slack link whose label is code is one link to the given address', () => {
+  const view = shown({ text: 'Deployed <https://github.example/o/r/commit/abc1234|`abc1234`> to prod' });
+  const hrefs = [...view.html.matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(hrefs, ['https://github.example/o/r/commit/abc1234']);
+  assert.match(view.html, /<a href="https:\/\/github\.example\/o\/r\/commit\/abc1234"[^>]*>[^<]*abc1234[^<]*<\/a> to prod/);
+  assert.doesNotMatch(view.html, /&lt;|&gt;/, 'no stray angle brackets shown');
+  assertPlain(view, 'code label');
+});

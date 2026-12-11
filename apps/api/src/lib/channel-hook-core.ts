@@ -4,7 +4,7 @@
  * See lib/channel-hooks.ts.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE } from '@deft/shared';
+import { MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, SLACK_PAYLOAD_TEXT_MAX } from '@deft/shared';
 
 export const HOOK_TOKEN_PREFIX = 'dhk_';
 
@@ -116,14 +116,62 @@ export function isChannelHookIpStrike(request: Request): boolean {
 export type HookContentRefusal = { status: 400 | 413; error: string; code: string };
 
 const NO_TEXT: HookContentRefusal = { status: 400, error: 'No text to post', code: 'NO_TEXT' };
+const TEXT_TOO_LONG: HookContentRefusal = {
+  status: 413,
+  error: `Webhook text is too long (${SLACK_PAYLOAD_TEXT_MAX.toLocaleString('en-US')} characters max).`,
+  code: 'MESSAGE_TOO_LONG',
+};
 const INVALID_TEXT: HookContentRefusal = { status: 400, error: 'The text holds a character that cannot be stored', code: 'INVALID_TEXT' };
 
 /** Why converted text (null or empty: nothing to post) can't be posted, or
- * null when it can. Judged before the post's transaction opens. */
-export function hookContentRefusal(content: string | null): HookContentRefusal | null {
+ * null when it can; `textTooLong` when the payload held more text than
+ * SLACK_PAYLOAD_TEXT_MAX and was not converted. Judged before the post's
+ * transaction opens. */
+export function hookContentRefusal(content: string | null, textTooLong = false): HookContentRefusal | null {
+  if (textTooLong) return TEXT_TOO_LONG;
   if (!content) return NO_TEXT;
   if (content.length > MAX_MESSAGE_CONTENT_LENGTH) return { status: 413, ...MESSAGE_TOO_LONG_RESPONSE };
   // A text column can't hold U+0000: the insert would fail as a server error.
   if (content.includes('\u0000')) return INVALID_TEXT;
   return null;
+}
+
+// ─── names ────────────────────────────────────────────────────────────────
+
+export const HOOK_NAME_MAX = 80;
+
+export type HookNameRefusal = { status: 400; error: string; code: string };
+
+/** What a name reads as: compatibility forms folded (fullwidth letters),
+ * invisible characters (format characters such as zero-width spaces and
+ * direction marks, and the rest of Unicode's default-ignorable ones such as
+ * variation selectors and fillers) and spaces dropped, lowercased. Letters
+ * from other scripts that look alike are not folded. */
+function nameAsRead(name: string): string {
+  return name.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\s]/gu, '').toLowerCase();
+}
+
+/** A name for a hook, or why not, given the names reserved for the
+ * workspace's AI assistant (Defty and Deft always are). A name is compared
+ * by what it reads as, so hidden characters can't make it pass for one. */
+export function checkHookNameShape(raw: unknown, reserved: readonly string[]): { name: string } | HookNameRefusal {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name || name.length > HOOK_NAME_MAX) {
+    return { status: 400, error: `Give the webhook a name of 1 to ${HOOK_NAME_MAX} characters`, code: 'VALIDATION_ERROR' };
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(name)) {
+    return { status: 400, error: 'The name cannot hold line breaks or control characters', code: 'VALIDATION_ERROR' };
+  }
+  // Embeddings, overrides and isolates reorder the text shown around them.
+  if (/[\u202a-\u202e\u2066-\u2069]/.test(name)) {
+    return { status: 400, error: 'The name cannot hold text-direction controls', code: 'VALIDATION_ERROR' };
+  }
+  const read = nameAsRead(name);
+  if (!read) return { status: 400, error: 'Give the webhook a name with visible characters', code: 'VALIDATION_ERROR' };
+  const taken = new Set(['defty', 'deft', ...reserved].map(nameAsRead).filter(Boolean));
+  if (taken.has(read)) {
+    return { status: 400, error: 'That name belongs to the workspace\'s AI assistant. Choose another.', code: 'RESERVED_NAME' };
+  }
+  return { name };
 }
