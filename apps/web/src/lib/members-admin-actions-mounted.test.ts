@@ -9,7 +9,8 @@ import path from 'node:path';
 // member who is an owner or admin, a person or an agent: for an admin agent
 // and an admin person, an admin sees no Recovery link, role control or
 // Remove. A member-level agent is managed by admins as before. The owner
-// sees every control.
+// sees every control, except that an agent never has a Recovery link: agent
+// accounts can't sign in.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -222,8 +223,9 @@ async function controlsFor(viewerRole: 'admin' | 'owner') {
 test("Members page: an admin agent and an admin person are the owner's; a member-level agent is not", async () => {
   const all = { recovery: true, role: true, remove: true };
   const none = { recovery: false, role: false, remove: false };
-  assert.deepEqual(await controlsFor('admin'), { 'admin-agent': none, 'admin-person': none, 'member-agent': { recovery: true, role: true, remove: true }, 'former-admin-agent': none });
-  assert.deepEqual(await controlsFor('owner'), { 'admin-agent': all, 'admin-person': all, 'member-agent': all, 'former-admin-agent': all });
+  const agent = { recovery: false, role: true, remove: true };
+  assert.deepEqual(await controlsFor('admin'), { 'admin-agent': none, 'admin-person': none, 'member-agent': agent, 'former-admin-agent': none });
+  assert.deepEqual(await controlsFor('owner'), { 'admin-agent': agent, 'admin-person': all, 'member-agent': agent, 'former-admin-agent': agent });
 });
 
 test('Members page: a late directory answer does not move the member someone picked', async () => {

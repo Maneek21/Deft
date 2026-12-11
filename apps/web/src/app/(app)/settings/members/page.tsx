@@ -1052,8 +1052,9 @@ export default function MembersPage() {
                       Admin actions
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {/* Only the owner can make a recovery link for a person who is an owner or admin. */}
-                      {detail.member.id !== user?.id && (user?.role === 'owner' || !ownerOnly(detail.member)) && (
+                      {/* Only the owner can make a recovery link for a person who is an owner or admin.
+                          Agent accounts can't sign in, so they have none. */}
+                      {detail.member.kind === 'human' && detail.member.id !== user?.id && (user?.role === 'owner' || !ownerOnly(detail.member)) && (
                         <button
                           onClick={() => handleRecoveryLink(detail.member)}
                           disabled={recoveringId === detail.member.id}
