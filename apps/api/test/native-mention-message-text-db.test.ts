@@ -224,10 +224,11 @@ test('only while Sam can still read the message: removed from the room, or the m
 test('the same length cut: the Inbox keeps 200 characters, the alert 100', { skip: !enabled }, async () => {
   const words = 'x'.repeat(400);
   const { item, deliveryId } = await chatMention(fixture.publicSpaceId, words);
-  const shown = `@Sam ${words}`;
+  const content = `${samToken()} ${words}`;
   const [stored] = await db.select({ body: notifications.body }).from(notifications).where(eq(notifications.id, deliveryId));
-  assert.equal(stored?.body, shown.slice(0, 200), 'stored as Sam reads it, cut at 200');
-  assert.equal(item.body, shown.slice(0, 200));
+  assert.equal(stored?.body, content.slice(0, 200), 'stored as a chat mention stores it, its mention a token named when read');
+  assert.equal(item.body, content.slice(0, 200));
+  assert.equal((await inboxRow(deliveryId))?.body, `@Sam ${words}`.slice(0, 200 - samToken().length + '@Sam'.length), 'read with Sam named');
   const alert = await pushPayload(item);
   assert.equal(Array.from(alert.body).length, 100);
   assert.equal(alert.body.endsWith('…'), true);
@@ -240,7 +241,8 @@ test('a mention typed in the chat composer (stored as a chip) reads as the name 
     org_id: fixture.orgId, space_id: fixture.publicSpaceId, user_id: fixture.ownerId, content,
   }).returning();
   const { item, deliveryId } = await mentionSam({ kind: 'message', id: message!.id }, content);
-  for (const shown of [(await inboxRow(deliveryId))?.body, (await notificationRow(deliveryId))?.body, item.body]) {
+  assert.equal(item.body, `Hi ${samToken()} the launch numbers are in.`, 'stored as plain text, the chip as its token');
+  for (const shown of [(await inboxRow(deliveryId))?.body, (await notificationRow(deliveryId))?.body]) {
     assert.equal(shown, 'Hi @Sam the launch numbers are in.');
   }
   assert.equal((await pushPayload(item)).body, 'Hi @Sam the launch numbers are in.');
@@ -253,7 +255,7 @@ test('a chip at the 200-character cut leaves no markup, and no reader is served 
     org_id: fixture.orgId, space_id: fixture.publicSpaceId, user_id: fixture.ownerId, content,
   }).returning();
   const cut = await mentionSam({ kind: 'message', id: message!.id }, content);
-  assert.equal(cut.item.body, 'a'.repeat(196));
+  assert.equal(cut.item.body, `${'a'.repeat(196)}…`, 'no markup and no half token');
   const { deliveryId } = await chatMention(fixture.publicSpaceId, 'tokens stay inside.');
   const { notificationRoutes } = await import('../src/routes/notifications.js');
   const response = await appFor(notificationRoutes, '/api/notifications').request('/api/notifications');
@@ -261,7 +263,26 @@ test('a chip at the 200-character cut leaves no markup, and no reader is served 
   const data = await response.json() as { notifications: Array<{ id: string; body: string | null }> };
   const row = data.notifications.find(n => n.id === deliveryId);
   assert(row, 'Sam sees the notification');
-  assert.equal(row.body, '@Sam tokens stay inside.', 'stored named for Sam: the notification list, the assistant tools and the live event never see a token');
+  assert.equal(row.body, '@Sam tokens stay inside.', 'the notification list names Sam, never a token');
+  const { humanInboxList, humanInboxGet } = await import('../src/lib/mcp-tools/human.js');
+  const ctx = { org_id: fixture.orgId, user_id: fixture.samId, role: 'member', scopes: ['read:workspace'] } as never;
+  const listed = JSON.stringify(await humanInboxList({ unread_only: false }, ctx));
+  assert.equal(listed.includes('[[deft:'), false, 'the assistant\'s inbox list never serves a token');
+  assert.equal(listed.includes('@Sam tokens stay inside.'), true, JSON.stringify(listed).slice(0, 300));
+  assert.equal(JSON.stringify(await humanInboxGet({ notification_id: deliveryId }, ctx)).includes('[[deft:'), false);
+});
+
+test('a person renamed after the mention is read by the new name, as every other preview reads it', { skip: !enabled }, async () => {
+  const jordanToken = nativeMentionToken(nativeMentionRef('person', fixture.ownerId));
+  const { deliveryId } = await chatMention(fixture.publicSpaceId, `ask ${jordanToken} about it`);
+  assert.equal((await inboxRow(deliveryId))?.body, '@Sam ask @Jordan about it');
+  await db.update(users).set({ name: 'Jordan Lee' }).where(eq(users.id, fixture.ownerId));
+  try {
+    assert.equal((await inboxRow(deliveryId))?.body, '@Sam ask @Jordan Lee about it', 'the Inbox row names Jordan as the chat now does');
+    assert.equal((await notificationRow(deliveryId))?.body, '@Sam ask @Jordan Lee about it', 'and so does the notification list');
+  } finally {
+    await db.update(users).set({ name: 'Jordan' }).where(eq(users.id, fixture.ownerId));
+  }
 });
 
 test('a task mention keeps its fixed body: no task text in the Inbox row or the alert', { skip: !enabled }, async () => {
