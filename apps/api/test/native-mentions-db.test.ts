@@ -222,9 +222,10 @@ test('notification preferences and rollout pause preserve durable effects withou
   } finally { process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true'; }
   await db.update(users).set({ status_text: 'Do Not Disturb' }).where(eq(users.id, fixture.samId));
   try {
+    // Do Not Disturb no longer drops a tag: it is delivered, and only its browser alert is held (tags-always-arrive-db.test.ts).
     await deliverNativeMention(fixture.orgId, delivery!.id);
-    assert.equal((await db.select().from(nativeMentionDeliveries).where(eq(nativeMentionDeliveries.id, delivery!.id)))[0]!.reason, 'do_not_disturb');
-    assert.equal((await db.select().from(notifications).where(eq(notifications.id, delivery!.id))).length, 0);
+    assert.equal((await db.select().from(nativeMentionDeliveries).where(eq(nativeMentionDeliveries.id, delivery!.id)))[0]!.status, 'delivered');
+    assert.equal((await db.select().from(notifications).where(eq(notifications.id, delivery!.id))).length, 1);
   } finally { await db.update(users).set({ status_text: null }).where(eq(users.id, fixture.samId)); }
 });
 
