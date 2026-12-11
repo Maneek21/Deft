@@ -66,9 +66,10 @@ jobs:
         run: |
           set -euo pipefail
           out="$DEFT_APP_SEARCH_EVIDENCE_DIR"
-          # The commit this pack is evidence for: the parent of the evidence commit (#758's head).
-          git fetch --quiet --depth=2 origin "$EVIDENCE_HEAD_SHA" || true
-          export EVIDENCE_PARENT_SHA="$(git rev-parse --verify --quiet "$EVIDENCE_HEAD_SHA^" || true)"
+          # The commit this pack is evidence for: #758's head (the evidence PR's base branch), read now.
+          FEATURE_BRANCH="${{ github.event.pull_request.base.ref || 'apps/default-app-search' }}"
+          git fetch --quiet origin "refs/heads/$FEATURE_BRANCH" || true
+          export EVIDENCE_PARENT_SHA="$(git rev-parse --verify --quiet FETCH_HEAD || true)"
           pnpm --filter @deft/api exec tsx src/server.ts > "$out/api.log" 2>&1 &
           pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$out/web.log" 2>&1 &
           for attempt in $(seq 1 120); do
