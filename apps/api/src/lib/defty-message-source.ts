@@ -8,7 +8,7 @@ export type DeftyMessageCitation = { type: 'message'; id: string; title: string;
 export function deftyMessageCitation(input: {
   id: string; spaceId: string; author: string; createdAt: Date;
 }): DeftyMessageCitation {
-  const author = input.author.replace(/,/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 450) || 'Message';
+  const author = input.author.replace(/,/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 450).trimEnd() || 'Message';
   return {
     type: 'message', id: input.id,
     title: author,
