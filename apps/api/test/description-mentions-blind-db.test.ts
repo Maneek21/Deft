@@ -67,6 +67,11 @@ const send = (method: 'PATCH' | 'POST', userId: string, path: string, body: unkn
 });
 const patchTask = async (taskId: string, body: unknown, userId = f.ownerId) =>
   expectStatus(await send('PATCH', userId, `/api/tasks/${taskId}`, body), 200);
+/** A save that changes nothing: the route refuses it, as it always has, and nothing is filed. */
+async function unchangedSave(taskId: string, body: unknown, userId = f.ownerId) {
+  const text = await expectStatus(await send('PATCH', userId, `/api/tasks/${taskId}`, body), 400);
+  assert.match(text, /No fields to update/);
+}
 const comment = async (taskId: string, content: string, userId = f.ownerId) =>
   expectStatus(await send('POST', userId, `/api/tasks/${taskId}/comments`, { content }), 201);
 
@@ -146,9 +151,10 @@ test('switch on: part of a name, an email local part or a raw id in a descriptio
 test('switch on: repeated autosaves with a plain "@Sam" file no plain alert', { skip: !enabled }, async () => {
   switchOn();
   const taskId = await newTask();
-  for (const text of ['@Sam', '@Sam pl', '@Sam please', '@Sam please review', '@Sam please review']) {
+  for (const text of ['@Sam', '@Sam pl', '@Sam please', '@Sam please review']) {
     await patchTask(taskId, { description: `<p>${text}</p>` });
   }
+  await unchangedSave(taskId, { description: '<p>@Sam please review</p>' });
   assert.equal(await plainAlerts(taskId, f.samId), 0);
 });
 
@@ -286,7 +292,7 @@ test('switch off: every changed save alerts again; an unchanged save does not', 
   switchOff();
   const taskId = await newTask();
   await patchTask(taskId, { description: '<p>@Sam</p>' });
-  await patchTask(taskId, { description: '<p>@Sam</p>' });
+  await unchangedSave(taskId, { description: '<p>@Sam</p>' });
   assert.equal(await plainAlerts(taskId, f.samId, 'description'), 1, 'the same text again alerts nobody');
   await patchTask(taskId, { description: '<p>@Sam please</p>' });
   assert.equal(await plainAlerts(taskId, f.samId, 'description'), 2, 'changed text alerts again, as before');
@@ -329,7 +335,7 @@ test('switch off: a save that leaves the description alone alerts nobody', { ski
   switchOff();
   const taskId = await newTask({ description: '<p>@Sam already here</p>' });
   await patchTask(taskId, { status: 'in_progress' });
-  await patchTask(taskId, { description: '<p>@Sam already here</p>', priority: 'p2' });
+  await patchTask(taskId, { description: '<p>@Sam already here</p>', priority: 'p0' });
   assert.equal(await plainAlerts(taskId, f.samId), 0);
 });
 
