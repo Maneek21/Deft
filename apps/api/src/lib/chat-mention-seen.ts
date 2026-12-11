@@ -65,7 +65,7 @@ async function markSeenPage(orgId: string, userId: string, which: SQL): Promise<
         AND ${nativeDeliveryAccessSql(userId, sql`ai.source_id`, sql`ai.org_id`)}
       ORDER BY ai.last_event_at DESC
       LIMIT ${PAGE}`);
-    const ids = ((result as { rows?: Array<{ id: string }> }).rows ?? []).map(row => row.id);
+    const ids = (result.rows ?? []).map(row => String(row.id));
     let changed = 0;
     for (const itemId of ids) {
       const item = await transitionAttentionItem({ orgId, userId, itemId, state: 'open_seen', actorUserId: userId, viewerId: userId });
