@@ -18,6 +18,10 @@ export type EditorConfigOptions = {
   onChatCommand?: ChatCommandHandler;
   /** Notified when the slash menu opens / closes (for host Enter-key gating). */
   onMenuStateChange?: (open: boolean) => void;
+  /** False in a direct message or group DM: the @ list offers no @here or @all (M2). */
+  nativeMentionBroadcasts?: boolean;
+  /** Told each person the @ list inserts (M2: the note on who won't be told). */
+  onPersonTagged?: (id: string) => void;
 };
 
 /**
@@ -44,7 +48,8 @@ export function createBaseExtensions(opts: EditorConfigOptions): Extensions {
     // Documents mount it in lib/editor/document-extensions.ts (their editor doesn't use this list); it is listed here so
     // every surface that offers @-references is named in one place (drives S3).
     ...(['chat', 'task', 'task-comment', 'document'].includes(opts.surface)
-      ? [NativeMention.configure({ onMenuStateChange: opts.onMenuStateChange, surface: opts.surface })] : []),
+      ? [NativeMention.configure({ onMenuStateChange: opts.onMenuStateChange, surface: opts.surface,
+        broadcasts: opts.nativeMentionBroadcasts, onPersonTagged: opts.onPersonTagged })] : []),
     SlashMenu.configure({
       surface: opts.surface,
       onChatCommand: opts.onChatCommand,
