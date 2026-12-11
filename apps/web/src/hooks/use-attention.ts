@@ -126,6 +126,12 @@ export function useAttention(options: {
     if (!sessionCacheScope || getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
     const response = await api.post(`/api/attention/${id}/${action}`, body);
     if (getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
+    // The item is gone, or no longer the reader's (its source deleted or access lost): refresh so its row leaves, quietly.
+    if (response.status === 404) {
+      await mutate();
+      if (getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
+      return null;
+    }
     if (!response.ok) {
       const payload = await response.json().catch(() => null) as { error?: string } | null;
       throw new Error(payload?.error ?? `Could not ${action} item`);
