@@ -1,0 +1,41 @@
+name: PDF Off Card Evidence
+# Screenshot evidence for #849: the file page's PDF card when the server's PDF
+# viewer is switched off, at 390 and 1280 px. Mounted page, made-up data, made
+# here and never on a laptop.
+on:
+  pull_request:
+    branches: [drive/pdf-off-copy]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pdf-off-card-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: The file page test, saving the PDF card
+        env:
+          DEFT_PDF_OFF_SHOT: ${{ runner.temp }}/pdf-off-card
+        run: pnpm --filter @deft/web exec tsx --test src/lib/drive-file-page-mounted.test.ts
+      - name: Retain the screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pdf-off-card-evidence
+          path: ${{ runner.temp }}/pdf-off-card
+          retention-days: 14
+          if-no-files-found: error
