@@ -163,7 +163,9 @@ test('never for your own message, and the notification policy still decides', as
   const other = await post(ana, launchRoom, 'launch moved to Monday');
   assert.equal((await keywordAlerts(other, cara)).length, 0, 'a muted room tells nothing');
   assert.equal((await told(other)).filter(row => row.user_id === cara).length, 0);
-  assert.equal((await keywordAlerts(other, dan)).length, 0, 'do not disturb tells nothing');
+  // As with a tag (do-not-disturb.ts): Do Not Disturb still puts it in the Inbox; only the browser alert is held.
+  assert.equal((await keywordAlerts(other, dan)).length, 1, 'do not disturb still gets the Inbox item');
+  assert.equal((await q("SELECT 1 FROM attention_items WHERE org_id=$1 AND user_id=$2 AND lane='needs_you'", [org, dan])).rowCount, 1);
   assert.equal((await keywordAlerts(other, finn)).length, 1, 'a room set to mentions only still tells keywords, as it tells mentions');
 });
 
