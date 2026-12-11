@@ -5,6 +5,7 @@ import {
   nativeMentionsEnabled, searchNativeMentions, resolveNativeMentions, nativeMentionBacklinks,
   publishNativeMentions, loadNativeSource, nativeContentHash, NativeMentionError,
 } from '../lib/native-mentions.js';
+import { mentionReach, MentionReachRequestSchema } from '../lib/mention-reach.js';
 
 export const nativeMentionRoutes = new Hono();
 nativeMentionRoutes.get('/capabilities', c => c.json({ enabled: nativeMentionsEnabled() }));
@@ -27,6 +28,16 @@ nativeMentionRoutes.post('/backlinks', async c => {
   const user = c.get('user');
   try { return c.json(await nativeMentionBacklinks({ orgId: user.org_id, userId: user.id }, parsed.data.ref)); }
   catch (error) { if (error instanceof NativeMentionError) return c.json({ error: error.message, code: error.code }, error.status); throw error; }
+});
+// Whether the people just tagged in a chat or a document will be told (M2: the tagger's note). Not behind the
+// native mentions switch: a chat's plain mentions follow the same membership rule.
+nativeMentionRoutes.post('/reach', async c => {
+  const parsed = MentionReachRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'Invalid request', code: 'VALIDATION_ERROR' }, 400);
+  const user = c.get('user');
+  const items = await mentionReach({ orgId: user.org_id, userId: user.id }, parsed.data);
+  if (!items) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+  return c.json({ items });
 });
 nativeMentionRoutes.post('/source', async c => {
   const parsed = NativeMentionSourceSchema.safeParse(await c.req.json().catch(() => null));

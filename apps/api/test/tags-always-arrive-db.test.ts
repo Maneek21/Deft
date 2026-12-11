@@ -197,7 +197,9 @@ test('not being in the room still means nothing arrives', { skip }, async () => 
   await db.insert(spaces).values({ id: lobby, org_id: fx.orgId, name: 'lobby', type: 'public', created_by: fx.people.member });
   await db.insert(spaceMembers).values({ space_id: lobby, user_id: fx.people.member });
   const outside = await tag(lobby, 'not a member here.');
-  assert.equal(outside.delivery?.status, 'suppressed', `suppressed (${outside.delivery?.reason})`);
+  // Someone outside the room is not queued at all, and not recorded as told, so joining and an edit later tells
+  // them (mention-recipients-db.test.ts). No delivery exists, so nothing can arrive.
+  assert.equal(outside.deliveryId, null, `no delivery is queued (${outside.delivery?.status})`);
   assert.equal(outside.item, undefined);
   assert.equal(outside.notice, undefined);
 });

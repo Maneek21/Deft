@@ -131,13 +131,13 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
  * protected-image view, task views through the live view (drives S4). A live editor's block ids leave remote changes alone
  * (TipTap's advice for Collaboration); a read-only copy never writes ids.
  */
-function documentViewExtensions(mode: 'live' | 'read-only'): Extensions {
+function documentViewExtensions(mode: 'live' | 'read-only', onPersonTagged?: (id: string) => void): Extensions {
   return documentSchemaExtensions().map((extension): AnyExtension => {
     if (mode === 'live' && extension.name === 'starterKit') return stripInheritedHeadingShortcuts(extension);
     if (extension.name === 'image') return DocumentImageWithView;
     // Drives S4: a live task view, its rows read for each viewer and never stored.
     if (extension.name === 'taskView') return TaskViewWithView;
-    if (extension.name === 'nativeMention') return NativeMention.configure({ surface: 'document' });
+    if (extension.name === 'nativeMention') return NativeMention.configure({ surface: 'document', onPersonTagged });
     if (extension.name === 'uniqueID') {
       return mode === 'live'
         ? extension.configure({ filterTransaction: (tr: Transaction) => !isChangeOrigin(tr) })
@@ -266,9 +266,11 @@ export function createDocumentExtensions(i: {
   now?: () => number;
   /** Called after an agent's edit changes the highlight list (AgentHighlights' onChange). */
   onAgentEdit?: () => void;
+  /** Told each person the @ list inserts, for the note on who can't open the document (M2). */
+  onPersonTagged?: (id: string) => void;
 }): Extensions {
   return [
-    ...documentViewExtensions('live'),
+    ...documentViewExtensions('live', i.onPersonTagged),
     Placeholder.configure({ placeholder: 'Type / for commands, [[ to link a document…' }),
     // The fragment the API stores and reads (@deft/doc-schema's DOCUMENT_FRAGMENT).
     Collaboration.configure({ document: i.ydoc, field: 'default' }),

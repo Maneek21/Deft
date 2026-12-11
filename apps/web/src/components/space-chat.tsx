@@ -2531,6 +2531,8 @@ export function SpaceChat({
             });
           }}
           spaceId={spaceId}
+          directMessage={isDm}
+          mentionReach={{ kind: 'space', id: spaceId, label: isDm ? null : spaceName }}
           onSlashCommand={async (command, args) => {
             switch (command) {
               case 'task':
