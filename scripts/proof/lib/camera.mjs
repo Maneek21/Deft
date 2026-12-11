@@ -105,7 +105,10 @@ export class Camera {
     }
     const page = context.pages()[0] ?? await context.newPage();
     page.setDefaultTimeout(25_000);
-    const ctx = { context, page, device, theme, person: personKey, d, rect: null };
+    const ctx = { context, page, device, theme, person: personKey, d, rect: null, inflight: new Set() };
+    page.on('request', (r) => { if (!/socket\.io|\/_next\/webpack-hmr/.test(r.url())) ctx.inflight.add(r); });
+    page.on('requestfinished', (r) => ctx.inflight.delete(r));
+    page.on('requestfailed', (r) => ctx.inflight.delete(r));
     await this.fitWindow(ctx);
     return ctx;
   }
@@ -151,6 +154,32 @@ export class Camera {
     await pause(300);
   }
 
+  // The same pointer path and typing rhythm in the light and dark takes of a shot: a fixed random seed per shot.
+  seed(text) {
+    let h = 2166136261;
+    for (const c of String(text)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+    this.rngState = h >>> 0;
+    this.overruns = [];
+  }
+
+  rand() {
+    this.rngState = (this.rngState + 0x6d2b79f5) >>> 0;
+    let t = this.rngState;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  // A fixed-length beat: first wait for the real condition (never cut away early), then pad up to `ms`.
+  // A condition slower than the beat is noted, so the pair's gap is explained in the manifest.
+  async beat(ms, label, condition) {
+    const t0 = Date.now();
+    if (condition) await (typeof condition === 'function' ? condition() : condition);
+    const took = Date.now() - t0;
+    if (took < ms) await pause(ms - took);
+    else if (ms > 0 || took > 400) (this.overruns ??= []).push(`${label} took ${(took / 1000).toFixed(1)}s (beat ${(ms / 1000).toFixed(1)}s)`);
+  }
+
   // A second person acting off camera, in a headless browser (co-editing, joining a huddle).
   async ghost(personKey, { theme = 'light' } = {}) {
     if (!this.ghostBrowser) {
@@ -169,6 +198,23 @@ export class Camera {
     const page = await context.newPage();
     page.setDefaultTimeout(25_000);
     return { context, page };
+  }
+
+  // Wait until the page has had no request in flight for 400 ms (at most `maxMs`).
+  async quiet(ctx, maxMs = 10_000) {
+    const t0 = Date.now();
+    let calmSince = Date.now();
+    while (Date.now() - t0 < maxMs) {
+      if (ctx.inflight.size) calmSince = Date.now();
+      else if (Date.now() - calmSince >= 400) return;
+      await pause(50);
+    }
+  }
+
+  // After an action: wait for the page to settle (network quiet), then pad up to the fixed settle time.
+  async settle(ctx, ms) {
+    if (ms >= 800) await this.beat(ms, 'page settled', () => this.quiet(ctx));
+    else await pause(ms);
   }
 
   // ---- the pointer (desktop): a real X pointer, moved in eased glides ----
@@ -191,7 +237,7 @@ export class Camera {
     const steps = Math.max(12, Math.round(ms / 8.33));
     // A slight arc, like a hand; ease in and out.
     const nx = -(sy - y0) / (dist || 1), ny = (sx - x0) / (dist || 1);
-    const bow = Math.min(60, dist * 0.08) * (Math.random() < 0.5 ? -1 : 1);
+    const bow = Math.min(60, dist * 0.08) * (this.rand() < 0.5 ? -1 : 1);
     const cmd = [];
     for (let i = 1; i <= steps; i += 1) {
       const t = i / steps;
@@ -210,15 +256,15 @@ export class Camera {
     return [ctx.rect.x + (b.x + b.width * fx) * ctx.d.dpr, ctx.rect.y + (b.y + b.height * fy) * ctx.d.dpr];
   }
 
-  async hover(ctx, locator, opts) {
-    await locator.waitFor({ state: 'visible' });
+  async hover(ctx, locator, { ready = 0, ...opts } = {}) {
+    await this.beat(ready, 'target visible', () => locator.waitFor({ state: 'visible' }));
     if (!ctx.d.pointer) return;
     const [x, y] = await this.screenPoint(ctx, locator, opts);
     await this.glideTo(ctx, x, y);
   }
 
-  async click(ctx, locator, { settle = 1000, ...opts } = {}) {
-    await locator.waitFor({ state: 'visible' });
+  async click(ctx, locator, { settle = 1000, ready = 0, ...opts } = {}) {
+    await this.beat(ready, 'target visible', () => locator.waitFor({ state: 'visible' }));
     if (ctx.d.pointer) {
       const [x, y] = await this.screenPoint(ctx, locator, opts);
       await this.glideTo(ctx, x, y);
@@ -228,19 +274,19 @@ export class Camera {
       await pause(350);
       await locator.click();
     }
-    await pause(settle);
+    await this.settle(ctx, settle);
   }
 
   async type(ctx, text, { cps = 11, settle = 1000 } = {}) {
     for (const ch of text) {
       await ctx.page.keyboard.type(ch);
       const base = 1000 / cps;
-      await pause(ch === ' ' ? base * 1.25 : base * (0.7 + Math.random() * 0.6));
+      await pause(ch === ' ' ? base * 1.25 : base * (0.7 + this.rand() * 0.6));
     }
     await pause(settle);
   }
 
-  async key(ctx, k, { settle = 1000 } = {}) { await ctx.page.keyboard.press(k); await pause(settle); }
+  async key(ctx, k, { settle = 1000 } = {}) { await ctx.page.keyboard.press(k); await this.settle(ctx, settle); }
 
   // Smooth scrolling with the wheel, a notch at a time.
   async scroll(ctx, notches, { over } = {}) {

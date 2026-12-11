@@ -37,13 +37,19 @@ async function record() {
   const api = (key) => sharedSession(state, BASE, key, people[key]);
   const pick = (opts.shots ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const list = SHOTS.filter((s) => s.phase === opts.phase && (!pick.length || pick.includes(s.id)) && Boolean(s.ai) === wantAi);
-  const themes = opts.themes ?? ['light', 'dark'];
+  // One theme per job (each on its own fresh stack with the same seed). The model shots run both themes in the
+  // light job: light live, then dark with the light take's stored answer replayed at the network layer.
+  const jobTheme = arg('theme', 'light');
+  const REPLAY = path.join(PRIVATE, 'replay');
+  fs.mkdirSync(REPLAY, { recursive: true });
   let modelShots = 0;
   for (const shot of list) {
-    for (const theme of themes) {
+    for (const theme of (shot.ai ? ['light', 'dark'] : [jobTheme])) {
       for (const device of shot.devices ?? ['desktop']) {
         const id = `${shot.id}-${theme}-${device}`;
-        if (shot.ai) {
+        const replayFile = path.join(REPLAY, `${shot.id}-${device}.json`);
+        const replaying = shot.ai && theme === 'dark' && fs.existsSync(replayFile);
+        if (shot.ai && !replaying) {
           // Our own stop on model spend for this phase.
           let est = null;
           try { est = aiUsage().total_estimate_usd; } catch { /* not readable: count shots instead */ }
@@ -56,11 +62,37 @@ async function record() {
         }
         console.log(`--- ${id}`);
         const take = { id, shot: shot.id, title: shot.title, feature: shot.feature, what: shot.what, theme, device, people: shot.people.join(' + '), notes: [] };
+        if (shot.ai && theme === 'dark' && !replaying) take.notes.push('dark take recorded live: the answer text differs from the light take');
         let ctx = null;
         try {
           const ctxData = shot.prep ? await shot.prep({ api, state, theme, device, base: BASE }) : {};
           const who = typeof shot.as === 'function' ? shot.as(theme) : shot.as;
           ctx = await cam.open(who, { device, theme });
+          cam.seed(`${shot.id}/${device}`);
+          if (shot.ai && shot.replay) {
+            const re = new RegExp(shot.replay);
+            if (replaying) {
+              // The product's own stored response body, served at the network layer after the same wait as the live take.
+              const saved = JSON.parse(fs.readFileSync(replayFile, 'utf8'));
+              await ctx.page.route((u) => re.test(u.href), async (route) => {
+                if (route.request().method() !== saved.method) return route.continue();
+                await pause(saved.latency_ms);
+                await route.fulfill({ status: saved.status, contentType: saved.content_type, body: Buffer.from(saved.body_b64, 'base64') });
+              });
+              take.notes.push('dark take replays the light take\'s stored answer');
+            } else {
+              const sent = new Map();
+              ctx.page.on('request', (r) => { if (re.test(r.url())) sent.set(r, Date.now()); });
+              ctx.page.on('response', async (r) => {
+                if (!re.test(r.url()) || !sent.has(r.request()) || r.request().method() === 'GET') return;
+                try {
+                  const body = await r.body();
+                  fs.writeFileSync(replayFile, JSON.stringify({ method: r.request().method(), status: r.status(), content_type: r.headers()['content-type'] ?? 'application/json',
+                    latency_ms: Math.max(0, Date.now() - sent.get(r.request())), body_b64: body.toString('base64') }));
+                } catch (e) { console.log(`answer not stored for ${shot.id}: ${String(e.message).slice(0, 120)}`); }
+              });
+            }
+          }
           const s = { cam, ctx, page: ctx.page, state, api, theme, device, base: BASE, data: ctxData };
           await shot.setup(s);
           await ctx.page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
@@ -73,6 +105,7 @@ async function record() {
           const master = path.join(cam.mastersDir, `${id}.mkv`);
           const r = await cam.record(ctx, master, (mark) => shot.play({ ...s, mark }));
           Object.assign(take, { master, fps: ctx.d.fps, resolution: `${ctx.rect.w}x${ctx.rect.h}`, duration_s: Math.round(r.seconds * 10) / 10, frames: r.frames, dup: r.dup, drop: r.drop, timing_pct: r.timing_pct, hero_s: r.hero_s });
+          if (cam.overruns?.length) take.notes.push(...cam.overruns.map((o) => `slow: ${o}`));
           if (r.hits.length) take.notes.push(...r.hits.map((h) => `not clean: ${h.label} on screen at ${h.at_s}s`));
           if (r.error) { take.failed = String(r.error.message ?? r.error).replace(/\s+/g, ' ').slice(0, 300); }
           if (r.ffmpeg_error) take.notes.push(`capture: ${r.ffmpeg_error.slice(0, 200)}`);
@@ -117,29 +150,19 @@ function finish() {
     rows.push(t);
   }
   saveTakes();
-  const cols = ['id', 'title', 'feature', 'what happens', 'duration', 'resolution', 'fps', 'dropped-frame %', 'theme', 'device', 'people on screen', 'suggested in', 'suggested out', 'notes'];
-  const q = (v) => { const s = v === undefined || v === null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const lines = [cols.join(',')];
-  for (const t of rows) {
-    const notes = [...(t.notes ?? []), t.failed ? `NOT MADE: ${t.failed}` : null, t.skipped ? `skipped: ${t.skipped}` : null, t.focused === false ? 'window not focused' : null].filter(Boolean).join('; ');
-    lines.push([t.id, t.title, t.feature, t.what, t.duration_s ? tc(t.duration_s) : '', t.resolution, t.fps, t.timing_pct, t.theme, t.device, t.people,
-      t.duration_s ? tc(2) : '', t.duration_s ? tc(t.duration_s - 2) : '', notes].map(q).join(','));
-  }
-  fs.writeFileSync(path.join(OUT, 'manifest.csv'), `${lines.join('\n')}\n`);
   const made = rows.filter((t) => t.bytes && !t.failed);
   const summary = {
-    phase: opts.phase, takes: rows.length, made: made.length,
+    phase: opts.phase, job_theme: arg('theme', 'light'), takes: rows.length, made: made.length,
     not_made: rows.filter((t) => !t.bytes || t.failed).map((t) => ({ id: t.id, why: t.failed ?? t.skipped ?? 'no master', partial_video_kept: Boolean(t.bytes) })),
-    not_clean: made.filter((t) => (t.notes ?? []).some((n) => n.startsWith('not clean'))).map((t) => ({ id: t.id, notes: t.notes })),
     worst_timing_pct: Math.max(0, ...made.map((t) => t.timing_pct ?? 0)),
-    over_1pct: made.filter((t) => (t.timing_pct ?? 0) >= 1).map((t) => `${t.id} ${t.timing_pct}%`),
     total_bytes: made.reduce((a, t) => a + t.bytes, 0),
-    total_seconds: Math.round(made.reduce((a, t) => a + (t.duration_s ?? 0), 0)),
   };
-  fs.writeFileSync(path.join(OUT, 'summary.json'), JSON.stringify(summary, null, 2));
-  // A public copy of the takes, without private paths.
-  fs.writeFileSync(path.join(OUT, 'takes.json'), JSON.stringify(rows.map(({ master, ...t }) => t), null, 2));
+  const jt = arg('theme', 'light');
+  fs.mkdirSync(path.join(OUT, 'parts'), { recursive: true });
+  fs.writeFileSync(path.join(OUT, 'parts', `summary-${jt}.json`), JSON.stringify(summary, null, 2));
   console.log(JSON.stringify(summary, null, 2));
+  // A public copy of the takes, without private paths.
+  fs.writeFileSync(path.join(OUT, 'parts', `takes-${jt}.json`), JSON.stringify(rows.map(({ master, ...t }) => t), null, 2));
 }
 
 if (mode === 'record') await record();

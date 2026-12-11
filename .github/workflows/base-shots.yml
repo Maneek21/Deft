@@ -2,7 +2,9 @@ name: Base Shots
 # Editing-grade raw screen recordings of the made-up company using Deft, for the
 # video-editing lane. Not evidence and not finished videos: no captions, no music,
 # no title cards. Desktop 1920x1080 at 60 fps (pointer drawn) and phone 390x844 at
-# DPR 3 (1170x2532), every shot in light and dark. The app is built here from the
+# DPR 3 (1170x2532), every shot in light and dark. Each theme runs in its own job
+# on its own fresh stack with the same seed and the same script, so the two takes
+# of a shot match; a last job pairs them in manifest.csv. The app is built here from the
 # source commit named in scripts/proof/shots.json and runs with the hosted 168
 # settings on a disposable database; made-up people only (scripts/proof/people.mjs).
 # Artifacts of a public repository can be downloaded by anyone signed in, so every
@@ -22,6 +24,10 @@ jobs:
     if: github.head_ref == 'evidence/base-shots' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        theme: [light, dark]
     services:
       postgres:
         image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
@@ -207,9 +213,9 @@ jobs:
         env:
           NODE_TLS_REJECT_UNAUTHORIZED: '0'
         timeout-minutes: 150
-        run: node shots.mjs record --ai 0 --base "$BASE" --out "$OUT" --private "$PRIVATE" --state "$PRIVATE/state.json"
-      - name: Restart the app with the model key (Catch Up and Knowledge shots only)
-        if: steps.opts.outputs.real_ai == 'true' && steps.opts.outputs.ai_shots != '0'
+        run: node shots.mjs record --ai 0 --theme ${{ matrix.theme }} --base "$BASE" --out "$OUT" --private "$PRIVATE" --state "$PRIVATE/state.json"
+      - name: Restart the app with the model key (Catch Up and Knowledge shots only, light job)
+        if: matrix.theme == 'light' && steps.opts.outputs.real_ai == 'true' && steps.opts.outputs.ai_shots != '0'
         env:
           OPENAI_KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
         run: |
@@ -222,24 +228,26 @@ jobs:
             sleep 2
           done
           exit 1
-      - name: Shots with the model
-        if: steps.opts.outputs.real_ai == 'true' && steps.opts.outputs.ai_shots != '0'
+      - name: Shots with the model (light live, then dark with the stored answer replayed)
+        if: matrix.theme == 'light' && steps.opts.outputs.real_ai == 'true' && steps.opts.outputs.ai_shots != '0'
         working-directory: scripts/proof
         env:
           NODE_TLS_REJECT_UNAUTHORIZED: '0'
         timeout-minutes: 30
-        run: node shots.mjs record --ai 1 --base "$BASE" --out "$OUT" --private "$PRIVATE" --state "$PRIVATE/state.json"
+        run: node shots.mjs record --ai 1 --theme light --base "$BASE" --out "$OUT" --private "$PRIVATE" --state "$PRIVATE/state.json"
       - name: Model use (estimate at list price, not the bill)
-        if: always() && steps.opts.outputs.real_ai == 'true' && steps.opts.outputs.ai_shots != '0'
+        if: always() && matrix.theme == 'light' && steps.opts.outputs.real_ai == 'true' && steps.opts.outputs.ai_shots != '0'
         working-directory: scripts/proof
-        run: node lib/ai-usage.mjs "$OUT/ai-usage.json" || true
+        run: mkdir -p "$OUT/parts" && node lib/ai-usage.mjs "$OUT/parts/ai-usage.json" || true
       - name: Encode, hero stills, contact sheets and manifest.csv
         if: always()
         working-directory: scripts/proof
         timeout-minutes: 90
         run: |
-          node shots.mjs finish --out "$OUT" --private "$PRIVATE"
-          du -sh "$OUT" | tee "$OUT/size.txt"
+          node shots.mjs finish --theme ${{ matrix.theme }} --out "$OUT" --private "$PRIVATE"
+          mv "$OUT/seed-report.json" "$OUT/parts/seed-report-${{ matrix.theme }}.json" 2>/dev/null || true
+          rm -f "$OUT/source-commit.txt"
+          du -sh "$OUT"
       - name: Secret check (this run's secrets must not appear in anything uploaded)
         id: secretcheck
         if: always()
@@ -250,11 +258,47 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always() && steps.secretcheck.outcome == 'success'
         with:
-          name: base-shots-${{ steps.opts.outputs.phase }}
+          name: base-shots-part-${{ matrix.theme }}
           path: ${{ runner.temp }}/shots-out
+          retention-days: 3
+          compression-level: 0
+
+  pack:
+    needs: shots
+    if: always() && github.head_ref == 'evidence/base-shots' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: scripts/proof
+      - name: Phase
+        id: opts
+        run: |
+          phase=$(jq -er '.phase' scripts/proof/shots.json); [[ "$phase" =~ ^[AB]$ ]] || { echo "bad phase"; exit 1; }
+          echo "phase=$phase" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: base-shots-part-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/shots
+      - name: Pair the light and dark takes (manifest.csv, summary.json)
+        run: |
+          set -euo pipefail
+          node scripts/proof/pack.mjs "$RUNNER_TEMP/shots"
+          jq -r '.source_commit' scripts/proof/shots.json > "$RUNNER_TEMP/shots/source-commit.txt"
+          du -sh "$RUNNER_TEMP/shots" | cut -f1 > "$RUNNER_TEMP/shots/size.txt"
+          cat "$RUNNER_TEMP/shots/size.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: base-shots-${{ steps.opts.outputs.phase }}
+          path: ${{ runner.temp }}/shots
           retention-days: 14
           compression-level: 0
       - name: Job summary
-        if: always() && steps.secretcheck.outcome == 'success'
         run: |
-          { echo '```json'; cat "$OUT/summary.json" 2>/dev/null | head -c 6000; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+          { echo '```json'; head -c 6000 "$RUNNER_TEMP/shots/summary.json"; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true

@@ -6,7 +6,8 @@ const visibleText = (page, text, timeout = 25_000) => page.getByText(text, { exa
 const composer = (page) => page.locator('.deft-composer-editor').filter({ visible: true }).last();
 const nav = (page, href) => page.locator(`a[href="${href}"]`).filter({ visible: true }).first();
 const editor = (page) => page.locator('.ProseMirror[contenteditable="true"]').first();
-const byTheme = (theme, light, dark) => (theme === 'dark' ? dark : light);
+// The light and dark takes of a shot use the same words and data, so an editor can cut between them.
+const byTheme = (theme, light) => light;
 const html = (t) => `<p>${t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`;
 const has = (json, needle) => JSON.stringify(json ?? '').includes(needle);
 async function until(read, ok, { tries = 20, waitMs = 3000, what = 'condition' } = {}) {
@@ -75,7 +76,7 @@ export const MORE = [
         await g.keyboard.type(byTheme(theme, 'Jonah: press list confirmed for Tuesday.', 'Jonah: newsletter goes to 2,310 subscribers at 13:05.'), { delay: 95 });
       })();
       await cam.type(ctx, byTheme(theme, 'Mei: hero image swapped for the status page shot.', 'Mei: uptime strip colours checked in dark mode.'), { settle: 500 });
-      await jonah;
+      await cam.beat(1500, 'co-author done', jonah);
       await pause(2500);
       mark.hero();
       await pause(1500);
@@ -149,8 +150,7 @@ export const MORE = [
       await cam.hover(ctx, page.getByText('Beacon 2.0 launch brief').filter({ visible: true }).first());
       await pause(800);
       await cam.click(ctx, page.getByText('beacon-2-one-pager.pdf').filter({ visible: true }).first(), { settle: 800 });
-      await page.locator('canvas, iframe, embed, object, [data-pdf-page]').first().waitFor({ timeout: 30_000 });
-      await pause(2500);
+      await cam.beat(2500, 'PDF shown', () => page.locator('canvas, iframe, embed, object, [data-pdf-page]').first().waitFor({ timeout: 30_000 }));
       await cam.scroll(ctx, 3);
     },
   },
@@ -175,12 +175,11 @@ export const MORE = [
       await cam.click(ctx, nav(page, '/inbox'), { settle: 800 });
       const tab = page.getByRole('tab', { name: /Approvals/ }).or(page.getByRole('button', { name: /^Approvals/ })).filter({ visible: true }).first();
       if (await tab.isVisible().catch(() => false)) await cam.click(ctx, tab, { settle: 1200 });
-      await visibleText(page, data.content.slice(0, 20), 30_000).catch(() => {});
+      await cam.beat(1500, 'request listed', () => visibleText(page, data.content.slice(0, 20), 30_000).catch(() => {}));
       mark.hero(); await pause(1500);
       await cam.click(ctx, page.getByRole('button', { name: /^(Approve|Accept)/i }).filter({ visible: true }).first(), { settle: 1800 });
       await cam.click(ctx, page.locator(`a[href*="${state.ids.spaces.launch}"]`).filter({ visible: true }).first(), { settle: 1500 });
-      await visibleText(page, data.content.slice(0, 30), 20_000);
-      await pause(1500);
+      await cam.beat(1500, 'post shown', () => visibleText(page, data.content.slice(0, 30), 20_000));
     },
   },
   {
@@ -208,8 +207,7 @@ export const MORE = [
       await cam.click(ctx, page.getByRole('button', { name: /Review changes/i }).filter({ visible: true }).first(), { settle: 1500 });
       mark.hero(); await pause(1200);
       await cam.click(ctx, page.getByRole('button', { name: /^Accept/ }).filter({ visible: true }).first(), { settle: 1500 });
-      await visibleText(page, data.line.slice(0, 25));
-      await pause(1000);
+      await cam.beat(1000, 'line shown', () => visibleText(page, data.line.slice(0, 25)));
     },
   },
 
@@ -238,9 +236,10 @@ export const MORE = [
     async play({ page, state, theme, base, mark }) {
       await pause(1500);
       const text = byTheme(theme, 'Build 1482 on main passed: 212 checks green, staging deploy started.', 'Build 1490 on main passed: 219 checks green, production deploy queued.');
-      await fetch(`${base}${state.ciHook}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
-      await visibleText(page, text.slice(0, 20));
-      await pause(1500);
+      await cam.beat(3000, 'CI post shown', async () => {
+        await fetch(`${base}${state.ciHook}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+        await visibleText(page, text.slice(0, 20));
+      });
       mark.hero();
       await pause(1000);
     },
@@ -259,10 +258,12 @@ export const MORE = [
       await cam.type(ctx, 'Fernhill, churn, renewal', { settle: 500 });
       await cam.click(ctx, page.getByRole('button', { name: /Save profile & preferences/ }), { settle: 1500 });
       const msg = byTheme(theme, 'Fernhill asked about SSO pricing again before their renewal call on Friday.', 'Fernhill wants the renewal quote to include the status page add-on.');
-      await api('kai').post(`/api/messages/${state.ids.spaces.customers}`, { content: html(msg) });
-      await until(() => api('nadia').get('/api/inbox'), (j) => has(j, msg.slice(0, 30)), { what: 'keyword alert' });
+      await cam.beat(5000, 'keyword alert stored', async () => {
+        await api('kai').post(`/api/messages/${state.ids.spaces.customers}`, { content: html(msg) });
+        await until(() => api('nadia').get('/api/inbox'), (j) => has(j, msg.slice(0, 30)), { tries: 30, waitMs: 1000, what: 'keyword alert' });
+      });
       await cam.click(ctx, nav(page, '/inbox'), { settle: 1200 });
-      await visibleText(page, msg.slice(0, 30));
+      await cam.beat(0, 'alert listed', () => visibleText(page, msg.slice(0, 30)));
       mark.hero(); await pause(1500);
     },
   },
@@ -276,13 +277,15 @@ export const MORE = [
     },
     async play({ cam, ctx, page, api, state, theme, mark }) {
       await cam.click(ctx, page.getByRole('button', { name: 'Set DND' }), { settle: 800 });
-      await visibleText(page, 'DND enabled', 10_000);
+      await cam.beat(0, 'DND shown', () => visibleText(page, 'DND enabled', 10_000));
       mark.hero(); await pause(1200);
       const quiet = byTheme(theme, 'when you are back, can you check the dark mode contrast on the uptime strip?', 'no rush: can you look at the status page favicon when you are out of focus time?');
-      await api('nadia').post(`/api/messages/${state.ids.spaces.design}`, { content: `<p><@${state.sessions.mei.userId}|Mei Lin Zhang> ${quiet}</p>` });
-      await until(() => api('mei').get('/api/inbox'), (j) => has(j, quiet.slice(0, 25)), { what: 'mention during DND' });
+      await cam.beat(5000, 'mention stored', async () => {
+        await api('nadia').post(`/api/messages/${state.ids.spaces.design}`, { content: `<p><@${state.sessions.mei.userId}|Mei Lin Zhang> ${quiet}</p>` });
+        await until(() => api('mei').get('/api/inbox'), (j) => has(j, quiet.slice(0, 25)), { tries: 30, waitMs: 1000, what: 'mention during DND' });
+      });
       await cam.click(ctx, nav(page, '/inbox'), { settle: 1200 });
-      await visibleText(page, quiet.slice(0, 25));
+      await cam.beat(0, 'mention listed', () => visibleText(page, quiet.slice(0, 25)));
       await pause(1500);
     },
     async after({ api }) { await api('mei').patch('/api/users/dnd', { enabled: false }); },
@@ -417,7 +420,7 @@ export const MORE = [
       const mine = page.getByRole('button', { name: /^Open huddle in/ });
       if (await mine.isVisible({ timeout: 3000 }).catch(() => false)) await cam.click(ctx, mine, { settle: 800 });
       await cam.click(ctx, page.getByRole('button', { name: 'Turn camera on' }), { settle: 1500 });
-      await page.locator('[aria-label^="Kai Moreno, camera on"]').first().waitFor({ state: 'attached', timeout: 45_000 }).catch(() => {});
+      await cam.beat(6000, 'second camera on', () => page.locator('[aria-label^="Kai Moreno, camera on"]').first().waitFor({ state: 'attached', timeout: 45_000 }).catch(() => {}));
       const expand = page.getByRole('button', { name: /^(Expand huddle|Open huddle in)/ }).filter({ visible: true }).first();
       if (await expand.isVisible().catch(() => false)) await cam.click(ctx, expand, { settle: 1500 });
       mark.hero(); await pause(4000);
@@ -443,21 +446,21 @@ export const MORE = [
 
   // ---------------- with the model (Catch Up and Knowledge only) ----------------
   {
-    id: 'catch-up', phase: 'A', ai: true, title: 'Catch Up on a busy channel', feature: 'Catch Up',
+    id: 'catch-up', phase: 'A', ai: true, replay: '/recap', title: 'Catch Up on a busy channel', feature: 'Catch Up',
     what: 'Jonah was out for two days; Catch Up summarises the launch channel for him.', people: ['jonah'], as: 'jonah',
     async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.launch}`); await pause(2000); },
     async play({ cam, ctx, page, mark }) {
       const done = page.waitForResponse((r) => r.url().includes('/recap') && r.request().method() === 'POST', { timeout: 120_000 }).catch(() => null);
       await cam.click(ctx, page.getByRole('button', { name: 'Catch up on this space' }), { settle: 300 });
-      const res = await done;
+      let res = null;
+      await cam.beat(0, 'answer', async () => { res = await done; await page.getByText('Reading...').waitFor({ state: 'hidden', timeout: 60_000 }).catch(() => {}); });
       if (!res?.ok()) throw new Error(`recap answered ${res?.status() ?? 'nothing'}`);
-      await page.getByText('Reading...').waitFor({ state: 'hidden', timeout: 60_000 }).catch(() => {});
       await pause(1500);
       mark.hero(); await pause(2500);
     },
   },
   {
-    id: 'knowledge-answer', phase: 'A', ai: true, title: 'Knowledge answers from the wiki', feature: 'Knowledge ask',
+    id: 'knowledge-answer', phase: 'A', ai: true, replay: '/api/wiki/ask', title: 'Knowledge answers from the wiki', feature: 'Knowledge ask',
     what: 'Mei asks Knowledge what the launch retro says; the answer cites the wiki page.', people: ['mei'], as: 'mei',
     async setup({ page }) { await page.goto('/knowledge'); await page.getByPlaceholder('Ask what the workspace knows...').waitFor({ timeout: 20_000 }); await pause(1200); },
     async play({ cam, ctx, page, theme, mark }) {
@@ -466,7 +469,8 @@ export const MORE = [
       await cam.type(ctx, byTheme(theme, 'What did the launch retro say we should keep and change?', 'What should we change before the 2.1 launch?'), { settle: 500 });
       const answered = page.waitForResponse((r) => r.url().includes('/api/wiki/ask'), { timeout: 120_000 }).catch(() => null);
       await cam.key(ctx, 'Enter', { settle: 300 });
-      const res = await answered;
+      let res = null;
+      await cam.beat(0, 'answer', async () => { res = await answered; });
       if (!res?.ok()) throw new Error(`ask answered ${res?.status() ?? 'nothing'}`);
       await pause(3000);
       mark.hero(); await pause(2500);

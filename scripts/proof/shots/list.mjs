@@ -8,16 +8,17 @@ import { MORE } from './list2.mjs';
 const visibleText = (page, text, timeout = 25_000) => page.getByText(text, { exact: false }).filter({ visible: true }).first().waitFor({ state: 'visible', timeout });
 const composer = (page) => page.locator('.deft-composer-editor').filter({ visible: true }).last();
 const nav = (page, href) => page.locator(`a[href="${href}"]`).filter({ visible: true }).first();
-const byTheme = (theme, light, dark) => (theme === 'dark' ? dark : light);
+// The light and dark takes of a shot use the same words and data, so an editor can cut between them.
+const byTheme = (theme, light) => light;
 const task = (state, title) => state.ids.tasks[title];
 
 const MENTION = {
   light: 'can you confirm the on-call rotation for launch day is set?',
-  dark: 'can you double-check the status page DNS before Friday?',
+  get dark() { return this.light; },
 };
 const REPLY = {
   light: 'Yes, it\'s in the calendar: me primary, Nadia secondary. Runbook is pinned.',
-  dark: 'Checked this morning: CNAME resolves and the certificate is live.',
+  get dark() { return this.light; },
 };
 
 export const SHOTS = [
@@ -29,7 +30,7 @@ export const SHOTS = [
     async play({ cam, ctx, page, mark }) {
       await pause(1000);
       await cam.click(ctx, nav(page, '/tasks'), { settle: 600 });
-      await visibleText(page, 'Alert rules per environment').catch(() => {});
+      await cam.beat(800, 'board shown', () => visibleText(page, 'Alert rules per environment').catch(() => {}));
       mark.hero(); await pause(1800);
       await cam.click(ctx, nav(page, '/knowledge'), { settle: 2200 });
       await cam.click(ctx, nav(page, '/drive'), { settle: 2200 });
@@ -84,7 +85,7 @@ export const SHOTS = [
     async play({ cam, ctx, page, theme, mark }) {
       await cam.click(ctx, nav(page, '/inbox'), { settle: 800 });
       const item = page.getByText(MENTION[theme].slice(0, 28), { exact: false }).filter({ visible: true }).first();
-      await item.waitFor({ timeout: 30_000 });
+      await cam.beat(1200, 'mention listed', () => item.waitFor({ timeout: 30_000 }));
       await cam.hover(ctx, item);
       mark.hero(); await pause(1500);
       await cam.click(ctx, item, { settle: 2500 });
@@ -106,7 +107,7 @@ export const SHOTS = [
       await cam.click(ctx, box, { settle: 400 });
       await cam.type(ctx, REPLY[theme], { settle: 600 });
       await cam.key(ctx, 'Enter', { settle: 1500 });
-      await visibleText(page, REPLY[theme].slice(0, 25));
+      await cam.beat(0, 'reply shown', () => visibleText(page, REPLY[theme].slice(0, 25)));
       mark.hero(); await pause(1000);
       await cam.hover(ctx, row);
       await pause(600);
@@ -151,8 +152,7 @@ export const SHOTS = [
       await pause(1500);
       await api('nadia').patch(`/api/tasks/${data.taskId}`, { assignee_id: state.sessions.kai.userId });
       const card = page.locator('[data-notification-toast]').filter({ visible: true }).first();
-      await card.waitFor({ timeout: 20_000 });
-      await pause(900);
+      await cam.beat(3000, 'pop-up shown', () => card.waitFor({ timeout: 20_000 }));
       await cam.hover(ctx, card);
       mark.hero(); await pause(1600);
       await cam.click(ctx, card.locator('button').first(), { settle: 2500 });
@@ -170,7 +170,7 @@ export const SHOTS = [
       await input.waitFor({ timeout: 10_000 });
       await cam.type(ctx, 'quiet hours', { settle: 1200 });
       const hit = page.getByText('Quiet hours setting is hard to find', { exact: false }).filter({ visible: true }).first();
-      await hit.waitFor({ timeout: 20_000 });
+      await cam.beat(1500, 'result shown', () => hit.waitFor({ timeout: 20_000 }));
       mark.hero();
       await cam.click(ctx, hit, { settle: 2500 });
     },
