@@ -1387,6 +1387,27 @@ export function projectModuleRecordSearch(
   return { title, subtitle, text };
 }
 
+const ID_SHAPED_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** A record's search entry when its app's stored file cannot be read: the
+ * app is treated as declaring no search block. Without the file the fields
+ * are unknown, so the record is named by its data alone: a text value under
+ * "title", else under "name" (any case), else the first text value as stored.
+ * Ids (member and record links), numbers, lists and blanks never name it. */
+export function projectModuleRecordSearchWithoutManifest(dataValue: unknown): ModuleRecordSearchProjection | null {
+  if (!dataValue || typeof dataValue !== 'object' || Array.isArray(dataValue)) return null;
+  const texts: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(dataValue as Record<string, unknown>)) {
+    if (typeof value !== 'string') continue;
+    const text = collapseProjectionWhitespace(value);
+    if (text && !ID_SHAPED_TEXT.test(text)) texts.push([key.toLowerCase(), text]);
+  }
+  const chosen = texts.find(([key]) => key === 'title') ?? texts.find(([key]) => key === 'name') ?? texts[0];
+  if (!chosen) return null;
+  const title = sliceUnicode(chosen[1], MODULE_LIMITS.search_title_chars);
+  return { title, subtitle: null, text: title };
+}
+
 /** Resolve the generic host display title even when a Module intentionally
  * omits search indexing. Host-rendered links must follow the same declared
  * title/first-field fallback as the record workspace. */
