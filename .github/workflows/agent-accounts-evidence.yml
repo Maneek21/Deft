@@ -1,0 +1,112 @@
+name: Agent Accounts Evidence
+# Evidence for PR #898: agent accounts can't sign in or receive password
+# links. A made-up workspace, Quarrybright: every refusal for an agent account
+# is saved next to the answer the same route gives an unknown account, a
+# person's flows still work, the members page shows no Recovery link for
+# Defty, and a restart ends any session an agent account still held. No model
+# is used. Evidence is made here, on GitHub Actions; nothing in it is real.
+on:
+  pull_request:
+    branches: [fix/agent-accounts-no-password-links]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agent-accounts-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_agent_accounts_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_agent_accounts_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_agent_accounts_evidence_test
+      # CI-only values, used by nothing else.
+      JWT_SECRET: agent-accounts-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: agent-accounts-evidence-ci-only-refresh
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      DEFT_TELEMETRY: 'off'
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the evidence goes
+        run: |
+          echo "DEFT_ACCOUNTS_EVIDENCE_DIR=$RUNNER_TEMP/agent-accounts-evidence" >> "$GITHUB_ENV"
+          echo "DEFT_ACCOUNTS_PRIVATE_DIR=$RUNNER_TEMP/agent-accounts-private" >> "$GITHUB_ENV"
+      - name: Fresh schema, no workspace
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_ACCOUNTS_EVIDENCE_DIR"
+          pnpm db:push-full
+      - name: Start the API and the web app
+        run: |
+          set -euo pipefail
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_ACCOUNTS_EVIDENCE_DIR/api-1.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_ACCOUNTS_EVIDENCE_DIR/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+      - name: Compile the pages first
+        run: |
+          for page in login settings/members; do
+            curl -s -o /dev/null --max-time 240 -w "$page %{http_code} %{time_total}s\n" "http://localhost:4010/$page" || true
+          done
+      - name: Phase 1, the answers and the members page
+        run: node scripts/agent-accounts-evidence.mjs --phase=1
+      - name: Restart the API
+        run: |
+          set -euo pipefail
+          pkill -f "src/server.ts" || true
+          for attempt in $(seq 1 30); do curl -fsS http://localhost:4011/health >/dev/null 2>&1 || break; sleep 1; done
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_ACCOUNTS_EVIDENCE_DIR/api-2.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null; then break; fi
+            sleep 1
+          done
+          grep -F "[startup] Agent accounts:" "$DEFT_ACCOUNTS_EVIDENCE_DIR/api-2.log"
+      - name: Phase 2, after the restart
+        run: node scripts/agent-accounts-evidence.mjs --phase=2
+      - name: Nothing kept carries a token or a link
+        id: tokencheck
+        if: always()
+        run: |
+          if grep -rqE 'eyJ[A-Za-z0-9_-]{10,}\.|#token=' "$DEFT_ACCOUNTS_EVIDENCE_DIR"; then
+            echo "::error::a token or link was found in the evidence; nothing is uploaded"; exit 1
+          fi
+          cat "$DEFT_ACCOUNTS_EVIDENCE_DIR"/summary-phase-*.json || true
+          echo "clean"
+      - name: Keep the answers, screenshots and logs
+        if: always() && steps.tokencheck.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-accounts-evidence
+          path: ${{ runner.temp }}/agent-accounts-evidence
+          retention-days: 14
+          if-no-files-found: warn
