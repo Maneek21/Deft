@@ -319,6 +319,8 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/proof/pack.mjs "$RUNNER_TEMP/shots"
+          # Notes added to an earlier set after review travel with this one (its own artifact cannot change).
+          if [ -d scripts/proof/amend ]; then mkdir -p "$RUNNER_TEMP/shots/amended" && cp scripts/proof/amend/*.csv "$RUNNER_TEMP/shots/amended/"; fi
           jq -r '.source_commit' scripts/proof/shots.json > "$RUNNER_TEMP/shots/source-commit.txt"
           du -sh "$RUNNER_TEMP/shots" | cut -f1 > "$RUNNER_TEMP/shots/size.txt"
           cat "$RUNNER_TEMP/shots/size.txt"

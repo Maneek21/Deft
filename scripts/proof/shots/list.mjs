@@ -81,7 +81,8 @@ export const SHOTS = [
   {
     id: 'inbox-mention', phase: 'A', title: 'A mention in Notifications', feature: 'inbox',
     what: 'Kai opens Notifications, sees Nadia\'s mention and jumps to the message.', people: ['kai', 'nadia'], as: 'kai',
-    async setup({ page }) { await page.goto('/dashboard'); await pause(1500); },
+    // Starts in #general (a full channel), not the dashboard with its empty "due today" card.
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.general}`); await page.locator('.deft-composer-editor').filter({ visible: true }).last().waitFor(); await pause(1500); },
     async play({ cam, ctx, page, theme, mark }) {
       await cam.click(ctx, nav(page, '/inbox'), { settle: 800 });
       const item = page.getByText(MENTION[theme].slice(0, 28), { exact: false }).filter({ visible: true }).first();
@@ -163,7 +164,8 @@ export const SHOTS = [
   {
     id: 'quick-find', phase: 'A', title: 'Quick find', feature: 'search',
     what: 'Jonah opens quick find, searches "quiet hours" and opens the match.', people: ['jonah'], as: 'jonah',
-    async setup({ page }) { await page.goto('/dashboard'); await pause(1500); },
+    // Starts in #general (a full channel), not the dashboard with its empty "due today" card.
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.general}`); await page.locator('.deft-composer-editor').filter({ visible: true }).last().waitFor(); await pause(1500); },
     async play({ cam, ctx, page, mark }) {
       await cam.key(ctx, 'Control+k', { settle: 700 });
       const input = page.getByPlaceholder('Search anything...');

@@ -281,7 +281,8 @@ export const MORE = [
         params: { target: { space_id: state.ids.spaces.launch }, content } });
       return { content };
     },
-    async setup({ page }) { await page.goto('/dashboard'); await pause(1500); },
+    // Starts in #general (a full channel), not the dashboard with its empty "due today" card.
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.general}`); await page.locator('.deft-composer-editor').filter({ visible: true }).last().waitFor(); await pause(1500); },
     async play({ cam, ctx, page, state, data, mark }) {
       await cam.click(ctx, nav(page, '/inbox'), { settle: 800 });
       const tab = page.getByRole('tab', { name: /Approvals/ }).or(page.getByRole('button', { name: /^Approvals/ })).filter({ visible: true }).first();
