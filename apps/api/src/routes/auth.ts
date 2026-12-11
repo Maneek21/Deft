@@ -22,7 +22,7 @@ import { countOrgs, lockFirstWorkspaceCreation, SINGLE_ORG_ERROR } from '../lib/
 import { isHostedMode } from '../lib/hosted-mode.js';
 import { isSetupTokenValid, SETUP_TOKEN_ERROR, SETUP_TOKEN_MAX_LENGTH, SETUP_UNAVAILABLE_ERROR } from '../lib/setup-token.js';
 import { isSetupTokenUsed, markSetupTokenUsed, SetupTokenUseError } from '../lib/setup-token-use.js';
-import { ensureDeftyMembership, ensureDeftyDm } from '../lib/ensure-defty-membership.js';
+import { ensureDeftyEmployeeRow, ensureDeftyDm } from '../lib/ensure-defty-membership.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { OrgMembershipError, requireActiveOrgMembership } from '../lib/org-membership.js';
 import { revokeWebSession, changeWebPassword, verifyWebAccess, WebCredentialsChangedError } from '../lib/web-sessions.js';
@@ -222,11 +222,13 @@ authRoutes.post('/signup', async (c) => {
   const { user, org } = created;
 
   // Phase 1 invariant — ensure Defty system user has an org_members row in
-  // every org. Idempotent.
+  // every org — plus Defty's internal employee row, without which @-mention
+  // search does not list Defty. Idempotent; on failure the startup backfill
+  // (backfillDeftyEmployeeRows) makes the row on the next start.
   try {
-    await ensureDeftyMembership(org.id);
+    await ensureDeftyEmployeeRow(org.id);
   } catch (err) {
-    console.error('[ensureDeftyMembership] failed for org');
+    console.error('[ensureDeftyEmployeeRow] failed for org');
   }
 
   // Materialize Defty's 1:1 DM so the user sees it in the sidebar

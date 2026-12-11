@@ -201,6 +201,7 @@ export function logPausedStart(log: (line: string) => void = console.warn): void
 export function serverStartupPlan(paused: boolean = setting.paused): {
   migrateLegacyMcpCredentials: boolean;
   initScheduler: boolean;
+  backfillDeftyEmployees: boolean;
 } {
-  return { migrateLegacyMcpCredentials: !paused, initScheduler: !paused };
+  return { migrateLegacyMcpCredentials: !paused, initScheduler: !paused, backfillDeftyEmployees: !paused };
 }

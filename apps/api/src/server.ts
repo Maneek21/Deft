@@ -82,6 +82,17 @@ const server = serve({ fetch: app.fetch, port }, async (info) => {
     console.warn('[startup] MCP credential migration failed:');
   }
 
+  // @-mention search lists Defty only with its internal employee row; a
+  // workspace made before signup made that row gets it here. Insert-only and
+  // idempotent (ensure-defty-membership.ts); a paused start writes nothing.
+  if (startupPlan.backfillDeftyEmployees) try {
+    const { backfillDeftyEmployeeRows } = await import('./lib/ensure-defty-membership.js');
+    const made = await backfillDeftyEmployeeRows();
+    if (made > 0) console.log(`[startup] Added Defty to @-mention search in ${logNumber(made)} workspace(s)`);
+  } catch (err) {
+    console.warn('[startup] Defty employee backfill failed');
+  }
+
   // Startup maintenance is idempotent. A transient database outage must not
   // leave an otherwise reachable server with a permanently unclaimed queue.
   const workersReady = await workerStartup.start(async () => {
