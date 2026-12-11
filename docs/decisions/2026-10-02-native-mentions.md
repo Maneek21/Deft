@@ -35,6 +35,6 @@ The owner ruled that tagging a person in a task description or a wiki page tells
 - Only a person signed in to the web app reaches these routes. Guests skip queueing, as publication refuses guests for tasks and wikis.
 - Everything else is unchanged: only additions not already published are told, only people the author can see and who can open the source, and a repeat publication is a no-op. A tag removed and re-added after the delay tells the person again.
 - Each save queues its own publication (the save revision is part of the dedupe key), so typing back to earlier text still tells the person. A save with more references than one publication carries still saves and tells nobody, as before.
-- If a co-editor saves the description within the 8 s, the publication that survives is theirs, so the person is told the co-editor mentioned them. A guest co-editor's save queues nothing, so the tag waits for the next non-guest save.
+- If a co-editor saves the description within the 8 s, the publication that survives is theirs, so the person is told the co-editor mentioned them. A save that queues nothing (a guest's save, or an agent's write through MCP) inside the 8 s also stops the pending publication, so the tag waits for the next save by a person who is not a guest.
 - Copies made by the app (duplicate, recurring copies, templates) do not tell anyone; only a person's save or create does.
 - Known limit: the "N cannot access this source" note the button showed has no replacement yet.

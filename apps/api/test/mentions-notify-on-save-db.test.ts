@@ -236,6 +236,8 @@ test('a wiki page saved back to earlier text queues again', { skip: !enabled }, 
     assert.equal(saved.status, 200, await saved.text());
     assert.equal((await runPublications(id)).length, 1, 'each Save queues its publication');
   }
+  // Tagged, untagged, tagged again: Sam is told twice.
+  assert.equal(await toldOn(id, f.samId), 2);
 });
 
 test('a task created from the project task form in the app tells the tagged person', { skip: !enabled }, async () => {
