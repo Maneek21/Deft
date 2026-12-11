@@ -91,6 +91,23 @@ test('the text is the notice\'s body as text: tags gone, entities read, as the I
   assert.equal(notificationToastFor({ ...mention, body: '<p> </p>' }, context())!.body, null, 'an empty paragraph is no text');
 });
 
+test('markup in a notice is text: what was typed as a tag reads as the tag, and a stored tag is not shown', () => {
+  const typed = { ...mention, title: 'Ana <b>Example</b> mentioned you',
+    body: '<p>&lt;img src=x onerror=alert(1)&gt; is &lt;b&gt;bold&lt;/b&gt;</p><script>alert(2)</script><img src=x onerror=alert(3)>' };
+  const toast = notificationToastFor(typed, context())!;
+  assert.equal(toast.title, 'Ana <b>Example</b> mentioned you', 'a title is plain text, shown as it is');
+  assert.equal(toast.body, '<img src=x onerror=alert(1)> is <b>bold</b>', 'typed markup is literal text; stored tags and a script are dropped');
+});
+
+test('a muted room is the server\'s to decide: whatever notification it sends pops up, with no mute rule here', () => {
+  // routes/messages.ts and native-mentions.ts: in a muted room a direct native @tag still makes a notification
+  // (directTag, as the browser alert), and @all / @here / @channel make none. Both are tested through the server in
+  // api test/notification-toast-muted-room-db.test.ts; here nothing about the room can hold one back.
+  const tag = { id: 'delivery-muted', user_id: me, type: 'mention', title: 'Ana Example mentioned you in #muted', body: 'hi',
+    link: '/chat?space=room-muted&message=m20', metadata: { native_mention_source: { kind: 'message', id: 'm20' } } };
+  assert.equal(notificationToastFor(tag, context())?.id, 'delivery-muted');
+});
+
 test('a thread reply in the room on screen still pops up: the room list does not show replies', () => {
   // lib/thread-reply-notifications.ts: the reply's id in metadata, and a link that opens it in its thread.
   const others = { ...mention, id: 'n10', link: '/chat?space=room-yard&message=r1&thread=m1', metadata: { message_id: 'r1', space_id: 'room-yard' } };

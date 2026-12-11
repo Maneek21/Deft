@@ -152,6 +152,38 @@ test('pop-ups: a polite live region, three cards at most with "+N more", click o
   }
 });
 
+test('pop-ups: markup in a notification shows as literal text, never as markup', async () => {
+  // The pop-up's text is only ever React text: no HTML is written into the page on its way.
+  for (const file of ['src/components/notification-toasts.tsx', 'src/lib/notification-toast.ts', 'src/lib/strip-html.ts']) {
+    const source = await readFile(path.join(web, file), 'utf8');
+    assert.doesNotMatch(source, /dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML|DOMParser|createContextualFragment/, `${file} writes no HTML`);
+  }
+  const browser = await launch();
+  try {
+    const { page, errors } = await open(browser, { width: 1440, height: 960, theme: 'light' });
+    let dialogs = 0;
+    page.on('dialog', (dialog) => { dialogs += 1; void dialog.dismiss(); });
+    // A notification's body is stored as HTML: what the person typed as markup is stored escaped, and a stored tag
+    // is formatting. The title is plain text.
+    await page.evaluate((value) => window.__toast(value), {
+      ...notice(1), title: 'Ana <b>Example</b> & co mentioned you',
+      body: '<p>&lt;img src=x onerror="window.__xss=1;alert(1)"&gt; and &lt;b&gt;bold&lt;/b&gt; &amp; more</p><img src=x onerror="window.__xss=2">',
+    });
+    const card = cards(page).first();
+    await card.waitFor();
+    assert.equal(await card.locator('[data-toast-title]').textContent(), 'Ana <b>Example</b> & co mentioned you', 'the title as typed');
+    assert.match(await card.textContent(), /<img src=x onerror="window\.__xss=1;alert\(1\)"> and <b>bold<\/b> & more/, 'the typed markup reads as text');
+    assert.equal(await card.locator('img, b, i, script, iframe, svg').count(), 0, 'and makes no element');
+    await page.clock.runFor(1000);
+    assert.equal(await page.evaluate(() => window.__xss), undefined, 'nothing in it ran');
+    assert.equal(dialogs, 0);
+    assert.deepEqual(errors, []);
+    await page.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('pop-ups: in the viewport, the right width, buttons big enough, readable, no overflow at desktop and phone widths, light and dark', async (t) => {
   const browser = await launch();
   try {
