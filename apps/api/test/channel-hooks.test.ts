@@ -100,16 +100,19 @@ test('a name that reads as the assistant is refused however it is spelled; direc
     const answer = checkHookNameShape(name, reserved);
     return 'name' in answer ? 'ok' : answer.code;
   };
-  for (const name of ['Defty', 'deft', ' DEFTY ', 'Juniper', 'juniper', 'Def​ty', 'Defty​', '​Defty', 'Def‍ty',
-    'Def⁠ty', 'De­fty', '﻿Defty', 'Defty‎', 'Jun​iper', 'Ｄｅｆｔｙ', 'Def ty']) {
+  for (const name of ['Defty', 'deft', ' DEFTY ', 'Juniper', 'juniper', 'Def\u200bty', 'Defty\u200b', '\u200bDefty', 'Def\u200dty',
+    'Def\u2060ty', 'De\u00adfty', '\ufeffDefty', 'Defty\u200e', 'Jun\u200biper', '\uff24\uff45\uff46\uff54\uff59', 'Def ty',
+    // Invisible characters outside the format category: joiners, variation
+    // selectors, fillers.
+    'Def\u034fty', 'Defty\ufe0f', 'De\ufe00fty', 'Defty\u{e0100}', 'Defty\u3164', '\uffa0Defty', 'Defty\u115f', 'Def\u17b4ty', 'Def\u180bty']) {
     assert.equal(verdict(name), 'RESERVED_NAME', JSON.stringify(name));
   }
-  for (const name of ['‪Defty‬', 'Sentry⁧x⁩', 'Builds‮', 'Sentry\nDefty', '​', '­‍', '', '   ', 'x'.repeat(81), 42, null]) {
+  for (const name of ['\u202aDefty\u202c', 'Sentry\u2067x\u2069', 'Builds\u202e', 'Sentry\nDefty', '\u200b', '\u00ad\u200d', '\u034f', '\ufe0f', '\u3164', '', '   ', 'x'.repeat(81), 42, null]) {
     assert.equal(verdict(name), 'VALIDATION_ERROR', JSON.stringify(name));
   }
   // Positive controls: ordinary names, accents, emoji (a joined one too) and
   // names that only contain a reserved word.
-  for (const name of ['Sentry', 'Grafana alerts', 'Déploiements', 'Build 🚀', '👩‍💻 Builds', 'Defty fan club', 'Juniper Ops', 'x'.repeat(80)]) {
+  for (const name of ['Sentry', 'Grafana alerts', 'Déploiements', 'Build 🚀', '👩\u200d💻 Builds', '1\ufe0f\u20e3 deploys', 'می\u200cخواهم', 'तैनाती', 'Defty fan club', 'Juniper Ops', 'x'.repeat(80)]) {
     assert.deepEqual(checkHookNameShape(` ${name} `, reserved), { name }, name);
   }
 });

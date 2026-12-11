@@ -475,12 +475,12 @@ test('H1-16: a hook named like Defty, Deft or the workspace\'s agent is refused;
   await db.update(orgs).set({ agent_name: 'Atlas' }).where(eq(orgs.id, orgId));
   try {
     // Hidden characters and compatibility forms don't change what a name reads as.
-    for (const name of ['Defty', 'deft', ' DEFTY ', 'Atlas', 'atlas', 'Def\u200bty', 'At\u00adlas', '\uff21tlas']) {
+    for (const name of ['Defty', 'deft', ' DEFTY ', 'Atlas', 'atlas', 'Def\u200bty', 'At\u00adlas', '\uff21tlas', 'Def\u034fty', 'Atlas\ufe0f', 'Atlas\u3164']) {
       const made = await makeHook(nadia, deploys, name);
       assert.equal(made.res.status, 400, `${name}: ${JSON.stringify(made.body)}`);
       assert.equal(made.body.code, 'RESERVED_NAME', name);
     }
-    for (const name of ['', ' ', 'x'.repeat(81), '\u202eAtlas', '\u200b']) {
+    for (const name of ['', ' ', 'x'.repeat(81), '\u202eAtlas', '\u200b', '\u3164']) {
       const made = await makeHook(nadia, deploys, name);
       assert.equal(made.res.status, 400, `${JSON.stringify(name)}: ${JSON.stringify(made.body)}`);
       assert.equal(made.body.code, 'VALIDATION_ERROR');

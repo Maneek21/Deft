@@ -34,8 +34,8 @@ import { MAX_MESSAGE_CONTENT_LENGTH } from './message-limits';
 /** Literal text, or markdown this module built (a link or code spans). */
 type Piece = { md: string } | { text: string };
 
-const ZWSP = '​';
-const NBSP = ' ';
+const ZWSP = '\u200b';
+const NBSP = '\u00a0';
 const SAFE_LINK_SCHEME = /^(https?:\/\/|mailto:)/i;
 const TRIGGER_LITERAL = /data-deft-ref-kind/gi;
 /**
@@ -50,9 +50,10 @@ const MARKDOWN_PUNCTUATION = /[!#$&()*+\-.<=>[\\\]^_`{|}~]/g;
  * and everything else is percent-encoded. */
 const HREF_KEEP = /^[A-Za-z0-9\-._~:/?#@!$'*+,;=%]$/;
 
-/** Any character that shows: not a format character (zero-width spaces and
- * joiners, soft hyphens, direction marks), a space or a line break. */
-const VISIBLE = /[^\p{Cf}\p{Z}\s]/u;
+/** Any character that shows: not a format or other default-ignorable
+ * character (zero-width spaces and joiners, soft hyphens, direction marks,
+ * variation selectors, fillers), a space or a line break. */
+const VISIBLE = /[^\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\s]/u;
 
 /** How deep a payload's nested elements are read. */
 const MAX_DEPTH = 32;
@@ -73,10 +74,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * line at a bare `\r`, which code spans split on `\n` would not see. Each
  * string is counted against the text cap before anything else reads it. */
 function str(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  textLeft -= value.length;
+  // Every field read counts at least one, so text-free elements count too.
+  textLeft -= typeof value === 'string' ? Math.max(1, value.length) : 1;
   if (textLeft < 0) throw new TextTooLong();
-  return value.replace(/\r\n?/g, '\n');
+  return typeof value === 'string' ? value.replace(/\r\n?/g, '\n') : '';
 }
 
 /** A converted part that goes into the result, trimmed, and counted against

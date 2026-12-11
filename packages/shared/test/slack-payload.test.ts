@@ -292,18 +292,21 @@ test('a Slack link form is read before code, so a code label stays inside its li
 
 test('text that is only invisible characters has nothing to post', () => {
   for (const body of [
-    { text: '​​' },
-    { text: '­ ‍﻿⁠' },
-    { text: '​\n ​' },
-    { blocks: [{ type: 'section', text: { type: 'plain_text', text: '⁠' } }] },
-    { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: '​' }] }] }] },
-    { attachments: [{ title: '​', text: '‌' }] },
+    { text: '\u200b\u200b' },
+    { text: '\u00ad \u200d\ufeff\u2060' },
+    { text: '\u200b\n\u00a0\u200b' },
+    { blocks: [{ type: 'section', text: { type: 'plain_text', text: '\u2060' } }] },
+    { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: '\u200b' }] }] }] },
+    { attachments: [{ title: '\u200b', text: '\u200c' }] },
+    { text: '\u034f' },
+    { text: '\u3164 \ufe0f\u{e0100}' },
   ]) {
     assert.equal(md(body), null, JSON.stringify(body));
   }
   // Positive controls: anything visible posts, emoji with joiners included.
-  assert.equal(md({ text: '​hi' }), '​hi');
-  assert.equal(md({ text: '👩‍💻' }), '👩‍💻');
+  assert.equal(md({ text: '\u200bhi' }), '\u200bhi');
+  assert.equal(md({ text: '👩\u200d💻' }), '👩\u200d💻');
+  assert.equal(md({ text: '1\ufe0f\u20e3' }), '1\ufe0f\u20e3');
   assert.ok(md({ blocks: [{ type: 'divider' }] }));
 });
 
@@ -320,6 +323,9 @@ test('the text a payload holds is capped at 40,000 characters, all fields togeth
     ['one field', { text: 'a'.repeat(40_001) }],
     ['whitespace that converts to nothing', { blocks: Array(41).fill({ type: 'section', text: { type: 'plain_text', text: ' '.repeat(1_000) } }) }],
     ['attachment fields that convert to nothing', { attachments: [{ fields: Array(30).fill({ title: ' '.repeat(700), value: ' '.repeat(700) }) }] }],
+    // Every field read counts, even one with no text.
+    ['empty emoji elements', { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: Array(70_000).fill({ type: 'emoji' }) }] }] }],
+    ['empty attachments', { attachments: Array(10_000).fill({}) }],
     ['rich_text', { blocks: [{ type: 'rich_text', elements: Array(41).fill({ type: 'rich_text_section', elements: [{ type: 'link', url: 'https://a.example/', text: 'l'.repeat(1_000) }] }) }] }],
   ] as const) {
     assert.deepEqual(readSlackPayload(body), { content: null, textTooLong: true }, label);
