@@ -61,8 +61,8 @@ export const scenes = {
     const launch = state.ids.spaces.launch;
     const nadiaCtx = await personaContext(browser, rec, { base, person: people.nadia, session: state.sessions.nadia });
     const kaiCtx = await personaContext(browser, rec, { base, person: people.kai, session: state.sessions.kai });
-    const stamp = new Date().toISOString().slice(11, 16);
-    const ask = `can you confirm the on-call rotation for launch day is set? (${stamp} UTC)`;
+    // Each run starts from an empty database, so the text is already unique; no timestamp on screen.
+    const ask = 'can you confirm the on-call rotation for launch day is set?';
     await rec.prove(['chat.post', 'chat.mention', 'chat.history'], 'post with a mention in a channel', async () => {
       const page = nadiaCtx.page;
       await page.goto(`/chat?space=${launch}`);
