@@ -18,8 +18,62 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
+  # Evidence pull requests (head branch `evidence/...` or `...-evidence`) carry
+  # screenshots and videos for another pull request. They are never merged, and
+  # the pull request they prove runs this workflow in full, so every job here is
+  # skipped for them. The head branch is part of the event.
+
+  # Docs-only classifier, the same rule as the Changed Paths job in ci.yml
+  # (keep the two in step). CodeQL is skipped for a docs-only pull request;
+  # a skipped job satisfies the required check. Pushes to master, the weekly
+  # schedule and anything not provably docs-only run CodeQL.
+  changes:
+    name: Changed Paths
+    if: ${{ !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge commit this run is pinned to plus its two parents.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Classify changed paths
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Docs-only means every changed path (both sides of a rename) is a
+          # Markdown file under docs/superpowers/ that the Hermes integration
+          # manifest does not name. File names only ever flow into jq as data.
+          if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" != 3 ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          excluded="$(jq -c '[.. | strings | select(startswith("docs/"))]' integrations/hermes/integration-manifest.json)"
+          git diff --name-only --no-renames -z HEAD^1 HEAD | tr '\0' '\n' \
+            | jq -Rn --argjson excluded "$excluded" '
+                [inputs] as $paths
+                | ($paths | length) > 0 and all($paths[];
+                    startswith("docs/superpowers/") and endswith(".md")
+                    and (. as $f | $excluded | any(. == $f) | not)
+                  )' > "$RUNNER_TEMP/docs-only.json"
+          result="$(cat "$RUNNER_TEMP/docs-only.json")"
+          case "$result" in
+            true|false) ;;
+            *) echo "unexpected classifier output" >&2; exit 1 ;;
+          esac
+          echo "docs_only=$result" >> "$GITHUB_OUTPUT"
+
   dependency-audit:
     name: Dependency Audit
+    if: ${{ !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -33,7 +87,10 @@ jobs:
 
   dependency-review:
     name: Dependency Review
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request' &&
+      !startsWith(github.head_ref, 'evidence/') &&
+      !endsWith(github.head_ref, '-evidence')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -44,6 +101,12 @@ jobs:
   codeql:
     name: CodeQL
     runs-on: ubuntu-latest
+    needs: changes
+    # Skipped for evidence heads and docs-only pull requests. If the classifier
+    # failed, docs_only is empty, so this job runs and fails on its first step.
+    if: >-
+      ${{ !cancelled() && !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) &&
+        needs.changes.outputs.docs_only != 'true' }}
     # Content-pinned dispositions compare the complete repository finding set.
     # PR diff filtering omits unchanged reviewed paths and creates stale reviews.
     env:
@@ -53,6 +116,9 @@ jobs:
       security-events: write
       packages: read
     steps:
+      - name: Require the path classifier
+        if: needs.changes.result != 'success'
+        run: exit 1
       - uses: actions/checkout@v7
       - uses: github/codeql-action/init@v4.38.1
         with:
