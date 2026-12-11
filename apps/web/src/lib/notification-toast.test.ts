@@ -11,7 +11,7 @@ import {
   NOTIFICATION_TOAST_MAX,
   notificationToastFor,
   notificationToastHref,
-  rememberOwnMessage,
+  rememberRecent,
   type NotificationToastContext,
 } from './notification-toast';
 
@@ -78,10 +78,32 @@ test('a plain chat mention names its message only in its link; a native mention 
   assert.equal(notificationToastFor(native, context({ ownMessageIds: new Set(['m7']) })), null, 'own message, from the source');
   assert.equal(notificationToastFor(native, context({ openRoomId: 'room-yard' })), null, 'the message is on screen (room from the link)');
   assert.equal(notificationToastFor(native, context({ openRoomId: 'room-dock' }))?.id, 'delivery-7');
-  const nativeReply = { ...native, id: 'delivery-8', link: '/chat?space=room-yard&message=m0', metadata: { native_mention_source: { kind: 'message', id: 'm8' } } };
+  // lib/native-mentions.ts: a reply's link opens the reply in its thread.
+  const nativeReply = { ...native, id: 'delivery-8', link: '/chat?space=room-yard&message=m8&thread=m0', metadata: { native_mention_source: { kind: 'message', id: 'm8' } } };
   assert.equal(notificationToastFor(nativeReply, context({ openRoomId: 'room-yard' }))?.id, 'delivery-8', 'a reply opens its thread');
   const task = { ...native, id: 'delivery-9', link: '/tasks?task=YRD-4', metadata: { native_mention_source: { kind: 'task', id: 'm9' } } };
   assert.equal(notificationToastFor(task, context({ ownMessageIds: new Set(['m9']) }))?.id, 'delivery-9', 'a task id is no message id');
+});
+
+test('the text is the notice\'s body as text: tags gone, entities read, as the Inbox shows it', () => {
+  const html = { ...mention, body: '<p>hey &amp; <strong>you</strong>,</p><p>Q&amp;A at 3 &lt;dock&gt;</p>' };
+  assert.equal(notificationToastFor(html, context())!.body, 'hey & you, Q&A at 3 <dock>');
+  assert.equal(notificationToastFor({ ...mention, body: '<p> </p>' }, context())!.body, null, 'an empty paragraph is no text');
+});
+
+test('a thread reply in the room on screen still pops up: the room list does not show replies', () => {
+  // lib/thread-reply-notifications.ts: the reply's id in metadata, and a link that opens it in its thread.
+  const others = { ...mention, id: 'n10', link: '/chat?space=room-yard&message=r1&thread=m1', metadata: { message_id: 'r1', space_id: 'room-yard' } };
+  assert.equal(notificationToastFor(others, context({ openRoomId: 'room-yard' }))?.id, 'n10');
+  // routes/messages.ts: the parent's author is told with the reply's id in metadata and a link to the parent.
+  const author = { ...mention, id: 'n11', link: '/chat?space=room-yard&message=m1', metadata: { message_id: 'r1', space_id: 'room-yard' } };
+  assert.equal(notificationToastFor(author, context({ openRoomId: 'room-yard' }))?.id, 'n11');
+});
+
+test('a reminder on a message this person sent still pops up: it is not their action now', () => {
+  const reminder = { id: 'n12', user_id: me, type: 'reminder', title: 'Reminder: check the gate', body: null,
+    link: '/chat?space=room-yard&message=m1', metadata: { reminder_id: 'r1' } };
+  assert.equal(notificationToastFor(reminder, context({ ownMessageIds: new Set(['m1']) }))?.id, 'n12');
 });
 
 test('a notification with no id or title, or not an object, makes no pop-up; long text is cut', () => {
@@ -116,12 +138,12 @@ test('at most three cards, newest first; more collapse into "+N more", which cle
   assert.deepEqual(stack, EMPTY_NOTIFICATION_TOASTS);
 });
 
-test('own message ids are remembered, the oldest forgotten past the limit', () => {
+test('recent ids are remembered, the oldest forgotten past the limit', () => {
   const seen = new Set<string>();
-  for (let index = 0; index < 205; index++) rememberOwnMessage(seen, `m${index}`, 200);
+  for (let index = 0; index < 205; index++) rememberRecent(seen, `m${index}`, 200);
   assert.equal(seen.size, 200);
   assert(!seen.has('m0') && seen.has('m204'));
-  rememberOwnMessage(seen, '', 200);
-  rememberOwnMessage(seen, undefined, 200);
+  rememberRecent(seen, '', 200);
+  rememberRecent(seen, undefined, 200);
   assert.equal(seen.size, 200);
 });
