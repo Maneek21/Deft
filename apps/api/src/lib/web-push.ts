@@ -385,10 +385,13 @@ export async function readInChat(item: Pick<AttentionItem, 'org_id' | 'user_id' 
  * just saw it in the app is not alerted again in the browser or on the phone, as `readInChat` does for a message
  * already read. Every kind that pops up waits PUSH_WAIT_MS first (only critical items leave at once, and huddles
  * have their own pop-up). A later notification merged into the same item is its own, not yet shown.
+ *
+ * The notification behind an item: a native mention's notice is stored under its delivery's id, which is the
+ * item's source (lib/native-mentions.ts); every other item names its notification in its metadata.
  */
-export async function shownInApp(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'metadata'>): Promise<boolean> {
+export async function shownInApp(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'metadata' | 'source_type' | 'source_id'>): Promise<boolean> {
   const metadata = item.metadata && typeof item.metadata === 'object' ? item.metadata as Record<string, unknown> : {};
-  const notificationId = metadata.legacy_notification_id;
+  const notificationId = item.source_type === 'native_mention' ? item.source_id : metadata.legacy_notification_id;
   if (typeof notificationId !== 'string' || !notificationId) return false;
   const [shown] = await db.select({ id: notifications.id }).from(notifications).where(and(
     eq(notifications.id, notificationId),

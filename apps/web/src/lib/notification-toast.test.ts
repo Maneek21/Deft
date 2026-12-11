@@ -63,6 +63,27 @@ test('not for a message in the room open on screen, but a thread reply there sti
   assert.equal(notificationToastFor(reply, context({ openRoomId: 'room-yard' }))?.id, 'n5', 'a reply opens its thread, not on screen');
 });
 
+test('a plain chat mention names its message only in its link; a native mention in its source: both guards read them', () => {
+  // routes/messages.ts: a <@id|Name> mention has no metadata; its link opens the message.
+  const plain = { id: 'n6', user_id: me, type: 'mention', title: 'Ana Example mentioned you', body: 'hi', link: '/chat?space=room-yard&message=m6', metadata: null };
+  assert.equal(notificationToastFor(plain, context({ ownMessageIds: new Set(['m6']) })), null, 'own message, from the link');
+  assert.equal(notificationToastFor(plain, context())?.id, 'n6');
+  // A link alone cannot tell a reply from a message in the room, so the open room does not hide it.
+  assert.equal(notificationToastFor(plain, context({ openRoomId: 'room-yard' }))?.id, 'n6');
+  // lib/native-mentions.ts: the notice names its source.
+  const native = {
+    id: 'delivery-7', user_id: me, type: 'mention', title: 'Ana Example mentioned you in #yard', body: 'hi',
+    link: '/chat?space=room-yard&message=m7', metadata: { native_mention_delivery_id: 'delivery-7', native_mention_source: { kind: 'message', id: 'm7' } },
+  };
+  assert.equal(notificationToastFor(native, context({ ownMessageIds: new Set(['m7']) })), null, 'own message, from the source');
+  assert.equal(notificationToastFor(native, context({ openRoomId: 'room-yard' })), null, 'the message is on screen (room from the link)');
+  assert.equal(notificationToastFor(native, context({ openRoomId: 'room-dock' }))?.id, 'delivery-7');
+  const nativeReply = { ...native, id: 'delivery-8', link: '/chat?space=room-yard&message=m0', metadata: { native_mention_source: { kind: 'message', id: 'm8' } } };
+  assert.equal(notificationToastFor(nativeReply, context({ openRoomId: 'room-yard' }))?.id, 'delivery-8', 'a reply opens its thread');
+  const task = { ...native, id: 'delivery-9', link: '/tasks?task=YRD-4', metadata: { native_mention_source: { kind: 'task', id: 'm9' } } };
+  assert.equal(notificationToastFor(task, context({ ownMessageIds: new Set(['m9']) }))?.id, 'delivery-9', 'a task id is no message id');
+});
+
 test('a notification with no id or title, or not an object, makes no pop-up; long text is cut', () => {
   for (const value of [null, undefined, 'n1', 7, {}, { ...mention, id: '' }, { ...mention, title: '   ' }, { ...mention, id: 4 }]) {
     assert.equal(notificationToastFor(value, context()), null, JSON.stringify(value));

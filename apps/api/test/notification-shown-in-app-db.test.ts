@@ -52,8 +52,8 @@ async function shown(actor: string, id: string) {
   return app.request(`/api/notifications/${id}/shown`, { method: 'POST' });
 }
 
-async function notice(user: string, patch: { type?: string; title?: string; metadata?: Record<string, unknown> } = {}) {
-  const id = randomUUID();
+async function notice(user: string, patch: { id?: string; type?: string; title?: string; metadata?: Record<string, unknown> } = {}) {
+  const id = patch.id ?? randomUUID();
   await q(`INSERT INTO notifications(id,org_id,user_id,type,title,body,link,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
     [id, org, user, patch.type ?? 'task_assigned', patch.title ?? 'Ana Example assigned you YRD-4', 'Fix the gate', '/tasks?task=YRD-4',
       patch.metadata ?? { task_id: randomUUID() }]);
@@ -160,6 +160,24 @@ test('a browser alert for a notification not shown in the app is sent as before,
   const result = await sendAttentionDelivery(delivery.id) as { skipped?: boolean };
   assert.notEqual(result.skipped, true, JSON.stringify(result));
   assert.equal(sends.length, before + 1, 'sent');
+});
+
+test('a native mention\'s Inbox item finds its notice by the delivery id it is stored under', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { shownInApp } = await import('../src/lib/web-push.js');
+  // lib/native-mentions.ts stores the notice under the delivery's id, and the item's source is that id; neither
+  // carries legacy_notification_id.
+  const delivery = randomUUID();
+  await notice(lee, { id: delivery, type: 'mention', title: 'Ana Example mentioned you in #yard',
+    metadata: { native_mention_delivery_id: delivery, native_mention_source: { kind: 'message', id: randomUUID() } } });
+  const item = { org_id: org, user_id: lee, source_type: 'native_mention' as const, source_id: delivery,
+    metadata: { native_mention_delivery_id: delivery, passive: true } };
+  assert.equal(await shownInApp(item), false, 'not shown yet');
+  // Marked as the route marks it (the route also checks the reader may still see a native notice's source, and
+  // this made-up delivery has none).
+  await q(`UPDATE notifications SET metadata = metadata || jsonb_build_object('shown_in_app_at', now()) WHERE id=$1`, [delivery]);
+  assert.equal(await shownInApp(item), true, 'shown: its alert is held');
+  assert.equal(await shownInApp({ ...item, user_id: max }), false, 'never for someone else');
 });
 
 test('a later notification merged into an Inbox item whose first one was shown is still sent', async (t) => {
