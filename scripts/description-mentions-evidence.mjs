@@ -224,6 +224,34 @@ try {
   await caption(sam.page, `Sam's Inbox: "Jordan mentioned you in task", once, for the tag Jordan picked.`, 1500);
   await shot(sam.page, 'sam-told-once-for-tag');
 
+  // ---------- The tag as each person sees it: Sam's name, not the stored "@Person" ----------
+  // The saved HTML keeps a neutral placeholder label; the editor draws the chip
+  // from the tagged person's id. Read the chip in the description as shown.
+  const chipAsShown = async (page) => {
+    // The description editor's root, editable or not (Sam may only read it).
+    const editor = page.locator('.ProseMirror').first();
+    await editor.waitFor();
+    const chip = editor.locator('[data-node-view-wrapper], span[contenteditable="false"]').last();
+    await chip.waitFor();
+    for (let waited = 0; waited < 15_000 && (await chip.innerText()).includes('@…'); waited += 250) {
+      await page.waitForTimeout(250);
+    }
+    return { chip: (await chip.innerText()).trim(), text: await editor.innerText() };
+  };
+  const jordanSees = await chipAsShown(jordan.page);
+  facts.jordanSees = jordanSees;
+  check('Jordan sees the tag as "@Sam", not "@Person"', jordanSees.chip === '@Sam' && !jordanSees.text.includes('@Person'),
+    JSON.stringify(jordanSees));
+  await caption(jordan.page, 'Jordan sees the tag in the description as Sam\'s name: @Sam.', 1200);
+  await shot(jordan.page, 'jordan-sees-sam-chip');
+  await sam.page.goto(`${base}/tasks?task=${fixture.taskId}`, { waitUntil: 'domcontentloaded' });
+  const samSees = await chipAsShown(sam.page);
+  facts.samSees = samSees;
+  check('Sam sees the tag as "@Sam", not "@Person"', samSees.chip === '@Sam' && !samSees.text.includes('@Person'),
+    JSON.stringify(samSees));
+  await caption(sam.page, 'Sam opens the task: the tag reads @Sam.', 1200);
+  await shot(sam.page, 'sam-sees-sam-chip');
+
   check('No page error and no 5xx response', errors.length === 0, errors.join(' | '));
 } catch (error) {
   failed = error;
