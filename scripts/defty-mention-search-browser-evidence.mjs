@@ -202,6 +202,14 @@ async function openChat(page, spaceId) {
   await composer(page).waitFor();
   await page.waitForTimeout(1200);
 }
+/** Closes the @ list and empties the composer, so no "@Def" is kept as the chat's draft. */
+async function clearBox(page, box) {
+  await box.press('Escape');
+  await box.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  await page.waitForTimeout(600);
+}
 /** Types "@Def" and waits until the list shows Defty; returns the list's text. */
 async function typeAtDef(page, box) {
   await box.pressSequentially('@Def', { delay: 120 });
@@ -336,7 +344,7 @@ try {
     const missing = await typeAtDefMissing(page, box);
     check('Without the row, "@Def" says "No matching references"', missing.includes('No matching references') && !missing.includes('Defty'), missing);
     await shot(page, 'existing-workspace-before-backfill');
-    await box.press('Escape');
+    await clearBox(page, box);
 
     const first = runBackfill();
     const afterFirst = await deftyRow();
@@ -352,7 +360,7 @@ try {
     const listed = await typeAtDef(page, box);
     check('After the backfill, "@Def" lists Defty', listed.includes('Defty'), listed.slice(0, 300));
     await shot(page, 'existing-workspace-after-backfill');
-    await box.press('Escape');
+    await clearBox(page, box);
 
     // Defty turned off (its row inactive): the backfill leaves it off, and search does not offer it.
     await query('UPDATE agent_employees SET is_active = false WHERE org_id = $1 AND slug = $2', [orgId, DEFTY_SLUG]);
@@ -363,6 +371,13 @@ try {
       && JSON.stringify(offAfter) === JSON.stringify(off), `made ${third}; ${JSON.stringify(offAfter)}`);
     const offSearch = await keepAnswer(page, '/api/native-mentions/search?q=Defty', 'api-search-defty-turned-off.json');
     check('A Defty turned off is not listed by search?q=Defty', offSearch.status === 200 && !lists(offSearch, deftyId), offSearch.text.slice(0, 300));
+    await openChat(page, generalId);
+    box = composer(page);
+    await clearBox(page, box);
+    const offList = await typeAtDefMissing(page, box);
+    check('A Defty turned off is not offered by "@Def"', offList.includes('No matching references') && !offList.includes('Defty'), offList);
+    await shot(page, 'existing-workspace-defty-turned-off');
+    await clearBox(page, box);
     await writeFile(path.join(output, 'backfill-runs.json'), JSON.stringify({
       runs: [{ run: 1, made: first }, { run: 2, made: second }, { run: 3, after_turning_defty_off: true, made: third }],
       row_after_run_1: afterFirst, row_after_run_2: afterSecond, row_turned_off: off, row_after_run_3: offAfter,
