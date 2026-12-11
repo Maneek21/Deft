@@ -98,6 +98,9 @@ test('the web reads markdown with exactly the pinned package versions', () => {
 // What the web shows.
 
 const BROADCAST_WORD = /(?<![\p{L}\p{M}\p{N}_@.+-])@(here|all|channel)(?![\p{L}\p{M}\p{N}_@-]|\.[\p{L}\p{M}\p{N}])/giu;
+// A web address the reader sees (a scheme and "//", or "www.", up to the next space, never through code) shows as
+// one link: a handle inside it is part of the address, not a word.
+const WEB_ADDRESS = /(?<![\p{L}\p{M}\p{N}])(?:[a-z][a-z\d+.-]{0,31}:\/\/|www\.)[^\s<>]*/giu;
 
 // React escapes < > & " ' in text and attribute values: in its output a raw '<' always opens a
 // tag, the first raw '>' after it closes that tag, and every '&' starts one of these escapes.
@@ -153,9 +156,12 @@ function webBroadcast(input: string): Broadcast | null {
   }
   const { text, tags, code } = shownText(html);
   const out = { here: false, all: false };
+  const plain = Array.from({ length: text.length }, (_, at) => (code[at] ? ' ' : text[at])).join('');
+  const addresses = [...plain.matchAll(WEB_ADDRESS)].map(found => [found.index!, found.index! + found[0].length]);
   for (const match of text.matchAll(BROADCAST_WORD)) {
     const start = match.index!, end = start + match[0].length;
     if (code[start] || tags.some(at => at > start && at < end)) continue;
+    if (addresses.some(([from, to]) => from <= start && start < to)) continue;
     if (match[1]!.toLowerCase() === 'here') out.here = true;
     else out.all = true;
   }

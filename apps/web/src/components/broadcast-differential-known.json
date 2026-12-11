@@ -128,24 +128,14 @@
     "reason": "A bare address with a dot beside its @ that holds the closing emphasis mark: the web links it, so the mark stays text; the API pairs the marks."
   },
   {
-    "input": "http://a/@all&#64;",
+    "input": "http://l``>@all``",
     "mirror": {
       "here": false,
       "all": false
     },
-    "reason": "A handle inside, right after or right before a bare web address: what the web's address finder keeps as written there (references, backslashes, brackets, emphasis and code marks) differs from the API's reading.",
+    "reason": "A handle inside, right after or right before a bare web address: what the web's address finder keeps as written there (references, backslashes, brackets, emphasis and code marks) differs from the API's reading. Here the web keeps the code marks as text, so the handle shows; the API reads code.",
     "covers": "(?:https?://|www\\.)[^\\s<]*{H}|{H}[~*_]?(?:https?://|www\\.)",
     "api": "quieter"
-  },
-  {
-    "input": "_www.[_@all",
-    "mirror": {
-      "here": false,
-      "all": true
-    },
-    "reason": "A bare web address that holds an emphasis mark before the handle: the web keeps the mark inside the address, the API pairs it.",
-    "covers": "[*_](?:https?://|www\\.)[^\\s<]*[*_]{H}|(?:https?://|www\\.)[^\\s<]*{H}",
-    "api": "louder"
   },
   {
     "input": "_@all http://b/_@",
@@ -154,14 +144,6 @@
       "all": true
     },
     "reason": "A bare web address that holds the closing emphasis mark: the web keeps the mark inside the address, the API pairs it with the opener before the handle."
-  },
-  {
-    "input": "http://l\\@all",
-    "mirror": {
-      "here": false,
-      "all": false
-    },
-    "reason": "A backslash inside a bare web address: the web keeps it as written, the API reads it as an escape."
   },
   {
     "input": "[^1]:)@here",

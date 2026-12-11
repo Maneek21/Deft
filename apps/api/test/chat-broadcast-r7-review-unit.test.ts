@@ -344,7 +344,9 @@ const SHAPES = ['[', '](', '[a](', '[a](b "', '![x](', '[a]: ', '[a][', '<templa
   '[](/ (', 'a <b c="', 'a <!A ', 'a <?x ', 'a <![CDATA[ ', 'a <!-- x --!> ', '<p><!-- x --!>', '| a | b |\n',
   '| x |\n| - |\n',
   // Round 9: slash attribute values and code that starts with a dot.
-  'a <a b=/', '`.x` '];
+  'a <a b=/', '`.x` ',
+  // The stack's review: web addresses (a handle inside one is part of it).
+  'https://a/', 'www.a/', 'a.b:', 'ab://x ', '<https://a/'];
 
 test('every shape costs time in proportion to its length: 1,000,000 characters under 100 ms each', () => {
   const inputs: [string, string][] = SHAPES.map((shape) => [JSON.stringify(shape), shape.repeat(Math.ceil(1_000_000 / shape.length))]);
