@@ -70,8 +70,12 @@ export const MORE = [
       await cam.key(ctx, 'Enter', { settle: 300 });
       const jonah = (async () => {
         await pause(2500);
-        await editor(g).click();
-        await g.keyboard.press('Control+End');
+        // Jonah's line goes on its own new paragraph after the "Who it's for" paragraph (never at a heading's start).
+        const para = editor(g).locator('p', { hasText: 'tired of being woken by flapping checks' }).first();
+        await para.scrollIntoViewIfNeeded();
+        const b = await para.boundingBox();
+        await g.mouse.click(b.x + b.width - 3, b.y + b.height - 5);
+        await g.keyboard.press('End');
         await g.keyboard.press('Enter');
         await g.keyboard.type(byTheme(theme, 'Jonah: press list confirmed for Tuesday.', 'Jonah: newsletter goes to 2,310 subscribers at 13:05.'), { delay: 95 });
       })();
@@ -157,7 +161,7 @@ export const MORE = [
 
   // ---------------- agents ----------------
   {
-    id: 'agent-approval', phase: 'A', title: 'An agent asks, a person approves', feature: 'agent approvals',
+    id: 'agent-approval', phase: 'A', notes: ['crop the parameter block (it shows a raw id); re-shoot on 170'], title: 'An agent asks, a person approves', feature: 'agent approvals',
     what: 'Forge, Kai\'s coding agent, asks before posting; Kai approves it from Notifications and the post appears in the launch channel.', people: ['kai', 'Forge (agent)'], as: 'kai',
     async prep({ base, state, theme }) {
       const forge = state.ids.agents.forge;
@@ -312,7 +316,7 @@ export const MORE = [
     async after({ api }) { await api('mei').patch('/api/users/dnd', { enabled: false }); },
   },
   {
-    id: 'schedule-send', phase: 'A', title: 'Schedule send', feature: 'scheduled messages',
+    id: 'schedule-send', phase: 'A', notes: ['crop or avoid the queued notice under the @Forge request'], title: 'Schedule send', feature: 'scheduled messages',
     what: 'Jonah writes the embargo note and schedules it for tomorrow morning.', people: ['jonah'], as: 'jonah',
     async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.launch}`); await pause(1500); },
     async play({ cam, ctx, page, theme, mark }) {
@@ -342,13 +346,13 @@ export const MORE = [
   },
   {
     id: 'calendar-week', phase: 'A', title: 'The calendar week', feature: 'calendar',
-    what: 'Nadia books the go/no-go meeting and it lands on the launch week.', people: ['nadia'], as: 'nadia',
-    async setup({ page }) { await page.goto('/calendar'); await pause(2000); },
+    what: 'In the calendar\'s Week view, Nadia books the go/no-go meeting for today and it lands in the week.', people: ['nadia'], as: 'nadia',
+    async setup({ page }) { await page.goto('/calendar?view=week'); await pause(2000); },
     async play({ cam, ctx, page, theme, mark }) {
       await cam.click(ctx, page.getByRole('button', { name: /New event/ }).filter({ visible: true }).first(), { settle: 800 });
       await cam.click(ctx, page.getByPlaceholder('Event title'), { settle: 300 });
       await cam.type(ctx, byTheme(theme, 'Beacon 2.0 go/no-go', 'Launch-day war room'), { settle: 500 });
-      const d = new Date(Date.now() + 86_400_000);
+      const d = new Date(); // today, so it is in the week on screen
       const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       await page.locator('input[type="date"]').first().fill(ymd);
       await page.locator('input[type="time"]').first().fill(byTheme(theme, '16:00', '13:00'));
@@ -462,7 +466,7 @@ export const MORE = [
 
   // ---------------- phone ----------------
   {
-    id: 'voice-message', phase: 'A', title: 'A voice message from a phone', feature: 'voice messages', devices: ['phone'],
+    id: 'voice-message', phase: 'A', notes: ['crop or avoid the queued notice under the @Forge request'], title: 'A voice message from a phone', feature: 'voice messages', devices: ['phone'],
     what: 'On the train, Jonah records a short voice message in the launch channel and sends it.', people: ['jonah'], as: 'jonah',
     async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.launch}`); await pause(2000); },
     async play({ cam, ctx, page, mark }) {

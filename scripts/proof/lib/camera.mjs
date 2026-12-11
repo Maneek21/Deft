@@ -76,12 +76,21 @@ export class Camera {
     const args = [
       `--window-position=0,0`, `--window-size=${d.css[0] + 40},${d.css[1] + 160}`,
       `--force-device-scale-factor=${d.dpr}`, '--high-dpi-support=1',
-      '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--disable-infobars',
+      '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--disable-infobars', '--disable-spell-checking',
       '--disable-features=Translate,PasswordManagerOnboarding,AutofillServerCommunication,MediaRouter,GlobalMediaControls',
       '--deny-permission-prompts', '--enable-smooth-scrolling',
       '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
       ...(this.fakeCamera ? [`--use-file-for-fake-video-capture=${this.fakeCamera}`] : []),
     ];
+    // Spellcheck off in the profile too (red squiggles under product words are not clean frames).
+    try {
+      const prefsFile = path.join(profile, 'Default', 'Preferences');
+      fs.mkdirSync(path.dirname(prefsFile), { recursive: true });
+      const prefs = fs.existsSync(prefsFile) ? JSON.parse(fs.readFileSync(prefsFile, 'utf8')) : {};
+      prefs.browser = { ...(prefs.browser ?? {}), enable_spellchecking: false };
+      prefs.spellcheck = { ...(prefs.spellcheck ?? {}), dictionaries: [], dictionary: '', use_spelling_service: false };
+      fs.writeFileSync(prefsFile, JSON.stringify(prefs));
+    } catch { /* the launch flag still applies */ }
     const context = await chromium.launchPersistentContext(profile, {
       headless: false, viewport: null, ignoreHTTPSErrors: true, baseURL: this.base,
       colorScheme: theme, locale: 'en-US', timezoneId: person.timezone,
@@ -195,7 +204,7 @@ export class Camera {
   async ghost(personKey, { theme = 'light' } = {}) {
     if (!this.ghostBrowser) {
       const cam = this.fakeCameraB ? [`--use-file-for-fake-video-capture=${this.fakeCameraB}`] : [];
-      this.ghostBrowser = await chromium.launch({ headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...cam] });
+      this.ghostBrowser = await chromium.launch({ headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--disable-spell-checking', ...cam] });
     }
     const person = this.people[personKey];
     const saved = this.state.sessions[personKey];

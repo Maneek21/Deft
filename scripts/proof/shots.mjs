@@ -12,6 +12,7 @@ import { sharedSession } from './lib/api.mjs';
 import { people, PASSWORD } from './people.mjs';
 import { usage as aiUsage } from './lib/ai-usage.mjs';
 import { SHOTS } from './shots/list.mjs';
+import { pinNewMessages } from './lib/clock.mjs';
 
 const mode = process.argv[2];
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
@@ -63,6 +64,7 @@ async function record() {
         }
         console.log(`--- ${id}`);
         const take = { id, shot: shot.id, title: shot.title, feature: shot.feature, what: shot.what, theme, device, people: shot.people.join(' + '), notes: [] };
+        if (shot.notes) take.notes.push(...shot.notes);
         if (shot.ai && theme === 'dark' && !replaying) take.notes.push('dark take recorded live: the answer text differs from the light take');
         let ctx = null;
         try {
@@ -126,6 +128,16 @@ async function record() {
           if (ctx) await ctx.context.close().catch(() => {});
           if (shot.after) await shot.after({ api, state, theme, device, cam }).catch((e) => console.log(`after ${id}: ${String(e.message).slice(0, 160)}`));
         }
+        // Messages this take made move to fixed times today, so later takes show the same clock in both themes.
+        try {
+          const PINNED = path.join(PRIVATE, 'pinned.json');
+          const done = fs.existsSync(PINNED) ? JSON.parse(fs.readFileSync(PINNED, 'utf8')).done : 0;
+          if (state.finishedAt) {
+            const now = pinNewMessages(state.finishedAt, done);
+            fs.writeFileSync(PINNED, JSON.stringify({ done: now }));
+            if (now > done && !take.failed) take.notes.push('a message made in this take shows the real clock time, which differs between themes (later takes show fixed times)');
+          }
+        } catch (e) { console.log(`message times not fixed after ${id}: ${String(e.message).slice(0, 160)}`); }
         console.log(take.failed ? `FAILED ${id}: ${take.failed}` : `ok ${id} ${take.duration_s}s, timing ${take.timing_pct}%`);
         takes.push(take);
         saveTakes();

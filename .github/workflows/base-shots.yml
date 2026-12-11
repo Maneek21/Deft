@@ -202,6 +202,11 @@ jobs:
           PROOF_SETUP_TOKEN="$(cat "$PRIVATE/setup-token")" node seed.mjs --base "$BASE" --out "$PRIVATE"
           PGPASSWORD=postgres psql -h localhost -U postgres -d deft_proof -v ON_ERROR_STOP=1 -q -f "$PRIVATE/backdate.sql"
           node -e "const s=require(process.argv[1]);console.log(JSON.stringify({seed_errors:s.errors},null,2))" "$PRIVATE/state.json" | tee "$OUT/seed-report.json"
+      - name: One standup for the day, made at the same point in both jobs
+        working-directory: scripts/proof
+        env:
+          NODE_TLS_REJECT_UNAUTHORIZED: '0'
+        run: node standup.mjs --base "$BASE" --state "$PRIVATE/state.json"
       - name: Generated camera feeds for the huddle (colour fields, not people)
         run: |
           set -euo pipefail

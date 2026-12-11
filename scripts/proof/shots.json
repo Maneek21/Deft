@@ -1,1 +1,13 @@
-{"phase": "A", "shots": "ci-hook,keyword-alert,keyword-in-inbox,do-not-disturb,dnd-mention-waits,contacts-task,history-restore,calendar-week", "themes": ["light", "dark"], "real_ai": false, "max_usd": 5, "max_model_shots": 6, "source_commit": "c239b77754609dc5ec1cb0a893d811fb95d591dd", "release_version": "0.3.0-preview.168"}
+{
+  "phase": "A",
+  "shots": "doc-writing,doc-coediting,history-restore,export-word,sheet-formulas-comment,agent-suggestion,standup,ci-hook,keyword-alert,keyword-in-inbox,do-not-disturb,dnd-mention-waits,calendar-week,announce-all,contacts-task",
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "real_ai": false,
+  "max_usd": 5,
+  "max_model_shots": 6,
+  "source_commit": "c239b77754609dc5ec1cb0a893d811fb95d591dd",
+  "release_version": "0.3.0-preview.168"
+}
