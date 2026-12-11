@@ -19,6 +19,12 @@ async function recorderScript() {
       window.uploads = [];
       window.finished = [];
       window.cancelled = 0;
+      // Every recorder the page makes, so a test can end one as the browser would.
+      window.recorders = [];
+      const NativeRecorder = window.MediaRecorder;
+      window.MediaRecorder = class extends NativeRecorder {
+        constructor(...args) { super(...args); window.recorders.push(this); }
+      };
       window.fetch = async (url, options) => {
         if (String(url).endsWith('/api/clips') && options?.body instanceof FormData) {
           window.uploads.push(Object.fromEntries(options.body.entries()));
@@ -149,6 +155,25 @@ test('a microphone granted after Cancel is released at once and nothing is recor
       await page.waitForFunction(() => window.grantedStream.getTracks().every((t) => t.readyState === 'ended'));
       await page.waitForTimeout(1500);
       assert.deepEqual(await page.evaluate(() => window.uploads), []);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  } finally { await browser.close(); }
+});
+
+test('a recording the browser ends by itself is still sent, with its length', async () => {
+  const js = await recorderScript();
+  const browser = await launch();
+  try {
+    const { context, page, errors } = await mount(browser, js);
+    try {
+      await page.getByText('0:02', { exact: true }).waitFor();
+      // The microphone goes away (a headset disconnects): the browser stops the recorder.
+      await page.evaluate(() => window.recorders[0].stop());
+      await page.getByText('Composer', { exact: true }).waitFor();
+      const uploads = await page.evaluate(() => window.uploads);
+      assert.equal(uploads.length, 1);
+      const seconds = Number(uploads[0].duration);
+      assert.ok(seconds >= 2 && seconds <= 4, `sent ${uploads[0].duration} seconds for a 2-second recording`);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   } finally { await browser.close(); }
