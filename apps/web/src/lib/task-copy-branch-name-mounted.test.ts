@@ -52,6 +52,8 @@ test('Copy branch name copies PREFIX-N-slug, says so, and says so when the copy 
       page.on('pageerror', (error: Error) => errors.push(error.message));
       await page.setContent(appHtml({ theme, css }));
       await page.addScriptTag({ content: js });
+      // tsx names the functions it compiles with a helper the page doesn't have; functions defined inside evaluate need it.
+      await page.addScriptTag({ content: 'window.__name = (value) => value;' });
 
       const button = page.getByRole('button', { name: 'Copy branch name' });
       await button.waitFor();
