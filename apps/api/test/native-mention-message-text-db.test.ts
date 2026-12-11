@@ -165,18 +165,18 @@ test('a chat mention shows the message in the Inbox row and the alert, as an ord
   assert.match((await notificationRow(deliveryId))?.body ?? '', /42 signups/, 'the notification list shows it too');
   const alert = await pushPayload(item);
   assert.equal(alert.title, 'Jordan in #Launch room');
-  assert.equal(alert.body, TEXT);
+  assert.equal(alert.body, `@Sam ${TEXT}`, 'the alert names Sam, as the Inbox row does');
 });
 
 test('a mention in a direct message or a thread reply shows its text too', { skip: !enabled }, async () => {
   const dm = await chatMention(dmSpaceId, 'can you check the invoice?');
-  assert.deepEqual(await pushPayload(dm.item).then(({ title, body }) => ({ title, body })), { title: 'Jordan', body: 'can you check the invoice?' });
+  assert.deepEqual(await pushPayload(dm.item).then(({ title, body }) => ({ title, body })), { title: 'Jordan', body: '@Sam can you check the invoice?' });
   assert.match((await inboxRow(dm.deliveryId))?.body ?? '', /can you check the invoice\?/);
   const [parent] = await db.insert(messages).values({
     org_id: fixture.orgId, space_id: fixture.publicSpaceId, user_id: fixture.ownerId, content: 'Release plan',
   }).returning();
   const reply = await chatMention(fixture.publicSpaceId, 'the reply goes here.', parent!.id);
-  assert.equal((await pushPayload(reply.item)).body, 'the reply goes here.');
+  assert.equal((await pushPayload(reply.item)).body, '@Sam the reply goes here.');
   assert.match((await inboxRow(reply.deliveryId))?.body ?? '', /the reply goes here\./);
 });
 
@@ -190,7 +190,7 @@ test('message text off for Sam: the alert names who and where and carries none o
     assert.equal(JSON.stringify(alert).includes('42 signups'), false);
     assert.match((await inboxRow(deliveryId))?.body ?? '', /42 signups/, 'the setting covers alerts only: the Inbox row keeps the text');
   } finally { await setSamText(null); }
-  assert.equal((await pushPayload(item)).body, TEXT, 'back on, the text returns');
+  assert.equal((await pushPayload(item)).body, `@Sam ${TEXT}`, 'back on, the text returns');
   assert.equal((await pushPayload(item, false)).body, HIDDEN, 'a caller can only hide it');
 });
 
@@ -207,7 +207,7 @@ test('the workspace switch comes first: off, every mention alert is the fixed on
 test('only while Sam can still read the message: removed from the room, or the message deleted, the text is gone', { skip: !enabled }, async () => {
   await db.insert(spaceMembers).values({ space_id: fixture.privateSpaceId, user_id: fixture.samId });
   const left = await chatMention(fixture.privateSpaceId, 'private budget is 12k.');
-  assert.equal((await pushPayload(left.item)).body, 'private budget is 12k.');
+  assert.equal((await pushPayload(left.item)).body, '@Sam private budget is 12k.');
   await db.delete(spaceMembers).where(and(eq(spaceMembers.space_id, fixture.privateSpaceId), eq(spaceMembers.user_id, fixture.samId)));
   const gone = await pushPayload(left.item);
   assert.equal(gone.body, GENERIC);
@@ -224,13 +224,44 @@ test('only while Sam can still read the message: removed from the room, or the m
 test('the same length cut: the Inbox keeps 200 characters, the alert 100', { skip: !enabled }, async () => {
   const words = 'x'.repeat(400);
   const { item, deliveryId } = await chatMention(fixture.publicSpaceId, words);
-  const content = `${samToken()} ${words}`;
+  const shown = `@Sam ${words}`;
   const [stored] = await db.select({ body: notifications.body }).from(notifications).where(eq(notifications.id, deliveryId));
-  assert.equal(stored?.body, content.slice(0, 200), 'stored as a chat mention stores it');
-  assert.equal(item.body, content.slice(0, 200));
+  assert.equal(stored?.body, shown.slice(0, 200), 'stored as Sam reads it, cut at 200');
+  assert.equal(item.body, shown.slice(0, 200));
   const alert = await pushPayload(item);
   assert.equal(Array.from(alert.body).length, 100);
   assert.equal(alert.body.endsWith('…'), true);
+});
+
+test('a mention typed in the chat composer (stored as a chip) reads as the name in the Inbox row and the alert', { skip: !enabled }, async () => {
+  const chip = `<span data-deft-ref-kind="person" data-deft-ref-id="${fixture.samId}">@Person</span>`;
+  const content = `<p>Hi ${chip} the launch numbers are in.</p>`;
+  const [message] = await db.insert(messages).values({
+    org_id: fixture.orgId, space_id: fixture.publicSpaceId, user_id: fixture.ownerId, content,
+  }).returning();
+  const { item, deliveryId } = await mentionSam({ kind: 'message', id: message!.id }, content);
+  for (const shown of [(await inboxRow(deliveryId))?.body, (await notificationRow(deliveryId))?.body, item.body]) {
+    assert.equal(shown, 'Hi @Sam the launch numbers are in.');
+  }
+  assert.equal((await pushPayload(item)).body, 'Hi @Sam the launch numbers are in.');
+});
+
+test('a chip at the 200-character cut leaves no markup, and no reader is served a raw token', { skip: !enabled }, async () => {
+  const chip = `<span data-deft-ref-kind="person" data-deft-ref-id="${fixture.samId}">@Person</span>`;
+  const content = `<p>${'a'.repeat(196)} ${chip} rest</p>`;
+  const [message] = await db.insert(messages).values({
+    org_id: fixture.orgId, space_id: fixture.publicSpaceId, user_id: fixture.ownerId, content,
+  }).returning();
+  const cut = await mentionSam({ kind: 'message', id: message!.id }, content);
+  assert.equal(cut.item.body, 'a'.repeat(196));
+  const { deliveryId } = await chatMention(fixture.publicSpaceId, 'tokens stay inside.');
+  const { notificationRoutes } = await import('../src/routes/notifications.js');
+  const response = await appFor(notificationRoutes, '/api/notifications').request('/api/notifications');
+  assert.equal(response.status, 200);
+  const data = await response.json() as { notifications: Array<{ id: string; body: string | null }> };
+  const row = data.notifications.find(n => n.id === deliveryId);
+  assert(row, 'Sam sees the notification');
+  assert.equal(row.body, '@Sam tokens stay inside.', 'stored named for Sam: the notification list, the assistant tools and the live event never see a token');
 });
 
 test('a task mention keeps its fixed body: no task text in the Inbox row or the alert', { skip: !enabled }, async () => {
@@ -287,7 +318,7 @@ test('a sent alert carries the text, and a mention already read on a computer se
   assert.deepEqual(await sendAttentionDelivery(await queued(unread.item.id)), { sent: 1, failed: 0 });
   assert.equal(sends.length, before + 1);
   assert.equal(sends.at(-1)!.title, 'Jordan in #Launch room');
-  assert.equal(sends.at(-1)!.body, 'are you free at 3?');
+  assert.equal(sends.at(-1)!.body, '@Sam are you free at 3?');
 
   const read = await chatMention(fixture.publicSpaceId, 'never mind, sorted.');
   await db.update(spaceMembers).set({ last_read_at: sql`now() + interval '1 minute'` })

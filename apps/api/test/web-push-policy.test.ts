@@ -13,7 +13,7 @@ import {
   safeAttentionPushPayload,
   webPushPolicy,
 } from '../src/lib/web-push.js';
-import { cutStoredPreview } from '../src/lib/preview-cut.js';
+import { messagePreviewFor } from '../src/lib/mention-preview-text.js';
 
 type AttentionItem = typeof attentionItems.$inferSelect;
 
@@ -76,15 +76,26 @@ test('quiet hours defer non-critical pushes across midnight', () => {
   assert.equal(webPushPolicy.failureStatus(4), 'failed');
 });
 
-test('a cut never leaves half of a mention token: the stored Inbox text and the alert text', () => {
-  const token = '[[deft:person:3f2a9c1e-0000-4000-8000-000000000001]]';
-  const stored = `${'a'.repeat(180)} @${token} after`;
-  assert.equal(cutStoredPreview(stored, 200), `${'a'.repeat(180)}…`, 'the Inbox text stops before the "@" and the token');
-  assert.equal(cutStoredPreview(`short ${token}`, 200), `short ${token}`, 'a text that fits is kept whole');
-  const plain = 'b'.repeat(250);
-  assert.equal(cutStoredPreview(plain, 200), plain.slice(0, 200), 'a cut outside any token is the plain 200 characters');
-  const whole = `${'d'.repeat(120)} ${token} ${'e'.repeat(100)}`;
-  assert.equal(cutStoredPreview(whole, 200), whole.slice(0, 200), 'a token before the cut is kept whole');
+test('a message preview names every mention, in whatever form it is stored, and never leaves half of one', async () => {
+  const id = '3f2a9c1e-0000-4000-8000-000000000001';
+  const token = `[[deft:person:${id}]]`;
+  // As the chat composer stores a mention.
+  const chip = `<span data-deft-ref-kind="person" data-deft-ref-id="${id}">@Person</span>`;
+  const reader = { orgId: 'org-test', userId: 'user-test' };
+  const sam = async (_reader: unknown, refs: Array<{ resource_type: string; resource_id: string }>) =>
+    refs.map(ref => ({ ref, state: 'available' as const, label: 'Sam' }));
+  const preview = (content: string, limit?: number) => messagePreviewFor(reader, content, limit, sam as never);
+  assert.equal(await preview(`<p>Hi ${chip} the numbers are in.</p>`, 200), 'Hi @Sam the numbers are in.', 'a chip reads as the name');
+  assert.equal(await preview(`${token} the numbers are in.`), '@Sam the numbers are in.', 'a token reads as the name');
+  assert.equal(await preview(`<@${id}|Sam> ping`, 200), '@Sam ping', 'an older mention reads as its name');
+  assert.equal(await preview(`${'a'.repeat(196)} @${token} after`, 200), 'a'.repeat(196), 'a name crossing 200 is left out whole');
+  const cutChip = await preview(`<p>${'a'.repeat(196)} ${chip} rest</p>`, 200);
+  assert.equal(cutChip, 'a'.repeat(196), 'a chip at the cut leaves no markup');
+  assert.equal(await preview(`<p>${'a'.repeat(150)} ${chip} rest</p>`, 200), `${'a'.repeat(150)} @Sam rest`);
+  assert.equal(await preview('b'.repeat(250), 200), 'b'.repeat(200), 'plain text: the first 200 characters');
+  assert.equal(await preview(`${'c'.repeat(199)}🚀 tail`, 200), 'c'.repeat(199), 'never half of an emoji');
+  const only = JSON.parse(messagePushPayload(item(), { senderName: 'Jordan', spaceName: null, content: await preview(`@${token}`) })!);
+  assert.equal(only.body, '@Sam', 'a message that is only a mention alerts with the name, not a bare "@"');
   const alert = `${'c'.repeat(90)} ${token} tail`;
   assert.equal(cutAlertText(alert, 100), `${'c'.repeat(90)}…`, 'the alert text stops before the token');
   assert.equal(Array.from(cutAlertText('f'.repeat(150), 100)).length, 100, 'otherwise the alert cut is as before');

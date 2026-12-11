@@ -12,7 +12,8 @@
  * Names are looked up when the preview is read, so a rename or a lost access
  * shows at once and nothing is stored.
  */
-import { cutsCharacterInHalf, nativeMentionKey, nativeMentionTextRefs, nativeMentionTokensToText, type NativeMentionRef } from '@deft/shared';
+import { cutsCharacterInHalf, nativeMentionChipsToTokens, nativeMentionKey, nativeMentionTextRefs, nativeMentionTokensToText, type NativeMentionRef } from '@deft/shared';
+import { toPlainText } from './plain-text.js';
 
 export type MentionPreviewReader = { orgId: string; userId: string };
 export type MentionLabelResolver = (reader: MentionPreviewReader, refs: NativeMentionRef[]) =>
@@ -124,6 +125,25 @@ export async function mentionPreviewStarts(
     // Text left unread leaves no space at the end of what is shown.
     return start.length < (texts[at] ?? '').length ? shown.trimEnd() : shown;
   });
+}
+
+/**
+ * A chat message's text as `reader` may read it in a preview (the stored
+ * Inbox text of a chat mention, an alert): plain text, each mention written as
+ * the name the reader may be told, or its kind, whatever form the message
+ * keeps it in (a token, the chat composer's chip, an older `<@id|Name>`).
+ *
+ * With a `limit`, at most that many characters, counted as shown: a name is
+ * kept whole or left out, and an emoji is never cut in half.
+ */
+export async function messagePreviewFor(
+  reader: MentionPreviewReader, content: string, limit?: number, resolve: MentionLabelResolver = liveResolver,
+): Promise<string> {
+  const text = toPlainText(nativeMentionChipsToTokens(content));
+  const [shown] = limit === undefined
+    ? await mentionPreviewTexts(reader, [text], resolve)
+    : await mentionPreviewStarts(reader, [text], limit, resolve);
+  return shown ?? '';
 }
 
 /**
