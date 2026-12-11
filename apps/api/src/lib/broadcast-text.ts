@@ -20,6 +20,36 @@ const BROADCAST_WORD = /(?<![\p{L}\p{M}\p{N}_@.+-])@(here|all|channel)(?![\p{L}\
 // The same word for one handle, once the other has been found.
 const HERE_WORD = new RegExp(BROADCAST_WORD.source.replace('(here|all|channel)', '(here)'), 'giu');
 const ALL_WORD = new RegExp(BROADCAST_WORD.source.replace('(here|all|channel)', '(all|channel)'), 'giu');
+// A web address, as the reader sees it: a scheme and "//", or "www.", up to the next space. The web shows it as one
+// link, so a handle inside it (".../@all", "?to=@here", "#@all") is part of the address, not a word. A scheme is
+// at most 32 characters.
+const WEB_ADDRESS = /(?<![\p{L}\p{M}\p{N}])(?:[a-z][a-z\d+.-]{0,31}:\/\/|www\.)[^\s<>]*/giu;
+const mayHoldWebAddress = (text: string) => text.includes('://') || /www\./i.test(text);
+/**
+ * Where each web address in the text starts and ends: start, end, start, end... in order. Code (its ranges given the
+ * same way) is never part of an address: the web links only plain text.
+ */
+export function webAddressSpans(text: string, codes: number[] = []): number[] {
+  const spans: number[] = [];
+  if (!mayHoldWebAddress(text)) return spans;
+  let plain = text;
+  if (codes.length > 0) {
+    const pieces: string[] = [];
+    let at = 0;
+    for (let k = 0; k < codes.length; k += 2) {
+      pieces.push(text.slice(at, codes[k]), ' '.repeat(codes[k + 1]! - codes[k]!));
+      at = codes[k + 1]!;
+    }
+    pieces.push(text.slice(at));
+    plain = pieces.join('');
+  }
+  WEB_ADDRESS.lastIndex = 0;
+  for (let match; (match = WEB_ADDRESS.exec(plain));) {
+    if (match[0].length === 0) { WEB_ADDRESS.lastIndex++; continue; }
+    spans.push(match.index, match.index + match[0].length);
+  }
+  return spans;
+}
 // Stands in for a person's chip or token: it keeps the next word joined, as the message reads.
 const HIDDEN = 'x';
 
@@ -66,6 +96,8 @@ class Shown {
   private parts: string[] = [];
   private length = 0;
   private breaks: number[] = [];
+  /** Where code stands in the text: start, end, start, end... */
+  private codes: number[] = [];
 
   add(text: string) {
     if (!text) return;
@@ -73,10 +105,11 @@ class Shown {
     this.length += text.length;
   }
 
-  /** Text with run breaks at the given offsets in it. */
-  addRuns(text: string, breaks: number[]) {
+  /** Text with run breaks, and where code stands (start, end, ...), at the given offsets in it. */
+  addRuns(text: string, breaks: number[], codes: number[] = []) {
     const offset = this.length;
     for (let k = 0; k < breaks.length; k++) this.breaks.push(offset + breaks[k]!);
+    for (let k = 0; k < codes.length; k++) this.codes.push(offset + codes[k]!);
     this.add(text);
   }
 
@@ -97,7 +130,9 @@ class Shown {
   code(code: string) {
     if (!code) return;
     this.split();
+    const from = this.length;
     this.add(edges(code));
+    this.codes.push(from, this.length);
     this.split();
   }
 
@@ -107,12 +142,16 @@ class Shown {
     let here = false;
     let all = false;
     let b = 0;
+    const addresses = webAddressSpans(text, this.codes);
+    let a = 0;
     let pattern = BROADCAST_WORD;
     pattern.lastIndex = 0;
     for (let match; (match = pattern.exec(text));) {
       const start = match.index;
       while (b < breaks.length && breaks[b]! <= start) b++;
       if (b < breaks.length && breaks[b]! < start + match[0].length) continue; // split by formatting
+      while (a < addresses.length && addresses[a + 1]! <= start) a += 2;
+      if (a < addresses.length && addresses[a]! <= start) continue; // inside a web address
       if (match[1]!.toLowerCase() === 'here') here = true;
       else all = true;
       if (here && all) break;
@@ -1424,6 +1463,8 @@ class Inline {
   private gone = new Uint8Array(1024);
   private ends = new Uint8Array(1025);
   private length = 0;
+  // Where code stands among the slots: start, end, start, end...
+  private codes: number[] = [];
   // Delimiter runs, DELIMITER fields each (see above); run 0 is the list's head.
   private runs = new Int32Array(DELIMITER * 64);
   private runCount = 0;
@@ -1465,6 +1506,7 @@ class Inline {
   private reset(s: string) {
     this.s = s;
     this.length = 0;
+    this.codes = [];
     this.room(s.length);
     this.runCount = 0;
     this.lastRun = 0;
@@ -1522,7 +1564,9 @@ class Inline {
   private code(code: string) {
     if (!code) return;
     this.split();
+    const from = this.length;
     this.write(edges(code));
+    this.codes.push(from, this.length);
     this.split();
   }
 
@@ -1860,8 +1904,13 @@ class Inline {
       if (asOpener) ends[start + asCloser + kept] = 1;
     }
     const breaks: number[] = [];
+    // Code is never taken out, so each of its ends moves to where its slot lands.
+    const codes = this.codes;
+    const shownCodes: number[] = [];
+    let c = 0;
     let out = 0;
     for (let p = 0; p <= this.length; p++) {
+      while (c < codes.length && codes[c] === p) { shownCodes.push(out); c++; }
       if (ends[p]) {
         if (breaks[breaks.length - 1] !== out) breaks.push(out);
         ends[p] = 0;
@@ -1873,7 +1922,7 @@ class Inline {
     }
     // Read as UTF-16 code units, one for one (unpaired surrogates included).
     const text = Buffer.from(buffer.buffer, buffer.byteOffset, out * 2).toString('utf16le');
-    this.shown.addRuns(text, breaks);
+    this.shown.addRuns(text, breaks, shownCodes);
   }
 }
 
