@@ -115,8 +115,12 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     };
 
     recorder.onstop = () => {
-      const seconds = sendSecondsRef.current;
-      if (seconds === null) return;
+      // Cancel, or the recorder closed: nothing is sent.
+      if (closedRef.current) return;
+      // The browser stopped recording by itself (the microphone went away):
+      // send what was recorded, as Send would.
+      if (sendSecondsRef.current === null) stopRecording();
+      const seconds = sendSecondsRef.current ?? 1;
       const blob = new Blob(chunksRef.current, { type: mimeType });
       uploadClipRef.current(blob, seconds);
     };
