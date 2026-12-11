@@ -49,7 +49,16 @@ const MEMBERS_API = `(() => {
   const everyone = [person('u-priya', 'Priya Shah'), person('u-rahul', 'Rahul Mehta'), person('u-sam', 'Sam Okafor'), person('u-lee', 'Lee Moreau')];
   window.__inSpace = ['u-priya', 'u-rahul'];
   window.__deftApiOverride = (method, path) => {
-    if (method === 'GET' && path === '/api/spaces/s1/members') return { body: everyone.filter((p) => window.__inSpace.includes(p.id)) };
+    if (method === 'GET' && path === '/api/spaces/s1/members') {
+      // The answer is the server's list when the read arrives. A test can make the next read fail, or hold it.
+      const body = everyone.filter((p) => window.__inSpace.includes(p.id));
+      if (window.__failNextRead) { window.__failNextRead = false; return 'network-error'; }
+      if (window.__holdNextRead) {
+        window.__holdNextRead = false;
+        return new Promise((resolve) => { window.__releaseRead = () => { window.__releaseRead = undefined; resolve({ body }); }; });
+      }
+      return { body };
+    }
     if (method === 'GET' && path === '/api/members') return { body: everyone };
     if (method === 'GET' && path === '/api/agent-employees') return { body: [] };
     if (method === 'POST' && path === '/api/spaces/s1/members') {
@@ -114,6 +123,61 @@ test('the header member count follows adds, removals and joins', async () => {
     await tab.waitForTimeout(300);
     assert.equal(await reads(), before, "no member read for another channel's join");
     await shows(3, 'after a join elsewhere');
+
+    assert.deepEqual(errors, [], 'the chat must not throw');
+  } finally {
+    await browser.close();
+  }
+});
+
+async function openChat(browser: any) {
+  const tab = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+  tab.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  tab.on('pageerror', (error: Error) => errors.push(error.message));
+  await tab.route('**/*', (route: any) => (route.request().url().startsWith('http://127.0.0.1/')
+    ? route.fulfill({ contentType: 'text/html', body: CHAT_PAGE }) : route.abort()));
+  await tab.goto('http://127.0.0.1/chat?space=s1');
+  await tab.evaluate(MEMBERS_API);
+  await tab.addScriptTag({ content: await bundleChat() });
+  const shows = async (n: number, why: string) => {
+    try {
+      await tab.waitForFunction((want: string) => document.querySelector('[title="View members"]')?.textContent?.trim() === want, String(n));
+    } catch {
+      assert.fail(`${why}: the header shows "${(await tab.getByTitle('View members').innerText()).trim()}", not ${n}`);
+    }
+  };
+  return { tab, errors, shows };
+}
+
+test('an older count never replaces a newer one, and a failed read does not throw away a good one', async () => {
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    const { tab, errors, shows } = await openChat(browser);
+    await shows(2, 'on open');
+
+    // Lee joins: the header's read is answered (3 members) but the answer is held back.
+    await tab.evaluate("window.__inSpace.push('u-lee'); window.__holdNextRead = true; window.__deftDeliver('space:member_joined', { space_id: 's1', user_id: 'u-lee' })");
+    await tab.waitForFunction(() => typeof (window as any).__releaseRead === 'function');
+    // Meanwhile Rahul is removed in the panel: the header shows the server's 2.
+    await tab.getByTitle('View members').click();
+    await tab.getByText('Rahul Mehta', { exact: true }).waitFor();
+    await tab.locator('div', { has: tab.getByText('Rahul Mehta', { exact: true }) })
+      .filter({ has: tab.getByTitle('Remove member') }).last().getByTitle('Remove member').click();
+    await shows(2, 'after removing Rahul');
+    // The held answer from before the removal arrives last: it must not put back 3.
+    await tab.evaluate('window.__releaseRead()');
+    await tab.waitForTimeout(300);
+    await shows(2, 'after the older answer arrived');
+    await tab.keyboard.press('Escape');
+
+    // Two joins back to back: the first read is held, the second fails. The first's good answer still counts.
+    await tab.evaluate("window.__inSpace.push('u-sam'); window.__holdNextRead = true; window.__deftDeliver('space:member_joined', { space_id: 's1', user_id: 'u-sam' })");
+    await tab.waitForFunction(() => typeof (window as any).__releaseRead === 'function');
+    await tab.evaluate("window.__failNextRead = true; window.__deftDeliver('space:member_joined', { space_id: 's1', user_id: 'u-sam' })");
+    await tab.waitForTimeout(300);
+    await tab.evaluate('window.__releaseRead()');
+    await shows(3, 'after a held good read and a failed newer read');
 
     assert.deepEqual(errors, [], 'the chat must not throw');
   } finally {
