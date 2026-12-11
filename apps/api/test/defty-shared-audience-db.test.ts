@@ -172,7 +172,10 @@ async function threadAs(viewer: string, rootId: string): Promise<{ status: numbe
  * calls `toolName` once and then repeats every tool result word for word, as a
  * model summarising its reads would. Returns every provider request body.
  */
-async function deftyReply(t: any, input: { spaceId: string; content: string; toolName: string; toolInput: Record<string, unknown>; parentId?: string }) {
+async function deftyReply(t: any, input: { spaceId: string; content: string; toolName: string; toolInput: Record<string, unknown>; parentId?: string;
+  /** Calls made one per round, in order, before the model answers; defaults to the one call above. */
+  toolCalls?: Array<{ name: string; input: Record<string, unknown> }> }) {
+  const sequence = input.toolCalls ?? [{ name: input.toolName, input: input.toolInput }];
   const triggerId = randomUUID();
   await q('INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id) VALUES ($1, $2, $3, $4, $5, $6)',
     [triggerId, org, input.spaceId, owner, input.content, input.parentId ?? null]);
@@ -190,14 +193,15 @@ async function deftyReply(t: any, input: { spaceId: string; content: string; too
     try { parsed = JSON.parse(body); } catch { parsed = {}; }
     const items: any[] = Array.isArray(parsed.input) ? parsed.input : [];
     const outputs = items.filter((item) => item?.type === 'function_call_output').map((item) => String(item.output));
-    const offersTool = Array.isArray(parsed.tools) && parsed.tools.some((tool: any) => tool?.name === input.toolName);
+    const next = sequence[outputs.length];
+    const offersTool = Boolean(next) && Array.isArray(parsed.tools) && parsed.tools.some((tool: any) => tool?.name === next!.name);
     const reply = (words: string) => Response.json({ status: 'completed',
       output: [{ type: 'message', content: [{ type: 'output_text', text: words }] }], usage: { input_tokens: 1, output_tokens: 1 } });
-    if (outputs.length > 0) return reply(`Here is what I found: ${outputs.join('\n')}`);
     if (offersTool) {
-      return Response.json({ status: 'completed', output: [{ type: 'function_call', name: input.toolName, call_id: `call-${randomUUID()}`,
-        arguments: JSON.stringify(input.toolInput) }], usage: { input_tokens: 1, output_tokens: 1 } });
+      return Response.json({ status: 'completed', output: [{ type: 'function_call', name: next!.name, call_id: `call-${randomUUID()}`,
+        arguments: JSON.stringify(next!.input) }], usage: { input_tokens: 1, output_tokens: 1 } });
     }
+    if (outputs.length > 0) return reply(`Here is what I found: ${outputs.join('\n')}`);
     return reply('ok');
   });
   try {
@@ -472,6 +476,60 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
       await q('DELETE FROM agent_employees WHERE id = $1', [boEmployee]);
       await q('DELETE FROM users WHERE id = $1', [bo]);
     }
+  });
+
+  // 169: a refused tool no longer ends the turn. Its refusal goes back to the
+  // model as a tool error and the turn goes on with the reads every reader
+  // may see; the fixed refusal is the reply only when nothing was read.
+  test('169 blockers: a refused workload lookup, then a task read: the room gets the answer, held to every reader', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const { triggerId, bodies, replies } = await deftyReply(t, {
+      spaceId: publicRoom, content: `@Defty what is blocking Launch pilot ${run}, and who can unblock it?`, toolName: 'get_team_workload', toolInput: {},
+      toolCalls: [{ name: 'get_team_workload', input: {} }, { name: 'search_tasks', input: { project_name: `Launch pilot ${run}` } }],
+    });
+    assert.equal(replies.length, 1, 'Defty replied once');
+    assert.ok(!replies[0].content.includes(SHARED_CONVERSATION_REFUSAL), 'not the fixed refusal');
+    assert.ok(replies[0].content.includes(openTitle), 'the allowed read answered');
+    assert.ok(replies[0].content.includes(LEFT_OUT), 'what not every reader can see was left out, and said');
+    for (const viewer of [mia, gus]) {
+      const read = await threadAs(viewer, triggerId);
+      assert.equal(read.status, 200);
+      assert.ok(!leaksRestricted(read.body), 'no reader reads the restricted task through the reply');
+    }
+    assert.ok(!bodies.some((body) => body.includes(restrictedTitle)), 'the model is never shown the restricted task');
+    const refusedOutput = bodies.map((body) => body).find((body) => body.includes('SHARED_CONVERSATION_READ_UNAVAILABLE'));
+    assert.ok(refusedOutput, 'the refusal went back to the model as the tool result');
+    assert.match(refusedOutput!, /Nothing was read/);
+    assert.match(refusedOutput!, /search_tasks/, 'it names the tools that can be used here');
+  });
+
+  test('169 CI summary: a refused activity lookup, then this room\'s messages: Defty answers', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const ciPost = `CI build zqci${run} passed on main`;
+    await q('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)',
+      [org, publicRoom, mia, ciPost]);
+    const { replies } = await deftyReply(t, {
+      spaceId: publicRoom, content: '@Defty sum up what CI posted here today', toolName: 'get_user_activity', toolInput: {},
+      toolCalls: [{ name: 'get_user_activity', input: {} }, { name: 'search_messages', input: { query: `zqci${run}` } }],
+    });
+    assert.equal(replies.length, 1);
+    assert.ok(!replies[0].content.includes(SHARED_CONVERSATION_REFUSAL), 'not the fixed refusal');
+    assert.ok(replies[0].content.includes(`zqci${run}`), 'the room\'s own messages answered');
+    assert.ok(!replies[0].content.includes(secretMessage), 'nothing from a room the readers cannot read');
+  });
+
+  test('169 only refused tools: the fixed refusal, with no source chips', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    await q('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)',
+      [org, publicRoom, mia, `Earlier note zqchip${run}`]);
+    const { replies } = await deftyReply(t, {
+      spaceId: publicRoom, content: '@Defty who can unblock the status page?', toolName: 'get_team_workload', toolInput: {},
+      toolCalls: [{ name: 'get_team_workload', input: {} }, { name: 'get_user_activity', input: {} }],
+    });
+    assert.equal(replies.length, 1);
+    assert.ok([SHARED_CONVERSATION_REFUSAL, `${SHARED_CONVERSATION_REFUSAL}\n\n_${LEFT_OUT}_`].includes(replies[0].content));
+    const [stored] = (await q('SELECT metadata FROM messages WHERE id = $1', [replies[0].id])).rows;
+    assert.equal(stored.metadata?.citations, undefined, 'a refusal shows no sources: it read nothing');
   });
 
   test('every other read tool is refused in a shared conversation with "ask me in a DM"', async (t) => {
