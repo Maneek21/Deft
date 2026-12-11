@@ -39,16 +39,16 @@ const CASES: Case[] = [
     cells: [{ row: 0, col: 1, expect: 6 }, { row: 1, col: 1, expect: 6 }],
   },
   {
-    name: 'Refs to the header row (header): a single ref, a range starting there, a range wholly inside it',
+    name: 'Refs to the header row (header): a single ref (#REF!), a range starting there, a range wholly inside it (an error, kept as #REF! ends)',
     csv: 'Name,Score,Check\r\nA,5,=B1\r\nB,7,=SUM(B1:B3)\r\nC,,=SUM(A1:C1)\r\n',
     hasHeader: true,
-    cells: [{ row: 0, col: 2, expect: '#REF!' }, { row: 1, col: 2, expect: 12 }, { row: 2, col: 2, expect: '#REF!' }],
+    cells: [{ row: 0, col: 2, expect: '#REF!' }, { row: 1, col: 2, expect: 12 }, { row: 2, col: 2, expect: '#PARSE!' }],
   },
   {
-    name: 'Past the last row (header): a single ref and a range',
+    name: 'Past the last row (header): a single ref and a range (an error, as for typed formulas)',
     csv: 'V,Ref\r\n1,=A3\r\n2,=A4\r\n3,=SUM(A2:A99)\r\n',
     hasHeader: true,
-    cells: [{ row: 0, col: 1, expect: 2 }, { row: 1, col: 1, expect: 3 }, { row: 2, col: 1, expect: '#REF!' }],
+    cells: [{ row: 0, col: 1, expect: 2 }, { row: 1, col: 1, expect: 3 }, { row: 2, col: 1, expect: '#PARSE!' }],
   },
   {
     name: 'A real cycle in the file (header) stays a cycle',
@@ -63,10 +63,10 @@ const CASES: Case[] = [
     cells: [{ row: 0, col: 1, expect: 10 }, { row: 1, col: 1, expect: 20 }, { row: 2, col: 1, expect: 6 }],
   },
   {
-    name: 'No header: a range past the last row',
+    name: 'No header: a range past the last row (unchanged)',
     csv: '1,=SUM(A1:A9)\r\n',
     hasHeader: false,
-    cells: [{ row: 0, col: 1, expect: '#REF!' }],
+    cells: [{ row: 0, col: 1, expect: '#PARSE!' }],
   },
 ];
 
