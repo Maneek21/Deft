@@ -363,7 +363,7 @@ export const MORE = [
     },
   },
   {
-    id: 'keyword-alert', phase: 'A', title: 'Keyword alerts: setting them', feature: 'keyword alerts',
+    id: 'keyword-alert', phase: 'A', grant: ['notifications'], title: 'Keyword alerts: setting them', feature: 'keyword alerts',
     what: 'Nadia adds the words she wants to hear about (Fernhill, churn, renewal) in her settings and saves.', people: ['nadia'], as: 'nadia',
     async setup({ page }) {
       await page.goto('/settings/profile');
@@ -398,7 +398,7 @@ export const MORE = [
     },
   },
   {
-    id: 'do-not-disturb', phase: 'A', title: 'Do Not Disturb: turning it on', feature: 'presence',
+    id: 'do-not-disturb', phase: 'A', grant: ['notifications'], title: 'Do Not Disturb: turning it on', feature: 'presence',
     what: 'Mei turns on Do Not Disturb for two hours of focus time.', people: ['mei'], as: 'mei',
     async prep({ api }) { await api('mei').patch('/api/users/dnd', { enabled: false }).catch(() => {}); return {}; },
     async setup({ page }) {
@@ -415,7 +415,8 @@ export const MORE = [
     id: 'dnd-mention-waits', phase: 'A', title: 'Do Not Disturb: a mention waits', feature: 'presence',
     what: 'While Mei is on Do Not Disturb, Nadia mentions her; nothing pops up, and the mention waits in her Notifications.', people: ['mei', 'nadia'], as: 'mei',
     async prep({ api }) { await api('mei').patch('/api/users/dnd', { enabled: true }).catch(() => {}); return {}; },
-    async setup({ page }) { await page.goto('/dashboard'); await pause(1500); },
+    // Starts in #general (a full channel), not the dashboard with its empty "due today" card.
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.general}`); await composer(page).waitFor(); await pause(1500); },
     async play({ cam, ctx, page, api, state, mark }) {
       const quiet = 'when you are back, can you check the dark mode contrast on the uptime strip?';
       await cam.beat(5000, 'mention stored', async () => {

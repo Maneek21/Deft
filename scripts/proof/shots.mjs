@@ -71,6 +71,8 @@ async function record() {
           const ctxData = shot.prep ? await shot.prep({ api, state, theme, device, base: BASE }) : {};
           const who = typeof shot.as === 'function' ? shot.as(theme) : shot.as;
           ctx = await cam.open(who, { device, theme });
+          // Settings takes that show browser notifications: allowed for this take only (the profile keeps no grant).
+          if (shot.grant) await ctx.context.grantPermissions(shot.grant, { origin: BASE });
           cam.seed(`${shot.id}/${device}`);
           if (shot.ai && shot.replay) {
             const re = new RegExp(shot.replay);
