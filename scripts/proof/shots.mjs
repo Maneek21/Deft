@@ -33,6 +33,7 @@ async function record() {
   await waitForDisplays();
   const cam = new Camera({ base: BASE, out: OUT, privateDir: PRIVATE, state, people, password: PASSWORD });
   if (fs.existsSync(path.join(PRIVATE, 'fake-camera.y4m'))) cam.fakeCamera = path.join(PRIVATE, 'fake-camera.y4m');
+  if (fs.existsSync(path.join(PRIVATE, 'fake-camera-b.y4m'))) cam.fakeCameraB = path.join(PRIVATE, 'fake-camera-b.y4m');
   const api = (key) => sharedSession(state, BASE, key, people[key]);
   const pick = (opts.shots ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const list = SHOTS.filter((s) => s.phase === opts.phase && (!pick.length || pick.includes(s.id)) && Boolean(s.ai) === wantAi);
@@ -60,7 +61,7 @@ async function record() {
           const ctxData = shot.prep ? await shot.prep({ api, state, theme, device, base: BASE }) : {};
           const who = typeof shot.as === 'function' ? shot.as(theme) : shot.as;
           ctx = await cam.open(who, { device, theme });
-          const s = { cam, ctx, page: ctx.page, state, api, theme, device, data: ctxData };
+          const s = { cam, ctx, page: ctx.page, state, api, theme, device, base: BASE, data: ctxData };
           await shot.setup(s);
           await ctx.page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
           await pause(1200);
@@ -80,6 +81,7 @@ async function record() {
           take.failed = `setup: ${String(e.message ?? e).replace(/\s+/g, ' ').slice(0, 300)}`;
         } finally {
           if (ctx) await ctx.context.close().catch(() => {});
+          if (shot.after) await shot.after({ api, state, theme, device, cam }).catch((e) => console.log(`after ${id}: ${String(e.message).slice(0, 160)}`));
         }
         console.log(take.failed ? `FAILED ${id}: ${take.failed}` : `ok ${id} ${take.duration_s}s, timing ${take.timing_pct}%`);
         takes.push(take);
@@ -88,6 +90,7 @@ async function record() {
       }
     }
   }
+  if (cam.ghostBrowser) await cam.ghostBrowser.close().catch(() => {});
 }
 
 function finish() {
@@ -123,10 +126,10 @@ function finish() {
       t.duration_s ? tc(2) : '', t.duration_s ? tc(t.duration_s - 2) : '', notes].map(q).join(','));
   }
   fs.writeFileSync(path.join(OUT, 'manifest.csv'), `${lines.join('\n')}\n`);
-  const made = rows.filter((t) => t.bytes);
+  const made = rows.filter((t) => t.bytes && !t.failed);
   const summary = {
     phase: opts.phase, takes: rows.length, made: made.length,
-    not_made: rows.filter((t) => !t.bytes).map((t) => ({ id: t.id, why: t.failed ?? t.skipped ?? 'no master' })),
+    not_made: rows.filter((t) => !t.bytes || t.failed).map((t) => ({ id: t.id, why: t.failed ?? t.skipped ?? 'no master', partial_video_kept: Boolean(t.bytes) })),
     not_clean: made.filter((t) => (t.notes ?? []).some((n) => n.startsWith('not clean'))).map((t) => ({ id: t.id, notes: t.notes })),
     worst_timing_pct: Math.max(0, ...made.map((t) => t.timing_pct ?? 0)),
     over_1pct: made.filter((t) => (t.timing_pct ?? 0) >= 1).map((t) => `${t.id} ${t.timing_pct}%`),

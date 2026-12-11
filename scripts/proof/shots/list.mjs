@@ -3,6 +3,7 @@
 // Light and dark takes use slightly different words so both exist side by side.
 import { pause } from '../lib/camera.mjs';
 import { people } from '../people.mjs';
+import { MORE } from './list2.mjs';
 
 const visibleText = (page, text, timeout = 25_000) => page.getByText(text, { exact: false }).filter({ visible: true }).first().waitFor({ state: 'visible', timeout });
 const composer = (page) => page.locator('.deft-composer-editor').filter({ visible: true }).last();
@@ -189,6 +190,7 @@ export const SHOTS = [
       await cam.click(ctx, first, { settle: 2500 });
     },
   },
+  ...MORE,
 ];
 
 export const PEOPLE = Object.keys(people);

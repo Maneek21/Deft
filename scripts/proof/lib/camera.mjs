@@ -151,6 +151,26 @@ export class Camera {
     await pause(300);
   }
 
+  // A second person acting off camera, in a headless browser (co-editing, joining a huddle).
+  async ghost(personKey, { theme = 'light' } = {}) {
+    if (!this.ghostBrowser) {
+      const cam = this.fakeCameraB ? [`--use-file-for-fake-video-capture=${this.fakeCameraB}`] : [];
+      this.ghostBrowser = await chromium.launch({ headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...cam] });
+    }
+    const person = this.people[personKey];
+    const saved = this.state.sessions[personKey];
+    const s = new Session(this.base, { ...person, password: this.password }, { otp: saved?.otp ?? null, userId: saved?.userId });
+    await s.login();
+    const context = await this.ghostBrowser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: this.base, ignoreHTTPSErrors: true, colorScheme: theme, timezoneId: person.timezone });
+    await context.grantPermissions(['microphone', 'camera'], { origin: this.base });
+    await context.addInitScript(({ access, refresh }) => {
+      try { if (!localStorage.getItem('shots-seeded')) { localStorage.setItem('deft-access-token', access); localStorage.setItem('deft-refresh-token', refresh); localStorage.setItem('shots-seeded', '1'); } } catch {}
+    }, { access: s.access, refresh: s.refresh });
+    const page = await context.newPage();
+    page.setDefaultTimeout(25_000);
+    return { context, page };
+  }
+
   // ---- the pointer (desktop): a real X pointer, moved in eased glides ----
   pointerAt(ctx) {
     const out = xdo(ctx.d.display, ['getmouselocation', '--shell']);

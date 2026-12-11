@@ -1,0 +1,475 @@
+// Base shots, second batch: docs, sheets, drive, agents, calls, people and time.
+import { pause } from '../lib/camera.mjs';
+import { McpClient } from '../lib/mcp.mjs';
+
+const visibleText = (page, text, timeout = 25_000) => page.getByText(text, { exact: false }).filter({ visible: true }).first().waitFor({ state: 'visible', timeout });
+const composer = (page) => page.locator('.deft-composer-editor').filter({ visible: true }).last();
+const nav = (page, href) => page.locator(`a[href="${href}"]`).filter({ visible: true }).first();
+const editor = (page) => page.locator('.ProseMirror[contenteditable="true"]').first();
+const byTheme = (theme, light, dark) => (theme === 'dark' ? dark : light);
+const html = (t) => `<p>${t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`;
+const has = (json, needle) => JSON.stringify(json ?? '').includes(needle);
+async function until(read, ok, { tries = 20, waitMs = 3000, what = 'condition' } = {}) {
+  for (let i = 0; i < tries; i += 1) {
+    const last = await read().catch(() => null);
+    if (ok(last)) return last;
+    await pause(waitMs);
+  }
+  throw new Error(`${what} not seen in time`);
+}
+const mcpOf = (base, agent) => new McpClient(base, agent.token, { label: 'scripted client' });
+
+export const MORE = [
+  // ---------------- docs ----------------
+  {
+    id: 'doc-writing', phase: 'A', title: 'Writing a doc', feature: 'docs',
+    what: 'Nadia starts a new doc in the company drive, gives it a title and writes a short plan with a heading, a list and a mention.', people: ['nadia'], as: 'nadia',
+    async setup({ page, state }) { await page.goto(`/drive/${state.ids.drives.company}`); await visibleText(page, 'Beacon 2.0 launch brief'); },
+    async play({ cam, ctx, page, theme, mark }) {
+      await cam.click(ctx, page.getByRole('button', { name: 'New document' }).first(), { settle: 600 });
+      await page.waitForURL(/\/d\//, { timeout: 20_000 });
+      await pause(1200);
+      const title = page.getByLabel('Document title');
+      await cam.click(ctx, title, { settle: 300 });
+      await page.keyboard.press('Control+a');
+      await cam.type(ctx, byTheme(theme, 'Beacon 2.0 launch plan', 'Beacon 2.0 press plan'), { settle: 600 });
+      await cam.click(ctx, editor(page), { settle: 400 });
+      await cam.type(ctx, '# Goal', { settle: 200 });
+      await cam.key(ctx, 'Enter', { settle: 300 });
+      await cam.type(ctx, byTheme(theme, 'Ship multi-region checks, status pages and alert rules to every customer on Wednesday.', 'Three launch posts in order: blog, newsletter, socials. Embargo lifts at 13:00 UTC.'), { cps: 12, settle: 300 });
+      await cam.key(ctx, 'Enter', { settle: 300 });
+      await cam.type(ctx, '# Owners', { settle: 200 });
+      await cam.key(ctx, 'Enter', { settle: 300 });
+      await cam.type(ctx, '- Checks and runners: @Ka', { settle: 900 });
+      const option = page.getByRole('option', { name: /Kai Moreno/i }).first();
+      if (await option.isVisible({ timeout: 5000 }).catch(() => false)) await cam.click(ctx, option, { settle: 400 });
+      await cam.key(ctx, 'Enter', { settle: 300 });
+      await cam.type(ctx, 'Status page design: Mei', { settle: 300 });
+      await cam.key(ctx, 'Enter', { settle: 300 });
+      await cam.type(ctx, 'Pricing and press: Jonah', { settle: 1200 });
+      mark.hero();
+    },
+  },
+  {
+    id: 'doc-coediting', phase: 'A', title: 'Two people writing in one doc', feature: 'co-editing',
+    what: 'Mei adds to the launch brief while Jonah types in the same doc at the same time; his cursor and words appear live.', people: ['mei', 'jonah'], as: 'mei',
+    async setup({ cam, page, state, theme, data }) {
+      data.ghost = await cam.ghost('jonah', { theme });
+      await data.ghost.page.goto(`/d/${state.ids.docs.brief}`);
+      await editor(data.ghost.page).waitFor();
+      await page.goto(`/d/${state.ids.docs.brief}`);
+      await editor(page).waitFor();
+      await visibleText(page, 'Alert rules per environment');
+    },
+    async play({ cam, ctx, page, theme, data, mark }) {
+      const g = data.ghost.page;
+      await cam.scroll(ctx, 4, { over: editor(page) });
+      await cam.click(ctx, editor(page), { settle: 300 });
+      await page.keyboard.press('Control+End');
+      await cam.key(ctx, 'Enter', { settle: 300 });
+      const jonah = (async () => {
+        await pause(2500);
+        await editor(g).click();
+        await g.keyboard.press('Control+End');
+        await g.keyboard.press('Enter');
+        await g.keyboard.type(byTheme(theme, 'Jonah: press list confirmed for Tuesday.', 'Jonah: newsletter goes to 2,310 subscribers at 13:05.'), { delay: 95 });
+      })();
+      await cam.type(ctx, byTheme(theme, 'Mei: hero image swapped for the status page shot.', 'Mei: uptime strip colours checked in dark mode.'), { settle: 500 });
+      await jonah;
+      await pause(2500);
+      mark.hero();
+      await pause(1500);
+    },
+    async after({ cam }) { /* the off-camera browser closes at the end of the run */ void cam; },
+  },
+  {
+    id: 'history-restore', phase: 'A', title: 'Version history and restore', feature: 'doc history',
+    what: 'Mei adds a line to the brief, opens History, picks the named version and restores it.', people: ['mei'], as: 'mei',
+    async prep({ api, state, theme }) {
+      const name = byTheme(theme, 'Before design review', 'Before the copy pass');
+      await api('mei').post(`/api/documents/${state.ids.docs.brief}/versions`, { name });
+      return { name };
+    },
+    async setup({ page, state }) { await page.goto(`/d/${state.ids.docs.brief}`); await visibleText(page, 'Alert rules per environment'); },
+    async play({ cam, ctx, page, theme, data, mark }) {
+      const added = byTheme(theme, 'Pricing page moves to the second week.', 'Press day moves to Thursday.');
+      await cam.click(ctx, editor(page), { settle: 300 });
+      await page.keyboard.press('Control+End');
+      await cam.key(ctx, 'Enter', { settle: 300 });
+      await cam.type(ctx, added, { settle: 2500 });
+      await cam.click(ctx, page.getByRole('button', { name: 'History' }), { settle: 1200 });
+      const v = page.getByText(data.name).filter({ visible: true }).first();
+      await cam.click(ctx, v, { settle: 1200 });
+      mark.hero();
+      await cam.click(ctx, page.getByRole('button', { name: new RegExp(`^Restore ${data.name}`) }), { settle: 800 });
+      await cam.click(ctx, page.getByRole('button', { name: 'Restore', exact: true }).filter({ visible: true }).last(), { settle: 2500 });
+    },
+  },
+  {
+    id: 'export-word', phase: 'A', title: 'Export to Word', feature: 'docs export',
+    what: 'Nadia opens the launch brief\'s menu and exports it as a Word file.', people: ['nadia'], as: 'nadia',
+    async setup({ page, state }) { await page.goto(`/d/${state.ids.docs.brief}`); await visibleText(page, 'Alert rules per environment'); },
+    async play({ cam, ctx, page, mark }) {
+      await pause(800);
+      await cam.click(ctx, page.getByRole('button', { name: 'More actions' }), { settle: 900 });
+      const item = page.getByRole('menuitem', { name: /Export as Word/ }).or(page.getByText('Export as Word (.docx)')).filter({ visible: true }).first();
+      await cam.hover(ctx, item);
+      mark.hero(); await pause(1000);
+      await cam.click(ctx, item, { settle: 3000 });
+    },
+  },
+
+  // ---------------- sheets and drive ----------------
+  {
+    id: 'sheet-formulas-comment', phase: 'A', title: 'Sheet formulas and a cell comment', feature: 'sheets',
+    what: 'Mei types price-per-100-checks formulas and an average into the pricing sheet, then comments on a cell.', people: ['mei'], as: 'mei',
+    async setup({ page, state }) { await page.goto(`/d/${state.ids.sheets.pricing}`); await visibleText(page, 'Heartline'); },
+    async play({ cam, ctx, page, theme, mark }) {
+      await cam.click(ctx, page.getByRole('gridcell', { name: /Beacon \(2\.0\)/ }).first(), { settle: 500 });
+      for (let i = 0; i < 5; i += 1) { await page.keyboard.press('ArrowRight'); await pause(220); }
+      await pause(600);
+      for (const r of [1, 2, 3, 4, 5]) { await cam.type(ctx, `=C${r}/D${r}*100`, { cps: 9, settle: 150 }); await cam.key(ctx, 'Enter', { settle: 350 }); }
+      await cam.type(ctx, '=AVERAGE(F1:F5)', { cps: 9, settle: 200 });
+      await cam.key(ctx, 'Enter', { settle: 1200 });
+      mark.hero();
+      await cam.click(ctx, page.getByRole('gridcell', { name: byTheme(theme, /^58$/, /^39$/) }).first(), { settle: 500 });
+      await cam.click(ctx, page.getByRole('button', { name: /^Comment$/ }).filter({ visible: true }).first(), { settle: 600 });
+      const box = page.getByLabel('Add a comment');
+      await cam.click(ctx, box, { settle: 300 });
+      await cam.type(ctx, byTheme(theme, 'Cheapest per check, but 50 checks is not a real Team plan. Worth a footnote.', 'Pingwell raised Team from 35 to 39 last month.'), { settle: 500 });
+      await cam.click(ctx, page.locator('form').filter({ has: box }).getByRole('button', { name: /^Comment$/ }), { settle: 2000 });
+    },
+  },
+  {
+    id: 'drive-pdf', phase: 'A', title: 'Drive and a PDF preview', feature: 'drive',
+    what: 'Nadia browses the company drive and opens the one-pager PDF in the viewer.', people: ['nadia'], as: 'nadia',
+    async setup({ page, state }) { await page.goto(`/drive/${state.ids.drives.company}`); await visibleText(page, 'beacon-2-one-pager.pdf'); },
+    async play({ cam, ctx, page, mark }) {
+      mark.hero();
+      await cam.hover(ctx, page.getByText('Beacon 2.0 launch brief').filter({ visible: true }).first());
+      await pause(800);
+      await cam.click(ctx, page.getByText('beacon-2-one-pager.pdf').filter({ visible: true }).first(), { settle: 800 });
+      await page.locator('canvas, iframe, embed, object, [data-pdf-page]').first().waitFor({ timeout: 30_000 });
+      await pause(2500);
+      await cam.scroll(ctx, 3);
+    },
+  },
+
+  // ---------------- agents ----------------
+  {
+    id: 'agent-approval', phase: 'A', title: 'An agent asks, a person approves', feature: 'agent approvals',
+    what: 'Forge, Kai\'s coding agent, asks before posting; Kai approves it from Notifications and the post appears in the launch channel.', people: ['kai', 'Forge (agent)'], as: 'kai',
+    async prep({ base, state, theme }) {
+      const forge = state.ids.agents.forge;
+      const mcp = mcpOf(base, forge);
+      await mcp.initialize();
+      const content = byTheme(theme, 'Queue-growth alerting is live in staging. It pages on-call after 5 minutes of growth. Production on Wednesday with the launch.',
+        'Retry-before-alert is on in staging: checks confirm after 2 failures before paging. Production on Wednesday.');
+      await mcp.call('request_human_approval', { caller_employee_slug: forge.slug, action: 'send_message',
+        summary: byTheme(theme, 'Post the queue-growth alert rollout note in #beacon-2-launch', 'Post the retry-before-alert rollout note in #beacon-2-launch'),
+        params: { target: { space_id: state.ids.spaces.launch }, content } });
+      return { content };
+    },
+    async setup({ page }) { await page.goto('/dashboard'); await pause(1500); },
+    async play({ cam, ctx, page, state, data, mark }) {
+      await cam.click(ctx, nav(page, '/inbox'), { settle: 800 });
+      const tab = page.getByRole('tab', { name: /Approvals/ }).or(page.getByRole('button', { name: /^Approvals/ })).filter({ visible: true }).first();
+      if (await tab.isVisible().catch(() => false)) await cam.click(ctx, tab, { settle: 1200 });
+      await visibleText(page, data.content.slice(0, 20), 30_000).catch(() => {});
+      mark.hero(); await pause(1500);
+      await cam.click(ctx, page.getByRole('button', { name: /^(Approve|Accept)/i }).filter({ visible: true }).first(), { settle: 1800 });
+      await cam.click(ctx, page.locator(`a[href*="${state.ids.spaces.launch}"]`).filter({ visible: true }).first(), { settle: 1500 });
+      await visibleText(page, data.content.slice(0, 30), 20_000);
+      await pause(1500);
+    },
+  },
+  {
+    id: 'agent-suggestion', phase: 'A', title: 'An agent\'s suggestion, accepted', feature: 'agent doc suggestions',
+    what: 'Forge suggested a line in the launch brief; Nadia reviews the suggestion and accepts it.', people: ['nadia', 'Forge (agent)'], as: 'nadia',
+    async prep({ api, base, state, theme }) {
+      const forge = state.ids.agents.forge;
+      const doc = state.ids.docs.brief;
+      const line = byTheme(theme, 'Queue-growth alerting: Forge (agent), reviewed by Kai', 'Retry-before-alert default of 2: Forge (agent), reviewed by Kai');
+      await api('nadia').post(`/api/documents/${doc}/shares`, { principal_type: 'user', principal_id: forge.userId, role: 'edit' }).catch(() => {});
+      const ask = byTheme(theme, 'please add a line for queue-growth alerting to the launch brief, as a suggestion I can review.', 'please add a line for the retry-before-alert default to the launch brief, as a suggestion I can review.');
+      await api('nadia').post(`/api/messages/${state.ids.spaces.launch}`, { content: `<p><@${forge.userId}|Forge> ${ask}</p>` });
+      const mcp = mcpOf(base, forge);
+      await mcp.initialize();
+      const item = await until(async () => {
+        const r = await mcp.call('fetch_unread', { caller_employee_slug: forge.slug });
+        const j = typeof r === 'string' ? JSON.parse(r) : r;
+        return (j?.pending_actions ?? []).find((a) => a.action === 'chat_mention' && JSON.stringify(a).includes(ask.slice(18, 50))) ?? null;
+      }, (a) => Boolean(a?.id), { tries: 15, waitMs: 3000, what: 'the mention as a work item' });
+      await mcp.call('document_edit', { caller_employee_slug: forge.slug, document_id: doc, mode: 'suggest', work_item_id: item.id, summary: 'Add a line to the brief', ops: [{ op: 'append', markdown: line }] });
+      return { line };
+    },
+    async setup({ page, state }) { await page.goto(`/d/${state.ids.docs.brief}`); await visibleText(page, 'Alert rules per environment'); },
+    async play({ cam, ctx, page, data, mark }) {
+      await cam.click(ctx, page.getByRole('button', { name: /Review changes/i }).filter({ visible: true }).first(), { settle: 1500 });
+      mark.hero(); await pause(1200);
+      await cam.click(ctx, page.getByRole('button', { name: /^Accept/ }).filter({ visible: true }).first(), { settle: 1500 });
+      await visibleText(page, data.line.slice(0, 25));
+      await pause(1000);
+    },
+  },
+
+  // ---------------- talk ----------------
+  {
+    id: 'standup', phase: 'A', title: 'A standup in #general', feature: 'chat',
+    what: 'A teammate posts their standup in #general.', people: ['mei'], as: (theme) => byTheme(theme, 'mei', 'jonah'),
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.general}`); await pause(1500); },
+    async play({ cam, ctx, page, theme, mark }) {
+      const text = byTheme(theme, 'Standup: yesterday the status page empty states, today the 90-day uptime strip, no blockers.',
+        'Standup: yesterday the press list, today the launch post with Aria, blocked on final pricing.');
+      await cam.click(ctx, composer(page), { settle: 400 });
+      await cam.type(ctx, text, { cps: 12, settle: 500 });
+      await cam.key(ctx, 'Enter', { settle: 1800 });
+      mark.hero();
+    },
+  },
+  {
+    id: 'ci-hook', phase: 'A', title: 'CI posts into #eng', feature: 'channel hooks',
+    what: 'Kai is in #eng when the CI pipeline posts a build result through the channel hook.', people: ['kai', 'CI'], as: 'kai',
+    async prep({ api, state }) {
+      if (!state.ciHook) { const made = await api('kai').post(`/api/spaces/${state.ids.spaces.eng}/hooks`, { name: 'CI' }); state.ciHook = made?.url; }
+      return {};
+    },
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.eng}`); await pause(1500); },
+    async play({ page, state, theme, base, mark }) {
+      await pause(1500);
+      const text = byTheme(theme, 'Build 1482 on main passed: 212 checks green, staging deploy started.', 'Build 1490 on main passed: 219 checks green, production deploy queued.');
+      await fetch(`${base}${state.ciHook}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+      await visibleText(page, text.slice(0, 20));
+      await pause(1500);
+      mark.hero();
+      await pause(1000);
+    },
+  },
+  {
+    id: 'keyword-alert', phase: 'A', title: 'Keyword alerts', feature: 'keyword alerts',
+    what: 'Nadia adds keywords in her settings; a message naming Fernhill reaches her Notifications without a mention.', people: ['nadia', 'kai'], as: 'nadia',
+    async setup({ page }) {
+      await page.goto('/settings/profile');
+      await page.getByRole('button', { name: 'Availability & notifications' }).or(page.getByRole('tab', { name: 'Availability & notifications' })).first().click();
+      await page.getByPlaceholder('launch, buyer, blocker, invoice').fill('');
+    },
+    async play({ cam, ctx, page, api, state, theme, mark }) {
+      const field = page.getByPlaceholder('launch, buyer, blocker, invoice');
+      await cam.click(ctx, field, { settle: 300 });
+      await cam.type(ctx, 'Fernhill, churn, renewal', { settle: 500 });
+      await cam.click(ctx, page.getByRole('button', { name: /Save profile & preferences/ }), { settle: 1500 });
+      const msg = byTheme(theme, 'Fernhill asked about SSO pricing again before their renewal call on Friday.', 'Fernhill wants the renewal quote to include the status page add-on.');
+      await api('kai').post(`/api/messages/${state.ids.spaces.customers}`, { content: html(msg) });
+      await until(() => api('nadia').get('/api/inbox'), (j) => has(j, msg.slice(0, 30)), { what: 'keyword alert' });
+      await cam.click(ctx, nav(page, '/inbox'), { settle: 1200 });
+      await visibleText(page, msg.slice(0, 30));
+      mark.hero(); await pause(1500);
+    },
+  },
+  {
+    id: 'do-not-disturb', phase: 'A', title: 'Do Not Disturb', feature: 'presence',
+    what: 'Mei turns on Do Not Disturb for focus time; a mention waits quietly in her Notifications.', people: ['mei', 'nadia'], as: 'mei',
+    async prep({ api }) { await api('mei').patch('/api/users/dnd', { enabled: false }).catch(() => {}); return {}; },
+    async setup({ page }) {
+      await page.goto('/settings/profile');
+      await page.getByRole('button', { name: 'Availability & notifications' }).or(page.getByRole('tab', { name: 'Availability & notifications' })).first().click();
+    },
+    async play({ cam, ctx, page, api, state, theme, mark }) {
+      await cam.click(ctx, page.getByRole('button', { name: 'Set DND' }), { settle: 800 });
+      await visibleText(page, 'DND enabled', 10_000);
+      mark.hero(); await pause(1200);
+      const quiet = byTheme(theme, 'when you are back, can you check the dark mode contrast on the uptime strip?', 'no rush: can you look at the status page favicon when you are out of focus time?');
+      await api('nadia').post(`/api/messages/${state.ids.spaces.design}`, { content: `<p><@${state.sessions.mei.userId}|Mei Lin Zhang> ${quiet}</p>` });
+      await until(() => api('mei').get('/api/inbox'), (j) => has(j, quiet.slice(0, 25)), { what: 'mention during DND' });
+      await cam.click(ctx, nav(page, '/inbox'), { settle: 1200 });
+      await visibleText(page, quiet.slice(0, 25));
+      await pause(1500);
+    },
+    async after({ api }) { await api('mei').patch('/api/users/dnd', { enabled: false }); },
+  },
+  {
+    id: 'schedule-send', phase: 'A', title: 'Schedule send', feature: 'scheduled messages',
+    what: 'Jonah writes the embargo note and schedules it for tomorrow morning.', people: ['jonah'], as: 'jonah',
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.launch}`); await pause(1500); },
+    async play({ cam, ctx, page, theme, mark }) {
+      await cam.click(ctx, composer(page), { settle: 300 });
+      await cam.type(ctx, byTheme(theme, 'Embargo lifts at 13:00 UTC today. Posts go out in this order: blog, newsletter, socials.', 'Reminder: launch post goes live at 13:00 UTC. Please hold all social posts until then.'), { cps: 12, settle: 500 });
+      await cam.click(ctx, page.getByTitle('Schedule send'), { settle: 900 });
+      mark.hero(); await pause(800);
+      await cam.click(ctx, page.getByRole('button', { name: 'Tomorrow 9:00 AM' }), { settle: 2000 });
+    },
+  },
+  {
+    id: 'reminder', phase: 'A', title: 'Remind me about a message', feature: 'reminders',
+    what: 'Kai sets a reminder on a message from its menu.', people: ['kai'], as: 'kai',
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.launch}`); await visibleText(page, 'Multi-region checks are feature-complete'); },
+    async play({ cam, ctx, page, mark }) {
+      const row = page.locator('[data-message-id]').filter({ hasText: 'Multi-region checks are feature-complete' }).last();
+      await row.scrollIntoViewIfNeeded();
+      await cam.hover(ctx, row);
+      await pause(700);
+      await cam.click(ctx, row.getByRole('button', { name: 'More message actions' }), { settle: 800 });
+      await cam.click(ctx, page.getByText('Remind me', { exact: true }).filter({ visible: true }).last(), { settle: 800 });
+      const in20 = page.getByText('In 20 minutes', { exact: true }).filter({ visible: true }).last();
+      await cam.hover(ctx, in20);
+      mark.hero(); await pause(800);
+      await cam.click(ctx, in20, { settle: 2000 });
+    },
+  },
+  {
+    id: 'calendar-week', phase: 'A', title: 'The calendar week', feature: 'calendar',
+    what: 'Nadia books the go/no-go meeting and it lands on the launch week.', people: ['nadia'], as: 'nadia',
+    async setup({ page }) { await page.goto('/calendar'); await pause(2000); },
+    async play({ cam, ctx, page, theme, mark }) {
+      await cam.click(ctx, page.getByRole('button', { name: /New event/ }).filter({ visible: true }).first(), { settle: 800 });
+      await cam.click(ctx, page.getByPlaceholder('Event title'), { settle: 300 });
+      await cam.type(ctx, byTheme(theme, 'Beacon 2.0 go/no-go', 'Launch-day war room'), { settle: 500 });
+      const d = new Date(Date.now() + 86_400_000);
+      const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      await page.locator('input[type="date"]').first().fill(ymd);
+      await page.locator('input[type="time"]').first().fill(byTheme(theme, '16:00', '13:00'));
+      await page.locator('input[type="time"]').nth(1).fill(byTheme(theme, '16:30', '14:00')).catch(() => {});
+      await pause(600);
+      const desc = page.getByPlaceholder('Add description');
+      if (await desc.isVisible().catch(() => false)) { await cam.click(ctx, desc, { settle: 200 }); await cam.type(ctx, 'Checklist: checks, status pages, alert rules, pricing page.', { cps: 13, settle: 400 }); }
+      await cam.click(ctx, page.locator('form button[type="submit"]').filter({ visible: true }).last(), { settle: 1500 });
+      await page.keyboard.press('Escape').catch(() => {});
+      await pause(1200);
+      mark.hero(); await pause(1200);
+    },
+  },
+  {
+    id: 'announce-all', phase: 'A', title: '@all announcement', feature: 'announcements',
+    what: 'Nadia tells the whole company the launch is go with @all in #general.', people: ['nadia'], as: 'nadia',
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.general}`); await pause(1500); },
+    async play({ cam, ctx, page, theme, mark }) {
+      await cam.click(ctx, composer(page), { settle: 300 });
+      await cam.type(ctx, '@all', { settle: 600 });
+      await page.keyboard.press('Escape');
+      await cam.type(ctx, byTheme(theme, ' Launch is go for Wednesday 15:00 UTC. Thank you, everyone.', ' We hit 50 active teams this morning. Thank you, everyone.'), { cps: 12, settle: 500 });
+      await cam.key(ctx, 'Enter', { settle: 1800 });
+      mark.hero();
+    },
+  },
+  {
+    id: 'guest-view', phase: 'A', title: 'A guest\'s view', feature: 'guests',
+    what: 'Aria, a contract copywriter, works as a guest: she sees only the shared channel and doc, and posts her draft note.', people: ['aria'], as: 'aria',
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.copy}`); await composer(page).waitFor(); await pause(1200); },
+    async play({ cam, ctx, page, theme, mark }) {
+      mark.hero(); await pause(1200);
+      await cam.click(ctx, composer(page), { settle: 300 });
+      await cam.type(ctx, byTheme(theme, 'Draft two of the launch post is in the brand voice doc. Shorter hero line this time.', 'Tagline options are in the brand voice doc, my pick is the second one.'), { cps: 12, settle: 500 });
+      await cam.key(ctx, 'Enter', { settle: 1800 });
+    },
+  },
+  {
+    id: 'contacts-task', phase: 'A', title: 'Contacts and a linked task', feature: 'Contacts app',
+    what: 'Jonah opens the Contacts app, picks Fernhill Analytics and adds a follow-up task linked to the customer.', people: ['jonah'], as: 'jonah',
+    async setup({ page }) { await page.goto('/modules/contacts'); await visibleText(page, 'Fernhill Analytics', 30_000); },
+    async play({ cam, ctx, page, theme, mark }) {
+      mark.hero(); await pause(1000);
+      await cam.click(ctx, page.getByText('Fernhill Analytics').filter({ visible: true }).first(), { settle: 1800 });
+      await cam.click(ctx, page.getByRole('button', { name: /Add follow-up/ }), { settle: 800 });
+      const dialog = page.getByRole('dialog').last();
+      await cam.click(ctx, dialog.getByLabel('Task title'), { settle: 300 });
+      await cam.type(ctx, byTheme(theme, 'Send Fernhill the SSO pricing one-pager', 'Book the Fernhill renewal call'), { settle: 500 });
+      await dialog.getByLabel('Project').selectOption({ index: 1 });
+      await dialog.getByLabel('Assignee').selectOption({ label: 'Jonah Becker' }).catch(() => {});
+      await pause(500);
+      const tomorrow = dialog.getByRole('button', { name: 'Tomorrow' });
+      if (await tomorrow.isVisible().catch(() => false)) await cam.click(ctx, tomorrow, { settle: 500 });
+      await cam.click(ctx, dialog.getByRole('button', { name: /create|add|save/i }).last(), { settle: 2000 });
+    },
+  },
+  {
+    id: 'wiki-retro', phase: 'A', title: 'The launch retro in the wiki', feature: 'Knowledge wiki',
+    what: 'Nadia adds the launch retro to the wiki.', people: ['nadia'], as: 'nadia',
+    async setup({ page }) { await page.goto('/knowledge'); await pause(1800); },
+    async play({ cam, ctx, page, theme, mark }) {
+      await cam.click(ctx, page.getByRole('button', { name: /^New$/ }).filter({ visible: true }).first(), { settle: 800 });
+      await cam.click(ctx, page.getByPlaceholder('Page title...'), { settle: 300 });
+      await cam.type(ctx, byTheme(theme, 'Beacon 2.0 launch retro', 'Launch week: what we learned'), { settle: 400 });
+      const summary = page.getByPlaceholder('Brief summary...');
+      if (await summary.isVisible().catch(() => false)) { await cam.click(ctx, summary, { settle: 200 }); await cam.type(ctx, 'What went well, what to change for 2.1.', { cps: 13, settle: 300 }); }
+      await cam.click(ctx, page.getByPlaceholder('Write page content...'), { settle: 300 });
+      await cam.type(ctx, byTheme(theme, 'Went well: multi-region checks shipped on time. Change: start pricing work two weeks earlier.',
+        'Went well: the press kit was ready a day early. Change: book the load test before code freeze.'), { cps: 14, settle: 500 });
+      await cam.click(ctx, page.getByRole('button', { name: /create|save|publish/i }).filter({ visible: true }).last(), { settle: 2000 });
+      mark.hero();
+    },
+  },
+  {
+    id: 'huddle-cameras', phase: 'A', title: 'A huddle with cameras', feature: 'huddles',
+    what: 'Mei starts a design-review huddle in #design, Kai joins, and both turn their cameras on. (Camera feeds are generated colour fields, not people.)', people: ['mei', 'kai'], as: 'mei',
+    async setup({ cam, page, state, theme, data }) {
+      data.ghost = await cam.ghost('kai', { theme });
+      await data.ghost.page.goto(`/chat?space=${state.ids.spaces.design}`);
+      await page.goto(`/chat?space=${state.ids.spaces.design}`);
+      await pause(1500);
+    },
+    async play({ cam, ctx, page, state, data, mark }) {
+      const g = data.ghost.page;
+      await cam.click(ctx, page.getByRole('button', { name: /^Start a huddle in/ }), { settle: 1500 });
+      await g.getByRole('button', { name: /^Join huddle in/ }).first().click({ timeout: 30_000 });
+      const open = g.getByRole('button', { name: /^Open huddle in/ });
+      if (await open.isVisible({ timeout: 3000 }).catch(() => false)) await open.click();
+      await g.getByRole('button', { name: 'Turn camera on' }).click({ timeout: 15_000 }).catch(() => {});
+      const mine = page.getByRole('button', { name: /^Open huddle in/ });
+      if (await mine.isVisible({ timeout: 3000 }).catch(() => false)) await cam.click(ctx, mine, { settle: 800 });
+      await cam.click(ctx, page.getByRole('button', { name: 'Turn camera on' }), { settle: 1500 });
+      await page.locator('[aria-label^="Kai Moreno, camera on"]').first().waitFor({ state: 'attached', timeout: 45_000 }).catch(() => {});
+      const expand = page.getByRole('button', { name: /^(Expand huddle|Open huddle in)/ }).filter({ visible: true }).first();
+      if (await expand.isVisible().catch(() => false)) await cam.click(ctx, expand, { settle: 1500 });
+      mark.hero(); await pause(4000);
+      await cam.click(ctx, page.getByRole('button', { name: 'Leave huddle' }).filter({ visible: true }).first(), { settle: 1500 });
+      await g.getByRole('button', { name: 'Leave huddle' }).first().click().catch(() => {});
+      void state;
+    },
+  },
+
+  // ---------------- phone ----------------
+  {
+    id: 'voice-message', phase: 'A', title: 'A voice message from a phone', feature: 'voice messages', devices: ['phone'],
+    what: 'On the train, Jonah records a short voice message in the launch channel and sends it.', people: ['jonah'], as: 'jonah',
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.launch}`); await pause(2000); },
+    async play({ cam, ctx, page, mark }) {
+      await cam.click(ctx, page.getByRole('button', { name: 'Record voice memo' }).filter({ visible: true }).first(), { settle: 500 });
+      await page.getByRole('button', { name: 'Send voice message' }).waitFor({ timeout: 10_000 });
+      mark.hero();
+      await pause(4000);
+      await cam.click(ctx, page.getByRole('button', { name: 'Send voice message' }), { settle: 2500 });
+    },
+  },
+
+  // ---------------- with the model (Catch Up and Knowledge only) ----------------
+  {
+    id: 'catch-up', phase: 'A', ai: true, title: 'Catch Up on a busy channel', feature: 'Catch Up',
+    what: 'Jonah was out for two days; Catch Up summarises the launch channel for him.', people: ['jonah'], as: 'jonah',
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.launch}`); await pause(2000); },
+    async play({ cam, ctx, page, mark }) {
+      const done = page.waitForResponse((r) => r.url().includes('/recap') && r.request().method() === 'POST', { timeout: 120_000 }).catch(() => null);
+      await cam.click(ctx, page.getByRole('button', { name: 'Catch up on this space' }), { settle: 300 });
+      const res = await done;
+      if (!res?.ok()) throw new Error(`recap answered ${res?.status() ?? 'nothing'}`);
+      await page.getByText('Reading...').waitFor({ state: 'hidden', timeout: 60_000 }).catch(() => {});
+      await pause(1500);
+      mark.hero(); await pause(2500);
+    },
+  },
+  {
+    id: 'knowledge-answer', phase: 'A', ai: true, title: 'Knowledge answers from the wiki', feature: 'Knowledge ask',
+    what: 'Mei asks Knowledge what the launch retro says; the answer cites the wiki page.', people: ['mei'], as: 'mei',
+    async setup({ page }) { await page.goto('/knowledge'); await page.getByPlaceholder('Ask what the workspace knows...').waitFor({ timeout: 20_000 }); await pause(1200); },
+    async play({ cam, ctx, page, theme, mark }) {
+      const box = page.getByPlaceholder('Ask what the workspace knows...');
+      await cam.click(ctx, box, { settle: 300 });
+      await cam.type(ctx, byTheme(theme, 'What did the launch retro say we should keep and change?', 'What should we change before the 2.1 launch?'), { settle: 500 });
+      const answered = page.waitForResponse((r) => r.url().includes('/api/wiki/ask'), { timeout: 120_000 }).catch(() => null);
+      await cam.key(ctx, 'Enter', { settle: 300 });
+      const res = await answered;
+      if (!res?.ok()) throw new Error(`ask answered ${res?.status() ?? 'nothing'}`);
+      await pause(3000);
+      mark.hero(); await pause(2500);
+    },
+  },
+];

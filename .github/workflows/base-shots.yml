@@ -53,7 +53,7 @@ jobs:
           version=$(jq -er '.release_version' "$f"); [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]] || { echo "bad release_version"; exit 1; }
           max_usd=$(jq -er '.max_usd' "$f"); [[ "$max_usd" =~ ^[0-9]{1,2}$ ]] || { echo "bad max_usd"; exit 1; }
           real_ai=$(jq -r 'if .real_ai == true then "true" else "false" end' "$f")
-          ai_shots=$(grep -c "ai: true" scripts/proof/shots/list.mjs || true)
+          ai_shots=$(cat scripts/proof/shots/*.mjs | grep -c "ai: true" || true)
           { echo "phase=$phase"; echo "commit=$commit"; echo "version=$version"; echo "max_usd=$max_usd"; echo "real_ai=$real_ai"; echo "ai_shots=$ai_shots"; } >> "$GITHUB_OUTPUT"
           echo "options: phase $phase, shots '${shots:-all}', source $commit, real_ai $real_ai ($ai_shots model shots in the list), cap US\$$max_usd"
           echo "PRIVATE=$RUNNER_TEMP/shots-private" >> "$GITHUB_ENV"
@@ -196,6 +196,12 @@ jobs:
           PROOF_SETUP_TOKEN="$(cat "$PRIVATE/setup-token")" node seed.mjs --base "$BASE" --out "$PRIVATE"
           PGPASSWORD=postgres psql -h localhost -U postgres -d deft_proof -v ON_ERROR_STOP=1 -q -f "$PRIVATE/backdate.sql"
           node -e "const s=require(process.argv[1]);console.log(JSON.stringify({seed_errors:s.errors},null,2))" "$PRIVATE/state.json" | tee "$OUT/seed-report.json"
+      - name: Generated camera feeds for the huddle (colour fields, not people)
+        run: |
+          set -euo pipefail
+          ffmpeg -loglevel error -f lavfi -i "gradients=s=640x360:c0=0x0f766e:c1=0x99f6e4:speed=0.015:r=30" -t 10 -pix_fmt yuv420p "$PRIVATE/fake-camera.y4m"
+          ffmpeg -loglevel error -f lavfi -i "gradients=s=640x360:c0=0x1d4ed8:c1=0xbfdbfe:speed=0.015:r=30" -t 10 -pix_fmt yuv420p "$PRIVATE/fake-camera-b.y4m"
+          ls -la "$PRIVATE"/*.y4m | awk '{print $5, $9}' | sed "s|$PRIVATE/||"
       - name: Shots without the model
         working-directory: scripts/proof
         env:
