@@ -1816,6 +1816,9 @@ class Inline {
       this.gone.fill(0, slot, this.length);
       this.ends.fill(0, slot + 1, this.length + 1);
       this.length = slot;
+      // Nor any code: the code its alt text held is dropped with it, so no range points at what is written next.
+      const codes = this.codes;
+      while (codes.length > 0 && codes[codes.length - 2]! >= slot) codes.length -= 2;
       this.split();
       this.runCount = brackets[at + 2]!;
     } else {
