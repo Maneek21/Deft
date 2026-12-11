@@ -21,6 +21,7 @@ import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './docume
 import { documentLinkedIn } from './document-links.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { upsertAttentionItem } from './attention.js';
+import { markDeliveredMentionSeenIfRead } from './chat-mention-seen.js';
 import { storedMessagePreview } from './preview-cut.js';
 import { nativeSourceAccessSql, nativeTaskAccessSql, nativeDeliveryAccessSql } from './native-mention-visibility.js';
 import { canSeePerson, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
@@ -557,6 +558,47 @@ export async function nativeMentionBacklinks(ctx: NativeMentionContext, target: 
   return { backlinks, count: backlinks.length, limited: backlinks.length === 200 };
 }
 
+/**
+ * Where a mention was made, for its notice title (168 M1): "#<room>" for a
+ * channel, "a direct message" for a direct, group or agent conversation, the
+ * task's key and title ("DEFT-42 Review release"), "a comment on DEFT-42", or
+ * a wiki page's title. Only for a recipient who can open the source (checked
+ * by the caller); a place that cannot be named falls back to the plain word.
+ */
+async function mentionPlace(executor: Executor, orgId: string, source: NativeMentionSource): Promise<string> {
+  const plain = source.kind.replaceAll('_', ' ');
+  switch (source.kind) {
+    case 'message': {
+      const [room] = rows<{ type: string; name: string | null }>(await executor.execute(sql`SELECT s.type::text AS type, s.name
+        FROM messages m JOIN spaces s ON s.id = m.space_id AND s.org_id = m.org_id
+        WHERE m.id = ${source.id} AND m.org_id = ${orgId}`));
+      if (!room) return plain;
+      if (room.type === 'dm' || room.type === 'group_dm' || room.type === 'agent_conversation') return 'a direct message';
+      return room.name?.trim() ? `#${room.name.trim()}` : plain;
+    }
+    case 'task':
+    case 'task_comment': {
+      const [task] = rows<{ key: string | null; title: string | null }>(await executor.execute(source.kind === 'task'
+        ? sql`SELECT p.prefix || '-' || t.number AS key, t.title FROM tasks t
+            JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id WHERE t.id = ${source.id} AND t.org_id = ${orgId}`
+        : sql`SELECT p.prefix || '-' || t.number AS key, t.title FROM task_comments tc
+            JOIN tasks t ON t.id = tc.task_id AND t.org_id = tc.org_id
+            JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id WHERE tc.id = ${source.id} AND tc.org_id = ${orgId}`));
+      const key = task?.key?.trim() || null;
+      const title = task?.title?.trim() || null;
+      if (source.kind === 'task_comment') return key ? `a comment on ${key}` : title ? `a comment on ${title}` : plain;
+      return key && title ? `${key} ${title}` : key ?? title ?? plain;
+    }
+    case 'wiki_page': {
+      const [page] = rows<{ title: string | null }>(await executor.execute(sql`SELECT w.title FROM wiki_pages w
+        WHERE w.id = ${source.id} AND w.org_id = ${orgId}`));
+      return page?.title?.trim() || plain;
+    }
+    default:
+      return plain;
+  }
+}
+
 export async function deliverNativeMention(orgId: string, deliveryId: string) {
   return withDbAdvisoryLock(`native-mention-deliver:${orgId}:${deliveryId}`, () => deliverNativeMentionLocked(orgId, deliveryId));
 }
@@ -605,7 +647,15 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
       const who = named ? (actor?.name ?? 'Someone') : 'A collaborator';
       return { pending, source, current, title: `${who} mentioned you in ${current.label || 'Untitled'}`, agent: false };
     }
-    const title = `${actor?.name ?? 'Someone'} mentioned you in ${source.kind.replaceAll('_', ' ')}`;
+    // The title says who and where (168 M1): "Jordan mentioned you in #Launch room", "… in a direct message",
+    // "… in DEFT-42 Review release", "… in a comment on DEFT-42", "… in Launch checklist". The recipient can open
+    // the source (loadNativeSource above, as the recipient), so the place's name is theirs to see; the Inbox
+    // checks that again on every read (nativeDeliveryAccessSql). The author is named only to a recipient who can
+    // see them (the people rule from the recipient's side, as for a document above); anyone else reads
+    // "A collaborator".
+    const named = canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.recipient_user_id, tx), tx), pending.actor_user_id);
+    const who = named ? (actor?.name?.trim() || 'Someone') : 'A collaborator';
+    const title = `${who} mentioned you in ${await mentionPlace(tx, orgId, source)}`;
     if (recipient.kind !== 'agent') {
       // A tag always arrives unless the person can't see it: Do Not Disturb holds only its browser alert
       // (do-not-disturb.ts), and a muted room or one set to "nothing" still tells them. Not being in the room still drops it.
@@ -654,6 +704,11 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
     // Reloaded under the reader's access rule right before it leaves: it may carry the message's text now.
     await emitVisibleNotifications([{ id: deliveryId, org_id: orgId, user_id: delivery.pending.recipient_user_id }])
       .catch(() => console.error('[native-mentions] a mention notification could not be sent'));
+  }
+  // A mention the person already read in chat before this notice was made (the room was open as it arrived) is seen
+  // from the start (168 M1); reading later marks it seen from the read routes (chat-mention-seen.ts).
+  if (!delivery.agent && attention && delivery.source.kind === 'message') {
+    await markDeliveredMentionSeenIfRead({ orgId, userId: delivery.pending.recipient_user_id, itemId: attention.id });
   }
 }
 

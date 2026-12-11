@@ -9,6 +9,7 @@
  *   5. Writes a task_activity row (field=status, old_value=<prev>, new_value=done)
  *   6. Is idempotent — second call on same PR makes no further writes
  *   7. parseTaskRefs ignores hyphenless identifiers and dedupes repeats
+ *   8. Reads the PR's branch too: a branch named by "Copy branch name" closes its task
  *
  * Run: cd apps/api && node --test --import tsx test/github-pr-merged-task-close.test.ts
  */
@@ -42,6 +43,7 @@ let taskInReviewId: string | null = null; // in_review, 44 — should close
 let taskDoneId: string | null = null; // done, 45 — must NOT touch
 let taskCancelledId: string | null = null; // cancelled, 46 — must NOT touch
 let taskOtherOrgPrefixId: string | null = null; // different prefix, 42 — must NOT touch
+let taskBranchOnlyId: string | null = null; // todo, 47 — named only by the PR's branch, should close
 
 async function withClient<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
   const c = new pg.Client({ connectionString: DATABASE_URL });
@@ -94,6 +96,7 @@ async function seedFixtures() {
     taskInReviewId = await insertTask(44, 'in_review');
     taskDoneId = await insertTask(45, 'done');
     taskCancelledId = await insertTask(46, 'cancelled');
+    taskBranchOnlyId = await insertTask(47, 'todo');
 
     // Create a second project with a different prefix to prove we match on (prefix, number),
     // not just number. `OTHER-42` must NOT close.
@@ -124,6 +127,7 @@ async function teardownFixtures() {
       taskDoneId,
       taskCancelledId,
       taskOtherOrgPrefixId,
+      taskBranchOnlyId,
     ].filter(Boolean) as string[];
     if (ids.length) {
       await c.query(`DELETE FROM task_comments WHERE task_id = ANY($1)`, [ids]);
@@ -288,4 +292,28 @@ test('closeTasksForMergedPR with no PREFIX-N refs is a no-op', async () => {
   });
   assert.equal(result.closed_task_ids.length, 0);
   assert.equal(result.matched_refs.length, 0);
+});
+
+test('closeTasksForMergedPR reads the PR branch: a branch named by "Copy branch name" closes its task', async () => {
+  const { closeTasksForMergedPR } = await import('../src/workers/github-sync.js');
+  const branch = `${projectPrefix}-47-repaint-the-hull`;
+  const result = await closeTasksForMergedPR({
+    org_id: ORG_ID,
+    pr_number: 102,
+    title: 'Repaint the hull',
+    body: null,
+    url: null,
+    head_branch: `feature/${branch}`,
+  });
+  assert.deepEqual(result.matched_refs, [{ prefix: projectPrefix, number: 47 }]);
+  assert.deepEqual(result.closed_task_ids, [taskBranchOnlyId]);
+  const status = await withClient(async (c) =>
+    (await c.query('SELECT status FROM tasks WHERE id = $1', [taskBranchOnlyId])).rows[0]?.status);
+  assert.equal(status, 'done');
+  // The same ref in the title and the branch is one ref, and a second run changes nothing.
+  const again = await closeTasksForMergedPR({
+    org_id: ORG_ID, pr_number: 102, title: `${projectPrefix}-47 Repaint the hull`, body: null, url: null, head_branch: branch,
+  });
+  assert.deepEqual(again.matched_refs, [{ prefix: projectPrefix, number: 47 }]);
+  assert.deepEqual(again.closed_task_ids, []);
 });

@@ -13,13 +13,11 @@ import { eq, and, inArray, asc, ne, sql, type SQL } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { decrypt } from '../lib/encryption.js';
 
-/**
- * Task 5.6 — Matches `PREFIX-N` references in PR titles/bodies. The regex
- * captures one or more uppercase letters, a hyphen, and one or more digits.
- * Using `\b` prevents matches inside URLs (`.../DEFT-42`) because hyphens are
- * not word chars in JS regex — we want full-word boundaries on both sides.
- */
-export const TASK_REF_REGEX = /\b([A-Z]+)-(\d+)\b/g;
+// Task 5.6 — `PREFIX-N` references in a merged PR's title, body and branch.
+// The parser is shared with the task page's "Copy branch name"
+// (packages/shared/src/task-refs.ts), so a branch named there closes its task.
+import { parseTaskRefs } from '@deft/shared/task-refs';
+export { TASK_REF_REGEX, parseTaskRefs } from '@deft/shared/task-refs';
 
 interface MergedPRInput {
   org_id: string;
@@ -31,6 +29,8 @@ interface MergedPRInput {
   body: string | null;
   /** Canonical HTML URL of the PR (null if not available). */
   url: string | null;
+  /** The PR's branch (e.g. `REF-12-repaint-the-hull`, as "Copy branch name" gives it); may be null. */
+  head_branch?: string | null;
 }
 
 interface MergedPRCloseResult {
@@ -38,23 +38,6 @@ interface MergedPRCloseResult {
   closed_task_ids: string[];
   /** Refs parsed out of the PR (may include tasks that didn't close). */
   matched_refs: Array<{ prefix: string; number: number }>;
-}
-
-/** Parse unique (prefix, number) refs out of `text`. Returns empty list on null/empty. */
-export function parseTaskRefs(text: string | null | undefined): Array<{ prefix: string; number: number }> {
-  if (!text) return [];
-  const seen = new Set<string>();
-  const refs: Array<{ prefix: string; number: number }> = [];
-  for (const match of text.matchAll(TASK_REF_REGEX)) {
-    const prefix = match[1]!;
-    const number = Number(match[2]);
-    if (!Number.isFinite(number)) continue;
-    const key = `${prefix}-${number}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    refs.push({ prefix, number });
-  }
-  return refs;
 }
 
 /**
@@ -83,7 +66,7 @@ async function pickActorUserId(orgId: string): Promise<string | null> {
 }
 
 /**
- * Task 5.6 — When a PR is merged, parse PREFIX-N refs from its title + body
+ * Task 5.6 — When a PR is merged, parse PREFIX-N refs from its title, body and branch
  * and move every matched task (in the same org) from (todo|in_progress|in_review)
  * to `done`. Writes one task_activity row (field=status, action=status_changed,
  * old/new) + one task_comments row per closed task. Tasks already `done` or
@@ -91,7 +74,7 @@ async function pickActorUserId(orgId: string): Promise<string | null> {
  * the same PR will find the tasks already in `done` and skip them.
  */
 export async function closeTasksForMergedPR(input: MergedPRInput): Promise<MergedPRCloseResult> {
-  const refs = parseTaskRefs(`${input.title}\n${input.body ?? ''}`);
+  const refs = parseTaskRefs(`${input.title}\n${input.body ?? ''}\n${input.head_branch ?? ''}`);
   const result: MergedPRCloseResult = { closed_task_ids: [], matched_refs: refs };
   if (refs.length === 0) return result;
 
@@ -463,6 +446,7 @@ async function runGitHubSync(
               title: pr.title,
               body: pr.body ?? null,
               url: pr.html_url ?? null,
+              head_branch: pr.head?.ref ?? null,
             });
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Unknown error';
