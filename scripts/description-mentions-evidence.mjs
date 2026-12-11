@@ -145,8 +145,14 @@ try {
       saves.push({ at: Date.now(), status: response.status() });
     }
   });
+  // The description saves itself about 0.8 s after the last keystroke. Wait for
+  // a save answered after this burst of typing ended (up to 10 s), then until
+  // no save for 2 s; an earlier burst's save does not count.
   const quiet = async () => {
-    // The description saves itself about 0.8 s after the last keystroke; wait until no save for 2 s.
+    const typedAt = Date.now();
+    for (let waited = 0; waited < 10_000 && !saves.some((save) => save.at >= typedAt); waited += 250) {
+      await jordan.page.waitForTimeout(250);
+    }
     for (let waited = 0; waited < 20_000; waited += 250) {
       if (saves.length && Date.now() - saves.at(-1).at > 2000) break;
       await jordan.page.waitForTimeout(250);
