@@ -20,6 +20,88 @@ async function until(read, ok, { tries = 20, waitMs = 3000, what = 'condition' }
 }
 const mcpOf = (base, agent) => new McpClient(base, agent.token, { label: 'scripted client' });
 
+// ---- doc text: read and place the caret through the editor itself, never by where a click lands ----
+// Top-level blocks of the doc as plain text (TipTap keeps its editor on the element; the DOM is the fallback,
+// with other people's cursor labels removed).
+const docBlocks = (pg) => pg.evaluate(() => {
+  const el = [...document.querySelectorAll('.ProseMirror[contenteditable="true"]')].sort((a, b) => b.textContent.length - a.textContent.length)[0] ?? document.querySelector('.ProseMirror');
+  if (!el) return null;
+  if (el.editor?.state) { const out = []; el.editor.state.doc.forEach((n) => out.push(n.textContent)); return out; }
+  return [...el.children].map((c) => { const k = c.cloneNode(true); k.querySelectorAll('[contenteditable="false"]').forEach((x) => x.remove()); return k.textContent; });
+});
+const trimEnd = (blocks) => { const b = [...(blocks ?? [])]; while (b.length && !b[b.length - 1].trim()) b.pop(); return b; };
+const same = (a, b) => JSON.stringify(trimEnd(a)) === JSON.stringify(trimEnd(b));
+// Waits until the doc has loaded the text and stopped changing for a second (the shared copy has synced).
+async function docReady(pg, needle, timeout = 30_000) {
+  const end = Date.now() + timeout;
+  let prev = null; let since = 0;
+  while (Date.now() < end) {
+    const now = JSON.stringify(await docBlocks(pg).catch(() => null));
+    if (now !== 'null' && now.includes(needle)) { if (now === prev) { if (Date.now() - since >= 1000) return JSON.parse(now); } else { prev = now; since = Date.now(); } }
+    await pause(250);
+  }
+  throw new Error('the doc did not finish loading');
+}
+// Puts the caret at the end of the paragraph holding `needle` (or at the very end of the doc when needle is null,
+// inside a trailing empty paragraph, adding one if needed). Throws unless the caret is exactly there.
+async function placeCaret(pg, needle) {
+  const r = await pg.evaluate((needle) => {
+    const el = [...document.querySelectorAll('.ProseMirror[contenteditable="true"]')].sort((a, b) => b.textContent.length - a.textContent.length)[0] ?? document.querySelector('.ProseMirror');
+    const ed = el?.editor;
+    if (!ed?.state) return 'no editor';
+    const doc = ed.state.doc;
+    if (needle === null) {
+      const last = doc.lastChild;
+      if (!(last && last.type.name === 'paragraph' && last.content.size === 0)) ed.commands.insertContentAt(doc.content.size, { type: 'paragraph' });
+      ed.chain().focus().setTextSelection(ed.state.doc.content.size - 1).run();
+      const $f = ed.state.selection.$from;
+      return $f.depth === 1 && $f.parent.type.name === 'paragraph' && $f.parent.content.size === 0 && $f.index(0) === ed.state.doc.childCount - 1 ? 'ok' : 'caret is not in the empty last paragraph';
+    }
+    let pos = null;
+    doc.forEach((n, offset) => { if (pos === null && n.type.name === 'paragraph' && n.textContent.includes(needle)) pos = offset + n.nodeSize - 1; });
+    if (pos === null) return 'paragraph not found';
+    ed.chain().focus().setTextSelection(pos).run();
+    const $f = ed.state.selection.$from;
+    return $f.depth === 1 && $f.parent.textContent.includes(needle) && $f.parentOffset === $f.parent.content.size ? 'ok' : 'caret is not at the end of the paragraph';
+  }, needle);
+  if (r !== 'ok') throw new Error(`caret: ${r}`);
+}
+// After Enter: the caret must sit in a new empty paragraph straight after the one holding `needle`.
+async function checkNewLineAfter(pg, needle) {
+  const r = await pg.evaluate((needle) => {
+    const ed = ([...document.querySelectorAll('.ProseMirror[contenteditable="true"]')].sort((a, b) => b.textContent.length - a.textContent.length)[0] ?? document.querySelector('.ProseMirror'))?.editor;
+    const $f = ed?.state?.selection?.$from;
+    if (!$f) return 'no editor';
+    const i = $f.index(0);
+    return $f.depth === 1 && $f.parent.content.size === 0 && i > 0 && ed.state.doc.child(i - 1).textContent.includes(needle) ? 'ok' : 'the new line is not straight after the paragraph';
+  }, needle);
+  if (r !== 'ok') throw new Error(`caret: ${r}`);
+}
+const WHO_FOR = 'tired of being woken by flapping checks';
+const JONAH_LINE = 'Jonah: press list confirmed for Tuesday.';
+const MEI_LINE = 'Mei: hero image swapped for the status page shot.';
+// Waits (up to 15 s) for the doc to settle on the expected text; reports what it holds either way.
+async function docMatches(pg, want) {
+  let blocks = null;
+  for (let i = 0; i < 15; i += 1) {
+    blocks = await docReady(pg, WHO_FOR).catch(() => null);
+    if (blocks && same(blocks, want)) return { blocks, problem: briefProblems(blocks) };
+    await pause(1000);
+  }
+  return { blocks, problem: (blocks && briefProblems(blocks)) ?? 'the doc text is not what the take should leave' };
+}
+// The brief must always start with its first line, hold no empty blocks inside, and keep added lines whole.
+const BRIEF_FIRST = 'Launch: Wednesday';
+const WHOLE_LINES = [JONAH_LINE, MEI_LINE];
+function briefProblems(blocks) {
+  const b = trimEnd(blocks);
+  if (!b.length) return 'the doc is empty';
+  if (!b[0].startsWith(BRIEF_FIRST)) return `the doc does not start with its first line (it starts "${b[0].slice(0, 40)}")`;
+  if (b.some((t) => !t.trim())) return 'an empty line sits inside the doc';
+  for (const w of WHOLE_LINES) if (b.some((t) => t.includes(w.slice(0, 12)) && t !== w)) return `"${w.slice(0, 12)}…" is merged into another line`;
+  return null;
+}
+
 export const MORE = [
   // ---------------- docs ----------------
   {
@@ -61,29 +143,38 @@ export const MORE = [
       await page.goto(`/d/${state.ids.docs.brief}`);
       await editor(page).waitFor();
       await visibleText(page, 'Alert rules per environment');
+      data.before = await docReady(page, WHO_FOR);
+      await docReady(data.ghost.page, WHO_FOR);
+      const bad = briefProblems(data.before);
+      if (bad) throw new Error(`the brief was wrong before the take: ${bad}`);
     },
-    async play({ cam, ctx, page, theme, data, mark }) {
+    async play({ cam, ctx, page, data, mark }) {
       const g = data.ghost.page;
       await cam.scroll(ctx, 4, { over: editor(page) });
       await cam.click(ctx, editor(page), { settle: 300 });
-      await page.keyboard.press('Control+End');
-      await cam.key(ctx, 'Enter', { settle: 300 });
+      await placeCaret(page, null); // Mei writes in a new last paragraph
+      await pause(300);
       const jonah = (async () => {
         await pause(2500);
-        // Jonah's line goes on its own new paragraph after the "Who it's for" paragraph (never at a heading's start).
-        const para = editor(g).locator('p', { hasText: 'tired of being woken by flapping checks' }).first();
-        await para.scrollIntoViewIfNeeded();
-        const b = await para.boundingBox();
-        await g.mouse.click(b.x + b.width - 3, b.y + b.height - 5);
-        await g.keyboard.press('End');
+        // Jonah's line goes on its own new paragraph straight after the "Who it's for" paragraph.
+        await placeCaret(g, WHO_FOR);
         await g.keyboard.press('Enter');
-        await g.keyboard.type(byTheme(theme, 'Jonah: press list confirmed for Tuesday.', 'Jonah: newsletter goes to 2,310 subscribers at 13:05.'), { delay: 95 });
+        await checkNewLineAfter(g, WHO_FOR);
+        await g.keyboard.type(JONAH_LINE, { delay: 95 });
       })();
-      await cam.type(ctx, byTheme(theme, 'Mei: hero image swapped for the status page shot.', 'Mei: uptime strip colours checked in dark mode.'), { settle: 500 });
+      jonah.catch(() => {}); // a failure surfaces at the beat below, not as an unhandled rejection mid-type
+      await cam.type(ctx, MEI_LINE, { settle: 500 });
       await cam.beat(1500, 'co-author done', jonah);
       await pause(2500);
       mark.hero();
       await pause(1500);
+    },
+    async check({ page, data }) {
+      const after = await docReady(page, JONAH_LINE);
+      const b = trimEnd(data.before);
+      const i = b.findIndex((t) => t.includes(WHO_FOR));
+      const want = [...b.slice(0, i + 1), JONAH_LINE, ...b.slice(i + 1), MEI_LINE];
+      return { blocks: after, problem: briefProblems(after) ?? (same(after, want) ? null : 'the doc text is not what the take should leave') };
     },
     async after({ cam }) { /* the off-camera browser closes at the end of the run */ void cam; },
   },
@@ -95,12 +186,17 @@ export const MORE = [
       await api('mei').post(`/api/documents/${state.ids.docs.brief}/versions`, { name });
       return { name };
     },
-    async setup({ page, state }) { await page.goto(`/d/${state.ids.docs.brief}`); await visibleText(page, 'Alert rules per environment'); },
+    async setup({ page, state, data }) {
+      await page.goto(`/d/${state.ids.docs.brief}`); await visibleText(page, 'Alert rules per environment');
+      data.before = await docReady(page, WHO_FOR);
+      const bad = briefProblems(data.before);
+      if (bad) throw new Error(`the brief was wrong before the take: ${bad}`);
+    },
     async play({ cam, ctx, page, theme, data, mark }) {
       const added = byTheme(theme, 'Pricing page moves to the second week.', 'Press day moves to Thursday.');
       await cam.click(ctx, editor(page), { settle: 300 });
-      await page.keyboard.press('Control+End');
-      await cam.key(ctx, 'Enter', { settle: 300 });
+      await placeCaret(page, null);
+      await pause(300);
       await cam.type(ctx, added, { settle: 2500 });
       await cam.click(ctx, page.getByRole('button', { name: 'History' }), { settle: 1200 });
       const v = page.getByText(data.name).filter({ visible: true }).first();
@@ -109,11 +205,19 @@ export const MORE = [
       await cam.click(ctx, page.getByRole('button', { name: new RegExp(`^Restore ${data.name}`) }), { settle: 800 });
       await cam.click(ctx, page.getByRole('button', { name: 'Restore', exact: true }).filter({ visible: true }).last(), { settle: 2500 });
     },
+    // The restored doc must be exactly the named version (the brief as it was before the take).
+    async check({ page, data }) { return docMatches(page, data.before); },
   },
   {
     id: 'export-word', phase: 'A', title: 'Export to Word', feature: 'docs export',
     what: 'Nadia opens the launch brief\'s menu and exports it as a Word file.', people: ['nadia'], as: 'nadia',
-    async setup({ page, state }) { await page.goto(`/d/${state.ids.docs.brief}`); await visibleText(page, 'Alert rules per environment'); },
+    async setup({ page, state, data }) {
+      await page.goto(`/d/${state.ids.docs.brief}`); await visibleText(page, 'Alert rules per environment');
+      data.before = await docReady(page, WHO_FOR);
+      const bad = briefProblems(data.before);
+      if (bad) throw new Error(`the brief was wrong before the take: ${bad}`);
+    },
+    async check({ page, data }) { return docMatches(page, data.before); },
     async play({ cam, ctx, page, mark }) {
       await pause(800);
       await cam.click(ctx, page.getByRole('button', { name: 'More actions' }), { settle: 900 });
@@ -206,7 +310,14 @@ export const MORE = [
       await mcp.call('document_edit', { caller_employee_slug: forge.slug, document_id: doc, mode: 'suggest', work_item_id: item.id, summary: 'Add a line to the brief', ops: [{ op: 'append', markdown: line }] });
       return { line };
     },
-    async setup({ page, state }) { await page.goto(`/d/${state.ids.docs.brief}`); await visibleText(page, 'Alert rules per environment'); },
+    async setup({ page, state, data }) {
+      await page.goto(`/d/${state.ids.docs.brief}`); await visibleText(page, 'Alert rules per environment');
+      data.before = await docReady(page, WHO_FOR);
+      const bad = briefProblems(data.before);
+      if (bad) throw new Error(`the brief was wrong before the take: ${bad}`);
+    },
+    // Accepting Forge's suggestion adds its one line at the end, and nothing else changes.
+    async check({ page, data }) { return docMatches(page, [...trimEnd(data.before), data.line]); },
     async play({ cam, ctx, page, data, mark }) {
       await cam.click(ctx, page.getByRole('button', { name: /Review changes/i }).filter({ visible: true }).first(), { settle: 1500 });
       mark.hero(); await pause(1200);
@@ -268,7 +379,8 @@ export const MORE = [
     id: 'keyword-in-inbox', phase: 'A', title: 'Keyword alerts: one arrives', feature: 'keyword alerts',
     what: 'A message in #customers names Fernhill; it reaches Nadia\'s Notifications without a mention.', people: ['nadia', 'kai'], as: 'nadia',
     async prep({ api }) { await api('nadia').patch('/api/auth/me', { notification_keywords: ['Fernhill', 'churn', 'renewal'] }).catch(() => {}); return {}; },
-    async setup({ page }) { await page.goto('/dashboard'); await pause(1500); },
+    // Starts in #general (a full channel), not the dashboard with its empty "due today" card.
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.general}`); await composer(page).waitFor(); await pause(1500); },
     async play({ cam, ctx, page, api, state, mark }) {
       const msg = 'Fernhill asked about SSO pricing again before their renewal call on Friday.';
       await cam.beat(5000, 'keyword alert stored', async () => {

@@ -108,6 +108,15 @@ async function record() {
           const master = path.join(cam.mastersDir, `${id}.mkv`);
           const r = await cam.record(ctx, master, (mark) => shot.play({ ...s, mark }));
           Object.assign(take, { master, fps: ctx.d.fps, resolution: `${ctx.rect.w}x${ctx.rect.h}`, duration_s: Math.round(r.seconds * 10) / 10, frames: r.frames, dup: r.dup, drop: r.drop, timing_pct: r.timing_pct, hero_s: r.hero_s, lead_s: r.lead_s });
+          // Doc shots: the doc text after the take must be exactly what the take should leave, in both themes.
+          if (shot.check && !take.failed) {
+            try {
+              const c = await shot.check(s);
+              fs.mkdirSync(path.join(OUT, 'doc-text'), { recursive: true });
+              fs.writeFileSync(path.join(OUT, 'doc-text', `${id}.json`), JSON.stringify({ problem: c.problem ?? null, blocks: c.blocks }, null, 2));
+              if (c.problem) take.failed = `doc text: ${c.problem}`;
+            } catch (e) { take.failed = `doc text: ${String(e.message ?? e).slice(0, 200)}`; }
+          }
           // A model shot whose page says the provider gave no usable answer is a failure, not a take.
           if (shot.ai || shot.model) {
             const text = await ctx.page.evaluate(() => document.body?.innerText ?? '').catch(() => '');

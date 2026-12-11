@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sharedSession } from './lib/api.mjs';
 import { people, PASSWORD } from './people.mjs';
-import { clearStandup, pinStandup, sql } from './lib/clock.mjs';
+import { clearStandup, pinStandup, sql, anchors } from './lib/clock.mjs';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const standupCount = () => Number(sql("SELECT count(*) FROM messages WHERE content LIKE '**Daily standup**%' AND is_deleted = false;"));
@@ -16,6 +16,24 @@ const BASE = arg('base', 'https://localhost:8443');
 const state = JSON.parse(fs.readFileSync(path.resolve(arg('state')), 'utf8'));
 state.password = PASSWORD;
 const nadia = sharedSession(state, BASE, 'nadia', people.nadia);
+
+// A morning's work at fixed times inside the 24 h window, so the standup lists real work in both themes.
+const WORK = [
+  ['Runbook: probe flapping', 'done', 55],
+  ['Pricing page for 2.0', 'done', 40],
+  ['Quiet hours setting is hard to find', 'in_progress', 25],
+  ['Launch blog post', 'in_progress', 10],
+];
+const standupAt = anchors().standup.getTime();
+for (const [title, status, minutesBefore] of WORK) {
+  const t = state.ids.tasks[title];
+  if (!t) { console.log(`no seeded task for one of the standup changes; stopping`); process.exit(1); }
+  await nadia.patch(`/api/tasks/${t.id}`, { status });
+  const at = `'${new Date(standupAt - minutesBefore * 60_000).toISOString()}'::timestamptz`;
+  const id = `'${String(t.id).replace(/'/g, "''")}'`;
+  sql(`BEGIN; UPDATE task_activity SET created_at = ${at} WHERE task_id = ${id} AND created_at > now() - interval '10 minutes'; UPDATE tasks SET updated_at = ${at} WHERE id = ${id}; COMMIT;`);
+}
+console.log(`${WORK.length} task changes set to fixed times before the standup`);
 
 let made = null;
 for (let attempt = 1; attempt <= 4 && !made; attempt += 1) {

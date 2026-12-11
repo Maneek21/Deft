@@ -154,6 +154,10 @@ jobs:
             echo "DEFT_SETUP_TOKEN_SHA256=$(printf '%s' "$setup_token" | sha256sum | cut -d' ' -f1)"
             echo "DEFT_SETUP_TOKEN_EXPIRES_AT=$(date -u -d '+6 hours' +%Y-%m-%dT%H:%M:%SZ)"
             echo "DEFT_APP_RUN_KEYRINGS=$keyring"
+            # Test web-push keys made for this run only (never stored or printed), so the browser-notification
+            # settings show the real Enable control instead of the "not configured" note.
+            node -e "const c=require('crypto');const {publicKey,privateKey}=c.generateKeyPairSync('ec',{namedCurve:'prime256v1'});const p=publicKey.export({format:'jwk'}),k=privateKey.export({format:'jwk'});const b=(s)=>Buffer.from(s,'base64url');console.log('VAPID_PUBLIC_KEY='+Buffer.concat([Buffer.from([4]),b(p.x),b(p.y)]).toString('base64url'));console.log('VAPID_PRIVATE_KEY='+k.d)"
+            echo "VAPID_SUBJECT=mailto:push@example.com"
             echo "NODE_EXTRA_CA_CERTS=/certs/cert.pem"
           } > "$PRIVATE/app.env"
           # Mask every generated secret in the job log as well.
@@ -298,6 +302,8 @@ jobs:
           phase=$(jq -er '.phase' scripts/proof/shots.json); [[ "$phase" =~ ^[AB]$ ]] || { echo "bad phase"; exit 1; }
           # A run limited to some shots is a set of re-takes, kept apart from the full set.
           suffix=""; [ -n "$(jq -r '.shots // ""' scripts/proof/shots.json)" ] && suffix="-retakes"
+          batch="$(jq -r '.batch // ""' scripts/proof/shots.json)"
+          if [ -n "$batch" ]; then [[ "$batch" =~ ^[a-z0-9-]{1,24}$ ]] || { echo "bad batch"; exit 1; }; suffix="-$batch"; fi
           echo "phase=$phase$suffix" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
         with:
