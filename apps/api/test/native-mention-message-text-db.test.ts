@@ -272,6 +272,36 @@ test('a chip at the 200-character cut leaves no markup, and no reader is served 
   assert.equal(JSON.stringify(await humanInboxGet({ notification_id: deliveryId }, ctx)).includes('[[deft:'), false);
 });
 
+test('what was typed reads exactly as typed in every reader and the alert: the text read once, a name like <Sam> too', { skip: !enabled }, async () => {
+  const { htmlToText } = await import('@deft/shared/rich-text');
+  const typed = 'use <br>, ask <Ann> & AT&T &lt;x&gt;';
+  const chip = `<span data-deft-ref-kind="person" data-deft-ref-id="${fixture.samId}">@Person</span>`;
+  const content = `<p>${chip} use &lt;br&gt;, ask &lt;Ann&gt; &amp; AT&amp;T &amp;lt;x&amp;gt;</p>`;
+  const [message] = await db.insert(messages).values({
+    org_id: fixture.orgId, space_id: fixture.publicSpaceId, user_id: fixture.ownerId, content,
+  }).returning();
+  const { item, deliveryId } = await mentionSam({ kind: 'message', id: message!.id }, content);
+  // A notification body is HTML (an ordinary chat mention stores the message's HTML): the
+  // web Inbox row reads it as HTML once (attentionPreview), and so must anything else.
+  const asRead = (body: string | null | undefined) => htmlToText(body ?? '').replace(/\s+/g, ' ').trim();
+  await db.update(users).set({ name: '<Sam>' }).where(eq(users.id, fixture.samId));
+  try {
+    const want = `@<Sam> ${typed}`;
+    assert.equal(asRead((await inboxRow(deliveryId))?.body), want, 'the Inbox row (GET /api/attention)');
+    assert.equal(asRead((await notificationRow(deliveryId))?.body), want, 'the notification list (GET /api/inbox)');
+    const { notificationRoutes } = await import('../src/routes/notifications.js');
+    const listed = await (await appFor(notificationRoutes, '/api/notifications').request('/api/notifications')).json() as { notifications: Array<{ id: string; body: string | null }> };
+    assert.equal(asRead(listed.notifications.find(n => n.id === deliveryId)?.body), want, 'GET /api/notifications');
+    const { humanInboxGet } = await import('../src/lib/mcp-tools/human.js');
+    const ctx = { org_id: fixture.orgId, user_id: fixture.samId, role: 'member', scopes: ['read:workspace'] } as never;
+    const got = JSON.parse((await humanInboxGet({ notification_id: deliveryId }, ctx)).content[0]!.text) as { body: string | null };
+    assert.equal(asRead(got.body), want, 'the assistant\'s inbox');
+    assert.equal((await pushPayload(item)).body, want, 'the alert is plain text: exactly as typed, not read again');
+  } finally {
+    await db.update(users).set({ name: 'Sam' }).where(eq(users.id, fixture.samId));
+  }
+});
+
 test('a person renamed after the mention is read by the new name, as every other preview reads it', { skip: !enabled }, async () => {
   const jordanToken = nativeMentionToken(nativeMentionRef('person', fixture.ownerId));
   const { deliveryId } = await chatMention(fixture.publicSpaceId, `ask ${jordanToken} about it`);
