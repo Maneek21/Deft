@@ -6,6 +6,7 @@
 //   no emails, no local addresses, no error states on screen).
 import { mkdir, writeFile, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { Session } from './api.mjs';
 
 const RANK = { broken: 4, issue: 3, proven: 2, off: 1, untestable: 0 };
 const UNSAFE = [
@@ -30,6 +31,7 @@ export class Recorder {
     this.assets = [];
     this.scene = 'setup';
     this.consoleErrors = [];
+    this.httpIssues = []; // API answers a person would feel: 401, 403, 429, 5xx (path and status only)
     this.launchCritical = [];
   }
 
@@ -123,7 +125,7 @@ export class Recorder {
     const summary = {
       ...this.meta, finished_at: new Date().toISOString(), counts,
       checks_passed: this.checks.filter((c) => c.pass).length, checks_failed: this.checks.filter((c) => !c.pass).length,
-      launch_critical_failures: this.launchCritical, console_errors: this.consoleErrors.slice(0, 200),
+      launch_critical_failures: this.launchCritical, console_errors: this.consoleErrors.slice(0, 200), http_issues: this.httpIssues.slice(0, 400),
     };
     await writeFile(path.join(this.out, 'results.json'), JSON.stringify({ summary, features, checks: this.checks }, null, 2));
     await writeFile(path.join(this.out, 'manifest.json'), JSON.stringify({ licence_note: this.meta.avatar_licence, assets: this.assets }, null, 2));
@@ -159,22 +161,47 @@ const HEROES = new Set(['launch-channel', 'launch-board', 'task-detail', 'inbox-
   'contacts-app', 'wiki-retro', 'defty-ci-summary', 'defty-go-no-go', 'knowledge-answer', 'defty-blockers', 'slash-expand']);
 
 // One browser context per person: their saved session, their theme, their device, video on.
+// Each browser context signs in on its own, so it has its own session: the app rotates its tokens as it runs,
+// and sharing one session between the browser and the run's API calls would end it at the first reuse.
+let LOGIN_PASSWORD = null;
+export function freshBrowserSessions(password) { LOGIN_PASSWORD = password; }
+
 export async function personaContext(browser, rec, { base, person, session, device = 'desktop', theme, video = true }) {
   const vp = VIEWPORTS[device];
+  let tokens = { access: session?.access ?? null, refresh: session?.refresh ?? null };
+  if (LOGIN_PASSWORD && session) {
+    try {
+      const s = new Session(base, { ...person, password: LOGIN_PASSWORD }, { otp: session.otp ?? null, userId: session.userId });
+      await s.login();
+      if (s.access) tokens = { access: s.access, refresh: s.refresh };
+    } catch (e) { console.log(`browser sign-in for ${person.key ?? person.name} fell back to the saved session: ${String(e.message).slice(0, 120)}`); }
+  }
   const context = await browser.newContext({
     ...vp, viewport: { width: vp.width, height: vp.height }, baseURL: base, ignoreHTTPSErrors: true,
     colorScheme: (theme ?? person.theme) === 'dark' ? 'dark' : 'light', locale: 'en-US', timezoneId: person.timezone,
     ...(video ? { recordVideo: { dir: path.join(rec.out, 'raw-video'), size: { width: vp.width, height: vp.height } } } : {}),
   });
+  // Runs on every page load: set the tokens only once, so later loads keep the ones the app has rotated to.
   await context.addInitScript(({ access, refresh, theme: t }) => {
     try {
-      if (access) localStorage.setItem('deft-access-token', access);
-      if (refresh) localStorage.setItem('deft-refresh-token', refresh);
-      localStorage.setItem('deft-theme', t);
+      if (!localStorage.getItem('proof-seeded')) {
+        if (access) localStorage.setItem('deft-access-token', access);
+        if (refresh) localStorage.setItem('deft-refresh-token', refresh);
+        localStorage.setItem('deft-theme', t);
+        localStorage.setItem('proof-seeded', '1');
+      }
     } catch {}
-  }, { access: session?.access ?? null, refresh: session?.refresh ?? null, theme: theme ?? person.theme });
+  }, { ...tokens, theme: theme ?? person.theme });
   const page = await context.newPage();
   page.on('console', (m) => { if (m.type() === 'error') rec.consoleErrors.push({ scene: rec.scene, persona: person.key, text: m.text().slice(0, 300) }); });
+  page.on('response', (r) => {
+    const st = r.status();
+    if (st !== 401 && st !== 403 && st !== 429 && st < 500) return;
+    let p = '';
+    try { p = new URL(r.url()).pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, ':id'); } catch { return; }
+    if (!p.startsWith('/api/')) return;
+    rec.httpIssues.push({ at: new Date().toISOString().slice(11, 19), scene: rec.scene, persona: person.key, path: p, status: st });
+  });
   page.setDefaultTimeout(20_000);
   return { context, page, device, theme: theme ?? person.theme };
 }

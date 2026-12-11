@@ -62,7 +62,13 @@ export class Session {
   put(p, b, o) { return this.req('PUT', p, b ?? {}, o); }
   del(p, o) { return this.req('DELETE', p, undefined, o); }
 
-  async refreshSession() {
+  // One refresh at a time per client: a refresh token is one-use, and a reused one ends the whole session.
+  refreshSession() {
+    if (!this.refreshing) this.refreshing = this.doRefresh().finally(() => { this.refreshing = null; });
+    return this.refreshing;
+  }
+
+  async doRefresh() {
     const r = await this.raw('POST', '/api/auth/refresh', { body: { refreshToken: this.refresh }, token: null });
     if (r.ok && r.json?.accessToken) {
       this.access = r.json.accessToken;
@@ -94,8 +100,11 @@ export class Session {
   async answer(twoStep) {
     if (twoStep.status === 'enrolment_required') return this.enrol(twoStep.token);
     // Codes are one-use per window: take the next window's code when one was used a moment ago.
-    const code = this.lastCodeAt && Date.now() - this.lastCodeAt < 31_000 ? await nextWindowCode(this.otp) : await freshCode(this.otp);
+    // Shared across clients for the same person, since separate sign-ins draw on the same authenticator.
+    const last = LAST_CODE_AT.get(this.person.email) ?? this.lastCodeAt;
+    const code = last && Date.now() - last < 31_000 ? await nextWindowCode(this.otp) : await freshCode(this.otp);
     this.lastCodeAt = Date.now();
+    LAST_CODE_AT.set(this.person.email, this.lastCodeAt);
     const verified = await this.req('POST', '/api/auth/two-step/verify', { challenge_token: twoStep.token, code }, { token: null });
     if (verified.two_step) return this.answer(verified.two_step);
     if (!this.takeIssued(verified)) throw new Error(`two-step verify gave no session for ${this.person.email}`);
@@ -135,6 +144,19 @@ export const inviteTokenFrom = (inviteUrl) => {
 };
 
 // Retry a call that can race the app's own background work (search indexing, jobs).
+const LAST_CODE_AT = new Map();
+// A code typed in the browser counts as used too.
+export function noteCodeUsed(email) { LAST_CODE_AT.set(email, Date.now()); }
+
+// One API client per person for the whole run, so every request shares one session and its refreshes.
+const SHARED = new WeakMap();
+export function sharedSession(state, base, key, person) {
+  let byKey = SHARED.get(state);
+  if (!byKey) { byKey = new Map(); SHARED.set(state, byKey); }
+  if (!byKey.has(key)) byKey.set(key, new Session(base, { ...person, password: state.password }, state.sessions[key]));
+  return byKey.get(key);
+}
+
 export async function eventually(fn, { tries = 20, waitMs = 1500 } = {}) {
   let last;
   for (let i = 0; i < tries; i += 1) {

@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { Recorder } from './lib/record.mjs';
+import { Recorder, freshBrowserSessions } from './lib/record.mjs';
 import { Session } from './lib/api.mjs';
 import { PASSWORD, people, AVATAR_LICENCE } from './people.mjs';
 import { usage as aiUsage } from './lib/ai-usage.mjs';
@@ -31,7 +31,9 @@ const STATE = path.resolve(arg('state', path.join(OUT, 'state.json')));
 const state = JSON.parse(fs.readFileSync(STATE, 'utf8'));
 state.password = PASSWORD;
 
-// Sessions saved by the seed may have gone stale; refresh each before the browser uses it.
+freshBrowserSessions(PASSWORD);
+
+// Sessions saved by the seed may have gone stale; refresh each before the run's API calls use it.
 for (const key of Object.keys(people)) {
   const saved = state.sessions[key];
   if (!saved) continue;

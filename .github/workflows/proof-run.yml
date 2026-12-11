@@ -24,7 +24,7 @@ jobs:
   proof:
     if: github.head_ref == 'evidence/proof-run-168' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     services:
       postgres:
         image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
@@ -191,7 +191,7 @@ jobs:
           PROOF_BASE_KIND: hosted-settings
           PROOF_SEAT_STATE: ${{ env.PRIVATE }}/seat-state.json
           PROOF_AI_CEILING_USD: '10'
-        timeout-minutes: 40
+        timeout-minutes: 50
         run: node run.mjs --base "$BASE" --out "$OUT" --state "$PRIVATE/state.json" --scenes "${{ steps.opts.outputs.scenes }}"
       - name: AI usage (model runs only; estimate at list price, not the bill)
         if: always() && steps.opts.outputs.real_ai == 'true'

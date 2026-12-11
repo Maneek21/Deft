@@ -4,7 +4,7 @@
 // Day 9: a scheduled message, a reminder, a calendar event, an @all
 // announcement, and a new hire at the seat limit.
 import { personaContext, closeWithVideo, say, typeSlow, pause } from '../lib/record.mjs';
-import { Session } from '../lib/api.mjs';
+import { Session, sharedSession } from '../lib/api.mjs';
 import { setSeats } from '../lib/seat.mjs';
 import { people } from '../people.mjs';
 
@@ -12,7 +12,7 @@ const REAL_AI = process.env.PROOF_REAL_AI === '1';
 const html = (t) => `<p>${t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`;
 const expectText = (page, text, timeout = 20_000) => page.getByText(text, { exact: false }).first().waitFor({ state: 'visible', timeout });
 const composer = (page) => page.locator('.deft-composer-editor').last();
-const api = (state, base, key) => new Session(base, { ...people[key], password: state.password }, state.sessions[key]);
+const api = (state, base, key) => sharedSession(state, base, key, people[key]);
 const has = (json, needle) => JSON.stringify(json ?? '').includes(needle);
 
 // Poll an API read until `ok(json)` or give up (bounded: never more than `tries`).
@@ -259,7 +259,7 @@ export const scenes = {
     }, { page: nadia.page });
 
     // @all in #general: every member hears it, even with the channel on mentions only.
-    const announce = 'Launch is go for Thursday 15:00 UTC. Thank you, everyone.';
+    const announce = 'Launch is go for Wednesday 15:00 UTC. Thank you, everyone.';
     await rec.prove(['chat.broadcast_all', 'inbox.mentions'], '@all reaches every member\'s inbox', async () => {
       const page = nadia.page;
       await page.goto(`/chat?space=${general}`);
@@ -269,10 +269,10 @@ export const scenes = {
       await page.keyboard.press('Escape'); // keep "@all" as typed, close any suggestion list
       await box.pressSequentially(` ${announce}`, { delay: 18 });
       await page.keyboard.press('Enter');
-      await expectText(page, 'Launch is go for Thursday');
+      await expectText(page, 'Launch is go for Wednesday');
       await rec.shot(page, { name: 'announce-all', ids: ['chat.broadcast_all'], persona: 'nadia', caption: 'An announcement to everyone' });
       const meiApi = api(state, base, 'mei');
-      await until(() => meiApi.get('/api/inbox'), (j) => has(j, 'Launch is go for Thursday'), { what: '@all in a member\'s inbox' });
+      await until(() => meiApi.get('/api/inbox'), (j) => has(j, 'Launch is go for Wednesday'), { what: '@all in a member\'s inbox' });
     }, { page: nadia.page });
 
     // A new hire at the seat limit: refused with a way to buy seats, then allowed once a seat is added.

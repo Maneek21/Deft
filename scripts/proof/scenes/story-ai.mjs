@@ -8,14 +8,14 @@
 // clients are scripted either way and are labelled so in the report.
 import path from 'node:path';
 import { personaContext, closeWithVideo, say, typeSlow, pause } from '../lib/record.mjs';
-import { Session } from '../lib/api.mjs';
+import { Session, sharedSession } from '../lib/api.mjs';
 import { McpClient } from '../lib/mcp.mjs';
 import { people } from '../people.mjs';
 
 const REAL_AI = process.env.PROOF_REAL_AI === '1';
 const expectText = (page, text, timeout = 20_000) => page.getByText(text, { exact: false }).first().waitFor({ state: 'visible', timeout });
 const composer = (page) => page.locator('.deft-composer-editor').last();
-const api = (state, base, key) => new Session(base, { ...people[key], password: state.password }, state.sessions[key]);
+const api = (state, base, key) => sharedSession(state, base, key, people[key]);
 const has = (json, needle) => JSON.stringify(json ?? '').includes(needle);
 const listOf = (j) => (Array.isArray(j) ? j : j?.messages ?? j?.data ?? j?.items ?? j?.tasks ?? []);
 
@@ -29,21 +29,39 @@ async function until(read, ok, { tries = 20, waitMs = 3000, what = 'condition' }
 }
 
 // Ask Defty in a channel with a real @-mention, then wait for Defty's finished reply (read back through the API).
+// Defty may answer in the channel or in a thread on the question; when it is a thread, the thread is opened for the shot.
 export async function askDefty({ page, state, base, asker, spaceId, question }) {
   const t0 = Date.now();
   const box = composer(page);
-  await typeSlow(box, '@Def');
+  await box.click();
+  await typeSlow(box, '@Defty');
   const option = page.getByRole('option', { name: /Defty/i }).first();
-  if (await option.isVisible({ timeout: 4000 }).catch(() => false)) await option.click();
-  else await page.keyboard.press('Enter');
+  if (!(await option.waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false))) throw new Error('the mention list did not offer Defty');
+  await option.click();
   await box.pressSequentially(` ${question}`, { delay: 14 });
   await page.keyboard.press('Enter');
   const reader = api(state, base, asker);
-  const reply = await until(() => reader.get(`/api/messages/${spaceId}?limit=20`), (j) => listOf(j).some((m) => m.user_id === state.ids.defty
-    && Date.parse(m.created_at) >= t0 - 2000 && (m.content ?? '').replace(/<[^>]+>/g, '').trim().length > 40 && !m.metadata?.streaming),
-  { tries: 60, waitMs: 4000, what: 'Defty reply' });
+  const me = state.sessions[asker]?.userId;
+  const needle = question.slice(0, 30);
+  const plain = (m) => (m?.content ?? '').replace(/<[^>]+>/g, '').trim();
+  const asked = await until(() => reader.get(`/api/messages/${spaceId}?limit=20`), (j) => listOf(j).some((m) => m.user_id === me && plain(m).includes(needle)), { tries: 10, waitMs: 1500, what: 'the question in the channel' });
+  const q = listOf(asked).filter((m) => m.user_id === me && plain(m).includes(needle)).pop();
+  if (!/data-type="mention"|<@|data-id=/.test(q.content ?? '') && !(q.mentions ?? []).length) console.log('note: question stored without a mention marker');
+  const done = (m) => m.user_id === state.ids.defty && Date.parse(m.created_at) >= t0 - 2000 && plain(m).length > 40 && !m.metadata?.streaming;
+  let found = null;
+  await until(async () => {
+    const top = listOf(await reader.get(`/api/messages/${spaceId}?limit=20`)).find(done);
+    if (top) { found = { reply: top, thread: false }; return true; }
+    const th = await reader.get(`/api/messages/${q.id}/thread`).catch(() => null);
+    const r = (th?.replies ?? []).find(done);
+    if (r) { found = { reply: r, thread: true }; return true; }
+    return false;
+  }, (v) => v === true && found !== null, { tries: 60, waitMs: 4000, what: 'Defty reply' });
+  if (found.thread) {
+    await page.locator(`[data-message-id="${q.id}"]`).getByText(/thread repl/i).first().click().catch(() => {});
+  }
   await pause(2500); // let the streamed text settle on screen
-  return listOf(reply).filter((m) => m.user_id === state.ids.defty).pop();
+  return found.reply;
 }
 
 // The id of the first paragraph or heading block in a document's content JSON.
@@ -76,7 +94,7 @@ export const scenes = {
       await nadia.page.goto(`/chat?space=${launch}`);
       await say(nadia.page, 'Nadia asks Defty to turn the plan into tasks');
       await askDefty({ page: nadia.page, state, base, asker: 'nadia', spaceId: launch,
-        question: 'read the "Beacon 2.0 launch plan" doc and create one task per owner line in the Beacon 2.0 launch project, assigned to that owner, due Thursday.' });
+        question: 'read the "Beacon 2.0 launch plan" doc and create one task per owner line in the Beacon 2.0 launch project, assigned to that owner, due Tuesday.' });
       // Defty may create the tasks or ask first (an approval card): either is the product working.
       const card = nadia.page.getByRole('button', { name: /^(Approve|Accept)/i }).last();
       if (await card.isVisible({ timeout: 5000 }).catch(() => false)) {
@@ -136,7 +154,7 @@ export const scenes = {
     await rec.prove(['agents.request_approval', 'approvals.queue'], 'Forge asks a person before acting', async () => {
       const r = await mcp.call('request_human_approval', { caller_employee_slug: forge.slug, action: 'send_message',
         summary: 'Post the queue-growth alert rollout note in #beacon-2-launch',
-        params: { target: { space_id: state.ids.spaces.launch }, content: 'Queue-growth alerting is live in staging. It pages on-call after 5 minutes of growth. Production on Thursday with the launch.' } });
+        params: { target: { space_id: state.ids.spaces.launch }, content: 'Queue-growth alerting is live in staging. It pages on-call after 5 minutes of growth. Production on Wednesday with the launch.' } });
       approvalAsked = true;
       return JSON.stringify(r).slice(0, 200);
     });

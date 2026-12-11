@@ -36,7 +36,7 @@ export const scenes = {
       await nadia.page.goto(`/chat?space=${state.ids.spaces.launch}`);
       await say(nadia.page, 'Day 9. Nadia asks Defty for the go/no-go picture');
       await askDefty({ page: nadia.page, state, base, asker: 'nadia', spaceId: state.ids.spaces.launch,
-        question: 'give me a short go/no-go brief for Thursday\'s launch: open P0 and P1 tasks with owners, anything blocked, and your call.' });
+        question: 'give me a short go/no-go brief for Wednesday\'s launch: open P0 and P1 tasks with owners, anything blocked, and your call.' });
       await rec.shot(nadia.page, { name: 'defty-go-no-go', ids: ['defty.brief'], persona: 'nadia', caption: 'A go/no-go brief from Defty' });
     }, { page: nadia.page });
     await closeWithVideo(rec, nadia, { name: 'defty-go-no-go', ids: ['defty.brief'], persona: 'nadia', caption: 'Go/no-go with Defty' });

@@ -3,6 +3,7 @@
 // report maps these keys to the feature map's rows.
 import { personaContext, closeWithVideo, say, typeSlow, pause } from '../lib/record.mjs';
 import { nextWindowCode } from '../lib/totp.mjs';
+import { noteCodeUsed } from '../lib/api.mjs';
 import { McpClient } from '../lib/mcp.mjs';
 import { people } from '../people.mjs';
 import path from 'node:path';
@@ -46,6 +47,7 @@ export const scenes = {
       await rec.shot(page, { name: 'wrong-code-refused', ids: ['auth.two_step'], persona: 'nadia', caption: 'A wrong code is refused' });
       await codeBox.fill('');
       await typeSlow(codeBox, await nextWindowCode(state.sessions.nadia.otp)); // never a code used a moment ago
+      noteCodeUsed(people.nadia.email);
       await page.getByRole('button', { name: /verify|continue|sign in/i }).first().click();
       await page.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 20_000 });
       await say(page, 'In. The dashboard shows the morning\'s work');

@@ -5,12 +5,12 @@
 // Day 8: the Contacts app: a customer record, a follow-up task linked to it, quick find.
 // Day 10: the retro: a wiki page, the plan exported to Word, the contractor offboarded.
 import { personaContext, closeWithVideo, say, typeSlow, pause } from '../lib/record.mjs';
-import { Session } from '../lib/api.mjs';
+import { Session, sharedSession } from '../lib/api.mjs';
 import { people } from '../people.mjs';
 import { readFile } from 'node:fs/promises';
 
 const expectText = (page, text, timeout = 20_000) => page.getByText(text, { exact: false }).first().waitFor({ state: 'visible', timeout });
-const api = (state, base, key) => new Session(base, { ...people[key], password: state.password }, state.sessions[key]);
+const api = (state, base, key) => sharedSession(state, base, key, people[key]);
 const has = (json, needle) => JSON.stringify(json ?? '').includes(needle);
 const editor = (page) => page.locator('.ProseMirror[contenteditable="true"]').first();
 
@@ -64,7 +64,7 @@ export const scenes = {
       await editor(page).click();
       await page.keyboard.type('# Goal', { delay: 15 });
       await page.keyboard.press('Enter');
-      await page.keyboard.type('Ship multi-region checks, status pages and alert rules to every customer on Thursday.', { delay: 12 });
+      await page.keyboard.type('Ship multi-region checks, status pages and alert rules to every customer on Wednesday.', { delay: 12 });
       await page.keyboard.press('Enter');
       await page.keyboard.type('# Owners', { delay: 15 });
       await page.keyboard.press('Enter');
