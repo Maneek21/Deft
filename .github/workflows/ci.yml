@@ -13,8 +13,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
+  # Evidence pull requests (head branch `evidence/...` or `...-evidence`) carry
+  # screenshots and videos for another pull request. They are never merged, and
+  # the pull request they prove runs this workflow in full, so every job here is
+  # skipped for them. Jobs that only run after a skipped job are skipped by
+  # GitHub on their own; jobs that use `!cancelled()` or `always()` repeat the
+  # check. The head branch is part of the event, so a later push cannot change it.
   check-app-boundary:
     name: Check App Boundary
+    if: ${{ !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,6 +46,7 @@ jobs:
 
   release-scope:
     name: Release Scope
+    if: ${{ !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
     runs-on: ubuntu-latest
     outputs:
       release_scope: ${{ steps.scope.outputs.scope }}
@@ -56,13 +64,20 @@ jobs:
   # filters), so every required check name still reports on every pull request.
   # Anything that is not provably docs-only runs everything. Only pull requests
   # can be docs-only; pushes, tags and manual runs always run everything.
+  # It also says whether a pull request touches the paths the PDF viewer corpus
+  # and the Sheets-off API run read (pdf_viewer, sheets_off). Those two jobs
+  # are not required checks; they run unless the output is exactly 'false',
+  # and always run on pushes to master.
   changes:
     name: Changed Paths
+    if: ${{ !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      pdf_viewer: ${{ steps.optional.outputs.pdf_viewer }}
+      sheets_off: ${{ steps.optional.outputs.sheets_off }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -110,6 +125,75 @@ jobs:
             *) echo "unexpected classifier output" >&2; exit 1 ;;
           esac
           echo "docs_only=$result" >> "$GITHUB_OUTPUT"
+      - name: Classify paths for the PDF viewer corpus and the Sheets-off run
+        id: optional
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # Pushes, tags, manual runs and anything that is not the usual
+          # two-parent merge commit run both jobs.
+          if [ "$EVENT_NAME" != "pull_request" ] || [ "$(git rev-list --parents -n 1 HEAD | wc -w)" != 3 ]; then
+            echo "pdf_viewer=true" >> "$GITHUB_OUTPUT"
+            echo "sheets_off=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Same path list as the docs-only step: every changed path, both
+          # sides of a rename, NUL-separated and only ever read by jq as data.
+          git diff --name-only --no-renames -z HEAD^1 HEAD | tr '\0' '\n' > "$RUNNER_TEMP/changed-paths.txt"
+          # true when any changed path starts with one of the prefixes, or when
+          # the list is empty (nothing to prove, so run).
+          touches() {
+            jq -Rn --argjson prefixes "$1" '
+              [inputs] as $paths
+              | ($paths | length) == 0 or any($paths[];
+                  . as $f | $prefixes | any(. as $p | $f | startswith($p)))
+            ' < "$RUNNER_TEMP/changed-paths.txt"
+          }
+          # PDF viewer corpus: the viewer, its generator and tests, the page
+          # and components the frame test bundles (/f/[fileId], drive
+          # components, auth context, drive file helpers), the page styles,
+          # next.config.ts (the app's CSP comes from it), the mounted-test
+          # helpers, the corpus fixtures, and the dependency and workflow files.
+          pdf="$(touches '[
+            "apps/web/scripts/pdf-viewer/",
+            "apps/web/src/lib/pdf-viewer",
+            "apps/web/src/app/(app)/f/",
+            "apps/web/src/components/drive/",
+            "apps/web/src/lib/auth-context",
+            "apps/web/src/lib/drive-files",
+            "apps/web/src/app/globals.css",
+            "apps/web/next.config.ts",
+            "apps/web/test/mounted/",
+            "apps/web/test/fixtures/pdf-corpus/",
+            "apps/web/package.json",
+            "package.json",
+            "pnpm-lock.yaml",
+            "pnpm-workspace.yaml",
+            ".github/workflows/ci.yml"
+          ]')"
+          # Sheets-off run: the API, the shared packages, the seeded bundles
+          # and the dependency and workflow files. Skipped only when none of
+          # them changed (for example a web-only change).
+          sheets="$(touches '[
+            "apps/api/",
+            "packages/",
+            "modules/",
+            "prompts/",
+            "integrations/",
+            "package.json",
+            "pnpm-lock.yaml",
+            "pnpm-workspace.yaml",
+            ".github/workflows/ci.yml"
+          ]')"
+          for value in "$pdf" "$sheets"; do
+            case "$value" in
+              true|false) ;;
+              *) echo "unexpected classifier output" >&2; exit 1 ;;
+            esac
+          done
+          echo "pdf_viewer=$pdf" >> "$GITHUB_OUTPUT"
+          echo "sheets_off=$sheets" >> "$GITHUB_OUTPUT"
 
   typecheck:
     name: Type Check
@@ -123,8 +207,9 @@ jobs:
     # docs_only is empty, so this job still runs and fails on the next step.
     # A failed cheap prerequisite (boundary check, release scope) is forwarded
     # here even for a docs-only pull request.
+    # Evidence heads skip it, with every cheap gate (see the note at the top).
     if: >-
-      ${{ !cancelled() && (
+      ${{ !cancelled() && !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) && (
         needs.changes.outputs.docs_only != 'true' ||
         needs.release-scope.result != 'success' ||
         needs.check-app-boundary.result != 'success') }}
@@ -434,10 +519,16 @@ jobs:
     # guard, the corpus against pinned pdf.js in Node, and the corpus in the real frame under
     # the app's CSP in each engine. The viewer is on by default; DEFT_PDF_VIEWER_ENABLED=false
     # switches it off.
+    # Runs unless the pull request is docs-only, is an evidence head, or
+    # provably touches none of the viewer's paths (pdf_viewer is exactly
+    # 'false'). If the classifier failed the output is empty, so it runs.
     name: PDF viewer corpus (${{ matrix.browser }})
     runs-on: ubuntu-24.04
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: >-
+      ${{ !cancelled() && !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) &&
+        needs.changes.outputs.docs_only != 'true' &&
+        needs.changes.outputs.pdf_viewer != 'false' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -608,7 +699,10 @@ jobs:
     name: Test API (Sheets off)
     runs-on: ubuntu-latest
     needs: [release-scope, check-app-boundary, changes]
-    if: needs.changes.outputs.docs_only != 'true'
+    # Skipped for docs-only pull requests and for pull requests that touch none
+    # of the API, package, seed, dependency or workflow paths (sheets_off is
+    # exactly 'false'); the Test API roll-up accepts both.
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.sheets_off != 'false'
     timeout-minutes: 30
     services:
       postgres:
@@ -686,7 +780,7 @@ jobs:
     name: Test API
     runs-on: ubuntu-latest
     needs: [test-shard, test-sheets-off, changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
     steps:
       - name: Require every API test shard
         # Shards may be skipped only when the classifier succeeded and found a
@@ -700,11 +794,14 @@ jobs:
           echo "API test shards finished with: ${{ needs.test-shard.result }}" >&2
           exit 1
       - name: Require the Sheets-off run
+        # It may be skipped only when the classifier succeeded and found a
+        # docs-only pull request or one that touches none of its paths.
         if: >-
           needs.test-sheets-off.result != 'success' &&
           !(needs.test-sheets-off.result == 'skipped' &&
             needs.changes.result == 'success' &&
-            needs.changes.outputs.docs_only == 'true')
+            (needs.changes.outputs.docs_only == 'true' ||
+             needs.changes.outputs.sheets_off == 'false'))
         run: |
           echo "The Sheets-off API tests finished with: ${{ needs.test-sheets-off.result }}" >&2
           exit 1
