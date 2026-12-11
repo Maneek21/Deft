@@ -220,9 +220,9 @@ export async function alertMessageText(
 ): Promise<string> {
   const { mentionPreviewStarts, mentionPreviewTexts } = await import('./mention-preview-text.js');
   const plain = withoutMarkdown(toPlainText(nativeMentionChipsToTokens(content)));
-  const [whole = ''] = await mentionPreviewTexts(reader, [plain], resolve);
+  const whole = (await mentionPreviewTexts(reader, [plain], resolve))[0] ?? '';
   if (Array.from(whole).length <= PUSH_PREVIEW_MAX_CHARS) return whole;
-  const [start = ''] = await mentionPreviewStarts(reader, [plain], PUSH_PREVIEW_MAX_CHARS - 1, resolve);
+  const start = (await mentionPreviewStarts(reader, [plain], PUSH_PREVIEW_MAX_CHARS - 1, resolve))[0] ?? '';
   return `${start.trimEnd()}…`;
 }
 
