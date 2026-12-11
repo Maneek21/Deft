@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 import { Recorder } from './lib/record.mjs';
 import { Session } from './lib/api.mjs';
 import { PASSWORD, people, AVATAR_LICENCE } from './people.mjs';
+import { usage as aiUsage } from './lib/ai-usage.mjs';
 import * as critical from './scenes/critical.mjs';
 import * as talk from './scenes/story-talk.mjs';
 import * as work from './scenes/story-work.mjs';
@@ -57,11 +58,23 @@ for (const id of offOnHosted) rec.off(id, 'switched off in the hosted 168 settin
 // A stray promise rejection in a scene is a failed step, never the end of the whole run.
 process.on('unhandledRejection', (e) => { console.log(`unhandled in ${rec.scene}: ${String(e?.message ?? e).slice(0, 300)}`); });
 
+const AI_CEILING = Number(process.env.PROOF_AI_CEILING_USD || 10);
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
 try {
   for (const name of wanted) {
     const scene = allScenes[name];
     if (!scene) { console.log(`unknown scene ${name}`); continue; }
+    // Our own stop on model spend: once the running estimate passes the ceiling, the remaining AI scenes are skipped.
+    if (process.env.PROOF_REAL_AI === '1' && name.startsWith('ai')) {
+      let est = null;
+      try { est = aiUsage().total_estimate_usd; } catch (e) { console.log(`usage not read before ${name}: ${String(e.message).slice(0, 120)}`); }
+      console.log(`model spend estimate before ${name}: US$${est ?? '?'} (ceiling US$${AI_CEILING})`);
+      if (est !== null && est > AI_CEILING) {
+        rec.scene = name;
+        rec.untestable([`scene.${name}`], `skipped: ceiling (estimate US$${est} passed US$${AI_CEILING})`);
+        continue;
+      }
+    }
     try {
       await scene({ rec, browser, base: BASE, state, out: OUT });
     } catch (e) {

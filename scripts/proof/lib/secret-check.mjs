@@ -64,7 +64,12 @@ if (state) {
 }
 
 // 4. The model provider key, when the run had one (passed in the environment, never written to disk).
-add('model key', process.env.PROOF_MODEL_KEY || null);
+const modelKey = (process.env.PROOF_MODEL_KEY || '').trim();
+if (modelKey) {
+  add('model key', modelKey);
+  // A cut-off copy counts too: the key's first 20 and last 16 characters.
+  if (modelKey.length >= 32) { add('model key (start)', modelKey.slice(0, 20)); add('model key (end)', modelKey.slice(-16)); }
+}
 
 // A JWT can appear in parts: also look for each one's signature part.
 for (const [v, label] of [...secrets]) {

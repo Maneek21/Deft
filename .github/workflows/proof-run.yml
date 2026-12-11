@@ -190,21 +190,13 @@ jobs:
           PROOF_BUILD: ${{ steps.opts.outputs.image_tag }}
           PROOF_BASE_KIND: hosted-settings
           PROOF_SEAT_STATE: ${{ env.PRIVATE }}/seat-state.json
+          PROOF_AI_CEILING_USD: '10'
+        timeout-minutes: 40
         run: node run.mjs --base "$BASE" --out "$OUT" --state "$PRIVATE/state.json" --scenes "${{ steps.opts.outputs.scenes }}"
-      - name: AI usage (model runs only)
+      - name: AI usage (model runs only; estimate at list price, not the bill)
         if: always() && steps.opts.outputs.real_ai == 'true'
-        env:
-          OPENAI_KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
-        run: |
-          set -uo pipefail
-          # 1. Token counts the provider returned, as the app stored them on each model turn.
-          PGPASSWORD=postgres psql -h localhost -U postgres -d deft_proof -tAq -c "SELECT coalesce(json_agg(t), '[]') FROM (SELECT metadata->>'model' AS model, count(*) AS turns, sum((metadata->>'tokens_in')::bigint) AS tokens_in, sum((metadata->>'tokens_out')::bigint) AS tokens_out FROM messages WHERE metadata ? 'tokens_in' GROUP BY 1) t" > "$PRIVATE/turns.json" || echo '[]' > "$PRIVATE/turns.json"
-          # 2. The provider's own cost record for today (needs an organization-level key; only the status and the total are kept).
-          day=$(date -u -d "$(date -u +%F)" +%s)
-          code=$(curl -s -o "$PRIVATE/costs.json" -w '%{http_code}' -H "Authorization: Bearer ${OPENAI_KEY}" "https://api.openai.com/v1/organization/costs?start_time=${day}&limit=2" || echo 000)
-          total=null; [ "$code" = "200" ] && total=$(jq '[.data[]?.results[]?.amount.value // 0] | add // 0' "$PRIVATE/costs.json" 2>/dev/null || echo null)
-          jq -n --argjson turns "$(cat "$PRIVATE/turns.json")" --arg code "$code" --argjson total "${total:-null}" --arg day "$(date -u +%F)" \
-            '{stored_model_turns: $turns, provider_costs_api: {http_status: $code, usd_today: $total, day: $day}}' | tee "$OUT/ai-usage.json"
+        working-directory: scripts/proof
+        run: node lib/ai-usage.mjs "$OUT/ai-usage.json"
       - name: Videos to mp4
         if: always()
         run: |
