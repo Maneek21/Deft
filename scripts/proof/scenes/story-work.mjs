@@ -98,6 +98,27 @@ export const scenes = {
       await rec.shot(page, { name: 'template-picker', ids: ['tasks.templates'], persona: 'nadia', caption: 'Starting from a template' });
       await page.keyboard.press('Escape');
     }, { page });
+    // The shortcut list (Shift+?) offers C for a new task. Try it the way a person would: page loaded, nothing focused.
+    await rec.prove(['tasks.shortcut_create'], 'C opens a new task from the keyboard', async () => {
+      await page.goto(`/tasks?project=${state.ids.projects.cs}`);
+      await page.getByRole('button', { name: /New task/ }).first().waitFor({ timeout: 15_000 });
+      await page.keyboard.press('Shift+?');
+      const listed = await page.getByText('Create new task').first().waitFor({ timeout: 5000 }).then(() => true, () => false);
+      if (listed) await rec.shot(page, { name: 'shortcut-help', ids: ['tasks.shortcut_create'], persona: 'nadia', caption: 'Keyboard shortcuts' });
+      await page.keyboard.press('Escape');
+      await page.locator('h1').first().click({ timeout: 3000 }).catch(() => {}); // empty space, not a control
+      await page.evaluate(() => { const a = document.activeElement; if (a && a !== document.body && a instanceof HTMLElement) a.blur(); });
+      const focused = await page.evaluate(() => document.activeElement?.tagName ?? 'none');
+      await page.keyboard.press('c');
+      const opened = await page.getByText('+ from template').first().waitFor({ timeout: 8000 }).then(() => true, () => false);
+      if (!opened) {
+        await rec.shot(page, { name: 'shortcut-c-nothing', ids: ['tasks.shortcut_create'], persona: 'nadia', caption: 'After pressing C' });
+        throw new Error(`no quick create after C (listed in help: ${listed}, focus: ${focused})`);
+      }
+      await rec.shot(page, { name: 'shortcut-c-quick-create', ids: ['tasks.shortcut_create'], persona: 'nadia', caption: 'A new task from the keyboard' });
+      await page.keyboard.press('Escape');
+      return `listed in help: ${listed}, focus: ${focused}`;
+    }, { page });
     await closeWithVideo(rec, nadia, { name: 'launch-plan', ids: ['docs.create', 'docs.mention'], persona: 'nadia', caption: 'Writing the launch plan' });
   },
 

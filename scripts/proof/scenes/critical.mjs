@@ -281,7 +281,7 @@ export const scenes = {
         await rec.shot(ctx.page, { name: 'defty-answer', ids: ['defty.mention_reply'], persona: 'kai', caption: 'Defty answers from live workspace data' });
       }, { page: ctx.page });
     } else {
-      rec.untestable(['defty.mention_reply', 'ai.real'], 'real-model turns run only on manual dispatch with the model key');
+      rec.untestable(['defty.mention_reply', 'ai.real'], 'needs the model: covered in the full story runs');
     }
     await closeWithVideo(rec, ctx, { name: 'agent-and-defty', ids: ['agents.in_chat', 'defty.mention_reply'], persona: 'kai', caption: 'Agents in the channel' });
   },

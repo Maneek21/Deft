@@ -314,10 +314,17 @@ export const scenes = {
     await rec.prove(['reminders.fire', 'inbox.all'], 'a reminder fires into the inbox', async () => {
       // A fired reminder is an Updates item in the inbox (kind "system"), not a "needs you" one.
       await until(() => kaiApi.get('/api/inbox?kind=system'), (j) => has(j, 'EU-west probe dashboard'), { tries: 30, waitMs: 5000, what: 'reminder in the inbox' });
+      // What Kai sees when it fires: the default inbox and its count, then the Updates view.
+      const countDefault = await kaiApi.get('/api/inbox?count_only=1').catch(() => null);
+      const inDefaultApi = has(await kaiApi.get('/api/inbox').catch(() => ({})), 'EU-west probe dashboard');
       await kai.page.goto('/inbox');
+      await kai.page.waitForLoadState('networkidle').catch(() => {});
+      const inDefaultView = await kai.page.getByText('EU-west probe dashboard').first().isVisible().catch(() => false);
+      await rec.shot(kai.page, { name: 'reminder-default-inbox', ids: ['reminders.fire'], persona: 'kai', caption: 'The inbox when a reminder fires' });
       await kai.page.getByRole('button', { name: /Updates/ }).first().click().catch(() => {});
       await expectText(kai.page, 'EU-west probe dashboard');
       await rec.shot(kai.page, { name: 'reminder-fired', ids: ['reminders.fire'], persona: 'kai', caption: 'A reminder, on time' });
+      return `default inbox api: ${inDefaultApi}, default view: ${inDefaultView}, badge count: ${JSON.stringify(countDefault)}`;
     }, { page: kai.page });
 
     await closeWithVideo(rec, jonah, { name: 'schedule-send', ids: ['chat.schedule_send'], persona: 'jonah', caption: 'Scheduling a message' });
