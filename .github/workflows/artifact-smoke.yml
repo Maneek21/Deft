@@ -35,6 +35,10 @@ concurrency:
 jobs:
   round-trip:
     name: Artifact upload and download
+    # Skipped for evidence pull requests (head branch `evidence/...` or
+    # `...-evidence` in this repository): they are never merged, and CI's
+    # required Type Check fails for them.
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
     runs-on: ubuntu-latest
     steps:
       - name: Create representative evidence and archive
