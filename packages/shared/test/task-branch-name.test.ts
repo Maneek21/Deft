@@ -14,8 +14,9 @@ test('accents become their plain letters; anything else outside a-z and 0-9 is a
   assert.equal(taskBranchName('REF', 1, 'Café menü für Zoë'), 'REF-1-cafe-menu-fur-zoe');
   assert.equal(taskBranchName('REF', 2, 'snake_case and dots.v2/path\\x'), 'REF-2-snake-case-and-dots-v2-path-x');
   assert.equal(taskBranchName('REF', 3, 'Ship 2.0 🚀 now'), 'REF-3-ship-2-0-now');
-  assert.equal(taskBranchName('REF', 4, 'ß straße Æon øre Łódź Œuvre þing đak'), 'REF-4-ss-strasse-aeon-ore-lodz-oeuvre-thing-dak',
+  assert.equal(taskBranchName('REF', 4, 'ß straße Æon øre Łódź Œuvre þing'), 'REF-4-ss-strasse-aeon-ore-lodz-oeuvre-thing',
     'letters with no accent to strip still become plain letters, not word breaks');
+  assert.equal(taskBranchName('REF', 5, 'Đak ðe ẞ'), 'REF-5-dak-de-ss');
 });
 
 test('a title with nothing to keep gives the task key alone', () => {
@@ -26,7 +27,7 @@ test('a title with nothing to keep gives the task key alone', () => {
 
 test('a long title is cut at a word boundary; one very long word is cut to the limit', () => {
   const name = taskBranchName('REF', 4, 'Move every invoice template into the new shared document store for finance');
-  const slug = name.slice('REF-4-'.length);
+  const slug = name!.slice('REF-4-'.length);
   assert.ok(slug.length <= TASK_BRANCH_SLUG_MAX, slug);
   assert.equal(slug, 'move-every-invoice-template-into-the-new');
   assert.ok(!slug.endsWith('-'));
@@ -49,8 +50,8 @@ test('a branch name holds only characters git allows in a branch, and never ".."
   const titles = ['Fix ../../etc', 'a..b', 'end.', 'x@{1}', 'lock.lock', 'tab\there', 'nul\u0000byte', 'ctl\u007fdel'];
   for (const title of titles) {
     const name = taskBranchName('REF', 6, title);
-    assert.match(name, /^[A-Za-z0-9-]+$/, `${JSON.stringify(title)} gave ${name}`);
-    assert.ok(!name.endsWith('-'));
+    assert.match(name!, /^[A-Za-z0-9-]+$/, `${JSON.stringify(title)} gave ${name}`);
+    assert.ok(!name!.endsWith('-'));
   }
 });
 
