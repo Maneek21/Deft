@@ -9,6 +9,7 @@ import { env } from './env.js';
 import { OrgMembershipError, requireActiveOrgMembership } from './org-membership.js';
 import { roleMustHaveSecondStep, SecondStepRequiredError, secondStepPolicy, sessionMeetsSecondStep } from './two-step-policy.js';
 import { isProtectedMembership, linkMakerStillCounts } from './membership-guard.js';
+import { canSignIn } from './account-sign-in.js';
 
 const claimsSchema = z.object({
   id: z.string().min(1).max(256), email: z.string(), org_id: z.string().min(1).max(256),
@@ -58,7 +59,8 @@ export async function createWebSession(identity: Identity, expectedPasswordHash?
     // Serialize issuance with password reset/change so an old-password login
     // cannot create a family after that change has revoked earlier families.
     const [user] = await tx.select().from(users).where(eq(users.id, identity.id)).for('share');
-    if (!user || (expectedPasswordHash !== undefined && user.password_hash !== expectedPasswordHash)) throw new WebCredentialsChangedError('Credentials changed; sign in again');
+    // Only a person's account holds a session (lib/account-sign-in.ts).
+    if (!user || !canSignIn(user.kind) || (expectedPasswordHash !== undefined && user.password_hash !== expectedPasswordHash)) throw new WebCredentialsChangedError('Credentials changed; sign in again');
     const [membership] = await tx.select({ id: orgMembers.id, role: orgMembers.role }).from(orgMembers).where(and(eq(orgMembers.org_id, identity.org_id), eq(orgMembers.user_id, identity.id), eq(orgMembers.is_active, true))).for('share');
     if (!membership) throw new OrgMembershipError('User is not an active member of this organization');
     const policy = await secondStepPolicy(tx, identity.id, membership.role);
@@ -103,6 +105,12 @@ export async function rotateWebSession(token: string) {
       await tx.update(webSessions).set({ revoked_at: new Date() }).where(eq(webSessions.id, session.id));
       return null;
     }
+    // An account that is no longer a person's keeps no session: revoked, not rotated.
+    const [account] = await tx.select({ kind: users.kind }).from(users).where(eq(users.id, payload.id)).limit(1);
+    if (!account || !canSignIn(account.kind)) {
+      await tx.update(webSessions).set({ revoked_at: new Date() }).where(eq(webSessions.id, session.id));
+      return null;
+    }
     // Keep this check on the connection holding the session lock: readers can
     // occupy every other ordinary-pool slot while waiting for that same row.
     const [membership] = await tx.select({ id: orgMembers.id, role: orgMembers.role }).from(orgMembers).where(and(eq(orgMembers.org_id, payload.org_id), eq(orgMembers.user_id, payload.id), eq(orgMembers.is_active, true))).limit(1);
@@ -143,7 +151,8 @@ export const OPERATOR_RECOVERY_ISSUER = 'operator';
 export async function changeWebPassword(userId: string, passwordHash: string, authority: PasswordChangeAuthority) {
   const sessions = await db.transaction(async (tx) => {
     const [user] = await tx.select().from(users).where(eq(users.id, userId)).for('update');
-    if (!user) throw new WebCredentialsChangedError('Credentials changed');
+    // Only a person's account takes a password (lib/account-sign-in.ts).
+    if (!user || !canSignIn(user.kind)) throw new WebCredentialsChangedError('Credentials changed');
     if ('resetToken' in authority) {
       if (user.password_version !== authority.passwordVersion) throw new WebCredentialsChangedError('Reset link superseded');
       const [membership] = await tx.select({ id: orgMembers.id, role: orgMembers.role }).from(orgMembers).where(and(eq(orgMembers.org_id, authority.orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true))).for('share');

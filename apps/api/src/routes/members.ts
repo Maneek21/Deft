@@ -52,6 +52,7 @@ import { canHoldDocumentAccessSql } from '../lib/document-access.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
+import { canSignIn, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import {
   authorizeMembershipOperation, checkMembershipOperation, isProtectedMembership, lockMembership, MembershipGuardError, recordMembershipChange, recordPrivilege,
@@ -1376,6 +1377,10 @@ memberRoutes.post('/invite', async (c) => {
     }
 
     const { email, role } = parsed.data;
+    // Defty's email is reserved for Defty, in any letter case.
+    if (isReservedAccountEmail(email)) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    }
 
     // The seat check and the membership write share one transaction (and, on
     // a hosted cell, one seat lock), so two invites cannot both take the last seat.
@@ -1387,14 +1392,16 @@ memberRoutes.post('/invite', async (c) => {
       // locks. Membership row before the seat lock.
       const [byEmail] = await tx.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
       const locked = byEmail ? await lockMembership(tx, { orgId: currentUser.org_id, targetUserId: byEmail.id }) : null;
+      // An agent or system account is never invited: it never takes a password.
+      if (locked?.account && !canSignIn(locked.account.kind)) return { notAPerson: true as const };
       if (locked?.membership?.is_active) return { alreadyMember: true as const };
       const refusal = await authorizeMembershipOperation(tx, {
         orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked: { protected: locked?.protected ?? false }, resultingRole: role,
       });
       if (refusal) return { guardRefusal: refusal };
 
-      // A guest, or an existing non-human account, takes no seat.
-      if (role !== 'guest' && (!locked?.account || locked.account.kind === 'human')) {
+      // A guest takes no seat.
+      if (role !== 'guest') {
         const seat = await reserveSeat(tx, currentUser.org_id);
         if (!seat.ok) return { seatRefusal: seat };
       }
@@ -1459,6 +1466,9 @@ memberRoutes.post('/invite', async (c) => {
       return { userId, inviteToken, expiresAtDate };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
+    if ('notAPerson' in added) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    }
     if ('alreadyMember' in added) {
       return c.json({ error: 'User is already a member', code: 'ALREADY_MEMBER' }, 409);
     }
@@ -1537,7 +1547,7 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
         .for('update');
       if (!invite) return { failure: 'NOT_FOUND' as const };
       if (invite.accepted_at) return { failure: 'INVITE_ACCEPTED' as const };
-      if (!locked.account || !locked.membership) return { failure: 'INVITE_INVALID' as const };
+      if (!locked.account || !canSignIn(locked.account.kind) || !locked.membership) return { failure: 'INVITE_INVALID' as const };
       const refusal = await authorizeMembershipOperation(tx, {
         orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, resultingRole: locked.membership.role,
       });
@@ -1667,7 +1677,8 @@ memberRoutes.post('/:id/recovery-url', async (c) => {
     // there. It never removes two-step verification: a code is still needed.
     const made = await db.transaction(async (tx) => {
       const locked = await lockMembership(tx, { orgId: currentUser.org_id, targetUserId: memberId });
-      if (!locked.account || !locked.membership?.is_active) return { failure: 'NOT_FOUND' as const };
+      // An agent or system account never gets one: the answer an unknown member gets.
+      if (!locked.account || !canSignIn(locked.account.kind) || !locked.membership?.is_active) return { failure: 'NOT_FOUND' as const };
       const refusal = await authorizeMembershipOperation(tx, { orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked });
       if (refusal) return { failure: 'GUARD' as const, error: refusal };
       return {
