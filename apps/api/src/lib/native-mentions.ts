@@ -1,6 +1,6 @@
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import {
   NativeMentionKindSchema, NativeMentionRefsSchema, NativeMentionSourceSchema, ResourceOpaqueIdSchema, extractNativeMentions,
@@ -269,6 +269,8 @@ export async function publishNativeMentions(
     const reconciled = await reconcileWithin(tx, ctx.orgId, source);
     if (!reconciled) throw new NativeMentionError('NOT_FOUND', 'Source not found', 404);
     const { state, refs } = reconciled;
+    // 168 M1: an edit that keeps a person's tag refreshes the text their notice shows (before "unchanged" returns).
+    if (source.kind === 'message') await refreshMessageMentionText(tx, ctx.orgId, state.id, current.content);
     const mentionedIds = refs.filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id);
     const currentIds = mentionedIds.filter(id => id !== ctx.userId);
     const oldIds = state.published_person_ids;
@@ -315,6 +317,32 @@ export async function publishNativeMentions(
   });
 }
 
+/**
+ * A chat mention stores the message's text with the notice (storedMessagePreview, at delivery). When the author
+ * edits the message, each person still tagged in it (current_refs, just reconciled in this transaction) has the
+ * stored text of their delivered notices rewritten to the edited message: their attention item and their
+ * notification. Someone the edit untagged keeps what they were sent and never gets the new text; an agent's passive
+ * feed (no notification, no text) is left alone; an unchanged text writes nothing. Called from publication, which
+ * runs only for the content's current version (a superseded job ends on its revision conflict first).
+ */
+async function refreshMessageMentionText(tx: CoreDatabaseTransaction, orgId: string, stateId: string, content: string) {
+  const body = storedMessagePreview(content) || null;
+  const stillTagged = sql`nd.org_id = ${orgId} AND nd.source_state_id = ${stateId} AND nd.status = 'delivered'
+    AND nr.id = nd.source_state_id AND nr.org_id = nd.org_id
+    AND nr.current_refs @> jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', nd.recipient_user_id::text))`;
+  await tx.execute(sql`UPDATE notifications n SET body = ${body}
+    FROM native_mention_deliveries nd, native_reference_states nr
+    WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
+      AND n.body IS DISTINCT FROM ${body}`);
+  // A person's notice only: an agent's delivery has no notification, and its attention item keeps no text.
+  await tx.execute(sql`UPDATE attention_items ai SET body = ${body}, updated_at = now()
+    FROM native_mention_deliveries nd, native_reference_states nr
+    WHERE ai.org_id = nd.org_id AND ai.user_id = nd.recipient_user_id AND ai.source_type = 'native_mention' AND ai.source_id = nd.id
+      AND ${stillTagged}
+      AND EXISTS (SELECT 1 FROM notifications n WHERE n.id = nd.id AND n.org_id = nd.org_id)
+      AND ai.body IS DISTINCT FROM ${body}`);
+}
+
 export async function handleNativeMentionReconciliation(data: { orgId: string; source: NativeMentionSource; publishOnCreate?: boolean }) {
   const parsed = NativeMentionSourceSchema.parse(data.source);
   await reconcileNativeMentions(data.orgId, parsed);
@@ -342,12 +370,16 @@ export async function enqueueNativeMentionPublication(
     if (!state?.published.length) return;
   }
   const contentHash = nativeContentHash(content);
+  // A chat message's every Send and edit is its own publication (168 M1 review): a key on the content alone stays
+  // reserved after its job, so an edit back to earlier words (A, B, then A) would queue nothing, and the notices
+  // would keep B's text. A job for words no longer current ends on its revision conflict and writes nothing.
+  const edition = source.kind === 'message' ? `:${randomUUID()}` : '';
   await enqueue(QUEUE_NAMES.AGENT_JOBS, 'native-mention-publish',
     { orgId: ctx.orgId, actorUserId: ctx.userId, source, contentHash },
     { orgId: ctx.orgId, executor, maxAttempts: 5, ...(options.delay ? { delay: options.delay } : {}),
       // A dedupe key stays taken until its finished row is pruned. A save that
       // returns to earlier content must still queue, so saves add their revision.
-      dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}${options.revision ? ':' + options.revision : ''}` });
+      dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}${options.revision ? ':' + options.revision : ''}${edition}` });
 }
 
 /**
@@ -691,9 +723,25 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
   // Publish the legacy notification after attention has its durable source event.
   // Its normal backfill can then observe the same event without racing a second projection.
   await db.transaction(async tx => {
+    // 168 M1 review: an edit saved while this delivery ran is read here, under a share lock on the message (an edit's
+    // publication holds it for update), so the notice is stored with the words as they are now, and an edit's
+    // refresh, which skips a delivery not yet delivered, can't leave the older words behind. Only while the
+    // person is still tagged: someone the edit untagged keeps the words they were tagged in.
+    let stored = body;
+    if (body !== null && delivery.source.kind === 'message') {
+      const [now] = rows<{ content: string }>(await tx.execute(sql`SELECT content FROM messages
+        WHERE org_id = ${orgId} AND id = ${delivery.source.id} AND is_deleted = false FOR SHARE`));
+      let stillTagged = false;
+      try { stillTagged = Boolean(now && extractNativeMentions(now.content).some(ref =>
+        ref.resource_type === 'person' && ref.resource_id === delivery.pending.recipient_user_id)); }
+      catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
+      if (now && stillTagged) stored = storedMessagePreview(now.content) || null;
+      if (stored !== body && attention) await tx.update(attentionItems).set({ body: stored, updated_at: new Date() })
+        .where(and(eq(attentionItems.id, attention.id), eq(attentionItems.org_id, orgId)));
+    }
     if (!delivery.agent) await tx.insert(notifications).values({
       id: deliveryId, org_id: orgId, user_id: delivery.pending.recipient_user_id,
-      type: 'mention', title: delivery.title, body, link: delivery.current.href,
+      type: 'mention', title: delivery.title, body: stored, link: delivery.current.href,
       metadata: { native_mention_delivery_id: deliveryId, native_mention_source: delivery.source },
     }).onConflictDoNothing();
     await tx.update(nativeMentionDeliveries).set({
