@@ -265,10 +265,12 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
       ? row.metadata as Record<string, unknown> : {};
     if (metadata.schema_version === 'deft.private_defty_message.v1') return generic;
     const named = row.space_type === 'public' || row.space_type === 'private';
+    const { messagePreviewFor } = await import('./mention-preview-text.js');
     return messagePushPayload(item, {
       senderName: row.sender_name,
       spaceName: named ? row.space_name : null,
-      content: row.content,
+      // The mentions named for the recipient, as the Inbox shows them: never a bare "@" or a chip's placeholder.
+      content: await messagePreviewFor({ orgId: item.org_id, userId: item.user_id }, row.content),
     }, { withText: messageText && normalizedPreferences(row.recipient_preferences).push.message_previews !== false }) ?? generic;
   } catch {
     return generic;

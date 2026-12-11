@@ -285,6 +285,39 @@ export function nativeMentionTokensToHtml(content: string): string {
   });
 }
 
+/**
+ * `content` with each chip the chat composer stores for a mention
+ * (`<span data-deft-ref-kind="person" data-deft-ref-id="...">@Person</span>`)
+ * written as its token, so a preview names it as it names a token
+ * (nativeMentionTokensToText) and never shows the chip's markup or its
+ * placeholder text. A chip with no valid identity, or never closed, is left
+ * as it is.
+ */
+export function nativeMentionChipsToTokens(content: string): string {
+  const chunks: string[] = [];
+  let cursor = 0;
+  let open: { start: number; token: string; depth: number } | null = null;
+  for (const part of htmlParts(content)) {
+    if (part.comment || part.name !== 'span') continue;
+    if (open) {
+      if (!part.closing) open.depth++;
+      else if (--open.depth === 0) {
+        chunks.push(content.slice(cursor, open.start), open.token);
+        cursor = part.end;
+        open = null;
+      }
+      continue;
+    }
+    if (part.closing || !part.complete) continue;
+    const attrs = identityAttributes(content, part);
+    const kind = NativeMentionKindSchema.safeParse(attrs.get('data-deft-ref-kind'));
+    const id = ResourceOpaqueIdSchema.safeParse(attrs.get('data-deft-ref-id'));
+    if (kind.success && id.success) open = { start: part.start, token: nativeMentionToken(nativeMentionRef(kind.data, id.data)), depth: 1 };
+  }
+  chunks.push(content.slice(cursor));
+  return chunks.join('');
+}
+
 // A preview (an Inbox row, a notification line) is plain text with no chips,
 // so its tokens are named in the text itself. One "@" typed before a token is
 // the name's own, as it is for a chip.
