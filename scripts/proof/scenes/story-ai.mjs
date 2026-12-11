@@ -29,7 +29,7 @@ async function until(read, ok, { tries = 20, waitMs = 3000, what = 'condition' }
 }
 
 // Ask Defty in a channel with a real @-mention, then wait for Defty's finished reply (read back through the API).
-async function askDefty({ page, state, base, asker, spaceId, question }) {
+export async function askDefty({ page, state, base, asker, spaceId, question }) {
   const t0 = Date.now();
   const box = composer(page);
   await typeSlow(box, '@Def');

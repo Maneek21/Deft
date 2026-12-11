@@ -63,6 +63,9 @@ if (state) {
   for (const [k, v] of Object.entries(st.ids ?? {})) if (k.startsWith('mcp_')) add(`${k} token`, v?.token);
 }
 
+// 4. The model provider key, when the run had one (passed in the environment, never written to disk).
+add('model key', process.env.PROOF_MODEL_KEY || null);
+
 // A JWT can appear in parts: also look for each one's signature part.
 for (const [v, label] of [...secrets]) {
   const parts = v.split('.');

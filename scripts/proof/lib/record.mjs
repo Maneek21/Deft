@@ -75,7 +75,7 @@ export class Recorder {
   untestable(ids, why) { this.mark(ids, 'untestable', why); }
 
   // A screenshot for the report and the asset library. Hides the caption bar first.
-  async shot(page, { name, ids = [], persona, caption, fullPage = false, locator }) {
+  async shot(page, { name, ids = [], persona, caption, fullPage = false, locator, hero, _flipped = false }) {
     await page.evaluate(() => { const b = document.getElementById('proof-caption'); if (b) b.style.display = 'none'; }).catch(() => {});
     const vp = page.viewportSize() ?? { width: 0 };
     const theme = await page.evaluate(() => (document.documentElement.classList.contains('dark') ? 'dark' : 'light')).catch(() => 'light');
@@ -85,9 +85,22 @@ export class Recorder {
     else await page.screenshot({ path: path.join(this.out, file), fullPage });
     const visible = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
     const hits = UNSAFE.map((re) => (visible.match(re) ?? [])[0]).filter(Boolean);
-    const asset = { kind: 'image', file, scene: this.scene, ids: [].concat(ids), persona, caption, width: vp.width, theme, marketing_safe: hits.length === 0, unsafe_because: hits.slice(0, 4) };
+    const isHero = Boolean(hero ?? HEROES.has(name));
+    const asset = { kind: 'image', file, scene: this.scene, ids: [].concat(ids), persona, caption, width: vp.width, theme, hero: isHero, marketing_safe: hits.length === 0, unsafe_because: hits.slice(0, 4) };
     this.assets.push(asset);
     for (const id of asset.ids) this.features.get(id)?.assets.push(file);
+    // Hero shots are kept in both themes: switch the page's theme in place (no reload, so the moment stays), shoot, switch back.
+    if (isHero && !_flipped) {
+      const other = theme === 'dark' ? 'light' : 'dark';
+      const setTheme = async (t) => {
+        await page.emulateMedia({ colorScheme: t }).catch(() => {});
+        await page.evaluate((v) => { try { localStorage.setItem('deft-theme', v); } catch {} const c = document.documentElement.classList; c.remove('light', 'dark'); c.add(v); }, t).catch(() => {});
+        await page.waitForTimeout(600);
+      };
+      await setTheme(other);
+      await this.shot(page, { name, ids, persona, caption, fullPage, locator, hero: true, _flipped: true }).catch(() => {});
+      await setTheme(theme);
+    }
     await page.evaluate(() => { const b = document.getElementById('proof-caption'); if (b) b.style.display = ''; }).catch(() => {});
     return asset;
   }
@@ -139,6 +152,11 @@ export const captionScript = (text) => {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', paint, { once: true });
   else paint();
 };
+
+// Moments kept in light and dark for marketing.
+const HEROES = new Set(['launch-channel', 'launch-board', 'task-detail', 'inbox-mention', 'defty-answer', 'launch-plan-doc', 'pricing-formulas',
+  'defty-made-tasks', 'approval-card', 'agent-suggestion', 'catch-up', 'standup-general', 'ci-hook-in-eng', 'calendar-week', 'huddle-video',
+  'contacts-app', 'wiki-retro', 'defty-ci-summary', 'defty-go-no-go', 'knowledge-answer', 'defty-blockers', 'slash-expand']);
 
 // One browser context per person: their saved session, their theme, their device, video on.
 export async function personaContext(browser, rec, { base, person, session, device = 'desktop', theme, video = true }) {
