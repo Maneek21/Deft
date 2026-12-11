@@ -17,7 +17,7 @@ import webpush from 'web-push';
 import { nativeMentionRef, nativeMentionToken, type NativeMentionSource } from '@deft/shared';
 import {
   attentionDeliveries, attentionItems, messages, nativeMentionDeliveries, nativeReferenceStates, notifications,
-  spaceMembers, spaces, tasks, users, webPushSubscriptions,
+  spaceMembers, spaces, taskComments, tasks, users, webPushSubscriptions, wikiPages,
 } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
@@ -46,20 +46,22 @@ let restoreLookup = () => {};
 const samToken = () => nativeMentionToken(nativeMentionRef('person', fixture.samId));
 const jordan = () => ({ orgId: fixture.orgId, userId: fixture.ownerId });
 
-/** Publishes and delivers the mention of Sam in `source`, as the publish and delivery jobs do. */
-async function mentionSam(source: NativeMentionSource, content: string) {
+/** Publishes and delivers the mention of `recipient` in `source`, as the publish and delivery jobs do. */
+async function mentionPerson(recipient: string, source: NativeMentionSource, content: string) {
   await publishNativeMentions(jordan(), source, nativeContentHash(content));
   const [delivery] = await db.select({ id: nativeMentionDeliveries.id }).from(nativeMentionDeliveries)
     .innerJoin(nativeReferenceStates, eq(nativeReferenceStates.id, nativeMentionDeliveries.source_state_id))
     .where(and(eq(nativeReferenceStates.org_id, fixture.orgId), eq(nativeReferenceStates.source_id, source.id),
-      eq(nativeMentionDeliveries.recipient_user_id, fixture.samId)));
-  assert(delivery, 'the mention of Sam was published');
+      eq(nativeMentionDeliveries.recipient_user_id, recipient)));
+  assert(delivery, 'the mention was published');
   await deliverNativeMention(fixture.orgId, delivery.id);
   const [item] = await db.select().from(attentionItems).where(and(
     eq(attentionItems.org_id, fixture.orgId), eq(attentionItems.source_type, 'native_mention'), eq(attentionItems.source_id, delivery.id)));
-  assert(item, 'the mention reached Sam\'s Inbox');
+  assert(item, 'the mention reached the recipient\'s attention');
   return { deliveryId: delivery.id, item };
 }
+
+const mentionSam = (source: NativeMentionSource, content: string) => mentionPerson(fixture.samId, source, content);
 
 async function chatMention(space: string, words = TEXT, parentId: string | null = null) {
   const content = `${samToken()} ${words}`;
@@ -179,13 +181,14 @@ test('a mention in a direct message or a thread reply shows its text too', { ski
 });
 
 test('message text off for Sam: the alert names who and where and carries none of the text', { skip: !enabled }, async () => {
-  const { item } = await chatMention(fixture.publicSpaceId);
+  const { item, deliveryId } = await chatMention(fixture.publicSpaceId);
   await setSamText(false);
   try {
     const alert = await pushPayload(item);
     assert.equal(alert.title, 'Jordan in #Launch room');
     assert.equal(alert.body, HIDDEN);
     assert.equal(JSON.stringify(alert).includes('42 signups'), false);
+    assert.match((await inboxRow(deliveryId))?.body ?? '', /42 signups/, 'the setting covers alerts only: the Inbox row keeps the text');
   } finally { await setSamText(null); }
   assert.equal((await pushPayload(item)).body, TEXT, 'back on, the text returns');
   assert.equal((await pushPayload(item, false)).body, HIDDEN, 'a caller can only hide it');
@@ -239,6 +242,36 @@ test('a task mention keeps its fixed body: no task text in the Inbox row or the 
   const alert = await pushPayload(item);
   assert.equal(alert.body, GENERIC);
   assert.equal(JSON.stringify(alert).includes('roadmap'), false);
+});
+
+test('a task comment or wiki mention keeps its fixed body too', { skip: !enabled }, async () => {
+  const commentContent = `${samToken()} the comment budget is 9k.`;
+  const [comment] = await db.insert(taskComments).values({
+    org_id: fixture.orgId, task_id: fixture.taskId, user_id: fixture.ownerId, content: commentContent,
+  }).returning();
+  const inComment = await mentionSam({ kind: 'task_comment', id: comment!.id }, commentContent);
+  assert.equal(inComment.item.body, null);
+  assert.equal((await pushPayload(inComment.item)).body, GENERIC);
+  const wikiContent = `${samToken()} the wiki secret is 7k.`;
+  await db.update(wikiPages).set({ content: wikiContent }).where(eq(wikiPages.id, fixture.wikiId));
+  const inWiki = await mentionSam({ kind: 'wiki_page', id: fixture.wikiId }, wikiContent);
+  assert.equal(inWiki.item.body, null);
+  assert.equal((await pushPayload(inWiki.item)).body, GENERIC);
+  for (const { deliveryId } of [inComment, inWiki]) {
+    const [stored] = await db.select({ body: notifications.body }).from(notifications).where(eq(notifications.id, deliveryId));
+    assert.equal(stored?.body ?? null, null);
+  }
+});
+
+test('an agent mentioned in chat keeps its passive feed as it was: no stored text, no notification', { skip: !enabled }, async () => {
+  const content = `${nativeMentionToken(nativeMentionRef('person', fixture.agentId))} please summarise the launch numbers.`;
+  const [message] = await db.insert(messages).values({
+    org_id: fixture.orgId, space_id: fixture.publicSpaceId, user_id: fixture.ownerId, content,
+  }).returning();
+  const { item, deliveryId } = await mentionPerson(fixture.agentId, { kind: 'message', id: message!.id }, content);
+  assert.equal(item.user_id, fixture.agentId);
+  assert.equal(item.body, null);
+  assert.equal((await db.select().from(notifications).where(eq(notifications.id, deliveryId))).length, 0);
 });
 
 test('a sent alert carries the text, and a mention already read on a computer sends nothing', { skip: !enabled }, async () => {
