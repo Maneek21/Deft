@@ -3,6 +3,7 @@ import { messages, orgMembers, spaceMembers, spaces, users } from '@deft/db/sche
 import { db } from './db.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
+import { INBOX_THROUGH_DO_NOT_DISTURB } from './do-not-disturb.js';
 import { toPlainText } from './plain-text.js';
 
 /** A keyword is matched as a whole word or phrase: not inside a longer word, any letter case. */
@@ -122,7 +123,9 @@ export async function notifyKeywordWatchers(input: {
           keyword_alert: true,
           attention_dedupe_key: `mention:${input.messageId}`,
         },
-      }, { channel: 'chat', spaceId: input.spaceId, isMention: true, respectDnd: true });
+        // Do Not Disturb as for a tag: the Inbox item is made, only the browser alert is held (do-not-disturb.ts).
+        // Unlike a tag, a muted room stays silent.
+      }, { channel: 'chat', spaceId: input.spaceId, isMention: true, ...INBOX_THROUGH_DO_NOT_DISTURB });
       if (notification) created.push(notification);
     } catch {
       console.error('[keyword-alerts] a keyword alert could not be created');
