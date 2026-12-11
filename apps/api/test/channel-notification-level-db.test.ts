@@ -257,3 +257,23 @@ test('an @all notice is a mention: it lands in Needs you, and a person also ment
   assert.deepEqual(both.filter((row) => row.user_id === ids.Mia).map((row) => row.type), ['mention'], 'one notice for Mia');
   assert.equal(both.length, 5);
 });
+
+test('an @all is a tag, so it wins over a keyword: a member whose keyword it matches gets one notice, the broadcast mention', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  // Max (All messages) watches the keyword "drill". Through the route nobody has a live socket, so @here would
+  // promote nobody; @all reaches every active human member, which is the same broadcast path.
+  const { rows: [saved] } = await client!.query('SELECT notification_preferences FROM users WHERE id=$1', [ids.Max]);
+  await client!.query(`UPDATE users SET notification_preferences = coalesce(notification_preferences, '{}'::jsonb)
+    || '{"keywords":["drill"]}'::jsonb WHERE id=$1`, [ids.Max]);
+  try {
+    const id = await post('Owen', '@all drill practice at 4');
+    const { rows } = await client!.query(`SELECT type, title, metadata FROM notifications WHERE org_id=$1 AND user_id=$2
+      AND (metadata->>'message_id'=$3 OR link LIKE $4)`, [orgId, ids.Max, id, `%${id}%`]);
+    assert.equal(rows.length, 1, 'exactly one notice for Max');
+    assert.equal(rows[0].type, 'mention');
+    assert.notEqual(rows[0].metadata?.keyword_alert, true, 'the broadcast notice, not a keyword alert');
+    assert.equal(rows[0].title, 'Owen in #ops');
+  } finally {
+    await client!.query('UPDATE users SET notification_preferences=$2 WHERE id=$1', [ids.Max, saved.notification_preferences]);
+  }
+});

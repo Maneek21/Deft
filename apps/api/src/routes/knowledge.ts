@@ -7,6 +7,7 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { isGuestRole } from '../lib/guest-org-memory.js';
+import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { toPlainText } from '../lib/plain-text.js';
 import { createNativeKnowledge } from '../lib/native-context-create.js';
 import { peopleViewer } from '../lib/people-visibility.js';
@@ -427,18 +428,26 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
     }
     updates.updated_at = new Date();
 
-    const [updated] = await db.update(wikiPages)
-      .set(updates)
-      .where(and(
-        eq(wikiPages.id, entryId),
-        eq(wikiPages.org_id, user.org_id),
-        eq(wikiPages.space_id, spaceId),
-        visibleWikiPageCondition(user.id),
-        eq(wikiPages.is_deleted, false),
-        // W2-AI-001: a guest never writes team-wide (org) memory.
-        ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
-      ))
-      .returning();
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx.update(wikiPages)
+        .set(updates)
+        .where(and(
+          eq(wikiPages.id, entryId),
+          eq(wikiPages.org_id, user.org_id),
+          eq(wikiPages.space_id, spaceId),
+          visibleWikiPageCondition(user.id),
+          eq(wikiPages.is_deleted, false),
+          // W2-AI-001: a guest never writes team-wide (org) memory.
+          ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
+        ))
+        .returning();
+      // A person tagged in the saved page is told, as on the Knowledge page. Guests cannot publish wiki mentions.
+      if (row && body.content !== undefined && typeof row.content === 'string' && !isGuestRole(user.role)) {
+        await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+          { kind: 'wiki_page', id: row.id }, row.content, { revision: crypto.randomUUID() });
+      }
+      return row;
+    });
 
     if (!updated) {
       return c.json({ error: 'Entry not found', code: 'NOT_FOUND' }, 404);

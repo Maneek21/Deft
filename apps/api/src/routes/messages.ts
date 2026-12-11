@@ -26,6 +26,7 @@ import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
 import { broadcastMentionRecipients } from '../lib/chat-broadcast.js';
 import { notifyThreadRepliers } from '../lib/thread-reply-notifications.js';
+import { notifyKeywordWatchers } from '../lib/keyword-alerts.js';
 import {
   getMessageAttachments,
   type MessageAttachment,
@@ -671,6 +672,22 @@ messageRoutes.post('/:spaceId', async (c) => {
     // If it's a thread reply, notify the parent message author and broadcast thread:updated
     if (await isPrivateDeftySpace(user.org_id, spaceId)) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
 
+    // A top-level @all / @here from a full member reaches its people as a mention
+    // (the room notice below). It is a tag, so it wins over a keyword: those
+    // people get the broadcast notice, not a keyword alert.
+    const promoted = parsed.data.parent_id
+      ? new Set<string>()
+      : await broadcastMentionRecipients(user.org_id, spaceId, user.id, normalizedContent)
+        .catch(() => { console.error('Failed to read broadcast recipients:'); return new Set<string>(); });
+
+    // Keyword alerts, after the mentions: whoever a keyword matched is left out
+    // of the thread and room notices below, so each person gets one alert.
+    const keywordRecipients = await notifyKeywordWatchers({
+      orgId: user.org_id, spaceId, messageId: message!.id, parentId: parsed.data.parent_id ?? null,
+      senderId: user.id, senderName: userData?.name, content: normalizedContent,
+      excludeUserIds: [...mentionedUserIds, ...nativeRecipients, ...promoted],
+    }).catch(() => { console.error('Failed to send keyword alerts:'); return new Set<string>(); });
+
     if (parsed.data.parent_id) {
       try {
         const [parentMessage] = await db.select({
@@ -719,7 +736,7 @@ messageRoutes.post('/:spaceId', async (c) => {
       }
       await notifyThreadRepliers({
         orgId: user.org_id, spaceId, parentId: parsed.data.parent_id, replyId: message!.id, senderId: user.id,
-        senderName: userData?.name, content: normalizedContent, excludeUserIds: [...mentionedUserIds, ...nativeRecipients],
+        senderName: userData?.name, content: normalizedContent, excludeUserIds: [...mentionedUserIds, ...nativeRecipients, ...keywordRecipients],
       }).catch(() => console.error('Failed to notify thread repliers:'));
     }
 
@@ -748,10 +765,8 @@ messageRoutes.post('/:spaceId', async (c) => {
           ? `${userData?.name ?? 'Someone'} sent you a message`
           : `${userData?.name ?? 'Someone'} in #${space.name}`;
         const link = `/chat?space=${spaceId}&message=${message!.id}`;
-        // An @all / @here from a full member reaches its people as a mention.
-        const promoted = await broadcastMentionRecipients(user.org_id, spaceId, user.id, normalizedContent);
         const values = members
-            .filter((member) => !mentionedUserIds.includes(member.user_id))
+            .filter((member) => !mentionedUserIds.includes(member.user_id) && !keywordRecipients.has(member.user_id))
             .map((member) => ({
             org_id: user.org_id,
             user_id: member.user_id,
