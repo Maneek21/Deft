@@ -1,6 +1,5 @@
 'use client';
 import { NativeMentionContent } from '@/components/native-mention-content';
-import { NativeMentionPublish } from '@/components/native-mention-publish';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -28,6 +27,7 @@ import { TagPicker } from './tag-picker';
 import { LabelPicker } from './label-picker';
 import { TaskReactionBar } from './task-card-unified';
 import { TaskModuleRecordLinks } from './task-module-record-links';
+import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
 import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
 import { useEditorNames } from './documents/space-docs-tab';
 import { ProtectedDownload } from './protected-file';
@@ -1410,6 +1410,9 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             )}
           </div>
           <div className="flex items-center gap-2">
+            {branchNameKey(task.project_prefix, projectPrefix) && (
+              <CopyBranchNameButton prefix={branchNameKey(task.project_prefix, projectPrefix)} number={task.number} title={task.title} />
+            )}
             {task.source_message_id && (
               <button
                 onClick={() => {
@@ -2184,12 +2187,6 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               }}
             />
             {['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice) && <button onClick={() => void flushDescription()}>Save description</button>}
-            <NativeMentionPublish source={{ kind: 'task', id: taskId }} content={descValue}
-              prepare={async () => {
-                clearTimeout(descriptionDebounce.current);
-                pendingDescriptionSave.current = null;
-                await saveDescription(descValue);
-              }} />
             {/* Fix 4: quick comment entry point always visible on description tab */}
             <div
               className="mt-4 pt-3"

@@ -270,6 +270,41 @@ test('mentioning a person in a document sends document_mention once, not on ever
   await assert.rejects(publishNativeMentions({ orgId: fx.orgId, userId: member2 }, source, nativeContentHash(current.content)), /Only an editor/);
 });
 
+test('a document mention links to the block that holds the tag, not the top of the document (168 M4)', { skip }, async () => {
+  const { member, member2, admin, owner } = fx.people;
+  const block = (type: string, id: string | null, content: unknown[], attrs: Record<string, unknown> = {}) =>
+    ({ type, attrs: { ...attrs, ...(id === null ? {} : { id }) }, content });
+  const anchored = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Anchored plan' });
+  await store(anchored, {
+    type: 'doc', content: [
+      block('heading', 'h-intro', [text('Intro')], { level: 2 }),
+      block('paragraph', 'p-intro', [text('Nothing to see')]),
+      // member2's tag sits in a paragraph inside a list item: the link names that paragraph, the nearest block.
+      block('bulletList', 'l-tasks', [{ type: 'listItem', content: [block('paragraph', 'p-member2', [text('Ask '), mention('person', member2)])] }]),
+      // admin is tagged twice: the first tag in reading order wins.
+      block('paragraph', 'p-admin', [text('Then '), mention('person', admin)]),
+      block('paragraph', 'p-admin-again', [mention('person', admin)]),
+      // owner's tag is in a paragraph whose id isn't a block id: the link falls back to the list around it.
+      block('bulletList', 'l-owner', [{ type: 'listItem', content: [block('paragraph', 'bad"id', [mention('person', owner)])] }]),
+    ],
+  } as Json, member);
+  await drain();
+  const linkFor = async (userId: string) => (await toldAbout(userId, anchored)).map((row) => row.link);
+  assert.deepEqual(await linkFor(member2), [`/d/${anchored}?block=p-member2`]);
+  assert.deepEqual(await linkFor(admin), [`/d/${anchored}?block=p-admin`]);
+  assert.deepEqual(await linkFor(owner), [`/d/${anchored}?block=l-owner`]);
+  // The metadata still names the document only (delivery_policy is the notification layer's own record).
+  const [row] = await toldAbout(member2, anchored);
+  const { delivery_policy: _policy, ...mentionMetadata } = row.metadata;
+  assert.deepEqual(mentionMetadata, { document_id: anchored });
+
+  // A tag in a block with no usable id (or none at all) links to the top, as before.
+  const plain = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Plain plan' });
+  await store(plain, { type: 'doc', content: [block('paragraph', `${'x'.repeat(65)}`, [mention('person', member2)])] } as Json, member);
+  await drain();
+  assert.deepEqual((await toldAbout(member2, plain)).map((r) => r.link), [`/d/${plain}`]);
+});
+
 test('a task key in a document creates a cross reference and no task comment, in an open drive or a private one', { skip }, async () => {
   const { member } = fx.people;
   const job = (data: Record<string, unknown>) => handleCrossReference({ id: randomUUID(), name: 'cross-reference',

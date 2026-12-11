@@ -102,21 +102,25 @@ export function nameParts(names: readonly string[]): string[] {
  * every message: whole names, and each part of a name as a whole word.
  */
 async function defaultKnownValues(): Promise<{ whole: string[]; parts: string[] }> {
-  const [{ db }, { orgs, users, agentEmployees }, { ne }] = await Promise.all([
+  const [{ db }, { orgs, users, agentEmployees }, { channelHooks }, { ne }] = await Promise.all([
     import('../db.js'),
     import('@deft/db/schema'),
+    import('@deft/db/channel-hooks'),
     import('drizzle-orm'),
   ]);
-  const [orgRows, people, agents] = await Promise.all([
+  const [orgRows, people, agents, hooks] = await Promise.all([
     db.select({ name: orgs.name, slug: orgs.slug }).from(orgs).limit(100),
     db.select({ name: users.name }).from(users).where(ne(users.kind, 'system')).limit(20_000),
     // A cloned agent keeps its source's user row: its own name lives here.
     db.select({ name: agentEmployees.name }).from(agentEmployees).limit(20_000),
+    // A channel webhook's sender is a system user, so its name is read here.
+    db.select({ name: channelHooks.name }).from(channelHooks).limit(20_000),
   ]);
   const whole = [
     ...orgRows.flatMap((row) => [row.name, row.slug, row.slug.replace(/-[a-z0-9]{8}$/, '')]),
     ...people.map((row) => row.name),
     ...agents.map((row) => row.name),
+    ...hooks.map((row) => row.name),
   ];
   return { whole, parts: nameParts(whole) };
 }

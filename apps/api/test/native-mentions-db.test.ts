@@ -207,7 +207,7 @@ test('deleted sources suppress pending delivery and malformed publication JSON r
   assert.equal((await invalid.json()).code, 'VALIDATION_ERROR');
 });
 
-test('notification preferences and rollout pause preserve durable effects without delivery', { skip: !enabled }, async () => {
+test('the rollout pause keeps durable effects without delivery, and Do Not Disturb no longer drops a tag', { skip: !enabled }, async () => {
   const body = token('person', fixture.samId);
   const [message] = await db.insert(messages).values({ org_id: fixture.orgId, space_id: fixture.publicSpaceId, user_id: fixture.ownerId, content: body }).returning();
   const source = { kind: 'message' as const, id: message!.id };
@@ -222,9 +222,10 @@ test('notification preferences and rollout pause preserve durable effects withou
   } finally { process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true'; }
   await db.update(users).set({ status_text: 'Do Not Disturb' }).where(eq(users.id, fixture.samId));
   try {
+    // Do Not Disturb no longer drops a tag: it is delivered, and only its browser alert is held (tags-always-arrive-db.test.ts).
     await deliverNativeMention(fixture.orgId, delivery!.id);
-    assert.equal((await db.select().from(nativeMentionDeliveries).where(eq(nativeMentionDeliveries.id, delivery!.id)))[0]!.reason, 'do_not_disturb');
-    assert.equal((await db.select().from(notifications).where(eq(notifications.id, delivery!.id))).length, 0);
+    assert.equal((await db.select().from(nativeMentionDeliveries).where(eq(nativeMentionDeliveries.id, delivery!.id)))[0]!.status, 'delivered');
+    assert.equal((await db.select().from(notifications).where(eq(notifications.id, delivery!.id))).length, 1);
   } finally { await db.update(users).set({ status_text: null }).where(eq(users.id, fixture.samId)); }
 });
 

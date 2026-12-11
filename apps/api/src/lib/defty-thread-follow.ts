@@ -50,8 +50,9 @@ export async function shouldFollowThread(
   if (isAgentSilentNotice(input.notice)) return false;
   const context = await (dependencies.loadContext ?? loadThreadFollowContext)(input);
   if (!context || !context.authorIsHuman || context.deftyUserId === input.authorId) return false;
-  // A reply addressed to a different employee belongs to that participant.
-  if (parseMentions(input.content).userIds.some(id => id !== context.deftyUserId)) return false;
+  // A reply addressed to a different employee, or to @here / @all, belongs to those people.
+  const mentioned = parseMentions(input.content);
+  if (mentioned.here || mentioned.all || mentioned.userIds.some(id => id !== context.deftyUserId)) return false;
   const addressedName = toPlainText(input.content).match(/^([^\s,:]+)\s*[:,]/u)?.[1]?.toLowerCase();
   if (addressedName && context.participantFirstNames?.some(name => name.toLowerCase() === addressedName)) return false;
   const now = (dependencies.now ?? (() => new Date()))();
