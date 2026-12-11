@@ -42,5 +42,6 @@ test('one node at a time: a person reference or a chat mention, nothing else', (
   assert.equal(taggedPersonId('nativeMention', { kind: 'document', id: 'd1' }), null);
   assert.equal(taggedPersonId('mention', { uuid: 'p2', name: 'Lee' }), 'p2');
   assert.equal(taggedPersonId('mention', { uuid: 'all', name: 'all' }), null);
+  assert.equal(taggedPersonId('nativeMention', { kind: 'person', id: 'here' }), null);
   assert.equal(taggedPersonId('paragraph', {}), null);
 });

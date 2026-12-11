@@ -17,15 +17,16 @@
 // about. Agents are left out: the note is about people.
 //
 // A document reached through a grant the editor can't see (a share to, or a
-// drive membership of, a chat they can't read, or a person they can't see)
-// is answered with no one: the share dialog shows such a grant without a
+// drive membership of, a chat they can't read, or a person they can't see, or
+// any drive grant at all unless they have full access to the drive) is
+// answered with no one: the share dialog shows such a grant without a
 // name, and a yes or no per person would tell who is behind it (M2 review
 // finding 1). The note then simply doesn't show.
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
-import { documentRoleFor, roleAtLeast, visibleDocumentIdSql } from './document-access.js';
+import { documentRoleFor, driveRoleFor, roleAtLeast, visibleDocumentIdSql } from './document-access.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from './space-visibility.js';
 
@@ -37,9 +38,20 @@ const rows = <T>(result: { rows: unknown[] }) => result.rows as T[];
 /**
  * True when `userId` can see every grant on the document `documentId` and its
  * drive: each chat named by a share or a drive membership is one they can
- * read, and each person named is one they can see.
+ * read, and each person named is one they can see. A drive's own grants (its
+ * members, or an open drive's whole workspace) count only for someone with
+ * full access to the drive, the only people shown its members (GET
+ * /api/drives/:id/members); for anyone else such a drive is a hidden grant
+ * (M2 blind test finding 1).
  */
 async function everyGrantVisible(orgId: string, userId: string, documentId: string, visible: ReadonlySet<string> | null): Promise<boolean> {
+  const [drive] = rows<{ id: string; open: boolean; has_members: boolean }>(await db.execute(sql`
+    SELECT dr.id, dr.kind = 'open' AS open,
+      EXISTS (SELECT 1 FROM drive_members dm WHERE dm.drive_id = dr.id AND dm.org_id = dr.org_id) AS has_members
+    FROM documents d JOIN drives dr ON dr.id = d.drive_id AND dr.org_id = d.org_id
+    WHERE d.org_id = ${orgId} AND d.id = ${documentId}`));
+  if (!drive) return false;
+  if ((drive.open || drive.has_members) && (await driveRoleFor(userId, orgId, drive.id)) !== 'full') return false;
   const principals = rows<{ principal_type: string; principal_id: string }>(await db.execute(sql`
     SELECT s.principal_type, s.principal_id FROM document_shares s
       WHERE s.org_id = ${orgId} AND s.document_id = ${documentId}

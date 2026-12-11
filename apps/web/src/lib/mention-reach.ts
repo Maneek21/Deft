@@ -40,9 +40,8 @@ export function taggedPeopleIn(doc: JsonNode): Set<string> {
 
 /** The person a node tags (`taggedPeopleIn`'s rule for one node, by its type name and attributes), or null. */
 export function taggedPersonId(type: string, attrs: Record<string, unknown>): string | null {
-  if (type === 'nativeMention' && attrs.kind === 'person' && typeof attrs.id === 'string' && attrs.id) return attrs.id;
-  if (type === 'mention' && typeof attrs.uuid === 'string' && attrs.uuid && attrs.uuid !== 'here' && attrs.uuid !== 'all') return attrs.uuid;
-  return null;
+  const id = type === 'nativeMention' && attrs.kind === 'person' ? attrs.id : type === 'mention' ? attrs.uuid : null;
+  return typeof id === 'string' && id && id !== 'here' && id !== 'all' ? id : null;
 }
 
 /**
