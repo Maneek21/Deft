@@ -145,10 +145,10 @@ export type HookNameRefusal = { status: 400; error: string; code: string };
 /** What a name reads as: compatibility forms folded (fullwidth letters),
  * invisible characters (format characters such as zero-width spaces and
  * direction marks, and the rest of Unicode's default-ignorable ones such as
- * variation selectors and fillers) and spaces dropped, lowercased. Letters
- * from other scripts that look alike are not folded. */
+ * variation selectors and fillers), the Braille blank and spaces dropped,
+ * lowercased. Letters from other scripts that look alike are not folded. */
 function nameAsRead(name: string): string {
-  return name.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\s]/gu, '').toLowerCase();
+  return name.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\s\u2800]/gu, '').toLowerCase();
 }
 
 /** A name for a hook, or why not, given the names reserved for the

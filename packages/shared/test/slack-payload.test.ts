@@ -300,6 +300,8 @@ test('text that is only invisible characters has nothing to post', () => {
     { attachments: [{ title: '\u200b', text: '\u200c' }] },
     { text: '\u034f' },
     { text: '\u3164 \ufe0f\u{e0100}' },
+    { text: '\u2800' },
+    { text: '\u2800\u2800 \u2800' },
   ]) {
     assert.equal(md(body), null, JSON.stringify(body));
   }
@@ -307,6 +309,7 @@ test('text that is only invisible characters has nothing to post', () => {
   assert.equal(md({ text: '\u200bhi' }), '\u200bhi');
   assert.equal(md({ text: '👩\u200d💻' }), '👩\u200d💻');
   assert.equal(md({ text: '1\ufe0f\u20e3' }), '1\ufe0f\u20e3');
+  assert.equal(md({ text: '\u2813\u280a' }), '\u2813\u280a');
   assert.ok(md({ blocks: [{ type: 'divider' }] }));
 });
 

@@ -52,8 +52,9 @@ const HREF_KEEP = /^[A-Za-z0-9\-._~:/?#@!$'*+,;=%]$/;
 
 /** Any character that shows: not a format or other default-ignorable
  * character (zero-width spaces and joiners, soft hyphens, direction marks,
- * variation selectors, fillers), a space or a line break. */
-const VISIBLE = /[^\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\s]/u;
+ * variation selectors, fillers), the Braille blank, a space or a line
+ * break. */
+const VISIBLE = /[^\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\s\u2800]/u;
 
 /** How deep a payload's nested elements are read. */
 const MAX_DEPTH = 32;
