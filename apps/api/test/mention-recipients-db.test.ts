@@ -168,6 +168,26 @@ test('reach in a document reached through a chat the editor cannot read answers 
   assert.equal(answered.get(people.admin)?.will_notify, false);
 });
 
+test('reach in a document answers about no one when the editor cannot see its drive\'s members', { skip }, async () => {
+  const { people } = fx;
+  // A private drive: member2 is a drive member; member edits the document through a share alone.
+  const legal = await fx.insertDrive({ kind: 'private', name: 'Legal' });
+  await fx.addDriveMember(legal, { user: people.member2 }, 'view');
+  const settlement = await fx.insertDocument({ driveId: legal, title: 'Settlement' });
+  await fx.share(settlement, { user: people.member }, 'edit');
+  const privateDrive = await reach(people.member, { kind: 'document', id: settlement }, [people.member2, people.admin]);
+  assert.equal(privateDrive.status, 200);
+  assert.deepEqual(((await privateDrive.json()) as { items: ReachItem[] }).items, [], 'no answer that would say who is in the drive');
+
+  // An open drive: a guest edits through a share and can't see that the drive is open to the workspace.
+  const company = await fx.insertDrive({ kind: 'open', defaultRole: 'view', name: 'Company' });
+  const handbook = await fx.insertDocument({ driveId: company, title: 'Handbook' });
+  await fx.share(handbook, { user: people.guest }, 'edit');
+  const openDrive = await reach(people.guest, { kind: 'document', id: handbook }, [people.member2]);
+  assert.equal(openDrive.status, 200);
+  assert.deepEqual(((await openDrive.json()) as { items: ReachItem[] }).items, [], 'no answer that would say the drive is open');
+});
+
 test('reach refuses a malformed or oversized request', { skip }, async () => {
   const { people, spaces } = fx;
   assert.equal((await reach(people.member, { kind: 'space', id: spaces.team }, [])).status, 400);
