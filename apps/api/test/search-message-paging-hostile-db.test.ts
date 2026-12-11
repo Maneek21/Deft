@@ -405,7 +405,9 @@ test('read rules: member, guest, a room left, archived public rooms, dms, and tw
     for (const [text, id] of Object.entries(canaries)) {
       const row = seededRows.get(id)!;
       const readable = !row.deleted && row.org === viewer.org_id && viewer.reads.has(row.space);
-      if (!readable) assert.ok(!seen.includes(`${text} ${token}`) && !seen.includes(id), `${viewer.label} never sees "${text}"`);
+      // The whole stored text, which ends in its own "#i": "private-room <token>" alone is also part of a readable
+      // "guest-private-room <token>" (and "joined-public" of "unjoined-public").
+      if (!readable) assert.ok(!seen.includes(row.content) && !seen.includes(id), `${viewer.label} never sees "${text}"`);
     }
   }
   // Spot checks of the rules, stated plainly.
