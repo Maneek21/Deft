@@ -8,10 +8,12 @@ import {
   emailNotificationPushStillCurrent,
   messagePushPayload,
   PUSH_PAYLOAD_MAX_BYTES,
+  cutAlertText,
   pushPreviewText,
   safeAttentionPushPayload,
   webPushPolicy,
 } from '../src/lib/web-push.js';
+import { cutStoredPreview } from '../src/lib/preview-cut.js';
 
 type AttentionItem = typeof attentionItems.$inferSelect;
 
@@ -72,6 +74,20 @@ test('quiet hours defer non-critical pushes across midnight', () => {
   assert.equal(webPushPolicy.failureStatus(1), 'queued');
   assert.equal(webPushPolicy.failureStatus(3), 'queued');
   assert.equal(webPushPolicy.failureStatus(4), 'failed');
+});
+
+test('a cut never leaves half of a mention token: the stored Inbox text and the alert text', () => {
+  const token = '[[deft:person:3f2a9c1e-0000-4000-8000-000000000001]]';
+  const stored = `${'a'.repeat(180)} @${token} after`;
+  assert.equal(cutStoredPreview(stored, 200), `${'a'.repeat(180)}…`, 'the Inbox text stops before the "@" and the token');
+  assert.equal(cutStoredPreview(`short ${token}`, 200), `short ${token}`, 'a text that fits is kept whole');
+  const plain = 'b'.repeat(250);
+  assert.equal(cutStoredPreview(plain, 200), plain.slice(0, 200), 'a cut outside any token is the plain 200 characters');
+  const whole = `${'d'.repeat(120)} ${token} ${'e'.repeat(100)}`;
+  assert.equal(cutStoredPreview(whole, 200), whole.slice(0, 200), 'a token before the cut is kept whole');
+  const alert = `${'c'.repeat(90)} ${token} tail`;
+  assert.equal(cutAlertText(alert, 100), `${'c'.repeat(90)}…`, 'the alert text stops before the token');
+  assert.equal(Array.from(cutAlertText('f'.repeat(150), 100)).length, 100, 'otherwise the alert cut is as before');
 });
 
 test('message previews strip markup and cut long text', () => {
