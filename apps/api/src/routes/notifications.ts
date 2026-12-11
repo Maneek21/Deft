@@ -88,6 +88,32 @@ notificationRoutes.patch('/:id/read', async (c) => {
   }
 });
 
+// POST /api/notifications/:id/shown — the web app showed this notification as an in-app pop-up in a tab that was
+// visible and focused (169). Its browser alert, still waiting to leave, is then held (lib/web-push.ts
+// shownInApp), as one for a message already read is. Only the caller's own notification; the first time is kept;
+// the answer carries nothing. Under the default /api limiter, like the other notification routes.
+notificationRoutes.post('/:id/shown', async (c) => {
+  try {
+    const user = c.get('user');
+    const notificationId = c.req.param('id');
+    const own = and(
+      eq(notifications.id, notificationId),
+      eq(notifications.user_id, user.id),
+      eq(notifications.org_id, user.org_id),
+      nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
+    );
+    const [existing] = await db.select({ id: notifications.id }).from(notifications).where(own).limit(1);
+    if (!existing) return c.json({ error: 'Notification not found', code: 'NOT_FOUND' }, 404);
+    await db.update(notifications)
+      .set({ metadata: sql`COALESCE(${notifications.metadata}, '{}'::jsonb) || jsonb_build_object('shown_in_app_at', now())` })
+      .where(and(own, sql`(${notifications.metadata}->>'shown_in_app_at') IS NULL`));
+    return c.body(null, 204);
+  } catch {
+    console.error('Failed to mark notification as shown:');
+    return c.json({ error: 'Failed to update notification', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
 // POST /api/notifications/read-all — mark all as read for current user
 notificationRoutes.post('/read-all', async (c) => {
   try {

@@ -12,6 +12,7 @@ import {
   messages,
   nativeMentionDeliveries,
   nativeReferenceStates,
+  notifications,
   orgMembers,
   spaceMembers,
   spaces,
@@ -378,6 +379,29 @@ export async function readInChat(item: Pick<AttentionItem, 'org_id' | 'user_id' 
   return Boolean(read);
 }
 
+/**
+ * True when the notification behind this Inbox item was shown as an in-app pop-up in a tab that was visible and
+ * focused (POST /api/notifications/:id/shown, 169). Checked just before a delayed push leaves, so the person who
+ * just saw it in the app is not alerted again in the browser or on the phone, as `readInChat` does for a message
+ * already read. Every kind that pops up waits PUSH_WAIT_MS first (only critical items leave at once, and huddles
+ * have their own pop-up). A later notification merged into the same item is its own, not yet shown.
+ *
+ * The notification behind an item: a native mention's notice is stored under its delivery's id, which is the
+ * item's source (lib/native-mentions.ts); every other item names its notification in its metadata.
+ */
+export async function shownInApp(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'metadata' | 'source_type' | 'source_id'>): Promise<boolean> {
+  const metadata = item.metadata && typeof item.metadata === 'object' ? item.metadata as Record<string, unknown> : {};
+  const notificationId = item.source_type === 'native_mention' ? item.source_id : metadata.legacy_notification_id;
+  if (typeof notificationId !== 'string' || !notificationId) return false;
+  const [shown] = await db.select({ id: notifications.id }).from(notifications).where(and(
+    eq(notifications.id, notificationId),
+    eq(notifications.org_id, item.org_id),
+    eq(notifications.user_id, item.user_id),
+    sql`(${notifications.metadata}->>'shown_in_app_at') IS NOT NULL`,
+  )).limit(1);
+  return Boolean(shown);
+}
+
 /** A queued email push is suppressed if its exact owner event or account
  * authority revision was revoked, paused, or replaced after projection. */
 export async function emailNotificationPushStillCurrent(item: Pick<AttentionItem,
@@ -578,6 +602,10 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   if (!(await appIntegrationNotificationDeliveryCurrent(row.item, options.job))) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'app_authority_revoked' };
+  }
+  if (await shownInApp(row.item)) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'shown_in_app' };
   }
   if (await readInChat(row.item)) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));

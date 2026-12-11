@@ -1,7 +1,7 @@
 // RFC 4180 CSV parser & serializer with mandatory CWE-1236 formula-injection
 // neutralization for Spreadsheets v1 (spec §9).
 import { formatComputedValue, parseIsoDateToSerial, parseUserInputToRaw } from './format.js';
-import { a1ToCanonical } from './formula/refs.js';
+import { a1ToCanonicalBelowHeader } from './formula/refs.js';
 import { cellKey, columnIndexToLetter, generateColId, generateRowId } from './ids.js';
 import { SHEET_LIMITS } from './limits.js';
 import type {
@@ -245,7 +245,8 @@ export function csvToSheetSnapshot(rawCsv: string, opts: CsvImportOptions = {}):
       let parsed: CellRawValue | null;
       if (rawStr.startsWith('=')) {
         if (importFormulas) {
-          parsed = a1ToCanonical(rawStr, rows, cols);
+          // The file counts the header line as row 1; the sheet starts at the first data row.
+          parsed = a1ToCanonicalBelowHeader(rawStr, rows, cols, headerRow ? 1 : 0);
           if (parsed.length > SHEET_LIMITS.maxFormulaChars) {
             throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV formula exceeds ${SHEET_LIMITS.maxFormulaChars} characters`);
           }
