@@ -70,10 +70,14 @@ test('a voice message with no length in its file still moves its progress bar an
     });
     await page.getByText('0:01', { exact: true }).waitFor();
 
-    // A click three quarters along the track lands at about 2.25 s.
-    const track = page.locator('[data-clip-seek]');
-    const box = await track.boundingBox();
-    await page.mouse.click(box.x + box.width * 0.75, box.y + box.height / 2);
+    // A click three quarters along the track lands at about 2.25 s. The page
+    // has no stylesheet, so the track has no height to aim a mouse at; the
+    // click goes to the track itself, at three quarters of its width.
+    await page.locator('[data-clip-seek]').evaluate((track) => {
+      const rect = track.getBoundingClientRect();
+      track.dispatchEvent(new MouseEvent('click', { bubbles: true,
+        clientX: rect.left + rect.width * 0.75, clientY: rect.top }));
+    });
     const at = await page.evaluate(() => window.audio.currentTime);
     assert.ok(Number.isFinite(at) && at > 2.1 && at < 2.4, `seek landed at ${at}`);
     const width = parseFloat(await bar.evaluate((el) => el.style.width));
