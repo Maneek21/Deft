@@ -234,7 +234,9 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
       })
       .from(attentionItems)
       .innerJoin(messages, and(
-        sourceType === 'message' ? eq(messages.id, attentionItems.source_id) : sql`${messages.id} = ${nativeMentionMessageIdSql(item)}`,
+        sourceType === 'message'
+          ? eq(messages.id, attentionItems.source_id)
+          : sql`${messages.id} = ${nativeMentionMessageIdSql(item, sql`${attentionItems.source_id}`)}`,
         eq(messages.org_id, attentionItems.org_id),
       ))
       .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
@@ -270,15 +272,16 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
 }
 
 /**
- * The id of the chat message a native mention item was made in: its delivery's
- * source, when that source is a message and the delivery is to the item's
- * owner. NULL for a task, comment, wiki or document mention.
+ * The id of the chat message a native mention item was made in: the source of
+ * delivery `deliveryId` (the item's source id), when that source is a message
+ * and the delivery is to the item's owner. NULL for a task, comment, wiki or
+ * document mention.
  */
-function nativeMentionMessageIdSql(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'source_id'>): SQL {
+function nativeMentionMessageIdSql(item: Pick<AttentionItem, 'org_id' | 'user_id'>, deliveryId: SQL): SQL {
   return sql`(SELECT ${nativeReferenceStates.source_id} FROM ${nativeMentionDeliveries}
       JOIN ${nativeReferenceStates} ON ${nativeReferenceStates.id} = ${nativeMentionDeliveries.source_state_id}
         AND ${nativeReferenceStates.org_id} = ${nativeMentionDeliveries.org_id}
-      WHERE ${nativeMentionDeliveries.id} = ${item.source_id} AND ${nativeMentionDeliveries.org_id} = ${item.org_id}
+      WHERE ${nativeMentionDeliveries.id} = ${deliveryId} AND ${nativeMentionDeliveries.org_id} = ${item.org_id}
         AND ${nativeMentionDeliveries.recipient_user_id} = ${item.user_id}
         AND ${nativeReferenceStates.source_kind} = 'message')`;
 }
@@ -297,7 +300,7 @@ function nativeMentionMessageIdSql(item: Pick<AttentionItem, 'org_id' | 'user_id
 export async function readInChat(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'source_type' | 'source_id'>): Promise<boolean> {
   let messageId: SQL;
   if (item.source_type === 'message') messageId = sql`${item.source_id}`;
-  else if (item.source_type === 'native_mention') messageId = nativeMentionMessageIdSql(item);
+  else if (item.source_type === 'native_mention') messageId = nativeMentionMessageIdSql(item, sql`${item.source_id}`);
   else return false;
   const [read] = await db.select({ id: messages.id }).from(messages).where(and(
     eq(messages.org_id, item.org_id),
