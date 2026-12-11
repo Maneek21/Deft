@@ -480,7 +480,7 @@ test('H1-16: a hook named like Defty, Deft or the workspace\'s agent is refused;
       assert.equal(made.res.status, 400, `${name}: ${JSON.stringify(made.body)}`);
       assert.equal(made.body.code, 'RESERVED_NAME', name);
     }
-    for (const name of ['', ' ', 'x'.repeat(81), '\u202eAtlas', '\u200b', '\u3164', '\u2800']) {
+    for (const name of ['', ' ', 'x'.repeat(81), '\u202eAtlas', '\u200b', '\u3164', '\u2800', 'Atlas\u0085']) {
       const made = await makeHook(nadia, deploys, name);
       assert.equal(made.res.status, 400, `${JSON.stringify(name)}: ${JSON.stringify(made.body)}`);
       assert.equal(made.body.code, 'VALIDATION_ERROR');

@@ -302,6 +302,8 @@ test('text that is only invisible characters has nothing to post', () => {
     { text: '\u3164 \ufe0f\u{e0100}' },
     { text: '\u2800' },
     { text: '\u2800\u2800 \u2800' },
+    { text: '\u0001' },
+    { text: '\u0085\u009b\u007f' },
   ]) {
     assert.equal(md(body), null, JSON.stringify(body));
   }
@@ -310,6 +312,11 @@ test('text that is only invisible characters has nothing to post', () => {
   assert.equal(md({ text: '👩\u200d💻' }), '👩\u200d💻');
   assert.equal(md({ text: '1\ufe0f\u20e3' }), '1\ufe0f\u20e3');
   assert.equal(md({ text: '\u2813\u280a' }), '\u2813\u280a');
+  // A link whose label shows nothing is labelled with its address.
+  assert.equal(md({ text: '<https://x.example/a|\u200b>' }), '[https://x\\.example/a](https://x.example/a)');
+  assert.equal(md({ text: '<https://x.example/a|\u2800 \u0085>' }), '[https://x\\.example/a](https://x.example/a)');
+  assert.equal(md({ blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'link', url: 'https://x.example/a', text: '\u3164' }] }] }] }), '[https://x\\.example/a](https://x.example/a)');
+  assert.equal(md({ attachments: [{ title: '\u200b', title_link: 'https://x.example/a' }] }), '[https://x\\.example/a](https://x.example/a)');
   assert.ok(md({ blocks: [{ type: 'divider' }] }));
 });
 

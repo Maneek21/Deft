@@ -159,8 +159,8 @@ export function checkHookNameShape(raw: unknown, reserved: readonly string[]): {
   if (!name || name.length > HOOK_NAME_MAX) {
     return { status: 400, error: `Give the webhook a name of 1 to ${HOOK_NAME_MAX} characters`, code: 'VALIDATION_ERROR' };
   }
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(name)) {
+  // Every control character, C1 included.
+  if (/[\p{Cc}\u2028\u2029]/u.test(name)) {
     return { status: 400, error: 'The name cannot hold line breaks or control characters', code: 'VALIDATION_ERROR' };
   }
   // Embeddings, overrides and isolates reorder the text shown around them.

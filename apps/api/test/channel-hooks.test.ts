@@ -109,7 +109,9 @@ test('a name that reads as the assistant is refused however it is spelled; direc
     'Def\u2800ty', 'Defty\u2800']) {
     assert.equal(verdict(name), 'RESERVED_NAME', JSON.stringify(name));
   }
-  for (const name of ['\u202aDefty\u202c', 'Sentry\u2067x\u2069', 'Builds\u202e', 'Sentry\nDefty', '\u200b', '\u00ad\u200d', '\u034f', '\ufe0f', '\u3164', '\u2800', '', '   ', 'x'.repeat(81), 42, null]) {
+  for (const name of ['\u202aDefty\u202c', 'Sentry\u2067x\u2069', 'Builds\u202e', 'Sentry\nDefty', '\u200b', '\u00ad\u200d', '\u034f', '\ufe0f', '\u3164', '\u2800',
+    // Every control character, C1 included (drawn as nothing by most text views).
+    'Defty\u0085', 'Def\u0080ty', '\u009b', 'Defty\u0001', '', '   ', 'x'.repeat(81), 42, null]) {
     assert.equal(verdict(name), 'VALIDATION_ERROR', JSON.stringify(name));
   }
   // Positive controls: ordinary names, accents, emoji (a joined one too) and
