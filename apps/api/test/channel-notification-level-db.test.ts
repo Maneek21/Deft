@@ -1,7 +1,7 @@
 /**
- * Per-channel notifications: All messages / Direct mentions only / Mute.
- * @here and @all are unchanged from master here: they mention nobody. Person mentions
- * count in both forms: <@id|name> markers and native [[deft:person:id]] tokens.
+ * Per-channel notifications: All messages / Mentions only / Mute.
+ * @all, @here and @channel reach Mentions only (release 167). Person mentions count in
+ * both forms: <@id|name> markers and native [[deft:person:id]] tokens.
  * Made-up people throughout.
  *
  * Run:
@@ -13,6 +13,8 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { broadcastMentionRecipients } from '../src/lib/chat-broadcast.js';
+import { notificationToAttentionDraft } from '../src/lib/attention.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -77,7 +79,7 @@ before(async () => {
     .route('/api/messages', (await import('../src/routes/messages.js')).messageRoutes)
     .route('/api/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
   seeded = true;
-  // Everyone but Max and Owen chose "Direct mentions only"; Mo muted the channel.
+  // Everyone but Max and Owen chose "Mentions only"; Mo muted the channel.
   for (const name of ['Mia', 'Mo', 'Dana', 'Gwen', 'Oli', 'Ivy', 'Bot'] as const) await setLevel(name, 'mentions');
   assert.equal((await call('Mo', 'PATCH', `/api/spaces/${space}/mute`, { muted: true })).status, 200);
 });
@@ -115,7 +117,7 @@ async function mentioned(messageId: string): Promise<Name[]> {
   return rows.map((row) => byId.get(row.user_id)!).sort();
 }
 
-test('Direct mentions only: a normal post tells nobody on it; a direct mention still reaches its person', async (t) => {
+test('Mentions only: a normal post tells nobody on it; a direct mention still reaches its person', async (t) => {
   if (unavailable) return t.skip(unavailable);
   assert.deepEqual(await told(await post('Owen', 'Lunch is in the kitchen.')), ['Max']);
   const direct = await post('Owen', `<@${ids.Mia}|Mia> can you check the gate?`);
@@ -123,19 +125,43 @@ test('Direct mentions only: a normal post tells nobody on it; a direct mention s
   assert.deepEqual(await told(direct), ['Max'], 'the mention replaces her ordinary notice');
 });
 
-test('@all and @here are as on master: plain text, so only people on All messages hear of them', async (t) => {
+test('Mentions only: @all, its token and @channel tell everyone not muted or on Do Not Disturb', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  for (const text of ['@all fire drill at 3', '<@all|all> standup moved to 10', '@here quick question', '<@here|here> anyone around?']) {
-    const id = await post('Owen', text);
-    assert.deepEqual(await told(id), ['Max'], text);
-    assert.deepEqual(await mentioned(id), [], text);
+  const everyone = ['Gwen', 'Ivy', 'Max', 'Mia', 'Oli'];
+  assert.deepEqual(await told(await post('Owen', '@all fire drill at 3')), everyone);
+  assert.deepEqual(await told(await post('Owen', '<@all|all> standup moved to 10')), everyone);
+  assert.deepEqual(await told(await post('Owen', '<p>Ping <@channel|channel></p>')), everyone);
+});
+
+test('@all in code, in an address or in a thread reply is plain text', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  for (const text of ['type `@all` to ping everyone', 'write to ops@all.example', '<pre><code>@all</code></pre>']) {
+    assert.deepEqual(await told(await post('Owen', text)), ['Max'], text);
   }
+  const parent = await post('Owen', 'Thread for the drill');
+  assert.deepEqual(await told(await post('Owen', '@all see above', parent)), [], 'a thread reply never broadcasts');
+});
+
+test('a guest\'s or an agent\'s @all is plain text', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  assert.deepEqual(await told(await post('Gwen', '@all can someone help?')), ['Max', 'Owen']);
+  assert.deepEqual(await told(await post('Bot', '@all build finished')), ['Max', 'Owen']);
+});
+
+test('@here reaches only people online now; nobody idle or offline', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const status = (_org: string, userId: string) => (userId === ids.Oli || userId === ids.Mo ? 'online' : userId === ids.Ivy ? 'idle' : 'offline');
+  const reached = await broadcastMentionRecipients(orgId, space, ids.Owen, '@here quick question', status);
+  assert.deepEqual([...reached].sort(), [ids.Mo, ids.Oli].sort());
+  // Through the route nobody has a live socket, so @here promotes nobody, and Mo stays muted regardless.
+  assert.deepEqual(await told(await post('Owen', '@here quick question')), ['Max']);
+  assert.equal((await broadcastMentionRecipients(orgId, space, ids.Gwen, '@here hi', status)).size, 0);
 });
 
 // The live chat composer writes person mentions as native tokens ([[deft:person:<id>]]) when native mentions are on.
-// Those are direct mentions too: Direct mentions only lets them through, Mute does not, and nobody also gets the
-// ordinary notice for the same message.
-test('Direct mentions only: a native person mention reaches its person; Mute still hears nothing', async (t) => {
+// Those are direct mentions too: Mentions only lets them through, and nobody also gets the ordinary notice for
+// the same message. A personal tag reaches the Inbox even in a muted room (#855), as in Slack; an @all does not.
+test('Mentions only: a native person mention reaches its person; Mute still gets a personal tag, as in #855', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const before = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
   process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
@@ -150,8 +176,8 @@ test('Direct mentions only: a native person mention reaches its person; Mute sti
     const deliveries = await jobs('native-mention-deliver');
     assert.equal(deliveries.length, 3, 'a delivery for each person mentioned');
     for (const data of deliveries) await deliverNativeMention(data.orgId, data.deliveryId);
-    assert.deepEqual(await mentioned(id), ['Max', 'Mia'], 'Mia on Direct mentions only and Max on All messages are told; Mo on Mute is not');
-    assert.deepEqual(await told(id), [], 'no ordinary notice on top of the mention, and nobody else on Direct mentions only');
+    assert.deepEqual(await mentioned(id), ['Max', 'Mia', 'Mo'], 'Mia on Mentions only, Max on All messages and Mo on Mute are each told of their tag');
+    assert.deepEqual(await told(id), [], 'no ordinary notice on top of the mention, and nobody else on Mentions only');
   } finally {
     if (before === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = before;
   }
@@ -187,7 +213,7 @@ test('invalid notification levels do not alter the stored preference', async (t)
   assert.equal(row.notification_level, 'mentions');
 });
 
-test('unmuting keeps Direct mentions only; it only resets Mute', async (t) => {
+test('unmuting keeps Mentions only; it only resets Mute', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const row = async (actor: Name) => (await client!.query('SELECT is_muted, notification_level FROM space_members WHERE space_id=$1 AND user_id=$2', [space, ids[actor]])).rows[0];
   assert.equal((await call('Mia', 'PATCH', `/api/spaces/${space}/mute`, { muted: true })).status, 200);
@@ -197,4 +223,77 @@ test('unmuting keeps Direct mentions only; it only resets Mute', async (t) => {
   assert.equal((await call('Ivy', 'PATCH', `/api/spaces/${space}/mute`, { muted: false })).status, 200);
   assert.deepEqual(await row('Ivy'), { is_muted: false, notification_level: 'all' });
   await setLevel('Ivy', 'mentions');
+});
+
+test('a group whose handle is here, all or channel is never reached through the broadcast word', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const groups = ['here', 'all', 'channel'].map((handle) => ({ handle, id: randomUUID() }));
+  try {
+    for (const { handle, id } of groups) {
+      await client!.query('INSERT INTO user_groups(id,org_id,name,handle,created_by) VALUES($1,$2,$3,$4,$5)', [id, orgId, `Group ${handle}`, handle, ids.Owen]);
+      await client!.query('INSERT INTO user_group_members(id,group_id,user_id) VALUES($1,$2,$3)', [randomUUID(), id, ids.Ivy]);
+    }
+    // Ivy is on Mentions only and offline: @here gives her nothing, and no group turns it into a mention of her.
+    const id = await post('Owen', '@here quick question');
+    const { rows } = await client!.query('SELECT id FROM notifications WHERE org_id=$1 AND user_id=$2 AND link LIKE $3', [orgId, ids.Ivy, `%${id}%`]);
+    assert.equal(rows.length, 0);
+  } finally {
+    await client!.query('DELETE FROM user_group_members WHERE group_id=ANY($1::text[])', [groups.map((g) => g.id)]);
+    await client!.query('DELETE FROM user_groups WHERE id=ANY($1::text[])', [groups.map((g) => g.id)]);
+  }
+});
+
+test('an @all notice is a mention: it lands in Needs you, and a person also mentioned by name gets one notice', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const notices = async (messageId: string) => (await client!.query(
+    `SELECT * FROM notifications WHERE org_id=$1 AND (metadata->>'message_id'=$2 OR link LIKE $3)`, [orgId, messageId, `%${messageId}%`])).rows;
+  const drill = await notices(await post('Owen', '@all fire drill at 3'));
+  assert.deepEqual(drill.map((row) => row.type), ['mention', 'mention', 'mention', 'mention', 'mention']);
+  for (const row of drill) assert.equal(notificationToAttentionDraft(row as any).lane, 'needs_you', row.user_id);
+  const lunch = await notices(await post('Owen', 'Lunch is in the kitchen.'));
+  assert.deepEqual(lunch.map((row) => row.type), ['message'], 'an ordinary post is still a message notice');
+  assert.equal(notificationToAttentionDraft(lunch[0] as any).lane, 'updates');
+  const both = await notices(await post('Owen', `<@${ids.Mia}|Mia> and @all, please read`));
+  assert.deepEqual(both.filter((row) => row.user_id === ids.Mia).map((row) => row.type), ['mention'], 'one notice for Mia');
+  assert.equal(both.length, 5);
+});
+
+/** Runs `fn` while `name` watches the keyword "drill", then restores their saved preferences. */
+async function watchingDrill(name: Name, fn: () => Promise<void>) {
+  const saved = (await client!.query('SELECT notification_preferences FROM users WHERE id=$1', [ids[name]])).rows[0];
+  assert.ok(saved, `${name} exists`);
+  await client!.query(`UPDATE users SET notification_preferences = coalesce(notification_preferences, '{}'::jsonb)
+    || '{"keywords":["drill"]}'::jsonb WHERE id=$1`, [ids[name]]);
+  try {
+    await fn();
+  } finally {
+    await client!.query('UPDATE users SET notification_preferences=$2 WHERE id=$1', [ids[name], saved.notification_preferences]);
+  }
+}
+async function noticesFor(name: Name, messageId: string) {
+  return (await client!.query(`SELECT type, title, metadata FROM notifications WHERE org_id=$1 AND user_id=$2
+    AND (metadata->>'message_id'=$3 OR link LIKE $4)`, [orgId, ids[name], messageId, `%${messageId}%`])).rows;
+}
+
+// Through the route nobody has a live socket, so @here would reach nobody; @all takes the same broadcast path.
+test('an @all that matches a keyword: the watcher gets one notice, the keyword alert (a mention), and no room notice', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await watchingDrill('Max', async () => {
+    const rows = await noticesFor('Max', await post('Owen', '@all drill practice at 4'));
+    assert.equal(rows.length, 1, 'exactly one notice for Max');
+    assert.equal(rows[0].type, 'mention');
+    assert.equal(rows[0].metadata?.keyword_alert, true, 'the keyword alert');
+    assert.equal(rows[0].title, 'Owen said "drill" in #ops');
+  });
+});
+
+test('on Do Not Disturb, an @all that matches a keyword still leaves one Inbox item, the keyword alert', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  // Dana is on Do Not Disturb and on Mentions only: the @all notice alone would not reach her.
+  await watchingDrill('Dana', async () => {
+    const rows = await noticesFor('Dana', await post('Owen', '@all drill practice at 5'));
+    assert.equal(rows.length, 1, 'exactly one Inbox item for Dana');
+    assert.equal(rows[0].type, 'mention');
+    assert.equal(rows[0].metadata?.keyword_alert, true, 'the keyword alert');
+  });
 });

@@ -363,6 +363,26 @@ test('mentioning someone in a comment sends them document_mention; replying send
   }
 });
 
+test('168 M1: a comment mention names who made it ("<name> mentioned you in a comment on <title>"), and "A collaborator" to a guest who can\'t see them', { skip }, async () => {
+  const { owner, member, member2, guest } = fx.people;
+  const doc = await twoBlocks(fx.workspaceDriveId, token('who'), 'Who plan');
+  await fx.share(doc.id, { user: guest }, 'view');
+  const { rows: names } = await fx.client.query('SELECT id, name FROM users WHERE id = ANY($1::text[])', [[owner, member]]);
+  const nameOf = (id: string) => names.find((row) => row.id === id)!.name as string;
+  const titleFor = async (commentId: string, userId: string) => (await fx.client.query(
+    `SELECT title FROM notifications WHERE org_id = $1 AND user_id = $2 AND type::text = 'document_mention' AND metadata->>'comment_id' = $3`,
+    [fx.orgId, userId, commentId])).rows.map((row) => row.title as string);
+
+  // A member the guest shares a chat with: named, to the guest and to anyone else.
+  const byMember = await startThread(member, doc.id, doc.a, commentBody('Have a look', [guest, member2]));
+  assert.deepEqual(await titleFor(byMember, guest), [`${nameOf(member)} mentioned you in a comment on Who plan`]);
+  assert.deepEqual(await titleFor(byMember, member2), [`${nameOf(member)} mentioned you in a comment on Who plan`]);
+
+  // The owner, whom the guest shares no chat with: the guest reads "A collaborator", with no name of theirs.
+  const byOwner = await startThread(owner, doc.id, doc.b, commentBody('And this', [guest]));
+  assert.deepEqual(await titleFor(byOwner, guest), ['A collaborator mentioned you in a comment on Who plan']);
+});
+
 test('a thread whose block was removed is listed as orphaned', { skip }, async () => {
   const { member } = fx.people;
   const doc = await twoBlocks(await memberDrive('S1: orphans'), token('t4'), 'Orphan plan');

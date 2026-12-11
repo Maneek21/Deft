@@ -24,6 +24,7 @@ import { toPlainText } from '../lib/plain-text.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
+import { broadcastMentionRecipients } from '../lib/chat-broadcast.js';
 import { notifyThreadRepliers } from '../lib/thread-reply-notifications.js';
 import { notifyKeywordWatchers } from '../lib/keyword-alerts.js';
 import {
@@ -36,6 +37,7 @@ import {
 import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.js';
 import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
 import { notADriveFileSql } from '../lib/drive-file-guards.js';
+import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
 
 export const messageRoutes = new Hono();
 
@@ -671,6 +673,14 @@ messageRoutes.post('/:spaceId', async (c) => {
     // If it's a thread reply, notify the parent message author and broadcast thread:updated
     if (await isPrivateDeftySpace(user.org_id, spaceId)) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
 
+    // A top-level @all / @here from a full member reaches its people as a mention
+    // (the room notice below). A keyword watcher it matches gets the keyword
+    // alert instead, which is also a mention: nobody gets two notices.
+    const promoted = parsed.data.parent_id
+      ? new Set<string>()
+      : await broadcastMentionRecipients(user.org_id, spaceId, user.id, normalizedContent)
+        .catch(() => { console.error('Failed to read broadcast recipients:'); return new Set<string>(); });
+
     // Keyword alerts, after the mentions: whoever a keyword matched is left out
     // of the thread and room notices below, so each person gets one alert.
     const keywordRecipients = await notifyKeywordWatchers({
@@ -756,13 +766,13 @@ messageRoutes.post('/:spaceId', async (c) => {
           ? `${userData?.name ?? 'Someone'} sent you a message`
           : `${userData?.name ?? 'Someone'} in #${space.name}`;
         const link = `/chat?space=${spaceId}&message=${message!.id}`;
-        const recipientNotifications = await createNotificationsIfAllowed(
-          members
+        const values = members
             .filter((member) => !mentionedUserIds.includes(member.user_id) && !keywordRecipients.has(member.user_id))
             .map((member) => ({
             org_id: user.org_id,
             user_id: member.user_id,
-            type: 'message',
+            // A broadcast notice is a mention: it passes "Mentions only" and lands in Needs you.
+            type: promoted.has(member.user_id) ? 'mention' as const : 'message' as const,
             title,
             body: plainContent,
             link,
@@ -771,9 +781,13 @@ messageRoutes.post('/:spaceId', async (c) => {
               space_id: spaceId,
               is_direct_message: isDm,
             },
-          })),
-          { channel: 'chat', spaceId, isMention: false, respectDnd: true },
-        );
+          }));
+        const recipientNotifications = [
+          ...await createNotificationsIfAllowed(values.filter((value) => !promoted.has(value.user_id)),
+            { channel: 'chat', spaceId, isMention: false, respectDnd: true }),
+          ...await createNotificationsIfAllowed(values.filter((value) => promoted.has(value.user_id)),
+            { channel: 'chat', spaceId, isMention: true, respectDnd: true }),
+        ];
         await emitVisibleNotifications(recipientNotifications);
       }
     } catch (err) {
@@ -1104,6 +1118,8 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
         target: [threadReads.user_id, threadReads.parent_message_id],
         set: { last_read_at: sql`GREATEST(${threadReads.last_read_at}, ${shownAt})` },
       });
+      // A mention read in the thread is seen in the Inbox too (168 M1); never fails the read.
+      await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, parentId });
       return c.json({ success: true });
     }
 
@@ -1115,6 +1131,7 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
       target: [threadReads.user_id, threadReads.parent_message_id],
       set: { last_read_at: new Date() },
     });
+    await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, parentId });
 
     return c.json({ success: true });
   } catch (err) {

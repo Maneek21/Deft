@@ -16,7 +16,7 @@ test('R2: channel and DM pickers expose exactly one selected value for every sav
       const html = header(name, isDm, level);
       const selects = [...html.matchAll(/<select\b[^>]*>[\s\S]*?<\/select>/g)].map(match => match[0]);
       assert.equal(selects.length, 1, 'one desktop picker, with the phone alternatives rendered only in More');
-      const label = { all: 'All messages', mentions: 'Direct mentions only', nothing: 'Mute' }[level];
+      const label = { all: 'All messages', mentions: 'Mentions only', nothing: 'Mute' }[level];
       assert.ok(selects[0]!.includes(`aria-label="${isDm ? 'Alerts' : 'Channel alerts'}: ${label}"`));
       const selected = [...selects[0]!.matchAll(/<option\b([^>]*)>/g)]
         .filter(match => /\bselected=""/.test(match[1]!));

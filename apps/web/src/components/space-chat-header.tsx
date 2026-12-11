@@ -11,7 +11,8 @@
 //   level; there is no tab row. While Docs is open a small "Docs" chip follows
 //   the name, and tapping it goes back to Chat.
 // The notification level (#769) is how this channel notifies this person: All
-// messages, Direct mentions only, or Mute. On a desktop it is an icon pill, the
+// messages, Mentions only (direct mentions, plus @all, @here and @channel), or
+// Mute. On a desktop it is an icon pill, the
 // mute toggle's box, with the real select laid invisibly over it.
 // The pins, members and level pills sit in a wrapper that hides on a phone: a
 // `.deft-pill` sets its own display (globals.css, outside the Tailwind layers),
@@ -24,7 +25,7 @@ import { AppMenu } from './overlay-primitives';
 export type ChatTab = 'chat' | 'docs';
 export type NotifyLevel = 'all' | 'mentions' | 'nothing';
 
-const NOTIFY_LEVELS: ReadonlyArray<readonly [NotifyLevel, string]> = [['all', 'All messages'], ['mentions', 'Direct mentions only'], ['nothing', 'Mute']];
+const NOTIFY_LEVELS: ReadonlyArray<readonly [NotifyLevel, string]> = [['all', 'All messages'], ['mentions', 'Mentions only'], ['nothing', 'Mute']];
 // The desktop pill's icon is the level.
 const LEVEL_ICONS = { all: [Bell, 'bell'], mentions: [AtSign, 'at-sign'], nothing: [BellOff, 'bell-off'] } as const;
 
