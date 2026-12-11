@@ -40,7 +40,7 @@ for (const p of pairs.values()) {
     ok(L) ? `shots/${L.id}.mp4` : '', ok(D) ? `shots/${D.id}.mp4` : '',
     ok(L) ? tc(L.duration_s) : '', ok(D) ? tc(D.duration_s) : '', gap ?? '',
     any.resolution, any.fps, L?.timing_pct ?? '', D?.timing_pct ?? '', any.people,
-    Number.isFinite(shortest) ? tc(2) : '', Number.isFinite(shortest) ? tc(shortest - 2) : '', notes.join('; ')].map(q).join(','));
+    Number.isFinite(shortest) ? tc(2 + (any.lead_s ?? 0)) : '', Number.isFinite(shortest) ? tc(shortest - 2) : '', notes.join('; ')].map(q).join(','));
 }
 fs.writeFileSync(path.join(dir, 'manifest.csv'), `${lines.join('\n')}\n`);
 const made = takes.filter(ok);

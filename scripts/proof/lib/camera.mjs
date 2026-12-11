@@ -27,6 +27,7 @@ const NOT_CLEAN = [
   [/something went wrong|\bfailed to\b|\berror\b/i, 'an error'],
   [/\blocalhost\b|127\.0\.0\.1/i, 'a local address'],
   [/\b(lorem|ipsum|fixture|dummy|asdf|proof run)\b/i, 'test text'],
+  [/\bNo (tasks|messages|results|items|files|events|pages|notifications) (in|yet|found|here)\b|\bNothing (here|to show) yet\b/i, 'an empty state'],
 ];
 
 let displaysUp = false;
@@ -113,19 +114,23 @@ export class Camera {
     return ctx;
   }
 
-  // Make the page area exactly the device's CSS size, wherever the browser's own bars are.
+  // The page area is the device's CSS size, drawn at the top left of a window 48 px taller, so the browser's own
+  // link-preview bubble (it sits at the bottom of the window's content) falls outside the captured area.
   async fitWindow(ctx) {
     const cdp = await ctx.context.newCDPSession(ctx.page);
     const { windowId } = await cdp.send('Browser.getWindowForTarget');
+    const want = [ctx.d.css[0], ctx.d.css[1] + 48];
     for (let i = 0; i < 4; i += 1) {
       const inner = await ctx.page.evaluate(() => [window.innerWidth, window.innerHeight]);
-      if (inner[0] === ctx.d.css[0] && inner[1] === ctx.d.css[1]) break;
+      if (inner[0] === want[0] && inner[1] === want[1]) break;
       const { bounds } = await cdp.send('Browser.getWindowBounds', { windowId });
-      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal', left: 0, top: 0, width: bounds.width + (ctx.d.css[0] - inner[0]), height: bounds.height + (ctx.d.css[1] - inner[1]) } });
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal', left: 0, top: 0, width: bounds.width + (want[0] - inner[0]), height: bounds.height + (want[1] - inner[1]) } });
       await pause(400);
     }
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: ctx.d.css[0], height: ctx.d.css[1], deviceScaleFactor: ctx.d.dpr, mobile: ctx.device === 'phone', positionX: 0, positionY: 0, dontSetVisibleSize: false });
+    ctx.cdp = cdp; // kept open: the override lasts as long as this session
+    await pause(300);
     ctx.inner = await ctx.page.evaluate(() => [window.innerWidth, window.innerHeight]);
-    await cdp.detach().catch(() => {});
   }
 
   // Find the page area on the X screen: paint it magenta for a moment and look for it.
@@ -147,7 +152,10 @@ export class Camera {
         if (buf[i] > 235 && buf[i + 1] < 25 && buf[i + 2] > 235) { if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; }
       }
     }
-    if (x1 < 0) throw new Error('page area not found on the screen');
+    if (x1 < 0) {
+      if ((ctx.calibrateTries = (ctx.calibrateTries ?? 0) + 1) < 4) { await pause(1500); return this.calibrate(ctx); }
+      throw new Error('page area not found on the screen');
+    }
     const want = [ctx.d.css[0] * ctx.d.dpr, ctx.d.css[1] * ctx.d.dpr];
     ctx.rect = { x: x0, y: y0, w: want[0], h: want[1], found: [x1 - x0 + 1, y1 - y0 + 1] };
     ctx.rectNote = (ctx.rect.found[0] !== want[0] || ctx.rect.found[1] !== want[1]) ? `page area found ${ctx.rect.found.join('x')}, wanted ${want.join('x')}` : null;
@@ -317,6 +325,9 @@ export class Camera {
     // Wait for the first frames before the opening still.
     for (let i = 0; i < 50 && !(fs.existsSync(progress) && /frame=[1-9]/.test(fs.readFileSync(progress, 'utf8'))); i += 1) await pause(100);
     const startedAt = Date.now();
+    // Video time at this moment: frames already written (the clock above starts a little after frame 0).
+    const firstFrames = (() => { try { const all = [...fs.readFileSync(progress, 'utf8').matchAll(/frame=(\d+)/g)]; return all.length ? Number(all[all.length - 1][1]) : 0; } catch { return 0; } })();
+    const lead = firstFrames / ctx.d.fps;
     const hits = [];
     let watching = true;
     const watch = (async () => {
@@ -324,13 +335,13 @@ export class Camera {
         const text = await ctx.page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
         for (const [re, label] of NOT_CLEAN) {
           const m = text.match(re);
-          if (m && !hits.some((h) => h.label === label)) hits.push({ label, at_s: Math.round((Date.now() - startedAt) / 100) / 10 });
+          if (m && !hits.some((h) => h.label === label)) hits.push({ label, at_s: Math.round((lead + (Date.now() - startedAt) / 1000) * 10) / 10 });
         }
         await pause(1500);
       }
     })();
     const marks = { hero: null };
-    const mark = { hero: () => { marks.hero = (Date.now() - startedAt) / 1000; } };
+    const mark = { hero: () => { marks.hero = lead + (Date.now() - startedAt) / 1000; } };
     let error = null;
     try {
       await pause(2000); // opening handle, still
@@ -345,7 +356,7 @@ export class Camera {
     const last = (k) => { const all = [...prog.matchAll(new RegExp(`${k}=(\\d+)`, 'g'))]; return all.length ? Number(all[all.length - 1][1]) : 0; };
     const frames = last('frame'), dup = last('dup_frames'), drop = last('drop_frames');
     return {
-      error, hits, hero_s: marks.hero, frames, dup, drop, seconds: (Date.now() - startedAt) / 1000, wall_s: (Date.now() - t0) / 1000,
+      error, hits, hero_s: marks.hero, lead_s: lead, frames, dup, drop, seconds: (Date.now() - startedAt) / 1000, wall_s: (Date.now() - t0) / 1000,
       timing_pct: frames ? Math.round(((dup + drop) / frames) * 10000) / 100 : null, ffmpeg_error: ffErr.trim().slice(-400) || null,
     };
   }

@@ -21,6 +21,7 @@ const opts = JSON.parse(fs.readFileSync(new URL('./shots.json', import.meta.url)
 const LOG = path.join(PRIVATE, 'takes.json');
 const takes = fs.existsSync(LOG) ? JSON.parse(fs.readFileSync(LOG, 'utf8')) : [];
 const saveTakes = () => fs.writeFileSync(LOG, JSON.stringify(takes, null, 2));
+const PROVIDER_FAILED = /did not return a usable (response|tool call)|could not complete this (lookup|request)|insufficient[_ ]quota|spend limit|AI provider (is )?(unavailable|error)|try again later/i;
 const tc = (s) => { const t = Math.max(0, s); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = (t % 60).toFixed(3).padStart(6, '0'); return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${sec}`; };
 
 async function record() {
@@ -104,7 +105,15 @@ async function record() {
           await pause(800);
           const master = path.join(cam.mastersDir, `${id}.mkv`);
           const r = await cam.record(ctx, master, (mark) => shot.play({ ...s, mark }));
-          Object.assign(take, { master, fps: ctx.d.fps, resolution: `${ctx.rect.w}x${ctx.rect.h}`, duration_s: Math.round(r.seconds * 10) / 10, frames: r.frames, dup: r.dup, drop: r.drop, timing_pct: r.timing_pct, hero_s: r.hero_s });
+          Object.assign(take, { master, fps: ctx.d.fps, resolution: `${ctx.rect.w}x${ctx.rect.h}`, duration_s: Math.round(r.seconds * 10) / 10, frames: r.frames, dup: r.dup, drop: r.drop, timing_pct: r.timing_pct, hero_s: r.hero_s, lead_s: r.lead_s });
+          // A model shot whose page says the provider gave no usable answer is a failure, not a take.
+          if (shot.ai || shot.model) {
+            const text = await ctx.page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+            if (PROVIDER_FAILED.test(text)) {
+              take.failed = 'the page says the AI provider gave no usable answer';
+              if (theme === 'light') fs.rmSync(path.join(REPLAY, `${shot.id}-${device}.json`), { force: true });
+            }
+          }
           if (cam.overruns?.length) take.notes.push(...cam.overruns.map((o) => `slow: ${o}`));
           if (r.hits.length) take.notes.push(...r.hits.map((h) => `not clean: ${h.label} on screen at ${h.at_s}s`));
           if (r.error) { take.failed = String(r.error.message ?? r.error).replace(/\s+/g, ' ').slice(0, 300); }
@@ -145,6 +154,8 @@ function finish() {
       ff(['-ss', String(at), '-i', t.master, '-frames:v', '1', '-pix_fmt', 'rgb24', path.join(vids, `${name}-hero.png`)]);
       ff(['-i', mp4, '-vf', 'fps=1/3,scale=480:-1,tile=4x3', path.join(sheets, `${name}-%02d.jpg`)]);
       t.bytes = fs.statSync(mp4).size;
+      // The file's own duration, for the pair gap.
+      try { t.duration_s = Math.round(Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp4], { encoding: 'utf8' }).trim()) * 1000) / 1000; } catch { /* keep the recorded length */ }
       fs.rmSync(t.master, { force: true });
     } catch (e) { t.failed = `${t.failed ? `${t.failed}; ` : ''}encode: ${String(e.stderr ?? e.message).slice(0, 200)}`; }
     rows.push(t);
