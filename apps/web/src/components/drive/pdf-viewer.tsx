@@ -1,7 +1,7 @@
 'use client';
 
 // The file page's PDF viewer (lib/pdf-viewer/host.ts), shown only when the API's
-// capabilities say pdf_viewer (DEFT_PDF_VIEWER_ENABLED, off by default).
+// capabilities say pdf_viewer (DEFT_PDF_VIEWER_ENABLED, on by default).
 //
 // Images (council ruling 1): a document opens on pdf.js's default image path unless
 // the frame's boot probe found no ImageBitmap in its worker, in which case it opens
