@@ -14,9 +14,10 @@ import * as work from './scenes/story-work.mjs';
 import * as ai from './scenes/story-ai.mjs';
 import * as ai2 from './scenes/story-ai2.mjs';
 import * as checks from './scenes/story-checks.mjs';
+import * as edges from './scenes/story-edges.mjs';
 
 // Every scene by name; with no --scenes, the launch-critical slice, then the story by day.
-const allScenes = { ...critical.scenes, ...talk.scenes, ...work.scenes, ...ai.scenes, ...ai2.scenes, ...checks.scenes };
+const allScenes = { ...critical.scenes, ...talk.scenes, ...work.scenes, ...ai.scenes, ...ai2.scenes, ...checks.scenes, ...edges.scenes };
 const storyDays = ['day1', 'ai1', 'day2', 'ai3', 'day4', 'day5', 'ai6', 'day7', 'ai7', 'day8', 'day9', 'ai9', 'day10', 'ai10', 'phone'];
 // Targeted checks after the story; the refresh burst runs in calibration runs (model off) only.
 if (process.env.PROOF_REAL_AI !== '1') { storyDays.unshift('crowdjoin'); storyDays.push('refreshburst'); }
