@@ -1,0 +1,129 @@
+name: CSV header formula refs evidence
+# Evidence for the CSV import fix (formula references with a header row). CI only, against a disposable
+# database and a made-up workspace. This evidence branch is never merged.
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - '.github/workflows/csv-header-refs-evidence.yml'
+      - 'scripts/csv-header-refs-evidence.mjs'
+      - 'scripts/csv-header-refs-before-after.mts'
+      - 'apps/api/test/fixtures/seed-csv-header-refs-evidence.ts'
+      - 'packages/sheet-schema/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_csv_refs_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # The master commit the fix branched from: the "before" column of the table.
+      DEFT_BEFORE_SHA: 207465b1cb552c17ec9685499de61dc20ce6f27a
+      DEFT_EVIDENCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_csv_refs_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_csv_refs_test
+      JWT_SECRET: csv-refs-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: csv-refs-evidence-ci-only-refresh
+      DEFT_SHEETS_ENABLED: 'true'
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - name: Paths
+        run: |
+          echo "DEFT_EVIDENCE_DIR=$RUNNER_TEMP/csv-header-refs-evidence" >> "$GITHUB_ENV"
+          echo "DEFT_EVIDENCE_FIXTURE_PATH=$RUNNER_TEMP/csv-header-refs-fixture.json" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/csv-header-refs-evidence"
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: The fix's unit tests and the existing CSV tests
+        run: |
+          set -o pipefail
+          pnpm --filter @deft/sheet-schema exec tsx --test test/csv-header-formula-refs.test.ts test/anchors-diff-csv.test.ts \
+            | tee "$DEFT_EVIDENCE_DIR/unit-tests.log"
+      - name: Before and after, on the same CSV files
+        run: |
+          set -o pipefail
+          git fetch --no-tags --depth=1 origin "$DEFT_BEFORE_SHA"
+          mkdir -p packages/sheet-schema/base-src
+          git archive "$DEFT_BEFORE_SHA" packages/sheet-schema/src | tar -x --strip-components=3 -C packages/sheet-schema/base-src
+          pnpm --filter @deft/sheet-schema exec tsx ../../scripts/csv-header-refs-before-after.mts | tee "$DEFT_EVIDENCE_DIR/before-after.log"
+          cat "$DEFT_EVIDENCE_DIR/before-after.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: The API's CSV import test (real database)
+        run: |
+          set -o pipefail
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx --test test/sheets-agents-csv-http-db.test.ts | tee "$DEFT_EVIDENCE_DIR/api-csv-db-test.log"
+      - name: Separate browser database
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE deft_csv_refs_browser_test"
+          echo "DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_csv_refs_browser_test" >> "$GITHUB_ENV"
+          echo "DEFT_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_csv_refs_browser_test" >> "$GITHUB_ENV"
+      - name: Browser journey
+        run: |
+          set -euo pipefail
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-csv-header-refs-evidence.ts
+          (cd apps/api && exec node --import tsx src/server.ts) > "$DEFT_EVIDENCE_DIR/api.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_EVIDENCE_DIR/web.log" 2>&1 &
+          web_pid=$!
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 150); do
+            if curl -fsS http://localhost:4011/health >/dev/null 2>&1 && curl -fsS http://localhost:4010/login >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          for route in /login /d/warm-up; do
+            curl -fsS -o /dev/null --max-time 240 "http://localhost:4010$route" || true
+          done
+          node scripts/csv-header-refs-evidence.mjs
+      - name: Checks, as a table
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs");
+            const file = process.env.DEFT_EVIDENCE_DIR + "/summary.json";
+            if (!fs.existsSync(file)) { console.log("No summary.json was written."); process.exit(0); }
+            const s = JSON.parse(fs.readFileSync(file, "utf8"));
+            const esc = (t) => String(t ?? "").replace(/\|/g, "/").replace(/\s+/g, " ").slice(0, 260);
+            const out = ["## Browser checks", "", `${s.totals.passed} of ${s.totals.checks} checks passed; ${s.pageErrors.length} page errors or 5xx.`, "",
+              "| # | Area | Check | Result | Detail |", "|---|---|---|---|---|",
+              ...s.checks.map((c) => `| ${c.id} | ${c.area} | ${esc(c.title)} | ${c.status} | ${esc(c.error ?? c.detail)} |`),
+              "", "Videos: " + s.videos.map((v) => `${v.file} (${v.seconds ?? "?"} s, ${v.megabytes ?? "?"} MB)`).join(", ")];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.join("\n") + "\n");
+          '
+      - name: Keep the screenshots, videos, summary and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: csv-header-refs-evidence
+          path: ${{ runner.temp }}/csv-header-refs-evidence
+          retention-days: 14
+          if-no-files-found: warn
