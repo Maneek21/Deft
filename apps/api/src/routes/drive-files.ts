@@ -14,9 +14,10 @@
 // Downloading (GET /:id/content) always answers an attachment: the file's
 // detected type for a ready image or PDF and application/octet-stream for
 // everything else, with nosniff and a CSP that sandboxes it and loads
-// nothing. Nothing in a drive is ever shown inline from this API (PDF is
-// download-only at launch; the file page shows images from a blob it
-// fetched, and text and CSV through GET /:id/preview).
+// nothing. Nothing in a drive is ever shown inline from this API (the file
+// page shows a PDF in the PDF viewer from these bytes, or as a download while
+// that is off; images from a blob it fetched; text and CSV through
+// GET /:id/preview).
 //
 // Switched off (DEFT_DRIVE_FILES_ENABLED, lib/drive-files-flag.ts): every
 // route but GET /capabilities answers 404, and stored files stay as they are.
