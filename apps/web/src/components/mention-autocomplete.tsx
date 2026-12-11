@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react';
 import { api, isSameWebSession } from '@/lib/api';
-import { matchingMentionGroups, type MentionGroup, type MentionSelection } from '@/lib/mention-suggestions';
+import { broadcastMentionOptions, matchingMentionGroups, type MentionGroup, type MentionSelection } from '@/lib/mention-suggestions';
 import { AtSign, Users } from 'lucide-react';
 import { PersonAvatar } from './person-avatar';
 
@@ -26,6 +26,8 @@ type Props = {
    * nothing there. The people are the same list either way.
    */
   peopleOnly?: boolean;
+  /** A direct message or group DM (M2): no @here or @all; people and groups as usual. */
+  noBroadcast?: boolean;
   /**
    * Where the list opens: above the composer (chat, the default), below it, or `auto` (a document comment's
    * composer, browser re-check F5): below when the list fits there, above when it doesn't, else the side with more
@@ -90,7 +92,7 @@ function normalizeMembers(list: ApiMember[]): Member[] {
   }));
 }
 
-export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange, peopleOnly = false, placement = 'above' }: Props) {
+export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange, peopleOnly = false, noBroadcast = false, placement = 'above' }: Props) {
   const [members, setMembers] = useState<Member[]>([]);
   const [groups, setGroups] = useState<MentionGroup[]>([]);
   const sessionRef = useRef(api.getAccessToken());
@@ -143,10 +145,8 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
   const agents = filtered.filter((m) => m.kind === 'agent');
   const matchingGroups = peopleOnly ? [] : matchingMentionGroups(groups, query);
 
-  const specialOptions = peopleOnly ? [] : [
-    { id: 'here', name: 'here' },
-    { id: 'all', name: 'all' },
-  ].filter((o) => o.name.includes(lowerQuery));
+  const specialOptions = peopleOnly ? [] : broadcastMentionOptions(query, { directMessage: noBroadcast })
+    .map((name) => ({ id: name, name }));
 
   const allOptions: MentionSelection[] = [
     ...[...humans, ...agents].map((member) => ({ type: 'person' as const, id: member.id, name: member.name })),

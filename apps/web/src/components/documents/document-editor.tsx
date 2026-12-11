@@ -14,6 +14,7 @@
 // (document-editor-overlays.tsx).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { MentionReachNotes, useMentionReach } from '@/components/mention-reach-notes';
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
 import type { JSONContent } from '@tiptap/core';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
@@ -211,6 +212,9 @@ export function DocumentEditor({
       return null;
     }
   }, [documentId]);
+  // M2: the @ list tells the note who it inserted (set once the editor exists, below).
+  const personTaggedRef = useRef<(id: string) => void>(() => {});
+  const personTagged = useCallback((id: string) => personTaggedRef.current(id), []);
   const extensions = useMemo(
     () => createDocumentExtensions({
       ydoc,
@@ -224,8 +228,9 @@ export function DocumentEditor({
       onOpenLinkEditor: openLinkEditor,
       onNavigateDocument: navigateDocument,
       onAgentEdit: agentEdited,
+      onPersonTagged: personTagged,
     }),
-    [ydoc, provider, user, nameFor, upload, documentId, reportNotice, subpageCreated, openLinkEditor, navigateDocument, agentEdited],
+    [ydoc, provider, user, nameFor, upload, documentId, reportNotice, subpageCreated, openLinkEditor, navigateDocument, agentEdited, personTagged],
   );
   const editor = useEditor({
     immediatelyRender: false,
@@ -236,6 +241,8 @@ export function DocumentEditor({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+  const mentionReachState = useMentionReach(editor, editable ? { kind: 'document', id: documentId } : null);
+  personTaggedRef.current = mentionReachState.tagged;
   useEffect(() => {
     if (editor && editor.isEditable !== editable) editor.setEditable(editable, false);
     if (!editable) setLinkPopover(null);
@@ -277,6 +284,9 @@ export function DocumentEditor({
     <div className="min-w-0">
       {editor && editable && <DocumentToolbar editor={editor} onOpenLink={openLinkEditor} />}
       <EditorContent editor={editor} />
+      {editable && (
+        <MentionReachNotes notes={mentionReachState.notes} className="sticky bottom-2 z-10 mt-2 w-fit max-w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container)] px-3 py-1.5 shadow-sm" />
+      )}
       {editor && editable && linkPopover && (
         <InlineLinkPopover
           editor={editor}

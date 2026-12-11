@@ -1,7 +1,7 @@
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { createHash } from 'node:crypto';
-import { and, desc, eq, ilike, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import {
   NativeMentionKindSchema, NativeMentionRefsSchema, NativeMentionSourceSchema, ResourceOpaqueIdSchema, extractNativeMentions,
   nativeMentionKey, nativeMentionRef, nativeMentionToken,
@@ -279,10 +279,20 @@ export async function publishNativeMentions(
     // again. A message or task comment has one author.
     const recordedIds = source.kind === 'document' || source.kind === 'task' || source.kind === 'wiki_page'
       ? mentionedIds : currentIds;
+    // A chat message tells the chat's members only, as the delivery does (notification-policy not_space_member; an
+    // agent is told as before). Someone left out, such as a public chat's reader, is not recorded as told, so an edit
+    // after they join tells them (M2).
+    const chatMembers = source.kind === 'message' && current.space_id && additions.length > 0
+      ? new Set((await tx.select({ id: users.id }).from(users)
+        .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, ctx.orgId), eq(orgMembers.is_active, true)))
+        .where(and(inArray(users.id, additions), or(eq(users.kind, 'agent'),
+          sql`EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = ${current.space_id} AND sm.user_id = ${users.id})`)))).map(row => row.id))
+      : null;
     const eligible: string[] = [];
     let blocked = 0;
     for (const id of additions) {
-      if (canSeePerson(visible, id) && await loadNativeSource({ orgId: ctx.orgId, userId: id }, source, tx)) eligible.push(id);
+      if (canSeePerson(visible, id) && (!chatMembers || chatMembers.has(id))
+        && await loadNativeSource({ orgId: ctx.orgId, userId: id }, source, tx)) eligible.push(id);
       else blocked++;
     }
     const publishedIds = recordedIds.filter(id => oldIds.includes(id) || eligible.includes(id));

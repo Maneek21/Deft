@@ -937,6 +937,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
           uploading={uploading}
           uploadProgress={uploadProgress}
           spaceId={spaceId}
+          directMessage={isDm}
+          mentionReach={{ kind: 'space', id: spaceId, label: isDm ? null : spaceName }}
           onSlashCommand={(command, args) => {
             // `/note` posts its document's card as a reply here (CONN-A4); a failure is thrown and shown by the composer.
             const requestParentId = messageId;
