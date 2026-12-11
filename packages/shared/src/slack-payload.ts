@@ -19,7 +19,8 @@
  *   everything else percent-encoded, so a link this module writes always
  *   parses as a link and none of its address is ever read as text.
  * - A last pass (harden) breaks the raw-text markers other readers look for
- *   (`[[`, the mention trigger literal, `<@`) everywhere, code included.
+ *   (`[[`, escaped or not, the mention trigger literal, `<@`) everywhere,
+ *   code included.
  *
  * Order, for mrkdwn: read Slack's `<…>` forms first, then undo Slack's
  * `&lt; &gt; &amp;` escapes, then make the text harmless.
@@ -158,6 +159,9 @@ function encodeHref(url: string): string {
 function harden(content: string): string {
   return content
     .replace(/\[(?=\[)/g, `[${ZWSP}`)
+    // The escaped form too: a markdown reader that splits the text (an
+    // autolinked address before it, say) may no longer know it was escaped.
+    .replace(/\\\[(?=\\\[)/g, `\\[${ZWSP}`)
     .replace(TRIGGER_LITERAL, (m) => `${m.slice(0, 13)}${ZWSP}${m.slice(13)}`)
     .replace(/<(?=@)/g, `<${ZWSP}`)
     .replace(/^[ \t]+/gm, (ws) => ws.replace(/\t/g, NBSP.repeat(4)).replace(/ /g, NBSP));
@@ -288,15 +292,20 @@ function renderPieces(pieces: Piece[], literalText: (text: string) => string = s
   return out.join('');
 }
 
-/** Slack mrkdwn → markdown; code keeps its text, as code spans. */
+/** Slack mrkdwn → markdown; code keeps its text, as code spans. Code and
+ * Slack's `<…>` forms are read from the left, so a link whose label holds
+ * code stays one link, and code that holds a form stays code. */
 function mrkdwnToMarkdown(input: string): string {
   const text = str(input);
   const pieces: Piece[] = [];
   let at = 0;
-  for (const match of text.matchAll(/```[\s\S]*?```|`[^`\n]+`/g)) {
+  for (const match of text.matchAll(/```[\s\S]*?```|<[^<>\n]*>|`[^`\n]+`/g)) {
     prosePieces(text.slice(at, match.index), pieces);
-    const code = codeSpans(match[0]);
-    if (code) pieces.push({ md: code });
+    if (match[0].startsWith('<')) prosePieces(match[0], pieces);
+    else {
+      const code = codeSpans(match[0]);
+      if (code) pieces.push({ md: code });
+    }
     at = match.index! + match[0].length;
   }
   prosePieces(text.slice(at), pieces);

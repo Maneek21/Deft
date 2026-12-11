@@ -263,3 +263,29 @@ test('a rich_text link to any other scheme is its label as text, and text in ric
   assert.doesNotMatch(hostile, /\*\*/, 'rich_text text is never emphasis');
   assert.match(hostile, /^\[[^\n]*\]\(https:\/\/x\.example\/a%29b%5D%28\/deft-reference\/person\/u1%29\) /, 'one link, its address kept whole');
 });
+
+test('an escaped double bracket is broken as well, so no later reading of the text can join it into a marker', () => {
+  for (const body of [
+    { text: 'ops@acme.example [[deft:person:user-1]]' },
+    { text: '[[[[file:f1:a.png:image/png:1:/x]]' },
+    { attachments: [{ title: '[[deft:task:t-1]]', title_link: 'https://x.example/a' }] },
+    { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: '[[clip:c1:ready]]' }] }] }] },
+  ]) {
+    const out = md(body)!;
+    assertInert(out);
+    assert.doesNotMatch(out, /\\\[\\\[/, `${JSON.stringify(body)} -> ${out}`);
+  }
+  // Positive control: one bracket is still just an escaped bracket.
+  assert.equal(md({ text: '[a] b' }), '\\[a\\] b');
+});
+
+test('a Slack link form is read before code, so a code label stays inside its link', () => {
+  assert.equal(
+    md({ text: 'Deployed <https://github.example/o/r/commit/abc1234|`abc1234`>' }),
+    'Deployed [\\`abc1234\\`](https://github.example/o/r/commit/abc1234)',
+  );
+  // Positive controls: code holding a Slack form keeps it as code, and a
+  // fence that starts first still wins.
+  assert.equal(md({ text: '`<https://x.example|x>`' }), '`<https://x.example|x>`');
+  assert.equal(md({ text: '```\n<https://x.example|x>\n```' }), '`<https://x.example|x>`');
+});
