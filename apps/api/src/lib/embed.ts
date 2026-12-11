@@ -24,7 +24,7 @@ import { db } from './db.js';
 import { orgs } from '@deft/db/schema';
 import { decrypt } from './encryption.js';
 import { env } from './env.js';
-import { aiProviderAddress } from './ai-provider-address.js';
+import { aiProviderAddress, isCustomAiProviderAddress } from './ai-provider-address.js';
 import { assertNotPaused, isPausedStart } from './paused-start.js';
 
 export const EMBED_DIMS = 1536;
@@ -35,14 +35,17 @@ export type EmbedConfig = {
   provider: EmbedProvider;
   base_url: string;
   model: string;
-  /** Resolved at call-time; org-level OpenAI key first, env fallback. */
+  /**
+   * Resolved at call-time. The workspace's own OpenAI key first; the
+   * environment key only when base_url is the standard OpenAI address.
+   */
   api_key: string;
 };
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_MODEL = 'text-embedding-3-small';
 
-type StoredAIConfig = {
+export type StoredAIConfig = {
   api_keys?: { openai?: string };
   embed?: {
     provider?: EmbedProvider;
@@ -60,17 +63,20 @@ function safeDecrypt(value: string | undefined | null): string | null {
   }
 }
 
-async function loadOrgEmbedConfig(orgId: string | null | undefined): Promise<EmbedConfig> {
-  let stored: StoredAIConfig = {};
-  if (orgId) {
-    const [row] = await db.select({ ai_config: orgs.ai_config }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
-    stored = (row?.ai_config ?? {}) as StoredAIConfig;
+/**
+ * Pure resolution of an org's stored embedding config (no I/O). A custom
+ * base_url receives only the workspace's own OpenAI key, or no key at all
+ * (local OpenAI-compatible servers often need none); the environment key is
+ * used for the standard OpenAI address only.
+ */
+export function resolveEmbedConfig(stored: StoredAIConfig, envOpenAiKey: string | undefined = env.OPENAI_API_KEY): EmbedConfig {
+  const rawBaseUrl = stored.embed?.base_url;
+  if (rawBaseUrl !== undefined && rawBaseUrl !== null && typeof rawBaseUrl !== 'string') {
+    return { provider: 'off', base_url: DEFAULT_BASE_URL, model: stored.embed?.model || DEFAULT_MODEL, api_key: '' };
   }
-
   let provider: EmbedProvider = stored.embed?.provider ?? 'openai';
-  let base_url = stored.embed?.base_url || DEFAULT_BASE_URL;
+  let base_url = ((typeof rawBaseUrl === 'string' ? rawBaseUrl.trim() : '') || DEFAULT_BASE_URL).replace(/\/+$/u, '');
   const model = stored.embed?.model || DEFAULT_MODEL;
-  const api_key = safeDecrypt(stored.api_keys?.openai) || env.OPENAI_API_KEY || '';
 
   // Hosted mode: a stored custom embedding address is never used; embeddings
   // are off (FTS-only search) until it is cleared. Self-hosted: unchanged.
@@ -79,14 +85,28 @@ async function loadOrgEmbedConfig(orgId: string | null | undefined): Promise<Emb
   if (!address.allowed) provider = 'off';
   else if (address.baseUrl) base_url = address.baseUrl;
 
+  const orgKey = safeDecrypt(stored.api_keys?.openai)?.trim() || '';
+  const api_key = isCustomAiProviderAddress('openai', base_url)
+    ? orgKey
+    : orgKey || envOpenAiKey?.trim() || '';
+
   return { provider, base_url, model, api_key };
+}
+
+async function loadOrgEmbedConfig(orgId: string | null | undefined): Promise<EmbedConfig> {
+  let stored: StoredAIConfig = {};
+  if (orgId) {
+    const [row] = await db.select({ ai_config: orgs.ai_config }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
+    stored = (row?.ai_config ?? {}) as StoredAIConfig;
+  }
+  return resolveEmbedConfig(stored);
 }
 
 /**
  * Embed `text` into a 1536-dim vector for the given org. Returns null when:
  *   - the org has set provider=off
- *   - no API key is available (org or env) AND the base_url is the public
- *     OpenAI host (local OpenAI-compatible servers usually don't require a key)
+ *   - no API key is available (org or env) AND the base_url is the standard
+ *     OpenAI address (local OpenAI-compatible servers usually don't require a key)
  *
  * Throws on network/HTTP failure so worker queues can retry.
  */
@@ -96,10 +116,11 @@ export async function embed(text: string, orgId: string | null | undefined): Pro
 
   if (cfg.provider === 'off') return null;
 
-  // If pointing at api.openai.com but no key is set, bail. For self-hosted
-  // OpenAI-compatible servers, an empty key is fine — many don't enforce auth.
-  const isPublicOpenAI = /api\.openai\.com/i.test(cfg.base_url);
-  if (isPublicOpenAI && !cfg.api_key) return null;
+  // If pointing at the standard OpenAI address but no key is set, bail. For
+  // self-hosted OpenAI-compatible servers, an empty key is fine — many don't
+  // enforce auth — and the request is sent without an Authorization header.
+  const isStandardOpenAI = !isCustomAiProviderAddress('openai', cfg.base_url);
+  if (isStandardOpenAI && !cfg.api_key) return null;
 
   // Cap input to avoid token-limit errors. ~32k chars ≈ 8k tokens — safe for
   // text-embedding-3-small.
@@ -108,7 +129,7 @@ export async function embed(text: string, orgId: string | null | undefined): Pro
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (cfg.api_key) headers['Authorization'] = `Bearer ${cfg.api_key}`;
 
-  const url = `${cfg.base_url.replace(/\/$/, '')}/embeddings`;
+  const url = `${cfg.base_url.replace(/\/+$/u, '')}/embeddings`;
   const res = await globalThis.fetch(url, {
     method: 'POST',
     headers,
@@ -162,7 +183,7 @@ export type EmbedConfigMasked = {
   provider: EmbedProvider;
   base_url: string;
   model: string;
-  /** True when an OpenAI key (org or env) is reachable. */
+  /** True when an OpenAI key usable for base_url (org, or env for the standard address) is set. */
   has_key: boolean;
 };
 

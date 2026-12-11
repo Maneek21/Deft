@@ -22,6 +22,7 @@ import { z } from 'zod';
 import { eq, and, or, isNull, ne, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { AgentSetGrew, manageAgents } from '../lib/agent-management.js';
+import { applySkillTextRulesToWrite, sanitizeSkillForRead } from '../lib/skill-sanitizer.js';
 import {
   skills,
   agentEmployees,
@@ -97,7 +98,7 @@ skillsRoutes.get('/', async (c) => {
       .where(where)
       .orderBy(desc(skills.created_at));
 
-    return c.json(rows);
+    return c.json(rows.map(sanitizeSkillForRead));
   } catch (err) {
     console.error('Failed to list skills:');
     return c.json({ error: 'Failed to list skills', code: 'INTERNAL_ERROR' }, 500);
@@ -119,7 +120,19 @@ skillsRoutes.post('/', async (c) => {
       );
     }
 
-    const data = parsed.data;
+    const textRules = applySkillTextRulesToWrite({
+      description: parsed.data.description,
+      agent_config: parsed.data.agent_config,
+    });
+    if (!textRules.ok) {
+      return c.json({ error: textRules.error, code: 'VALIDATION_ERROR' }, 400);
+    }
+
+    const data = {
+      ...parsed.data,
+      description: textRules.description,
+      agent_config: textRules.agent_config,
+    };
     const slug = (data.slug ?? toSlug(data.name)).trim();
     if (!slug) {
       return c.json({ error: 'Invalid slug', code: 'VALIDATION_ERROR' }, 400);
@@ -160,7 +173,7 @@ skillsRoutes.post('/', async (c) => {
       })
       .returning();
 
-    return c.json(created, 201);
+    return c.json(created ? sanitizeSkillForRead(created) : created, 201);
   } catch (err) {
     console.error('Failed to create skill:');
     return c.json({ error: 'Failed to create skill', code: 'INTERNAL_ERROR' }, 500);
@@ -195,7 +208,7 @@ skillsRoutes.get('/:slug', async (c) => {
         ),
       )
       .limit(1);
-    if (byId) return c.json(byId);
+    if (byId) return c.json(sanitizeSkillForRead(byId));
 
     // Slug fallback with source precedence: org > bundled.
     const candidates = await db
@@ -212,7 +225,7 @@ skillsRoutes.get('/:slug', async (c) => {
     const order: Array<'org' | 'bundled'> = ['org', 'bundled'];
     for (const src of order) {
       const hit = candidates.find((s) => s.source === src);
-      if (hit) return c.json(hit);
+      if (hit) return c.json(sanitizeSkillForRead(hit));
     }
 
     return c.json({ error: 'Skill not found', code: 'NOT_FOUND' }, 404);
@@ -288,6 +301,18 @@ skillsRoutes.patch('/:id', async (c) => {
         400,
       );
     }
+    const textRules = applySkillTextRulesToWrite({
+      description: parsed.data.description,
+      agent_config: parsed.data.agent_config,
+    });
+    if (!textRules.ok) {
+      return c.json({ error: textRules.error, code: 'VALIDATION_ERROR' }, 400);
+    }
+    const data = {
+      ...parsed.data,
+      description: textRules.description,
+      agent_config: textRules.agent_config,
+    };
 
     const [existing] = await db
       .select()
@@ -308,19 +333,19 @@ skillsRoutes.patch('/:id', async (c) => {
     }
 
     const updates: Record<string, unknown> = {};
-    if (parsed.data.name !== undefined) updates.name = parsed.data.name;
-    if (parsed.data.description !== undefined)
-      updates.description = parsed.data.description;
-    if (parsed.data.icon !== undefined) updates.icon = parsed.data.icon;
-    if (parsed.data.agent_config !== undefined)
-      updates.agent_config = parsed.data.agent_config;
-    if (parsed.data.version !== undefined) updates.version = parsed.data.version;
+    if (data.name !== undefined) updates.name = data.name;
+    if (data.description !== undefined)
+      updates.description = data.description;
+    if (data.icon !== undefined) updates.icon = data.icon;
+    if (data.agent_config !== undefined)
+      updates.agent_config = data.agent_config;
+    if (data.version !== undefined) updates.version = data.version;
 
     if (Object.keys(updates).length === 0) {
-      return c.json(existing);
+      return c.json(sanitizeSkillForRead(existing));
     }
 
-    if (parsed.data.agent_config !== undefined) {
+    if (data.agent_config !== undefined) {
       // Installed config is read live for triggers and heartbeat instructions:
       // changing it manages every installed employee, even a paused one.
       const installed = async (reader: Pick<typeof db, 'select'>) => (await reader
@@ -342,7 +367,7 @@ skillsRoutes.patch('/:id', async (c) => {
             return updated;
           });
           if (!managed.ok) return c.json({ error: managed.error, code: managed.code }, managed.status);
-          return c.json(managed.value);
+          return c.json(managed.value ? sanitizeSkillForRead(managed.value) : managed.value);
         } catch (err) {
           if (!(err instanceof AgentSetGrew) || attempt >= 3) throw err;
           employeeIds = err.employeeIds;
@@ -356,7 +381,7 @@ skillsRoutes.patch('/:id', async (c) => {
       .where(eq(skills.id, id))
       .returning();
 
-    return c.json(updated);
+    return c.json(updated ? sanitizeSkillForRead(updated) : updated);
   } catch (err) {
     console.error('Failed to update skill:');
     return c.json({ error: 'Failed to update skill', code: 'INTERNAL_ERROR' }, 500);

@@ -1,6 +1,7 @@
 /**
  * Per-channel notifications: All messages / Mentions only / Mute.
- * @all, @here and @channel reach Mentions only (release 167).
+ * @all, @here and @channel reach Mentions only (release 167). Person mentions count in
+ * both forms: <@id|name> markers and native [[deft:person:id]] tokens.
  * Made-up people throughout.
  *
  * Run:
@@ -86,7 +87,7 @@ before(async () => {
 after(async () => {
   if (seeded && client) {
     await client.query('DELETE FROM job_queue WHERE org_id=$1', [orgId]).catch(() => undefined);
-    for (const table of ['attention_events', 'attention_items', 'notifications']) {
+    for (const table of ['attention_events', 'attention_items', 'notifications', 'native_mention_deliveries', 'native_reference_states']) {
       await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]).catch(() => undefined);
     }
     await client.query('DELETE FROM space_members WHERE space_id=$1', [space]);
@@ -155,6 +156,31 @@ test('@here reaches only people online now; nobody idle or offline', async (t) =
   // Through the route nobody has a live socket, so @here promotes nobody, and Mo stays muted regardless.
   assert.deepEqual(await told(await post('Owen', '@here quick question')), ['Max']);
   assert.equal((await broadcastMentionRecipients(orgId, space, ids.Gwen, '@here hi', status)).size, 0);
+});
+
+// The live chat composer writes person mentions as native tokens ([[deft:person:<id>]]) when native mentions are on.
+// Those are direct mentions too: Direct mentions only lets them through, Mute does not, and nobody also gets the
+// ordinary notice for the same message.
+test('Direct mentions only: a native person mention reaches its person; Mute still hears nothing', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const before = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  try {
+    const { handleNativeMentionPublication, deliverNativeMention } = await import('../src/lib/native-mentions.js');
+    const id = await post('Owen', `[[deft:person:${ids.Mia}]] [[deft:person:${ids.Mo}]] [[deft:person:${ids.Max}]] the gate code changed`);
+    const jobs = async (name: string) => (await client!.query(
+      `SELECT data FROM job_queue WHERE org_id=$1 AND name=$2 AND status='pending' ORDER BY created_at, id`, [orgId, name])).rows.map((row) => row.data);
+    const published = await jobs('native-mention-publish');
+    assert.equal(published.length, 1, 'one publication for the message');
+    for (const data of published) await handleNativeMentionPublication(data);
+    const deliveries = await jobs('native-mention-deliver');
+    assert.equal(deliveries.length, 3, 'a delivery for each person mentioned');
+    for (const data of deliveries) await deliverNativeMention(data.orgId, data.deliveryId);
+    assert.deepEqual(await mentioned(id), ['Max', 'Mia'], 'Mia on Direct mentions only and Max on All messages are told; Mo on Mute is not');
+    assert.deepEqual(await told(id), [], 'no ordinary notice on top of the mention, and nobody else on Direct mentions only');
+  } finally {
+    if (before === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = before;
+  }
 });
 
 test('Mute: nothing, not even a direct mention', async (t) => {

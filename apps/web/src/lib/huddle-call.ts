@@ -1,0 +1,89 @@
+// What a call shows while it connects or when it can't, and the camera rules for video calls.
+// Pure: the hook (hooks/use-huddle.ts) feeds it peer events and the overlay renders the answers.
+
+/** How long a call may try to reach the others before it says it can't connect. A later connection still clears it. */
+export const HUDDLE_CONNECT_TIMEOUT_MS = 20_000;
+/** Video is peer-to-peer: each person sends their camera to everyone else, so it stays small. */
+export const HUDDLE_VIDEO_MAX_PEOPLE = 4;
+
+export type PeerLinkStatus = 'connecting' | 'connected' | 'failed';
+export type PeerLink = { status: PeerLinkStatus; since: number };
+export type CallConnection = 'alone' | 'connecting' | 'connected' | 'failed';
+
+export const HUDDLE_CANT_CONNECT_HELP =
+  "The call couldn't reach the others. Your network may be blocking calls. Leave, then try again or switch networks.";
+export const HUDDLE_CAMERA_UNSUPPORTED = 'Video is not supported by this browser.';
+export const HUDDLE_VIDEO_TURNED_OFF =
+  `Your camera was turned off because video works in calls of up to ${HUDDLE_VIDEO_MAX_PEOPLE} people.`;
+
+/** One peer's state, with the timeout applied. No peer yet counts as trying since you joined. */
+export function peerLinkState(link: PeerLink | undefined, now: number, joinedAt: number): PeerLinkStatus {
+  if (link?.status === 'connected' || link?.status === 'failed') return link.status;
+  const since = link?.since ?? joinedAt;
+  return now - since >= HUDDLE_CONNECT_TIMEOUT_MS ? 'failed' : 'connecting';
+}
+
+export function callConnection(input: {
+  selfId: string | null;
+  participants: ReadonlyArray<{ user_id: string }>;
+  links: ReadonlyMap<string, PeerLink>;
+  joinedAt: number;
+  now: number;
+}): CallConnection {
+  // Without knowing who you are, keep the timer rather than guess.
+  if (!input.selfId) return 'connected';
+  const others = input.participants.filter((p) => p.user_id !== input.selfId);
+  if (others.length === 0) return 'alone';
+  const states = others.map((p) => peerLinkState(input.links.get(p.user_id), input.now, input.joinedAt));
+  if (states.includes('connected')) return 'connected';
+  return states.every((s) => s === 'failed') ? 'failed' : 'connecting';
+}
+
+export function formatCallDuration(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function callStatusText(connection: CallConnection, duration: number, people: number): string {
+  if (connection === 'connecting') return 'Connecting…';
+  if (connection === 'failed') return "Can't connect";
+  return `${formatCallDuration(duration)} · ${people} ${people === 1 ? 'person' : 'people'}`;
+}
+
+export function cameraErrorMessage(name: string): string {
+  switch (name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'Camera access is blocked. Allow the camera for this site in your browser settings, then try again.';
+    case 'NotFoundError':
+    case 'OverconstrainedError':
+      return 'No camera was found. Connect one and try again.';
+    case 'NotReadableError':
+    case 'AbortError':
+      return 'Your camera could not start. It may be in use by another app: close that app and try again.';
+    default:
+      return 'Deft could not turn on your camera. Try again.';
+  }
+}
+
+export function videoAllowed(people: number): boolean {
+  return people <= HUDDLE_VIDEO_MAX_PEOPLE;
+}
+
+export function videoLimitMessage(people: number): string {
+  return `Video works in calls of up to ${HUDDLE_VIDEO_MAX_PEOPLE} people. This call has ${people}.`;
+}
+
+type VideoTrackLike = { readyState: string; muted: boolean; enabled: boolean };
+
+/** True when a stream carries a video track that is playing: live, enabled and receiving (not muted). */
+export function hasLiveVideo(stream: { getVideoTracks(): VideoTrackLike[] } | null | undefined): boolean {
+  if (!stream) return false;
+  return stream.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted && t.enabled);
+}
+
+/** The error toast's title: a camera problem leaves the call running, so it is not "Huddle unavailable". */
+export function huddleErrorTitle(source: 'microphone' | 'camera' | 'connection' | 'server' | 'state'): string {
+  return source === 'camera' ? 'Camera unavailable' : 'Huddle unavailable';
+}

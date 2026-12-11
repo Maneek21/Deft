@@ -13,14 +13,16 @@ import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
-import { openDeftyDm } from '@/lib/quick-actions';
+import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
+import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
+import { chatDraftKey } from '@/lib/chat-drafts';
 import { useChatContext } from '@/lib/chat-context';
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { setCurrentSpaceMuted } from '@/lib/editor/chat-commands';
@@ -34,30 +36,27 @@ import {
   Pin,
   MoreHorizontal,
   Copy,
-  Hash,
   Image as ImageIcon,
   BookOpen,
   FileText,
-  Users,
   CheckSquare,
   Clock,
   Bookmark,
   Mic,
   ChevronDown,
   ChevronRight,
-  Bell,
-  BellOff,
   MailOpen,
   Forward,
   Sparkles,
 } from 'lucide-react';
 import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
-import { TabStrip } from './tab-strip';
+import { SpaceChatHeader, type NotifyLevel } from './space-chat-header';
+import { serialWrites } from '@/lib/serial-writes';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { Lightbox } from './lightbox';
 import { EmptyState } from './empty-state';
-import { RichComposer } from './rich-composer';
+import { RichComposer, SCHEDULE_WITH_DOCUMENTS } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
 import { TaskQuickCreate } from './task-quick-create';
 import { PinnedBar } from './pinned-messages';
@@ -86,6 +85,10 @@ import {
   readHistoryPage,
 } from '@/lib/chat-history-merge';
 import { ChatLoadError } from './chat-load-error';
+import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
+import { JumpToLatestPill } from './jump-to-latest-pill';
+import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
+import { SpaceDocsTab } from './documents/space-docs-tab';
 import {
   approvalContinuationGate,
   approvalContinuationIdempotencyKey,
@@ -146,6 +149,11 @@ type Message = {
   files?: FileAttachment[];
   metadata?: Record<string, unknown> | null;
 };
+
+/** A new message as the live list holds it, whether it came from a socket `message:new` or a post's answer. */
+function normalizeLiveMessage(msg: Message): Message {
+  return { ...msg, reactions: msg.reactions ?? [], reply_count: msg.reply_count ?? 0, latest_reply_at: msg.latest_reply_at ?? null, file_ids: msg.file_ids ?? [] };
+}
 
 type WorkIntentReceipt = {
   id: string;
@@ -578,7 +586,7 @@ export function SpaceChat({
   spaceDescription?: string | null;
   highlightMessageId?: string;
 }) {
-  const { user, sessionCacheScope } = useAuth();
+  const { user, org, sessionCacheScope } = useAuth();
   const router = useRouter();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
@@ -622,12 +630,20 @@ export function SpaceChat({
   const [clipRecording, setClipRecording] = useState(false);
   const { uploadFile, uploadFiles, uploading, progress, error: uploadError, setError: setUploadError } = useFileUpload();
   const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(new Set());
-  const [memberCount, setMemberCount] = useState(0);
+  // The count belongs to the space it was read for; none is shown until then.
+  const [memberCount, setMemberCount] = useState<{ spaceId: string; count: number } | null>(null);
   const [pinCount, setPinCount] = useState(0);
   const [quotedMessage, setQuotedMessage] = useState<{ userName: string; content: string } | null>(null);
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
   const [isMuted, setIsMuted] = useState(false);
-  const [notifyLevel, setNotifyLevel] = useState('all');
+  const [notifyLevel, setNotifyLevel] = useState<NotifyLevel>('all');
+  // Level changes save one at a time, so quick changes keep the last one (#769).
+  const [saveLevel] = useState(() => serialWrites());
+  // What the server last confirmed for each space, the level and mute apart (as stored), shown again when a change
+  // cannot be saved; and a count of level changes, so only the latest one changes what the picker shows.
+  const confirmed = useRef(new Map<string, { level: NotifyLevel; muted: boolean }>());
+  const levelChange = useRef(0);
+  const shownLevel = (id: string): NotifyLevel => { const saved = confirmed.current.get(id); return !saved ? 'all' : saved.muted ? 'nothing' : saved.level; };
   // Mirror mute state to the slash-menu's chat-mute-toggle command so its
   // label + dispatched action match what the user actually expects.
   useEffect(() => { setCurrentSpaceMuted(isMuted); }, [isMuted]);
@@ -636,6 +652,19 @@ export function SpaceChat({
   const [continuingApprovalId, setContinuingApprovalId] = useState<string | null>(null);
   const continuingApprovalIdRef = useRef<string | null>(null);
   const [continuedApprovalIds, setContinuedApprovalIds] = useState<Set<string>>(new Set());
+  // Documents in chat (F13): the header's Chat and Docs tabs, the documents
+  // waiting to be posted, and the poster's prompts (message id -> documents).
+  const [activeTab, setActiveTab] = useState<'chat' | 'docs'>('chat');
+  // The live reader in the layout reads only a room whose messages are on
+  // screen; set before paint so nothing arrives in between.
+  useLayoutEffect(() => {
+    setRoomListShown(window, spaceId, activeTab === 'chat');
+    return () => setRoomListShown(window, spaceId, false);
+  }, [spaceId, activeTab]);
+  const [pendingDocuments, setPendingDocuments] = useState<PickedDocument[]>([]);
+  const [documentPickerOpen, setDocumentPickerOpen] = useState(false);
+  const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
+  useDocumentCardsRefresh(sessionCacheScope);
 
   // P4-4 — pending agent_actions keyed by message_id for this space, re-read
   // when the viewer's approval Inbox events arrive (hooks/use-room-pending-approvals-refresh.ts).
@@ -855,6 +884,7 @@ export function SpaceChat({
     if (previousSpaceIdRef.current === spaceId) return;
     previousSpaceIdRef.current = spaceId;
 
+    levelChange.current++; // a save still pending for the last space no longer moves this one's picker
     setThreadMessage(null);
     setRecapSummary(null);
     setRecapLoading(false);
@@ -868,12 +898,21 @@ export function SpaceChat({
     setMobileActionMsg(null);
     setEmojiPickerMsgId(null);
     setReminderMenuId(null);
+    setActiveTab('chat');
+    setPendingDocuments([]);
+    setDocumentPickerOpen(false);
+    setPostingPrompts({});
   }, [spaceId, setThreadMessage]);
+
+  // The space list is what the server confirmed when it was fetched; going to another space reads it, not reloads it.
+  useEffect(() => {
+    for (const s of spaces) confirmed.current.set(s.id, { level: s.notification_level === 'mentions' || s.notification_level === 'nothing' ? s.notification_level : 'all', muted: !!s.is_muted });
+  }, [spaces]);
 
   // Sync mute status from spaces list
   useEffect(() => {
-    const space = spaces.find(s => s.id === spaceId);
-    const level = space?.is_muted || space?.notification_level === 'nothing' ? 'nothing' : space?.notification_level === 'mentions' ? 'mentions' : 'all';
+    const saved = confirmed.current.get(spaceId);
+    const level: NotifyLevel = !saved ? 'all' : saved.muted ? 'nothing' : saved.level;
     setNotifyLevel(level);
     setIsMuted(level === 'nothing');
   }, [spaceId, spaces]);
@@ -881,14 +920,13 @@ export function SpaceChat({
   // Fetch member count and pin count for header
   useEffect(() => {
     let cancelled = false;
-    setMemberCount(0);
     setPinCount(0);
 
     void api.get(`/api/spaces/${spaceId}/members`).then(async (res) => {
       if (!res.ok) return;
       const data = await res.json();
       if (!cancelled && activeSpaceIdRef.current === spaceId) {
-        setMemberCount(Array.isArray(data) ? data.length : 0);
+        setMemberCount({ spaceId, count: Array.isArray(data) ? data.length : 0 });
       }
     }).catch(() => {});
     void api.get(`/api/spaces/${spaceId}/pins`).then(async (res) => {
@@ -1127,7 +1165,6 @@ export function SpaceChat({
     const unsubscribeFromSpace = subscribeToSpace(socket, spaceId);
 
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
-    const normalizeLiveMessage = (msg: Message): Message => ({ ...msg, reactions: msg.reactions ?? [], reply_count: msg.reply_count ?? 0, latest_reply_at: msg.latest_reply_at ?? null, file_ids: msg.file_ids ?? [] });
     const onNew = createChatMessageNewHandler<Message>({
       visit,
       update: setMessages,
@@ -1237,6 +1274,9 @@ export function SpaceChat({
         setMessages((prev) => visit.isCurrent()
           ? replayMessageEvents(applyHistoryRead(prev, read), events)
           : prev);
+        // Messages sent while the socket was down: the live reader learns how far the screen now goes.
+        const newest = newestShown(read.messages);
+        if (newest) announceShown(window, { kind: 'room', key: spaceId, messageId: newest.id, createdAt: newest.createdAt });
         // A replaced view starts at the catch-up's oldest page; a merged one
         // keeps the cursor of the oldest range it still shows.
         setEarlierCursor(read.coversShown
@@ -1293,6 +1333,8 @@ export function SpaceChat({
   );
 
   const handleScheduleSend = async (scheduledFor: string, html: string, text: string) => {
+    // Scheduled messages don't carry documents yet (the composer also turns scheduling off while any are attached).
+    if (pendingDocuments.length > 0) throw new Error(SCHEDULE_WITH_DOCUMENTS);
     const requestSpaceId = spaceId;
     const pendingFilesToSend = [...pendingFiles];
     let content = serializeMentions(html);
@@ -1320,6 +1362,7 @@ export function SpaceChat({
     const requestSpaceId = spaceId;
     const quotedMessageToSend = quotedMessage;
     const pendingFilesToSend = [...pendingFiles];
+    const pendingDocumentsToSend = [...pendingDocuments];
     let content = serializeMentions(html);
     // Prepend quoted message if present
     if (quotedMessageToSend) {
@@ -1332,6 +1375,7 @@ export function SpaceChat({
     const body = {
       content: content || '(attached files)',
       file_ids: pendingFilesToSend.map((file) => file.id),
+      ...(pendingDocumentsToSend.length > 0 ? { document_ids: pendingDocumentsToSend.map((doc) => doc.id) } : {}),
     };
     if (messageIntentRef.current?.spaceId !== requestSpaceId) {
       messageIntentRef.current = { spaceId: requestSpaceId, intent: createNativeCreateIntent(`message:${requestSpaceId}`) };
@@ -1349,6 +1393,11 @@ export function SpaceChat({
     if (activeSpaceIdRef.current !== requestSpaceId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
+    if (pendingDocumentsToSend.length > 0) {
+      const sentDocumentIds = new Set(pendingDocumentsToSend.map((doc) => doc.id));
+      setPendingDocuments((current) => current.filter((doc) => !sentDocumentIds.has(doc.id)));
+      setPostingPrompts((current) => ({ ...current, [createdMessage.id]: [...sentDocumentIds] }));
+    }
     if (quotedMessageToSend) {
       setQuotedMessage((current) => current === quotedMessageToSend ? null : current);
     }
@@ -1458,10 +1507,11 @@ export function SpaceChat({
           className="px-3 md:px-5 flex-shrink-0 border-b"
           style={{ borderColor: 'var(--border-default, var(--outline-variant))' }}
         >
-          {/* Row 1: channel name + topic + actions */}
-          <TabStrip className="h-[48px] items-center relative">
-            {!isDm && <Hash size={15} strokeWidth={1.5} style={{ color: 'var(--on-surface-variant)' }} />}
-            {renamingSpace ? (
+          <SpaceChatHeader
+            isDm={isDm}
+            name={displayName}
+            onStartRename={isDm ? undefined : () => { setRenamingSpace(true); setRenameValue(displayName); }}
+            renameInput={renamingSpace ? (
               <input
                 autoFocus
                 aria-label="Channel name"
@@ -1478,80 +1528,34 @@ export function SpaceChat({
                   if (e.key === 'Escape') { setRenamingSpace(false); setRenameValue(displayName); }
                 }}
                 onBlur={() => { setRenamingSpace(false); setRenameValue(displayName); }}
-                className="text-[14px] font-semibold bg-transparent outline-none px-1 rounded"
+                className="min-w-0 text-[14px] font-semibold bg-transparent outline-none px-1 rounded"
                 style={{ color: 'var(--on-surface)', border: '1px solid var(--primary-container)', minWidth: '80px' }}
               />
-            ) : (
-              <h2
-                className="text-[14px] font-semibold cursor-pointer flex-shrink-0"
-                style={{ color: 'var(--on-surface)' }}
-                onDoubleClick={() => { if (!isDm) { setRenamingSpace(true); setRenameValue(displayName); } }}
-                title={isDm ? undefined : 'Double-click to rename'}
-              >
-                {displayName}
-              </h2>
-            )}
-
-            {/* Topic (truncated) */}
-            {spaceTopic && !isDm && (
-              <>
-                <span className="text-[11px] mx-1" style={{ color: 'var(--outline)' }}>|</span>
-                <span className="text-[12px] truncate max-w-[200px] md:max-w-[300px]"
-                  style={{ color: 'var(--on-surface-variant)' }}
-                  title={spaceTopic}>
-                  {spaceTopic}
-                </span>
-              </>
-            )}
-
-            {/* Spacer */}
-            <div className="flex-1" />
-
-            {/* Pin count */}
-            {pinCount > 0 && (
-              <button className="deft-pill hidden min-h-[30px] items-center gap-1 md:flex"
-                style={{ color: 'var(--on-surface-variant)' }}
-                title={`${pinCount} pinned messages`}>
-                <Pin size={12} strokeWidth={1.5} />
-                <span>{pinCount}</span>
-              </button>
-            )}
-
-            {/* Member count */}
-            <button
-              onClick={() => setShowMembers(true)}
-              className="deft-pill hidden min-h-[30px] items-center gap-1 md:flex"
-              style={{ color: 'var(--on-surface-variant)' }}
-              title="View members"
-            >
-              <Users size={13} strokeWidth={1.5} />
-              <span>{memberCount}</span>
-            </button>
-
-            {/* Notifications for this channel: all, mentions only (incl. @all / @here), or mute */}
-            <label className="deft-pill flex min-h-[30px] shrink-0 items-center gap-1"
-              style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}>
-              {isMuted ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />}
-              <select
-                aria-label={`Notifications for ${isDm ? displayName : `#${displayName}`}`}
-                value={notifyLevel}
-                onChange={async (event) => {
-                  const level = event.target.value;
-                  setNotifyLevel(level);
-                  setIsMuted(level === 'nothing');
-                  await api.patch(`/api/spaces/${spaceId}/notification-level`, { level }).catch(() => undefined);
-                  refreshSpaces();
-                }}
-                className="bg-transparent text-xs outline-none"
-              >
-                <option value="all">All messages</option>
-                <option value="mentions">Mentions only</option>
-                <option value="nothing">Mute</option>
-              </select>
-            </label>
-
-            {/* Huddle button */}
-            {HUDDLES_ENABLED && (() => {
+            ) : undefined}
+            topic={spaceTopic}
+            spaceDescription={spaceDescription}
+            activeTab={activeTab}
+            onTab={setActiveTab}
+            pinCount={pinCount}
+            memberCount={memberCount?.spaceId === spaceId ? memberCount.count : null}
+            onMembers={() => setShowMembers(true)}
+            notifyLevel={notifyLevel}
+            onNotifyLevel={(level) => {
+              setNotifyLevel(level);
+              setIsMuted(level === 'nothing');
+              const change = ++levelChange.current;
+              const space = spaceId;
+              // "nothing" mutes the channel (is_muted), as PATCH /mute does.
+              void saveLevel(() => api.patch(`/api/spaces/${space}/notification-level`, { level }), refreshSpaces)
+                .then((response) => { if (!response.ok) throw new Error('not saved'); confirmed.current.set(space, { level, muted: level === 'nothing' }); })
+                .catch(() => {
+                  // Not saved (offline or refused): the saved level shows again, unless a later change is on its way
+                  // (a change of space counts).
+                  if (change === levelChange.current) { const saved = shownLevel(space); setNotifyLevel(saved); setIsMuted(saved === 'nothing'); }
+                  setCmdToast(`Couldn't change alerts for ${displayName}. Try again.`);
+                });
+            }}
+            huddle={HUDDLES_ENABLED ? (() => {
               const inThisHuddle = huddleSpaceId === spaceId;
               const huddleHere = activeHuddles.get(spaceId);
               const othersInHuddle = !inThisHuddle && huddleHere && huddleHere.participants.length > 0;
@@ -1559,7 +1563,7 @@ export function SpaceChat({
               if (inThisHuddle) {
                 return (
                   <button type="button" disabled aria-label={`You are in the huddle in ${displayName}`}
-                    className="deft-pill min-h-[44px] md:min-h-[30px]"
+                    className="deft-pill"
                     style={{ background: '#22c55e', color: 'white' }} title="You're in this huddle">
                     <Mic size={13} strokeWidth={1.5} />
                     <span className="hidden md:inline">In Huddle</span>
@@ -1572,7 +1576,7 @@ export function SpaceChat({
                     disabled={huddleBusy}
                     aria-label={`Join huddle in ${displayName} with ${huddleHere!.participants.length} participants`}
                     aria-busy={huddleBusy}
-                    className="deft-pill min-h-[44px] animate-pulse disabled:cursor-wait disabled:opacity-60 md:min-h-[30px]"
+                    className="deft-pill animate-pulse disabled:cursor-wait disabled:opacity-60"
                     style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e' }}
                     title={`${huddleHere!.participants.length} in huddle — click to join`}>
                     <Mic size={13} strokeWidth={1.5} />
@@ -1585,61 +1589,28 @@ export function SpaceChat({
                   disabled={huddleBusy}
                   aria-label={`Start a huddle in ${displayName}`}
                   aria-busy={huddleBusy}
-                  className="deft-pill min-h-[44px] disabled:cursor-wait disabled:opacity-60 md:min-h-[30px]"
+                  className="deft-pill disabled:cursor-wait disabled:opacity-60"
                   style={{ color: 'var(--on-surface-variant)' }}
                   title="Start a huddle">
                   <Mic size={13} strokeWidth={1.5} />
                   <span className="hidden md:inline">{huddleBusy ? 'Connecting…' : 'Huddle'}</span>
                 </button>
               );
-            })()}
-
-            {/* Catch Up */}
-            <button
-              onClick={async () => {
-                setRecapLoading(true);
-                try {
-                  const res = await api.post(`/api/spaces/${spaceId}/recap`);
-                  const data = await res.json();
-                  if (res.ok) setRecapSummary(data.summary);
-                  else setRecapSummary(`Failed to generate summary: ${data.error || 'Unknown error'}`);
-                } catch { setRecapSummary('Failed to connect to the server.'); }
-                setRecapLoading(false);
-              }}
-              aria-label="Catch up on this space"
-              title="Catch Up"
-              className="deft-pill min-h-[38px] md:min-h-[30px]"
-              style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}
-              disabled={recapLoading}
-            >
-              <Sparkles size={14} strokeWidth={1.7} className={recapLoading ? 'animate-pulse' : ''} />
-              <span className="hidden md:inline">{recapLoading ? 'Reading...' : 'Catch Up'}</span>
-            </button>
-
-            {/* Knowledge */}
-            <button
-              onClick={() => setShowKnowledge(!showKnowledge)}
-              aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}
-              className="deft-pill deft-pill-icon min-h-[38px] md:min-h-[30px]"
-              style={{
-                color: showKnowledge ? 'var(--primary)' : 'var(--on-surface-variant)',
-                background: showKnowledge ? 'var(--accent-muted)' : undefined,
-              }}
-              title="Knowledge"
-            >
-              <BookOpen size={14} strokeWidth={1.5} />
-            </button>
-          </TabStrip>
-
-          {/* Row 2: Description (collapsible, only if exists) */}
-          {spaceDescription && !isDm && (
-            <div className="pb-2 -mt-1">
-              <p className="text-[11px] truncate" style={{ color: 'var(--on-surface-variant)', opacity: 0.7 }}
-                title={spaceDescription}>
-                {spaceDescription}
-              </p>
-            </div>
-          )}
+            })() : null}
+            recapLoading={recapLoading}
+            onCatchUp={async () => {
+              setRecapLoading(true);
+              try {
+                const res = await api.post(`/api/spaces/${spaceId}/recap`);
+                const data = await res.json();
+                if (res.ok) setRecapSummary(data.summary);
+                else setRecapSummary(`Failed to generate summary: ${data.error || 'Unknown error'}`);
+              } catch { setRecapSummary('Failed to connect to the server.'); }
+              setRecapLoading(false);
+            }}
+            showKnowledge={showKnowledge}
+            onToggleKnowledge={() => setShowKnowledge(!showKnowledge)}
+          />
         </div>
         {showMembers && (
           <SpaceMembersPanel
@@ -1650,10 +1621,12 @@ export function SpaceChat({
           />
         )}
         {/* Pinned messages bar — persistent at top of chat */}
-        <PinnedBar spaceId={spaceId} />
+        {activeTab === 'chat' && <PinnedBar spaceId={spaceId} />}
 
-        {/* Messages */}
-        <div className="flex-1 overflow-y-auto px-2 md:px-4 py-0.5 relative" ref={scrollContainerRef} onScroll={(e) => {
+        {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} />}
+
+        {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
+        <div className={`flex-1 overflow-y-auto px-2 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef} onScroll={(e) => {
           const el = e.currentTarget;
           setShowJumpToLatest(el.scrollHeight - el.scrollTop - el.clientHeight > 200);
         }}>
@@ -1743,7 +1716,7 @@ export function SpaceChat({
                     <span
                       className="text-[11px] font-semibold uppercase"
                       style={{
-                        color: 'var(--outline-variant)',
+                        color: 'var(--outline)',
                         letterSpacing: '0.05em',
                         fontFamily: 'var(--font-mono)',
                       }}
@@ -2138,9 +2111,26 @@ export function SpaceChat({
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
-                                  {linkPreviews.get(msg.id)?.map((preview, pi) => (
+                                  {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                                   ))}
+                                  <MessageDocuments
+                                    metadata={meta}
+                                    sessionScope={sessionCacheScope}
+                                    spaceId={spaceId}
+                                    spaceName={spaceName}
+                                    isDm={isDm}
+                                    promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
+                                    text={msg.content}
+                                    author={messageAuthor(msg, orgMembers)}
+                                    selfId={user?.id ?? null}
+                                    onPromptClosed={(documentId) => setPostingPrompts((current) => {
+                                      const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
+                                      const next = { ...current };
+                                      if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
+                                      return next;
+                                    })}
+                                  />
                                 </>
                               );
                             })()}
@@ -2159,6 +2149,7 @@ export function SpaceChat({
                                   model={model ?? null}
                                   tokens_in={tokensIn ?? null}
                                   tokens_out={tokensOut ?? null}
+                                  document_edits={meta.document_edits}
                                 />
                               );
                             })()}
@@ -2301,9 +2292,26 @@ export function SpaceChat({
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
-                                  {linkPreviews.get(msg.id)?.map((preview, pi) => (
+                                  {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                                   ))}
+                                  <MessageDocuments
+                                    metadata={meta}
+                                    sessionScope={sessionCacheScope}
+                                    spaceId={spaceId}
+                                    spaceName={spaceName}
+                                    isDm={isDm}
+                                    promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
+                                    text={msg.content}
+                                    author={messageAuthor(msg, orgMembers)}
+                                    selfId={user?.id ?? null}
+                                    onPromptClosed={(documentId) => setPostingPrompts((current) => {
+                                      const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
+                                      const next = { ...current };
+                                      if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
+                                      return next;
+                                    })}
+                                  />
                                 </>
                               );
                             })()}
@@ -2322,6 +2330,7 @@ export function SpaceChat({
                                   model={model ?? null}
                                   tokens_in={tokensIn ?? null}
                                   tokens_out={tokensOut ?? null}
+                                  document_edits={meta.document_edits}
                                 />
                               );
                             })()}
@@ -2380,13 +2389,7 @@ export function SpaceChat({
             );
           })}
           <div ref={messagesEndRef} />
-          {showJumpToLatest && (
-            <button onClick={scrollToBottom}
-              className="sticky bottom-4 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full text-[0.75rem] font-medium z-10"
-              style={{ background: 'var(--accent-fill)', color: '#fff', boxShadow: 'var(--glass-shadow)' }}>
-              ↓ Jump to latest
-            </button>
-          )}
+          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} />}
         </div>
 
         {visibleDeftyWork(deftyWork, spaceId, null, messages.filter(message => !message.is_deleted).map(message => message.id)).length > 0 && <DeftyWorkingIndicator />}
@@ -2410,6 +2413,7 @@ export function SpaceChat({
         {/* Hidden file input */}
         <input ref={fileInputRef} type="file" className="hidden" multiple onChange={handleFileSelect} />
 
+        <div className={activeTab === 'docs' ? 'hidden' : 'contents'}>
         {/* Clip recorder — replaces composer entirely while recording.
             Matches WhatsApp/iMessage pattern (recorder takes over the input area
             instead of stacking above the composer). The whole space-chat composer
@@ -2441,11 +2445,14 @@ export function SpaceChat({
           </div>
         )}
 
+        <PendingDocuments documents={pendingDocuments} onRemove={(id) => setPendingDocuments((current) => current.filter((doc) => doc.id !== id))} />
+
         {/* Rich text composer — hidden while recording so the recorder
             owns the input area (single focused interaction). */}
         {!clipRecording && (
         <RichComposer
           key={spaceId}
+          draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId)}
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
           onSend={handleRichSend}
           onScheduleSend={handleScheduleSend}
@@ -2453,6 +2460,8 @@ export function SpaceChat({
           pendingFiles={pendingFiles}
           onRemovePendingFile={(id) => setPendingFiles((prev) => prev.filter((f) => f.id !== id))}
           onFileSelect={() => fileInputRef.current?.click()}
+          onAttachDocument={() => setDocumentPickerOpen(true)}
+          pendingDocumentCount={pendingDocuments.length}
           onPaste={handlePaste}
           uploading={uploading}
           uploadProgress={progress}
@@ -2511,19 +2520,26 @@ export function SpaceChat({
               }
 
               case 'mute': {
-                const response = await api.patch(`/api/spaces/${spaceId}/mute`, { muted: true });
+                // In the picker's queue, so a level save still in flight cannot land after it (#769).
+                const change = ++levelChange.current;
+                const space = spaceId;
+                const response = await saveLevel(() => api.patch(`/api/spaces/${space}/mute`, { muted: true }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
-                setIsMuted(true);
-                refreshSpaces();
+                confirmed.current.set(space, { level: confirmed.current.get(space)?.level ?? 'all', muted: true });
+                if (change === levelChange.current) { setNotifyLevel('nothing'); setIsMuted(true); }
                 setCmdToast(`#${spaceName} muted`);
                 break;
               }
 
               case 'unmute': {
-                const response = await api.patch(`/api/spaces/${spaceId}/mute`, { muted: false });
+                const change = ++levelChange.current;
+                const space = spaceId;
+                const response = await saveLevel(() => api.patch(`/api/spaces/${space}/mute`, { muted: false }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
-                setIsMuted(false);
-                refreshSpaces();
+                // As the server does: unmuting keeps Direct mentions only, and a muted level goes back to all.
+                const level = confirmed.current.get(space)?.level;
+                confirmed.current.set(space, { level: !level || level === 'nothing' ? 'all' : level, muted: false });
+                if (change === levelChange.current) { const shown = shownLevel(space); setNotifyLevel(shown); setIsMuted(shown === 'nothing'); }
                 setCmdToast(`#${spaceName} unmuted`);
                 break;
               }
@@ -2533,20 +2549,40 @@ export function SpaceChat({
                 break;
 
               case 'note': {
-                const res = await api.post('/api/daily-notes', { title: args || 'Untitled', content: '' });
-                if (res.ok) {
-                  const note = await res.json();
-                  setCmdToast(`Note "${args || 'Untitled'}" created`);
-                  // Navigate to the newly created note
-                  setTimeout(() => router.push(`/notes?id=${note.id}`), 500);
-                } else {
-                  throw new Error(await apiErrorMessage(res, 'Failed to create note'));
+                // A document in My drive, its card posted here (CONN-A4): nothing navigates, the card opens it, and
+                // the poster gets the posting prompt under it. A failed post leaves the document in My drive.
+                const requestSpaceId = spaceId;
+                const title = args.trim();
+                const outcome = await createNoteInChat<Message>({ api }, { spaceId: requestSpaceId }, title || undefined);
+                if (!outcome.ok) {
+                  setCmdToast(outcome.message);
+                  break;
                 }
+                if (activeSpaceIdRef.current === requestSpaceId) {
+                  // The card shows from the post's answer, added as a socket `message:new` adds it (once per id, and
+                  // kept by a history read in flight), so it appears even while the socket is down.
+                  const posted = normalizeLiveMessage(outcome.message);
+                  historyReadsRef.current.record({ type: 'new', message: posted });
+                  setMessages((prev) => (prev.some((message) => message.id === posted.id) ? prev : [...prev, posted]));
+                  setPostingPrompts((current) => ({ ...current, [outcome.messageId]: [outcome.documentId] }));
+                  setTimeout(scrollToBottom, 50);
+                }
+                setCmdToast(`Document "${title || 'Untitled'}" posted`);
                 break;
               }
             }
           }}
         />
+        )}
+        </div>
+
+        {documentPickerOpen && (
+          <DocumentPicker
+            sessionScope={sessionCacheScope}
+            alreadyPicked={pendingDocuments}
+            onPick={(picked) => setPendingDocuments((current) => [...current, ...picked.filter((doc) => !current.some((item) => item.id === doc.id))])}
+            onClose={() => setDocumentPickerOpen(false)}
+          />
         )}
 
         {/* Scheduled messages panel */}
@@ -2818,7 +2854,7 @@ function ThreadIndicator({
     <button
       onClick={onClick}
       className="flex items-center gap-1.5 mt-1.5 text-[12px] font-medium group"
-      style={{ color: 'var(--primary-container)', fontWeight: 500, transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+      style={{ color: 'var(--accent)', fontWeight: 500, transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)' }}
     >
       {hasUnread && (
         <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--primary, #6366f1)' }} />

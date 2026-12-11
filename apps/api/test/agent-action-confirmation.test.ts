@@ -22,15 +22,24 @@ test('confirmation copy names concrete task, wiki, note, and message outcomes', 
     params: { title: 'Watering guide' },
     result: { action: 'created', slug: 'watering-guide' },
   }), 'Created wiki page "Watering guide".');
+  // M7 fix round 5: a note is a document, posted in the room without its title (rule C4); the link checks access.
   assert.equal(summarizeConfirmedAction({
     action: 'create_note',
     params: { title: 'Buyer call notes' },
-    result: { note_id: 'note-1', title: 'Buyer call notes' },
-  }), 'Created note "Buyer call notes".');
+    result: { note_id: 'note-1', document_id: 'note-1', title: 'Buyer call notes' },
+  }), 'Created a document. [Open it](/d/note-1)');
   assert.equal(summarizeConfirmedAction({
     action: 'post_message',
     params: { space_name: 'sales' },
   }), 'Posted the message in #sales.');
+  // Lane SECFIX: a published document says who reads it now.
+  assert.equal(summarizeConfirmedAction({
+    action: 'note_to_wiki',
+    params: { note_id: 'note-1', type: 'fact' },
+    result: { wiki_page_id: 'page-1', slug: 'buyer-call-notes', title: 'Buyer call notes' },
+  }), 'Published "Buyer call notes" to Knowledge for the whole workspace.');
+  assert.equal(summarizeConfirmedAction({ action: 'note_to_wiki', params: { note_id: 'note-1' }, result: {} }),
+    'Published the document to Knowledge for the whole workspace.');
 });
 
 test('compound confirmations remain concise but auditable', () => {

@@ -38,7 +38,7 @@ test('API and workers never pass customer-controlled values to console', () => {
         && join(file, '..', statement.moduleSpecifier.text).replace(/\.js$/, '.ts') === join(root, 'lib/log-metadata.ts')) {
         const bindings = statement.importClause?.namedBindings;
         if (bindings && ts.isNamedImports(bindings)) for (const spec of bindings.elements) {
-          if (!spec.propertyName && ['logNumber', 'logId', 'logJobName', 'logQueueName', 'logSignal', 'logCapacityProfile', 'logStartupHint'].includes(spec.name.text)) {
+          if (!spec.propertyName && ['logNumber', 'logId', 'logJobName', 'logQueueName', 'logSignal', 'logCapacityProfile', 'logStartupHint', 'logRouteFailure'].includes(spec.name.text)) {
             helpers.add(spec.name.text);
           }
         }
