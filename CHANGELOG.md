@@ -10,9 +10,40 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.168] — 2026-12-11 (prerelease)
+
+Changes since `v0.3.0-preview.167`: per-channel notifications, keyword alerts,
+incoming channel webhooks (server), and 19 more changes listed below.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `02a20880b`.
+Upgrading runs one database upgrade, `0.3.0-preview.168`. The schema head is
+now `0.3.0-preview.168`.
+
 ### Before you upgrade
 
 - The file page's PDF viewer is now **on by default**. To keep it off, set `DEFT_PDF_VIEWER_ENABLED` to `false` (or `0`) before upgrading. Other values such as `off` or `no` do not turn it off (#843).
+- Upgrade `0.3.0-preview.168` adds the `channel_hooks` table. Webhook posts arrive at `POST /api/hooks/<id>/<token>` with no session, so a reverse proxy that sends `/api/*` to the API needs no change. Their rate limits can be changed with `DEFT_CHANNEL_HOOK_RATE_LIMIT_PER_MINUTE`, `DEFT_CHANNEL_HOOK_BURST`, `DEFT_CHANNEL_HOOK_ORG_RATE_LIMIT_PER_MINUTE` and `DEFT_CHANNEL_HOOK_IP_RATE_LIMIT_PER_MINUTE` (#847).
+- `PATCH /api/spaces/:id/mute` now accepts only `{ "muted": true }` or `{ "muted": false }`; any other body is a 400 `VALIDATION_ERROR` (#769).
+- With native mentions on (`DEFT_NATIVE_MENTIONS_ENABLED`), only people picked from the @ list are told; a typed or pasted @Name that wasn't picked tells nobody (#861).
+
+### Chat
+
+- Let each person choose how a channel notifies them: All messages, Mentions only or Mute, from the bell in the channel header (#769).
+- Let @here, @all and @channel reach people on "Mentions only". @all and @channel reach every active member of the channel, and @here only those online now. They count only as words of their own, never inside code, and only a full member can use them. Mute still applies (#776).
+- Leave @here and @all out of the @ list in direct messages and group DMs (#871).
+- Show and play a voice message's real length, let its progress bar seek, and send nothing on Cancel (#844).
+- Keep the member count in a channel's header up to date after adds, removals and joins (#865).
+- Add incoming webhooks for channels, the server part: an owner or admin makes a URL for one channel through the API, and any tool that sends Slack-style incoming webhooks can post into it. A post notifies no one. The admin panel comes in a later release (upgrade `0.3.0-preview.168`, #847).
+
+### Mentions
+
+These apply with native mentions on.
+
+- Tell a person tagged in a task description about 8 seconds after you stop typing, or in a wiki page when you press Save. The Notify mentions button is gone (#858).
+- Tell only people picked from the @ list in a task description, and once rather than on every autosave (#861).
+- Show the message text in a chat mention's Inbox item and alert (#845), and update it when the message is edited (#874).
+- Say who made a mention and where in its Inbox item and notification; remove them if the tag is taken out; mark them seen once the message is read in chat (#864).
+- Tell only members of a chat, and show the person tagging a short note when someone they tag won't be told (#871).
+- Open a document mention at the tagged block (#868).
 
 ### Push
 
@@ -22,6 +53,23 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - With native mentions on (`DEFT_NATIVE_MENTIONS_ENABLED`), a tag (@mention) of you now always reaches your Inbox, even on Do Not Disturb or in a muted room or one set to Nothing. A mention in a document or a document comment now sends a browser alert too, without the document's text. Mentions in a room you're not in, or a document you can't open, still tell you nothing (#855).
 - Keyword alerts work: a new message in a channel you're in that uses one of the words or phrases saved in Settings → Profile alerts you. A muted channel stays silent, and on Do Not Disturb it reaches your Inbox but sends no browser alert. A tag (a mention, a group's @handle, @here) is not a keyword. Scheduled, forwarded and voice-clip messages, and messages sent by agents or through Deft's MCP tools, don't trigger keyword alerts yet, and editing a message doesn't alert again (#851).
 - An @all, @here or @channel that reaches you now reaches your Inbox even on Do Not Disturb, like a tag; only the browser alert is held. A muted channel, or one set to Nothing, still hears no @all, and someone whose keyword the message uses still gets the keyword alert alone (#876).
+- Drop an Inbox item that is already gone quietly, instead of showing an error (#856).
+
+### Tasks
+
+- Add Copy branch name to the task page. Once a workspace can connect GitHub, which it can't yet, a pull request made from that branch will close the task when it merges (#859).
+
+### Search
+
+- Page through message results past the first 10 with Show more messages in the command palette (#846).
+
+### Drive
+
+- Say on the PDF card that preview is turned off on this server, when it is (#849).
+
+### Apps
+
+- Find an App's records by their title in Ctrl K and a task's record picker when its file has no search block (#758).
 
 ## [0.3.0-preview.167] — 2026-12-10 (prerelease)
 
