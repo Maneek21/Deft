@@ -287,8 +287,12 @@ before(async () => {
   // Mentions: a live message in the private room, one in the admin room, one whose source is deleted; one delivery per person.
   for (const [room, deleted] of [[rooms.priv, false], [rooms.adminOnly, false], [rooms.pub, true]] as const) {
     const state = randomUUID();
-    await q(`INSERT INTO native_reference_states(id,org_id,source_kind,source_id,content_hash,is_deleted)
-      VALUES($1,$2,'message',$3,'h',$4)`, [state, orgId, messagesByRoom[room], deleted]);
+    // Each message still tags every person (its current references name them, as a publication writes them):
+    // only who may see the room decides.
+    await q(`INSERT INTO native_reference_states(id,org_id,source_kind,source_id,content_hash,is_deleted,current_refs)
+      VALUES($1,$2,'message',$3,'h',$4,
+        (SELECT jsonb_agg(jsonb_build_object('resource_type','person','resource_id',person)) FROM unnest($5::text[]) person))`,
+    [state, orgId, messagesByRoom[room], deleted, Object.values(people)]);
     for (const recipient of Object.values(people)) {
       const delivery = randomUUID();
       await q(`INSERT INTO native_mention_deliveries(id,org_id,source_state_id,publication_revision,recipient_user_id,actor_user_id)
