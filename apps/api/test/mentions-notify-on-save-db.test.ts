@@ -194,3 +194,11 @@ test('a person tagged when a wiki page is created is told once', { skip: !enable
   assert.equal((await runPublications(id)).length, 1);
   assert.equal(await toldOn(id, f.samId), 1);
 });
+
+test('a guest creates a wiki page with a tag; the page is saved and nothing is queued', { skip: !enabled }, async () => {
+  const res = await post(guestId, '/api/wiki', { title: 'Gale draft ' + randomUUID().slice(0, 6), type: 'procedure',
+    scope: 'user', content: `Draft for ${tag(f.samId)}` });
+  assert.equal(res.status, 201, await res.text());
+  const { id } = await res.json() as { id: string };
+  assert.equal((await publishJobs(id)).length, 0);
+});
