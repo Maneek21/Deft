@@ -53,9 +53,10 @@ async function newTask() {
   return id;
 }
 
-async function plainMentionAlerts(taskId: string, userId: string) {
+/** Mention alerts about a task: for one person, or for anyone when `userId` is left out. */
+async function plainMentionAlerts(taskId: string, userId?: string) {
   const rows = await db.select({ id: notifications.id }).from(notifications).where(and(
-    eq(notifications.org_id, f.orgId), eq(notifications.user_id, userId), eq(notifications.type, 'mention'),
+    eq(notifications.org_id, f.orgId), ...(userId ? [eq(notifications.user_id, userId)] : []), eq(notifications.type, 'mention'),
     sql`${notifications.metadata}->>'task_id' = ${taskId}`,
   ));
   return rows.length;
@@ -84,7 +85,7 @@ test('native mentions on: part of a name ("@Sa") alerts nobody', { skip: !enable
   const taskId = await newTask();
   const res = await saveDescription(taskId, '<p>@Sa can you look</p>');
   assert.equal(res.status, 200, await res.text());
-  assert.equal(await plainMentionAlerts(taskId, f.samId), 0);
+  assert.equal(await plainMentionAlerts(taskId), 0);
 });
 
 test('native mentions off: a plain "@Sam" in a description alerts Sam, as before', { skip: !enabled }, async () => {
