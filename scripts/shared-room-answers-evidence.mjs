@@ -202,6 +202,7 @@ async function ask(page, key, room, question) {
   cases[key] = { ...record, root_id: rootId, space_id: rooms[room] };
   await writeFile(path.join(output, `case-${key}.json`), JSON.stringify(record, null, 2));
   console.log(`CASE ${key}`, JSON.stringify({ tools: record.tool_names, sources: citations, model: record.model }));
+  check(`(${key}) the model gave a usable answer`, !String(reply.content).includes('did not return a usable response'), String(reply.content).slice(0, 200));
   return { rootId, reply, citations, record };
 }
 

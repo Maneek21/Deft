@@ -64,6 +64,19 @@ jobs:
           set -euo pipefail
           mkdir -p "$DEFT_ROOM_EVIDENCE_DIR"
           pnpm db:push-full
+      - name: The model key answers (one tiny call; prints only the status and error code)
+        env:
+          KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
+        run: |
+          set -uo pipefail
+          answer="$RUNNER_TEMP/model-check.json"
+          status=$(curl -sS -o "$answer" -w '%{http_code}' https://api.openai.com/v1/responses \
+            -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+            -d '{"model":"gpt-5.6-sol","input":"Reply with the word ok.","max_output_tokens":64}')
+          echo "status $status"
+          node -e "try{const e=require(process.argv[1]).error;if(e)console.log('error type:',e.type,'| code:',e.code)}catch{}" "$answer"
+          rm -f "$answer"
+          [ "$status" = 200 ]
       - name: Start the API and the web app
         env:
           OPENAI_API_KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
