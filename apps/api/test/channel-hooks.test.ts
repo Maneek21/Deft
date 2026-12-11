@@ -14,6 +14,7 @@ import {
   channelHookLimits,
   generateHookToken,
   hashHookToken,
+  checkHookNameShape,
   hookContentRefusal,
   hookTokenLast4,
 } from '../src/lib/channel-hook-core.js';
@@ -91,4 +92,24 @@ test('converted text that holds a NUL is refused with 400, not a server error; o
   assert.equal(hookContentRefusal('x'.repeat(10_000)), null);
   assert.deepEqual(hookContentRefusal(null), { status: 400, error: 'No text to post', code: 'NO_TEXT' });
   assert.deepEqual(hookContentRefusal('x'.repeat(10_001)), { status: 413, error: 'Message is too long (10,000 characters max).', code: 'MESSAGE_TOO_LONG' });
+});
+
+test('a name that reads as the assistant is refused however it is spelled; direction overrides and invisible names never pass', () => {
+  const reserved = ['Juniper'];
+  const verdict = (name: unknown) => {
+    const answer = checkHookNameShape(name, reserved);
+    return 'name' in answer ? 'ok' : answer.code;
+  };
+  for (const name of ['Defty', 'deft', ' DEFTY ', 'Juniper', 'juniper', 'Def​ty', 'Defty​', '​Defty', 'Def‍ty',
+    'Def⁠ty', 'De­fty', '﻿Defty', 'Defty‎', 'Jun​iper', 'Ｄｅｆｔｙ', 'Def ty']) {
+    assert.equal(verdict(name), 'RESERVED_NAME', JSON.stringify(name));
+  }
+  for (const name of ['‪Defty‬', 'Sentry⁧x⁩', 'Builds‮', 'Sentry\nDefty', '​', '­‍', '', '   ', 'x'.repeat(81), 42, null]) {
+    assert.equal(verdict(name), 'VALIDATION_ERROR', JSON.stringify(name));
+  }
+  // Positive controls: ordinary names, accents, emoji (a joined one too) and
+  // names that only contain a reserved word.
+  for (const name of ['Sentry', 'Grafana alerts', 'Déploiements', 'Build 🚀', '👩‍💻 Builds', 'Defty fan club', 'Juniper Ops', 'x'.repeat(80)]) {
+    assert.deepEqual(checkHookNameShape(` ${name} `, reserved), { name }, name);
+  }
 });

@@ -127,3 +127,41 @@ export function hookContentRefusal(content: string | null): HookContentRefusal |
   if (content.includes('\u0000')) return INVALID_TEXT;
   return null;
 }
+
+// ─── names ────────────────────────────────────────────────────────────────
+
+export const HOOK_NAME_MAX = 80;
+
+export type HookNameRefusal = { status: 400; error: string; code: string };
+
+/** What a name reads as: compatibility forms folded (fullwidth letters),
+ * invisible format characters (zero-width spaces and joiners, soft hyphens,
+ * direction marks) and spaces dropped, lowercased. */
+function nameAsRead(name: string): string {
+  return name.normalize('NFKC').replace(/[\p{Cf}\p{Z}\s]/gu, '').toLowerCase();
+}
+
+/** A name for a hook, or why not, given the names reserved for the
+ * workspace's AI assistant (Defty and Deft always are). A name is compared
+ * by what it reads as, so hidden characters can't make it pass for one. */
+export function checkHookNameShape(raw: unknown, reserved: readonly string[]): { name: string } | HookNameRefusal {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name || name.length > HOOK_NAME_MAX) {
+    return { status: 400, error: `Give the webhook a name of 1 to ${HOOK_NAME_MAX} characters`, code: 'VALIDATION_ERROR' };
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(name)) {
+    return { status: 400, error: 'The name cannot hold line breaks or control characters', code: 'VALIDATION_ERROR' };
+  }
+  // Embeddings, overrides and isolates reorder the text shown around them.
+  if (/[\u202a-\u202e\u2066-\u2069]/.test(name)) {
+    return { status: 400, error: 'The name cannot hold text-direction controls', code: 'VALIDATION_ERROR' };
+  }
+  const read = nameAsRead(name);
+  if (!read) return { status: 400, error: 'Give the webhook a name with visible characters', code: 'VALIDATION_ERROR' };
+  const taken = new Set(['defty', 'deft', ...reserved].map(nameAsRead).filter(Boolean));
+  if (taken.has(read)) {
+    return { status: 400, error: 'That name belongs to the workspace\'s AI assistant. Choose another.', code: 'RESERVED_NAME' };
+  }
+  return { name };
+}

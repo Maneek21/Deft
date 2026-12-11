@@ -469,12 +469,13 @@ test('H1-15: not JSON, or nothing to post, gives 400 NO_TEXT; the form payload= 
 test('H1-16: a hook named like Defty, Deft or the workspace\'s agent is refused; other names are fine', async () => {
   await db.update(orgs).set({ agent_name: 'Atlas' }).where(eq(orgs.id, orgId));
   try {
-    for (const name of ['Defty', 'deft', ' DEFTY ', 'Atlas', 'atlas']) {
+    // Hidden characters and compatibility forms don't change what a name reads as.
+    for (const name of ['Defty', 'deft', ' DEFTY ', 'Atlas', 'atlas', 'Def\u200bty', 'At\u00adlas', '\uff21tlas']) {
       const made = await makeHook(nadia, deploys, name);
       assert.equal(made.res.status, 400, `${name}: ${JSON.stringify(made.body)}`);
       assert.equal(made.body.code, 'RESERVED_NAME', name);
     }
-    for (const name of ['', ' ', 'x'.repeat(81)]) {
+    for (const name of ['', ' ', 'x'.repeat(81), '\u202eAtlas', '\u200b']) {
       const made = await makeHook(nadia, deploys, name);
       assert.equal(made.res.status, 400, `${JSON.stringify(name)}: ${JSON.stringify(made.body)}`);
       assert.equal(made.body.code, 'VALIDATION_ERROR');
