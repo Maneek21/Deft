@@ -657,11 +657,15 @@ spaceRoutes.post('/:id/members', async (c) => {
 });
 
 // PATCH /api/spaces/:id/mute — toggle mute for current user
+const muteBody = z.object({ muted: z.boolean() });
 spaceRoutes.patch('/:id/mute', async (c) => {
   try {
     const user = c.get('user');
     const spaceId = c.req.param('id');
-    const { muted } = await c.req.json();
+    // A body that is not JSON, or not { muted: true | false }, is the client's error (#769).
+    const body = muteBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'muted must be true or false', code: 'VALIDATION_ERROR' }, 400);
+    const { muted } = body.data;
 
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
@@ -676,7 +680,7 @@ spaceRoutes.patch('/:id/mute', async (c) => {
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
 
-    return c.json({ success: true, muted: !!muted });
+    return c.json({ success: true, muted });
   } catch (err) {
     console.error('Failed to toggle mute:');
     return c.json({ error: 'Failed to toggle mute', code: 'INTERNAL_ERROR' }, 500);
