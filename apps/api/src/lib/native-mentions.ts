@@ -1,7 +1,7 @@
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { createHash } from 'node:crypto';
-import { and, desc, eq, ilike, inArray, ne, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, ilike, sql, type SQL } from 'drizzle-orm';
 import {
   NativeMentionKindSchema, NativeMentionRefsSchema, NativeMentionSourceSchema, ResourceOpaqueIdSchema, extractNativeMentions,
   nativeMentionKey, nativeMentionRef, nativeMentionToken,
@@ -255,14 +255,6 @@ export async function publishNativeMentions(
       else blocked++;
     }
     const publishedIds = recordedIds.filter(id => oldIds.includes(id) || eligible.includes(id));
-    // A tag put back after it was taken out (168 M1): the person's earlier notice comes back by itself (its source
-    // names them again, nativeDeliveryAccessSql), so they are not told a second time. Only a delivery that was
-    // made or is on its way counts; one suppressed (a policy, an unavailable source) tells them now.
-    const toldBefore = source.kind === 'document' || eligible.length === 0 ? new Set<string>() : new Set(
-      (await tx.select({ id: nativeMentionDeliveries.recipient_user_id }).from(nativeMentionDeliveries).where(and(
-        eq(nativeMentionDeliveries.org_id, ctx.orgId), eq(nativeMentionDeliveries.source_state_id, state.id),
-        inArray(nativeMentionDeliveries.recipient_user_id, eligible), ne(nativeMentionDeliveries.status, 'suppressed'),
-      ))).map(row => row.id));
     const changed = eligible.length > 0 || oldIds.some(id => !recordedIds.includes(id));
     if (!changed) return { source, content_hash: expectedHash, status: 'unchanged' as const, queued_count: 0, blocked_count: blocked };
     const publicationRevision = state.publication_revision + 1;
@@ -270,7 +262,6 @@ export async function publishNativeMentions(
       published_person_ids: publishedIds, publication_revision: publicationRevision, updated_at: new Date(),
     }).where(and(eq(nativeReferenceStates.id, state.id), eq(nativeReferenceStates.org_id, ctx.orgId)));
     for (const recipient of eligible) {
-      if (toldBefore.has(recipient)) continue;
       const [delivery] = await tx.insert(nativeMentionDeliveries).values({
         org_id: ctx.orgId, source_state_id: state.id, publication_revision: publicationRevision,
         recipient_user_id: recipient, actor_user_id: ctx.userId,
@@ -279,7 +270,7 @@ export async function publishNativeMentions(
         { orgId: ctx.orgId, deliveryId: delivery.id },
         { orgId: ctx.orgId, dedupeKey: `native-mention:${delivery.id}`, executor: tx, maxAttempts: 5 });
     }
-    return { source, content_hash: expectedHash, status: 'queued' as const, queued_count: eligible.filter(id => !toldBefore.has(id)).length, blocked_count: blocked };
+    return { source, content_hash: expectedHash, status: 'queued' as const, queued_count: eligible.length, blocked_count: blocked };
   });
 }
 

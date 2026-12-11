@@ -105,7 +105,10 @@ export function nativeSourceAccessSql(
  * True when the mention delivery `deliveryId` of `orgId` is to `userId`, its
  * source still mentions them (its current references name them: a tag taken
  * out takes the notice with it, in every state, and one put back brings it
- * back; 168 M1), and its source is one they may see (nativeSourceAccessSql).
+ * back; 168 M1), no newer delivered notice to them for the same source has
+ * replaced it (a tag taken out and put back in separate publications tells
+ * them again, by design; they then see the new notice only), and its source
+ * is one they may see (nativeSourceAccessSql).
  * The references are refreshed by each publication: a chat message's edit
  * queues one; a task description or wiki page is refreshed only when its
  * mentions are published again ("Notify mentions"), so a tag taken out of
@@ -128,6 +131,10 @@ export function nativeDeliveryAccessSql(
     WHERE nd.id = ${deliveryId} AND nd.org_id = ${orgId}
       AND nd.recipient_user_id = ${userId} AND nr.is_deleted = false
       AND nr.current_refs @> jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', nd.recipient_user_id::text))
+      AND NOT EXISTS (SELECT 1 FROM native_mention_deliveries newer
+        WHERE newer.org_id = nd.org_id AND newer.source_state_id = nd.source_state_id
+          AND newer.recipient_user_id = nd.recipient_user_id AND newer.publication_revision > nd.publication_revision
+          AND newer.status = 'delivered')
       AND ${nativeSourceAccessSql(userId, sql`nr.source_kind`, sql`nr.source_id`, sql`nr.org_id`, { documents: false, planOnce })}${planOnce ? sql`
     OFFSET 0` : sql``}
   )`;
