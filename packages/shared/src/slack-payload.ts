@@ -260,7 +260,7 @@ function prosePieces(text: string, pieces: Piece[]): void {
  * changes what is emphasised. Two code spans that touch get a zero-width
  * space between them, so their backtick runs never merge.
  */
-function renderPieces(pieces: Piece[]): string {
+function renderPieces(pieces: Piece[], literalText: (text: string) => string = styled): string {
   // Parts go into a list and are joined once; reading the end of a growing
   // string on every piece would cost time in step with its square.
   const out: string[] = [];
@@ -272,7 +272,7 @@ function renderPieces(pieces: Piece[]): string {
   };
   let literal: string[] = [];
   const flush = () => {
-    if (literal.length) put(styled(literal.join('')));
+    if (literal.length) put(literalText(literal.join('')));
     literal = [];
   };
   for (const piece of pieces) {
@@ -311,22 +311,49 @@ function textObject(value: unknown): string {
   return value.type === 'plain_text' ? escapeLiteral(text) : mrkdwnToMarkdown(text);
 }
 
-/** The plain text of a rich_text element tree. */
-function richTextPlain(value: unknown, depth = 0): string {
-  if (depth > MAX_DEPTH) return '';
-  if (Array.isArray(value)) return value.map((item) => richTextPlain(item, depth + 1)).join('');
-  if (!isRecord(value)) return '';
-  switch (value.type) {
-    case 'text': return str(value.text);
-    case 'link': return str(value.text) || str(value.url);
-    case 'user': return `@${str(value.user_id)}`;
-    case 'usergroup': return `@${str(value.usergroup_id)}`;
-    case 'channel': return `#${str(value.channel_id)}`;
-    case 'broadcast': return `@${str(value.range)}`;
-    case 'emoji': return `:${str(value.name)}:`;
-    case 'rich_text_list': return Array.isArray(value.elements) ? value.elements.map((item) => richTextPlain(item, depth + 1)).join('\n') : '';
-    default: return richTextPlain(value.elements, depth + 1);
+/**
+ * A rich_text element tree as pieces. Text is literal (a bare web address in
+ * it is a link); a link element is a link, label plus address, when its
+ * address is http, https or mailto, and its label as text otherwise.
+ */
+function richTextPieces(value: unknown, pieces: Piece[], depth = 0): void {
+  if (depth > MAX_DEPTH) return;
+  if (Array.isArray(value)) {
+    for (const item of value) richTextPieces(item, pieces, depth + 1);
+    return;
   }
+  if (!isRecord(value)) return;
+  switch (value.type) {
+    case 'text': textPieces(str(value.text), pieces); return;
+    case 'link': {
+      const url = str(value.url).trim();
+      const label = str(value.text);
+      pieces.push(SAFE_LINK_SCHEME.test(url) ? { md: link(label || url, url) } : { text: label || url });
+      return;
+    }
+    case 'user': pieces.push({ text: `@${str(value.user_id)}` }); return;
+    case 'usergroup': pieces.push({ text: `@${str(value.usergroup_id)}` }); return;
+    case 'channel': pieces.push({ text: `#${str(value.channel_id)}` }); return;
+    case 'broadcast': pieces.push({ text: `@${str(value.range)}` }); return;
+    case 'emoji': pieces.push({ text: `:${str(value.name)}:` }); return;
+    case 'rich_text_list': {
+      if (!Array.isArray(value.elements)) return;
+      value.elements.forEach((item, i) => {
+        if (i > 0) pieces.push({ text: '\n' });
+        richTextPieces(item, pieces, depth + 1);
+      });
+      return;
+    }
+    default: richTextPieces(value.elements, pieces, depth + 1);
+  }
+}
+
+/** A rich_text block → markdown. Its text has no Slack emphasis syntax (the
+ * style is in each element), so literal text is only escaped. */
+function richTextToMarkdown(elements: unknown): string {
+  const pieces: Piece[] = [];
+  richTextPieces(elements, pieces);
+  return renderPieces(pieces, escapeLiteral);
 }
 
 function imageAsLink(url: string, alt: string): string {
@@ -349,7 +376,7 @@ function block(value: unknown): string {
       return parts.length ? `*${parts.join(' · ')}*` : '';
     }
     case 'divider': return '---';
-    case 'rich_text': return kept(escapeLiteral(richTextPlain(value.elements)));
+    case 'rich_text': return kept(richTextToMarkdown(value.elements));
     case 'image': return kept(imageAsLink(str(value.image_url), str(value.alt_text)));
     default: return '';
   }

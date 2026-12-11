@@ -272,3 +272,16 @@ test('an address with an uppercase scheme is still a working link', () => {
     assert.ok(view.html.includes(`<a href="${href}"`), `${JSON.stringify(body)}: ${view.html}`);
   }
 });
+
+test('a rich_text link element is a working link with its label; another scheme stays text', () => {
+  const view = shown({ blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [
+    { type: 'text', text: 'see ' },
+    { type: 'link', url: 'https://ci.example/run/7', text: 'run 7' },
+    { type: 'text', text: ' and ' },
+    { type: 'link', url: 'javascript:alert(1)', text: 'other' },
+  ] }] }] });
+  assert.match(view.html, /see <a href="https:\/\/ci\.example\/run\/7"[^>]*>run 7<\/a> and other/);
+  const hrefs = [...view.html.matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(hrefs, ['https://ci.example/run/7']);
+  assertPlain(view, 'rich_text link');
+});
