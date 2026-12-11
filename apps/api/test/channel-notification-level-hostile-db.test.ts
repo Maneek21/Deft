@@ -134,6 +134,26 @@ test('R4: malformed JSON shapes and near-miss levels are client errors and never
   assert.deepEqual(await preference(id, 'fern'), { notification_level: 'nothing', is_muted: true });
 });
 
+// Review r9: /mute takes { muted: true | false } only; anything else is the client's error and changes nothing.
+test('R9: /mute rejects a body that is not { muted: boolean } and leaves both preference fields alone', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await space();
+  await patch(id, 'fern', { level: 'mentions' });
+  for (const body of [null, [], {}, true, { muted: 'false' }, { muted: 'true' }, { muted: 1 }, { muted: 0 }, { muted: null }]) {
+    const result = await call('fern', 'PATCH', `/api/spaces/${id}/mute`, body);
+    assert.equal(result.status, 400, `${JSON.stringify(body)} must be rejected as invalid input: ${result.text}`);
+    assert.equal(typeof result.json.error, 'string');
+    assert.equal(typeof result.json.code, 'string');
+    assert.deepEqual(await preference(id, 'fern'), { notification_level: 'mentions', is_muted: false });
+  }
+  const malformed = await call('fern', 'PATCH', `/api/spaces/${id}/mute`, '{"muted":', org, true);
+  assert.equal(malformed.status, 400, 'unparseable JSON is also a client validation error');
+  assert.deepEqual(await preference(id, 'fern'), { notification_level: 'mentions', is_muted: false });
+  const muted = await call('fern', 'PATCH', `/api/spaces/${id}/mute`, { muted: true });
+  assert.equal(muted.status, 200, muted.text);
+  assert.deepEqual(await preference(id, 'fern'), { notification_level: 'mentions', is_muted: true });
+});
+
 test('R1/R4/R5: even an org owner cannot write a nonmember channel or a space outside the active org', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const local = await space('public');
