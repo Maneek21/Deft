@@ -44,6 +44,8 @@ type Props = {
   spaceName: string;
   spaceType?: string;
   onClose: () => void;
+  /** Called with the number of members whenever the list is loaded or changed here. */
+  onCountChange?: (count: number) => void;
 };
 
 function avatarColor(name: string) {
@@ -125,7 +127,7 @@ function renderPickerRow(
   );
 }
 
-export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Props) {
+export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onCountChange }: Props) {
   const { user } = useAuth();
   const [members, setMembers] = useState<Member[]>([]);
   const [allMembers, setAllMembers] = useState<Member[]>([]);
@@ -145,6 +147,8 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Pr
   const { refreshSpaces } = useChatContext();
 
   const isDmLike = spaceType === 'dm' || spaceType === 'group_dm';
+  const countChange = useRef(onCountChange);
+  countChange.current = onCountChange;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -166,7 +170,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Pr
       ]);
       // A newer load (or a closed panel) wins over this one.
       if (!current) return;
-      if (nextMembers) setMembers(nextMembers);
+      if (nextMembers) {
+        setMembers(nextMembers);
+        countChange.current?.(nextMembers.length);
+      }
       if (nextAll) setAllMembers(nextAll);
       if (nextAgents) setAgentEmployees(nextAgents);
       setLoading(false);
@@ -251,7 +258,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Pr
       const res = await api.post(`/api/spaces/${spaceId}/members`, { user_id: userId });
       if (res.ok) {
         const added = allMembers.find(m => m.id === userId);
-        if (added) setMembers(prev => prev.some((m) => m.id === added.id) ? prev : [...prev, added]);
+        if (added) {
+          setMembers(prev => prev.some((m) => m.id === added.id) ? prev : [...prev, added]);
+        }
+        setReloadKey((k) => k + 1); // the server's list, and its count, after the add
         setPendingAgent(null);
         setSearch('');
         return true;
@@ -276,6 +286,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Pr
     const res = await api.delete(`/api/spaces/${spaceId}/members/${userId}`);
     if (res.ok) {
       setMembers(prev => prev.filter(m => m.id !== userId));
+      setReloadKey((k) => k + 1); // the server's list, and its count, after the removal
     }
   };
 
