@@ -269,7 +269,9 @@ try {
 
     const item = await samsItem();
     check('The mention reached Sam\'s Inbox with the message text stored', item.title === mentionTitle && String(item.body ?? '').includes(fixture.words), JSON.stringify(item));
-    check('The stored text names Sam: no token, no chip markup, no "@Person"', String(item.body ?? '') === `@${sam.name} ${fixture.words}`, JSON.stringify(item));
+    // The Inbox stores plain text and keeps the mention as a token, so it is named
+    // for whoever reads it, at read time (a rename shows). Readers below show the name.
+    check('The stored text is plain: no chip markup, no "@Person", the words kept', !/<span|data-deft-ref|@Person/.test(String(item.body ?? '')) && String(item.body ?? '').includes(fixture.words), JSON.stringify(item));
 
     await caption(page, `${sam.name}'s Inbox: the mention row shows what ${jordan.name} wrote`);
     await signIn(page, sam);
