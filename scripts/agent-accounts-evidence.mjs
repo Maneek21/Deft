@@ -209,11 +209,14 @@ async function phaseOne() {
       await page.locator('button').filter({ has: page.locator('p.text-\\[14px\\]', { hasText: who }) }).first().click();
       await page.waitForFunction((who) => document.querySelector('aside h3')?.textContent?.trim() === who, who);
       await page.waitForTimeout(2000);
-      const labels = await page.evaluate(() => {
-        const aside = document.querySelector('aside');
+      // The member's own panel (the one whose heading is their name), not the app's sidebar.
+      const { found, labels } = await page.evaluate((who) => {
+        const aside = Array.from(document.querySelectorAll('aside')).find((el) => el.querySelector('h3')?.textContent?.trim() === who);
         const actions = Array.from(aside?.querySelectorAll('div.rounded-md') ?? []).find((el) => el.textContent?.includes('Admin actions'));
-        return Array.from(actions?.querySelectorAll('button') ?? []).filter((button) => button.getClientRects().length > 0).map((button) => button.textContent?.trim() ?? '');
-      });
+        const shown = Array.from(actions?.querySelectorAll('button') ?? []).filter((button) => button.getClientRects().length > 0);
+        return { found: Boolean(actions), labels: shown.map((button) => button.textContent?.trim() ?? '') };
+      }, who);
+      check(`Members page, ${who}: the Admin actions box is shown`, found, labels.join(', '));
       check(`Members page, ${who}: ${expectRecovery ? 'a Recovery link' : 'no Recovery link'}`, labels.includes('Recovery link') === expectRecovery, labels.join(', '));
       await page.waitForTimeout(800);
       const name = `${String(screenshots.length + 1).padStart(2, '0')}-members-${who === 'Defty' ? 'defty-no-recovery-link' : 'person-recovery-link'}.png`;
