@@ -1,0 +1,135 @@
+name: Shared Room Answers Evidence
+# Photo and video evidence for PR #894: Defty keeps answering in a channel
+# after a tool it can't use there. The real model answers (the saved evidence
+# key; the run stops asking past an estimated US$3). A made-up workspace,
+# Lanternworks: the blockers and CI questions answered with sources, a guest's
+# channel where a task the guest can't see is left out and said, and a
+# question only a refused tool could answer, which gets the fixed reply with
+# no sources. Evidence is made here, on GitHub Actions; nothing in it is real.
+on:
+  pull_request:
+    branches: [fix/shared-room-tool-refusal]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shared-room-answers-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_shared_room_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_shared_room_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_shared_room_evidence_test
+      # CI-only values, used by nothing else. The model key is given to the API step only.
+      JWT_SECRET: shared-room-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: shared-room-evidence-ci-only-refresh
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      DEFT_NATIVE_MENTIONS_ENABLED: 'true'
+      DEFT_TELEMETRY: 'off'
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the evidence goes
+        run: echo "DEFT_ROOM_EVIDENCE_DIR=$RUNNER_TEMP/shared-room-evidence" >> "$GITHUB_ENV"
+      - name: Fresh schema, no workspace
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_ROOM_EVIDENCE_DIR"
+          pnpm db:push-full
+      - name: The model key answers (one tiny call; prints only the status and error code)
+        env:
+          KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
+        run: |
+          set -uo pipefail
+          answer="$RUNNER_TEMP/model-check.json"
+          status=$(curl -sS -o "$answer" -w '%{http_code}' https://api.openai.com/v1/responses \
+            -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+            -d '{"model":"gpt-5.6-sol","input":"Reply with the word ok.","max_output_tokens":64}')
+          echo "status $status"
+          node -e "try{const e=require(process.argv[1]).error;if(e)console.log('error type:',e.type,'| code:',e.code)}catch{}" "$answer"
+          rm -f "$answer"
+          [ "$status" = 200 ]
+      - name: Start the API and the web app
+        env:
+          OPENAI_API_KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
+        run: |
+          set -euo pipefail
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_ROOM_EVIDENCE_DIR/api.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_ROOM_EVIDENCE_DIR/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+      - name: Compile the pages first, so the videos show the app, not the dev compiler
+        run: |
+          for page in signup setup-ai login chat; do
+            curl -s -o /dev/null --max-time 240 -w "$page %{http_code} %{time_total}s\n" "http://localhost:4010/$page" || true
+          done
+      - name: The journey
+        run: node scripts/shared-room-answers-evidence.mjs
+      - name: The video is 30 to 60 seconds and under 10 MB
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf "$DEFT_ROOM_EVIDENCE_DIR/videos/raw"
+          ls -la "$DEFT_ROOM_EVIDENCE_DIR" "$DEFT_ROOM_EVIDENCE_DIR/videos"
+          cat "$DEFT_ROOM_EVIDENCE_DIR/summary.json"
+          command -v ffprobe >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+          fail=0
+          count=0
+          for video in "$DEFT_ROOM_EVIDENCE_DIR"/videos/*.webm; do
+            count=$((count + 1))
+            bytes=$(stat -c %s "$video")
+            seconds=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 "$video" | tail -n 1 | cut -d, -f1)
+            echo "$(basename "$video"): ${seconds} s, ${bytes} bytes"
+            awk -v s="$seconds" 'BEGIN { exit !(s >= 30 && s <= 60) }' || { echo "::error::$(basename "$video") is not 30 to 60 seconds long"; fail=1; }
+            [ "$bytes" -lt 10485760 ] || { echo "::error::$(basename "$video") is 10 MB or more"; fail=1; }
+          done
+          [ "$count" -eq 1 ] || { echo "::error::expected 1 video, found $count"; fail=1; }
+          [ "$fail" -eq 0 ]
+      - name: The model key appears in nothing kept
+        id: secretcheck
+        if: always()
+        env:
+          KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
+        run: |
+          if [ -n "$KEY" ] && grep -rqF -- "$KEY" "$DEFT_ROOM_EVIDENCE_DIR"; then
+            echo "::error::the model key was found in the evidence; nothing is uploaded"; exit 1
+          fi
+          echo "clean"
+      - name: Keep the screenshots, video and logs
+        if: always() && steps.secretcheck.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: shared-room-answers-evidence
+          path: ${{ runner.temp }}/shared-room-evidence
+          retention-days: 14
+          if-no-files-found: warn
