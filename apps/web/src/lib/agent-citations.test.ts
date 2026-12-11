@@ -95,3 +95,10 @@ test('a date that needs a comma in the viewer locale does not hide the chip', ()
   ], { locale: 'en-US', timeZone: 'UTC', now: new Date('2026-12-11T18:00:00.000Z') });
   assert.deepEqual(sources.map(source => source.title), ['Kai Moreno · #eng · Nov 11, 2025']);
 });
+
+test('a range of times with colon offsets reads as two dates', () => {
+  const sources = normalizeAgentCitations([
+    { type: 'event', id: 'sprint', title: 'Sprint 2026-11-11T10:00:00+05:30-2026-11-18T10:00:00+05:30', url: '/calendar?date=2026-11-11' },
+  ], { locale: 'en-GB', timeZone: 'UTC', now: new Date('2026-12-11T18:00:00.000Z') });
+  assert.deepEqual(sources.map(source => source.title), ['Sprint 11 Nov-18 Nov']);
+});
