@@ -1,0 +1,63 @@
+// Runs proof scenes against a seeded workspace.
+// Usage: node run.mjs --base https://localhost:8443 --out ./out --state ./private/state.json [--scenes signin,chat] [--build <sha>]
+// The state file holds sessions and tokens: keep it out of anything uploaded.
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium } from 'playwright';
+import { Recorder } from './lib/record.mjs';
+import { Session } from './lib/api.mjs';
+import { PASSWORD, people, AVATAR_LICENCE } from './people.mjs';
+import * as critical from './scenes/critical.mjs';
+
+const arg = (name, dflt) => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > -1 ? process.argv[i + 1] : dflt;
+};
+const BASE = arg('base', 'https://localhost:8443');
+const OUT = path.resolve(arg('out', './out'));
+const wanted = (arg('scenes', '') || critical.order.join(',')).split(',').map((s) => s.trim()).filter(Boolean);
+
+const STATE = path.resolve(arg('state', path.join(OUT, 'state.json')));
+const state = JSON.parse(fs.readFileSync(STATE, 'utf8'));
+state.password = PASSWORD;
+
+// Sessions saved by the seed may have gone stale; refresh each before the browser uses it.
+for (const key of Object.keys(people)) {
+  const saved = state.sessions[key];
+  if (!saved) continue;
+  const s = new Session(BASE, { ...people[key], password: PASSWORD }, saved);
+  try { await s.refreshSession(); } catch (e) { console.log(`refresh ${key} failed: ${e.message}`); }
+  state.sessions[key] = s.toJSON();
+}
+
+const rec = new Recorder(OUT, {
+  build: arg('build', process.env.PROOF_BUILD ?? 'unknown'),
+  base_kind: process.env.PROOF_BASE_KIND ?? 'hosted-config',
+  scenes: wanted,
+  real_ai: process.env.PROOF_REAL_AI === '1',
+  seed_errors: state.errors ?? [],
+  avatar_licence: AVATAR_LICENCE,
+});
+await rec.init();
+
+// Features hosted ships switched off are recorded as "Off by design", not broken.
+const offOnHosted = (process.env.PROOF_OFF_BY_DESIGN ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+for (const id of offOnHosted) rec.off(id, 'switched off in the hosted 168 settings');
+
+const browser = await chromium.launch();
+try {
+  for (const name of wanted) {
+    const scene = critical.scenes[name];
+    if (!scene) { console.log(`unknown scene ${name}`); continue; }
+    try {
+      await scene({ rec, browser, base: BASE, state, out: OUT });
+    } catch (e) {
+      rec.scene = name;
+      await rec.prove([`scene.${name}`], `scene ${name} ran to the end`, () => { throw e; });
+    }
+  }
+} finally {
+  await browser.close();
+  const summary = await rec.save();
+  console.log(JSON.stringify({ counts: summary.counts, passed: summary.checks_passed, failed: summary.checks_failed, launch_critical: summary.launch_critical_failures.length }, null, 2));
+}
