@@ -27,12 +27,16 @@ let CROWD_JOINED = []; // { person, s, signedInAt }
 
 export const scenes = {
   // Does the @-mention list offer Defty in a new workspace? (Model not needed: only the list is checked.)
-  async deftymention({ rec, browser, base, state }) {
+  async deftymention({ rec, browser, base, state, out }) {
     rec.scene = 'deftymention';
     const nadia = sharedSession(state, base, 'nadia', people.nadia);
     const ctx = await personaContext(browser, rec, { base, person: people.nadia, session: state.sessions.nadia });
     await rec.prove(['chat.mention_defty'], 'the @-mention list offers Defty', async () => {
-      const found = await nadia.get('/api/native-mentions/search?q=Defty').catch((e) => ({ error: e.message }));
+      const raw = await nadia.raw('GET', '/api/native-mentions/search?q=Defty');
+      const found = raw.json ?? {};
+      const caps = await nadia.raw('GET', '/api/native-mentions/capabilities');
+      fs.writeFileSync(path.join(out, 'defty-mention-search.json'), JSON.stringify({ at: new Date().toISOString(), workspace: 'brand-new (seed only, before any story scene)',
+        request: 'GET /api/native-mentions/search?q=Defty (as the owner)', status: raw.status, body: raw.json, capabilities: caps.json }, null, 2));
       await ctx.page.goto(`/chat?space=${state.ids.spaces.launch}`);
       const box = ctx.page.locator('.deft-composer-editor').last();
       await box.click();

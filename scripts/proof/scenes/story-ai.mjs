@@ -44,7 +44,7 @@ export async function askDefty({ page, state, base, asker, spaceId, question }) 
     // as a person would; the app also answers a typed "@Defty".
     const found = await api(state, base, asker).get('/api/native-mentions/search?q=Defty').catch((e) => ({ error: e.message }));
     const n = (found?.items ?? []).length;
-    MENTION_NOTES.push(`${asker}: list offered no Defty; search answered ${n} item(s)${n ? ': ' + found.items.map((i) => i.label).join(', ') : ''}`);
+    MENTION_NOTES.push(`${globalThis.PROOF_SCENE ?? '?'} (${asker}): typed @Defty fallback used; list offered no Defty; search answered ${n} item(s)${n ? ': ' + found.items.map((i) => i.label).join(', ') : ''}`);
     console.log(`note: ${MENTION_NOTES.at(-1)}`);
     await page.keyboard.press('Escape');
   }

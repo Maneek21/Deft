@@ -12,6 +12,7 @@ import * as critical from './scenes/critical.mjs';
 import * as talk from './scenes/story-talk.mjs';
 import * as work from './scenes/story-work.mjs';
 import * as ai from './scenes/story-ai.mjs';
+import { MENTION_NOTES } from './scenes/story-ai.mjs';
 import * as ai2 from './scenes/story-ai2.mjs';
 import * as checks from './scenes/story-checks.mjs';
 import * as edges from './scenes/story-edges.mjs';
@@ -81,6 +82,7 @@ try {
         continue;
       }
     }
+    globalThis.PROOF_SCENE = name;
     try {
       await scene({ rec, browser, base: BASE, state, out: OUT });
     } catch (e) {
@@ -90,6 +92,8 @@ try {
   }
 } finally {
   await browser.close();
+  // Scenes where Defty was not picked from the mention list (typed "@Defty" instead): not for marketing.
+  fs.writeFileSync(path.join(OUT, 'typed-defty.json'), JSON.stringify({ scenes_using_typed_fallback: MENTION_NOTES }, null, 2));
   const summary = await rec.save();
   console.log(JSON.stringify({ counts: summary.counts, passed: summary.checks_passed, failed: summary.checks_failed, launch_critical: summary.launch_critical_failures.length }, null, 2));
 }
