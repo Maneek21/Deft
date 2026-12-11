@@ -416,8 +416,8 @@ jobs:
   pdf-viewer:
     # The PDF viewer (apps/web/scripts/pdf-viewer, src/lib/pdf-viewer): the generator's build
     # guard, the corpus against pinned pdf.js in Node, and the corpus in the real frame under
-    # the app's CSP in each engine. The viewer stays switched off (DEFT_PDF_VIEWER_ENABLED)
-    # until it also passes on real hardware.
+    # the app's CSP in each engine. The viewer is on by default; DEFT_PDF_VIEWER_ENABLED=false
+    # switches it off.
     name: PDF viewer corpus (${{ matrix.browser }})
     runs-on: ubuntu-24.04
     needs: changes

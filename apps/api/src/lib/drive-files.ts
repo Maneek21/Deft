@@ -49,10 +49,11 @@ export const MAX_DRIVE_FILE_NAME = 255;
 /**
  * Previewed as an image on the file page (fetched as a blob of one of these
  * types and shown in <img>): raster images only, by the type detected from
- * the bytes. Never SVG or HTML. PDF is download-only at launch (orchestrator,
+ * the bytes. Never SVG or HTML. PDF is never previewed this way (orchestrator,
  * 7 Dec): neither a blob document on the app's origin nor a CSP-sandboxed one
  * (Chromium blocks the PDF viewer there) is acceptable, and hosted cells
- * serve the app and the API from one origin.
+ * serve the app and the API from one origin. A PDF shows in the PDF viewer
+ * instead (lib/pdf-viewer-flag.ts), or as a download while that is off.
  */
 export const IMAGE_PREVIEW_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 /** Downloaded with their own Content-Type (always as an attachment); every other file is application/octet-stream. */

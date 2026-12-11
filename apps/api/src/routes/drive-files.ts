@@ -14,9 +14,10 @@
 // Downloading (GET /:id/content) always answers an attachment: the file's
 // detected type for a ready image or PDF and application/octet-stream for
 // everything else, with nosniff and a CSP that sandboxes it and loads
-// nothing. Nothing in a drive is ever shown inline from this API (PDF is
-// download-only at launch; the file page shows images from a blob it
-// fetched, and text and CSV through GET /:id/preview).
+// nothing. Nothing in a drive is ever shown inline from this API (the file
+// page shows a PDF in the PDF viewer from these bytes, or as a download while
+// that is off; images from a blob it fetched; text and CSV through
+// GET /:id/preview).
 //
 // Switched off (DEFT_DRIVE_FILES_ENABLED, lib/drive-files-flag.ts): every
 // route but GET /capabilities answers 404, and stored files stay as they are.
@@ -129,7 +130,7 @@ function busy(c: Context): Response {
 // GET /api/drive-files/capabilities: whether files in drives are on, the size limit and whether the PDF viewer is on. Always answered.
 driveFileRoutes.get('/capabilities', (c) => c.json({
   files_enabled: driveFilesEnabled(), max_file_bytes: MAX_ATTACHMENT_BYTES,
-  // The PDF viewer (lib/pdf-viewer-flag.ts): off unless DEFT_PDF_VIEWER_ENABLED is set, and only with files on.
+  // The PDF viewer (lib/pdf-viewer-flag.ts): on unless DEFT_PDF_VIEWER_ENABLED is 'false' or '0', and only with files on.
   pdf_viewer: driveFilesEnabled() && pdfViewerEnabled(),
 }));
 
