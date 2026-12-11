@@ -13,6 +13,7 @@
  * The browser-alert switches and quiet hours are for browser and phone alerts; pop-ups, like the chat's own
  * toasts, do not follow them.
  */
+import { stripHtml } from './strip-html';
 
 /** How long a card stays before it fades, unless the pointer or keyboard focus is on it. */
 export const NOTIFICATION_TOAST_MS = 6000;
@@ -70,8 +71,8 @@ export function notificationToastHref(link: unknown): string {
   }
 }
 
-/** A query value of a notification's link: the message it opens (a thread reply's opens its parent), its room. */
-function linked(link: unknown, key: 'message' | 'space'): string | null {
+/** A query value of a notification's link: the message it opens, its room, and the thread it opens it in. */
+function linked(link: unknown, key: 'message' | 'space' | 'thread'): string | null {
   if (typeof link !== 'string') return null;
   try {
     return new URL(link, 'https://deft.invalid').searchParams.get(key) || null;
@@ -102,14 +103,19 @@ export function notificationToastFor(notification: unknown, context: Notificatio
   if (value.type === 'huddle_started') return null;
   const metadata = record(value.metadata);
   const messageId = namedMessage(metadata);
-  const ownId = messageId ?? linked(value.link, 'message');
+  // A chat notice's link opens its message; another kind's (a reminder on a message, say) is not about a message
+  // this person just sent.
+  const chat = value.type === 'mention' || value.type === 'message';
+  const ownId = messageId ?? (chat ? linked(value.link, 'message') : null);
   if (ownId && context.ownMessageIds.has(ownId)) return null;
-  // The message itself is on screen; a thread reply there opens its thread, which may not be. Only where the
-  // notification names its message: a link alone cannot tell a reply from a message in the room.
+  // The message itself is in the room on screen. A thread reply is not: its link opens a thread (thread=), or names
+  // the parent rather than the reply. Only where the notification names its message: a link alone cannot tell.
   const spaceId = nonEmpty(metadata.space_id) ?? linked(value.link, 'space');
-  if (context.openRoomId && spaceId === context.openRoomId && messageId && linked(value.link, 'message') === messageId) return null;
+  if (context.openRoomId && spaceId === context.openRoomId && messageId && !linked(value.link, 'thread')
+    && linked(value.link, 'message') === messageId) return null;
   if (context.doNotDisturb && !isCritical(metadata)) return null;
-  const body = text(value.body);
+  // A notice's body is stored as HTML (api lib/mention-preview-text.ts); shown as text, as the Inbox shows it.
+  const body = stripHtml(typeof value.body === 'string' ? value.body : null);
   return { id, title: cut(title, TITLE_MAX), body: body ? cut(body, BODY_MAX) : null, href: notificationToastHref(value.link) };
 }
 
@@ -128,8 +134,8 @@ export function dismissNotificationToast(stack: NotificationToastStack, id: stri
   return cards.length === 0 ? EMPTY_NOTIFICATION_TOASTS : { cards, more: stack.more };
 }
 
-/** Keeps the ids of the last `limit` messages this person sent. */
-export function rememberOwnMessage(ids: Set<string>, id: unknown, limit = 200): void {
+/** Keeps the last `limit` ids: messages this person sent, notifications already shown. */
+export function rememberRecent(ids: Set<string>, id: unknown, limit = 200): void {
   if (typeof id !== 'string' || !id) return;
   ids.delete(id);
   ids.add(id);

@@ -59,7 +59,7 @@ import {
   EMPTY_NOTIFICATION_TOASTS,
   isDoNotDisturbStatus,
   notificationToastFor,
-  rememberOwnMessage,
+  rememberRecent,
   type NotificationToast,
 } from '@/lib/notification-toast';
 import { PausedBannerHost } from '@/components/paused-banner';
@@ -121,11 +121,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // In-app pop-ups for arriving notifications (lib/notification-toast.ts, 169).
   const [notificationToasts, setNotificationToasts] = useState(EMPTY_NOTIFICATION_TOASTS);
   const ownMessageIds = useRef<Set<string>>(new Set());
+  // Notifications already shown here: the same event again (a reconnect) does not bring a closed card back.
+  const toastedIds = useRef<Set<string>>(new Set());
   const doNotDisturbRef = useRef(false);
   useEffect(() => { doNotDisturbRef.current = isDoNotDisturbStatus(user?.status_text); }, [user?.status_text]);
   useEffect(() => {
     setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
     ownMessageIds.current.clear();
+    toastedIds.current.clear();
   }, [user?.id]);
   const dismissNotificationToastById = useCallback((id: string) => {
     setNotificationToasts((stack) => dismissNotificationToast(stack, id));
@@ -325,7 +328,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const handleNewMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null; has_mention?: boolean }) => {
       if (!data.space_id) return;
       if (data.user_id === user?.id) {
-        rememberOwnMessage(ownMessageIds.current, data.id);
+        rememberRecent(ownMessageIds.current, data.id);
         return;
       }
       if (data.parent_id) return; // thread replies don't count as unread for the space
@@ -366,7 +369,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         visible: document.visibilityState === 'visible',
         openRoomId,
       });
-      if (!toast) return;
+      if (!toast || toastedIds.current.has(toast.id)) return;
+      rememberRecent(toastedIds.current, toast.id);
       setNotificationToasts((stack) => addNotificationToast(stack, toast));
       // Seen in a tab the person is at: its browser alert, still waiting, is not sent as well (api lib/web-push.ts shownInApp).
       if (document.visibilityState === 'visible' && document.hasFocus()) {
