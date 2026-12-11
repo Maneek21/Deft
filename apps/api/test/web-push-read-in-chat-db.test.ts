@@ -304,8 +304,15 @@ test('a mention made through native mentions follows the same read marker', asyn
 
   const read = await native(await message(rooms.ops, '@Ben swap with me on Friday?'));
   await readRoom(rooms.ops);
+  // Since 168 M1, reading the room also marks the mention seen in the Inbox (chat-mention-seen.ts), so the
+  // queued alert is dropped as superseded before the read-in-chat check: still no alert leaves.
+  const [item] = (await q(`SELECT ai.state FROM attention_items ai JOIN attention_deliveries d ON d.attention_item_id = ai.id
+    WHERE d.id = $1`, [read])).rows as Array<{ state: string }>;
+  assert.equal(item?.state, 'open_seen', 'reading the room marks the mention seen in the Inbox');
   before = sends.length;
-  await expectHeld(await send(read), before, read);
+  assert.deepEqual(await send(read), { skipped: true, reason: 'superseded' });
+  assert.equal(sends.length, before, 'no alert leaves for a mention already read');
+  assert.equal(await deliveryStatus(read), 'superseded');
 });
 
 test('an item already seen in the Inbox is still not pushed', async (t) => {
