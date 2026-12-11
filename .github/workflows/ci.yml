@@ -405,6 +405,7 @@ jobs:
           test/manager-workflows-164-p7.test.tsx
           test/a11y-164-p11.test.tsx
           src/lib/document-links-and-shortcuts.test.tsx
+          src/lib/notification-toast.test.ts
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
@@ -413,6 +414,8 @@ jobs:
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
       - name: Test Browser notifications card layout
         run: node --test apps/web/test/notification-card-layout-mounted.test.mjs
+      - name: Test in-app notification pop-ups
+        run: node --test apps/web/test/notification-toasts-mounted.test.mjs
       - name: Test the AI employee access page layout
         run: node --test apps/web/test/agent-access-page-mounted.test.mjs
       - name: Test thread pictures, the private-channel lock and huddle controls

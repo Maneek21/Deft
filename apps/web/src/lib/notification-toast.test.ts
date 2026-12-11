@@ -1,0 +1,106 @@
+/**
+ * Which arriving notifications pop up in the app, what the pop-up says and opens, and how the stack keeps to three
+ * cards (lib/notification-toast.ts). Made-up people and rooms only.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  addNotificationToast,
+  dismissNotificationToast,
+  EMPTY_NOTIFICATION_TOASTS,
+  NOTIFICATION_TOAST_MAX,
+  notificationToastFor,
+  notificationToastHref,
+  rememberOwnMessage,
+  type NotificationToastContext,
+} from './notification-toast';
+
+const me = 'user-lee';
+const context = (patch: Partial<NotificationToastContext> = {}): NotificationToastContext => ({
+  userId: me, doNotDisturb: false, ownMessageIds: new Set(), visible: true, openRoomId: null, ...patch,
+});
+const mention = {
+  id: 'n1', user_id: me, type: 'mention', title: 'Ana Example mentioned you in #yard',
+  body: 'the   yard\ngate is fixed', link: '/chat?space=room-yard&message=m1',
+  metadata: { message_id: 'm1', space_id: 'room-yard' },
+};
+
+test('a notification for this person pops up with its title, its text on one line, and its own link', () => {
+  assert.deepEqual(notificationToastFor(mention, context()), {
+    id: 'n1', title: 'Ana Example mentioned you in #yard', body: 'the yard gate is fixed', href: '/chat?space=room-yard&message=m1',
+  });
+  const reminder = { id: 'n2', user_id: me, type: 'reminder', title: 'Reminder: crates at noon', body: null, link: '/inbox?lane=needs_you', metadata: { reminder_id: 'r1' } };
+  assert.deepEqual(notificationToastFor(reminder, context()), { id: 'n2', title: 'Reminder: crates at noon', body: null, href: '/inbox?lane=needs_you' });
+  const task = { id: 'n3', user_id: me, type: 'task_assigned', title: 'Ana Example assigned you YRD-4', body: 'Fix the gate', link: '/tasks?task=YRD-4', metadata: { task_id: 't4' } };
+  assert.equal(notificationToastFor(task, context())?.href, '/tasks?task=YRD-4');
+});
+
+test('Do Not Disturb holds the pop-up, as it holds the browser alert; a critical notification still shows', () => {
+  assert.equal(notificationToastFor(mention, context({ doNotDisturb: true })), null);
+  for (const key of ['attention_priority', 'priority', 'urgency']) {
+    const critical = { ...mention, metadata: { ...mention.metadata, [key]: ' critical ' } };
+    assert.equal(notificationToastFor(critical, context({ doNotDisturb: true }))?.id, 'n1', `${key}: critical`);
+  }
+  const high = { ...mention, metadata: { ...mention.metadata, attention_priority: 'high' } };
+  assert.equal(notificationToastFor(high, context({ doNotDisturb: true })), null, 'high is not critical');
+  // The first priority key with a value decides, as on the server.
+  const first = { ...mention, metadata: { ...mention.metadata, attention_priority: 'normal', priority: 'critical' } };
+  assert.equal(notificationToastFor(first, context({ doNotDisturb: true })), null);
+});
+
+test('never for this person\'s own message, someone else\'s notification, a huddle (it has its own pop-up), or a hidden tab', () => {
+  assert.equal(notificationToastFor(mention, context({ ownMessageIds: new Set(['m1']) })), null, 'own message');
+  assert.equal(notificationToastFor({ ...mention, user_id: 'user-ana' }, context()), null, 'not this person\'s');
+  assert.equal(notificationToastFor(mention, context({ userId: null })), null, 'nobody signed in');
+  assert.equal(notificationToastFor({ ...mention, type: 'huddle_started' }, context()), null, 'huddle');
+  assert.equal(notificationToastFor(mention, context({ visible: false })), null, 'hidden tab');
+});
+
+test('not for a message in the room open on screen, but a thread reply there still shows', () => {
+  assert.equal(notificationToastFor(mention, context({ openRoomId: 'room-yard' })), null, 'the message is on screen');
+  assert.equal(notificationToastFor(mention, context({ openRoomId: 'room-dock' }))?.id, 'n1', 'another room');
+  const reply = { ...mention, id: 'n5', link: '/chat?space=room-yard&message=m0', metadata: { message_id: 'm9', space_id: 'room-yard' } };
+  assert.equal(notificationToastFor(reply, context({ openRoomId: 'room-yard' }))?.id, 'n5', 'a reply opens its thread, not on screen');
+});
+
+test('a notification with no id or title, or not an object, makes no pop-up; long text is cut', () => {
+  for (const value of [null, undefined, 'n1', 7, {}, { ...mention, id: '' }, { ...mention, title: '   ' }, { ...mention, id: 4 }]) {
+    assert.equal(notificationToastFor(value, context()), null, JSON.stringify(value));
+  }
+  const long = notificationToastFor({ ...mention, title: 'T'.repeat(300), body: 'b '.repeat(300) }, context())!;
+  assert(long.title.length <= 120 && long.title.endsWith('…'));
+  assert(long.body!.length <= 160 && long.body!.endsWith('…'));
+  assert.equal(notificationToastFor({ ...mention, body: ' \n ' }, context())!.body, null, 'blank text is no text');
+});
+
+test('the pop-up opens only an in-app path; anything else opens the Inbox', () => {
+  assert.equal(notificationToastHref('/tasks?task=YRD-4#c2'), '/tasks?task=YRD-4#c2');
+  for (const link of ['https://outside.test/x', '//outside.test/x', '/\\outside.test/x', 'javascript:alert(1)', '', null, undefined, 3, 'tasks']) {
+    assert.equal(notificationToastHref(link), '/inbox', String(link));
+  }
+});
+
+test('at most three cards, newest first; more collapse into "+N more", which clears once the stack is empty', () => {
+  assert.equal(NOTIFICATION_TOAST_MAX, 3);
+  let stack = EMPTY_NOTIFICATION_TOASTS;
+  for (const id of ['a', 'b', 'c', 'd', 'e']) stack = addNotificationToast(stack, { id, title: id, body: null, href: '/inbox' });
+  assert.deepEqual(stack.cards.map((card) => card.id), ['e', 'd', 'c']);
+  assert.equal(stack.more, 2);
+  assert.equal(addNotificationToast(stack, { id: 'd', title: 'd', body: null, href: '/inbox' }), stack, 'the same notification twice is one card');
+  stack = dismissNotificationToast(stack, 'd');
+  assert.deepEqual(stack.cards.map((card) => card.id), ['e', 'c']);
+  assert.equal(stack.more, 2, 'the hidden ones are still counted while cards remain');
+  assert.equal(dismissNotificationToast(stack, 'zz'), stack, 'an unknown card changes nothing');
+  stack = dismissNotificationToast(dismissNotificationToast(stack, 'e'), 'c');
+  assert.deepEqual(stack, EMPTY_NOTIFICATION_TOASTS);
+});
+
+test('own message ids are remembered, the oldest forgotten past the limit', () => {
+  const seen = new Set<string>();
+  for (let index = 0; index < 205; index++) rememberOwnMessage(seen, `m${index}`, 200);
+  assert.equal(seen.size, 200);
+  assert(!seen.has('m0') && seen.has('m204'));
+  rememberOwnMessage(seen, '', 200);
+  rememberOwnMessage(seen, undefined, 200);
+  assert.equal(seen.size, 200);
+});
