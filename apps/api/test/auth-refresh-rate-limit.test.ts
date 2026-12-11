@@ -163,15 +163,23 @@ test('the limiter leaves the request body readable by a later body limit and the
   assert.equal(stores.session.size, 1, 'the session was still counted');
 });
 
-test('the limiter never reads more than a small body to find the session', async () => {
+test('a refresh body padded past 16 KB is refused, so padding cannot get around the session limit', async () => {
   const { middleware, stores } = limiter();
   const app = appWith(middleware);
-  const padded = JSON.stringify({ refreshToken: refreshToken(), padding: 'x'.repeat(64 * 1024) });
-  const response = await streamedRefresh(app, padded);
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true, sawToken: true });
-  assert.equal(stores.session.size, 0, 'an oversized body gets no session budget');
-  assert.equal(stores.ip.size, 1, 'it still counts towards the address ceiling');
+  const padded = JSON.stringify({ refreshToken: refreshToken(), padding: 'x'.repeat(20 * 1024) });
+  for (const send of [streamedRefresh, (target: Hono, text: string) => target.fetch(new Request('http://api.test/api/auth/refresh', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: text,
+  }), { incoming: { socket: { remoteAddress: '203.0.113.10' } } })]) {
+    const response = await send(app, padded);
+    assert.equal(response.status, 413);
+    const body = await response.json() as { error?: unknown; code?: unknown };
+    assert.equal(typeof body.error, 'string');
+    assert.equal(body.code, 'VALIDATION_ERROR');
+  }
+  assert.equal(stores.session.size, 0);
+  // A real refresh body (the longest token allowed is 8192 characters) is well under the cap.
+  const longest = JSON.stringify({ refreshToken: 'a'.repeat(8192) });
+  assert.equal((await streamedRefresh(app, longest)).status, 200);
 });
 
 test('a token with a forged session id never gets a session budget of its own', async () => {

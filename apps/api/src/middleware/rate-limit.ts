@@ -449,8 +449,11 @@ export interface AuthRefreshRateLimiterOptions {
   stores?: { session: Map<string, FixedWindowBucket>; ip: Map<string, FixedWindowBucket> };
 }
 
-// A refresh body is a JSON object holding a token of at most 8192 characters.
+// A refresh body is a JSON object holding a token of at most 8192 characters,
+// so a larger body is refused: otherwise padding would hide the token from
+// the session limit while the route (64 KB body limit) still refreshed.
 const REFRESH_BODY_PEEK_MAX_BYTES = 16 * 1024;
+const REFRESH_BODY_TOO_LARGE = Symbol('refresh body too large');
 
 /**
  * The refresh token from a copy of the request body, reading at most
@@ -458,6 +461,8 @@ const REFRESH_BODY_PEEK_MAX_BYTES = 16 * 1024;
  * untouched for body limits and the route that run after this.
  */
 async function peekRefreshToken(c: Context): Promise<unknown> {
+  const declared = Number(c.req.header('content-length'));
+  if (Number.isFinite(declared) && declared > REFRESH_BODY_PEEK_MAX_BYTES) return REFRESH_BODY_TOO_LARGE;
   try {
     const copy = c.req.raw.clone().body;
     if (!copy) return null;
@@ -469,7 +474,7 @@ async function peekRefreshToken(c: Context): Promise<unknown> {
         const { done, value } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > REFRESH_BODY_PEEK_MAX_BYTES) return null;
+        if (size > REFRESH_BODY_PEEK_MAX_BYTES) return REFRESH_BODY_TOO_LARGE;
         chunks.push(value);
       }
     } finally {
@@ -514,6 +519,10 @@ export function createAuthRefreshRateLimiter(options: AuthRefreshRateLimiterOpti
       return authRefreshLimitResponse(c, ipSoFar.windowStart + windowMs - currentNow);
     }
     const token = await peekRefreshToken(c);
+    if (token === REFRESH_BODY_TOO_LARGE) {
+      incrementFixedWindowBucket(byIp, ipKey, currentNow, windowMs, maxBuckets);
+      return c.json({ error: 'Request body is too large', code: 'VALIDATION_ERROR' }, 413);
+    }
     // Loaded on first use: it reads the signing secret (lib/env.ts), which
     // importing this module must not require.
     const { refreshSessionRateLimitKey } = await import('../lib/refresh-session-key.js');
