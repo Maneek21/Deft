@@ -8,6 +8,7 @@ import { NativeMentionKindSchema, ResourceOpaqueIdSchema, nativeMentionPlacehold
 import { nativeMentionsAvailable, searchNativeReferences, type NativeProjection } from '@/lib/native-mentions';
 import { NativeReferenceChip } from '@/components/native-reference-chip';
 import { NativeMentionPopup, type NativeMentionPopupRef, type NativeMentionPopupProps } from '@/components/editor/native-mention-popup';
+import { broadcastMentionOptions } from '@/lib/mention-suggestions';
 import type { EditorSurface } from './commands';
 
 function View({ node }: NodeViewProps) {
@@ -15,7 +16,13 @@ function View({ node }: NodeViewProps) {
     <NativeReferenceChip kind={node.attrs.kind} id={node.attrs.id} />
   </NodeViewWrapper>;
 }
-export const NativeMention = Node.create<{ onMenuStateChange?: (open: boolean) => void; surface?: EditorSurface }>({
+/**
+ * `broadcasts: false` (a direct message or group DM, M2): the chat list offers no @here or @all.
+ * `onPersonTagged`: told each person the list inserts, for the note on who won't be told (M2).
+ */
+export const NativeMention = Node.create<{
+  onMenuStateChange?: (open: boolean) => void; surface?: EditorSurface; broadcasts?: boolean; onPersonTagged?: (id: string) => void;
+}>({
   name: 'nativeMention', group: 'inline', inline: true, atom: true, selectable: false,
   addOptions: () => ({}),
   addAttributes: () => ({
@@ -46,9 +53,10 @@ export const NativeMention = Node.create<{ onMenuStateChange?: (open: boolean) =
         searchError = undefined;
         try {
           const items = await searchNativeReferences(query);
-          if (this.options.surface === 'chat') for (const broadcast of ['here', 'all'] as const) {
-            if (broadcast.includes(query.toLowerCase())) items.push({ ref: nativeMentionRef('person', broadcast), state: 'available',
-              label: '@' + broadcast, group: 'Channel', broadcast });
+          if (this.options.surface === 'chat') {
+            for (const broadcast of broadcastMentionOptions(query, { directMessage: this.options.broadcasts === false })) {
+              items.push({ ref: nativeMentionRef('person', broadcast), state: 'available', label: '@' + broadcast, group: 'Channel', broadcast });
+            }
           }
           return items;
         } catch (error) { searchError = error instanceof Error ? error.message : 'Could not load references'; return []; }
@@ -58,6 +66,7 @@ export const NativeMention = Node.create<{ onMenuStateChange?: (open: boolean) =
         editor.chain().focus().insertContentAt(range, [
           { type: 'nativeMention', attrs: { kind: props.ref.resource_type, id: props.ref.resource_id } }, { type: 'text', text: ' ' },
         ]).run();
+        if (props.ref.resource_type === 'person') this.options.onPersonTagged?.(props.ref.resource_id);
       },
       render: () => {
         let renderer: ReactRenderer<NativeMentionPopupRef, NativeMentionPopupProps> | null = null;

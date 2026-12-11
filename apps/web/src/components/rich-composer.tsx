@@ -88,6 +88,8 @@ import {
   mentionQueryAtCursor, mentionSelectionContent, suggestionTextBefore, taskQueryAtCursor, taskSelectionContent, type MentionSelection,
 } from '@/lib/mention-suggestions';
 import { nativeMentionsAvailable } from '@/lib/native-mentions';
+import type { MentionReachContext } from '@/lib/mention-reach';
+import { MentionReachNotes, useMentionReach } from './mention-reach-notes';
 import { MobileActionSheet } from './mobile-action-sheet';
 
 type TaskResult = {
@@ -124,6 +126,10 @@ type Props = {
   slashCommandsOnly?: readonly string[];
   onAskDefty?: () => void;
   spaceId?: string;
+  /** A direct message or group DM (M2): the @ list offers no @here or @all. */
+  directMessage?: boolean;
+  /** The chat, for the note under the box when someone tagged won't be told (M2). */
+  mentionReach?: MentionReachContext | null;
   /** Keeps the half-written text in this tab under this key (lib/chat-drafts.ts); null keeps nothing. */
   draftKey?: string | null;
 };
@@ -161,6 +167,8 @@ export function RichComposer({
   slashCommandsOnly,
   onAskDefty,
   spaceId,
+  directMessage = false,
+  mentionReach = null,
   draftKey = null,
 }: Props) {
   // Kept draft: saved 400 ms after typing stops, and at once on unmount
@@ -267,6 +275,8 @@ export function RichComposer({
   const reportMentionOptionCount = useCallback((count: number) => { mentionOptionCountRef.current = count; }, []);
   const reportTaskResultCount = useCallback((count: number) => { taskOptionCountRef.current = count; }, []);
 
+  // The @ list tells the note who it inserted; set once the editor exists (below).
+  const personTaggedRef = useRef<(id: string) => void>(() => {});
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -276,6 +286,8 @@ export function RichComposer({
         disable: ['link', 'codeBlock', 'heading'],
         onChatCommand: (name, args) => forwardMenuCommand(onSlashCommandRef.current, slashOnlyRef.current, name, args, (message) => sendErrorRef.current(message)),
         onMenuStateChange: (open) => { slashMenuOpenRef.current = open; },
+        nativeMentionBroadcasts: !directMessage,
+        onPersonTagged: (id) => personTaggedRef.current(id),
       }),
       Link.configure({
         openOnClick: false,
@@ -405,6 +417,8 @@ export function RichComposer({
       // (Slash command discovery is handled by the unified BlockSlashMenu now.)
     },
   });
+  const mentionReachState = useMentionReach(editor, mentionReach);
+  personTaggedRef.current = mentionReachState.tagged;
 
   useEffect(() => {
     if (!editor) return;
@@ -588,6 +602,7 @@ export function RichComposer({
         .deleteRange(range)
         .insertContent(mentionSelectionContent(selected))
         .run();
+      if (selected.type === 'person') mentionReachState.tagged(selected.id);
     }
     mentionRangeRef.current = null;
     setMentionsOpen(false);
@@ -631,6 +646,7 @@ export function RichComposer({
           onSelect={handleMentionSelect}
           onClose={() => setMentionsOpen(false)}
           onOptionCountChange={reportMentionOptionCount}
+          noBroadcast={directMessage}
         />
       )}
       {showTaskAutocomplete && (
@@ -1009,6 +1025,7 @@ export function RichComposer({
           </button>
         </div>
 
+        <MentionReachNotes notes={mentionReachState.notes} className="px-4 pt-1" />
         {sendError && (
           <div className="px-4 pt-1 text-[11px]" role="alert" style={{ color: 'var(--error, #ef4444)' }}>
             {sendError} Your draft and attachments are still here.
