@@ -3,6 +3,7 @@
 // Returns array of mentioned user IDs
 // Also handle @here and @all
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
+import { BROADCAST_HANDLES, parseBroadcast } from './broadcast-text.js';
 
 export function parseMentions(content: string): { userIds: string[]; here: boolean; all: boolean } {
   const userIds = new Set<string>();
@@ -28,8 +29,10 @@ export function parseMentions(content: string): { userIds: string[]; here: boole
     if (userId) userIds.add(userId);
   }
 
-  if (content.includes('@here')) here = true;
-  if (content.includes('@all')) all = true;
+  for (const id of userIds) if (BROADCAST_HANDLES.includes(id.toLowerCase())) userIds.delete(id);
+  ({ here, all } = parseBroadcast(content));
 
   return { userIds: Array.from(userIds), here, all };
 }
+
+export { BROADCAST_HANDLES, parseBroadcast } from './broadcast-text.js';
