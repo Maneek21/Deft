@@ -36,26 +36,44 @@ export function savedKeywords(preferences: unknown, legacy: readonly string[] | 
 }
 
 // A mention in any of the forms a message stores it: its name is who was
-// tagged, not a word anyone wrote, so it is no keyword.
-const LEGACY_MENTION = /<@[^|>\s]+\|[^>]*>|&lt;@[^|&\s]+\|.*?&gt;/g;
+// tagged, not a word anyone wrote, so it is no keyword. Each form's length is
+// bounded, so a long run of broken mentions is read in linear time.
+const LEGACY_MENTION = /<@[^|>\s]{1,80}\|[^>]{0,200}>|&lt;@[^|&\s]{1,80}\|[^\n]{0,200}?&gt;/g;
 // A mention span (older `data-mention-uuid`, or the chat composer's `data-deft-ref-kind` chip).
-const MENTION_SPAN = /<span\b[^>]*\bdata-(?:mention-uuid|deft-ref-kind)\b[^>]*>[\s\S]*?<\/span>/gi;
+const MENTION_SPAN = /<span\b[^>]{0,500}\bdata-(?:mention-uuid|deft-ref-kind)\b[^>]{0,500}>[^<]{0,200}<\/span>/gi;
 const NATIVE_TOKEN = /\[\[deft:[a-z_]+:[^\]]*\]\]/g;
+// A word written as `@word` is a tag (a group's handle, @here, a name), not a
+// keyword. An email address (letters before the "@") stays text.
+const AT_TAG = /(^|[^\p{L}\p{N}_.@])@[\p{L}\p{N}][\p{L}\p{N}_.-]*/gu;
+// An emoji's text or picture form (U+FE0E, U+FE0F) changes how it looks, not what it is.
+const PRESENTATION = /[\uFE0E\uFE0F]/g;
 
 /** The text a keyword is looked for in: the message as read, without markup or mentions. */
 export function keywordSearchText(content: string): string {
   const withoutMentions = content.replace(LEGACY_MENTION, ' ').replace(MENTION_SPAN, ' ');
-  return toPlainText(withoutMentions).replace(NATIVE_TOKEN, ' ').normalize('NFC');
+  return toPlainText(withoutMentions).replace(NATIVE_TOKEN, ' ').replace(AT_TAG, '$1 ').normalize('NFC');
+}
+
+/**
+ * The message's text as the alert's Inbox row stores it: plain text (as the
+ * room notice it replaces stores it), at most 200 characters, never half an
+ * emoji, written as HTML text since the Inbox reads a body as HTML once.
+ */
+export function inboxText(content: string): string {
+  const plain = toPlainText(content);
+  let end = Math.min(plain.length, 200);
+  if (end < plain.length && /[\uD800-\uDBFF]/.test(plain[end - 1] ?? '')) end -= 1;
+  return plain.slice(0, end).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /** One message's keyword patterns: each distinct keyword is compiled once, however many people saved it. */
 export type KeywordPatterns = Map<string, RegExp | null>;
 
 function keywordPattern(keyword: string, patterns: KeywordPatterns): RegExp | null {
-  const key = keyword.normalize('NFC').toLocaleLowerCase();
+  const key = keyword.normalize('NFC').replace(PRESENTATION, '').toLocaleLowerCase();
   let pattern = patterns.get(key);
   if (pattern === undefined) {
-    const words = keyword.normalize('NFC').trim().split(/\s+/).filter(Boolean).map(escapeRegExp);
+    const words = keyword.normalize('NFC').replace(PRESENTATION, '').trim().split(/\s+/).filter(Boolean).map(escapeRegExp);
     pattern = words.length === 0 ? null : new RegExp(`(?<!${WORD})${words.join('\\s+')}(?!${WORD})`, 'iu');
     patterns.set(key, pattern);
   }
@@ -64,7 +82,7 @@ function keywordPattern(keyword: string, patterns: KeywordPatterns): RegExp | nu
 
 /** The first of `keywords` that `text` holds as a whole word or phrase, any letter case; null for none. */
 export function matchedKeyword(text: string, keywords: readonly string[], patterns: KeywordPatterns = new Map()): string | null {
-  const searched = text.normalize('NFC');
+  const searched = text.normalize('NFC').replace(PRESENTATION, '');
   for (const keyword of keywords) {
     if (keywordPattern(keyword, patterns)?.test(searched)) return keyword;
   }
@@ -130,7 +148,9 @@ export async function notifyKeywordWatchers(input: {
         THEN jsonb_array_length(${users.notification_preferences}->'keywords') > 0
         ELSE coalesce(cardinality(${users.notification_keywords}), 0) > 0 END)`,
     ));
+  if (watchers.length === 0) return matched;
   const text = keywordSearchText(input.content);
+  const body = inboxText(input.content);
   const name = input.senderName || 'Someone';
   const link = input.parentId
     ? `/chat?space=${encodeURIComponent(input.spaceId)}&message=${encodeURIComponent(input.messageId)}&thread=${encodeURIComponent(input.parentId)}`
@@ -146,7 +166,7 @@ export async function notifyKeywordWatchers(input: {
         user_id: watcher.user_id,
         type: 'mention',
         title: `${name} said "${keyword}" in #${space.name}`,
-        body: input.content.slice(0, 200),
+        body,
         link,
         metadata: {
           message_id: input.messageId,
