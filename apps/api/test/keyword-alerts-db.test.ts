@@ -1,0 +1,208 @@
+/**
+ * Keyword alerts (Settings → Profile → Keyword alerts), through the real
+ * message route and database: a new channel message or thread reply holding
+ * one of a member's saved keywords, as a whole word in any letter case, gives
+ * that member one needs-you alert with the message's text, under the
+ * notification policy (do-not-disturb, a muted room) and only for people in
+ * the room. Never for their own message, never on top of a mention, never in
+ * a direct message (which tells everyone in it already).
+ *
+ * Made-up people only.
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import test, { after, before } from 'node:test';
+import { Hono } from 'hono';
+import pg from 'pg';
+import { closeDb } from '../src/lib/db.js';
+import { env } from '../src/lib/env.js';
+import { setupSocket } from '../src/socket.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const url = safeTestDatabaseUrl();
+const org = randomUUID();
+const people: string[] = [];
+let client: pg.Client;
+let routes: Hono;
+let io: ReturnType<typeof setupSocket>;
+let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
+const originalPreviews = env.PUSH_MESSAGE_PREVIEWS_ENABLED;
+const q = (text: string, values: unknown[] = []) => client.query(text, values);
+
+async function person(name: string, keywords: string[] = [], options: { dnd?: boolean; legacyOnly?: boolean } = {}) {
+  const id = randomUUID(); people.push(id);
+  const preferences = options.legacyOnly ? {} : { keywords };
+  await q(`INSERT INTO users(id,email,name,kind,is_agent,status_text,notification_preferences,notification_keywords)
+    VALUES($1,$2,$3,'human',false,$4,$5,$6)`,
+  [id, `${id}@example.test`, name, options.dnd ? 'Do Not Disturb' : null, preferences, options.legacyOnly ? keywords : null]);
+  await q("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)", [randomUUID(), org, id]);
+  return id;
+}
+async function room(name: string, members: string[], type = 'public') {
+  const id = randomUUID();
+  await q('INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,$4,$5)', [id, org, name, type, members[0]]);
+  for (const user of members) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), id, user]);
+  return id;
+}
+async function post(actor: string, space: string, content: string, parent?: string) {
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', { id: actor, org_id: org, email: `${actor}@example.test`, sid: `keyword-${actor}`, role: 'member' } as never);
+    await next();
+  });
+  app.route('/api/messages', routes);
+  const res = await app.request(`/api/messages/${space}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content, ...(parent ? { parent_id: parent } : {}) }),
+  });
+  const data = await res.json() as { id: string };
+  assert.equal(res.status, 201, JSON.stringify(data));
+  return data.id;
+}
+/** Every notification about message `id`, by recipient. */
+async function told(id: string) {
+  const rows = (await q(`SELECT user_id, type, title, body, link, metadata FROM notifications
+    WHERE org_id=$1 AND (metadata->>'message_id'=$2 OR link LIKE '%' || $2 || '%')`, [org, id])).rows;
+  return rows as Array<{ user_id: string; type: string; title: string; body: string | null; link: string; metadata: Record<string, unknown> }>;
+}
+async function keywordAlerts(id: string, user: string) {
+  return (await told(id)).filter(row => row.user_id === user && row.metadata.keyword_alert === true);
+}
+
+let ana = '', ben = '', cara = '', dan = '', eve = '', finn = '', gus = '', hal = '';
+let launchRoom = '';
+
+before(async () => {
+  if (unavailable) return;
+  client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
+  try { await client.connect(); } catch (error) { unavailable = String(error); return; }
+  env.PUSH_MESSAGE_PREVIEWS_ENABLED = true;
+  await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [org, 'Keyword alerts', `keyword-alerts-${org}`]);
+  ana = await person('Ana Example');
+  ben = await person('Ben Example', ['launch', 'go live']);
+  cara = await person('Cara Example', ['launch']);
+  dan = await person('Dan Example', ['launch'], { dnd: true });
+  eve = await person('Eve Example', ['launch']);
+  finn = await person('Finn Example', ['launch']);
+  gus = await person('Gus Example', ['launch']);
+  hal = await person('Hal Example', ['Launch'], { legacyOnly: true });
+  launchRoom = await room('launch-room', [ana, ben, cara, dan, finn, gus, hal]);
+  await q('UPDATE space_members SET is_muted=true WHERE space_id=$1 AND user_id=$2', [launchRoom, cara]);
+  await q("UPDATE space_members SET notification_level='mentions' WHERE space_id=$1 AND user_id=$2", [launchRoom, finn]);
+  routes = (await import('../src/routes/messages.js')).messageRoutes;
+  io = setupSocket(createServer());
+});
+
+after(async () => {
+  env.PUSH_MESSAGE_PREVIEWS_ENABLED = originalPreviews;
+  if (client && !unavailable) {
+    await q('DELETE FROM message_versions WHERE message_id IN (SELECT id FROM messages WHERE org_id=$1)', [org]).catch(() => undefined);
+    for (const table of ['job_queue', 'attention_deliveries', 'attention_events', 'attention_items', 'notifications', 'native_reference_states']) {
+      await q(`DELETE FROM ${table} WHERE org_id=$1`, [org]).catch(() => undefined);
+    }
+    await q('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [org]);
+    await q('UPDATE messages SET parent_id=NULL WHERE org_id=$1', [org]);
+    await q('DELETE FROM messages WHERE org_id=$1', [org]);
+    await q('DELETE FROM spaces WHERE org_id=$1', [org]);
+    await q('DELETE FROM org_members WHERE org_id=$1', [org]);
+    await q('DELETE FROM orgs WHERE id=$1', [org]);
+    await q('DELETE FROM users WHERE id=ANY($1::text[])', [people]);
+  }
+  io?.close();
+  await client?.end().catch(() => undefined);
+  await closeDb();
+});
+
+test('a channel message holding a saved keyword gives that member one needs-you alert with the text', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await post(ana, launchRoom, 'The Launch is on Friday at 9.');
+  const alerts = await keywordAlerts(id, ben);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0]!.type, 'mention');
+  assert.equal(alerts[0]!.title, 'Ana Example said "launch" in #launch-room');
+  assert.equal(alerts[0]!.body, 'The Launch is on Friday at 9.');
+  assert.equal((await told(id)).filter(row => row.user_id === ben).length, 1, 'one alert for the message, not a room notice too');
+  const [item] = (await q(`SELECT * FROM attention_items WHERE org_id=$1 AND user_id=$2 AND source_type='message' AND source_id=$3`, [org, ben, id])).rows;
+  assert(item, 'it is in Ben\'s Inbox');
+  assert.equal(item.lane, 'needs_you');
+  assert.equal(item.kind, 'mention');
+  const { attentionPushPayload } = await import('../src/lib/web-push.js');
+  const { db } = await import('../src/lib/db.js');
+  const { attentionItems } = await import('@deft/db/schema');
+  const { eq } = await import('drizzle-orm');
+  const [row] = await db.select().from(attentionItems).where(eq(attentionItems.id, item.id));
+  const alert = JSON.parse(await attentionPushPayload(row!)) as { title: string; body: string };
+  assert.deepEqual({ title: alert.title, body: alert.body }, { title: 'Ana Example in #launch-room', body: 'The Launch is on Friday at 9.' });
+  await q("UPDATE users SET notification_preferences = notification_preferences || '{\"push\":{\"enabled\":true,\"chat\":true,\"message_previews\":false}}'::jsonb WHERE id=$1", [ben]);
+  try {
+    assert.equal((JSON.parse(await attentionPushPayload(row!)) as { body: string }).body, 'New message', 'the alert text follows Ben\'s own setting');
+  } finally {
+    await q("UPDATE users SET notification_preferences = notification_preferences - 'push' WHERE id=$1", [ben]);
+  }
+});
+
+test('whole words or phrases only, any letter case', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  assert.equal((await keywordAlerts(await post(ana, launchRoom, 'We are relaunching the prelaunch site.'), ben)).length, 0, 'not inside a longer word');
+  assert.equal((await keywordAlerts(await post(ana, launchRoom, 'LAUNCH!'), ben)).length, 1);
+  assert.equal((await keywordAlerts(await post(ana, launchRoom, 'We **go\n live** at noon'), ben)).length, 1, 'a phrase across spaces and markup');
+  assert.equal((await keywordAlerts(await post(ana, launchRoom, 'golive is a typo'), ben)).length, 0);
+  assert.equal((await keywordAlerts(await post(ana, launchRoom, 'Launch, then go live.'), ben)).length, 1, 'two keywords, still one alert');
+});
+
+test('keywords saved only in the older field count too', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  assert.equal((await keywordAlerts(await post(ana, launchRoom, 'launch day'), hal)).length, 1);
+});
+
+test('never for your own message, and the notification policy still decides', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await post(ben, launchRoom, 'launch checklist is done');
+  assert.equal((await keywordAlerts(id, ben)).length, 0, 'not for his own message');
+  const other = await post(ana, launchRoom, 'launch moved to Monday');
+  assert.equal((await keywordAlerts(other, cara)).length, 0, 'a muted room tells nothing');
+  assert.equal((await told(other)).filter(row => row.user_id === cara).length, 0);
+  assert.equal((await keywordAlerts(other, dan)).length, 0, 'do not disturb tells nothing');
+  assert.equal((await keywordAlerts(other, finn)).length, 1, 'a room set to mentions only still tells keywords, as it tells mentions');
+});
+
+test('only people in the room: someone outside a public room hears nothing', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await post(ana, launchRoom, 'launch notes are pinned');
+  assert.equal((await told(id)).filter(row => row.user_id === eve).length, 0);
+  const secret = await room('secret-room', [ana, ben], 'private');
+  const inside = await post(ana, secret, 'launch budget');
+  assert.equal((await keywordAlerts(inside, ben)).length, 1, 'a private room member is told');
+  assert.equal((await keywordAlerts(inside, gus)).length, 0, 'a non-member of a private room is not');
+});
+
+test('a mention already tells the person: no keyword alert on top', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await post(ana, launchRoom, `<@${gus}|Gus Example> launch review?`);
+  const forGus = (await told(id)).filter(row => row.user_id === gus);
+  assert.equal(forGus.length, 1);
+  assert.equal(forGus[0]!.metadata.keyword_alert, undefined, 'the mention, not a keyword alert');
+});
+
+test('a direct message tells its people already: no keyword alert there', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const dm = await room('ana-ben', [ana, ben], 'dm');
+  const id = await post(ana, dm, 'launch plan attached');
+  assert.equal((await keywordAlerts(id, ben)).length, 0);
+  assert.equal((await told(id)).filter(row => row.user_id === ben).length, 1, 'just the direct message notice');
+});
+
+test('a thread reply alerts too, and the parent\'s author keeps only their reply notice', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const parent = await post(ana, launchRoom, 'Release plan');
+  const reply = await post(gus, launchRoom, 'launch slips a day', parent);
+  const alerts = await keywordAlerts(reply, ben);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0]!.link, `/chat?space=${launchRoom}&message=${reply}&thread=${parent}`);
+  const bensParent = await post(ben, launchRoom, 'Go-live checklist');
+  const answer = await post(ana, launchRoom, 'launch is green', bensParent);
+  const forBen = (await told(answer)).filter(row => row.user_id === ben);
+  assert.equal(forBen.length, 1, 'one notice');
+  assert.equal(forBen[0]!.metadata.keyword_alert, undefined, 'the reply notice');
+});
