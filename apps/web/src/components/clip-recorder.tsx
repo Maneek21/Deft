@@ -154,7 +154,9 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     if (timerRef.current) clearInterval(timerRef.current);
     if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
 
-    const elapsed = Math.round((Date.now() - startedAtRef.current) / 1000);
+    // Whole seconds, as the recording timer counts them: 3.6 s shows 0:03 on
+    // the bar and on the sent message.
+    const elapsed = Math.floor((Date.now() - startedAtRef.current) / 1000);
     sendSecondsRef.current = Math.min(MAX_DURATION, Math.max(1, elapsed));
 
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
