@@ -838,6 +838,9 @@ export async function deliverCommentNotices(job: CommentNoticeJob): Promise<void
   // Narrows the candidates only: each mention is checked again as it is written (below).
   const visible = await visiblePersonIds(await peopleViewer(job.orgId, job.actorId));
   const title = document.title.trim() || 'Untitled';
+  // The mention's title names who (168 M1), as a document body's does (native-mentions.ts): the actor's name
+  // only to a recipient who can see them now, anyone else reads "A collaborator".
+  const [actor] = await db.select({ name: users.name }).from(users).where(eq(users.id, job.actorId)).limit(1);
   const metadata = { document_id: job.documentId, comment_id: job.commentId, ...(job.replyId ? { reply_id: job.replyId } : {}) };
   const link = `/d/${job.documentId}?comment=${job.commentId}`;
   const recipients: Array<[string, 'document_mention' | 'document_comment']> = [
@@ -861,9 +864,12 @@ export async function deliverCommentNotices(job: CommentNoticeJob): Promise<void
       if (type === 'document_mention' && !canSeePerson(await visiblePersonIds(await peopleViewer(job.orgId, job.actorId, tx), tx), userId)) {
         return null;
       }
+      const who = type === 'document_mention'
+        && canSeePerson(await visiblePersonIds(await peopleViewer(job.orgId, userId, tx), tx), job.actorId)
+        ? (actor?.name?.trim() || 'Someone') : 'A collaborator';
       return createNotificationIfAllowed({
         org_id: job.orgId, user_id: userId, type: asStoredNotificationType(type), link, metadata,
-        title: type === 'document_mention' ? `You were mentioned in a comment on ${title}` : `New comment on ${title}`,
+        title: type === 'document_mention' ? `${who} mentioned you in a comment on ${title}` : `New comment on ${title}`,
         body: 'Open the document to read it.',
       }, {}, tx);
     },

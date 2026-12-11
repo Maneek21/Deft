@@ -9,7 +9,7 @@ import { appStyles, appHtml } from '../../test/mounted/app-styles';
 // DOCS-UI polish wave 2 (visual review, 2 Dec): layout checks at 390 px with touch and at 1280 px, on component
 // harnesses (the component alone, with U1's appStyles in appHtml({ theme })).
 // - D1: the chat header. At 390 nothing clips: the name and three 44 px icon actions (Catch up, Knowledge, More) on
-//   one row; Members and the channel's notification level (All messages, Direct mentions only, Mute) are in More.
+//   one row; Members and the channel's notification level (All messages, Mentions only, Mute) are in More.
 //   At 1280 one 48 px row, as before, with the level's picker.
 // - D1 phone views (167): on a phone there is no Chat/Docs tab row. More lists the views first (Chat and Docs, the
 //   current one checked), then Members and the notification level. In Docs a small "Docs" chip follows the name and
@@ -103,14 +103,14 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
       assert.equal(await tab.locator('button[title="Mute channel"]').count(), 0, `${theme}: no mute toggle`);
       await tab.getByRole('button', { name: 'More channel actions' }).click();
       await tab.getByRole('dialog', { name: 'Channel actions' }).waitFor();
-      for (const [label, checked] of [['All messages', 'true'], ['Direct mentions only', 'false'], ['Mute', 'false']]) {
+      for (const [label, checked] of [['All messages', 'true'], ['Mentions only', 'false'], ['Mute', 'false']]) {
         assert.equal(await tab.getByRole('menuitemradio', { name: label }).getAttribute('aria-checked'), checked, `${theme}: ${label} in More`);
       }
-      await tab.getByRole('menuitemradio', { name: 'Direct mentions only' }).click();
+      await tab.getByRole('menuitemradio', { name: 'Mentions only' }).click();
       assert.equal(await tab.evaluate(() => (window as any).__level), 'mentions', `${theme}: More sets the level`);
       await tab.getByRole('button', { name: 'More channel actions' }).click();
       await tab.getByRole('dialog', { name: 'Channel actions' }).waitFor();
-      assert.equal(await tab.getByRole('menuitemradio', { name: 'Direct mentions only' }).getAttribute('aria-checked'), 'true', `${theme}: the new level is checked`);
+      assert.equal(await tab.getByRole('menuitemradio', { name: 'Mentions only' }).getAttribute('aria-checked'), 'true', `${theme}: the new level is checked`);
       await tab.getByRole('menuitem', { name: 'Members (3)' }).click();
       assert.equal(await tab.evaluate(() => (window as any).__members), 1);
       assert.deepEqual(errors, []);
@@ -131,7 +131,7 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
       assert.match(await wide.locator('button[title="View members"]').innerText(), /3/);
       const picker = wide.getByRole('combobox', { name: 'Channel alerts' });
       assert.equal(await picker.isVisible(), true, `${theme}: the level picker shows on a desktop`);
-      assert.deepEqual(await picker.locator('option').allTextContents(), ['All messages', 'Direct mentions only', 'Mute']);
+      assert.deepEqual(await picker.locator('option').allTextContents(), ['All messages', 'Mentions only', 'Mute']);
       assert.equal(await picker.inputValue(), 'all');
       assert.equal(await wide.locator('button[title="Mute channel"]').count(), 0, `${theme}: no mute toggle`);
       await picker.selectOption('nothing');
@@ -247,7 +247,7 @@ test('#769 r4: the level picker is an icon pill the size of the old mute toggle;
             && selectBox.width >= pillBox.width - 2.5 && selectBox.height >= pillBox.height - 2.5, `${at}: the select covers the pill (${JSON.stringify(selectBox)})`);
           assert.equal(await picker.evaluate((el: HTMLElement) => getComputedStyle(el).opacity), '0', `${at}: the select itself is invisible`);
           // The icon is the level, whole and visible inside the pill; the tooltip and the name say the level.
-          for (const [level, icon, label] of [['all', 'bell', 'All messages'], ['mentions', 'at-sign', 'Direct mentions only'], ['nothing', 'bell-off', 'Mute'], ['all', 'bell', 'All messages']]) {
+          for (const [level, icon, label] of [['all', 'bell', 'All messages'], ['mentions', 'at-sign', 'Mentions only'], ['nothing', 'bell-off', 'Mute'], ['all', 'bell', 'All messages']]) {
             await picker.selectOption(level);
             assert.equal(await page.evaluate(() => (window as any).__level ?? 'all'), level, `${at}: the picker sets ${level}`);
             const svg = pill.locator('svg');
@@ -337,7 +337,7 @@ test('polish2 D1 phone views: Chat and Docs are in More with the current one che
             { role: 'menuitem', name: 'Members (3)', checked: null },
             { role: 'separator', name: '', checked: null },
             { role: 'menuitemradio', name: 'All messages', checked: 'true' },
-            { role: 'menuitemradio', name: 'Direct mentions only', checked: 'false' },
+            { role: 'menuitemradio', name: 'Mentions only', checked: 'false' },
             { role: 'menuitemradio', name: 'Mute', checked: 'false' },
           ], `${label}: the menu`);
           for (const name of ['Chat', 'Docs']) {

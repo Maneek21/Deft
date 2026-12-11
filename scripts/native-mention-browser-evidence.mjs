@@ -187,10 +187,10 @@ try {
   const recipientPage = await recipient.newPage();
   await signIn(recipientPage, fixture.samEmail);
   await recipientPage.goto(base + '/inbox');
-  await recipientPage.getByText('Jordan mentioned you in task', { exact: true }).first().waitFor();
+  await recipientPage.getByText('Jordan mentioned you in DEFT-42 Review release', { exact: true }).first().waitFor();
   await recipientPage.screenshot({ path: path.join(output, '12-recipient-inbox.png'), fullPage: true });
   results.push('12-recipient-inbox');
-  await recipientPage.getByText('Jordan mentioned you in task', { exact: true }).first().click();
+  await recipientPage.getByText('Jordan mentioned you in DEFT-42 Review release', { exact: true }).first().click();
   await recipientPage.waitForURL(url => url.pathname === '/tasks' && url.searchParams.get('task') === fixture.taskId);
   await recipientPage.locator('[contenteditable]').first().waitFor();
   await recipientPage.screenshot({ path: path.join(output, '13-notification-exact-task.png'), fullPage: true });

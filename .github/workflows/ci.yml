@@ -191,6 +191,8 @@ jobs:
           src/lib/app-upload-routing.test.ts
           src/lib/tool-display.test.ts
           src/components/apps/home/apps-home.test.tsx
+          src/components/broadcast-display-probes.test.tsx
+          src/components/broadcast-differential.test.tsx
           src/lib/settings-navigation.test.ts
           src/lib/module-navigation.test.ts
           src/lib/modules.test.ts
@@ -332,6 +334,8 @@ jobs:
         run: node --test apps/web/test/chat-thread-deeplink-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-real-panel-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r3-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-race-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r5-mounted.test.mjs
       - name: Test the channel member count while it loads
         run: node --test apps/web/test/chat-member-count-mounted.test.mjs apps/web/test/chat-member-count-hostile-mounted.test.mjs
+      - name: Test Copy branch name on the task page
+        run: pnpm --filter @deft/web exec tsx --test src/components/copy-branch-name-button.test.ts src/lib/task-copy-branch-name-mounted.test.ts src/lib/task-copy-branch-name-blind-mounted.test.ts
       - name: Test 164 S2 web shell speed contracts
         run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
       - name: Test Inbox approval links across pages
@@ -382,6 +386,7 @@ jobs:
           src/lib/chat-levels-blind-mounted.test.ts
           src/lib/docs-ui-polish3-mounted.test.ts
           src/lib/inbox-chat-names-mounted.test.ts
+          src/lib/inbox-mention-places-mounted.test.ts
           src/lib/document-comments-mounted.test.ts
           src/lib/access-request-decision-mounted.test.ts
           src/lib/access-request-closed-refresh-mounted.test.ts
