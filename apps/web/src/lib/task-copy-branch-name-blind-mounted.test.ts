@@ -253,3 +253,33 @@ test('blind: a copy started on task A settles after A -> B -> A: it was started 
     assert.equal(await failure(page).count(), 0, 'a refusal from before the task changed is not shown on the reopened task');
   });
 });
+
+test('a copy that settles the moment another task opens shows nothing there (success and refusal)', async () => {
+  await withPage(async (page) => {
+    for (const how of ['resolve', 'reject'] as const) {
+      await page.evaluate(() => (window as any).__open('REF', 12, 'Repaint the hull'));
+      await setMode(page, 'hold');
+      await copyButton(page).click();
+      await page.waitForFunction(() => (window as any).__held.length === 1);
+      // Settle the copy right after the other task's render reaches the page, before anything React runs later.
+      await page.evaluate((h: string) => {
+        const w = window as any;
+        const observer = new MutationObserver(() => {
+          observer.disconnect();
+          const held = w.__held as Array<{ resolve: () => void; reject: () => void }>;
+          w.__held = [];
+          for (const one of held) one[h as 'resolve' | 'reject']();
+        });
+        observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+        w.__open('REF', 13, 'Varnish the mast');
+      }, how);
+      await page.waitForFunction(() => document.querySelector('button[aria-label="Copy branch name"]')?.getAttribute('title')
+        === 'Copy branch name: REF-13-varnish-the-mast');
+      await flush(page);
+      await page.clock.runFor(2500);
+      assert.equal(await statusText(page), '', `${how}: nothing shown on the other task`);
+      assert.equal(await success(page).count(), 0, `${how}: no tick on the other task`);
+      assert.equal(await page.getByRole('button', { name: 'Close' }).count(), 0, `${how}: no message to close`);
+    }
+  });
+});

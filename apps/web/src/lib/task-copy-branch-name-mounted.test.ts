@@ -104,6 +104,7 @@ test('Copy branch name copies PREFIX-N-slug, says so, and says so when the copy 
       await button.click();
       await page.getByRole('status').filter({ hasText: 'Branch name copied' }).waitFor();
       // Record every state the page shows while the panel switches task, so no state with the other task's tick goes unseen.
+      // React (19) commits the new task, then lets the page paint before it runs effects; the recorder sees that state.
       await page.evaluate(() => {
         const seen: string[] = [];
         (window as any).__seen = seen;
@@ -111,12 +112,13 @@ test('Copy branch name copies PREFIX-N-slug, says so, and says so when the copy 
           const button = document.querySelector('button[aria-label="Copy branch name"]');
           seen.push(`${button?.getAttribute('title')} | ${document.querySelector('[role="status"]')?.textContent ?? ''}`);
         };
-        new MutationObserver(record).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+        (window as any).__recorder = new MutationObserver(record);
+        (window as any).__recorder.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
         (window as any).__openTask(12, 'Repaint the hull before launch');
       });
       await page.waitForFunction((name) => document.querySelector('button[aria-label="Copy branch name"]')?.getAttribute('title')
         === `Copy branch name: ${name}`, NAME);
-      const seen: string[] = await page.evaluate(() => (window as any).__seen);
+      const seen: string[] = await page.evaluate(() => { (window as any).__recorder.disconnect(); return (window as any).__seen; });
       assert.deepEqual(seen.filter((state) => state.includes(NAME) && state.includes('Branch name copied')), [],
         'a new task never shows the tick of a copy made on another task');
       assert.equal(await page.getByRole('status').filter({ hasText: 'Branch name copied' }).count(), 0, 'a new task shows no tick');
