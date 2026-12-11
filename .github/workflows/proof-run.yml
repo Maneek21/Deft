@@ -188,6 +188,7 @@ jobs:
           PROOF_MAX_USD: ${{ steps.opts.outputs.max_usd }}
           PROOF_BUILD: ${{ steps.opts.outputs.image_tag }}
           PROOF_BASE_KIND: hosted-settings
+          PROOF_SEAT_STATE: ${{ env.PRIVATE }}/seat-state.json
         run: node run.mjs --base "$BASE" --out "$OUT" --state "$PRIVATE/state.json" --scenes "${{ steps.opts.outputs.scenes }}"
       - name: Videos to mp4
         if: always()
@@ -196,7 +197,7 @@ jobs:
           command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; }
           for f in "$OUT"/videos/*.webm; do
             [ -e "$f" ] || continue
-            ffmpeg -loglevel error -y -i "$f" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "${f%.webm}.mp4" && rm -f "$f"
+            ffmpeg -loglevel error -y -i "$f" -r 30 -c:v libx264 -pix_fmt yuv420p -movflags +faststart "${f%.webm}.mp4" && rm -f "$f"
           done
           rm -rf "$OUT/raw-video"
       - name: App errors (trimmed lines, no environment)

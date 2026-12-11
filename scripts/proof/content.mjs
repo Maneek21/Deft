@@ -5,7 +5,7 @@
 
 export const channels = [
   { key: 'general', name: 'general', type: 'public', description: 'Company-wide news and the daily standup', members: ['nadia', 'kai', 'mei', 'jonah'] },
-  { key: 'eng', name: 'eng', type: 'public', description: 'Engineering: builds, deploys, reviews', members: ['nadia', 'kai', 'mei'] },
+  { key: 'eng', name: 'eng', type: 'public', description: 'Engineering: builds, deploys, reviews', members: ['nadia', 'kai', 'mei', 'jonah'] },
   { key: 'design', name: 'design', type: 'public', description: 'Design reviews, research and the brand', members: ['nadia', 'kai', 'mei', 'jonah'] },
   { key: 'launch', name: 'beacon-2-launch', type: 'public', description: 'Everything for the Beacon 2.0 launch', members: ['nadia', 'kai', 'mei', 'jonah'] },
   { key: 'customers', name: 'customers', type: 'public', description: 'Beta customers, feedback and churn risks', members: ['nadia', 'kai', 'mei', 'jonah'] },
@@ -35,7 +35,7 @@ export const messages = [
   ['leadership', 'nadia', 23, 18, 'Board update draft is in Docs. Runway at current burn is 19 months; the hire plan adds one engineer in Q1.', [['kai', 60, 'Read it. The hire plan looks right; I\'d start the search now.']]],
   ['design', 'jonah', 21, 15, 'Landing page draft for 2.0 is up for comments. Aria is helping with the copy from next week.', [['mei', 30, 'Hero image: should we show the status page or the alert timeline?'], ['nadia', 45, 'Status page. It\'s what people screenshot.']]],
   ['incidents', 'kai', 19, 14, 'Deploy 412 rolled back: a migration locked the checks table for 40 s. Fixed by splitting it. No customer impact beyond delayed checks.', [['jonah', 20, 'Thanks. I\'ll tell the two teams who noticed.']]],
-  ['customers', 'mei', 17, 10, 'Usability test notes from five beta teams are in Docs. Biggest issue: people can\'t find where to set quiet hours.', [['jonah', 35, 'Same in support tickets this week.']], ['👍']],
+  ['customers', 'mei', 17, 10, 'Usability session notes from five beta teams are in Docs. Biggest issue: people can\'t find where to set quiet hours.', [['jonah', 35, 'Same in support tickets this week.']], ['👍']],
   ['launch', 'kai', 15, 16, 'Multi-region checks are feature-complete. Three regions at launch: us-east, eu-west, ap-southeast.', [['nadia', 8, 'Nice. Is ap-southeast in the pricing sheet?'], ['mei', 26, 'Added it.']], ['🎉']],
   ['random', 'mei', 14, 12, 'Lunch recommendation thread. Go.', [['kai', 4, 'The ramen place near the station.'], ['jonah', 9, 'Anything with a terrace.']], ['🍜']],
   ['eng', 'kai', 12, 10, 'Downsampling shipped. Histograms now load in under 200 ms at 90 days.', [], ['⚡']],
@@ -167,7 +167,7 @@ Five 30-minute sessions, remote, each with an engineer who is on call.
 ## Recommendations
 
 - Move quiet hours into the alert rule editor.
-- Rename "confirm after N" to "alert after N failed checks in a row".
+- Rename "confirm after N" to "alert after N missed checks in a row".
 ` },
   runbook: { title: 'Runbook: probe flapping', md: `# Runbook: probe flapping
 
@@ -210,7 +210,7 @@ Quayside Freight,12,160,Team,Watch,Jonah
   budget: { title: 'Launch budget', csv: `Item,Planned (USD),Spent (USD),Left
 Launch video,1200,950,=B2-C2
 Copywriter,2400,1200,=B3-C3
-Ads test,1500,0,=B4-C4
+Ads trial,1500,0,=B4-C4
 Swag for beta teams,600,540,=B5-C5
 Total,=SUM(B2:B5),=SUM(C2:C5),=SUM(D2:D5)
 ` },
@@ -221,7 +221,7 @@ export const wiki = [
   { title: 'On-call', type: 'procedure', content: '# On-call\n\nOne primary and one secondary each week. Handover on Monday at 10:00 UTC in the incidents channel. Page only when two regions agree.' },
   { title: 'Ideal customer', type: 'concept', content: '# Ideal customer\n\nSmall dev teams of 3 to 30 engineers that run their own APIs, deploy daily and share on-call. They pay for fewer, better alerts.' },
   { title: 'Pricing principles', type: 'decision', content: '# Pricing principles\n\nMeter by checks, not seats. Keep a generous free tier. Never change an existing team\'s price without 12 months\' notice.' },
-  { title: 'Glossary', type: 'resource', content: '# Glossary\n\n- **Check**: one request to a customer endpoint on a schedule.\n- **Probe**: the runner in one region.\n- **Confirm after N**: alert only after N failed checks in a row.' },
+  { title: 'Glossary', type: 'resource', content: '# Glossary\n\n- **Check**: one request to a customer endpoint on a schedule.\n- **Probe**: the runner in one region.\n- **Confirm after N**: alert only after N missed checks in a row.' },
   { title: 'Incident write-ups', type: 'procedure', content: '# Incident write-ups\n\nWithin two working days: what happened, impact, timeline, root cause, what we change. Blameless.' },
   { title: 'Beacon architecture', type: 'entity', content: '# Beacon architecture\n\nScheduler → queue → regional probes → result merger → alert router. Postgres for state, object storage for raw timings.' },
   { title: 'Customer call summaries', type: 'procedure', content: '# Customer call summaries\n\nTwo lines in the customers channel the same day: who, what they need, what we promised.' },

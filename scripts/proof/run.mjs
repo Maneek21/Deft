@@ -8,6 +8,11 @@ import { Recorder } from './lib/record.mjs';
 import { Session } from './lib/api.mjs';
 import { PASSWORD, people, AVATAR_LICENCE } from './people.mjs';
 import * as critical from './scenes/critical.mjs';
+import * as talk from './scenes/story-talk.mjs';
+
+// Every scene by name; with no --scenes, all of them in story order.
+const allScenes = { ...critical.scenes, ...talk.scenes };
+const allOrder = [...critical.order, ...talk.order];
 
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -15,7 +20,7 @@ const arg = (name, dflt) => {
 };
 const BASE = arg('base', 'https://localhost:8443');
 const OUT = path.resolve(arg('out', './out'));
-const wanted = (arg('scenes', '') || critical.order.join(',')).split(',').map((s) => s.trim()).filter(Boolean);
+const wanted = (arg('scenes', '') || allOrder.join(',')).split(',').map((s) => s.trim()).filter(Boolean);
 
 const STATE = path.resolve(arg('state', path.join(OUT, 'state.json')));
 const state = JSON.parse(fs.readFileSync(STATE, 'utf8'));
@@ -44,10 +49,11 @@ await rec.init();
 const offOnHosted = (process.env.PROOF_OFF_BY_DESIGN ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 for (const id of offOnHosted) rec.off(id, 'switched off in the hosted 168 settings');
 
-const browser = await chromium.launch();
+// A stand-in camera and microphone, allowed without a prompt, for voice messages and calls.
+const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
 try {
   for (const name of wanted) {
-    const scene = critical.scenes[name];
+    const scene = allScenes[name];
     if (!scene) { console.log(`unknown scene ${name}`); continue; }
     try {
       await scene({ rec, browser, base: BASE, state, out: OUT });

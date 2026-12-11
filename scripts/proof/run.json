@@ -2,7 +2,7 @@
   "image_tag": "0.3.0-preview.168",
   "image_digest": "sha256:f94843d63458134c30c3d80c2786d53cc3feab8a9deb3da16d5f32814bf4c72c",
   "scenes": "",
-  "real_ai": true,
+  "real_ai": false,
   "max_usd": 25,
-  "seats": 5
+  "seats": 4
 }

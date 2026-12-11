@@ -10,6 +10,12 @@ import path from 'node:path';
 import { Session, inviteTokenFrom, ApiError, eventually } from './lib/api.mjs';
 import { company, people, agents, PASSWORD, avatarSvg } from './people.mjs';
 import * as C from './content.mjs';
+import { moreMessages, launchMessages, moreDms, moreTasks } from './content-more.mjs';
+
+// Oldest first, so the order things were created matches their backdated times.
+const allMessages = [...C.messages, ...moreMessages, ...launchMessages].sort((a, b) => b[2] - a[2] || a[3] - b[3]);
+const allDms = [...C.dms, ...moreDms];
+const allTasks = [...C.tasks, ...moreTasks];
 
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -136,7 +142,7 @@ async function post(author, spaceId, text, { parentId, at } = {}) {
 }
 
 async function seedMessages() {
-  for (const [chKey, author, daysAgo, hour, text, replies = [], reactions = []] of C.messages) {
+  for (const [chKey, author, daysAgo, hour, text, replies = [], reactions = []] of allMessages) {
     await step(`message ${chKey} ${daysAgo}d`, async () => {
       const spaceId = state.ids.spaces[chKey];
       if (!spaceId) throw new Error(`no space ${chKey}`);
@@ -151,7 +157,7 @@ async function seedMessages() {
       }
     });
   }
-  for (const dm of C.dms) {
+  for (const dm of allDms) {
     await step(`dm ${dm.members.join('+')}`, async () => {
       const [first, ...rest] = dm.members;
       const space = await sessions[first].post('/api/spaces', { name: dm.members.map((k) => people[k].name).join(', '), type: rest.length > 1 ? 'group_dm' : 'dm', user_ids: rest.map((k) => sessions[k].userId) });
@@ -171,7 +177,7 @@ async function seedProjects() {
     });
   }
   let n = 0;
-  for (const [projectKey, title, status, priority, assignee, dueIn, description] of C.tasks) {
+  for (const [projectKey, title, status, priority, assignee, dueIn, description] of allTasks) {
     n += 1;
     await step(`task ${title.slice(0, 32)}`, async () => {
       const creator = ['kai', 'nadia'].includes(assignee) ? assignee : 'nadia';

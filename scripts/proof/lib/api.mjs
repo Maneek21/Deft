@@ -42,6 +42,12 @@ export class Session {
 
   async req(method, path, body, opts = {}) {
     let r = await this.raw(method, path, { body, ...opts });
+    // Rate limited: wait as asked (or 2 s, then longer) and try again, a few times.
+    for (let i = 0; r.status === 429 && i < 6; i += 1) {
+      const after = Number(r.headers.get('retry-after'));
+      await new Promise((ok) => setTimeout(ok, Number.isFinite(after) && after > 0 ? Math.min(after, 30) * 1000 : 2000 * (i + 1)));
+      r = await this.raw(method, path, { body, ...opts });
+    }
     if (r.status === 401 && this.refresh && !opts.token) {
       await this.refreshSession();
       r = await this.raw(method, path, { body, ...opts });
