@@ -16,6 +16,7 @@ import {
   REFRESH_BACKOFF_CAP_MS,
   SessionRefreshRateLimitedError,
   SessionRefreshUnavailableError,
+  subscribeRefreshWaiting,
 } from './api';
 import { identityCheckFailure } from './auth-context';
 
@@ -256,6 +257,81 @@ test('a 429 records the wait where other tabs can see it', async (t) => {
   assert.equal(browser.local.getItem('deft-refresh-not-before'), String(6_003_000));
   await advance(t, 3_000);
   assert.equal(await pending, token('access-s2'));
+});
+
+test('a stored wait far in the future (a clock that moved back) never holds refresh for more than about a minute', async (t) => {
+  const browser = installBrowserGlobals(t, '/tasks');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 7_000_000 });
+  t.mock.method(Math, 'random', () => 0);
+  const originalFetch = globalThis.fetch;
+  const calls: number[] = [];
+  globalThis.fetch = (async () => {
+    calls.push(Date.now());
+    return new Response(JSON.stringify({ accessToken: token('access-c2'), refreshToken: token('refresh-c2') }));
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-c1'), token('refresh-c1'));
+  browser.local.setItem('deft-refresh-not-before', String(7_000_000 + 2 * 60 * 60 * 1000));
+  const pending = refreshAccessToken();
+  await advance(t, 61_000);
+  assert.equal(calls.length, 1, 'refresh is sent within a minute and a second');
+  assert.equal(await pending, token('access-c2'));
+  assert.equal(browser.local.getItem('deft-refresh-not-before'), null);
+});
+
+test('listeners hear when a refresh starts waiting out a 429 and when the wait is over', async (t) => {
+  installBrowserGlobals(t, '/tasks');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 8_000_000 });
+  t.mock.method(Math, 'random', () => 0);
+  const originalFetch = globalThis.fetch;
+  let refreshes = 0;
+  globalThis.fetch = (async () => {
+    refreshes++;
+    if (refreshes % 2 === 1) return new Response(null, { status: 429, headers: { 'Retry-After': '20' } });
+    return new Response(JSON.stringify({ accessToken: token(`access-w${refreshes}`), refreshToken: token(`refresh-w${refreshes}`) }));
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-w1'), token('refresh-w1'));
+  const heard: boolean[] = [];
+  const unsubscribe = subscribeRefreshWaiting((waiting) => heard.push(waiting));
+  t.after(unsubscribe);
+  const pending = refreshAccessToken();
+  await settle();
+  assert.deepEqual(heard, [true], 'heard at the first 429, before any retry');
+  await advance(t, 20_000);
+  assert.equal(await pending, token('access-w2'));
+  assert.deepEqual(heard, [true, false]);
+  unsubscribe();
+  const again = refreshAccessToken();
+  await settle();
+  await advance(t, 20_000);
+  assert.equal(await again, token('access-w4'));
+  assert.deepEqual(heard, [true, false], 'an unsubscribed listener hears nothing more');
+});
+
+test('without AbortSignal.any a request still honours both the caller signal and its own timeout', async (t) => {
+  installBrowserGlobals(t, '/tasks');
+  const any = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+  Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
+  t.after(() => { if (any) Object.defineProperty(AbortSignal, 'any', any); });
+  const originalFetch = globalThis.fetch;
+  const signals: AbortSignal[] = [];
+  globalThis.fetch = (async (_input, init) => {
+    signals.push(init!.signal!);
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-n1'), token('refresh-n1'));
+
+  const caller = new AbortController();
+  await api.fetch('/api/one', { signal: caller.signal, requestTimeoutMs: 60_000 });
+  assert.equal(signals[0].aborted, false);
+  caller.abort();
+  assert.equal(signals[0].aborted, true, 'the caller can still cancel');
+
+  await api.fetch('/api/two', { signal: new AbortController().signal, requestTimeoutMs: 20 });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(signals[1].aborted, true, 'the timeout still applies');
 });
 
 test('a rate-limited identity check retries quietly; other failures still show the reconnect screen', () => {
