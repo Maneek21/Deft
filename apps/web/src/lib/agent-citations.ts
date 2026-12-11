@@ -39,17 +39,24 @@ export function resolveAgentCitationLink(href: string, citations: readonly Agent
 
 export type CitationDateOptions = { locale?: string; timeZone?: string; now?: Date };
 
-const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?/gu;
+// An offset must not run into more digits or a dash ("…T10:00:00-2026-11-18…" is a range, not an offset).
+const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2}(?![\d-]))?/gu;
 
 function citationDate(value: string, options: CitationDateOptions): string | null {
   const at = new Date(value);
   if (Number.isNaN(at.getTime())) return null;
   const { locale, timeZone, now = new Date() } = options;
-  const year = (date: Date) => new Intl.DateTimeFormat('en', { year: 'numeric', timeZone }).format(date);
-  return new Intl.DateTimeFormat(locale, {
-    day: 'numeric', month: 'short', timeZone,
-    ...(year(at) === year(now) ? {} : { year: 'numeric' as const }),
-  }).format(at);
+  try {
+    const year = (date: Date) => new Intl.DateTimeFormat('en', { year: 'numeric', timeZone }).format(date);
+    const sameYear = !Number.isNaN(now.getTime()) && year(at) === year(now);
+    return new Intl.DateTimeFormat(locale, {
+      day: 'numeric', month: 'short', timeZone,
+      ...(sameYear ? {} : { year: 'numeric' as const }),
+    }).format(at);
+  } catch {
+    // An unusable locale or time zone costs the date, never the chip.
+    return null;
+  }
 }
 
 /** Chips read as words: a stored raw timestamp becomes a short date, and a message gains its date. */
@@ -59,7 +66,7 @@ function readableCitationTitle(citation: AgentCitation, options: CitationDateOpt
     const date = citationDate(stamp, options);
     if (date) dated = true;
     return date ?? '';
-  }).replace(/\s+/gu, ' ').replace(/^[\s·]+|[\s·]+$/gu, '');
+  }).replace(/\s+/gu, ' ').replace(/(?:\s*·\s*){2,}/gu, ' · ').replace(/^[\s·]+|[\s·]+$/gu, '');
   const date = !dated && citation.type === 'message' && typeof citation.created_at === 'string'
     ? citationDate(citation.created_at, options)
     : null;
