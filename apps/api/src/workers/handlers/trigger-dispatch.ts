@@ -22,6 +22,7 @@
  * payload and the handler dispatches immediately.
  */
 import { and, eq, inArray } from 'drizzle-orm';
+import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import {
@@ -150,8 +151,8 @@ async function fanOutTrigger(params: {
     })
     .from(agentEmployees)
     .where(orgId
-      ? and(eq(agentEmployees.is_active, true), eq(agentEmployees.org_id, orgId))
-      : eq(agentEmployees.is_active, true));
+      ? and(eq(agentEmployees.is_active, true), employeeNotPostingOnlyCondition(), eq(agentEmployees.org_id, orgId))
+      : and(eq(agentEmployees.is_active, true), employeeNotPostingOnlyCondition()));
 
   if (employees.length === 0) return;
 

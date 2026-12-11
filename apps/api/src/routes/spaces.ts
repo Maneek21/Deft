@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
-import { eq, and, asc, desc, sql, inArray } from 'drizzle-orm';
+import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { roomReadMarker } from '../lib/room-read-marker.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
@@ -11,6 +12,8 @@ import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/peop
 import { cancelPendingScheduledMessagesForSpace } from '../lib/scheduled-message-cancel.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
+import { applyAccessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
+import { parseSharedCursor, spaceDocuments } from '../lib/chat-documents.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
 
 export const spaceRoutes = new Hono();
@@ -41,7 +44,7 @@ async function canSeeSpaceForCreatorRoute(space: { id: string; created_by: strin
  * worker while the worker waits on the membership row.
  */
 async function removeSpaceMember(orgId: string, spaceId: string, userId: string) {
-  const { removed, closedActions } = await db.transaction(async (tx) => {
+  const { removed, closedActions, documentLoss } = await db.transaction(async (tx) => {
     // DFX2: the person's room-access lock first (lib/room-access-lock.ts).
     await lockRoomAccessChange(tx, orgId, userId);
     const removed = await tx.delete(spaceMembers)
@@ -51,10 +54,15 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     // DFX2: their pending assistant actions from this room close with a
     // reason, committed with the removal.
     const closedActions = removed.length ? await closeLostRoomActionsInTx(tx, { orgId, requesterId: userId }) : [];
-    return { removed, closedActions };
+    // Drives and documents (rule C3): what the chat was given (drive
+    // memberships, links, shares) leaves with the person, in this transaction.
+    const change = { orgId, spaceId, userIds: [userId] };
+    const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
+    return { removed, closedActions, documentLoss };
   });
   // Receipts and attention items (never throws; the sweep repairs a failure).
   await finishLostRoomCancellations(orgId, closedActions);
+  if (documentLoss) await finishAccessLoss(documentLoss.change, documentLoss.result);
   return removed;
 }
 
@@ -310,14 +318,13 @@ spaceRoutes.get('/unread', async (c) => {
     const counts: { space_id: string; unread: number }[] = [];
 
     for (const s of userSpaces) {
-      const lastRead = s.last_read_at || new Date(0);
       const [result] = await db.select({
         count: sql<number>`count(*)::int`,
       })
         .from(messages)
         .where(and(
           eq(messages.space_id, s.space_id),
-          sql`${messages.created_at} > ${lastRead}`,
+          sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
           eq(messages.is_deleted, false),
           sql`${messages.user_id} != ${user.id}`,
           sql`${messages.parent_id} IS NULL`,
@@ -466,6 +473,33 @@ spaceRoutes.get('/:id', async (c) => {
   } catch (err) {
     console.error('Failed to fetch space:');
     return c.json({ error: 'Failed to fetch space', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// GET /api/spaces/:id/documents[?cursor=] — the chat's Docs tab (F13;
+// lib/chat-documents.ts): its linked drive, whether the caller may link one
+// (`can_link`), and the documents shared into it, as far as the caller can
+// open them, each with the caller's role, 50 a page with `next_cursor`;
+// hidden drive and folder names are null. Needs a seat in the chat (a public
+// chat's reader who hasn't joined is refused, like a missing chat). The seat
+// check and each page's reads share one read-only, repeatable-read snapshot.
+// A cursor the server didn't issue is 400.
+spaceRoutes.get('/:id/documents', async (c) => {
+  try {
+    const user = c.get('user');
+    const spaceId = c.req.param('id');
+    const rawCursor = c.req.query('cursor');
+    const cursor = rawCursor === undefined ? null : parseSharedCursor(rawCursor);
+    if (rawCursor !== undefined && !cursor) return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
+    const listed = await db.transaction(async (tx) => {
+      if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
+      return spaceDocuments(tx, user.id, user.org_id, spaceId, cursor);
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+    if (!listed) return c.json(NOT_A_MEMBER, 403);
+    return c.json(listed);
+  } catch (err) {
+    console.error('Failed to list the space’s documents:');
+    return c.json({ error: 'Failed to list the documents', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
@@ -658,6 +692,29 @@ spaceRoutes.post('/:id/read', async (c) => {
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
+    // A chat read as messages arrive says how far: the newest message its screen
+    // showed. Read up to that message, never past it (one still on its way to the
+    // screen stays unread, so its phone alert still goes) and never back.
+    const body = await c.req.json().catch(() => ({})) as { through?: unknown };
+    if (body && body.through !== undefined) {
+      if (typeof body.through !== 'string') return c.json({ error: 'through must be a message id', code: 'VALIDATION_ERROR' }, 400);
+      const [shown] = await db.select({ id: messages.id })
+        .from(messages)
+        .where(and(eq(messages.id, body.through), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNull(messages.parent_id)))
+        .limit(1);
+      if (!shown) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+      // The message's exact time, in SQL (a JS Date would cut it to the millisecond).
+      // Unread counts compare against the marker in SQL too (lib/room-read-marker.ts).
+      const shownAt = sql`(SELECT ${messages.created_at} FROM ${messages} WHERE ${messages.id} = ${shown.id})`;
+      await db.update(spaceMembers)
+        .set({
+          last_read_message_id: sql`CASE WHEN ${spaceMembers.last_read_at} IS NULL OR ${spaceMembers.last_read_at} <= ${shownAt} THEN ${shown.id} ELSE ${spaceMembers.last_read_message_id} END`,
+          last_read_at: sql`GREATEST(COALESCE(${spaceMembers.last_read_at}, ${shownAt}), ${shownAt})`,
+        })
+        .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, user.id)));
+      return c.json({ success: true });
+    }
+
     // Get the latest message in this space
     const [latestMessage] = await db.select({ id: messages.id })
       .from(messages)
@@ -785,13 +842,18 @@ spaceRoutes.delete('/:id', async (c) => {
     // the room's row lock, which every approval claim takes (shared) before
     // its claiming statement, so no claim commits on a pre-archive snapshot;
     // the pending actions that lose their room close in the same transaction.
-    const closedActions = await db.transaction(async (tx) => {
+    const { closedActions, documentLoss } = await db.transaction(async (tx) => {
       await tx.update(spaces)
         .set({ is_archived: true })
         .where(eq(spaces.id, spaceId));
-      return closeLostRoomActionsInTx(tx, { orgId: user.org_id });
+      const closedActions = await closeLostRoomActionsInTx(tx, { orgId: user.org_id });
+      // Drives and documents (rule C3). An archived chat keeps granting its
+      // members (rule C7), so this re-checks rather than takes anything away.
+      const change = { orgId: user.org_id, spaceId };
+      return { closedActions, documentLoss: { change, result: await applyAccessLossInTx(tx, change) } };
     });
     await finishLostRoomCancellations(user.org_id, closedActions);
+    await finishAccessLoss(documentLoss.change, documentLoss.result);
 
     await evictActiveHuddleParticipants({
       orgId: user.org_id,
@@ -856,15 +918,17 @@ spaceRoutes.post('/:id/mark-unread', async (c) => {
 });
 
 // PATCH /:id/notification-level — set per-channel notification level
+const notificationLevelBody = z.object({ level: z.enum(['all', 'mentions', 'nothing']) });
 spaceRoutes.patch('/:id/notification-level', async (c) => {
   try {
     const user = c.get('user');
     const spaceId = c.req.param('id');
-    const { level } = await c.req.json();
-
-    if (!['all', 'mentions', 'nothing'].includes(level)) {
+    // A body that is not JSON, or not { level }, is the client's error (#769).
+    const body = notificationLevelBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
       return c.json({ error: 'level must be all, mentions, or nothing', code: 'VALIDATION_ERROR' }, 400);
     }
+    const { level } = body.data;
 
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);

@@ -212,7 +212,8 @@ test('Defty: an approved note_to_wiki requested by a guest writes no org page', 
   const actionId = randomUUID();
   await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, action, params, approval_tier, approval_status)
     VALUES (${actionId}, ${ORG_ID}, ${GUEST_ID}, 'note_to_wiki', ${JSON.stringify({ note_id: noteId })}::jsonb, 'quick', 'approved')`);
-  const result = await executeAction(actionId, 'note_to_wiki', { note_id: noteId }, ORG_ID, GUEST_ID);
+  // Under the guest's own approval, so the refusal is the guest rule's.
+  const result = await executeAction(actionId, 'note_to_wiki', { note_id: noteId }, ORG_ID, GUEST_ID, { approvedByUserId: GUEST_ID });
   assert.equal(result.success, false, JSON.stringify(result));
   assert.equal(await orgPageCount(), before);
 });

@@ -914,6 +914,17 @@ async function employeeModuleOperation(
     if (taskScopes && ctx.scopes !== undefined && !taskScopes.every((scope) => ctx.scopes!.includes(scope))) {
       return errorResult(`Missing MCP scope: ${taskScopes.join(' and ')}`);
     }
+    // A key with its own token row reads Apps only with read:modules, as it
+    // writes them only with write:modules. Every such employee key is issued
+    // with read:modules (mcp-token.ts). A key from before token rows carries
+    // no scopes and reads as it did.
+    if (
+      MODULE_OPERATION_DEFINITIONS[operation].mode === 'read'
+      && ctx.token_id
+      && !ctx.scopes?.includes('read:modules')
+    ) {
+      return errorResult('Missing MCP scope: read:modules');
+    }
     if (
       MODULE_OPERATION_DEFINITIONS[operation].mode === 'write'
       && ctx.scopes !== undefined

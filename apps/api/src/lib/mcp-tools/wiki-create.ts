@@ -651,7 +651,9 @@ async function employeeCanWriteWikiPage(
   shadowUserId: string,
   lock: boolean,
 ): Promise<boolean> {
-  if (page.scope === 'user') {
+  // The employee's own pages: its memory, and a space page with no space,
+  // which has no members to go by (as such a page is read, wiki-visibility.ts).
+  if (page.scope === 'user' || (page.scope === 'space' && !page.space_id)) {
     return page.agent_employee_id === ctx.employee_id || page.user_id === shadowUserId;
   }
   if (page.scope === 'space' && page.space_id) {

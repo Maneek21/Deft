@@ -9,6 +9,8 @@ import { extractLegacyAttachmentIds, MAX_MESSAGE_ATTACHMENTS } from '../lib/mess
 import { stagedAttachmentExpiry } from '../lib/attachment-retention.js';
 import { releaseScheduledMessageAttachments } from '../lib/scheduled-message-cancel.js';
 import { WorkspaceLimitError, assertScheduleRoom, limitResponse } from '../lib/workspace-limits.js';
+import { isMessageTooLong, MESSAGE_TOO_LONG_RESPONSE } from '@deft/shared';
+import { notADriveFileSql } from '../lib/drive-file-guards.js';
 
 export const scheduledRoutes = new Hono();
 
@@ -22,6 +24,7 @@ const scheduleSchema = z.object({
 scheduledRoutes.post('/', async (c) => {
   const user = c.get('user');
   const body = await c.req.json();
+  if (isMessageTooLong(body?.content)) return c.json(MESSAGE_TOO_LONG_RESPONSE, 400);
   const parsed = scheduleSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
 
@@ -50,6 +53,7 @@ scheduledRoutes.post('/', async (c) => {
         eq(files.uploaded_by, user.id),
         isNull(files.message_id),
         isNull(files.task_id),
+        notADriveFileSql(files.id, files.org_id),
       ));
     if (availableFiles.length !== attachmentIds.length) {
       return c.json({ error: 'One or more attachments are unavailable', code: 'ATTACHMENT_NOT_FOUND' }, 404);
@@ -93,6 +97,7 @@ scheduledRoutes.post('/', async (c) => {
           eq(files.uploaded_by, user.id),
           isNull(files.message_id),
           isNull(files.task_id),
+          notADriveFileSql(files.id, files.org_id),
         ))
         .returning({ id: files.id });
       if (retained.length !== attachmentIds.length) {

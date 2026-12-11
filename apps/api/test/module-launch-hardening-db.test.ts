@@ -495,7 +495,8 @@ test('audit route gates module entities and returns a safe record-activity proje
     const guest = await auditApp('guest').request(
       `/api/audit?entity_type=module_record&entity_id=${encodeURIComponent(created.record.resource_id)}`,
     );
-    assert.equal(guest.status, 403);
+    assert.equal(guest.status, 404);
+    assert.equal((await guest.json() as { code: string }).code, 'MODULE_NOT_FOUND');
 
     await updateModuleInstallation(owner, manifest.slug, { enabled: false });
     const disabledRecord = await auditApp('owner').request(
