@@ -244,9 +244,12 @@ export async function publishNativeMentions(
     const currentIds = mentionedIds.filter(id => id !== ctx.userId);
     const oldIds = state.published_person_ids;
     const additions = currentIds.filter(id => !oldIds.includes(id));
-    // A document has many editors (drives S3 fix round 1): whoever publishes is not told, but someone already
-    // told stays told, so editors taking turns never tell each other again. Other sources have one author.
-    const recordedIds = source.kind === 'document' ? mentionedIds : currentIds;
+    // A document, a task description and a wiki page have many editors and publish on each save
+    // (drives S3 fix round 1; tags notify on save): whoever publishes is not told, but someone already
+    // told stays told, so editors taking turns, the tagged person included, never tell each other
+    // again. A message or task comment has one author.
+    const recordedIds = source.kind === 'document' || source.kind === 'task' || source.kind === 'wiki_page'
+      ? mentionedIds : currentIds;
     const eligible: string[] = [];
     let blocked = 0;
     for (const id of additions) {
