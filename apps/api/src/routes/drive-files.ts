@@ -129,7 +129,7 @@ function busy(c: Context): Response {
 // GET /api/drive-files/capabilities: whether files in drives are on, the size limit and whether the PDF viewer is on. Always answered.
 driveFileRoutes.get('/capabilities', (c) => c.json({
   files_enabled: driveFilesEnabled(), max_file_bytes: MAX_ATTACHMENT_BYTES,
-  // The PDF viewer (lib/pdf-viewer-flag.ts): off unless DEFT_PDF_VIEWER_ENABLED is set, and only with files on.
+  // The PDF viewer (lib/pdf-viewer-flag.ts): on unless DEFT_PDF_VIEWER_ENABLED is 'false' or '0', and only with files on.
   pdf_viewer: driveFilesEnabled() && pdfViewerEnabled(),
 }));
 
