@@ -119,7 +119,7 @@ test('only the late tables that are really missing are named', async () => {
     fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo160], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets', 'drive_files', 'drive_file_versions'] }),
     new Error('migration 0.3.0-preview.162 failed'),
   );
-  assert.match(projectDocsMissing.join('\n'), /among them project_drive_links, project_document_links, task_document_links, drive_file_favorites\)/);
+  assert.match(projectDocsMissing.join('\n'), /among them project_drive_links, project_document_links, task_document_links, drive_file_favorites, channel_hooks\)/);
   const upTo162 = all.slice(0, all.indexOf('0.3.0-preview.162') + 1);
   const starsMissing = await describeIncompleteFreshInit(
     fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo162], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets', 'drive_files', 'drive_file_versions', 'project_drive_links', 'project_document_links', 'task_document_links'] }),
@@ -128,8 +128,8 @@ test('only the late tables that are really missing are named', async () => {
   assert.match(starsMissing.join('\n'), /among them drive_file_favorites, channel_hooks\)/);
   const upTo163 = all.slice(0, all.indexOf('0.3.0-preview.163') + 1);
   const hooksMissing = await describeIncompleteFreshInit(
-    fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo163], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets', 'drive_files', 'drive_file_versions', 'drive_file_favorites'] }),
-    new Error('migration 0.3.0-preview.166 failed'),
+    fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo163], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets', 'drive_files', 'drive_file_versions', 'project_drive_links', 'project_document_links', 'task_document_links', 'drive_file_favorites'] }),
+    new Error('migration 0.3.0-preview.168 failed'),
   );
   assert.match(hooksMissing.join('\n'), /among them channel_hooks\)/);
   const none = await describeIncompleteFreshInit(

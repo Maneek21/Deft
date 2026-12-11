@@ -342,7 +342,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.160',file:'0.3.0-preview.160-drive-files.sql',description:'Add files in drives and their versions, with org-qualified drive, folder and file keys'},
     {version:'0.3.0-preview.162',file:'0.3.0-preview.162-project-docs.sql',description:'Add the drives and documents linked to a project and the documents linked to a task, as pointers that grant no access, with org-qualified keys, a workspace check on the project and on the person who linked, and removal with the project, task, drive or document'},
     {version:'0.3.0-preview.163',file:'0.3.0-preview.163-drive-file-favorites.sql',description:'Add stars on files in drives, with an org-qualified file key and a workspace check on the person'},
-    {version:'0.3.0-preview.166',file:'0.3.0-preview.166-channel-hooks.sql',description:'Add incoming channel webhooks, with an org-qualified channel key, a hashed token, a workspace check on who made or revoked each one and a system sender outside every workspace'},
+    {version:'0.3.0-preview.168',file:'0.3.0-preview.168-channel-hooks.sql',description:'Add incoming channel webhooks, with an org-qualified channel key, a hashed token, a workspace check on who made or revoked each one and a system sender outside every workspace'},
   ] satisfies UpgradeMigration[],
 } as const;
 

@@ -1,6 +1,6 @@
 import { index, pgTable, text, timestamp, unique } from 'drizzle-orm/pg-core';
 
-/** Incoming channel webhooks (upgrade 0.3.0-preview.166). Created by that
+/** Incoming channel webhooks (upgrade 0.3.0-preview.168). Created by that
  * upgrade on both fresh installs and upgrades, so the table is exported as
  * `@deft/db/channel-hooks` rather than from schema.ts. The upgrade also holds
  * what this mirror leaves out: the org-qualified channel key (deleting the

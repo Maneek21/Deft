@@ -443,7 +443,7 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['channel_hooks', 'created_by'],
   ['channel_hooks', 'revoked_by'],
   // A hook's sender is a users.kind = system row with no org_members row by
-  // design (upgrade 0.3.0-preview.166's trigger keeps it so); system users are
+  // design (upgrade 0.3.0-preview.168's trigger keeps it so); system users are
   // passed over by every membership check.
   ['channel_hooks', 'sender_user_id'],
   ['wiki_citations', 'source_user_id'],
