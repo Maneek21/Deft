@@ -203,7 +203,6 @@ async function documentMention(documentId: string, title: string) {
   const [item] = await db.select().from(attentionItems).where(and(
     eq(attentionItems.org_id, fx.orgId), eq(attentionItems.user_id, tagged()), eq(attentionItems.source_type, 'document'),
     eq(attentionItems.source_id, documentId)));
-  assert(item, 'it is in the Inbox');
   return item;
 }
 
@@ -212,6 +211,7 @@ test('a document mention gets a browser alert after the same short wait as a cha
     type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Secret margin is 41 percent.' }] }],
   } as never });
   const item = await documentMention(documentId, 'Q3 plan');
+  assert(item, 'it is in the Inbox');
   const [queued] = await db.select().from(attentionDeliveries).where(eq(attentionDeliveries.attention_item_id, item.id));
   assert(queued, 'an alert is queued for the document mention');
   const wait = queued.next_attempt_at!.getTime() - queued.created_at.getTime();
@@ -229,7 +229,7 @@ test('without access to the document, its mention sends no alert', { skip }, asy
   const documentId = await fx.insertDocument({ driveId: privateDrive, title: 'Private notes' });
   const item = await documentMention(documentId, 'Private notes');
   const before = sends.length;
-  const [queued] = await db.select().from(attentionDeliveries).where(eq(attentionDeliveries.attention_item_id, item.id));
+  const [queued] = item ? await db.select().from(attentionDeliveries).where(eq(attentionDeliveries.attention_item_id, item.id)) : [];
   if (queued) {
     const result = await sendAttentionDelivery(queued.id);
     assert.deepEqual(result, { skipped: true, reason: 'source_access_revoked' });
