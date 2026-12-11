@@ -1,7 +1,7 @@
 'use client';
 import { api } from './api';
 import { useEffect, useState } from 'react';
-import { type NativeMentionRef, type NativeMentionSource, nativeMentionKey } from '@deft/shared';
+import { type NativeMentionRef, nativeMentionKey } from '@deft/shared';
 
 export type NativeProjection = {
   ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string; href?: string;
@@ -77,14 +77,4 @@ export function resolveNativeReference(ref: NativeMentionRef): Promise<NativePro
         : { ref: item.ref, state: 'unavailable' });
     });
   });
-}
-export async function publishSavedNativeMentions(source: NativeMentionSource, content: string) {
-  const key = nativeMentionSessionKey();
-  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content)))]
-    .map(b => b.toString(16).padStart(2, '0')).join('');
-  const r = await api.post('/api/native-mentions/publish', { source, content_hash: hash });
-  const data = await r.json();
-  if (nativeMentionSessionKey() !== key) throw new Error('Workspace changed. Reopen this document.');
-  if (!r.ok) throw new Error(typeof data.error === 'string' ? data.error : data.error?.message ?? 'Could not publish mentions. Save and retry.');
-  return data as { queued_count: number; blocked_count: number };
 }

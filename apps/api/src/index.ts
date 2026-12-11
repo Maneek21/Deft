@@ -146,6 +146,7 @@ import {
   uploadLimiter,
   defaultLimiter,
   webhookLimiter,
+  channelHookIpLimiter,
 } from './middleware/rate-limit.js';
 import { githubWebhookRoutes } from './routes/webhooks/github.js';
 import { telemetryRoutes } from './routes/telemetry.js';
@@ -249,6 +250,14 @@ const { publicAgentWebhookRoutes, agentWebhookRoutes } = await import('./routes/
 app.use('/api/agent-webhooks/*', webhookLimiter);
 app.route('/api/agent-webhooks', publicAgentWebhookRoutes);
 
+// Incoming channel webhooks: POST /api/hooks/:id/:token, the token in the
+// path is the credential (request-gate.ts exempts only this POST). The
+// owner and admin routes under /api/spaces/:spaceId/hooks are mounted after
+// authMiddleware below.
+const { publicChannelHookRoutes, channelHookAdminRoutes } = await import('./routes/channel-hooks.js');
+app.use('/api/hooks/*', channelHookIpLimiter);
+app.route('/api/hooks', publicChannelHookRoutes);
+
 // Public ICS calendar feed. The publish token in the URL is the only
 // credential; mounted before authMiddleware so calendar clients can
 // subscribe without a JWT. Carries its own failed-lookup per-IP and
@@ -319,6 +328,7 @@ const driveFileUploadLimit: MiddlewareHandler = (c, next) => (c.req.method === '
 app.use('/api/drive-files', driveFileUploadLimit);
 app.use('/api/drive-files/*', driveFileUploadLimit);
 app.route('/api/agent-webhooks', agentWebhookRoutes);
+app.route('/api/spaces', channelHookAdminRoutes);
 app.route('/api/spaces', spaceRoutes);
 app.route('/api/messages', messageRoutes);
 app.route('/api/notifications', notificationRoutes);

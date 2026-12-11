@@ -14,6 +14,14 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 - The file page's PDF viewer is now **on by default**. To keep it off, set `DEFT_PDF_VIEWER_ENABLED` to `false` (or `0`) before upgrading. Other values such as `off` or `no` do not turn it off (#843).
 
+### Push
+
+- Browser alerts that waited 2 to 15 minutes now wait about 10 seconds; urgent alerts, reminders and huddles still arrive at once. A message you read in chat in those seconds still sends no alert, and quiet hours still hold alerts (#848).
+- High-priority and approval alerts no longer count against the hourly limit, like urgent ones. Other alerts are still limited to 8 an hour, counting every alert sent; past that only the browser alert is dropped, and the Inbox still has the item (#848).
+- While you're on Do Not Disturb, browser alerts aren't sent, reminders and approvals included; the item is in your Inbox. Only urgent alerts still come through. An alert not sent during Do Not Disturb isn't sent afterwards (#855).
+- With native mentions on (`DEFT_NATIVE_MENTIONS_ENABLED`), a tag (@mention) of you now always reaches your Inbox, even on Do Not Disturb or in a muted room or one set to Nothing. A mention in a document or a document comment now sends a browser alert too, without the document's text. Mentions in a room you're not in, or a document you can't open, still tell you nothing (#855).
+- Keyword alerts work: a new message in a channel you're in that uses one of the words or phrases saved in Settings → Profile alerts you. A muted channel stays silent, and on Do Not Disturb it reaches your Inbox but sends no browser alert. A tag (a mention, a group's @handle, @here) is not a keyword. Scheduled, forwarded and voice-clip messages, and messages sent by agents or through Deft's MCP tools, don't trigger keyword alerts yet, and editing a message doesn't alert again (#851).
+
 ## [0.3.0-preview.167] — 2026-12-10 (prerelease)
 
 Changes since `v0.3.0-preview.166`: video in calls, a project's Docs tab,

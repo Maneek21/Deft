@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { discoverPersonalInstalledTools } from './installed-apps.js';
 import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db.js';
+import { HOOK_AUTHOR_MARK, messageAuthorForAgentsSql } from '../message-author-for-agents.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { z } from 'zod';
 import { projectNameSchema } from '../input-text.js';
@@ -12,6 +13,7 @@ import { accessLossInTx, finishAccessLoss } from '../document-access-change.js';
 import { emitDocumentAccessChanged } from '../document-access-events.js';
 import { withoutUnverifiableReplyText } from '../reply-notification-text.js';
 import { withoutHiddenRequesters } from '../access-request-notice-people.js';
+import { withMentionNames } from '../mention-preview-text.js';
 import {
   agentActions,
   agentEmployees,
@@ -1576,7 +1578,8 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
   if (hasScope(ctx, 'read:messages')) {
     const rows = await db.execute(sql`
       SELECT ('message:' || m.id) AS id, 'message' AS type,
-             ('#' || s.name || ' message') AS title,
+             ('#' || s.name || ' message'
+               || CASE WHEN jsonb_typeof(m.metadata -> 'channel_hook') = 'object' THEN ${HOOK_AUTHOR_MARK} ELSE '' END) AS title,
              left(m.content, 280) AS snippet,
              ('/chat?space=' || m.space_id || '&message=' || m.id) AS url,
              m.updated_at
@@ -2980,7 +2983,7 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
       s.name AS space_name,
       s.type AS space_type,
       m.user_id,
-      u.name AS user_name,
+      ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
       u.email AS user_email,
       m.content,
       m.parent_id,
@@ -3089,7 +3092,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
         s.name AS space_name,
         s.type AS space_type,
         m.user_id,
-        u.name AS user_name,
+        ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
         m.content,
         m.parent_id,
         m.created_at,
@@ -3123,7 +3126,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
         m.space_id,
         s.name AS space_name,
         m.user_id,
-        u.name AS user_name,
+        ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
         m.content,
         m.created_at
       FROM messages m
@@ -3221,7 +3224,7 @@ export async function humanMessagesSearch(args: { query?: string; limit?: number
   if (!query) return errorResult('messages_search requires query');
   const pattern = `%${query}%`;
   const rows = await db.execute(sql`
-    SELECT m.id, m.space_id, s.name AS space_name, m.user_id, u.name AS user_name, m.content, m.parent_id, m.created_at
+    SELECT m.id, m.space_id, s.name AS space_name, m.user_id, ${messageAuthorForAgentsSql('m', 'u')} AS user_name, m.content, m.parent_id, m.created_at
     FROM messages m
     JOIN spaces s ON s.id = m.space_id AND s.org_id = ${ctx.org_id}
     JOIN users u ON u.id = m.user_id
@@ -3873,7 +3876,7 @@ export async function humanInboxList(args: { unread_only?: boolean; type?: strin
     args.unread_only === false ? sql`true` : eq(notifications.is_read, false),
     args.type ? eq(notifications.type, args.type as any) : sql`true`,
   )).orderBy(desc(notifications.created_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
-  return textResult((await withoutHiddenRequesters(rows)).map(withoutUnverifiableReplyText));
+  return textResult((await withMentionNames(await withoutHiddenRequesters(rows))).map(withoutUnverifiableReplyText));
 }
 
 export async function humanInboxGet(args: { notification_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3881,7 +3884,7 @@ export async function humanInboxGet(args: { notification_id?: string }, ctx: Hum
   if (!args.notification_id) return errorResult('notification_id is required');
   const [row] = await db.select().from(notifications).where(and(eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).limit(1);
-  return row ? textResult(withoutUnverifiableReplyText((await withoutHiddenRequesters([row]))[0]!)) : errorResult('Notification not found');
+  return row ? textResult(withoutUnverifiableReplyText((await withMentionNames(await withoutHiddenRequesters([row])))[0]!)) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3898,7 +3901,7 @@ export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: Hum
     eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
   )).limit(1);
-  return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText((await withoutHiddenRequesters([row]))[0]!) }) : errorResult('Notification not found');
+  return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText((await withMentionNames(await withoutHiddenRequesters([row])))[0]!) }) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {

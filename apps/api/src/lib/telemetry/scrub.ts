@@ -70,7 +70,7 @@ const AUTH_VALUE = /\b(Bearer|Basic|Digest)\s+\S+/gi;
 const DIGIT_GROUPS = /\d(?:[ .-]?\d){6,}/g;
 const JWT = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
 // Well-known key and token shapes, caught even when shorter than 16 characters.
-const KEY_PREFIXES = /\b(?:sk-ant|sk-proj|sk|pk|rk|xox[abposr]|ghp|gho|ghu|ghs|ghr|github_pat|glpat|whsec|ya29)[-_.][A-Za-z0-9_-]{6,}|\b(?:AKIA|ASIA)[A-Z0-9]{12,}|\bAIza[A-Za-z0-9_-]{20,}/g;
+const KEY_PREFIXES = /\b(?:sk-ant|sk-proj|sk|pk|rk|xox[abposr]|ghp|gho|ghu|ghs|ghr|github_pat|glpat|whsec|ya29|dhk)[-_.][A-Za-z0-9_-]{6,}|\b(?:AKIA|ASIA)[A-Z0-9]{12,}|\bAIza[A-Za-z0-9_-]{20,}/g;
 // Credential-bearing parameters left over without a scheme (acme.example/signup#setup=…).
 const SECRET_PARAM = /([#?&;]|\b)(setup|token|code|key|secret|password|passwd|pwd|invite|auth|access_token|refresh_token|sig|signature)=[^\s&#;]*/gi;
 const HEX_RUN = /[0-9a-fA-F]{16,}/g;

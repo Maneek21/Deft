@@ -7,6 +7,7 @@ import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
 import { eq, and, desc, sql, ne, lt, inArray, or } from 'drizzle-orm';
+import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
@@ -1700,7 +1701,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         content: messages.content,
         metadata: messages.metadata,
         user_id: messages.user_id,
-        user_name: users.name,
+        user_name: messageAuthorForAgents,
       })
         .from(messages)
         .innerJoin(users, eq(messages.user_id, users.id))
@@ -1729,7 +1730,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         content: messages.content,
         metadata: messages.metadata,
         user_id: messages.user_id,
-        user_name: users.name,
+        user_name: messageAuthorForAgents,
       })
         .from(messages)
         .innerJoin(users, eq(messages.user_id, users.id))
@@ -1748,7 +1749,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         content: messages.content,
         metadata: messages.metadata,
         user_id: messages.user_id,
-        user_name: users.name,
+        user_name: messageAuthorForAgents,
       })
         .from(messages)
         .innerJoin(users, eq(messages.user_id, users.id))
@@ -1854,7 +1855,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           id: messages.id,
           content: messages.content,
           user_id: messages.user_id,
-          user_name: users.name,
+          user_name: messageAuthorForAgents,
         })
           .from(messages)
           .innerJoin(users, eq(messages.user_id, users.id))

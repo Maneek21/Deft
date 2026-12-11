@@ -36,7 +36,7 @@ test('V20: the composer\'s phone buttons ("Open composer actions", the inline se
   }
 });
 
-test('V20: the chat header\'s pills (Mute, Catch up, the knowledge panel) are 44×44 under the floor: .deft-pill is in the !important floor rule', () => {
+test('V20: the chat header\'s pills (the notification level, Catch up, the knowledge panel) are 44×44 under the floor: .deft-pill is in the !important floor rule', () => {
   const css = read('../app/globals.css');
   const floor = /@media \(pointer: coarse\), \(max-width: 720px\) \{\s*([^{}]*)\{\s*min-height: 44px !important;\s*min-width: 44px !important;\s*\}/.exec(css);
   assert.ok(floor, 'the floor rule');
@@ -44,7 +44,11 @@ test('V20: the chat header\'s pills (Mute, Catch up, the knowledge panel) are 44
   for (const selector of ['.deft-btn', '.deft-control', '.deft-icon-button', '.deft-pill']) assert.ok(selectors.includes(selector), `${selector} in the floor`);
   // Polish2 D1: the header is its own component.
   const chat = read('../components/space-chat-header.tsx');
-  for (const label of ["title={isMuted ? 'Unmute channel' : 'Mute channel'}", 'aria-label="Catch up on this space"', "aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}"]) {
+  // #769: the notification level's picker is a deft-pill icon pill around its select (it replaced the mute toggle).
+  const picker = chat.indexOf('<select');
+  assert.ok(picker > 0, 'the notification picker');
+  assert.match(chat.slice(chat.lastIndexOf('<label', picker), picker), /className="[^"]*\bdeft-pill deft-pill-icon\b/, 'the picker is a deft-pill icon pill');
+  for (const label of ['aria-label="Catch up on this space"', "aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}"]) {
     const at = chat.indexOf(label);
     assert.ok(at > 0, label);
     const element = chat.slice(chat.lastIndexOf('<button', at), chat.indexOf('</button>', at));

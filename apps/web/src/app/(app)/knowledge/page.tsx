@@ -1,7 +1,6 @@
 'use client';
 import { NativeMentionTextarea } from '@/components/native-mention-textarea';
 import { NativeMentionMarkdown } from '@/components/native-mention-markdown';
-import { NativeMentionPublish } from '@/components/native-mention-publish';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from 'react';
@@ -1048,7 +1047,6 @@ export default function KnowledgePage() {
             </div>
 
             {/* Linked Pages */}
-            {!editing && <NativeMentionPublish source={{ kind: 'wiki_page', id: detail.id }} content={detail.content} />}
             {!editing && <NativeMentionBacklinks kind="wiki_page" id={detail.id} />}
             {!editing && detail.linked_pages.length > 0 && (
               <div>

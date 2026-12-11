@@ -601,6 +601,8 @@ export async function handleChatKnowledgeBatch(job: JobData): Promise<void> {
     data.spaceId ? eq(messages.space_id, data.spaceId) : undefined,
     eq(messages.is_deleted, false),
     eq(users.is_agent, false),
+    // An incoming channel webhook's post is outside content: never captured.
+    sql`jsonb_typeof(${messages.metadata} -> 'channel_hook') IS DISTINCT FROM 'object'`,
     eq(spaces.is_archived, false),
     or(
       eq(spaces.type, 'public'),
