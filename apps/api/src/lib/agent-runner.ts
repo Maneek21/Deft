@@ -24,7 +24,7 @@ import { executeToolCall } from './agent-context.js';
 import { createPlanInputForStorage, retiredPlanToolRefusal } from './agent-plans.js';
 import {
   answersAsDefty, deftyConversationAudience, sharedAudience, SHARED_CONVERSATION_EDIT_REFUSAL, SHARED_CONVERSATION_REFUSAL,
-  SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_TOOLS, sharedConversationToolUnavailable,
+  AUDIENCE_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_TOOLS, sharedConversationToolUnavailable,
   wikiPagesVisibleToAudience, type DeftyAudience,
 } from './defty-audience.js';
 import { isReadOnlyAgentRequest } from './agent-request-policy.js';
@@ -695,6 +695,9 @@ export async function runAgentQuery(params: {
   // SHARED_CONVERSATION_REFUSAL, edit_document's own wording (M9).
   const sharedRefusalTexts = new Set<string>();
   let sharedRefusalReply = false;
+  /** A read held to the readers ran and answered in this turn (169). */
+  const heldReadAnswered = () => executedActions.some((action) => action.readOnly && action.success
+    && AUDIENCE_HELD_READS.has(String(action.action)) && !sharedRefusedReads.has(action));
   const moduleNextReads = createModuleNextReadsResolver({
     availableToolNames: tools.map((tool) => tool.name),
     executeRead: async (operation, input) => {
@@ -1164,7 +1167,8 @@ export async function runAgentQuery(params: {
             type: 'tool_result' as const,
             tool_use_id: tool.id,
             content: JSON.stringify({
-              error: sharedConversationToolUnavailable(tool.name, tools.map((offered) => offered.name).filter((name) => SHARED_CONVERSATION_TOOLS.has(name))),
+              error: sharedConversationToolUnavailable(tool.name, tools.map((offered) => offered.name).filter((name) =>
+                SHARED_CONVERSATION_TOOLS.has(name) && !(requestedSourceGrounding && incidentalWrites.has(name)))),
               code: SHARED_CONVERSATION_READ_UNAVAILABLE,
             }),
             is_error: true,
@@ -1212,8 +1216,10 @@ export async function runAgentQuery(params: {
       action.readOnly && !action.success && !sharedRefusedReads.has(action))) {
       sharedRefusalReply = true;
       // One refused kind: its text alone (#642's reply for a refused read).
-      // A refused read and a refused edit in one batch: both texts, in order.
-      finalText = [...sharedRefusalTexts].join('\n\n');
+      // A refused read and a refused edit in one batch: both texts, in order,
+      // unless a held read in this turn answered (169 review 4).
+      finalText = [...sharedRefusalTexts].filter((text) => text !== SHARED_CONVERSATION_REFUSAL || !heldReadAnswered())
+        .join('\n\n');
       allCitations = [];
       lastResponseContent = [{ type: 'text', text: finalText, citations: null }];
       break;
@@ -1227,8 +1233,13 @@ export async function runAgentQuery(params: {
   // nothing (no read succeeded, none failed for real, nothing proposed) ends
   // with the fixed refusal, as before: its words and any preamble are
   // discarded, with no sources. A turn that did read answers with what it read.
+  // Review: a followed turn that chose silence stays silent; remember and
+  // create_plan read nothing, so only a held read counts; a write that went
+  // in is told by the model, not replaced.
   if (!sharedRefusalReply && !providerFailed && sharedRefusedReads.size > 0 && pendingActions.length === 0
-    && !executedActions.some((action) => action.readOnly && action.success)
+    && !(params.followed && finalText === 'NO_REPLY')
+    && !heldReadAnswered()
+    && !executedActions.some((action) => !action.readOnly && action.success)
     && !executedActions.some((action) => action.readOnly && !action.success && !sharedRefusedReads.has(action))) {
     sharedRefusalReply = true;
     finalText = [...sharedRefusalTexts].join('\n\n');
