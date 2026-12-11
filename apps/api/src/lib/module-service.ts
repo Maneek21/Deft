@@ -399,9 +399,18 @@ async function findInstallation(
   actor: ModuleActor,
   identifier: { slug?: string; moduleId?: string; installationId?: string },
   mode: AccessMode,
-  options?: { allowDisabledForAdmin?: boolean; lock?: boolean },
+  options?: { allowDisabledForAdmin?: boolean; lock?: boolean; allowUnusableStoredFile?: boolean },
 ): Promise<InstallationVersionRow> {
   assertNotGuestLookup(actor);
+  // An app update replaces the stored file, so it is the way to repair one that can no longer be used: the update
+  // path asks to go on past it (and treats it as declaring nothing). Every other caller still refuses it.
+  const checkStoredFile = async (version: VersionRow, installationId: string) => {
+    if (!options?.allowUnusableStoredFile) {
+      await verifyManifest(version);
+      return;
+    }
+    if (await verifyManifest(version).then(() => false, () => true)) reportUnreadableAppFile(installationId);
+  };
   const identityConditions: SQL[] = [];
   if (identifier.slug) identityConditions.push(eq(moduleInstallations.slug, identifier.slug));
   if (identifier.moduleId) identityConditions.push(eq(moduleInstallations.module_id, identifier.moduleId));
@@ -441,7 +450,7 @@ async function findInstallation(
       ))
       .limit(1);
     if (!version) throw new ModuleError('App has no active version', 'MODULE_NOT_FOUND', 404);
-    await verifyManifest(version);
+    await checkStoredFile(version, installation.id);
     return { installation, version };
   }
 
@@ -459,7 +468,7 @@ async function findInstallation(
   const [row] = await query;
   if (!row) throw new ModuleError('App not found', 'MODULE_NOT_FOUND', 404);
   assertInstallationAccess(actor, row.installation, mode, options);
-  await verifyManifest(row.version);
+  await checkStoredFile(row.version, row.installation.id);
   return row;
 }
 
@@ -2526,9 +2535,12 @@ export async function upgradeModuleInstallationToManifest(
       actor,
       { slug: routeSlug },
       'read',
-      { allowDisabledForAdmin: true, lock: true },
+      { allowDisabledForAdmin: true, lock: true, allowUnusableStoredFile: true },
     );
     await assertModuleLifecycleNotOwnedByApp(tx, actor.org_id, current.installation.id);
+    // The version being replaced, checked against its digest. Unusable, it declares nothing: it keeps no one in
+    // member fields and no search block, so the checks below stay strict.
+    const previousManifest = await verifyManifest(current.version).catch(() => null);
     if (
       current.installation.source !== options.source
       || current.installation.module_id !== manifest.id
@@ -2600,7 +2612,7 @@ export async function upgradeModuleInstallationToManifest(
     // Pass 1 checks every record's data against the new version and collects
     // the ones that do not fit. Pass 2, only when all fit, checks member
     // fields, so a member problem never hides the list of misfits.
-    const misfits = new RecordMisfits(current.version.manifest, manifest);
+    const misfits = new RecordMisfits(previousManifest, manifest);
     const parsedRecords: Array<{ row: RecordRow; data: ModuleRecordData }> = [];
     for (const record of records) {
       try {
@@ -2611,14 +2623,6 @@ export async function upgradeModuleInstallationToManifest(
       }
     }
     if (misfits.count > 0) throw misfits.error();
-    // The version being replaced, to know which people each member field
-    // already named. Unreadable, it keeps no one (the check stays strict).
-    let previousManifest: DeftModuleManifestV1 | null = null;
-    try {
-      previousManifest = parseDeftModuleManifest(current.version.manifest);
-    } catch {
-      previousManifest = null;
-    }
     for (const { row, data } of parsedRecords) {
       // Stored records may still name people who have left, in the member
       // field that already named them (AUDIT 014).
