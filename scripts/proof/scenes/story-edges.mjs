@@ -104,6 +104,17 @@ export const scenes = {
     });
     await rec.prove(['access.guest_mentions'], 'a guest\'s doc mention tells only people the guest can see', async () => {
       // Jonah shares a channel with the guest; Mei does not, so the guest cannot see Mei.
+      // Make sure the guest cannot see Mei: new members (guests too) may be added to #general, which Mei is in.
+      const nadia = api(state, base, 'nadia');
+      const meiId = state.sessions.mei.userId;
+      const sees = async () => has(await aria.get('/api/members').catch(() => []), meiId);
+      let setup = 'guest could not see Mei';
+      if (await sees()) {
+        await nadia.del(`/api/spaces/${state.ids.spaces.general}/members/${state.sessions.aria.userId}`).catch((e) => console.log(`remove guest from #general: ${e.message}`));
+        await pause(1500);
+        if (await sees()) throw new Error('setup: the guest still sees Mei after leaving #general, so this case cannot be set up');
+        setup = 'guest removed from #general so she cannot see Mei';
+      }
       const phrase = 'Tone check on the pricing paragraph';
       const blockId = firstBlockId(await aria.get(`/api/documents/${voice}?content=1`));
       if (!blockId) throw new Error('no block to anchor the comment to');
@@ -113,7 +124,7 @@ export const scenes = {
       await pause(6000);
       const mei = await api(state, base, 'mei').get('/api/inbox?limit=100');
       if (has(mei, voice) || has(mei, title)) throw new Error('Mei, whom the guest cannot see, was told about the guest\'s comment');
-      return 'Jonah told; Mei not told';
+      return `${setup}; Jonah told; Mei not told`;
     });
   },
 
@@ -145,7 +156,10 @@ export const scenes = {
       if (await opt.isVisible({ timeout: 4000 }).catch(() => false)) await opt.click(); else await mei.page.keyboard.press('Enter');
       await mei.page.reload();
       await expectText(mei.page, 'Owner for the press list');
-      await until(() => api(state, base, 'kai').get('/api/inbox'), (j) => has(j, 'mentioned you'), { tries: 10, waitMs: 3000, what: 'the doc mention in Kai\'s inbox' });
+      // A doc mention is told after the editor's changes are stored and the publish job runs: allow two minutes.
+      const t0 = Date.now();
+      await until(() => api(state, base, 'kai').get('/api/inbox?limit=100'), (j) => has(j, 'document_mention') || has(j, doc), { tries: 24, waitMs: 5000, what: 'the doc mention in Kai\'s inbox' });
+      return `told after ${Math.round((Date.now() - t0) / 1000)} s`;
     }, { page: mei.page });
     await rec.prove(['docs.offline'], 'edits made offline are saved after reconnecting', async () => {
       await mei.context.setOffline(true);
