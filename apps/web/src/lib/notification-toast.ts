@@ -70,14 +70,25 @@ export function notificationToastHref(link: unknown): string {
   }
 }
 
-/** The message a chat notification's link opens (a thread reply's opens its parent). */
-function linkedMessage(link: unknown): string | null {
+/** A query value of a notification's link: the message it opens (a thread reply's opens its parent), its room. */
+function linked(link: unknown, key: 'message' | 'space'): string | null {
   if (typeof link !== 'string') return null;
   try {
-    return new URL(link, 'https://deft.invalid').searchParams.get('message');
+    return new URL(link, 'https://deft.invalid').searchParams.get(key) || null;
   } catch {
     return null;
   }
+}
+
+const nonEmpty = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
+
+/**
+ * The message a notification is about, where it says so: a room notice or thread reply names it in its metadata,
+ * a native mention in its source. A plain chat mention names it only in its link, which opens that message.
+ */
+function namedMessage(metadata: Record<string, unknown>): string | null {
+  const native = record(metadata.native_mention_source);
+  return nonEmpty(metadata.message_id) ?? (native.kind === 'message' ? nonEmpty(native.id) : null);
 }
 
 /** The pop-up for an arriving notification, or null when it should not pop up. */
@@ -90,10 +101,13 @@ export function notificationToastFor(notification: unknown, context: Notificatio
   if (value.user_id !== context.userId) return null;
   if (value.type === 'huddle_started') return null;
   const metadata = record(value.metadata);
-  const messageId = typeof metadata.message_id === 'string' ? metadata.message_id : null;
-  if (messageId && context.ownMessageIds.has(messageId)) return null;
-  // The message itself is on screen; a thread reply there opens its thread, which may not be.
-  if (context.openRoomId && metadata.space_id === context.openRoomId && messageId && linkedMessage(value.link) === messageId) return null;
+  const messageId = namedMessage(metadata);
+  const ownId = messageId ?? linked(value.link, 'message');
+  if (ownId && context.ownMessageIds.has(ownId)) return null;
+  // The message itself is on screen; a thread reply there opens its thread, which may not be. Only where the
+  // notification names its message: a link alone cannot tell a reply from a message in the room.
+  const spaceId = nonEmpty(metadata.space_id) ?? linked(value.link, 'space');
+  if (context.openRoomId && spaceId === context.openRoomId && messageId && linked(value.link, 'message') === messageId) return null;
   if (context.doNotDisturb && !isCritical(metadata)) return null;
   const body = text(value.body);
   return { id, title: cut(title, TITLE_MAX), body: body ? cut(body, BODY_MAX) : null, href: notificationToastHref(value.link) };

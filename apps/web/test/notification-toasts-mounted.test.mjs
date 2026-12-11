@@ -60,7 +60,8 @@ async function open(browser, { width, height, theme }) {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.clock.install();
+  // A fixed, paused clock: cards fade only when the test moves time on (runFor), however slow the runner is.
+  await page.clock.install({ time: new Date('2026-12-01T09:00:00Z') });
   await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body:
     `<!doctype html><html class="${theme}"><body style="margin:0"><div id="root"></div></body></html>` }));
   await page.goto('http://127.0.0.1/inbox');
@@ -68,6 +69,7 @@ async function open(browser, { width, height, theme }) {
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: js });
   await page.waitForFunction(() => typeof window.__toast === 'function');
+  await page.clock.pauseAt(new Date('2026-12-01T09:05:00Z'));
   return { page, errors };
 }
 
@@ -105,7 +107,11 @@ test('pop-ups: a polite live region, three cards at most with "+N more", click o
     assert.equal(await page.evaluate(() => window.__more), 1, '"+N more" opens the Inbox');
     assert.equal(await cards(page).count(), 0);
 
+    // The pointer is where "+2 more" was, which is where the next card appears: move it away, or the card would
+    // count as hovered.
+    await page.mouse.move(5, 5);
     await page.evaluate((value) => window.__toast(value), notice(6));
+    await cards(page).first().waitFor();
     await page.clock.runFor(5000);
     assert.equal(await cards(page).count(), 1, 'still there at 5 s');
     await page.clock.runFor(1500);
@@ -113,6 +119,7 @@ test('pop-ups: a polite live region, three cards at most with "+N more", click o
     assert.equal(await cards(page).count(), 0, 'gone on its own after 6 s');
 
     await page.evaluate((value) => window.__toast(value), notice(7));
+    await cards(page).first().waitFor();
     await cards(page).first().hover();
     await page.clock.runFor(10_000);
     assert.equal(await cards(page).count(), 1, 'kept while the pointer is over it');
@@ -121,6 +128,7 @@ test('pop-ups: a polite live region, three cards at most with "+N more", click o
     await cards(page).waitFor({ state: 'detached' });
 
     await page.evaluate((value) => window.__toast(value), notice(8));
+    await cards(page).first().waitFor();
     await cards(page).first().getByRole('button', { name: 'Dismiss notification' }).focus();
     await page.clock.runFor(10_000);
     assert.equal(await cards(page).count(), 1, 'kept while keyboard focus is in it');
