@@ -378,6 +378,7 @@ jobs:
           src/lib/access-request-closed-refresh-mounted.test.ts
           src/lib/pending-comment-preview-mounted.test.ts
           src/lib/comment-mention-placement-mounted.test.ts
+          src/lib/mention-reach.test.ts
           src/lib/controls-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
           src/lib/dashboard-attention-chips-mounted.test.ts
