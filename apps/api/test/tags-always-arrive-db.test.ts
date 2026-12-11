@@ -137,31 +137,40 @@ after(async () => {
   } finally { await closeDb(); }
 });
 
-test('Do Not Disturb never drops a tag: the Inbox item and notification are made, only the alert is held', { skip }, async () => {
+test('Do Not Disturb never drops a tag: the Inbox item and notification are made, and no browser alert is sent', { skip }, async () => {
   await setMember2({ status_text: 'Do Not Disturb' });
+  let heldItemId = '';
   try {
     const held = await tag(fx.spaces.team, 'the board call moved to 3pm.');
     assert.equal(held.delivery?.status, 'delivered', 'the mention is delivered, not suppressed');
     assert(held.item, 'it is in the Inbox');
     assert.equal(held.item.lane, 'needs_you');
     assert(held.notice, 'the notification row is made');
+    heldItemId = held.item.id;
     const before = sends.length;
     const { result } = await sendAlert(held.item.id);
     assert.deepEqual(result, { skipped: true, reason: 'do_not_disturb' });
     assert.equal(sends.length, before, 'no alert left while on Do Not Disturb');
   } finally { await setMember2({ status_text: null }); }
+  // An alert not sent during Do Not Disturb is not sent later; the Inbox has the item.
+  const [dropped] = await db.select().from(attentionDeliveries).where(eq(attentionDeliveries.attention_item_id, heldItemId));
+  assert.equal(dropped?.status, 'suppressed');
+  assert.deepEqual(await sendAttentionDelivery(dropped!.id), { skipped: true, reason: 'suppressed' }, 'not sent once Do Not Disturb ends');
+  // A new tag after Do Not Disturb ends alerts as usual.
   const after = await tag(fx.spaces.team, 'and the agenda is up.');
   const before = sends.length;
-  assert.deepEqual((await sendAlert(after.item!.id)).result, { sent: 1, failed: 0 }, 'off Do Not Disturb, the alert leaves');
+  assert.deepEqual((await sendAlert(after.item!.id)).result, { sent: 1, failed: 0 }, 'a new tag after Do Not Disturb alerts');
   assert.equal(sends.length, before + 1);
 });
 
-test('Do Not Disturb set while an alert waits holds it when it would leave', { skip }, async () => {
+test('Do Not Disturb set while an alert waits: that alert is not sent, and the Inbox item stays', { skip }, async () => {
   const waiting = await tag(fx.spaces.team, 'quick one before lunch.');
   await setMember2({ status_text: 'Do Not Disturb' });
   try {
     assert.deepEqual((await sendAlert(waiting.item!.id)).result, { skipped: true, reason: 'do_not_disturb' });
   } finally { await setMember2({ status_text: null }); }
+  const [item] = await db.select().from(attentionItems).where(eq(attentionItems.id, waiting.item!.id));
+  assert.equal(item?.state, 'open_unseen', 'the Inbox item stays');
 });
 
 test('a muted room, or one set to "nothing", still tells a direct tag; an ordinary message there stays silent', { skip }, async () => {
