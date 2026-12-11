@@ -111,9 +111,12 @@ const sessionCall = (page, method, apiPath, body) => page.evaluate(async ({ apiB
 /** A post the way an outside tool sends one: no session, JSON body, the webhook URL only. */
 async function curlPost(url, text, label) {
   const response = await fetch(`${apiBase}${url}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
-  const body = await response.json().catch(() => null);
-  record(label, response.status, body);
-  return { status: response.status, body };
+  // A stored post is answered with the plain text `ok`; a refusal with JSON.
+  const answer = await response.text();
+  let body = null;
+  try { body = JSON.parse(answer); } catch { /* the plain-text answer */ }
+  record(label, response.status, body ?? { ok: answer === 'ok' ? true : null });
+  return { status: response.status, body, text: answer };
 }
 
 const browser = await chromium.launch({ headless: true, slowMo: SLOW_MO_MS });
@@ -252,7 +255,7 @@ try {
 
     await caption(page, 'An outside tool posts to the webhook URL, the way curl would: no session, just JSON.');
     const posted = await curlPost(hook.url, FIRST_TEXT, 'post to the webhook');
-    check('The post is accepted (200 ok)', posted.status === 200 && posted.body?.ok === true, `HTTP ${posted.status}`);
+    check('The post is accepted (200 ok)', posted.status === 200 && posted.text === 'ok', `HTTP ${posted.status} ${posted.text}`);
     await postBubble(page).waitFor();
     const text = await pageText(page);
     check('The post shows in #deploys with the webhook\'s name', text.includes(HOOK_NAME) && text.includes('finished on the staging cluster'));
