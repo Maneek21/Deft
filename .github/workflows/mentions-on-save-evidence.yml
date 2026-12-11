@@ -2,9 +2,11 @@ name: Mentions On Save Evidence
 # Evidence for PR #858: tagging a person in a task description or a wiki page
 # tells them when it is saved, with no "Notify mentions" button. You're told
 # about 8 s after you stop typing (task descriptions); at once on Save (wiki).
-# 1. Failing first: the final DB test runs against master's task, wiki and
-#    project routes and native mention code, then against this branch. The
-#    named tests must fail on master's files and everything must pass here.
+# 1. Failing first: the final DB test runs against master's task, wiki,
+#    project and Knowledge panel routes and native mention code, then against
+#    this branch. Every test must run on master's files (a file that fails to
+#    load is not a red), the named tests must fail there, and everything must
+#    pass here.
 # 2. The real app: Jordan tags Sam; Sam's Inbox and the delivery rows show
 #    when Sam was told. Two captioned videos, screenshots, summary.json.
 # Made here, on GitHub Actions, against made-up people; nothing in it is real.
@@ -70,7 +72,7 @@ jobs:
           pnpm db:push-full
           git fetch --no-tags origin master
           dir="$DEFT_MENTIONS_ON_SAVE_EVIDENCE_DIR/failing-first"
-          files="apps/api/src/routes/tasks.ts apps/api/src/routes/wiki.ts apps/api/src/routes/projects.ts apps/api/src/lib/native-mentions.ts"
+          files="apps/api/src/routes/tasks.ts apps/api/src/routes/wiki.ts apps/api/src/routes/projects.ts apps/api/src/routes/knowledge.ts apps/api/src/lib/native-mentions.ts"
           git checkout origin/master -- $files
           set +e
           pnpm --filter @deft/api exec tsx --test test/mentions-notify-on-save-db.test.ts > "$dir/master.tap" 2>&1
@@ -86,6 +88,15 @@ jobs:
             echo "this branch: exit $branch"; grep -E '^(not )?ok [0-9]+ - ' "$dir/branch.tap" || true
           } | tee "$dir/summary.txt"
           fail=0
+          # Every test in the file must have run on master's files: a file that
+          # stops at import reports one line for the whole file, which is no red.
+          ran_master=$(grep -cE '^(not )?ok [0-9]+ - ' "$dir/master.tap" || true)
+          ran_branch=$(grep -cE '^(not )?ok [0-9]+ - ' "$dir/branch.tap" || true)
+          if [ "$ran_master" -ge 18 ] && [ "$ran_master" -eq "$ran_branch" ] && ! grep -qE '^not ok [0-9]+ - test/' "$dir/master.tap"; then
+            echo "PASS: all $ran_master tests ran on master's files" | tee -a "$dir/summary.txt"
+          else
+            echo "::error::the tests did not all run on master's files ($ran_master of $ran_branch)"; echo "FAIL: the tests did not all run on master's files ($ran_master of $ran_branch)" | tee -a "$dir/summary.txt"; fail=1
+          fi
           for name in \
             "is told once, about 8 s after the save" \
             "autosaves while typing tell the tagged person once" \
