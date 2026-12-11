@@ -48,10 +48,13 @@ mock.module(new URL('../src/lib/agent-document-write-tools.ts', import.meta.url)
 type Step = { tools?: string[]; text?: string };
 let script: Step[] = [];
 let requests: any[] = [];
+/** The tool names the model was offered in the last request. */
+let offered: string[] = [];
 const actualLlm = await import('../src/lib/agent-llm.js');
 mock.module(new URL('../src/lib/agent-llm.ts', import.meta.url).href, { namedExports: { ...actualLlm,
   createAgentMessage: async (request: any) => {
     requests.push(JSON.parse(JSON.stringify(request.messages)));
+    offered = (request.tools ?? []).map((tool: any) => String(tool.name));
     const step = script[requests.length - 1] ?? { text: 'Done.' };
     if (step.tools?.length) {
       return { content: step.tools.map((name, i) => ({ type: 'tool_use', id: `call-${requests.length}-${i}`, name, input: {} })),
@@ -219,7 +222,13 @@ test('delta 1: a refused lookup, then an edit that went in: the model\'s words a
 });
 
 test('delta 2: during the grounding retry the usable list leaves out remember and create_plan', async () => {
-  await ask(BLOCKERS, [{ tools: ['search_tasks'] }, { text: 'Rui can unblock it.' }, { tools: ['find_expert'] }, { text: 'Rui can unblock it.' }],
+  // The retry turns away any tool it was not offered with its own read-only
+  // error, so the refused read here must be one the model is offered.
+  await ask(BLOCKERS, [{ text: ANSWER_BLOCKERS }]);
+  const refusedTool = ['get_team_workload', 'search_members', 'get_user_activity', 'search_decisions', 'find_expert', 'recall', 'search_knowledge']
+    .find((name) => offered.includes(name));
+  assert.ok(refusedTool, 'a read outside the shared set is offered');
+  await ask(BLOCKERS, [{ tools: ['search_tasks'] }, { text: 'Rui can unblock it.' }, { tools: [refusedTool!] }, { text: 'Rui can unblock it.' }],
     { tasksFail: true });
   const refusals = requests.flatMap((_request, index) => toolResults(index))
     .filter((block) => String(block.content).includes('SHARED_CONVERSATION_READ_UNAVAILABLE'));
