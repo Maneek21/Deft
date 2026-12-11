@@ -15,7 +15,8 @@
     "./resources": "./src/resources.ts",
     "./resources-v2": "./src/resources-v2.ts",
     "./schemas": "./src/schemas.ts",
-    "./rich-text": "./src/rich-text.ts"
+    "./rich-text": "./src/rich-text.ts",
+    "./task-refs": "./src/task-refs.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"
