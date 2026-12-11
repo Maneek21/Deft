@@ -4,6 +4,7 @@ import { rateLimiter } from 'hono-rate-limiter';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Context, MiddlewareHandler } from 'hono';
 import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
+import { channelHookLimits, isChannelHookIpStrike } from '../lib/channel-hook-core.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -273,6 +274,27 @@ export const webhookLimiter = withAuditBypass(rateLimiter({
     error: 'Webhook rate limit hit.',
     code: 'WEBHOOK_RATE_LIMITED',
   }, 429),
+}));
+
+// Incoming channel webhooks (routes/channel-hooks.ts), per IP and separate
+// from webhookLimiter. Only failed lookups and raw bodies over the size
+// limit count (the route marks them; see markChannelHookIpStrike), so a
+// sender shared by many workspaces (an alerting service) never uses up one
+// workspace's posts with another's; their volume is limited per hook and
+// per workspace after the token check.
+export const channelHookIpLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: () => channelHookLimits().ipPerMinute,
+  standardHeaders: 'draft-7',
+  keyGenerator: ipKey,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (c) => !isChannelHookIpStrike(c.req.raw),
+  handler: (c) => {
+    const retryAfter = Number(c.res.headers.get('Retry-After'));
+    if (!c.res.headers.get('Retry-After')) c.header('Retry-After', '60');
+    else if (!(retryAfter >= 1)) c.header('Retry-After', '1');
+    return c.json({ error: 'Webhook rate limit hit.', code: 'RATE_LIMITED' }, 429);
+  },
 }));
 
 type FixedWindowBucket = { windowStart: number; count: number };

@@ -26,6 +26,20 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number>(undefined);
   const startedRef = useRef(false);
+  // The recorder's stop handler is set once, on the first render, so it reads
+  // these refs, never that render's state: its `duration` would still be 0.
+  const startedAtRef = useRef(0);
+  // Seconds to send, set only by Send (or the time limit). Cancel and leaving the
+  // chat also end the recorder, by stopping the microphone; those send nothing.
+  const sendSecondsRef = useRef<number | null>(null);
+  const uploadClipRef = useRef<(blob: Blob, seconds: number) => void>(() => undefined);
+  // Recording starts on mount, so a clip goes to the chat, task or thread it was
+  // recorded in, even if the props change before Send.
+  const targetRef = useRef({ spaceId, contextType, contextId, parentId });
+  // Set once this recorder is closed (Cancel or unmount), so a microphone that
+  // is granted only after that is released at once and nothing is recorded.
+  const closedRef = useRef(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
   const MAX_DURATION = 300; // 5 minutes
 
@@ -38,10 +52,17 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     }
     mediaRecorderRef.current = null;
     analyserRef.current = null;
+    void audioCtxRef.current?.close().catch(() => undefined);
+    audioCtxRef.current = null;
   }, []);
 
   useEffect(() => {
-    return cleanup;
+    // Set again on mount: React's development double mount runs the cleanup once in between.
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+      cleanup();
+    };
   }, [cleanup]);
 
   const startRecording = useCallback(async () => {
@@ -51,10 +72,15 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (closedRef.current) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
       streamRef.current = stream;
 
       // Set up audio analysis for level meter
       const audioCtx = new AudioContext();
+      audioCtxRef.current = audioCtx;
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 256;
@@ -72,6 +98,8 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
 
   const beginCapture = useCallback((stream: MediaStream) => {
     chunksRef.current = [];
+    startedAtRef.current = Date.now();
+    sendSecondsRef.current = null;
     setState('recording');
     setDuration(0);
 
@@ -87,8 +115,14 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     };
 
     recorder.onstop = () => {
+      // Cancel, or the recorder closed: nothing is sent.
+      if (closedRef.current) return;
+      // The browser stopped recording by itself (the microphone went away):
+      // send what was recorded, as Send would.
+      if (sendSecondsRef.current === null) stopRecording();
+      const seconds = sendSecondsRef.current ?? 1;
       const blob = new Blob(chunksRef.current, { type: mimeType });
-      uploadClip(blob);
+      uploadClipRef.current(blob, seconds);
     };
 
     recorder.start(1000); // collect data every 1s
@@ -120,6 +154,11 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     if (timerRef.current) clearInterval(timerRef.current);
     if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
 
+    // Whole seconds, as the recording timer counts them: 3.6 s shows 0:03 on
+    // the bar and on the sent message.
+    const elapsed = Math.floor((Date.now() - startedAtRef.current) / 1000);
+    sendSecondsRef.current = Math.min(MAX_DURATION, Math.max(1, elapsed));
+
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
       mediaRecorderRef.current.stop();
     }
@@ -131,15 +170,16 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     setState('uploading');
   }, []);
 
-  const uploadClip = useCallback(async (blob: Blob) => {
+  const uploadClip = useCallback(async (blob: Blob, seconds: number) => {
     try {
       const formData = new FormData();
       formData.append('file', blob, 'clip.webm');
-      formData.append('context_type', contextType);
-      formData.append('context_id', contextId);
-      formData.append('space_id', spaceId);
-      formData.append('duration', String(duration));
-      if (parentId) formData.append('parent_id', parentId);
+      const target = targetRef.current;
+      formData.append('context_type', target.contextType);
+      formData.append('context_id', target.contextId);
+      formData.append('space_id', target.spaceId);
+      formData.append('duration', String(seconds));
+      if (target.parentId) formData.append('parent_id', target.parentId);
 
       const token = localStorage.getItem('deft-access-token');
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -164,9 +204,14 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
       setState('error');
       cleanup();
     }
-  }, [contextType, contextId, spaceId, parentId, duration, cleanup, onComplete]);
+  }, [cleanup, onComplete]);
+
+  useEffect(() => {
+    uploadClipRef.current = uploadClip;
+  }, [uploadClip]);
 
   const cancel = useCallback(() => {
+    closedRef.current = true;
     cleanup();
     setDuration(0);
     onCancel?.();

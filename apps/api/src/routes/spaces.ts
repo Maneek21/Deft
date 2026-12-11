@@ -243,6 +243,7 @@ spaceRoutes.get('/', async (c) => {
       is_default: spaces.is_default,
       is_archived: spaces.is_archived,
       is_muted: spaceMembers.is_muted,
+      notification_level: spaceMembers.notification_level,
       created_at: spaces.created_at,
       last_read_message_id: spaceMembers.last_read_message_id,
       last_read_at: spaceMembers.last_read_at,
@@ -657,17 +658,22 @@ spaceRoutes.post('/:id/members', async (c) => {
 });
 
 // PATCH /api/spaces/:id/mute — toggle mute for current user
+const muteBody = z.object({ muted: z.boolean() });
 spaceRoutes.patch('/:id/mute', async (c) => {
   try {
     const user = c.get('user');
     const spaceId = c.req.param('id');
-    const { muted } = await c.req.json();
+    // A body that is not JSON, or not { muted: true | false }, is the client's error (#769).
+    const body = muteBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'muted must be true or false', code: 'VALIDATION_ERROR' }, 400);
+    const { muted } = body.data;
 
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
     const updated = await db.update(spaceMembers)
-      .set({ is_muted: !!muted })
+      // Unmuting keeps "Mentions only"; only a muted level goes back to all.
+      .set(muted ? { is_muted: true } : { is_muted: false, notification_level: sql`CASE WHEN ${spaceMembers.notification_level} = 'nothing' THEN 'all' ELSE ${spaceMembers.notification_level} END` })
       .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, user.id)))
       .returning({ id: spaceMembers.id });
 
@@ -675,7 +681,7 @@ spaceRoutes.patch('/:id/mute', async (c) => {
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
 
-    return c.json({ success: true, muted: !!muted });
+    return c.json({ success: true, muted });
   } catch (err) {
     console.error('Failed to toggle mute:');
     return c.json({ error: 'Failed to toggle mute', code: 'INTERNAL_ERROR' }, 500);
@@ -920,15 +926,17 @@ spaceRoutes.post('/:id/mark-unread', async (c) => {
 });
 
 // PATCH /:id/notification-level — set per-channel notification level
+const notificationLevelBody = z.object({ level: z.enum(['all', 'mentions', 'nothing']) });
 spaceRoutes.patch('/:id/notification-level', async (c) => {
   try {
     const user = c.get('user');
     const spaceId = c.req.param('id');
-    const { level } = await c.req.json();
-
-    if (!['all', 'mentions', 'nothing'].includes(level)) {
+    // A body that is not JSON, or not { level }, is the client's error (#769).
+    const body = notificationLevelBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
       return c.json({ error: 'level must be all, mentions, or nothing', code: 'VALIDATION_ERROR' }, 400);
     }
+    const { level } = body.data;
 
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);

@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lt, or } from 'drizzle-orm';
+import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import {
   orgMembers,
   messageClassifications,
@@ -20,6 +20,7 @@ import {
   hasNoTaskDirective,
 } from '../../lib/chat-observation.js';
 import { toPlainText } from '../../lib/plain-text.js';
+import { HOOK_AUTHOR_MARK } from '../../lib/message-author-for-agents.js';
 import { parseMentions } from '../../lib/mentions.js';
 import { explainNotificationPolicy } from '../../lib/notification-policy.js';
 import { upsertAttentionItem, type AttentionPriority } from '../../lib/attention.js';
@@ -328,6 +329,9 @@ async function markObservation(params: {
     ));
 }
 
+/** A post from an incoming channel webhook (167 HOOKS H1). */
+const HOOK_POST = sql<boolean>`coalesce(jsonb_typeof(${messages.metadata} -> 'channel_hook') = 'object', false)`;
+
 /** Classification reads only earlier messages in the author's readable conversation. */
 export async function loadClassificationContext(input: {
   orgId: string;
@@ -337,7 +341,7 @@ export async function loadClassificationContext(input: {
   createdAt: Date;
 }): Promise<ClassificationContextMessage[]> {
   const rows = await db
-    .select({ author: users.name, content: messages.content })
+    .select({ author: users.name, content: messages.content, fromHook: HOOK_POST })
     .from(messages)
     .innerJoin(users, eq(users.id, messages.user_id))
     .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, input.orgId)))
@@ -363,7 +367,8 @@ export async function loadClassificationContext(input: {
     .orderBy(desc(messages.created_at), desc(messages.id))
     .limit(6);
   return rows.reverse().map((row) => ({
-    author: toPlainText(row.author).replace(/\s+/g, ' ').slice(0, 100),
+    // The mark goes after the cut, so a long hook name never loses it.
+    author: toPlainText(row.author).replace(/\s+/g, ' ').slice(0, 100) + (row.fromHook ? HOOK_AUTHOR_MARK : ''),
     content: toPlainText(row.content).replace(/\s+/g, ' ').slice(0, 300),
   }));
 }
@@ -408,6 +413,7 @@ export async function handleObserveChatMessage(job: JobData): Promise<void> {
       is_deleted: messages.is_deleted,
       parent_id: messages.parent_id,
       created_at: messages.created_at,
+      from_hook: HOOK_POST,
     })
     .from(messages)
     .where(and(
@@ -423,6 +429,26 @@ export async function handleObserveChatMessage(job: JobData): Promise<void> {
       observationVersion,
       status: 'ignored',
       ignoredReason: 'source_message_missing_or_deleted',
+      completed: true,
+    });
+    return;
+  }
+
+  // A post from an incoming channel webhook is outside content: it never
+  // raises an attention item, a task or a blocked alert (167 HOOKS H1).
+  if (message.from_hook) {
+    await markObservation({
+      orgId,
+      messageId,
+      observationVersion,
+      status: 'ignored',
+      ignoredReason: 'channel_hook_message',
+      classifierResult: {
+        intent: 'none',
+        confidence: 1,
+        ignored_reason: 'channel_hook_message',
+        source: 'deterministic_guardrail',
+      },
       completed: true,
     });
     return;

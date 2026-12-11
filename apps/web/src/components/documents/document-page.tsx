@@ -351,12 +351,14 @@ function useDisplayOrder(editor: Editor | null, model: SuggestionPreviewModel | 
   return editor && model ? order : null;
 }
 
-export function DocumentPage({ documentId, reviewId = null, commentId = null }: {
+export function DocumentPage({ documentId, reviewId = null, commentId = null, blockId = null }: {
   documentId: string;
   /** `?review=<suggestion id>`: open that suggestion's review (the approval card's "Review in document"). */
   reviewId?: string | null;
   /** `?comment=<thread id>`: open Comments on that thread (a comment notice's link; 6b final review I4). */
   commentId?: string | null;
+  /** `?block=<block id>`: scroll to that block once the body shows it (a document mention's link, 168 M4). */
+  blockId?: string | null;
 }) {
   const router = useRouter();
   const { user, org, sessionCacheScope: scope } = useAuth();
@@ -562,6 +564,28 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
       if (!reviewId) setReviewing(null);
     }
   }
+  // 168 M4: a document mention's link (`?block=<id>`) opens at the block that holds the tag. The live editor and the
+  // stored copy both draw a block's id as `data-id`, after they load or sync, so the page watches the body until that
+  // block shows, scrolls it to the middle once, and stops; it gives up after 15 s. A block that never shows (removed
+  // since) leaves the page at the top, as before.
+  useEffect(() => {
+    if (!blockId) return;
+    const selector = `.deft-document-editor [data-id="${CSS.escape(blockId)}"]`;
+    const reveal = () => {
+      const found = window.document.querySelector(selector);
+      if (!found) return false;
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      found.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
+      return true;
+    };
+    if (reveal()) return;
+    let timer = 0;
+    const observer = new MutationObserver(() => { if (reveal()) stop(); });
+    const stop = () => { observer.disconnect(); window.clearTimeout(timer); };
+    observer.observe(window.document.body, { childList: true, subtree: true });
+    timer = window.setTimeout(stop, 15_000);
+    return stop;
+  }, [blockId]);
   const startComment = useCallback((draft: CommentDraft) => {
     setCommentDraft(draft);
     setActiveComment(null);

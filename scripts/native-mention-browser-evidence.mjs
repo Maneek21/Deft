@@ -122,7 +122,8 @@ try {
   await choose(description, 'Launch', 'Launch checklist');
   await description.pressSequentially(' for ');
   await choose(description, 'DEFT', 'DEFT-42');
-  // A route change inside the debounce must preserve the edit without notifying.
+  // A route change inside the debounce must preserve the edit. The saved
+  // description tells the people tagged in it about 8 s later, with no button.
   const descriptionSaved = page.waitForResponse(response => response.request().method() === 'PATCH'
     && response.url().endsWith('/api/tasks/' + fixture.taskId));
   await page.getByRole('button', { name: 'Close task', exact: true }).click();
@@ -133,11 +134,10 @@ try {
   await page.goto(base + '/tasks?task=' + fixture.taskId);
   await page.locator('[contenteditable=true]').first().getByRole('button', { name: '@Rita Research', exact: true }).waitFor();
   await shot('05-task-description');
-  await page.getByRole('button', { name: 'Notify mentions', exact: true }).click();
-  await page.getByRole('status').filter({ hasText: /notification\(s\) queued|Mentions are up to date/ }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Notify mentions', exact: true }).count(), 0,
+    'A task description has no Notify mentions button: saving tells the people tagged');
+  await page.waitForTimeout(9000);
   await shot('06-task-description-published');
-  await page.getByRole('button', { name: 'Notify mentions', exact: true }).click();
-  await page.getByRole('status').filter({ hasText: 'Mentions are up to date' }).waitFor();
   await page.getByRole('button', { name: /References/ }).click();
   await page.getByText(/Mentioned in ·/).waitFor();
   await shot('07-task-backlinks');
@@ -170,10 +170,9 @@ try {
   await wiki.fill((await wiki.inputValue()).replaceAll('[[deft:', '@[[deft:'));
   await shot('09-wiki-markdown-editor');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await page.getByRole('button', { name: 'Notify mentions', exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Notify mentions', exact: true }).click();
-  await page.getByRole('status').filter({ hasText: /notification\(s\) queued|Mentions are up to date/ }).waitFor();
   await page.getByRole('link', { name: /@DEFT-42 · Review release/ }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Notify mentions', exact: true }).count(), 0,
+    'A wiki page has no Notify mentions button: Save tells the people tagged');
   assert(!(await page.locator('body').innerText()).includes('@@'), 'Agent-format Markdown tokens render a single @ per chip');
   await shot('10-wiki-published-and-backlinks');
 

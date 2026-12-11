@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // The real /f/[fileId] page inside the real AuthProvider, mounted in Chromium with the API
@@ -80,7 +81,7 @@ const VERSIONS = [
 /** The API's files switch as /api/drive-files/capabilities answers it; a test may flip it. */
 type Switch = { on: boolean; status?: number };
 
-async function openPhone(browser: any, files: Switch = { on: true }) {
+async function openPhone(browser: any, files: Switch = { on: true }, file: typeof FILE = FILE) {
   const { js, css } = await bundle();
   const tab = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   tab.setDefaultTimeout(6000);
@@ -106,7 +107,7 @@ async function openPhone(browser: any, files: Switch = { on: true }) {
     if (url.pathname.startsWith('/api/drive-files/file1')) fileRequests.push({ path: url.pathname, at: Date.now() });
     if (url.pathname === '/api/drive-files/file1') {
       return send(200, {
-        file: FILE, drive: { id: 'd1', name: 'Launch plans', kind: 'workspace' }, folders: [],
+        file, drive: { id: 'd1', name: 'Launch plans', kind: 'workspace' }, folders: [],
         role: 'full', can_edit: true, can_see_versions: true, can_delete_forever: false,
       });
     }
@@ -177,6 +178,36 @@ test('mounted: on a phone, tapping Download on version 1 asks for version 1 and 
     while (contentRequests.length === 0 && Date.now() < end) await tab.waitForTimeout(50);
     assert.deepEqual(contentRequests, ['/api/drive-files/file1/content?version=v1']);
     assert.equal(new URL(tab.url()).pathname, '/f/file1', 'the tap did not open the drive');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// The PDF viewer switched off on the server (DEFT_PDF_VIEWER_ENABLED=false; it is on by default):
+// a PDF shows the download card, which says why there is no preview, and the file's bytes are
+// not fetched until Download is pressed. With DEFT_PDF_OFF_SHOT set to a folder, the card is
+// saved there (evidence is made on CI only).
+const PDF_OFF = 'PDF preview is turned off on this server. Download the file to view it.';
+const PDF_FILE = { ...FILE, name: 'venue-contract.pdf', mime_type: 'application/pdf', kind: 'pdf', preview: 'none' };
+
+test('mounted: PDF viewer switched off, a PDF shows the download card saying preview is turned off on this server', async () => {
+  const browser = await chromium.launch();
+  try {
+    const { tab, contentRequests } = await openPhone(browser, { on: true }, PDF_FILE);
+    const card = tab.locator('[data-preview="download"]');
+    await card.getByText(PDF_OFF, { exact: true }).waitFor();
+    assert.equal(await tab.getByText('coming soon').count(), 0);
+    assert.equal(await card.getByRole('button', { name: 'Download' }).count(), 1);
+    assert.deepEqual(contentRequests, [], 'the bytes are not fetched for a preview');
+    const dir = process.env.DEFT_PDF_OFF_SHOT;
+    if (dir) {
+      mkdirSync(dir, { recursive: true });
+      await tab.screenshot({ path: path.join(dir, 'pdf-off-card-390.png') });
+      await tab.setViewportSize({ width: 1280, height: 800 });
+      await card.waitFor();
+      await tab.screenshot({ path: path.join(dir, 'pdf-off-card-1280.png') });
+    }
     await tab.close();
   } finally {
     await browser.close();
