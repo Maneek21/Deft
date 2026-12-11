@@ -9,6 +9,7 @@ import { db, closeDb } from '../src/lib/db.js';
 import { handleNativeMentionPublication } from '../src/lib/native-mentions.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { wikiRoutes } from '../src/routes/wiki.js';
+import { projectRoutes } from '../src/routes/projects.js';
 import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -54,6 +55,7 @@ function app(userId: string) {
   });
   hono.route('/api/tasks', taskRoutes);
   hono.route('/api/wiki', wikiRoutes);
+  hono.route('/api/projects', projectRoutes);
   return hono;
 }
 const tag = (userId: string) => nativeMentionToken(nativeMentionRef('person', userId));
@@ -69,19 +71,23 @@ async function newTask(extra: Partial<typeof tasks.$inferInsert> = {}) {
   return id;
 }
 
-/** The publication jobs queued for one source, oldest first. */
-async function publishJobs(sourceId: string) {
+/** The publication jobs queued for one source, oldest first; `pending` only those not yet run. */
+async function publishJobs(sourceId: string, pending = false) {
   const jobs = await db.select().from(jobQueue)
     .where(and(eq(jobQueue.org_id, f.orgId), eq(jobQueue.name, 'native-mention-publish')));
-  return jobs.filter(job => (job.data as any).source?.id === sourceId)
+  return jobs.filter(job => (job.data as any).source?.id === sourceId && (!pending || job.status === 'pending'))
     .sort((a, b) => a.run_at.getTime() - b.run_at.getTime());
 }
 
-/** Runs the queued publications in order, as the worker would once each is due. */
-async function runPublications(sourceId: string) {
-  const jobs = await publishJobs(sourceId);
+/**
+ * Runs the pending publications in order, as the worker would once each is
+ * due, and marks them completed as the worker does: a finished row keeps its
+ * dedupe key until retention prunes it.
+ */
+async function runPublications(sourceId: string, limit = Infinity) {
+  const jobs = (await publishJobs(sourceId, true)).slice(0, limit);
   for (const job of jobs) await handleNativeMentionPublication(job.data as any);
-  if (jobs.length) await db.delete(jobQueue).where(inArray(jobQueue.id, jobs.map(job => job.id)));
+  if (jobs.length) await db.update(jobQueue).set({ status: 'completed' }).where(inArray(jobQueue.id, jobs.map(job => job.id)));
   return jobs;
 }
 
@@ -131,7 +137,8 @@ test('someone who cannot open the task is not told', { skip: !enabled }, async (
   const taskId = await newTask({ metadata: { visibility: 'restricted' } });
   const res = await patch(f.ownerId, `/api/tasks/${taskId}`, { description: `<p>Budget for ${tag(f.samId)}</p>` });
   assert.equal(res.status, 200, await res.text());
-  await runPublications(taskId);
+  // The publication is queued and runs; the audience rule is what keeps Sam out.
+  assert.equal((await runPublications(taskId)).length, 1);
   assert.equal(await toldOn(taskId, f.samId), 0);
 });
 
@@ -169,7 +176,8 @@ test('someone who cannot open the wiki page is not told', { skip: !enabled }, as
   const [page] = await db.select().from(wikiPages).where(eq(wikiPages.id, f.privateWikiId));
   const res = await patch(f.ownerId, `/api/wiki/${page!.slug}`, { content: `Private, for ${tag(f.samId)}` });
   assert.equal(res.status, 200, await res.text());
-  await runPublications(f.privateWikiId);
+  // The publication is queued and runs; the audience rule is what keeps Sam out.
+  assert.equal((await runPublications(f.privateWikiId)).length, 1);
   assert.equal(await toldOn(f.privateWikiId, f.samId), 0);
 });
 
@@ -201,4 +209,49 @@ test('a guest creates a wiki page with a tag; the page is saved and nothing is q
   assert.equal(res.status, 201, await res.text());
   const { id } = await res.json() as { id: string };
   assert.equal((await publishJobs(id)).length, 0);
+});
+
+test('typing back to earlier text still tells the tagged person', { skip: !enabled }, async () => {
+  const taskId = await newTask();
+  const first = `<p>${tag(f.samId)} please review</p>`;
+  await patch(f.ownerId, `/api/tasks/${taskId}`, { description: first });
+  await patch(f.ownerId, `/api/tasks/${taskId}`, { description: `<p>${tag(f.samId)} please review today</p>` });
+  // The first publication comes due while the second text is saved: it stops.
+  assert.equal((await runPublications(taskId, 1)).length, 1);
+  // The person deletes " today": the earlier text is saved again and must queue again.
+  const res = await patch(f.ownerId, `/api/tasks/${taskId}`, { description: first });
+  assert.equal(res.status, 200, await res.text());
+  assert.equal((await publishJobs(taskId, true)).length, 2);
+  await runPublications(taskId);
+  assert.equal(await toldOn(taskId, f.samId), 1);
+});
+
+test('a wiki page saved back to earlier text queues again', { skip: !enabled }, async () => {
+  const res = await post(f.ownerId, '/api/wiki', { title: 'Rota ' + randomUUID().slice(0, 6), type: 'procedure', content: 'Rota' });
+  assert.equal(res.status, 201, await res.text());
+  const { id, slug } = await res.json() as { id: string; slug: string };
+  const tagged = `Rota owner ${tag(f.samId)}`;
+  for (const content of [tagged, 'Rota owner to be decided', tagged]) {
+    const saved = await patch(f.ownerId, `/api/wiki/${slug}`, { content });
+    assert.equal(saved.status, 200, await saved.text());
+    assert.equal((await runPublications(id)).length, 1, 'each Save queues its publication');
+  }
+});
+
+test('a task created from the project task form in the app tells the tagged person', { skip: !enabled }, async () => {
+  const res = await post(f.ownerId, `/api/projects/${f.projectId}/tasks`, { title: 'From chat', description: `<p>Follow up, ${tag(f.samId)}</p>` });
+  assert.equal(res.status, 201, await res.text());
+  const { id } = await res.json() as { id: string };
+  assert.equal((await runPublications(id)).length, 1);
+  assert.equal(await toldOn(id, f.samId), 1);
+});
+
+test('a description with more references than one publication carries still saves and tells nobody', { skip: !enabled }, async () => {
+  const taskId = await newTask();
+  const many = Array.from({ length: 101 }, () => nativeMentionToken(nativeMentionRef('task', randomUUID()))).join(' ');
+  const res = await patch(f.ownerId, `/api/tasks/${taskId}`, { description: `<p>${tag(f.samId)} ${many}</p>` });
+  assert.equal(res.status, 200, await res.text());
+  assert.equal((await publishJobs(taskId)).length, 0);
+  const [saved] = await db.select({ description: tasks.description }).from(tasks).where(eq(tasks.id, taskId));
+  assert.ok((saved!.description ?? '').includes(tag(f.samId)));
 });
