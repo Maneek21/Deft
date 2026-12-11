@@ -24,6 +24,7 @@ import { executeToolCall } from './agent-context.js';
 import { createPlanInputForStorage, retiredPlanToolRefusal } from './agent-plans.js';
 import {
   answersAsDefty, deftyConversationAudience, sharedAudience, SHARED_CONVERSATION_EDIT_REFUSAL, SHARED_CONVERSATION_REFUSAL,
+  SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_TOOLS, sharedConversationToolUnavailable,
   wikiPagesVisibleToAudience, type DeftyAudience,
 } from './defty-audience.js';
 import { isReadOnlyAgentRequest } from './agent-request-policy.js';
@@ -825,7 +826,9 @@ export async function runAgentQuery(params: {
     }
 
     if (toolUseBlocks.length === 0 || response.stop_reason === 'end_turn') {
-      const failedLookup = executedActions.some(action => action.readOnly && !action.success)
+      // A refused tool (169) is not a failed lookup: it read nothing, and the
+      // turn's own reads decide the answer.
+      const failedLookup = executedActions.some(action => action.readOnly && !action.success && !sharedRefusedReads.has(action))
         && allCitations.length === 0;
       const missingLookup = requiresWorkspaceEvidence(content)
         && allCitations.length === 0
@@ -1152,6 +1155,21 @@ export async function runAgentQuery(params: {
         if (heldAudience && sharedConversationRefused) {
           sharedRefusedReads.add(executedActions[executedActions.length - 1]);
           sharedRefusalTexts.add(SHARED_CONVERSATION_REFUSAL);
+          // 169: the refusal goes back to the model as a tool error naming the
+          // tools it can use here, and the turn goes on. The refused tool did
+          // not run (agent-context.ts executeToolCall refuses it before any
+          // read), so the error carries nothing of it, and no sources.
+          tool.input = stored.input as typeof tool.input;
+          toolResults.push({
+            type: 'tool_result' as const,
+            tool_use_id: tool.id,
+            content: JSON.stringify({
+              error: sharedConversationToolUnavailable(tool.name, tools.map((offered) => offered.name).filter((name) => SHARED_CONVERSATION_TOOLS.has(name))),
+              code: SHARED_CONVERSATION_READ_UNAVAILABLE,
+            }),
+            is_error: true,
+          });
+          continue;
         }
 
         const formatted = await nativeAgentToolResult({
@@ -1185,10 +1203,12 @@ export async function runAgentQuery(params: {
       }
     }
 
-    // Refusal is a complete, fixed answer. Discard preambles and citations;
-    // never ask the model to paraphrase it. A real failed read keeps the
-    // existing grounding/fallback path, including in a mixed tool batch.
-    if (sharedRefusedReads.size > 0 && !executedActions.some(action =>
+    // A refused edit (M9) is a complete, fixed answer: discard preambles and
+    // citations and never ask the model to paraphrase it. A refused read no
+    // longer ends the turn (169): its refusal went back to the model above,
+    // and the fixed reply is decided once the turn ends. A real failed read
+    // keeps the existing grounding/fallback path, including in a mixed batch.
+    if (sharedRefusalTexts.has(SHARED_CONVERSATION_EDIT_REFUSAL) && !executedActions.some(action =>
       action.readOnly && !action.success && !sharedRefusedReads.has(action))) {
       sharedRefusalReply = true;
       // One refused kind: its text alone (#642's reply for a refused read).
@@ -1201,6 +1221,19 @@ export async function runAgentQuery(params: {
 
     // Continue conversation with tool results
     apiMessages = toolLoopContinuation(apiMessages, response.content, toolResults);
+  }
+
+  // 169: a turn in a shared conversation that met a refused tool and read
+  // nothing (no read succeeded, none failed for real, nothing proposed) ends
+  // with the fixed refusal, as before: its words and any preamble are
+  // discarded, with no sources. A turn that did read answers with what it read.
+  if (!sharedRefusalReply && !providerFailed && sharedRefusedReads.size > 0 && pendingActions.length === 0
+    && !executedActions.some((action) => action.readOnly && action.success)
+    && !executedActions.some((action) => action.readOnly && !action.success && !sharedRefusedReads.has(action))) {
+    sharedRefusalReply = true;
+    finalText = [...sharedRefusalTexts].join('\n\n');
+    allCitations = [];
+    lastResponseContent = [{ type: 'text', text: finalText, citations: null }];
   }
 
   // Exhausting the tool loop must not expose an unverified availability preamble.

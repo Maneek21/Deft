@@ -2153,7 +2153,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       }
     }
 
-    const roomCitations = (pendingDraft ? originalRoomContext : roomContext)?.citations ?? [];
+    // A fixed shared-conversation refusal read nothing, so it shows no
+    // sources: not even the room's own messages it was given (169).
+    const roomCitations = result.sharedConversationRefused === true ? []
+      : (pendingDraft ? originalRoomContext : roomContext)?.citations ?? [];
     result.citations = [...new Map([...result.citations, ...roomCitations].map(citation => [`${citation.type}:${citation.id}`, citation])).values()];
     const discussionFallbackContent = discussionSourceMessages.map((message) => message.content).join('\n');
     const discussionFallbackProjectName = result.pendingActions.length === 0 && wantsDiscussionTask && discussionFallbackContent
