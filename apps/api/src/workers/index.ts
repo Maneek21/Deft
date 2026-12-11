@@ -933,6 +933,12 @@ async function startWorkersInternal(opts?: {
       .then((mod) => mod.scrubLegacyHeartbeatTicks())
       .then((count) => { if (count > 0) console.log(`[workers] Scrubbed ${logNumber(count)} older heartbeat tick(s)`); })
       .catch((err) => console.warn('[workers] heartbeat tick scrub failed:')));
+    // Records of Apps without a search block, saved before those were found
+    // by title (lib/module-service.ts). In the background, never blocks start.
+    void trackBackground(import('../lib/module-service.js')
+      .then((mod) => mod.backfillDefaultModuleRecordSearch())
+      .then((count) => { if (count > 0) console.log(`[workers] Gave ${logNumber(count)} App record(s) a search title`); })
+      .catch(() => console.warn('[workers] App record search title backfill failed:')));
   }
 
   workersRunning = true;

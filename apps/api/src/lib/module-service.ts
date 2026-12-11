@@ -7,6 +7,7 @@ import {
   asc,
   desc,
   eq,
+  gt,
   inArray,
   or,
   sql,
@@ -66,6 +67,8 @@ import {
   parseModuleRecordData,
   projectModuleRecordDisplayTitle,
   projectModuleRecordSearch,
+  projectModuleRecordSearchWithoutManifest,
+  moduleCollectionTitleFieldKey,
   validateModuleFieldValue,
   type DeftModuleManifest as DeftModuleManifestV1,
   type ModuleActor,
@@ -104,6 +107,7 @@ import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, 
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
+import { logId } from './log-metadata.js';
 import {
   markWorkIntentConvertedForAction,
   markWorkIntentsExpiredForActions,
@@ -321,14 +325,92 @@ async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1
   return manifest;
 }
 
+/** Installations already reported as having an unreadable stored app file. */
+const unreadableAppFilesReported = new Set<string>();
+
+/** Says once per installation, never with the file itself, that its stored
+ * app file could not be used: its records are named from their data and are
+ * left out of search results until the app is updated. */
+function reportUnreadableAppFile(installationId: string): void {
+  if (unreadableAppFilesReported.has(installationId)) return;
+  unreadableAppFilesReported.add(installationId);
+  console.warn(`[modules] the stored app file of installation ${logId(installationId)} could not be used; `
+    + 'its records are named from their data and left out of search until the app is updated');
+}
+
+/** Gives records saved with an empty search title their default title once
+ * (moduleCollectionTitleFieldKey), keeping revision and last edit; skips one
+ * an edit or App update saved meanwhile. A record whose app's stored file
+ * cannot be read is named from its data (projectModuleRecordSearchWithoutManifest).
+ * Returns how many it updated. */
+export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promise<number> {
+  const manifests = new Map<string, DeftModuleManifestV1 | null>();
+  let afterId = '';
+  let updated = 0;
+  for (;;) {
+    const rows = await db.select({ record: moduleRecords, version: moduleVersions })
+      .from(moduleRecords)
+      .innerJoin(moduleInstallations, and(
+        eq(moduleInstallations.org_id, moduleRecords.org_id),
+        eq(moduleInstallations.id, moduleRecords.installation_id),
+      ))
+      .innerJoin(moduleVersions, installationJoinCondition())
+      .where(and(eq(moduleRecords.search_title, ''), gt(moduleRecords.id, afterId)))
+      .orderBy(asc(moduleRecords.id))
+      .limit(batchSize);
+    if (rows.length === 0) return updated;
+    for (const { record, version } of rows) {
+      // A record not yet checked against the active version is left to the App update that does.
+      if (record.validated_version_id !== version.id) continue;
+      if (!manifests.has(version.id)) manifests.set(version.id, await verifyManifest(version).catch(() => null));
+      const manifest = manifests.get(version.id);
+      let projection: ReturnType<typeof projectModuleRecordSearch> = null;
+      try {
+        if (manifest) {
+          projection = projectModuleRecordSearch(manifest, record.collection_key, record.data);
+        } else {
+          reportUnreadableAppFile(version.installation_id);
+          projection = projectModuleRecordSearchWithoutManifest(record.data);
+        }
+      } catch {
+        // A record the active version no longer fits keeps its empty title until it is edited.
+      }
+      if (!projection?.title) continue;
+      const saved = await db.update(moduleRecords).set({
+        search_title: projection.title,
+        search_subtitle: projection.subtitle,
+        search_text: projection.text,
+        updated_at: record.updated_at,
+      }).where(and(
+        eq(moduleRecords.org_id, record.org_id),
+        eq(moduleRecords.id, record.id),
+        eq(moduleRecords.revision, record.revision),
+        eq(moduleRecords.validated_version_id, version.id),
+        eq(moduleRecords.search_title, ''),
+      )).returning({ id: moduleRecords.id });
+      updated += saved.length;
+    }
+    afterId = rows[rows.length - 1]!.record.id;
+  }
+}
+
 async function findInstallation(
   executor: DbExecutor,
   actor: ModuleActor,
   identifier: { slug?: string; moduleId?: string; installationId?: string },
   mode: AccessMode,
-  options?: { allowDisabledForAdmin?: boolean; lock?: boolean },
+  options?: { allowDisabledForAdmin?: boolean; lock?: boolean; allowUnusableStoredFile?: boolean },
 ): Promise<InstallationVersionRow> {
   assertNotGuestLookup(actor);
+  // An app update replaces the stored file, so it is the way to repair one that can no longer be used: the update
+  // path asks to go on past it (and treats it as declaring nothing). Every other caller still refuses it.
+  const checkStoredFile = async (version: VersionRow, installationId: string) => {
+    if (!options?.allowUnusableStoredFile) {
+      await verifyManifest(version);
+      return;
+    }
+    if (await verifyManifest(version).then(() => false, () => true)) reportUnreadableAppFile(installationId);
+  };
   const identityConditions: SQL[] = [];
   if (identifier.slug) identityConditions.push(eq(moduleInstallations.slug, identifier.slug));
   if (identifier.moduleId) identityConditions.push(eq(moduleInstallations.module_id, identifier.moduleId));
@@ -368,7 +450,7 @@ async function findInstallation(
       ))
       .limit(1);
     if (!version) throw new ModuleError('App has no active version', 'MODULE_NOT_FOUND', 404);
-    await verifyManifest(version);
+    await checkStoredFile(version, installation.id);
     return { installation, version };
   }
 
@@ -386,7 +468,7 @@ async function findInstallation(
   const [row] = await query;
   if (!row) throw new ModuleError('App not found', 'MODULE_NOT_FOUND', 404);
   assertInstallationAccess(actor, row.installation, mode, options);
-  await verifyManifest(row.version);
+  await checkStoredFile(row.version, row.installation.id);
   return row;
 }
 
@@ -767,7 +849,7 @@ function misfitTitle(
   data: unknown,
   recordId: string,
 ): string {
-  const key = collection?.search?.title_field ?? collection?.fields[0]?.key;
+  const key = collection ? moduleCollectionTitleFieldKey(collection) : undefined;
   const value = key && data && typeof data === 'object' ? (data as Record<string, unknown>)[key] : undefined;
   const text = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
   return cleanIssueLabel(text, 60) ?? `Record ${recordId.slice(0, 8)}`;
@@ -2095,10 +2177,87 @@ async function assertModuleLifecycleNotOwnedByApp(
   }
 }
 
+/** Without a search block, records are named and found by a title field
+ * (moduleCollectionTitleFieldKey). The collections, in an update that still
+ * has no search block, whose title would move to another field: a new "Name"
+ * field, or a new first field. */
+function movedDefaultTitleFields(current: DeftModuleManifestV1, next: DeftModuleManifestV1) {
+  return next.collections.flatMap((nextCollection) => {
+    const currentCollection = current.collections.find((item) => item.key === nextCollection.key);
+    if (!currentCollection || currentCollection.search || nextCollection.search) return [];
+    const from = moduleCollectionTitleFieldKey(currentCollection);
+    const to = moduleCollectionTitleFieldKey(nextCollection);
+    return from === to ? [] : [{ key: nextCollection.key, from, to,
+      hint: `Keep ${from} as their title: add new fields after it, under a key and label other than "title" or "name".` }];
+  });
+}
+
+/** An App-owned update keeps stored titles, so it may not move the title. */
+function assertDefaultTitleFieldsKept(current: DeftModuleManifestV1, next: DeftModuleManifestV1): void {
+  const [moved] = movedDefaultTitleFields(current, next);
+  if (moved) {
+    throw new ModuleError(
+      `An App update cannot change the field that names ${moved.key} records (${moved.from} to ${moved.to}). ${moved.hint}`,
+      'MODULE_VALIDATION_ERROR',
+      409,
+    );
+  }
+}
+
+/** An uploaded App's update gives every record its title again, so it may
+ * move the title, but not leave a record that had a name without one. With
+ * the current file unreadable (null), every record that has a name (stored,
+ * or from its data) must keep one. */
+function assertRecordsKeepDefaultTitles(
+  current: DeftModuleManifestV1 | null,
+  next: DeftModuleManifestV1,
+  records: ReadonlyArray<{ row: RecordRow; projection: ReturnType<typeof projectModuleRecordSearch> }>,
+): void {
+  if (!current) {
+    const unnamed = new Map<string, number>();
+    for (const { row, projection } of records) {
+      if (projection?.title) continue;
+      if (!row.search_title && !projectModuleRecordSearchWithoutManifest(row.data)?.title) continue;
+      unnamed.set(row.collection_key, (unnamed.get(row.collection_key) ?? 0) + 1);
+    }
+    const [first] = unnamed;
+    if (first) {
+      throw new ModuleError(
+        `This update would leave ${first[1]} ${first[0]} record(s) without a name: the field that names them in this `
+          + 'version is empty for them. Name them by a field they fill in.',
+        'MODULE_VALIDATION_ERROR',
+        409,
+      );
+    }
+    return;
+  }
+  // Named under the current file (its stored title may await the backfill).
+  const named = (row: RecordRow) => {
+    try {
+      return Boolean(projectModuleRecordSearch(current, row.collection_key, row.data)?.title);
+    } catch {
+      return Boolean(row.search_title);
+    }
+  };
+  for (const moved of movedDefaultTitleFields(current, next)) {
+    const unnamed = records.filter((record) => record.row.collection_key === moved.key
+      && !record.projection?.title && named(record.row)).length;
+    if (unnamed > 0) {
+      throw new ModuleError(
+        `This update would leave ${unnamed} ${moved.key} record(s) without a name: their title would move from ${moved.from} `
+          + `to ${moved.to}, which they leave empty. ${moved.hint}`,
+        'MODULE_VALIDATION_ERROR',
+        409,
+      );
+    }
+  }
+}
+
 function assertStrictlyAdditiveAppModuleUpgrade(
   current: DeftModuleManifestV1,
   next: DeftModuleManifestV1,
 ): void {
+  assertDefaultTitleFieldsKept(current, next);
   const equal = (left: unknown, right: unknown) => (
     JSON.stringify(stableValue(left)) === JSON.stringify(stableValue(right))
   );
@@ -2376,9 +2535,12 @@ export async function upgradeModuleInstallationToManifest(
       actor,
       { slug: routeSlug },
       'read',
-      { allowDisabledForAdmin: true, lock: true },
+      { allowDisabledForAdmin: true, lock: true, allowUnusableStoredFile: true },
     );
     await assertModuleLifecycleNotOwnedByApp(tx, actor.org_id, current.installation.id);
+    // The version being replaced, checked against its digest. Unusable, it declares nothing: it keeps no one in
+    // member fields and no search block, so the checks below stay strict.
+    const previousManifest = await verifyManifest(current.version).catch(() => null);
     if (
       current.installation.source !== options.source
       || current.installation.module_id !== manifest.id
@@ -2450,7 +2612,7 @@ export async function upgradeModuleInstallationToManifest(
     // Pass 1 checks every record's data against the new version and collects
     // the ones that do not fit. Pass 2, only when all fit, checks member
     // fields, so a member problem never hides the list of misfits.
-    const misfits = new RecordMisfits(current.version.manifest, manifest);
+    const misfits = new RecordMisfits(previousManifest, manifest);
     const parsedRecords: Array<{ row: RecordRow; data: ModuleRecordData }> = [];
     for (const record of records) {
       try {
@@ -2461,14 +2623,6 @@ export async function upgradeModuleInstallationToManifest(
       }
     }
     if (misfits.count > 0) throw misfits.error();
-    // The version being replaced, to know which people each member field
-    // already named. Unreadable, it keeps no one (the check stays strict).
-    let previousManifest: DeftModuleManifestV1 | null = null;
-    try {
-      previousManifest = parseDeftModuleManifest(current.version.manifest);
-    } catch {
-      previousManifest = null;
-    }
     for (const { row, data } of parsedRecords) {
       // Stored records may still name people who have left, in the member
       // field that already named them (AUDIT 014).
@@ -2482,6 +2636,7 @@ export async function upgradeModuleInstallationToManifest(
         projection: projectModuleRecordSearch(manifest, row.collection_key, data),
       });
     }
+    assertRecordsKeepDefaultTitles(previousManifest, manifest, validatedRecords);
 
     const activeRelations = await tx
       .select()
@@ -4727,16 +4882,22 @@ export async function searchModuleRecords(
 
   const hasMore = rows.length > limit;
   const selected = rows.slice(0, limit);
-  const manifests = new Map<string, DeftModuleManifestV1>();
+  // An app whose stored file cannot be used leaves its records out: they cannot be opened until the app is updated,
+  // and one app's file never fails the search for the others.
+  const manifests = new Map<string, DeftModuleManifestV1 | null>();
   for (const row of selected) {
-    if (!manifests.has(row.version.id)) manifests.set(row.version.id, await verifyManifest(row.version));
+    if (manifests.has(row.version.id)) continue;
+    const manifest = await verifyManifest(row.version).catch(() => null);
+    if (!manifest) reportUnreadableAppFile(row.installation.id);
+    manifests.set(row.version.id, manifest);
   }
 
   const items: ModuleSearchHit[] = [];
   for (const row of selected) {
-    const manifest = manifests.get(row.version.id)!;
+    const manifest = manifests.get(row.version.id);
+    if (!manifest) continue;
     const collection = manifest.collections.find((candidate) => candidate.key === row.record.collection_key);
-    if (!collection?.search) continue;
+    if (!collection) continue;
     const snippet = row.record.search_text
       ? row.record.search_text.slice(0, 280)
       : row.record.search_subtitle;
