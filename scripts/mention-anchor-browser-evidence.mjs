@@ -76,7 +76,7 @@ try {
 
   // 2. The Inbox row.
   await sam.page.goto(base + '/inbox', { waitUntil: 'domcontentloaded' });
-  const row = sam.page.getByText(TITLE, { exact: true }).first();
+  const row = sam.page.getByText(/mentioned you in Launch plan/).first();
   await row.waitFor({ timeout: 20_000 });
   await shot(sam.page, '02-inbox-row');
   note('2. Inbox shows: ' + TITLE);
