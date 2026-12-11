@@ -328,12 +328,13 @@ async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1
 const unreadableAppFilesReported = new Set<string>();
 
 /** Says once per installation, never with the file itself, that its stored
- * app file could not be read and its records are named from their data. */
+ * app file could not be used: its records are named from their data and are
+ * left out of search results until the app is updated. */
 function reportUnreadableAppFile(installationId: string): void {
   if (unreadableAppFilesReported.has(installationId)) return;
   unreadableAppFilesReported.add(installationId);
-  console.warn(`[modules] the stored app file of installation ${installationId} could not be read; `
-    + 'its records are named from their data as if it declared no search block');
+  console.warn(`[modules] the stored app file of installation ${installationId} could not be used; `
+    + 'its records are named from their data and left out of search until the app is updated');
 }
 
 /** Gives records saved with an empty search title their default title once
@@ -4876,14 +4877,20 @@ export async function searchModuleRecords(
 
   const hasMore = rows.length > limit;
   const selected = rows.slice(0, limit);
-  const manifests = new Map<string, DeftModuleManifestV1>();
+  // An app whose stored file cannot be used leaves its records out: they cannot be opened until the app is updated,
+  // and one app's file never fails the search for the others.
+  const manifests = new Map<string, DeftModuleManifestV1 | null>();
   for (const row of selected) {
-    if (!manifests.has(row.version.id)) manifests.set(row.version.id, await verifyManifest(row.version));
+    if (manifests.has(row.version.id)) continue;
+    const manifest = await verifyManifest(row.version).catch(() => null);
+    if (!manifest) reportUnreadableAppFile(row.installation.id);
+    manifests.set(row.version.id, manifest);
   }
 
   const items: ModuleSearchHit[] = [];
   for (const row of selected) {
-    const manifest = manifests.get(row.version.id)!;
+    const manifest = manifests.get(row.version.id);
+    if (!manifest) continue;
     const collection = manifest.collections.find((candidate) => candidate.key === row.record.collection_key);
     if (!collection) continue;
     const snippet = row.record.search_text
