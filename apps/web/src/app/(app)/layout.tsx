@@ -52,6 +52,16 @@ import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
 import { BottomNotices } from '@/components/bottom-notices';
+import { NotificationToasts } from '@/components/notification-toasts';
+import {
+  addNotificationToast,
+  dismissNotificationToast,
+  EMPTY_NOTIFICATION_TOASTS,
+  isDoNotDisturbStatus,
+  notificationToastFor,
+  rememberRecent,
+  type NotificationToast,
+} from '@/lib/notification-toast';
 import { PausedBannerHost } from '@/components/paused-banner';
 import { OnboardingGate } from '@/lib/onboarding-gate';
 
@@ -108,6 +118,29 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   spacesRef.current = spaces;
   const activeSpaceIdRef = useRef<string | null>(null);
   activeSpaceIdRef.current = activeSpaceId;
+  // In-app pop-ups for arriving notifications (lib/notification-toast.ts, 169).
+  const [notificationToasts, setNotificationToasts] = useState(EMPTY_NOTIFICATION_TOASTS);
+  const ownMessageIds = useRef<Set<string>>(new Set());
+  // Notifications already shown here: the same event again (a reconnect) does not bring a closed card back.
+  const toastedIds = useRef<Set<string>>(new Set());
+  const doNotDisturbRef = useRef(false);
+  useEffect(() => { doNotDisturbRef.current = isDoNotDisturbStatus(user?.status_text); }, [user?.status_text]);
+  useEffect(() => {
+    setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
+    ownMessageIds.current.clear();
+    toastedIds.current.clear();
+  }, [user?.id]);
+  const dismissNotificationToastById = useCallback((id: string) => {
+    setNotificationToasts((stack) => dismissNotificationToast(stack, id));
+  }, []);
+  const openNotificationToast = useCallback((card: NotificationToast) => {
+    setNotificationToasts((stack) => dismissNotificationToast(stack, card.id));
+    router.push(card.href);
+  }, [router]);
+  const openMoreNotificationToasts = useCallback(() => {
+    setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
+    router.push('/inbox');
+  }, [router]);
   const accessLostSpaceIdRef = useRef<string | null>(null);
   accessLostSpaceIdRef.current = accessLostSpaceId;
   // Spaces this screen lost, so an older list read cannot bring one back (W2-LIFE-003).
@@ -292,9 +325,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setPresence((prev) => applyPresenceUpdate(prev, data));
     };
 
-    const handleNewMessage = (data: { space_id?: string; user_id?: string; parent_id?: string | null; has_mention?: boolean }) => {
+    const handleNewMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null; has_mention?: boolean }) => {
       if (!data.space_id) return;
-      if (data.user_id === user?.id) return;
+      if (data.user_id === user?.id) {
+        rememberRecent(ownMessageIds.current, data.id);
+        return;
+      }
       if (data.parent_id) return; // thread replies don't count as unread for the space
 
       setActiveSpaceId((currentActive) => {
@@ -322,11 +358,32 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
     socket.on('presence:init', handlePresenceInit);
     socket.on('presence:update', handlePresence);
-    socket.on('notification:new', () => {});
+    // A notification arriving while Deft is open pops up (lib/notification-toast.ts decides which).
+    const handleNotification = (notification: unknown) => {
+      const room = activeSpaceIdRef.current;
+      const openRoomId = room && window.location.pathname.startsWith('/chat') && roomListShown(room) ? room : null;
+      const toast = notificationToastFor(notification, {
+        userId: user?.id,
+        doNotDisturb: doNotDisturbRef.current,
+        ownMessageIds: ownMessageIds.current,
+        visible: document.visibilityState === 'visible',
+        openRoomId,
+      });
+      if (!toast || toastedIds.current.has(toast.id)) return;
+      rememberRecent(toastedIds.current, toast.id);
+      setNotificationToasts((stack) => addNotificationToast(stack, toast));
+      // Seen in a tab the person is at: its browser alert, still waiting, is not sent as well (api lib/web-push.ts shownInApp).
+      if (document.visibilityState === 'visible' && document.hasFocus()) {
+        void api.post(`/api/notifications/${encodeURIComponent(toast.id)}/shown`).catch(() => {});
+      }
+    };
+    socket.on('notification:new', handleNotification);
     socket.on('message:new', handleNewMessage);
 
     // Update org members when someone changes their status
     socket.on('user:status_changed', (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
+      // Do Not Disturb set in another tab, or with /dnd, holds pop-ups here at once.
+      if (data.user_id === user?.id) doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
       setOrgMembers(prev => prev.map(m =>
         m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
       ));
@@ -356,7 +413,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return () => {
       socket.off('presence:init', handlePresenceInit);
       socket.off('presence:update', handlePresence);
-      socket.off('notification:new');
+      socket.off('notification:new', handleNotification);
       socket.off('message:new', handleNewMessage);
       socket.off('user:status_changed');
       clearTimeout(idleTimer);
@@ -775,6 +832,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           )}
           <BottomNotices>
             <IosInstallHint />
+            <NotificationToasts
+              stack={notificationToasts}
+              onOpen={openNotificationToast}
+              onDismiss={dismissNotificationToastById}
+              onMore={openMoreNotificationToasts}
+            />
           </BottomNotices>
         </div>
         </ExperienceNavigationProvider>
