@@ -290,13 +290,14 @@ export function nativeMentionTokensToHtml(content: string): string {
  * (`<span data-deft-ref-kind="person" data-deft-ref-id="...">@Person</span>`)
  * written as its token, so a preview names it as it names a token
  * (nativeMentionTokensToText) and never shows the chip's markup or its
- * placeholder text. A chip with no valid identity, or never closed, is left
- * as it is.
+ * placeholder text. A chip with no valid identity is left as it is. A chip
+ * never closed is a mention all the same (extractNativeMentions counts it):
+ * its tag and the text after it, up to the next tag, become its token.
  */
 export function nativeMentionChipsToTokens(content: string): string {
   const chunks: string[] = [];
   let cursor = 0;
-  let open: { start: number; token: string; depth: number } | null = null;
+  let open: { start: number; tagEnd: number; token: string; depth: number } | null = null;
   for (const part of htmlParts(content)) {
     if (part.comment || part.name !== 'span') continue;
     if (open) {
@@ -312,7 +313,12 @@ export function nativeMentionChipsToTokens(content: string): string {
     const attrs = identityAttributes(content, part);
     const kind = NativeMentionKindSchema.safeParse(attrs.get('data-deft-ref-kind'));
     const id = ResourceOpaqueIdSchema.safeParse(attrs.get('data-deft-ref-id'));
-    if (kind.success && id.success) open = { start: part.start, token: nativeMentionToken(nativeMentionRef(kind.data, id.data)), depth: 1 };
+    if (kind.success && id.success) open = { start: part.start, tagEnd: part.end, token: nativeMentionToken(nativeMentionRef(kind.data, id.data)), depth: 1 };
+  }
+  if (open) {
+    const next = content.indexOf('<', open.tagEnd);
+    chunks.push(content.slice(cursor, open.start), open.token);
+    cursor = next < 0 ? content.length : next;
   }
   chunks.push(content.slice(cursor));
   return chunks.join('');
@@ -343,6 +349,71 @@ export function cutsCharacterInHalf(text: string, at: number): boolean {
 
 const graphemes = typeof Intl !== 'undefined' && 'Segmenter' in Intl
   ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+/** `text` as HTML text: what it reads, read as HTML once, is `text` itself. */
+export function escapeHtmlText(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+const HTML_ENTITY = /^&(?:#\d{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]{1,31});/i;
+
+/**
+ * The places in HTML text that a cut may fall on, each with how many
+ * characters it shows: a tag shows none, an entity one, anything else itself.
+ */
+function* htmlPieces(text: string): Generator<{ start: number; end: number; shown: number }> {
+  let at = 0;
+  while (at < text.length) {
+    if (text[at] === '<') {
+      const close = text.indexOf('>', at);
+      const end = close < 0 ? text.length : close + 1;
+      yield { start: at, end, shown: 0 };
+      at = end;
+      continue;
+    }
+    if (text[at] === '&') {
+      const entity = HTML_ENTITY.exec(text.slice(at, at + 40));
+      if (entity) {
+        yield { start: at, end: at + entity[0].length, shown: 1 };
+        at += entity[0].length;
+        continue;
+      }
+    }
+    yield { start: at, end: at + 1, shown: 1 };
+    at += 1;
+  }
+}
+
+function htmlShownLength(text: string): number {
+  let shown = 0;
+  for (const piece of htmlPieces(text)) shown += piece.shown;
+  return shown;
+}
+
+/** Where to cut HTML text to show at most `keep` characters: never inside a tag, an entity or a character. */
+function htmlCutEnd(text: string, keep: number): number {
+  let shown = 0;
+  let end = text.length;
+  const starts: number[] = [];
+  for (const piece of htmlPieces(text)) {
+    if (shown + piece.shown > keep) {
+      end = piece.start;
+      break;
+    }
+    starts.push(piece.start);
+    shown += piece.shown;
+  }
+  // A character that joins the one before it (an accent after an entity, say)
+  // can move the cut back: back to where a piece starts, then.
+  const whole = wholeCharacterEnd(text, end);
+  if (whole === end) return end;
+  let at = 0;
+  for (const start of starts) {
+    if (start > whole) break;
+    at = start;
+  }
+  return at;
+}
 
 /**
  * The last place at or before `at` where `text` can be cut without splitting
@@ -430,10 +501,18 @@ export function nativeMentionTextRefs(content: string): NativeMentionRef[] {
  * a stored token is never cut, and a name (or kind) that would cross the
  * limit is left out whole. Text is cut where the limit falls (before an
  * emoji the limit would split), and a label past the limit is not asked for.
+ *
+ * With `html`, `content` is HTML text (a notification's body): each name is
+ * written escaped, so the text reads as the name when read as HTML once, and
+ * the limit counts characters as shown (an entity is one, a tag none) and
+ * never cuts inside an entity or a tag.
  */
 export function nativeMentionTokensToText(
   content: string, label: (ref: NativeMentionRef) => string | null | undefined, limit?: number,
+  options: { html?: boolean } = {},
 ): string {
+  const html = options.html === true;
+  const shownLength = html ? htmlShownLength : (text: string) => text.length;
   const end = cutOffTokenStart(content);
   const body = end < content.length ? content.slice(0, end) : content;
   const room = limit === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Math.floor(limit));
@@ -444,14 +523,15 @@ export function nativeMentionTokensToText(
   /** The limit was reached with more to show. */
   let full = false;
   const addText = (text: string) => {
-    if (length + text.length > room) {
+    const shown = shownLength(text);
+    if (length + shown > room) {
       const keep = room - length;
-      chunks.push(text.slice(0, wholeCharacterEnd(text, keep)));
+      chunks.push(text.slice(0, html ? htmlCutEnd(text, keep) : wholeCharacterEnd(text, keep)));
       length = room;
       full = true;
     } else {
       chunks.push(text);
-      length += text.length;
+      length += shown;
     }
   };
   for (const token of previewTokens(body)) {
@@ -468,7 +548,7 @@ export function nativeMentionTokensToText(
       full = true;
       break;
     }
-    chunks.push(shown);
+    chunks.push(html ? escapeHtmlText(shown) : shown);
     length += shown.length;
     cursor = token.end;
   }

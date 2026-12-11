@@ -91,6 +91,66 @@ test('the stored Inbox text keeps mentions as tokens, to be named when read, and
   assert.equal(storedMessagePreview(`${'c'.repeat(198)}👩‍👩‍👧 tail`), `${'c'.repeat(198)}…`, 'nor half of a joined emoji');
 });
 
+// What a person typed, and the chat's HTML for it (read once, it is the typed text again).
+const TYPED = 'use <br>, ask <Ann> & AT&T &lt;x&gt;';
+const TYPED_HTML = 'use &lt;br&gt;, ask &lt;Ann&gt; &amp; AT&amp;T &amp;lt;x&amp;gt;';
+
+test('the stored Inbox text is HTML, as a chat mention\'s is: read once it is what was typed, and a cut counts what is shown', async () => {
+  const { htmlToText } = await import('@deft/shared/rich-text');
+  const id = '3f2a9c1e-0000-4000-8000-000000000001';
+  const token = `[[deft:person:${id}]]`;
+  assert.equal(htmlToText(storedMessagePreview(`<p>${TYPED_HTML}</p>`)), TYPED, 'the Inbox reads the body as HTML, once');
+  const many = htmlToText(storedMessagePreview(`<p>${'&lt;'.repeat(250)}</p>`));
+  assert.equal(many, '<'.repeat(200), 'the cut counts characters as shown, not as stored');
+  assert.equal(storedMessagePreview(`${'a'.repeat(199)}@${token} after`), `${'a'.repeat(199)}…`, 'a cut just before a token leaves no bare "@"');
+  assert.equal(storedMessagePreview(`<p>Hi <span data-deft-ref-kind="person" data-deft-ref-id="${id}">@Person</p>`), `Hi ${token}`,
+    'a chip never closed is a mention too, as the mention itself was counted');
+});
+
+test('every reader names mentions into the body as HTML, and the body is at most 200 characters as shown, cut on whole characters', async () => {
+  const { htmlToText } = await import('@deft/shared/rich-text');
+  const { withMentionNames } = await import('../src/lib/mention-preview-text.js');
+  const ids = Array.from({ length: 3 }, (_, n) => `3f2a9c1e-0000-4000-8000-00000000000${n + 1}`);
+  const chip = (id: string) => `<span data-deft-ref-kind="person" data-deft-ref-id="${id}">@Person</span>`;
+  const named = (label: string) => (async (_reader: unknown, refs: Array<{ resource_type: string; resource_id: string }>) =>
+    refs.map(ref => ({ ref, state: 'available' as const, label }))) as never;
+  const shown = async (content: string, label: string) => {
+    const [row] = await withMentionNames([{ org_id: 'org-test', user_id: 'user-test', type: 'mention', body: storedMessagePreview(content) }], named(label));
+    return htmlToText(row!.body ?? '');
+  };
+  assert.equal(await shown(`<p>${chip(ids[0]!)} ${TYPED_HTML}</p>`, '<Sam>'), `@<Sam> ${TYPED}`, 'a name and the text each read once');
+  assert.equal(await shown(`<p>${chip(ids[0]!)} &amp; ${chip(ids[1]!)}</p>`, 'A&B'), '@A&B & @A&B');
+  const long = await shown(`<p>${chip(ids[0]!)} ${chip(ids[1]!)} ${'y'.repeat(150)}</p>`, 'A'.repeat(80));
+  assert.ok(long.length <= 200, `${long.length} characters shown`);
+  assert.equal(long, `@${'A'.repeat(80)} @${'A'.repeat(80)} ${'y'.repeat(200 - 164 - 1)}…`);
+  const nameAtCut = await shown(`<p>${'z'.repeat(60)} ${chip(ids[0]!)} ${chip(ids[1]!)} end</p>`, 'B'.repeat(120));
+  assert.equal(nameAtCut, `${'z'.repeat(60)} @${'B'.repeat(120)}…`, 'a name that would cross the cut is left out whole: no bare "@"');
+  const amps = await shown(`<p>${chip(ids[0]!)} ${'&amp;'.repeat(195)}</p>`, 'C'.repeat(60));
+  assert.equal(amps, `@${'C'.repeat(60)} ${'&'.repeat(200 - 62 - 1)}…`, 'never half of an entity');
+  for (const [mark, what] of [['🇫🇷', 'a flag'], ['👨‍👩‍👧', 'a joined emoji'], ['1️⃣', 'a keycap']] as const) {
+    const text = await shown(`<p>${chip(ids[0]!)} ${mark.repeat(150)}</p>`, 'D'.repeat(61));
+    assert.ok(text.length <= 200, `${what}: ${text.length}`);
+    assert.match(text.slice(63, -1), new RegExp(`^(?:${mark})+$`, 'u'), `never half of ${what}`);
+    assert.equal(text.endsWith('…'), true);
+  }
+});
+
+test('an alert reads the typed text once, and after many mentions it never splits a flag, a joined emoji or a keycap', async () => {
+  const ids = Array.from({ length: 9 }, (_, n) => `3f2a9c1e-0000-4000-8000-00000000000${n + 1}`);
+  const chip = (id: string) => `<span data-deft-ref-kind="person" data-deft-ref-id="${id}">@Person</span>`;
+  const label = (name: string) => (async (_reader: unknown, refs: Array<{ resource_type: string; resource_id: string }>) =>
+    refs.map(ref => ({ ref, state: 'available' as const, label: name }))) as never;
+  const reader = { orgId: 'org-test', userId: 'user-test' };
+  assert.equal(await alertMessageText(reader, `<p>${chip(ids[0]!)} ${TYPED_HTML}</p>`, label('<Sam>')), `@<Sam> ${TYPED}`, 'plain text: exactly as typed');
+  const chips = ids.map(chip).join(' ');
+  const flags = await alertMessageText(reader, `<p>${chips} ${'🇫🇷'.repeat(40)}</p>`, label('Ann'));
+  assert.equal((flags.match(/[\u{1F1E6}-\u{1F1FF}]/gu) ?? []).length % 2, 0, flags);
+  const family = await alertMessageText(reader, `<p>${chips} ${'👨‍👩‍👧'.repeat(20)}</p>`, label('Ann'));
+  assert.match(family.replace(/…$/, '').split(' ').at(-1)!, /^(?:👨‍👩‍👧)*$/u, family);
+  const keycaps = await alertMessageText(reader, `<p>${chips} x${'1️⃣'.repeat(60)}</p>`, label('Ann'));
+  assert.match(keycaps.replace(/…$/, '').split(' ').at(-1)!, /^x(?:1️⃣)*$/u, keycaps);
+});
+
 test('alert text names every mention for its reader and is cut as shown: never a bare "@", half a name, or text read as HTML twice', async () => {
   const id = '3f2a9c1e-0000-4000-8000-000000000001';
   const token = `[[deft:person:${id}]]`;
