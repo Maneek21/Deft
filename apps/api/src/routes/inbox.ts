@@ -6,7 +6,7 @@ import { eq, and, desc, sql, lt, inArray, or } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
-import { mentionPreviewTexts } from '../lib/mention-preview-text.js';
+import { mentionPreviewTexts, notificationBodyShape } from '../lib/mention-preview-text.js';
 import {
   notifications,
   spaces,
@@ -366,7 +366,9 @@ inboxRoutes.get('/', async (c) => {
     const visibleItems = items.filter((item) => item.source !== 'notification' || stillVisible.has(item.id.slice('notif:'.length)));
     // A mention stored as `[[deft:kind:id]]` in a notification's body or a DM's
     // last message is shown as the name this reader may be told, or its kind.
-    const bodies = await mentionPreviewTexts({ orgId: user.org_id, userId: user.id }, visibleItems.map((item) => item.body));
+    // A notification's body is HTML (a mention's at most 200 characters as shown); a DM's preview is as before.
+    const bodies = await mentionPreviewTexts({ orgId: user.org_id, userId: user.id }, visibleItems.map((item) => item.body), undefined,
+      visibleItems.map((item) => (item.source === 'notification' ? notificationBodyShape(item.kind === 'mention') : undefined)));
 
     return c.json({
       items: visibleItems.map((item, at) => {

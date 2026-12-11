@@ -115,7 +115,7 @@ test('every reader names mentions into the body as HTML, and the body is at most
   const named = (label: string) => (async (_reader: unknown, refs: Array<{ resource_type: string; resource_id: string }>) =>
     refs.map(ref => ({ ref, state: 'available' as const, label }))) as never;
   const shown = async (content: string, label: string) => {
-    const [row] = await withMentionNames([{ org_id: 'org-test', user_id: 'user-test', body: storedMessagePreview(content) }], named(label));
+    const [row] = await withMentionNames([{ org_id: 'org-test', user_id: 'user-test', type: 'mention', body: storedMessagePreview(content) }], named(label));
     return htmlToText(row!.body ?? '');
   };
   assert.equal(await shown(`<p>${chip(ids[0]!)} ${TYPED_HTML}</p>`, '<Sam>'), `@<Sam> ${TYPED}`, 'a name and the text each read once');
