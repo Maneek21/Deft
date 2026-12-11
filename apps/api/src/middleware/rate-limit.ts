@@ -147,7 +147,8 @@ function withAuditBypass(limiter: MiddlewareHandler): MiddlewareHandler {
   };
 }
 
-// Per-IP for unauthenticated routes (login, signup, forgot-password).
+// Per-IP for unauthenticated routes (signup, logout, forgot-password,
+// reset-password, app-developer). Refresh has its own per-session limiter.
 // 10 requests / minute is enough for a human and brutal on a brute-forcer.
 export const authLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,
@@ -412,6 +413,84 @@ export function createIcsFeedRateLimiter(options: IcsFeedRateLimiterOptions = {}
 }
 
 export const icsFeedLimiter = createIcsFeedRateLimiter();
+
+export interface AuthRefreshRateLimits {
+  sessionPerMinute: number;
+  ipPerMinute: number;
+}
+
+// POST /api/auth/refresh is limited per signed-in session, not per address:
+// a whole office behind one address opens Deft at the same time after its
+// access tokens expire, and every browser refreshes once (the web client
+// keeps one refresh in flight per browser). 10 a minute per session is far
+// above that. The address ceiling only stops abuse: 300 a minute (5 a second)
+// lets about 300 people behind one address all refresh in the same minute,
+// while each refresh with a token that does not verify costs only a signature
+// check, and a valid token is still held to its own session's budget.
+export function resolveAuthRefreshRateLimits(
+  source: Record<string, string | undefined> = process.env,
+): AuthRefreshRateLimits {
+  const prod = source.NODE_ENV === 'production';
+  return {
+    sessionPerMinute: positiveIntFrom(source, 'DEFT_AUTH_REFRESH_SESSION_RATE_LIMIT_PER_MINUTE', prod ? 10 : 100),
+    ipPerMinute: positiveIntFrom(source, 'DEFT_AUTH_REFRESH_IP_RATE_LIMIT_PER_MINUTE', prod ? 300 : 3000),
+  };
+}
+
+export interface AuthRefreshRateLimiterOptions {
+  sessionLimit?: number;
+  ipLimit?: number;
+  windowMs?: number;
+  maxBuckets?: number;
+  now?: () => number;
+  resolveIp?: (c: Context) => string | Promise<string>;
+  /** The bucket maps; keys are hashed session ids and client-address keys. */
+  stores?: { session: Map<string, FixedWindowBucket>; ip: Map<string, FixedWindowBucket> };
+}
+
+function authRefreshLimitResponse(c: Context, remainingMs: number): Response {
+  c.header('Retry-After', String(Math.max(1, Math.ceil(remainingMs / 1000))));
+  return c.json({ error: 'Too many requests. Try again shortly.', code: 'RATE_LIMITED' }, 429);
+}
+
+export function createAuthRefreshRateLimiter(options: AuthRefreshRateLimiterOptions = {}): MiddlewareHandler {
+  const defaults = resolveAuthRefreshRateLimits();
+  const sessionLimit = resolvePositiveOption(options.sessionLimit, defaults.sessionPerMinute);
+  const ipLimit = resolvePositiveOption(options.ipLimit, defaults.ipPerMinute);
+  const windowMs = resolvePositiveOption(options.windowMs, 60 * 1000);
+  const maxBuckets = resolvePositiveOption(options.maxBuckets, 10_000);
+  const now = options.now ?? Date.now;
+  const resolveIp = options.resolveIp ?? createRateLimitClientKey();
+  const bySession = options.stores?.session ?? new Map<string, FixedWindowBucket>();
+  const byIp = options.stores?.ip ?? new Map<string, FixedWindowBucket>();
+
+  return async (c, next) => {
+    if (shouldBypassRateLimitForAudit(c)) {
+      await next();
+      return;
+    }
+    const currentNow = now();
+    const ipBucket = incrementFixedWindowBucket(byIp, `ip:${await resolveIp(c)}`, currentNow, windowMs, maxBuckets);
+    if (ipBucket.count > ipLimit) {
+      return authRefreshLimitResponse(c, ipBucket.windowStart + windowMs - currentNow);
+    }
+    // The route reads the same parsed body afterwards (Hono caches it).
+    const body = await c.req.json().catch(() => null) as { refreshToken?: unknown } | null;
+    // Loaded on first use: it reads the signing secret (lib/env.ts), which
+    // importing this module must not require.
+    const { refreshSessionRateLimitKey } = await import('../lib/refresh-session-key.js');
+    const sessionKey = refreshSessionRateLimitKey(body?.refreshToken);
+    if (sessionKey) {
+      const sessionBucket = incrementFixedWindowBucket(bySession, sessionKey, currentNow, windowMs, maxBuckets);
+      if (sessionBucket.count > sessionLimit) {
+        return authRefreshLimitResponse(c, sessionBucket.windowStart + windowMs - currentNow);
+      }
+    }
+    await next();
+  };
+}
+
+export const authRefreshLimiter = createAuthRefreshRateLimiter();
 
 const oauthLimitResponse = (c: Context) => c.json({
   error: 'temporarily_unavailable',

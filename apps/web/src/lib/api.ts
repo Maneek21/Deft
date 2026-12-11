@@ -23,6 +23,7 @@ function sendToLoginAfterExpiry() {
 // A burst of concurrent 401 responses must only trigger ONE refresh call.
 // Subsequent callers await the same in-flight promise and share the result.
 let _refreshPromise: Promise<string | null> | null = null;
+const RATE_LIMITED = Symbol('refresh-rate-limited');
 
 /** The server could not establish session status; this is not a logout. */
 export class SessionRefreshUnavailableError extends Error {
@@ -31,6 +32,50 @@ export class SessionRefreshUnavailableError extends Error {
     this.name = 'SessionRefreshUnavailableError';
   }
 }
+
+/**
+ * The server asked this browser to wait before refreshing again (429). Still a
+ * SessionRefreshUnavailableError, so every caller keeps the login and tries
+ * later; `retryAfterMs` says when the next refresh may be sent.
+ */
+export class SessionRefreshRateLimitedError extends SessionRefreshUnavailableError {
+  readonly retryAfterMs: number;
+  constructor(retryAfterMs: number) {
+    super();
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+export const REFRESH_BACKOFF_CAP_MS = 30_000;
+/** Refresh requests one refreshAccessToken call sends while answered 429. */
+const REFRESH_RATE_LIMIT_TRIES = 4;
+// After a 429 no refresh is sent before this time, by any caller in this tab.
+let refreshNotBefore = 0;
+let refreshRateLimitStreak = 0;
+
+/** A Retry-After header (seconds or an HTTP date) in milliseconds; 0 when absent or unreadable. */
+export function parseRetryAfterMs(header: string | null, now = Date.now()): number {
+  const value = header?.trim();
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - now) : 0;
+}
+
+/**
+ * How long to wait before the next refresh after `attempt` earlier 429s:
+ * exponential from 1 s with jitter (half to all of it), never sooner than
+ * Retry-After (plus up to a second of spread), never longer than 30 s.
+ */
+export function refreshBackoffDelayMs(attempt: number, retryAfterMs: number, random: () => number = Math.random): number {
+  const r = Math.min(1, Math.max(0, random()));
+  const exponential = Math.min(REFRESH_BACKOFF_CAP_MS, 1000 * 2 ** Math.max(0, attempt));
+  const jittered = exponential * (0.5 + 0.5 * r);
+  const floor = retryAfterMs > 0 ? Math.min(retryAfterMs, REFRESH_BACKOFF_CAP_MS) + r * 1000 : 0;
+  return Math.round(Math.min(REFRESH_BACKOFF_CAP_MS, Math.max(floor, jittered)));
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function webSessionIdentity(token: string | null): string | null {
   if (!token) return null;
@@ -67,6 +112,8 @@ function hasWebSessionChanged(
  * Returns the new access token, or null for missing/denied authority.
  * Throws SessionRefreshUnavailableError for unavailable transport or an
  * unconfirmed response. Callers must not turn that uncertainty into logout.
+ * A 429 is waited out (Retry-After, jittered exponential back-off) before
+ * SessionRefreshRateLimitedError is thrown.
  *
  * Exported so socket.ts can import it directly without coupling to the class.
  */
@@ -76,6 +123,17 @@ export async function refreshAccessToken(): Promise<string | null> {
       ? localStorage.getItem('deft-refresh-token')
       : null;
   const rotate = async () => {
+    for (let tries = 1; ; tries++) {
+      const wait = refreshNotBefore - Date.now();
+      if (wait > 0) await sleep(wait);
+      const outcome = await rotateOnce();
+      if (outcome !== RATE_LIMITED) return outcome;
+      if (tries >= REFRESH_RATE_LIMIT_TRIES) {
+        throw new SessionRefreshRateLimitedError(Math.max(0, refreshNotBefore - Date.now()));
+      }
+    }
+  };
+  const rotateOnce = async (): Promise<string | null | typeof RATE_LIMITED> => {
     const refresh = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : null;
     if (!refresh) return null;
     // Another tab may have rotated while this caller waited for the lock.
@@ -91,6 +149,15 @@ export async function refreshAccessToken(): Promise<string | null> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refreshToken: refresh }),
       });
+      if (r.status === 429) {
+        // Busy, not unreachable: wait as asked, longer each time, then try again.
+        const delay = refreshBackoffDelayMs(refreshRateLimitStreak, parseRetryAfterMs(r.headers.get('Retry-After')));
+        refreshRateLimitStreak += 1;
+        refreshNotBefore = Date.now() + delay;
+        return RATE_LIMITED;
+      }
+      refreshRateLimitStreak = 0;
+      refreshNotBefore = 0;
       if (r.status === 401 || r.status === 403) return null;
       if (!r.ok) throw new SessionRefreshUnavailableError();
       const j = await r.json();

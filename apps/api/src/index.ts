@@ -137,6 +137,7 @@ import { PAUSED_ERROR, isPausedStart, isRefusedWhilePaused } from './lib/paused-
 import { getSchemaApplied } from './lib/schema-applied.js';
 import {
   authLimiter,
+  authRefreshLimiter,
   inviteLimiter,
   appRuntimeLimiter,
   loginIpLimiter,
@@ -208,7 +209,9 @@ app.route('/oauth', oauthPublicRoutes);
 // attempts makes a valid session look expired after a short local demo sweep.
 app.use('/api/auth/login', loginIpLimiter);
 app.use('/api/auth/signup', authLimiter);
-app.use('/api/auth/refresh', authLimiter);
+// Refresh is limited per session with a broad address ceiling, so a whole
+// office behind one address can refresh at once (middleware/rate-limit.ts).
+app.use('/api/auth/refresh', authRefreshLimiter);
 app.use('/api/auth/logout', authLimiter);
 app.use('/api/auth/forgot-password', authLimiter);
 app.use('/api/auth/reset-password', authLimiter);
