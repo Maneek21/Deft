@@ -419,8 +419,10 @@ test('metadata is { document_id } only; title and body are the same as an unanch
   assert.ok(a && b);
   assert.equal(a.link, anchored(withAnchor, 'p-twin'));
   assert.equal(b.link, plainLink(withoutAnchor));
-  assert.deepEqual(a.metadata, { document_id: withAnchor });
-  assert.deepEqual(b.metadata, { document_id: withoutAnchor });
+  // delivery_policy is the notification layer's own record, on every notice; the mention adds only document_id.
+  const own = ({ delivery_policy: _policy, ...rest }: Record<string, unknown>) => rest;
+  assert.deepEqual(own(a.metadata), { document_id: withAnchor });
+  assert.deepEqual(own(b.metadata), { document_id: withoutAnchor });
   assert.equal(a.title, b.title, 'the title does not change with an anchor');
   assert.equal(a.body, b.body, 'the body does not change with an anchor');
   for (const word of ['Confidential', 'Zebra', 'Quartz']) {

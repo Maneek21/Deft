@@ -293,9 +293,10 @@ test('a document mention links to the block that holds the tag, not the top of t
   assert.deepEqual(await linkFor(member2), [`/d/${anchored}?block=p-member2`]);
   assert.deepEqual(await linkFor(admin), [`/d/${anchored}?block=p-admin`]);
   assert.deepEqual(await linkFor(owner), [`/d/${anchored}?block=l-owner`]);
-  // The metadata still names the document only.
+  // The metadata still names the document only (delivery_policy is the notification layer's own record).
   const [row] = await toldAbout(member2, anchored);
-  assert.deepEqual(row.metadata, { document_id: anchored });
+  const { delivery_policy: _policy, ...mentionMetadata } = row.metadata;
+  assert.deepEqual(mentionMetadata, { document_id: anchored });
 
   // A tag in a block with no usable id (or none at all) links to the top, as before.
   const plain = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Plain plan' });
