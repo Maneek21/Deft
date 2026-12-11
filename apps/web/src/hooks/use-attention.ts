@@ -126,7 +126,8 @@ export function useAttention(options: {
     if (!sessionCacheScope || getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
     const response = await api.post(`/api/attention/${id}/${action}`, body);
     if (getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
-    // The item is gone, or no longer the reader's (its source deleted or access lost): refresh so its row leaves, quietly.
+    // 404: the item is gone, no longer the reader's (its source deleted or access lost), or already past
+    // this state (another tab, or it expired): refresh so the row shows what is true, quietly.
     if (response.status === 404) {
       await mutate();
       if (getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
@@ -156,6 +157,12 @@ export function useAttention(options: {
     if (!sessionCacheScope || getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
     const response = await api.post(`/api/attention/${id}/feedback`, { feedback: value });
     if (getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
+    // 404: the item is gone or no longer the reader's, as for a state change above: refresh, quietly.
+    if (response.status === 404) {
+      await mutate();
+      if (getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
+      return;
+    }
     if (!response.ok) throw new Error('Could not save attention feedback');
     await mutate();
     if (getActiveSessionCacheScope() !== sessionCacheScope) throw new Error('Attention access changed.');
