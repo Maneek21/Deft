@@ -70,7 +70,7 @@ async function keywordAlerts(id: string, user: string) {
   return (await told(id)).filter(row => row.user_id === user && row.metadata.keyword_alert === true);
 }
 
-let ana = '', ben = '', cara = '', dan = '', eve = '', finn = '', gus = '', hal = '';
+let ana = '', ben = '', cara = '', dan = '', eve = '', finn = '', gus = '', hal = '', ivy = '';
 let launchRoom = '';
 
 before(async () => {
@@ -87,7 +87,8 @@ before(async () => {
   finn = await person('Finn Example', ['launch']);
   gus = await person('Gus Example', ['launch']);
   hal = await person('Hal Example', ['Launch'], { legacyOnly: true });
-  launchRoom = await room('launch-room', [ana, ben, cara, dan, finn, gus, hal]);
+  ivy = await person('Ivy Example', ['Gus']);
+  launchRoom = await room('launch-room', [ana, ben, cara, dan, finn, gus, hal, ivy]);
   await q('UPDATE space_members SET is_muted=true WHERE space_id=$1 AND user_id=$2', [launchRoom, cara]);
   await q("UPDATE space_members SET notification_level='mentions' WHERE space_id=$1 AND user_id=$2", [launchRoom, finn]);
   routes = (await import('../src/routes/messages.js')).messageRoutes;
@@ -209,4 +210,51 @@ test('a thread reply alerts too, and the parent\'s author keeps only their reply
   const forBen = (await told(answer)).filter(row => row.user_id === ben);
   assert.equal(forBen.length, 1, 'one notice');
   assert.equal(forBen[0]!.metadata.keyword_alert, undefined, 'the reply notice');
+});
+
+test('a name in a mention is not a keyword: only words someone wrote count', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  for (const tagged of [
+    `<@${gus}|Gus Example> can you check?`,
+    `<p><span data-mention-uuid="${gus}">@Gus Example</span> can you check?</p>`,
+    `<p><span data-deft-ref-kind="person" data-deft-ref-id="${gus}">@Person</span> can you check?</p>`,
+  ]) {
+    assert.equal((await keywordAlerts(await post(ana, launchRoom, tagged), ivy)).length, 0, tagged);
+  }
+  assert.equal((await keywordAlerts(await post(ana, launchRoom, 'ask Gus about it'), ivy)).length, 1, 'the word itself still counts');
+});
+
+test('someone in the thread gets the keyword alert alone, not a thread notice too', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const parent = await post(ana, launchRoom, 'Plan B');
+  await post(ben, launchRoom, 'following along', parent);
+  const answer = await post(ana, launchRoom, 'launch moves to Tuesday', parent);
+  const forBen = (await told(answer)).filter(row => row.user_id === ben);
+  assert.equal(forBen.length, 1, JSON.stringify(forBen.map(row => row.metadata)));
+  assert.equal(forBen[0]!.metadata.keyword_alert, true);
+});
+
+test('nobody is told who has left, is switched off, or cleared their keywords', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await q('UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=$2', [org, gus]);
+  try {
+    assert.equal((await keywordAlerts(await post(ana, launchRoom, 'launch at noon'), gus)).length, 0, 'not a deactivated member');
+  } finally { await q('UPDATE org_members SET is_active=true WHERE org_id=$1 AND user_id=$2', [org, gus]); }
+  await q(`UPDATE users SET notification_preferences = notification_preferences || '{"channels":{"chat":false}}'::jsonb WHERE id=$1`, [gus]);
+  try {
+    assert.equal((await keywordAlerts(await post(ana, launchRoom, 'launch at one'), gus)).length, 0, 'not with chat alerts off');
+  } finally { await q("UPDATE users SET notification_preferences = notification_preferences - 'channels' WHERE id=$1", [gus]); }
+  await q(`UPDATE users SET notification_preferences = '{"keywords":[]}'::jsonb WHERE id=$1`, [hal]);
+  try {
+    assert.equal((await keywordAlerts(await post(ana, launchRoom, 'launch at two'), hal)).length, 0, 'an emptied list overrides the older field');
+  } finally { await q("UPDATE users SET notification_preferences = '{}'::jsonb WHERE id=$1", [hal]); }
+});
+
+test('words in scripts with vowel signs, and accents however they are typed', async () => {
+  const { matchedKeyword } = await import('../src/lib/keyword-alerts.js');
+  assert.equal(matchedKeyword('किताब पढ़ो', ['क']), null, 'a letter is not a word inside a longer one');
+  assert.equal(matchedKeyword('किताब पढ़ो', ['पढ़']), null);
+  assert.equal(matchedKeyword('मेरी किताब यहाँ है', ['किताब']), 'किताब');
+  assert.equal(matchedKeyword('meet at the café', ['café']), 'café', 'a composed keyword, decomposed text');
+  assert.equal(matchedKeyword('meet at the café', ['café']), 'café', 'and the other way');
 });
