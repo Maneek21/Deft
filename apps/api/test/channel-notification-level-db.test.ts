@@ -125,9 +125,9 @@ test('Mentions only: a normal post tells nobody on it; a direct mention still re
   assert.deepEqual(await told(direct), ['Max'], 'the mention replaces her ordinary notice');
 });
 
-test('Mentions only: @all, its token and @channel tell everyone not muted or on Do Not Disturb', async (t) => {
+test('Mentions only: @all, its token and @channel tell everyone not muted, Do Not Disturb included', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  const everyone = ['Gwen', 'Ivy', 'Max', 'Mia', 'Oli'];
+  const everyone = ['Dana', 'Gwen', 'Ivy', 'Max', 'Mia', 'Oli'];
   assert.deepEqual(await told(await post('Owen', '@all fire drill at 3')), everyone);
   assert.deepEqual(await told(await post('Owen', '<@all|all> standup moved to 10')), everyone);
   assert.deepEqual(await told(await post('Owen', '<p>Ping <@channel|channel></p>')), everyone);
@@ -248,14 +248,14 @@ test('an @all notice is a mention: it lands in Needs you, and a person also ment
   const notices = async (messageId: string) => (await client!.query(
     `SELECT * FROM notifications WHERE org_id=$1 AND (metadata->>'message_id'=$2 OR link LIKE $3)`, [orgId, messageId, `%${messageId}%`])).rows;
   const drill = await notices(await post('Owen', '@all fire drill at 3'));
-  assert.deepEqual(drill.map((row) => row.type), ['mention', 'mention', 'mention', 'mention', 'mention']);
+  assert.deepEqual(drill.map((row) => row.type), ['mention', 'mention', 'mention', 'mention', 'mention', 'mention']);
   for (const row of drill) assert.equal(notificationToAttentionDraft(row as any).lane, 'needs_you', row.user_id);
   const lunch = await notices(await post('Owen', 'Lunch is in the kitchen.'));
   assert.deepEqual(lunch.map((row) => row.type), ['message'], 'an ordinary post is still a message notice');
   assert.equal(notificationToAttentionDraft(lunch[0] as any).lane, 'updates');
   const both = await notices(await post('Owen', `<@${ids.Mia}|Mia> and @all, please read`));
   assert.deepEqual(both.filter((row) => row.user_id === ids.Mia).map((row) => row.type), ['mention'], 'one notice for Mia');
-  assert.equal(both.length, 5);
+  assert.equal(both.length, 6);
 });
 
 /** Runs `fn` while `name` watches the keyword "drill", then restores their saved preferences. */
@@ -289,7 +289,8 @@ test('an @all that matches a keyword: the watcher gets one notice, the keyword a
 
 test('on Do Not Disturb, an @all that matches a keyword still leaves one Inbox item, the keyword alert', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  // Dana is on Do Not Disturb and on Mentions only: the @all notice alone would not reach her.
+  // Dana is on Do Not Disturb and on Mentions only: the @all alone reaches her Inbox too; with the keyword she
+  // still gets one notice, the keyword alert.
   await watchingDrill('Dana', async () => {
     const rows = await noticesFor('Dana', await post('Owen', '@all drill practice at 5'));
     assert.equal(rows.length, 1, 'exactly one Inbox item for Dana');

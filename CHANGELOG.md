@@ -21,6 +21,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - While you're on Do Not Disturb, browser alerts aren't sent, reminders and approvals included; the item is in your Inbox. Only urgent alerts still come through. An alert not sent during Do Not Disturb isn't sent afterwards (#855).
 - With native mentions on (`DEFT_NATIVE_MENTIONS_ENABLED`), a tag (@mention) of you now always reaches your Inbox, even on Do Not Disturb or in a muted room or one set to Nothing. A mention in a document or a document comment now sends a browser alert too, without the document's text. Mentions in a room you're not in, or a document you can't open, still tell you nothing (#855).
 - Keyword alerts work: a new message in a channel you're in that uses one of the words or phrases saved in Settings → Profile alerts you. A muted channel stays silent, and on Do Not Disturb it reaches your Inbox but sends no browser alert. A tag (a mention, a group's @handle, @here) is not a keyword. Scheduled, forwarded and voice-clip messages, and messages sent by agents or through Deft's MCP tools, don't trigger keyword alerts yet, and editing a message doesn't alert again (#851).
+- An @all, @here or @channel that reaches you now reaches your Inbox even on Do Not Disturb, like a tag; only the browser alert is held. A muted channel, or one set to Nothing, still hears no @all, and someone whose keyword the message uses still gets the keyword alert alone (#PR).
 
 ## [0.3.0-preview.167] — 2026-12-10 (prerelease)
 

@@ -107,10 +107,10 @@ test('the spaces list carries each person\'s own level', async (t) => {
   assert.equal((await mine('Mo')).is_muted, true);
 });
 
-test('Mentions only: a normal post tells nobody on it, @all tells everyone not muted or on Do Not Disturb', async (t) => {
+test('Mentions only: a normal post tells nobody on it, @all tells everyone not muted, Do Not Disturb included', async (t) => {
   if (unavailable) return t.skip(unavailable);
   assert.deepEqual(await told(await post('Owen', 'Lunch is in the kitchen.')), ['Max']);
-  const everyone = ['Gwen', 'Ivy', 'Max', 'Mia', 'Oli'];
+  const everyone = ['Dana', 'Gwen', 'Ivy', 'Max', 'Mia', 'Oli'];
   assert.deepEqual(await told(await post('Owen', '@all fire drill at 3')), everyone);
   assert.deepEqual(await told(await post('Owen', '<@all|all> standup moved to 10')), everyone);
   assert.deepEqual(await told(await post('Owen', '<p>Ping <@channel|channel></p>')), everyone);
@@ -158,7 +158,7 @@ test('inactive space member is not promoted by @all', async (t) => {
   if (unavailable) return t.skip(unavailable);
   await client!.query('UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=$2', [orgId, ids.Mia]);
   try {
-    assert.deepEqual(await told(await post('Owen', '@all active humans only')), ['Gwen', 'Ivy', 'Max', 'Oli']);
+    assert.deepEqual(await told(await post('Owen', '@all active humans only')), ['Dana', 'Gwen', 'Ivy', 'Max', 'Oli']);
   } finally {
     await client!.query('UPDATE org_members SET is_active=true WHERE org_id=$1 AND user_id=$2', [orgId, ids.Mia]);
   }
@@ -235,11 +235,11 @@ for (const [label, content] of [
   });
 }
 
-test('DM broadcasts honor mentions-only, mute and DND preferences', async (t) => {
+test('DM broadcasts honor mentions-only and mute; Do Not Disturb keeps the Inbox item', async (t) => {
   if (unavailable) return t.skip(unavailable);
   await client!.query('UPDATE spaces SET type=$2 WHERE id=$1', [space, 'group_dm']);
   try {
-    assert.deepEqual(await told(await post('Owen', '@all DM ping')), ['Gwen', 'Ivy', 'Max', 'Mia', 'Oli']);
+    assert.deepEqual(await told(await post('Owen', '@all DM ping')), ['Dana', 'Gwen', 'Ivy', 'Max', 'Mia', 'Oli']);
   } finally {
     await client!.query('UPDATE spaces SET type=$2 WHERE id=$1', [space, 'public']);
   }
@@ -247,7 +247,7 @@ test('DM broadcasts honor mentions-only, mute and DND preferences', async (t) =>
 
 test('mixed @here and @channel reaches offline members once', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  assert.deepEqual(await told(await post('Owen', '@here @channel @ALL')), ['Gwen', 'Ivy', 'Max', 'Mia', 'Oli']);
+  assert.deepEqual(await told(await post('Owen', '@here @channel @ALL')), ['Dana', 'Gwen', 'Ivy', 'Max', 'Mia', 'Oli']);
 });
 
 test('cross-org broadcaster cannot promote anyone in this space', async (t) => {

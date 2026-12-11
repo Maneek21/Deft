@@ -122,7 +122,7 @@ for (const [label, content] of [
 test('R1/R4 HTTP: a commented code opener does not suppress the real broadcast after it', async t => {
   if (unavailable) return t.skip(unavailable);
   assert.deepEqual(await told(await post('Fenn', '<!-- <pre> -->\n@all')),
-    ['Gali', 'Iro', 'Luma', 'Oro', 'Vero']);
+    ['Dova', 'Gali', 'Iro', 'Luma', 'Oro', 'Vero']);
 });
 
 for (const [label, chip] of [
@@ -152,7 +152,7 @@ test('R4/R5 HTTP: ordinary group plus direct person plus broadcast deduplicates 
         [randomUUID(), groupId, ids[name]]);
     }
     const id = await post('Fenn', `@copper-crew <@${ids.Luma}|Luma> @channel @all`);
-    assert.deepEqual(await told(id), ['Gali', 'Iro', 'Luma', 'Oro', 'Vero']);
+    assert.deepEqual(await told(id), ['Dova', 'Gali', 'Iro', 'Luma', 'Oro', 'Vero']);
     const rows = await notices(id);
     assert.equal(rows.length, new Set(rows.map(row => row.user_id)).size, 'one notice per recipient');
     assert.equal(rows.find(row => row.user_id === ids.Iro)?.type, 'mention', 'ordinary group resolution survives');

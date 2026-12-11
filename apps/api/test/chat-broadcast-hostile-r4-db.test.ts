@@ -111,9 +111,9 @@ for (const content of ['@all', '@channel', '<!-- <pre> --> @all']) {
   test(`R4 HTTP broadcast type and dedup: ${JSON.stringify(content)}`, async t => {
     if (unavailable) return t.skip(unavailable);
     const id = await post('Fenn', `<@${ids.Luma}|Luma> ${content}`);
-    assert.deepEqual(await told(id), ['Gali', 'Iro', 'Luma', 'Oro', 'Vero']);
+    assert.deepEqual(await told(id), ['Dova', 'Gali', 'Iro', 'Luma', 'Oro', 'Vero']);
     const rows = await notices(id);
-    assert.equal(rows.length, 5);
+    assert.equal(rows.length, 6);
     assert.equal(rows.filter(row => row.user_id === ids.Luma).length, 1);
     assert.ok(rows.every(row => row.type === 'mention'), JSON.stringify(rows));
   });
@@ -131,7 +131,7 @@ for (const input of [
   test(`R4 HTTP outside broadcast survives hidden delimiters: ${JSON.stringify(input)}`, async t => {
     if (unavailable) return t.skip(unavailable);
     const id = await post('Fenn', input);
-    assert.deepEqual(await told(id), ['Gali', 'Iro', 'Luma', 'Oro', 'Vero']);
+    assert.deepEqual(await told(id), ['Dova', 'Gali', 'Iro', 'Luma', 'Oro', 'Vero']);
     assert.ok((await notices(id)).every(row => row.type === 'mention'));
   });
 }

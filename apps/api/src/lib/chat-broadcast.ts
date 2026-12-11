@@ -9,7 +9,9 @@ import { getUserStatus } from '../socket.js';
  * channel set to "Mentions only". Only an active full human member can
  * broadcast: a guest's or an agent's @all is plain text. @all reaches every
  * active human member of the space; @here only those online right now, not
- * idle or offline. Mute and Do Not Disturb still apply when the notice is made.
+ * idle or offline. A muted room, or one set to "nothing", still hears nothing;
+ * on Do Not Disturb the notice and Inbox item are made and only the browser
+ * alert is held, as for any tag (do-not-disturb.ts).
  */
 export async function broadcastMentionRecipients(
   orgId: string, spaceId: string, senderId: string, content: string,
