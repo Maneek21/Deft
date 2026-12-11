@@ -94,6 +94,16 @@ describe('CSV import with formulas and a header row', () => {
     assert.equal(shown(snap, 0, 3), '#REF!');
   });
 
+  it('turns a range with an end past the last row into #REF!, not #PARSE!', () => {
+    const snap = importCsv('V,Past,Header and past\r\n1,=SUM(A2:A100),=SUM(A1:A9)\r\n2,=SUM(A100:A2),=SUM(A9:A1)\r\n', true);
+    for (const row of [0, 1]) {
+      for (const col of [1, 2]) {
+        assert.equal(raw(snap, row, col), '=SUM(#REF!)');
+        assert.equal(shown(snap, row, col), '#REF!');
+      }
+    }
+  });
+
   it('still reports a real cycle in the file as #CYCLE!', () => {
     const self = importCsv('V\r\n=A2+1\r\n', true);
     assert.equal(raw(self, 0, 0), `=${ref(self, 0, 0)}+1`);
@@ -119,6 +129,14 @@ describe('CSV import with formulas and no header row', () => {
     const snap = importCsv('1,=$A$1+A2\r\n2,=SUM(A2:A1)+A9\r\n', false);
     assert.equal(raw(snap, 0, 1), a1ToCanonical('=$A$1+A2', snap.rows, snap.cols));
     assert.equal(raw(snap, 1, 1), a1ToCanonical('=SUM(A2:A1)+A9', snap.rows, snap.cols));
+  });
+
+  it('turns a range with an end past the last row into #REF!, not #PARSE!', () => {
+    const snap = importCsv('1,=SUM(A1:A9)\r\n2,=SUM(A9:A1)\r\n', false);
+    assert.equal(raw(snap, 0, 1), '=SUM(#REF!)');
+    assert.equal(raw(snap, 1, 1), '=SUM(#REF!)');
+    assert.equal(shown(snap, 0, 1), '#REF!');
+    assert.equal(shown(snap, 1, 1), '#REF!');
   });
 
   it('reports a self-reference as #CYCLE!', () => {

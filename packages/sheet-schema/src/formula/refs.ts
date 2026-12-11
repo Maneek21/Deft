@@ -58,9 +58,12 @@ export function a1ToCanonical(formula: string, rows: readonly string[], cols: re
  * - A range with one end in the header rows starts at the first data row
  *   instead, as when a row at the end of a range is deleted.
  * - A range with both ends in the header rows becomes `#REF!`.
- * - A reference past the last row becomes `#REF!`, as in `a1ToCanonical`.
+ * - A reference past the last row or column becomes `#REF!`, and so does a
+ *   whole range with an end there. (`a1ToCanonical`, used for typed formulas,
+ *   writes `#REF!` for that end alone, which the parser then reads as `#PARSE!`.)
  *
- * With `headerRows` 0 this is `a1ToCanonical`.
+ * With `headerRows` 0, a range with an end off the sheet is the only
+ * difference from `a1ToCanonical`.
  */
 export function a1ToCanonicalBelowHeader(
   formula: string,
@@ -68,7 +71,6 @@ export function a1ToCanonicalBelowHeader(
   cols: readonly string[],
   headerRows: number,
 ): string {
-  if (headerRows <= 0) return a1ToCanonical(formula, rows, cols);
   if (!formula.startsWith('=')) return formula;
   let tokens;
   try {
@@ -77,12 +79,13 @@ export function a1ToCanonicalBelowHeader(
     return formula;
   }
 
-  const fileRows = rows.length + headerRows;
+  const skipped = Math.max(0, headerRows);
+  const fileRows = rows.length + skipped;
   /** One end of a reference: `null` when it is off the sheet, `header: true` when it is a header row. */
   const locate = (text: string) => {
     const parsed = parseA1Ref(text, fileRows, cols.length);
     if (!parsed || !cols[parsed.colIndex]) return null;
-    return { ...parsed, header: parsed.rowIndex < headerRows, rowIndex: parsed.rowIndex - headerRows };
+    return { ...parsed, header: parsed.rowIndex < skipped, rowIndex: parsed.rowIndex - skipped };
   };
   const stable = (ref: NonNullable<ReturnType<typeof locate>>, rowIndex: number) => {
     const rowId = rows[rowIndex];
@@ -101,11 +104,11 @@ export function a1ToCanonicalBelowHeader(
       const end = locate(endTok.text);
       t += 2;
       out += formula.slice(cursor, tok.start);
-      if (start?.header && end?.header) {
+      if (!start || !end || (start.header && end.header)) {
         out += '#REF!';
       } else {
-        const startText = start ? stable(start, start.header ? 0 : start.rowIndex) : '#REF!';
-        const endText = end ? stable(end, end.header ? 0 : end.rowIndex) : '#REF!';
+        const startText = stable(start, start.header ? 0 : start.rowIndex);
+        const endText = stable(end, end.header ? 0 : end.rowIndex);
         out += `${startText}${formula.slice(tok.end, endTok.start)}${endText}`;
       }
       cursor = endTok.end;
