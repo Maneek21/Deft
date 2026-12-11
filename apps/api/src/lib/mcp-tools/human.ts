@@ -12,6 +12,7 @@ import { accessLossInTx, finishAccessLoss } from '../document-access-change.js';
 import { emitDocumentAccessChanged } from '../document-access-events.js';
 import { withoutUnverifiableReplyText } from '../reply-notification-text.js';
 import { withoutHiddenRequesters } from '../access-request-notice-people.js';
+import { withMentionNames } from '../mention-preview-text.js';
 import {
   agentActions,
   agentEmployees,
@@ -3873,7 +3874,7 @@ export async function humanInboxList(args: { unread_only?: boolean; type?: strin
     args.unread_only === false ? sql`true` : eq(notifications.is_read, false),
     args.type ? eq(notifications.type, args.type as any) : sql`true`,
   )).orderBy(desc(notifications.created_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
-  return textResult((await withoutHiddenRequesters(rows)).map(withoutUnverifiableReplyText));
+  return textResult((await withMentionNames(await withoutHiddenRequesters(rows))).map(withoutUnverifiableReplyText));
 }
 
 export async function humanInboxGet(args: { notification_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3881,7 +3882,7 @@ export async function humanInboxGet(args: { notification_id?: string }, ctx: Hum
   if (!args.notification_id) return errorResult('notification_id is required');
   const [row] = await db.select().from(notifications).where(and(eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).limit(1);
-  return row ? textResult(withoutUnverifiableReplyText((await withoutHiddenRequesters([row]))[0]!)) : errorResult('Notification not found');
+  return row ? textResult(withoutUnverifiableReplyText((await withMentionNames(await withoutHiddenRequesters([row])))[0]!)) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3898,7 +3899,7 @@ export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: Hum
     eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
   )).limit(1);
-  return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText((await withoutHiddenRequesters([row]))[0]!) }) : errorResult('Notification not found');
+  return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText((await withMentionNames(await withoutHiddenRequesters([row])))[0]!) }) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
