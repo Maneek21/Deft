@@ -17,12 +17,15 @@ const ALLOWED_HERE = new Set(['search_tasks', 'search_messages', 'remember', 'cr
 let ran: string[] = [];
 let citeReads = true;
 let rememberFails = false;
+let failTasks = false;
+let editLands = false;
 mock.module(new URL('../src/lib/agent-context.ts', import.meta.url).href, { namedExports: { buildModuleReadActor: async () => ({}),
   executeToolCall: async (name: string, _params: unknown, _org: string, _user: string, _conversation: string, _employee: unknown, _plan: unknown, audience: any) => {
     if (audience?.shared && !ALLOWED_HERE.has(name)) {
       return { result: { error: REFUSAL, code: 'SHARED_CONVERSATION_READ_UNAVAILABLE' }, citations: [], sharedConversationRefused: true };
     }
     ran.push(name);
+    if (name === 'search_tasks' && failTasks) return { result: { error: 'Database unavailable' }, citations: [] };
     if (name === 'remember') return { result: rememberFails ? { error: 'Memory is full' } : { saved: true }, citations: [] };
     if (name === 'search_messages') {
       return { result: { messages: [{ content: 'CI: build 412 passed on main' }] },
@@ -36,8 +39,10 @@ mock.module(new URL('../src/lib/agent-context.ts', import.meta.url).href, { name
 const EDIT_REFUSAL = 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.';
 const actualEdits = await import('../src/lib/agent-document-write-tools.js');
 mock.module(new URL('../src/lib/agent-document-write-tools.ts', import.meta.url).href, { namedExports: { ...actualEdits,
-  runDocumentEditCall: async () => ({ reply: { error: EDIT_REFUSAL, code: 'SHARED_CONVERSATION_READ_UNAVAILABLE' },
-    failed: true, executed: { actionId: null, success: false }, sharedConversationRefused: true }),
+  runDocumentEditCall: async () => (editLands
+    ? { reply: { landing: 'direct' }, executed: { actionId: 'action-1', success: true } }
+    : { reply: { error: EDIT_REFUSAL, code: 'SHARED_CONVERSATION_READ_UNAVAILABLE' },
+      failed: true, executed: { actionId: null, success: false }, sharedConversationRefused: true }),
 } });
 
 type Step = { tools?: string[]; text?: string };
@@ -71,8 +76,8 @@ mock.module(new URL('../src/lib/retrieve-context.ts', import.meta.url).href, { n
 const { runAgentQuery } = await import('../src/lib/agent-runner.js');
 const { SHARED_CONVERSATION_REFUSAL } = await import('../src/lib/defty-audience.js');
 
-async function ask(content: string, steps: Step[], { shared = true, cite = true, maxIterations = 4, followed = false, failRemember = false } = {}) {
-  script = steps; requests = []; ran = []; citeReads = cite; rememberFails = failRemember;
+async function ask(content: string, steps: Step[], { shared = true, cite = true, maxIterations = 4, followed = false, failRemember = false, tasksFail = false, landEdit = false } = {}) {
+  script = steps; requests = []; ran = []; citeReads = cite; rememberFails = failRemember; failTasks = tasksFail; editLands = landEdit;
   return runAgentQuery({ orgId: 'org', userId: 'owner', orgName: 'Test', conversationId: 'room',
     audience: { orgId: 'org', conversationId: 'room', askerId: 'owner', shared,
       readerIds: shared ? ['owner', 'reader'] : ['owner'], narrowReaderIds: [], agentProjectScopes: [] },
@@ -204,4 +209,22 @@ test('blind 2: a refused edit, then a refused lookup in one batch: the lookup\'s
 test('blind 3: a failed remember is not a failed lookup: a refused tool, remember fails, then words: the fixed refusal', async () => {
   const result = await ask(BLOCKERS, [{ tools: ['find_expert'] }, { tools: ['remember'] }, { text: 'Rui owns that.' }], { failRemember: true });
   assert.equal(result.text, SHARED_CONVERSATION_REFUSAL);
+});
+
+test('delta 1: a refused lookup, then an edit that went in: the model\'s words are kept', async () => {
+  const result = await ask('check my calendar and tidy the plan, just do it',
+    [{ tools: ['check_calendar'] }, { tools: ['edit_document'] }, { text: 'I tidied the plan.' }], { landEdit: true });
+  assert.equal(result.text, 'I tidied the plan.');
+  assert.equal(result.sharedConversationRefused, undefined);
+});
+
+test('delta 2: during the grounding retry the usable list leaves out remember and create_plan', async () => {
+  await ask(BLOCKERS, [{ tools: ['search_tasks'] }, { text: 'Rui can unblock it.' }, { tools: ['find_expert'] }, { text: 'Rui can unblock it.' }],
+    { tasksFail: true });
+  const refusals = requests.flatMap((_request, index) => toolResults(index))
+    .filter((block) => String(block.content).includes('SHARED_CONVERSATION_READ_UNAVAILABLE'));
+  assert.ok(refusals.length > 0, 'the refused tool came back during the retry');
+  const message = JSON.parse(refusals.at(-1)!.content).error as string;
+  assert.match(message, /\bsearch_tasks\b/);
+  assert.doesNotMatch(message, /\bremember\b|\bcreate_plan\b/);
 });
