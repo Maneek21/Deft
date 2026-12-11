@@ -102,8 +102,11 @@ export function nativeSourceAccessSql(
 }
 
 /**
- * True when the mention delivery `deliveryId` of `orgId` is to `userId` and
- * its source is one they may see (nativeSourceAccessSql).
+ * True when the mention delivery `deliveryId` of `orgId` is to `userId`, its
+ * source still mentions them (its current references, kept by the reconcile
+ * job on every edit, name them: a tag taken out takes the notice with it, and
+ * one put back brings it back; 168 M1), and its source is one they may see
+ * (nativeSourceAccessSql).
  *
  * `planOnce`, for the Inbox and notification rules, where the check sits in
  * an OR or a CASE and is never joined: the EXISTS and its source branches end
@@ -121,6 +124,7 @@ export function nativeDeliveryAccessSql(
     JOIN native_reference_states nr ON nr.id = nd.source_state_id AND nr.org_id = nd.org_id
     WHERE nd.id = ${deliveryId} AND nd.org_id = ${orgId}
       AND nd.recipient_user_id = ${userId} AND nr.is_deleted = false
+      AND nr.current_refs @> jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', nd.recipient_user_id::text))
       AND ${nativeSourceAccessSql(userId, sql`nr.source_kind`, sql`nr.source_id`, sql`nr.org_id`, { documents: false, planOnce })}${planOnce ? sql`
     OFFSET 0` : sql``}
   )`;

@@ -15,6 +15,7 @@ import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { applyAccessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { parseSharedCursor, spaceDocuments } from '../lib/chat-documents.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
+import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
 
 export const spaceRoutes = new Hono();
 
@@ -710,6 +711,8 @@ spaceRoutes.post('/:id/read', async (c) => {
           last_read_at: sql`GREATEST(COALESCE(${spaceMembers.last_read_at}, ${shownAt}), ${shownAt})`,
         })
         .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, user.id)));
+      // A mention read here is seen in the Inbox too (168 M1); never fails the read.
+      await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, spaceId });
       return c.json({ success: true });
     }
 
@@ -736,6 +739,7 @@ spaceRoutes.post('/:id/read', async (c) => {
           eq(spaceMembers.user_id, user.id),
         )
       );
+    await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, spaceId });
 
     return c.json({ success: true });
   } catch (err) {
