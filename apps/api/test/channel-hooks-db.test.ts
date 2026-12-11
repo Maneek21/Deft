@@ -445,6 +445,11 @@ test('H1-14: content over 10,000 characters after conversion is refused, never c
   const expanded = await post(hook.id, hook.token, { text: raw });
   assert.equal(expanded.status, 413, expanded.text);
   assert.equal(expanded.json.code, 'MESSAGE_TOO_LONG');
+  // More than 40,000 characters of text is refused before conversion, and
+  // the answer states that limit.
+  const heavy = await post(hook.id, hook.token, { text: 'y'.repeat(40_001) });
+  assert.equal(heavy.status, 413, heavy.text);
+  assert.deepEqual(heavy.json, { error: 'Webhook text is too long (40,000 characters max).', code: 'MESSAGE_TOO_LONG' });
   const stored = (await messagesIn(alerts)).filter((m) => (m.metadata as any)?.channel_hook?.hook_id === hook.id);
   assert.equal(stored.length, 1, 'only the 10,000-character post was stored');
   assert.equal(stored[0]!.content.length, 10_000);

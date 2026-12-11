@@ -50,20 +50,33 @@ const MARKDOWN_PUNCTUATION = /[!#$&()*+\-.<=>[\\\]^_`{|}~]/g;
  * and everything else is percent-encoded. */
 const HREF_KEEP = /^[A-Za-z0-9\-._~:/?#@!$'*+,;=%]$/;
 
+/** Any character that shows: not a format character (zero-width spaces and
+ * joiners, soft hyphens, direction marks), a space or a line break. */
+const VISIBLE = /[^\p{Cf}\p{Z}\s]/u;
+
 /** How deep a payload's nested elements are read. */
 const MAX_DEPTH = 32;
 
 /** What is left of the length the result may reach before conversion stops. */
 let budgetLeft = Infinity;
 
+/** What is left of the text readSlackPayload lets a payload hold. */
+let textLeft = Infinity;
+
+class TextTooLong extends Error {}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** A payload string with its line endings made `\n`: markdown also ends a
- * line at a bare `\r`, which code spans split on `\n` would not see. */
+ * line at a bare `\r`, which code spans split on `\n` would not see. Each
+ * string is counted against the text cap before anything else reads it. */
 function str(value: unknown): string {
-  return typeof value === 'string' ? value.replace(/\r\n?/g, '\n') : '';
+  if (typeof value !== 'string') return '';
+  textLeft -= value.length;
+  if (textLeft < 0) throw new TextTooLong();
+  return value.replace(/\r\n?/g, '\n');
 }
 
 /** A converted part that goes into the result, trimmed, and counted against
@@ -292,11 +305,11 @@ function renderPieces(pieces: Piece[], literalText: (text: string) => string = s
   return out.join('');
 }
 
-/** Slack mrkdwn → markdown; code keeps its text, as code spans. Code and
+/** Slack mrkdwn (a string already read with str()) → markdown; code keeps
+ * its text, as code spans. Code and
  * Slack's `<…>` forms are read from the left, so a link whose label holds
  * code stays one link, and code that holds a form stays code. */
-function mrkdwnToMarkdown(input: string): string {
-  const text = str(input);
+function mrkdwnToMarkdown(text: string): string {
   const pieces: Piece[] = [];
   let at = 0;
   for (const match of text.matchAll(/```[\s\S]*?```|<[^<>\n]*>|`[^`\n]+`/g)) {
@@ -314,7 +327,7 @@ function mrkdwnToMarkdown(input: string): string {
 
 /** A Slack text object: mrkdwn is converted, plain_text is literal. */
 function textObject(value: unknown): string {
-  if (typeof value === 'string') return mrkdwnToMarkdown(value);
+  if (typeof value === 'string') return mrkdwnToMarkdown(str(value));
   if (!isRecord(value)) return '';
   const text = str(value.text);
   return value.type === 'plain_text' ? escapeLiteral(text) : mrkdwnToMarkdown(text);
@@ -438,8 +451,30 @@ export function slackPayloadToMarkdown(body: unknown, maxLength: number = MAX_ME
     const main = fromBlocks || kept(mrkdwnToMarkdown(str(body.text)));
     const attachments = each(body.attachments, attachment);
     const content = [main, ...attachments].filter(Boolean).join('\n\n').trim();
-    return content ? harden(neverStartsWithTag(content)) : null;
+    return content && VISIBLE.test(content) ? harden(neverStartsWithTag(content)) : null;
   } finally {
     budgetLeft = Infinity;
+  }
+}
+
+/** The most text a payload may hold, all fields together: Slack's own message
+ * limit. Reading stops past it, before the rest is converted, so a large
+ * payload costs little; a stored post is still limited by `maxLength`. */
+export const SLACK_PAYLOAD_TEXT_MAX = 40_000;
+
+export type SlackPayloadRead = { content: string | null; textTooLong: boolean };
+
+/** slackPayloadToMarkdown, with the payload's text capped at
+ * SLACK_PAYLOAD_TEXT_MAX. Past the cap the payload is refused unconverted:
+ * `textTooLong` is true and `content` null. */
+export function readSlackPayload(body: unknown, maxLength: number = MAX_MESSAGE_CONTENT_LENGTH): SlackPayloadRead {
+  textLeft = SLACK_PAYLOAD_TEXT_MAX;
+  try {
+    return { content: slackPayloadToMarkdown(body, maxLength), textTooLong: false };
+  } catch (err) {
+    if (err instanceof TextTooLong) return { content: null, textTooLong: true };
+    throw err;
+  } finally {
+    textLeft = Infinity;
   }
 }

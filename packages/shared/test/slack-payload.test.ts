@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { extractNativeMentions } from '../src/native-mentions.js';
-import { slackPayloadToMarkdown } from '../src/slack-payload.js';
+import { SLACK_PAYLOAD_TEXT_MAX, readSlackPayload, slackPayloadToMarkdown } from '../src/slack-payload.js';
 
 const md = (body: unknown) => slackPayloadToMarkdown(body);
 
@@ -288,4 +288,61 @@ test('a Slack link form is read before code, so a code label stays inside its li
   // fence that starts first still wins.
   assert.equal(md({ text: '`<https://x.example|x>`' }), '`<https://x.example|x>`');
   assert.equal(md({ text: '```\n<https://x.example|x>\n```' }), '`<https://x.example|x>`');
+});
+
+test('text that is only invisible characters has nothing to post', () => {
+  for (const body of [
+    { text: '​​' },
+    { text: '­ ‍﻿⁠' },
+    { text: '​\n ​' },
+    { blocks: [{ type: 'section', text: { type: 'plain_text', text: '⁠' } }] },
+    { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: '​' }] }] }] },
+    { attachments: [{ title: '​', text: '‌' }] },
+  ]) {
+    assert.equal(md(body), null, JSON.stringify(body));
+  }
+  // Positive controls: anything visible posts, emoji with joiners included.
+  assert.equal(md({ text: '​hi' }), '​hi');
+  assert.equal(md({ text: '👩‍💻' }), '👩‍💻');
+  assert.ok(md({ blocks: [{ type: 'divider' }] }));
+});
+
+test('the text a payload holds is capped at 40,000 characters, all fields together, and refused before it is all converted', () => {
+  assert.equal(SLACK_PAYLOAD_TEXT_MAX, 40_000);
+  // At the cap: read, then judged by the stored-message limit as before.
+  const atCap = readSlackPayload({ text: 'a'.repeat(40_000) });
+  assert.equal(atCap.textTooLong, false);
+  assert.equal(atCap.content!.length, 40_000);
+  const ordinary = readSlackPayload({ text: 'Deploy *4.2* finished' });
+  assert.deepEqual(ordinary, { content: 'Deploy **4\\.2** finished', textTooLong: false });
+  assert.deepEqual(readSlackPayload({}), { content: null, textTooLong: false });
+  for (const [label, body] of [
+    ['one field', { text: 'a'.repeat(40_001) }],
+    ['whitespace that converts to nothing', { blocks: Array(41).fill({ type: 'section', text: { type: 'plain_text', text: ' '.repeat(1_000) } }) }],
+    ['attachment fields that convert to nothing', { attachments: [{ fields: Array(30).fill({ title: ' '.repeat(700), value: ' '.repeat(700) }) }] }],
+    ['rich_text', { blocks: [{ type: 'rich_text', elements: Array(41).fill({ type: 'rich_text_section', elements: [{ type: 'link', url: 'https://a.example/', text: 'l'.repeat(1_000) }] }) }] }],
+  ] as const) {
+    assert.deepEqual(readSlackPayload(body), { content: null, textTooLong: true }, label);
+  }
+  // Text that converts to more than the stored-message limit stops there
+  // first, as before: the route refuses that with the 10,000 limit.
+  const visible = readSlackPayload({ blocks: Array(50).fill({ type: 'section', text: { type: 'mrkdwn', text: 'x'.repeat(1_000) } }) });
+  assert.equal(visible.textTooLong, false);
+  assert.ok(visible.content!.length > 10_000 && visible.content!.length < 13_000, 'conversion stopped just past the limit');
+  // The refusal comes before the work: a 1 MiB field of the costliest shapes
+  // is refused in milliseconds.
+  for (const [label, body] of [
+    ['links', { text: '<https://a.co|x>'.repeat(65_000) }],
+    ['code', { text: '`a`'.repeat(350_000) }],
+    ['spaces in a label', { text: `<https://x.example|${' '.repeat(1_000_000)}x>` }],
+  ] as const) {
+    readSlackPayload(body);
+    const started = performance.now();
+    const read = readSlackPayload(body);
+    const took = performance.now() - started;
+    assert.equal(read.textTooLong, true, label);
+    assert.ok(took < 100, `${label}: refused in ${Math.round(took)} ms`);
+  }
+  // The cap belongs to readSlackPayload; the converter alone is unchanged.
+  assert.equal(md({ text: 'a'.repeat(40_001) })!.length, 40_001);
 });

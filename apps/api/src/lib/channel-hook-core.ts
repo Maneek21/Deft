@@ -4,7 +4,7 @@
  * See lib/channel-hooks.ts.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE } from '@deft/shared';
+import { MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, SLACK_PAYLOAD_TEXT_MAX } from '@deft/shared';
 
 export const HOOK_TOKEN_PREFIX = 'dhk_';
 
@@ -116,11 +116,19 @@ export function isChannelHookIpStrike(request: Request): boolean {
 export type HookContentRefusal = { status: 400 | 413; error: string; code: string };
 
 const NO_TEXT: HookContentRefusal = { status: 400, error: 'No text to post', code: 'NO_TEXT' };
+const TEXT_TOO_LONG: HookContentRefusal = {
+  status: 413,
+  error: `Webhook text is too long (${SLACK_PAYLOAD_TEXT_MAX.toLocaleString('en-US')} characters max).`,
+  code: 'MESSAGE_TOO_LONG',
+};
 const INVALID_TEXT: HookContentRefusal = { status: 400, error: 'The text holds a character that cannot be stored', code: 'INVALID_TEXT' };
 
 /** Why converted text (null or empty: nothing to post) can't be posted, or
- * null when it can. Judged before the post's transaction opens. */
-export function hookContentRefusal(content: string | null): HookContentRefusal | null {
+ * null when it can; `textTooLong` when the payload held more text than
+ * SLACK_PAYLOAD_TEXT_MAX and was not converted. Judged before the post's
+ * transaction opens. */
+export function hookContentRefusal(content: string | null, textTooLong = false): HookContentRefusal | null {
+  if (textTooLong) return TEXT_TOO_LONG;
   if (!content) return NO_TEXT;
   if (content.length > MAX_MESSAGE_CONTENT_LENGTH) return { status: 413, ...MESSAGE_TOO_LONG_RESPONSE };
   // A text column can't hold U+0000: the insert would fail as a server error.

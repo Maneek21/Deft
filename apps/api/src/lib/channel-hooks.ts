@@ -9,7 +9,7 @@
  *
  * A post wakes no one: it creates no notification, attention item, agent
  * action, wake or mention job, and the server never fetches a URL in it.
- * Text is converted by `slackPayloadToMarkdown` (@deft/shared), which keeps
+ * Text is converted by `readSlackPayload` (@deft/shared), which keeps
  * literal text inert, and a converted post over MAX_MESSAGE_CONTENT_LENGTH is
  * refused, never cut (see hookContentRefusal).
  *
@@ -22,7 +22,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { channelHooks, type ChannelHookRow } from '@deft/db/channel-hooks';
 import { messages, orgs, spaceMembers, spaces, users } from '@deft/db/schema';
-import { slackPayloadToMarkdown } from '@deft/shared';
+import { readSlackPayload } from '@deft/shared';
 import { db } from './db.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import {
@@ -242,8 +242,9 @@ export async function hookChannelState(hook: Pick<ChannelHookRow, 'org_id' | 'sp
  * SHARE: the same parent-then-child order a channel delete uses. A revoke or
  * archive that commits first refuses the post; one that comes later waits. */
 export async function postToChannelHook(hook: ChannelHookRow, payload: unknown): Promise<HookPostAnswer> {
-  const content = slackPayloadToMarkdown(payload) ?? '';
-  const refused = hookContentRefusal(content);
+  const read = readSlackPayload(payload);
+  const content = read.content ?? '';
+  const refused = hookContentRefusal(content, read.textTooLong);
   if (refused) return refused;
 
   const outcome = await db.transaction(async (tx) => {

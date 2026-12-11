@@ -113,3 +113,9 @@ test('a name that reads as the assistant is refused however it is spelled; direc
     assert.deepEqual(checkHookNameShape(` ${name} `, reserved), { name }, name);
   }
 });
+
+test('a payload holding more than 40,000 characters of text is refused with 413, stating the limit', () => {
+  assert.deepEqual(hookContentRefusal(null, true), { status: 413, error: 'Webhook text is too long (40,000 characters max).', code: 'MESSAGE_TOO_LONG' });
+  // Positive control: the same content, read in full, is judged as before.
+  assert.equal(hookContentRefusal('Deploy finished', false), null);
+});
