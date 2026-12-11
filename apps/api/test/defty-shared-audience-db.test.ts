@@ -174,7 +174,9 @@ async function threadAs(viewer: string, rootId: string): Promise<{ status: numbe
  */
 async function deftyReply(t: any, input: { spaceId: string; content: string; toolName: string; toolInput: Record<string, unknown>; parentId?: string;
   /** Calls made one per round, in order, before the model answers; defaults to the one call above. */
-  toolCalls?: Array<{ name: string; input: Record<string, unknown> }> }) {
+  toolCalls?: Array<{ name: string; input: Record<string, unknown> }>;
+  /** Model rounds allowed; a sequence of n calls needs n + 1 for the model to answer. */
+  maxIterations?: number }) {
   const sequence = input.toolCalls ?? [{ name: input.toolName, input: input.toolInput }];
   const triggerId = randomUUID();
   await q('INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id) VALUES ($1, $2, $3, $4, $5, $6)',
@@ -205,7 +207,7 @@ async function deftyReply(t: any, input: { spaceId: string; content: string; too
     return reply('ok');
   });
   try {
-    const runQuery = ((params: Parameters<typeof runAgentQuery>[0]) => runAgentQuery({ ...params, skipVerification: true, maxIterations: 2 })) as any;
+    const runQuery = ((params: Parameters<typeof runAgentQuery>[0]) => runAgentQuery({ ...params, skipVerification: true, maxIterations: input.maxIterations ?? 2 })) as any;
     await handleAgentReply({ id: randomUUID(), name: 'agent-reply', attempts: 1, data: {
       orgId: org, spaceId: input.spaceId, messageId: triggerId, userId: owner, orgName: 'Audience Org', content: input.content,
       ...(input.parentId ? { parentId: input.parentId } : {}),
@@ -485,7 +487,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     if (!ready) { t.skip(unavailable); return; }
     const { triggerId, bodies, replies } = await deftyReply(t, {
       spaceId: publicRoom, content: `@Defty what is blocking Launch pilot ${run}, and who can unblock it?`, toolName: 'get_team_workload', toolInput: {},
-      toolCalls: [{ name: 'get_team_workload', input: {} }, { name: 'search_tasks', input: { project_name: `Launch pilot ${run}` } }],
+      toolCalls: [{ name: 'get_team_workload', input: {} }, { name: 'search_tasks', input: { project_name: `Launch pilot ${run}` } }], maxIterations: 3,
     });
     assert.equal(replies.length, 1, 'Defty replied once');
     assert.ok(!replies[0].content.includes(SHARED_CONVERSATION_REFUSAL), 'not the fixed refusal');
@@ -510,7 +512,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
       [org, publicRoom, mia, ciPost]);
     const { replies } = await deftyReply(t, {
       spaceId: publicRoom, content: '@Defty sum up what CI posted here today', toolName: 'get_user_activity', toolInput: {},
-      toolCalls: [{ name: 'get_user_activity', input: {} }, { name: 'search_messages', input: { query: `zqci${run}` } }],
+      toolCalls: [{ name: 'get_user_activity', input: {} }, { name: 'search_messages', input: { query: `zqci${run}` } }], maxIterations: 3,
     });
     assert.equal(replies.length, 1);
     assert.ok(!replies[0].content.includes(SHARED_CONVERSATION_REFUSAL), 'not the fixed refusal');
