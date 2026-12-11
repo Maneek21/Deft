@@ -8,7 +8,7 @@ export const channels = [
   { key: 'eng', name: 'eng', type: 'public', description: 'Engineering: builds, deploys, reviews', members: ['nadia', 'kai', 'mei'] },
   { key: 'design', name: 'design', type: 'public', description: 'Design reviews, research and the brand', members: ['nadia', 'kai', 'mei', 'jonah'] },
   { key: 'launch', name: 'beacon-2-launch', type: 'public', description: 'Everything for the Beacon 2.0 launch', members: ['nadia', 'kai', 'mei', 'jonah'] },
-  { key: 'customers', name: 'customers', type: 'public', description: 'Beta customers, feedback and churn risks', members: ['nadia', 'mei', 'jonah'] },
+  { key: 'customers', name: 'customers', type: 'public', description: 'Beta customers, feedback and churn risks', members: ['nadia', 'kai', 'mei', 'jonah'] },
   { key: 'incidents', name: 'incidents', type: 'public', description: 'Production incidents and CI alerts', members: ['nadia', 'kai', 'jonah'] },
   { key: 'random', name: 'random', type: 'public', description: 'Weekend plans, links, music', members: ['nadia', 'kai', 'mei', 'jonah'] },
   { key: 'leadership', name: 'leadership', type: 'private', description: 'Hiring, runway, board prep', members: ['nadia', 'kai'] },

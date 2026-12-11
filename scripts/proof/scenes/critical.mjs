@@ -71,8 +71,17 @@ export const scenes = {
       await rec.shot(page, { name: 'launch-channel', ids: ['chat.history'], persona: 'nadia', caption: 'The launch channel' });
       await sendWithMention(page, 'Morning!', 'Kai Moreno', ask);
       await expectText(page, ask.slice(0, 40));
-      await rec.shot(page, { name: 'mention-sent', ids: ['chat.mention'], persona: 'nadia', caption: 'Mentioning a teammate' });
     }, { page: nadiaCtx.page, critical: true });
+
+    // The sent message must name the person (not a placeholder), and the composer must empty after sending.
+    await rec.prove(['chat.mention_render'], 'sent mention shows the person\'s name', async () => {
+      await nadiaCtx.page.waitForFunction((needle) => [...document.querySelectorAll('p, div, span')].some((el) => !el.closest('[contenteditable="true"]')
+        && el.textContent.includes(needle) && el.textContent.includes('Kai Moreno') && el.textContent.length < 400), 'on-call rotation for launch day', { timeout: 15_000 });
+    }, { page: nadiaCtx.page, critical: true });
+    await rec.prove(['chat.composer_clears'], 'composer is empty after sending', async () => {
+      await nadiaCtx.page.waitForFunction(() => (document.querySelector('.deft-composer-editor')?.textContent ?? '').trim() === '', null, { timeout: 10_000 });
+    }, { page: nadiaCtx.page, critical: true });
+    await rec.shot(nadiaCtx.page, { name: 'mention-sent', ids: ['chat.mention'], persona: 'nadia', caption: 'Mentioning a teammate' });
 
     await rec.prove(['inbox.mentions', 'notify.mention'], 'mention arrives in the inbox', async () => {
       const page = kaiCtx.page;
@@ -95,8 +104,10 @@ export const scenes = {
       await rec.shot(page, { name: 'thread-reply', ids: ['chat.thread'], persona: 'kai', caption: 'Answering in a thread' });
       await msg.hover();
       await page.getByRole('button', { name: /add reaction|react/i }).first().click();
-      await page.getByPlaceholder(/search emoji/i).fill('thumbs');
-      await page.locator('[data-emoji], button[aria-label*="thumbs" i]').first().click();
+      // The picker's emoji are plain buttons named by the emoji itself.
+      await page.getByRole('button', { name: '👍', exact: true }).first().click();
+      await page.getByRole('button', { name: /👍\s*\d/ }).first().waitFor({ timeout: 10_000 });
+      await rec.shot(page, { name: 'reaction', ids: ['chat.reaction'], persona: 'kai', caption: 'A reaction on the message' });
     }, { page: kaiCtx.page, critical: true });
 
     await closeWithVideo(rec, nadiaCtx, { name: 'mention-from-owner', ids: ['chat.mention'], persona: 'nadia', caption: 'A mention in the launch channel' });
@@ -132,9 +143,10 @@ export const scenes = {
       const t = state.ids.tasks['Beta feedback triage'];
       await page.goto(`/tasks?project=${state.ids.projects.launch}&task=${t.id}`);
       await expectText(page, 'Beta feedback triage');
-      const status = page.getByRole('button', { name: /in progress/i }).first();
-      await status.click();
-      await page.getByRole('option', { name: /in review/i }).or(page.getByRole('menuitem', { name: /in review/i })).first().click();
+      // In task detail the Status label sits next to a button showing the current status; options are buttons.
+      const field = page.getByText('Status', { exact: true }).first().locator('..');
+      await field.getByRole('button', { name: /in progress/i }).first().click();
+      await field.getByRole('button', { name: /in review/i }).first().click();
       await expectText(page, 'In review');
       await rec.shot(page, { name: 'status-changed', ids: ['tasks.status'], persona: 'kai', caption: 'Moving a task to review' });
     }, { page, critical: true });
@@ -207,7 +219,7 @@ export const scenes = {
       await page.goto('/dashboard');
       await page.waitForLoadState('networkidle').catch(() => {});
       await page.keyboard.press('Control+k');
-      const input = page.getByRole('combobox').or(page.getByRole('searchbox')).or(page.getByPlaceholder(/search|find/i)).first();
+      const input = page.getByPlaceholder('Search anything...');
       await input.waitFor({ timeout: 10_000 });
       await say(page, 'Jonah searches for "quiet hours"', 900);
       await input.pressSequentially('quiet hours', { delay: 40 });

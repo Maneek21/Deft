@@ -71,6 +71,12 @@ async function seedPeople() {
     sessions[key] = s;
     log(`${key} joined as ${p.role}`);
   }
+  // Finish each person's first-run welcome tour, the same calls its buttons make.
+  // (A later scene records the tour for a new invitee; this run starts past it.)
+  for (const s of Object.values(sessions)) {
+    await s.patch('/api/auth/onboarding', { profile_set: true }).catch(() => {});
+    await s.patch('/api/auth/onboarding', { completed: true });
+  }
   // Admins must enrol two-step on hosted: Kai's first sign-in after the invite does that.
   const members = await nadia.get('/api/members');
   const list = Array.isArray(members) ? members : members.members ?? [];
@@ -315,7 +321,9 @@ async function seedAgents() {
   const roles = { forge: 'engineering_lead', scout: 'product_designer' };
   for (const [key, a] of Object.entries(agents)) {
     await step(`agent ${a.name}`, async () => {
-      const r = await sessions[a.owner].post('/api/agent-employees', {
+      // Only owners and admins may add agents: Nadia adds Mei's Scout, Kai adds his own Forge.
+      const creator = ['owner', 'admin'].includes(people[a.owner].role) ? a.owner : 'nadia';
+      const r = await sessions[creator].post('/api/agent-employees', {
         name: a.name, role: roles[key], runtime_kind: key === 'forge' ? 'claude_code' : 'chatgpt', job_title: key === 'forge' ? 'Engineering agent' : 'Research agent',
         wake_mode: 'polling', system_prompt: prompts[key], expertise_description: a.description, trust_level: 'standard', max_daily_actions: 40,
         space_ids: [state.ids.spaces.launch, state.ids.spaces.eng].filter(Boolean), project_ids: [state.ids.projects.launch].filter(Boolean),
@@ -325,7 +333,7 @@ async function seedAgents() {
   }
   for (const [key, label] of [['nadia', 'Claude Desktop'], ['mei', 'ChatGPT']]) {
     await step(`personal MCP token ${key}`, async () => {
-      const r = await sessions[key].post('/api/mcp-access', { name: label, scopes: ['read:workspace', 'read:wiki', 'read:tasks', 'read:messages', 'write:tasks', 'write:messages'] });
+      const r = await sessions[key].post('/api/mcp-access/tokens', { name: label, scopes: ['read:workspace', 'read:wiki', 'read:tasks', 'read:messages', 'write:tasks', 'write:messages'] });
       state.ids[`mcp_${key}`] = { token: r.token, endpoint: r.mcp_endpoint_url };
     });
   }
