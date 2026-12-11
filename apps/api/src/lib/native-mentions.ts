@@ -268,6 +268,8 @@ export async function publishNativeMentions(
     const reconciled = await reconcileWithin(tx, ctx.orgId, source);
     if (!reconciled) throw new NativeMentionError('NOT_FOUND', 'Source not found', 404);
     const { state, refs } = reconciled;
+    // 168 M1: an edit that keeps a person's tag refreshes the text their notice shows (before "unchanged" returns).
+    if (source.kind === 'message') await refreshMessageMentionText(tx, ctx.orgId, state.id, current.content);
     const mentionedIds = refs.filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id);
     const currentIds = mentionedIds.filter(id => id !== ctx.userId);
     const oldIds = state.published_person_ids;
@@ -302,6 +304,32 @@ export async function publishNativeMentions(
     }
     return { source, content_hash: expectedHash, status: 'queued' as const, queued_count: eligible.length, blocked_count: blocked };
   });
+}
+
+/**
+ * A chat mention stores the message's text with the notice (storedMessagePreview, at delivery). When the author
+ * edits the message, each person still tagged in it (current_refs, just reconciled in this transaction) has the
+ * stored text of their delivered notices rewritten to the edited message: their attention item and their
+ * notification. Someone the edit untagged keeps what they were sent and never gets the new text; an agent's passive
+ * feed (no notification, no text) is left alone; an unchanged text writes nothing. Called from publication, which
+ * runs only for the content's current version (a superseded job ends on its revision conflict first).
+ */
+async function refreshMessageMentionText(tx: CoreDatabaseTransaction, orgId: string, stateId: string, content: string) {
+  const body = storedMessagePreview(content) || null;
+  const stillTagged = sql`nd.org_id = ${orgId} AND nd.source_state_id = ${stateId} AND nd.status = 'delivered'
+    AND nr.id = nd.source_state_id AND nr.org_id = nd.org_id
+    AND nr.current_refs @> jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', nd.recipient_user_id::text))`;
+  await tx.execute(sql`UPDATE notifications n SET body = ${body}
+    FROM native_mention_deliveries nd, native_reference_states nr
+    WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
+      AND n.body IS DISTINCT FROM ${body}`);
+  // A person's notice only: an agent's delivery has no notification, and its attention item keeps no text.
+  await tx.execute(sql`UPDATE attention_items ai SET body = ${body}, updated_at = now()
+    FROM native_mention_deliveries nd, native_reference_states nr
+    WHERE ai.org_id = nd.org_id AND ai.user_id = nd.recipient_user_id AND ai.source_type = 'native_mention' AND ai.source_id = nd.id
+      AND ${stillTagged}
+      AND EXISTS (SELECT 1 FROM notifications n WHERE n.id = nd.id AND n.org_id = nd.org_id)
+      AND ai.body IS DISTINCT FROM ${body}`);
 }
 
 export async function handleNativeMentionReconciliation(data: { orgId: string; source: NativeMentionSource; publishOnCreate?: boolean }) {
