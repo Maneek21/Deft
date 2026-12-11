@@ -27,6 +27,7 @@ import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.
 import { broadcastMentionRecipients } from '../lib/chat-broadcast.js';
 import { notifyThreadRepliers } from '../lib/thread-reply-notifications.js';
 import { notifyKeywordWatchers } from '../lib/keyword-alerts.js';
+import { INBOX_THROUGH_DO_NOT_DISTURB } from '../lib/do-not-disturb.js';
 import {
   getMessageAttachments,
   type MessageAttachment,
@@ -785,8 +786,10 @@ messageRoutes.post('/:spaceId', async (c) => {
         const recipientNotifications = [
           ...await createNotificationsIfAllowed(values.filter((value) => !promoted.has(value.user_id)),
             { channel: 'chat', spaceId, isMention: false, respectDnd: true }),
+          // A broadcast is a tag (do-not-disturb.ts): Do Not Disturb keeps its Inbox item and holds only the
+          // browser alert. A muted room, or one set to "nothing", still hears nothing.
           ...await createNotificationsIfAllowed(values.filter((value) => promoted.has(value.user_id)),
-            { channel: 'chat', spaceId, isMention: true, respectDnd: true }),
+            { channel: 'chat', spaceId, isMention: true, ...INBOX_THROUGH_DO_NOT_DISTURB }),
         ];
         await emitVisibleNotifications(recipientNotifications);
       }

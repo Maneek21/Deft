@@ -99,13 +99,13 @@ after(async () => {
   await closeDb();
 });
 
-const expectedAll = ['Gwen','Ivy','Max','Mia','Oli'];
+const expectedAll = ['Dana','Gwen','Ivy','Max','Mia','Oli'];
 test("HTTP blockquote indented code",async(t)=>{if(unavailable)return t.skip(unavailable); assert.deepEqual(await told(await post('Owen',">     @here")),["Max"]);});
 test("HTTP quoted closing code attribute",async(t)=>{if(unavailable)return t.skip(unavailable); assert.deepEqual(await told(await post('Owen',"<code title=\"</code>\">@all</code>")),["Max"]);});
 test("HTTP quoted closing pre attribute",async(t)=>{if(unavailable)return t.skip(unavailable); assert.deepEqual(await told(await post('Owen',"<pre title=\"</pre>\">@here</pre>")),["Max"]);});
-test("HTTP CRLF tilde fence outside ping",async(t)=>{if(unavailable)return t.skip(unavailable); assert.deepEqual(await told(await post('Owen',"~~~js\r\n@here\r\n~~~\r\n@all")),["Gwen","Ivy","Max","Mia","Oli"]);});
+test("HTTP CRLF tilde fence outside ping",async(t)=>{if(unavailable)return t.skip(unavailable); assert.deepEqual(await told(await post('Owen',"~~~js\r\n@here\r\n~~~\r\n@all")),["Dana","Gwen","Ivy","Max","Mia","Oli"]);});
 
-test('HTTP mixed case legacy broadcasts exclude mute DND and agents',async(t)=>{
+test('HTTP mixed case legacy broadcasts exclude mute and agents, not Do Not Disturb',async(t)=>{
  if(unavailable)return t.skip(unavailable);
  assert.deepEqual(await told(await post('Owen','<@ChAnNeL|Everyone> @ALL')),expectedAll);
 });
@@ -114,7 +114,7 @@ test('HTTP inactive recipient excluded even when online',async(t)=>{
  await client!.query('UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=$2',[orgId,ids.Mia]);
  try {
  assert.equal((await broadcastMentionRecipients(orgId,space,ids.Owen,'@here',()=> 'online')).has(ids.Mia),false);
- assert.deepEqual(await told(await post('Owen','@all')),['Gwen','Ivy','Max','Oli']);
+ assert.deepEqual(await told(await post('Owen','@all')),['Dana','Gwen','Ivy','Max','Oli']);
  }finally{await client!.query('UPDATE org_members SET is_active=true WHERE org_id=$1 AND user_id=$2',[orgId,ids.Mia]);}
 });
 test('HTTP inactive sender cannot promote',async(t)=>{
@@ -176,7 +176,7 @@ test('HTTP preferences are caller-specific and survive unmute',async(t)=>{
  await setLevel('Mia','nothing');
  try{
  assert.equal((await mine('Mia')).notification_level,'nothing');
- assert.deepEqual(await told(await post('Owen','@all')),['Gwen','Ivy','Max','Oli']);
+ assert.deepEqual(await told(await post('Owen','@all')),['Dana','Gwen','Ivy','Max','Oli']);
  await call('Mia','PATCH','/api/spaces/'+space+'/mute',{muted:false});
  assert.equal((await mine('Mia')).notification_level,'all');
  }finally{await setLevel('Mia','mentions');}

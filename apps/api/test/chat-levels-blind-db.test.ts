@@ -203,11 +203,11 @@ test('blind: an ordinary post reaches only All messages; Mute, DND, guests and a
   assert.deepEqual(await notices(await post('Ada', 'Fictional crates arrive at noon.')), [['Cy', 'message']]);
 });
 
-test('blind: @all reaches every active human member on Mentions only as a mention; Mute, DND and agents excepted', async (t) => {
+test('blind: @all reaches every active human member on Mentions only as a mention, Do Not Disturb included (only the alert is held); Mute and agents excepted', async (t) => {
   if (unavailable) return t.skip(unavailable);
   for (const text of ['@all crates at noon', '@ALL.', '(@channel)', 'crates https://x.test/ @all', '@Channel: fire drill']) {
     const got = await notices(await post('Ada', text));
-    assert.deepEqual(got.map(([name]) => name), ['Bea', 'Cy', 'Eli'], text);
+    assert.deepEqual(got.map(([name]) => name), ['Bea', 'Cy', 'Eli', 'Fay'], text);
     assert.ok(got.every(([, type]) => type === 'mention'), `${text}: a broadcast notice is a mention: ${JSON.stringify(got)}`);
   }
 });
@@ -227,7 +227,7 @@ test('blind: named and broadcast in one message gives one notice; Mute still get
   const got = await notices(id);
   assert.deepEqual(got.filter(([name]) => name === 'Bea'), [['Bea', 'mention']], 'Bea: one notice, a mention');
   assert.deepEqual(got.filter(([name]) => name === 'Dee' || name === 'Hal'), [], 'Mute gets nothing, not even a direct mention');
-  assert.deepEqual(got.map(([name]) => name), ['Bea', 'Cy', 'Eli']);
+  assert.deepEqual(got.map(([name]) => name), ['Bea', 'Cy', 'Eli', 'Fay']);
 });
 
 test('blind: Mentions only gets a direct mention; All messages a plain post; Mute neither', async (t) => {
@@ -241,7 +241,7 @@ test('blind: a guest\'s or an agent\'s @all is plain text; a member\'s @all reac
   assert.deepEqual(await told(await post('Eli', '@all who has the yard key?')), ['Ada', 'Cy']);
   assert.deepEqual(await told(await post('Gus', '@all fictional build finished')), ['Ada', 'Cy']);
   const fromBea = await notices(await post('Bea', '@all yard key is at the desk'));
-  assert.deepEqual(fromBea, [['Ada', 'mention'], ['Cy', 'mention'], ['Eli', 'mention']]);
+  assert.deepEqual(fromBea, [['Ada', 'mention'], ['Cy', 'mention'], ['Eli', 'mention'], ['Fay', 'mention']]);
 });
 
 test('blind: @here with nobody online is an ordinary post', async (t) => {

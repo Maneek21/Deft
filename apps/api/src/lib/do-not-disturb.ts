@@ -1,6 +1,7 @@
 /**
  * Do Not Disturb (users.status_text) for everything said to a person by name:
- * a native @mention, a document mention, a keyword alert. One rule, kept here
+ * a native @mention, a document mention, a keyword alert, an @all / @here /
+ * @channel that reaches them. One rule, kept here
  * so its users cannot drift apart:
  *
  * - Do Not Disturb never drops it. Its notification and Inbox item are made
