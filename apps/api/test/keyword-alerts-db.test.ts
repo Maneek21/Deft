@@ -258,3 +258,41 @@ test('words in scripts with vowel signs, and accents however they are typed', as
   assert.equal(matchedKeyword('meet at the café', ['café']), 'café', 'a composed keyword, decomposed text');
   assert.equal(matchedKeyword('meet at the café', ['café']), 'café', 'and the other way');
 });
+
+test('a group handle is a mention: its name is no keyword', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const jo = await person('Jo Example', ['design']);
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), launchRoom, jo]);
+  const group = randomUUID();
+  await q('INSERT INTO user_groups(id,org_id,name,handle,created_by) VALUES($1,$2,$3,$4,$5)', [group, org, 'Design', 'design', ana]);
+  await q('INSERT INTO user_group_members(id,group_id,user_id) VALUES($1,$2,$3)', [randomUUID(), group, gus]);
+  try {
+    const id = await post(ana, launchRoom, '@design can you review the banner?');
+    assert.equal((await told(id)).filter(row => row.user_id === gus && row.title.endsWith('mentioned you')).length, 1, 'the group is tagged');
+    assert.equal((await keywordAlerts(id, jo)).length, 0, 'the handle is who was tagged, not a word anyone wrote');
+    assert.equal((await keywordAlerts(await post(ana, launchRoom, 'the design review is at 3'), jo)).length, 1, 'the word itself still counts');
+  } finally {
+    await q('DELETE FROM user_group_members WHERE group_id=$1', [group]);
+    await q('DELETE FROM user_groups WHERE id=$1', [group]);
+  }
+});
+
+test('the Inbox item carries the message\'s text, not its markup', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await post(ana, launchRoom, `<p>Draft is in <a href="/docs/${'x'.repeat(170)}">the folder</a>. The launch is Friday.</p>`);
+  const [alert] = await keywordAlerts(id, ben);
+  assert(alert, 'Ben is told');
+  assert.doesNotMatch(alert.body ?? '', /<|href=/, 'no markup in the Inbox text');
+  assert.match(alert.body ?? '', /The launch is Friday/);
+});
+
+test('emoji presentation does not hide a keyword, and a long run of broken mentions is searched quickly', async () => {
+  const { matchedKeyword, keywordSearchText } = await import('../src/lib/keyword-alerts.js');
+  assert.equal(matchedKeyword('love ❤️ it', ['❤']), '❤');
+  assert.equal(matchedKeyword('love ❤ it', ['❤️']), '❤️');
+  for (const broken of ['&lt;@a|'.repeat(14_000), '<@a|'.repeat(25_000), '<span data-mention-uuid="a">'.repeat(4_000)]) {
+    const started = performance.now();
+    keywordSearchText(broken);
+    assert(performance.now() - started < 250, `${Math.round(performance.now() - started)} ms for ${broken.slice(0, 12)}…`);
+  }
+});
