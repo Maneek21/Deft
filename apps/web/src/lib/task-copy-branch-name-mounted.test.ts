@@ -87,7 +87,7 @@ test('Copy branch name copies PREFIX-N-slug, says so, and says so when the copy 
       assert.ok(await refused.isVisible(), 'the name is still there a minute later');
       await page.getByRole('button', { name: 'Close' }).click();
       await refused.waitFor({ state: 'detached' });
-      assert.ok(await button.evaluate((element) => element === document.activeElement), 'closing puts focus back on the button');
+      assert.ok(await button.evaluate((element: Element) => element === document.activeElement), 'closing puts focus back on the button');
 
       // Pressing Escape closes it too.
       await button.click();
@@ -118,7 +118,7 @@ test('Copy branch name copies PREFIX-N-slug, says so, and says so when the copy 
         (window as any).__recorder.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
         (window as any).__openTask(12, 'Repaint the hull before launch');
       });
-      await page.waitForFunction((name) => document.querySelector('button[aria-label="Copy branch name"]')?.getAttribute('title')
+      await page.waitForFunction((name: string) => document.querySelector('button[aria-label="Copy branch name"]')?.getAttribute('title')
         === `Copy branch name: ${name}`, NAME);
       const seen: string[] = await page.evaluate(() => { (window as any).__recorder.disconnect(); return (window as any).__seen; });
       assert.deepEqual(seen.filter((state) => state.includes(NAME) && state.includes('Branch name copied')), [],
