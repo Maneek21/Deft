@@ -460,3 +460,30 @@ test('R4/R5: /unmute chosen after an in-flight Mute picker save remains the fina
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });
+
+// Review r9: a space list fetched while a choice is still saving must not replace the choice on screen or the level a
+// later failed choice goes back to; a save that succeeds shows its level even when the list cannot be fetched after.
+test('R9: a list refresh during a pending Mute keeps Mute; the save then shows Mute although the next list cannot be fetched', async () => {
+  const { browser, page, errors } = await mountedChat();
+  try {
+    await waitLevel(page, 'mentions');
+    await page.evaluate(() => { (window as any).__fixture.hold = true; });
+    await page.getByRole('combobox').selectOption('nothing');
+    await settled(page, 1);
+    await page.getByRole('button', { name: 'Refresh spaces', exact: true }).click();
+    await page.waitForFunction(() => (window as any).__refreshes === 1);
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    assert.equal(await page.evaluate(() => document.querySelector('select')?.value), 'nothing', 'the list fetched before the save lands does not move the picker');
+    await page.evaluate(() => { (window as any).__fixture.offline = true; });
+    await release(page, 0);
+    await page.waitForFunction(() => (window as any).__refreshFailed === true);
+    await waitLevel(page, 'nothing');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mute');
+    await page.getByRole('combobox').selectOption('all');
+    await page.getByText(/Couldn.t change alerts/).waitFor();
+    await waitLevel(page, 'nothing');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mute', 'a failed choice goes back to the saved Mute');
+    assert.deepEqual(await page.evaluate(() => { const s = (window as any).__snapshot()[0]; return [s.notification_level, s.is_muted]; }), ['nothing', true]);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
