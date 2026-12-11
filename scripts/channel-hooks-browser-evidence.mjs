@@ -205,7 +205,8 @@ const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
 async function openDeploys(page) {
   await page.goto(chatHref, { waitUntil: 'domcontentloaded' });
-  await page.getByText('deploys', { exact: false }).first().waitFor();
+  // The channel title, wherever it shows: at phone width the sidebar is closed.
+  await page.locator(':text("deploys"):visible').first().waitFor();
   await page.waitForTimeout(1500);
 }
 const postBubble = (page) => page.getByRole('link', { name: 'run 7' }).first();
