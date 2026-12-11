@@ -191,13 +191,14 @@ Five 30-minute sessions, remote, each with an engineer who is on call.
 };
 
 export const sheets = {
+  // Values only: Mei types the formulas in the sheet on day 2 (story-work).
   pricing: { title: 'Competitor pricing research', csv: `Product,Free checks,Team price (USD/mo),Checks in Team,Interval (s),Price per 100 checks
-Beacon (2.0),20,49,200,30,=C2/D2*100
-Pingwell,10,39,100,60,=C3/D3*100
-UptimeKite,25,59,250,30,=C4/D4*100
-StatusOwl,5,29,50,60,=C5/D5*100
-Heartline,50,99,500,15,=C6/D6*100
-Average,,=AVERAGE(C2:C6),=AVERAGE(D2:D6),,=AVERAGE(F2:F6)
+Beacon (2.0),20,49,200,30,
+Pingwell,10,39,100,60,
+UptimeKite,25,59,250,30,
+StatusOwl,5,29,50,60,
+Heartline,50,99,500,15,
+Average,,,,,
 ` },
   beta: { title: 'Beta customer tracker', csv: `Team,Engineers,Checks,Plan,Health,Owner
 Fernhill Analytics,22,340,Team annual,Good,Jonah
@@ -208,11 +209,11 @@ Larkspur Health,30,410,Trial,Good,Nadia
 Quayside Freight,12,160,Team,Watch,Jonah
 ` },
   budget: { title: 'Launch budget', csv: `Item,Planned (USD),Spent (USD),Left
-Launch video,1200,950,=B2-C2
-Copywriter,2400,1200,=B3-C3
-Ads trial,1500,0,=B4-C4
-Swag for beta teams,600,540,=B5-C5
-Total,=SUM(B2:B5),=SUM(C2:C5),=SUM(D2:D5)
+Launch video,1200,950,250
+Copywriter,2400,1200,1200
+Ads trial,1500,0,1500
+Swag for beta teams,600,540,60
+Total,5700,2690,3010
 ` },
 };
 

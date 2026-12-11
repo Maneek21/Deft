@@ -79,9 +79,11 @@ async function seedPeople() {
   }
   // Finish each person's first-run welcome tour, the same calls its buttons make.
   // (A later scene records the tour for a new invitee; this run starts past it.)
-  for (const s of Object.values(sessions)) {
+  for (const [key, s] of Object.entries(sessions)) {
     await s.patch('/api/auth/onboarding', { profile_set: true }).catch(() => {});
     await s.patch('/api/auth/onboarding', { completed: true });
+    // Job titles, so profiles and hover cards read like a real team.
+    await step(`profile ${key}`, () => s.patch('/api/auth/me', { title: people[key].title }));
   }
   // Admins must enrol two-step on hosted: Kai's first sign-in after the invite does that.
   const members = await nadia.get('/api/members');
@@ -231,7 +233,7 @@ async function seedDrives() {
   for (const [key, s] of Object.entries(C.sheets)) {
     await step(`sheet ${s.title}`, async () => {
       const r = await sessions[sheetAuthor[key]].post('/api/documents/import-csv', {
-        drive_id: state.ids.drives[key === 'budget' ? 'leadership' : 'company'], title: s.title, csv: s.csv, delimiter: ',', has_header: true, import_formulas: true,
+        drive_id: state.ids.drives[key === 'budget' ? 'leadership' : 'company'], title: s.title, csv: s.csv, delimiter: ',', has_header: true, import_formulas: false,
       });
       state.ids.sheets[key] = r.document?.id;
     });

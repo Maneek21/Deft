@@ -109,7 +109,7 @@ export const scenes = {
       const search = page.getByPlaceholder('Search emoji...');
       await search.fill('thumbs');
       // While searching the picker shows only results: its first button is the first match.
-      await page.locator('div').filter({ has: search }).last().getByRole('button').first().click();
+      await page.getByRole('button', { name: '👍' }).or(page.getByText('👍', { exact: true })).first().click();
       await row.locator('button').filter({ hasText: /\d/ }).first().waitFor({ timeout: 10_000 });
       await rec.shot(page, { name: 'reaction', ids: ['chat.reaction'], persona: 'kai', caption: 'A reaction on the message' });
     }, { page: kaiCtx.page, critical: true });
@@ -180,13 +180,14 @@ export const scenes = {
       await expectText(page, 'Design sign-off: status page and pricing page approved.');
       await rec.shot(page, { name: 'brief-edited', ids: ['docs.edit'], persona: 'mei', caption: 'An edit that stays after reload' });
     }, { page, critical: true });
-    await rec.prove(['sheets.open', 'sheets.formulas', 'sheets.import_csv'], 'pricing sheet with formulas', async () => {
+    // Formulas are typed into this sheet on day 2 (story-work); the seed imports values only.
+    await rec.prove(['sheets.open', 'sheets.import_csv'], 'imported pricing sheet opens', async () => {
       await page.goto(`/d/${state.ids.sheets.pricing}`);
       await expectText(page, 'Pingwell');
-      await expectText(page, '24.5'); // =49/200*100
-      await rec.shot(page, { name: 'pricing-sheet', ids: ['sheets.open', 'sheets.formulas'], persona: 'mei', caption: 'Competitor pricing with live formulas' });
+      await expectText(page, 'Heartline');
+      await rec.shot(page, { name: 'pricing-sheet', ids: ['sheets.open', 'sheets.import_csv'], persona: 'mei', caption: 'Competitor pricing, imported from CSV' });
     }, { page, critical: true });
-    await closeWithVideo(rec, ctx, { name: 'brief-and-pricing-sheet', ids: ['docs.edit', 'sheets.formulas'], persona: 'mei', caption: 'A doc and a sheet' });
+    await closeWithVideo(rec, ctx, { name: 'brief-and-pricing-sheet', ids: ['docs.edit', 'sheets.open'], persona: 'mei', caption: 'A doc and a sheet' });
   },
 
   // 5. Drive: files, a PDF preview, a private drive the members can't see.

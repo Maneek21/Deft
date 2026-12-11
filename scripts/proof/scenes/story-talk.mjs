@@ -59,10 +59,10 @@ export const scenes = {
     if (REAL_AI) {
       await rec.prove(['ai.catch_up'], 'Catch Up summarises a busy channel', async () => {
         await say(jonah.page, 'Jonah was out for two days. Catch Up reads the channel');
-        const done = jonah.page.waitForResponse((r) => r.url().includes('/recap') && r.request().method() === 'POST', { timeout: 120_000 });
+        const done = jonah.page.waitForResponse((r) => r.url().includes('/recap') && r.request().method() === 'POST', { timeout: 120_000 }).catch(() => null);
         await jonah.page.getByRole('button', { name: 'Catch up on this space' }).click();
         const res = await done;
-        if (!res.ok()) throw new Error(`recap answered ${res.status()}`);
+        if (!res?.ok()) throw new Error(`recap answered ${res?.status() ?? 'nothing'}`);
         await jonah.page.getByText('Reading...').waitFor({ state: 'hidden', timeout: 60_000 }).catch(() => {});
         await pause(1200);
         await rec.shot(jonah.page, { name: 'catch-up', ids: ['ai.catch_up'], persona: 'jonah', caption: 'Catch Up on two days of launch chat' });
@@ -79,13 +79,14 @@ export const scenes = {
       const page = phone.page;
       await page.goto(`/chat?space=${launch}`);
       await say(page, 'On the train, Jonah sends a voice note');
-      const before = await page.locator('[data-message-id] audio').count();
+      const clips = () => page.locator('[data-message-id]').filter({ hasText: /audio clip/i });
+      const before = await clips().count();
       await page.getByRole('button', { name: 'Record voice memo' }).first().click();
       await page.getByRole('button', { name: 'Send voice message' }).waitFor({ timeout: 10_000 });
       await pause(3500);
       await rec.shot(page, { name: 'recording-voice', ids: ['chat.voice'], persona: 'jonah', caption: 'Recording a voice message' });
       await page.getByRole('button', { name: 'Send voice message' }).click();
-      await page.waitForFunction((n) => document.querySelectorAll('[data-message-id] audio').length > n, before, { timeout: 30_000 });
+      await clips().nth(before).waitFor({ timeout: 30_000 });
       await pause(800);
       await rec.shot(page, { name: 'voice-sent', ids: ['chat.voice'], persona: 'jonah', caption: 'A voice message in the channel' });
     }, { page: phone.page });
@@ -140,12 +141,14 @@ export const scenes = {
     await rec.prove(['notify.keywords', 'settings.profile'], 'keyword alerts saved in profile settings', async () => {
       const page = nadia.page;
       await page.goto('/settings/profile');
+      await page.getByRole('button', { name: 'Availability & notifications' }).or(page.getByRole('tab', { name: 'Availability & notifications' })).first().click();
       await say(page, 'Nadia asks to hear about a key account, without being tagged');
       const field = page.getByPlaceholder('launch, buyer, blocker, invoice');
       await field.fill('');
       await typeSlow(field, 'Fernhill, churn, renewal');
+      const saved = page.waitForResponse((r) => /\/api\/auth\/me/.test(r.url()) && r.request().method() === 'PATCH', { timeout: 15_000 }).catch(() => null);
       await page.getByRole('button', { name: /Save profile & preferences/ }).click();
-      await page.waitForResponse((r) => /\/api\/auth\/me/.test(r.url()) && r.request().method() === 'PATCH', { timeout: 15_000 });
+      if (!(await saved)?.ok()) throw new Error('profile save not confirmed');
       await rec.shot(page, { name: 'keyword-alerts', ids: ['notify.keywords'], persona: 'nadia', caption: 'Keyword alerts' });
     }, { page: nadia.page });
     const keywordMsg = 'Fernhill asked about SSO pricing again before their renewal call on Friday.';
@@ -165,6 +168,7 @@ export const scenes = {
     const meiApi = api(state, base, 'mei');
     await rec.prove(['presence.dnd'], 'Do Not Disturb set from profile settings', async () => {
       await mei.page.goto('/settings/profile');
+      await mei.page.getByRole('button', { name: 'Availability & notifications' }).or(mei.page.getByRole('tab', { name: 'Availability & notifications' })).first().click();
       await say(mei.page, 'Mei needs two quiet hours for the status page');
       await mei.page.getByRole('button', { name: 'Set DND' }).click();
       await expectText(mei.page, 'DND enabled', 10_000);
@@ -217,12 +221,13 @@ export const scenes = {
       await row.scrollIntoViewIfNeeded();
       await row.hover();
       await row.getByRole('button', { name: 'More message actions' }).click();
-      await page.getByRole('button', { name: /Remind me/ }).click();
+      await page.getByText('Remind me', { exact: true }).last().click();
+      await page.getByText('In 20 minutes', { exact: true }).last().waitFor({ timeout: 10_000 });
       await rec.shot(page, { name: 'remind-me', ids: ['reminders.message'], persona: 'kai', caption: 'Remind me about a message' });
-      const made = page.waitForResponse((r) => r.url().endsWith('/api/reminders') && r.request().method() === 'POST', { timeout: 15_000 });
-      await page.getByRole('button', { name: 'In 20 minutes' }).click();
+      const made = page.waitForResponse((r) => /\/api\/reminders$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST', { timeout: 15_000 }).catch(() => null);
+      await page.getByText('In 20 minutes', { exact: true }).last().click();
       const res = await made;
-      if (!res.ok()) throw new Error(`reminder answered ${res.status()}`);
+      if (!res?.ok()) throw new Error(`reminder answered ${res?.status() ?? 'nothing'}`);
       // One due in about a minute, to see it fire.
       await kaiApi.post('/api/reminders', { content: 'Check the EU-west probe dashboard before the 15:00 deploy', remind_at: new Date(Date.now() + 65_000).toISOString() });
     }, { page: kai.page });
@@ -242,10 +247,10 @@ export const scenes = {
       await page.locator('input[type="time"]').nth(1).fill('16:30').catch(() => {});
       await page.getByPlaceholder('Add description').fill('Checklist: multi-region checks, status pages, alert rules, pricing page, press kit.').catch(() => {});
       await rec.shot(page, { name: 'new-event', ids: ['calendar.create_event'], persona: 'nadia', caption: 'A new calendar event' });
-      const made = page.waitForResponse((r) => /\/api\/events/.test(r.url()) && r.request().method() === 'POST', { timeout: 15_000 });
+      const made = page.waitForResponse((r) => /\/api\/events/.test(r.url()) && r.request().method() === 'POST', { timeout: 15_000 }).catch(() => null);
       await page.locator('form button[type="submit"]').last().click();
       const res = await made;
-      if (!res.ok()) throw new Error(`event answered ${res.status()}`);
+      if (!res?.ok()) throw new Error(`event answered ${res?.status() ?? 'nothing'}`);
       await page.keyboard.press('Escape').catch(() => {});
       await pause(800);
       await rec.shot(page, { name: 'calendar-week', ids: ['calendar.view'], persona: 'nadia', caption: 'The launch week on the calendar' });

@@ -9,10 +9,13 @@ import { Session } from './lib/api.mjs';
 import { PASSWORD, people, AVATAR_LICENCE } from './people.mjs';
 import * as critical from './scenes/critical.mjs';
 import * as talk from './scenes/story-talk.mjs';
+import * as work from './scenes/story-work.mjs';
+import * as ai from './scenes/story-ai.mjs';
 
-// Every scene by name; with no --scenes, all of them in story order.
-const allScenes = { ...critical.scenes, ...talk.scenes };
-const allOrder = [...critical.order, ...talk.order];
+// Every scene by name; with no --scenes, the launch-critical slice, then the story by day.
+const allScenes = { ...critical.scenes, ...talk.scenes, ...work.scenes, ...ai.scenes };
+const storyDays = ['day1', 'ai1', 'day2', 'ai3', 'day4', 'day5', 'ai6', 'day7', 'day8', 'day9', 'day10'];
+const allOrder = [...critical.order, ...storyDays.filter((d) => allScenes[d])];
 
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -50,6 +53,9 @@ const offOnHosted = (process.env.PROOF_OFF_BY_DESIGN ?? '').split(',').map((s) =
 for (const id of offOnHosted) rec.off(id, 'switched off in the hosted 168 settings');
 
 // A stand-in camera and microphone, allowed without a prompt, for voice messages and calls.
+// A stray promise rejection in a scene is a failed step, never the end of the whole run.
+process.on('unhandledRejection', (e) => { console.log(`unhandled in ${rec.scene}: ${String(e?.message ?? e).slice(0, 300)}`); });
+
 const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
 try {
   for (const name of wanted) {
