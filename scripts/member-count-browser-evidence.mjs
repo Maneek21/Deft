@@ -210,7 +210,8 @@ try {
     await row.getByTitle('Remove member').hover();
     await page.waitForTimeout(HOLD_MS / 2);
     await row.getByTitle('Remove member').click();
-    await page.getByText('Tomas Reyes', { exact: true }).waitFor({ state: 'detached', timeout: 30_000 });
+    // Removed, Tomas is offered again under "Add members".
+    await page.getByRole('button', { name: 'Add Tomas Reyes' }).waitFor({ timeout: 30_000 });
   });
   await countIs(2, 'after removing Tomas');
   await page.waitForTimeout(HOLD_MS);
@@ -236,7 +237,7 @@ try {
   }
   await check(phonePage, 'at phone width #rigging opens with its header', async () => {
     await phonePage.goto(chatHref, { waitUntil: 'domcontentloaded' });
-    await phonePage.getByText('rigging').first().waitFor({ timeout: 120_000 });
+    await phonePage.locator('[data-chat-header]').first().waitFor({ state: 'visible', timeout: 120_000 });
     await phonePage.waitForTimeout(1500);
   });
   shots += 1;
