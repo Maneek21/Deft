@@ -20,8 +20,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  shots:
+  plan:
+    # "final" mode records nothing: it only builds the one download pack from earlier sets.
     if: github.head_ref == 'evidence/base-shots' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: scripts/proof
+      - id: mode
+        run: |
+          mode=$(jq -r '.mode // "record"' scripts/proof/shots.json)
+          [[ "$mode" =~ ^(record|final)$ ]] || { echo "bad mode"; exit 1; }
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+  shots:
+    needs: plan
+    if: needs.plan.outputs.mode == 'record' && github.head_ref == 'evidence/base-shots' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -289,8 +308,8 @@ jobs:
           compression-level: 0
 
   pack:
-    needs: shots
-    if: always() && github.head_ref == 'evidence/base-shots' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [plan, shots]
+    if: always() && needs.plan.outputs.mode == 'record' && github.head_ref == 'evidence/base-shots' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -333,3 +352,62 @@ jobs:
       - name: Job summary
         run: |
           { echo '```json'; head -c 6000 "$RUNNER_TEMP/shots/summary.json"; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+
+  final:
+    # One download for the owner: the newest take of each shot and theme from the sets named in
+    # shots.json (oldest first), copied byte for byte, with one merged manifest, a README and checksums.
+    needs: plan
+    if: needs.plan.outputs.mode == 'final' && github.head_ref == 'evidence/base-shots' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: scripts/proof
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Fetch the sets by artifact id
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jq '.final' scripts/proof/shots.json > "$RUNNER_TEMP/final.json"
+          mkdir -p "$RUNNER_TEMP/sets"
+          args=()
+          while IFS=$'\t' read -r name id; do
+            [[ "$name" =~ ^[A-Za-z0-9-]{1,24}$ && "$id" =~ ^[0-9]{1,15}$ ]] || { echo "bad set entry"; exit 1; }
+            gh api "repos/${{ github.repository }}/actions/artifacts/$id/zip" > "$RUNNER_TEMP/$name.zip"
+            unzip -q "$RUNNER_TEMP/$name.zip" -d "$RUNNER_TEMP/sets/$name"
+            rm "$RUNNER_TEMP/$name.zip"
+            echo "$name: artifact $id, $(find "$RUNNER_TEMP/sets/$name" -type f | wc -l) files"
+            args+=("$name=$RUNNER_TEMP/sets/$name")
+          done < <(jq -r '.artifacts[] | "\(.[0])\t\(.[1])"' "$RUNNER_TEMP/final.json")
+          printf '%s\n' "${args[@]}" > "$RUNNER_TEMP/set-args.txt"
+      - name: Pack name
+        id: name
+        run: |
+          phase=$(jq -er '.final.phase' scripts/proof/shots.json); [[ "$phase" =~ ^[AB]$ ]] || { echo "bad phase"; exit 1; }
+          echo "phase=$phase" >> "$GITHUB_OUTPUT"
+      - name: Build the final pack
+        run: |
+          set -euo pipefail
+          mapfile -t args < "$RUNNER_TEMP/set-args.txt"
+          node scripts/proof/pack-final.mjs "$RUNNER_TEMP/final/pack" "$RUNNER_TEMP/final.json" "${args[@]}"
+          cd "$RUNNER_TEMP/final/pack"
+          # The checksums must hold for every file in the pack.
+          sha256sum -c --quiet sha256sums.txt
+          echo "files: $(find . -type f | wc -l), size: $(du -sh . | cut -f1)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: base-shots-${{ steps.name.outputs.phase }}-final
+          path: ${{ runner.temp }}/final/pack
+          retention-days: 90
+          compression-level: 0
+      - name: Job summary
+        run: |
+          { echo '```json'; head -c 12000 "$RUNNER_TEMP/final/final-summary.json"; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true

@@ -10,5 +10,53 @@
   "max_model_shots": 6,
   "source_commit": "c239b77754609dc5ec1cb0a893d811fb95d591dd",
   "release_version": "0.3.0-preview.168",
-  "batch": "retakes-2"
+  "batch": "retakes-2",
+  "mode": "final",
+  "final": {
+    "phase": "A",
+    "artifacts": [
+      [
+        "A",
+        16564602212
+      ],
+      [
+        "retakes",
+        16569162893
+      ],
+      [
+        "retakes-2",
+        16573135487
+      ]
+    ],
+    "sets": {
+      "A": {
+        "run": 48856890913,
+        "manifest": "../retakes-2/amended/base-shots-A-manifest.csv"
+      },
+      "retakes": {
+        "run": 48872080102
+      },
+      "retakes-2": {
+        "run": 48880722212
+      }
+    },
+    "notes": {
+      "agent-suggestion-desktop": [
+        "Jonah's presence avatar and caret stay visible (co-editor still in the doc)"
+      ],
+      "export-word-desktop": [
+        "Jonah's presence avatar and caret stay visible (co-editor still in the doc)"
+      ],
+      "history-restore-desktop": [
+        "Jonah's presence avatar and caret stay visible (co-editor still in the doc)"
+      ],
+      "keyword-in-inbox-desktop": [
+        "crop or avoid the 'Suggested edit accepted' receipt row (left over from an earlier take)"
+      ]
+    },
+    "held": [
+      "catch-up (Catch Up) and knowledge-answer (Knowledge): need the AI model; held until the model key works again",
+      "The Defty shots (phase B): recorded after the Defty fixes (#894) merge"
+    ]
+  }
 }

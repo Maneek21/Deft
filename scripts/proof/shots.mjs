@@ -67,8 +67,9 @@ async function record() {
         if (shot.notes) take.notes.push(...shot.notes);
         if (shot.ai && theme === 'dark' && !replaying) take.notes.push('dark take recorded live: the answer text differs from the light take');
         let ctx = null;
+        let ctxData = {};
         try {
-          const ctxData = shot.prep ? await shot.prep({ api, state, theme, device, base: BASE }) : {};
+          ctxData = shot.prep ? await shot.prep({ api, state, theme, device, base: BASE }) : {};
           const who = typeof shot.as === 'function' ? shot.as(theme) : shot.as;
           ctx = await cam.open(who, { device, theme });
           // Settings takes that show browser notifications: allowed for this take only (the profile keeps no grant).
@@ -137,7 +138,7 @@ async function record() {
           take.failed = `setup: ${String(e.message ?? e).replace(/\s+/g, ' ').slice(0, 300)}`;
         } finally {
           if (ctx) await ctx.context.close().catch(() => {});
-          if (shot.after) await shot.after({ api, state, theme, device, cam }).catch((e) => console.log(`after ${id}: ${String(e.message).slice(0, 160)}`));
+          if (shot.after) await shot.after({ api, state, theme, device, cam, data: ctxData }).catch((e) => console.log(`after ${id}: ${String(e.message).slice(0, 160)}`));
         }
         // Messages this take made move to fixed times today, so later takes show the same clock in both themes.
         try {

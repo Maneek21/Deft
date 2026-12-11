@@ -179,7 +179,8 @@ export const MORE = [
       const want = [...b.slice(0, i + 1), JONAH_LINE, ...b.slice(i + 1), MEI_LINE];
       return { blocks: after, problem: briefProblems(after) ?? (same(after, want) ? null : 'the doc text is not what the take should leave') };
     },
-    async after({ cam }) { /* the off-camera browser closes at the end of the run */ void cam; },
+    // Jonah leaves the doc once the take is over, so his avatar and caret are gone from later doc takes.
+    async after({ data }) { await data?.ghost?.context?.close(); },
   },
   {
     id: 'history-restore', phase: 'A', title: 'Version history and restore', feature: 'doc history',
@@ -263,6 +264,43 @@ export const MORE = [
       await cam.click(ctx, page.getByText('beacon-2-one-pager.pdf').filter({ visible: true }).first(), { settle: 800 });
       await cam.beat(2500, 'PDF shown', () => page.locator('canvas, iframe, embed, object, [data-pdf-page]').first().waitFor({ timeout: 30_000 }));
       await cam.scroll(ctx, 3);
+    },
+  },
+
+  // Keyword alerts run before the agent shots, so no agent receipt from a later take sits in Nadia's inbox.
+  {
+    id: 'keyword-alert', phase: 'A', grant: ['notifications'], title: 'Keyword alerts: setting them', feature: 'keyword alerts',
+    what: 'Nadia adds the words she wants to hear about (Fernhill, churn, renewal) in her settings and saves.', people: ['nadia'], as: 'nadia',
+    async setup({ page }) {
+      await page.goto('/settings/profile');
+      await page.getByRole('button', { name: 'Availability & notifications' }).or(page.getByRole('tab', { name: 'Availability & notifications' })).first().click();
+      await page.getByPlaceholder('launch, buyer, blocker, invoice').fill('');
+    },
+    async play({ cam, ctx, page, mark }) {
+      const field = page.getByPlaceholder('launch, buyer, blocker, invoice');
+      await cam.click(ctx, field, { settle: 300 });
+      await cam.type(ctx, 'Fernhill, churn, renewal', { settle: 500 });
+      await cam.click(ctx, page.getByRole('button', { name: /Save profile & preferences/ }), { settle: 1500 });
+      mark.hero();
+    },
+  },
+  {
+    id: 'keyword-in-inbox', phase: 'A', title: 'Keyword alerts: one arrives', feature: 'keyword alerts',
+    what: 'A message in #customers names Fernhill; it reaches Nadia\'s Notifications without a mention.', people: ['nadia', 'kai'], as: 'nadia',
+    async prep({ api }) { await api('nadia').patch('/api/auth/me', { notification_keywords: ['Fernhill', 'churn', 'renewal'] }).catch(() => {}); return {}; },
+    // Starts in #general (a full channel), not the dashboard with its empty "due today" card.
+    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.general}`); await composer(page).waitFor(); await pause(1500); },
+    async play({ cam, ctx, page, api, state, mark }) {
+      const msg = 'Fernhill asked about SSO pricing again before their renewal call on Friday.';
+      await cam.beat(5000, 'keyword alert stored', async () => {
+        await api('kai').post(`/api/messages/${state.ids.spaces.customers}`, { content: html(msg) });
+        await until(() => api('nadia').get('/api/inbox'), (j) => has(j, msg.slice(0, 30)), { tries: 30, waitMs: 1000, what: 'keyword alert' });
+      });
+      await cam.click(ctx, nav(page, '/inbox'), { settle: 1200 });
+      await cam.beat(0, 'alert listed', () => visibleText(page, msg.slice(0, 30)));
+      const item = page.getByText(msg.slice(0, 30), { exact: false }).filter({ visible: true }).first();
+      await cam.hover(ctx, item);
+      mark.hero(); await pause(1500);
     },
   },
 
@@ -361,41 +399,6 @@ export const MORE = [
       });
       mark.hero();
       await pause(1000);
-    },
-  },
-  {
-    id: 'keyword-alert', phase: 'A', grant: ['notifications'], title: 'Keyword alerts: setting them', feature: 'keyword alerts',
-    what: 'Nadia adds the words she wants to hear about (Fernhill, churn, renewal) in her settings and saves.', people: ['nadia'], as: 'nadia',
-    async setup({ page }) {
-      await page.goto('/settings/profile');
-      await page.getByRole('button', { name: 'Availability & notifications' }).or(page.getByRole('tab', { name: 'Availability & notifications' })).first().click();
-      await page.getByPlaceholder('launch, buyer, blocker, invoice').fill('');
-    },
-    async play({ cam, ctx, page, mark }) {
-      const field = page.getByPlaceholder('launch, buyer, blocker, invoice');
-      await cam.click(ctx, field, { settle: 300 });
-      await cam.type(ctx, 'Fernhill, churn, renewal', { settle: 500 });
-      await cam.click(ctx, page.getByRole('button', { name: /Save profile & preferences/ }), { settle: 1500 });
-      mark.hero();
-    },
-  },
-  {
-    id: 'keyword-in-inbox', phase: 'A', title: 'Keyword alerts: one arrives', feature: 'keyword alerts',
-    what: 'A message in #customers names Fernhill; it reaches Nadia\'s Notifications without a mention.', people: ['nadia', 'kai'], as: 'nadia',
-    async prep({ api }) { await api('nadia').patch('/api/auth/me', { notification_keywords: ['Fernhill', 'churn', 'renewal'] }).catch(() => {}); return {}; },
-    // Starts in #general (a full channel), not the dashboard with its empty "due today" card.
-    async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.general}`); await composer(page).waitFor(); await pause(1500); },
-    async play({ cam, ctx, page, api, state, mark }) {
-      const msg = 'Fernhill asked about SSO pricing again before their renewal call on Friday.';
-      await cam.beat(5000, 'keyword alert stored', async () => {
-        await api('kai').post(`/api/messages/${state.ids.spaces.customers}`, { content: html(msg) });
-        await until(() => api('nadia').get('/api/inbox'), (j) => has(j, msg.slice(0, 30)), { tries: 30, waitMs: 1000, what: 'keyword alert' });
-      });
-      await cam.click(ctx, nav(page, '/inbox'), { settle: 1200 });
-      await cam.beat(0, 'alert listed', () => visibleText(page, msg.slice(0, 30)));
-      const item = page.getByText(msg.slice(0, 30), { exact: false }).filter({ visible: true }).first();
-      await cam.hover(ctx, item);
-      mark.hero(); await pause(1500);
     },
   },
   {
