@@ -527,15 +527,16 @@ test('re-added twice, the newer notice delivered before the older: only the newe
 });
 
 test('a re-add after a first notice that was suppressed: one item and one notification, the new one', { skip: !enabled }, async () => {
-  const r = await room('Quiet hours', 'public', [fixture.ownerId, morganId]);
+  // Since #855 a tag goes through Do Not Disturb, so the first notice is suppressed by a path that still drops it:
+  // Morgan leaves the private room between the publication and the delivery (as at :400), then is added back.
+  const r = await room('Quiet hours', 'private', [fixture.ownerId, morganId]);
   const m = await post(r, `Early ${tok(morganId)}`);
   const source = msgSource(m.id);
-  await db.update(users).set({ status_text: 'Do Not Disturb' }).where(eq(users.id, morganId));
-  let first = '';
-  try {
-    first = await tell(morganId, source, m.content);
-    assert.equal((await deliveriesFor(morganId, source))[0]!.status, 'suppressed');
-  } finally { await db.update(users).set({ status_text: null }).where(eq(users.id, morganId)); }
+  const first = await publishFor(morganId, source, m.content);
+  await db.delete(spaceMembers).where(and(eq(spaceMembers.space_id, r), eq(spaceMembers.user_id, morganId)));
+  await deliverNativeMention(fixture.orgId, first);
+  assert.equal((await deliveriesFor(morganId, source))[0]!.status, 'suppressed');
+  await db.insert(spaceMembers).values({ space_id: r, user_id: morganId });
   await db.update(messages).set({ content: 'Untagged' }).where(eq(messages.id, m.id));
   await publishAs(fixture.ownerId, source, 'Untagged');
   const back = `Later ${tok(morganId)}`;
@@ -555,10 +556,18 @@ test('a re-add whose new notice is suppressed still lists at most one item and o
   await publishAs(fixture.ownerId, source, 'Gone');
   const back = `Returned ${tok(morganId)}`;
   await db.update(messages).set({ content: back }).where(eq(messages.id, m.id));
-  await db.update(users).set({ status_text: 'Do Not Disturb' }).where(eq(users.id, morganId));
+  // Since #855 a tag goes through Do Not Disturb; Morgan turning chat notifications off still suppresses it
+  // (notification-policy.ts channel_disabled: a native tag skips mute and room level, not the person's own setting).
+  const [saved] = await db.select({ prefs: users.notification_preferences }).from(users).where(eq(users.id, morganId));
+  const prefs = saved!.prefs;
+  await db.update(users).set({ notification_preferences: { ...prefs, channels: { ...prefs.channels, chat: false } } })
+    .where(eq(users.id, morganId));
   let second = '';
-  try { second = await tell(morganId, source, back); }
-  finally { await db.update(users).set({ status_text: null }).where(eq(users.id, morganId)); }
+  try {
+    second = await tell(morganId, source, back);
+    const latest = (await deliveriesFor(morganId, source)).at(-1)!;
+    assert.equal(latest.status, 'suppressed', 'the new notice is suppressed');
+  } finally { await db.update(users).set({ notification_preferences: prefs }).where(eq(users.id, morganId)); }
   const ids = new Set([first, second]);
   assert.ok((await inboxDeliveryIds(morganId)).filter((id) => ids.has(id)).length <= 1, 'at most one Inbox item');
   assert.ok((await notificationIds(morganId)).filter((id) => ids.has(id)).length <= 1, 'at most one notification');

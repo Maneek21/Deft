@@ -2591,7 +2591,7 @@ export function SpaceChat({
               case 'unmute': {
                 const space = spaceId;
                 const response = await queueLevelSave(space, () => api.patch(`/api/spaces/${space}/mute`, { muted: false }), () => {
-                  // As the server does: unmuting keeps Direct mentions only, and a muted level goes back to all.
+                  // As the server does: unmuting keeps Mentions only, and a muted level goes back to all.
                   const level = confirmed.current.get(space)?.level;
                   confirmed.current.set(space, { level: !level || level === 'nothing' ? 'all' : level, muted: false });
                 });

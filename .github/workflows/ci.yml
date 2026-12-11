@@ -191,6 +191,8 @@ jobs:
           src/lib/app-upload-routing.test.ts
           src/lib/tool-display.test.ts
           src/components/apps/home/apps-home.test.tsx
+          src/components/broadcast-display-probes.test.tsx
+          src/components/broadcast-differential.test.tsx
           src/lib/settings-navigation.test.ts
           src/lib/module-navigation.test.ts
           src/lib/modules.test.ts

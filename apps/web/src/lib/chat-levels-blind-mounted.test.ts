@@ -182,7 +182,7 @@ for (const command of ['/mute', '/unmute'] as const) {
       assert.equal(await page.evaluate(() => (window as any).__fixture.requests.length), 1, `the ${command} write never reached the server`);
       const level = await shown(page);
       assert.equal(level, 'mentions', `the picker must go back to the confirmed Mentions only, not keep the unsaved "${level}"`);
-      assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Direct mentions only');
+      assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mentions only');
     } finally { await browser.close(); }
   });
 }
