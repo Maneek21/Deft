@@ -18,8 +18,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 - Browser alerts that waited 2 to 15 minutes now wait about 10 seconds; urgent alerts, reminders and huddles still arrive at once. A message you read in chat in those seconds still sends no alert, and quiet hours still hold alerts (#848).
 - High-priority and approval alerts no longer count against the hourly limit, like urgent ones. Other alerts are still limited to 8 an hour, counting every alert sent; past that only the browser alert is dropped, and the Inbox still has the item (#848).
-- While you're on Do Not Disturb, browser alerts wait in your Inbox instead (urgent ones still come through).
-- An @mention of you now always reaches your Inbox, even on Do Not Disturb or in a muted room or one set to Nothing. A mention in a document or a document comment now sends a browser alert too, without the document's text. Mentions in a room you're not in, or a document you can't open, still tell you nothing.
+- While you're on Do Not Disturb, browser alerts aren't sent, reminders and approvals included; the item is in your Inbox. Only urgent alerts still come through. An alert not sent during Do Not Disturb isn't sent afterwards (#855).
+- With native mentions on (`DEFT_NATIVE_MENTIONS_ENABLED`), a tag (@mention) of you now always reaches your Inbox, even on Do Not Disturb or in a muted room or one set to Nothing. A mention in a document or a document comment now sends a browser alert too, without the document's text. Mentions in a room you're not in, or a document you can't open, still tell you nothing (#855).
 
 ## [0.3.0-preview.167] — 2026-12-10 (prerelease)
 
