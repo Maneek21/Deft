@@ -12,6 +12,7 @@ type Space = {
   topic: string | null;
   is_default: boolean;
   is_muted?: boolean;
+  notification_level?: string;
   last_read_message_id?: string | null;
   last_read_at?: string | null;
 };

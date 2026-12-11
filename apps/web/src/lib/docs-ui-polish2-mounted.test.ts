@@ -9,9 +9,11 @@ import { appStyles, appHtml } from '../../test/mounted/app-styles';
 // DOCS-UI polish wave 2 (visual review, 2 Dec): layout checks at 390 px with touch and at 1280 px, on component
 // harnesses (the component alone, with U1's appStyles in appHtml({ theme })).
 // - D1: the chat header. At 390 nothing clips: the name and three 44 px icon actions (Catch up, Knowledge, More) on
-//   one row; Members and Mute are in More. At 1280 one 48 px row, as before.
+//   one row; Members and the channel's notification level (All messages, Direct mentions only, Mute) are in More.
+//   At 1280 one 48 px row, as before, with the level's picker.
 // - D1 phone views (167): on a phone there is no Chat/Docs tab row. More lists the views first (Chat and Docs, the
-//   current one checked), then Members and Mute. In Docs a small "Docs" chip follows the name and goes back to Chat.
+//   current one checked), then Members and the notification level. In Docs a small "Docs" chip follows the name and
+//   goes back to Chat.
 // - r2 I1: an agent edit's run of blocks in the editor: one label, a continuous tint, a gap before the next run.
 // - P12: the sidebar's scroll area (ScrollFadeArea) fades its bottom edge while more is below, its top once scrolled,
 //   and neither when everything fits.
@@ -43,7 +45,7 @@ import { createRoot } from 'react-dom/client';
 import { SpaceChatHeader } from './src/components/space-chat-header';
 function Harness() {
   const [tab, setTab] = useState('chat');
-  const [muted, setMuted] = useState(false);
+  const [level, setLevel] = useState('all');
   const onTab = (next) => { window.__tabs = (window.__tabs || []).concat(next); setTab(next); };
   return <div className="px-3 md:px-5 border-b" style={{ borderColor: 'var(--outline-variant)', width: window.__width }}>
     <SpaceChatHeader isDm={!!window.__dm}
@@ -51,14 +53,15 @@ function Harness() {
       topic="Where the docs live" spaceDescription="Olive, Mia and the Scribe agent"
       activeTab={tab} onTab={onTab} pinCount={2} memberCount={3}
       onMembers={() => { window.__members = (window.__members || 0) + 1; }}
-      isMuted={muted} onToggleMute={() => setMuted(!muted)}
+      notifyLevel={level} onNotifyLevel={(next) => { setLevel(next); window.__level = next; }}
       recapLoading={false} onCatchUp={() => { window.__catchUp = true; }}
-      showKnowledge={false} onToggleKnowledge={() => {}} />
+      huddle={window.__huddle ? <button className="deft-pill" aria-label="Join the huddle"><span className="hidden md:inline">Huddle</span></button> : undefined}
+      showKnowledge={!!window.__knowledge} onToggleKnowledge={() => {}} />
   </div>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
 
-test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px icon actions, Members and Mute in More); at 1280 px one row as before', async () => {
+test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px icon actions, Members and the notification level in More); at 1280 px one row as before, with the level picker', async () => {
   const css = await appStyles(['src/components/space-chat-header.tsx']);
   const js = await bundleOf(HEADER_HARNESS);
   const browser = await launch();
@@ -93,18 +96,27 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
       assert.equal(await tab.getByRole('tab').count(), 0, `${theme}: no tabs`);
       const headerBox = (await header.boundingBox())!;
       assert.ok(headerBox.height < 70, `${theme}: one row, nothing below the name's row (${JSON.stringify(headerBox)})`);
-      // Members and Mute are not on the bar; More holds them.
+      // Members and the notification level are not on the bar; More holds them. The level is three choices, the
+      // current one checked (#769: they replace the old mute toggle).
       assert.equal(await tab.locator('button[title="View members"]').isVisible(), false, `${theme}: no members pill`);
-      assert.equal(await tab.locator('button[title="Mute channel"]').isVisible(), false, `${theme}: no mute pill`);
+      assert.equal(await tab.getByRole('combobox', { name: 'Channel alerts' }).isVisible(), false, `${theme}: no level picker on the bar`);
+      assert.equal(await tab.locator('button[title="Mute channel"]').count(), 0, `${theme}: no mute toggle`);
       await tab.getByRole('button', { name: 'More channel actions' }).click();
       await tab.getByRole('dialog', { name: 'Channel actions' }).waitFor();
-      await tab.getByRole('menuitem', { name: 'Mute channel' }).waitFor();
+      for (const [label, checked] of [['All messages', 'true'], ['Direct mentions only', 'false'], ['Mute', 'false']]) {
+        assert.equal(await tab.getByRole('menuitemradio', { name: label }).getAttribute('aria-checked'), checked, `${theme}: ${label} in More`);
+      }
+      await tab.getByRole('menuitemradio', { name: 'Direct mentions only' }).click();
+      assert.equal(await tab.evaluate(() => (window as any).__level), 'mentions', `${theme}: More sets the level`);
+      await tab.getByRole('button', { name: 'More channel actions' }).click();
+      await tab.getByRole('dialog', { name: 'Channel actions' }).waitFor();
+      assert.equal(await tab.getByRole('menuitemradio', { name: 'Direct mentions only' }).getAttribute('aria-checked'), 'true', `${theme}: the new level is checked`);
       await tab.getByRole('menuitem', { name: 'Members (3)' }).click();
       assert.equal(await tab.evaluate(() => (window as any).__members), 1);
       assert.deepEqual(errors, []);
       await phone.close();
 
-      // Desktop: one 48 px row, the tabs beside the name, the members and mute pills shown, More hidden.
+      // Desktop: one 48 px row, the tabs beside the name, the members pill and the level picker shown, More hidden.
       const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const wide = await desktop.newPage();
       await wide.setContent(appHtml({ theme, css }));
@@ -117,7 +129,15 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
       assert.ok(Math.abs((chat.y + chat.height / 2) - (title.y + title.height / 2)) <= 2 && chat.x > title.x + title.width, `${theme}: the tabs follow the name on one row`);
       assert.equal(await wide.locator('button[title="View members"]').isVisible(), true);
       assert.match(await wide.locator('button[title="View members"]').innerText(), /3/);
-      assert.equal(await wide.locator('button[title="Mute channel"]').isVisible(), true);
+      const picker = wide.getByRole('combobox', { name: 'Channel alerts' });
+      assert.equal(await picker.isVisible(), true, `${theme}: the level picker shows on a desktop`);
+      assert.deepEqual(await picker.locator('option').allTextContents(), ['All messages', 'Direct mentions only', 'Mute']);
+      assert.equal(await picker.inputValue(), 'all');
+      assert.equal(await wide.locator('button[title="Mute channel"]').count(), 0, `${theme}: no mute toggle`);
+      await picker.selectOption('nothing');
+      assert.equal(await wide.evaluate(() => (window as any).__level), 'nothing', `${theme}: the picker sets the level`);
+      assert.equal(await picker.inputValue(), 'nothing');
+      assert.equal(Math.round((await row.boundingBox())!.height), 48, `${theme}: the row stays 48 px with the picker`);
       assert.equal(await wide.getByText('Where the docs live').isVisible(), true, `${theme}: the topic shows on a desktop`);
       assert.match(await wide.getByRole('button', { name: 'Catch up on this space' }).innerText(), /Catch Up/);
       assert.equal(await wide.getByRole('button', { name: 'More channel actions' }).isVisible(), false);
@@ -128,9 +148,156 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
   }
 });
 
+// #769 review r1: the level picker is wider than the mute toggle it replaced. In a narrow desktop pane (a 1200 px
+// window less the 240 px sidebar and the 400 px Knowledge panel) the header must still fit: the picker gives way
+// (its text is cut short), the other actions stay whole and inside.
+test('#769 r1: in a narrow desktop pane the header with the level picker clips nothing', async () => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundleOf(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    for (const theme of ['light', 'dark'] as const) {
+      const desktop = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+      const tab = await desktop.newPage();
+      const errors: string[] = [];
+      tab.on('pageerror', (e: Error) => errors.push(e.message));
+      await tab.setContent(appHtml({ theme, css }));
+      await tab.evaluate(() => { (window as any).__width = '560px'; });
+      await tab.addScriptTag({ content: js });
+      const picker = tab.getByRole('combobox', { name: 'Channel alerts' });
+      await picker.waitFor();
+      await picker.selectOption('mentions');
+      const row = await tab.locator('[data-chat-header]').evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth, right: el.getBoundingClientRect().right }));
+      assert.ok(row.scroll <= row.client, `${theme}: the row clips nothing (${JSON.stringify(row)})`);
+      for (const name of ['Catch up on this space', 'Open knowledge panel']) {
+        const box = (await tab.getByRole('button', { name }).boundingBox())!;
+        assert.ok(box.x + box.width <= row.right + 0.5, `${theme}: ${name} is inside the header (${JSON.stringify(box)})`);
+      }
+      const pick = (await picker.boundingBox())!;
+      assert.ok(pick.width > 0 && pick.x + pick.width <= row.right + 0.5, `${theme}: the picker is inside the header (${JSON.stringify(pick)})`);
+      assert.equal(await picker.inputValue(), 'mentions');
+      assert.equal(Math.round((await tab.locator('[data-chat-header]').boundingBox())!.height), 48, `${theme}: still one 48 px row`);
+      // Review r2: no control may sit over another (the picker gives way; the pills beside it keep their room).
+      const overlaps = await tab.locator('[data-chat-header]').evaluate((header: HTMLElement) => {
+        const boxes = [...header.querySelectorAll('button, label, [role="tab"]')]
+          .map((el) => ({ name: (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '').trim(), r: el.getBoundingClientRect() }))
+          .filter(({ r }) => r.width > 0 && r.height > 0);
+        const hits: string[] = [];
+        for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i].r, b = boxes[j].r;
+          const w = Math.min(a.right, b.right) - Math.max(a.left, b.left), h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (w > 0.5 && h > 0.5) hits.push(`${boxes[i].name} / ${boxes[j].name}`);
+        }
+        return hits;
+      });
+      assert.deepEqual(overlaps, [], `${theme}: no control overlaps another`);
+      // The picker keeps room for its bell and its arrow.
+      assert.ok(pick.width >= 20, `${theme}: the picker is not squeezed away (${JSON.stringify(pick)})`);
+      assert.deepEqual(errors, []);
+      await desktop.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// #769 r4: the level picker is an icon pill, the same box as the mute toggle it replaced: a deft-pill-icon, 36 × 30,
+// and 44 × 44 under the touch floor, like Knowledge beside it. The real select lies invisibly over it. Its icon is the
+// level. Checked in a 1200 px window less the 240 px sidebar and the 400 px Knowledge panel with a huddle, at the
+// narrowest desktop (768 px less the sidebar), in a full 1200 px row, and in that row under a coarse pointer: in each
+// the picker is the old toggle's box (so the header's widths are master's), its icon whole, and it works. In the full
+// rows nothing overflows and no control sits over another. A narrow pane with a huddle overflows on master too; that
+// fit is its own change ("chat header fits a narrow pane").
+test('#769 r4: the level picker is an icon pill the size of the old mute toggle; its icon is the level; the keyboard sets it', async () => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundleOf(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    for (const theme of ['light', 'dark'] as const) {
+      for (const c of [
+        { label: '1200 px, huddle, Knowledge open', viewport: 1200, width: '560px', huddle: true, knowledge: true, touch: false },
+        { label: 'narrowest desktop', viewport: 768, width: '528px', huddle: false, knowledge: false, touch: false },
+        { label: '1200 px', viewport: 1200, width: '100%', huddle: true, knowledge: false, touch: false },
+        { label: '1200 px, coarse pointer', viewport: 1200, width: '100%', huddle: true, knowledge: false, touch: true },
+      ]) {
+        const at = `${theme}, ${c.label}`;
+        const context = await browser.newContext({ viewport: { width: c.viewport, height: 800 }, hasTouch: c.touch });
+        try {
+          const page = await context.newPage();
+          const errors: string[] = [];
+          page.on('pageerror', (e: Error) => errors.push(e.message));
+          await page.setContent(appHtml({ theme, css }));
+          await page.evaluate((cfg: typeof c) => { const w = window as any; w.__width = cfg.width; w.__huddle = cfg.huddle; w.__knowledge = cfg.knowledge; }, c);
+          await page.addScriptTag({ content: js });
+          const header = page.locator('[data-chat-header]');
+          const picker = page.getByRole('combobox', { name: /^Channel alerts: / });
+          await picker.waitFor();
+          assert.equal(await picker.getAttribute('aria-label'), 'Channel alerts: All messages', `${at}: the name says the level`);
+          assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), c.touch, `${at}: the pointer`);
+          const pill = header.locator('label', { has: picker });
+          const knowledge = page.getByRole('button', { name: c.knowledge ? 'Close knowledge panel' : 'Open knowledge panel' });
+          const size = c.touch ? [44, 44] : [36, 30];
+          const pillBox = (await pill.boundingBox())!;
+          const knowledgeBox = (await knowledge.boundingBox())!;
+          assert.deepEqual([Math.round(pillBox.width), Math.round(pillBox.height)], size, `${at}: the pill is the old toggle's box (${JSON.stringify(pillBox)})`);
+          assert.deepEqual([Math.round(knowledgeBox.width), Math.round(knowledgeBox.height)], size, `${at}: Knowledge, beside it, is the same box`);
+          // The select covers the pill (a click anywhere on it opens the list) and draws nothing.
+          const selectBox = (await picker.boundingBox())!;
+          assert.ok(selectBox.x >= pillBox.x - 0.5 && selectBox.x + selectBox.width <= pillBox.x + pillBox.width + 0.5
+            && selectBox.width >= pillBox.width - 2.5 && selectBox.height >= pillBox.height - 2.5, `${at}: the select covers the pill (${JSON.stringify(selectBox)})`);
+          assert.equal(await picker.evaluate((el: HTMLElement) => getComputedStyle(el).opacity), '0', `${at}: the select itself is invisible`);
+          // The icon is the level, whole and visible inside the pill; the tooltip and the name say the level.
+          for (const [level, icon, label] of [['all', 'bell', 'All messages'], ['mentions', 'at-sign', 'Direct mentions only'], ['nothing', 'bell-off', 'Mute'], ['all', 'bell', 'All messages']]) {
+            await picker.selectOption(level);
+            assert.equal(await page.evaluate(() => (window as any).__level ?? 'all'), level, `${at}: the picker sets ${level}`);
+            const svg = pill.locator('svg');
+            assert.equal(await svg.count(), 1, `${at}: one icon`);
+            assert.equal(await svg.getAttribute('data-icon'), icon, `${at}: ${level} shows ${icon}`);
+            const iconBox = (await svg.boundingBox())!;
+            assert.ok(iconBox.width >= 12 && iconBox.x >= pillBox.x && iconBox.x + iconBox.width <= pillBox.x + pillBox.width
+              && iconBox.y >= pillBox.y && iconBox.y + iconBox.height <= pillBox.y + pillBox.height, `${at}: the ${icon} icon is whole inside the pill (${JSON.stringify(iconBox)})`);
+            assert.equal(await svg.evaluate((el: Element) => getComputedStyle(el).visibility), 'visible', `${at}: the ${icon} icon shows`);
+            assert.equal(await pill.getAttribute('title'), `Channel alerts: ${label}`, `${at}: the tooltip`);
+            assert.equal(await picker.getAttribute('aria-label'), `Channel alerts: ${label}`, `${at}: the name`);
+          }
+          if (!c.touch) assert.equal(Math.round((await header.boundingBox())!.height), 48, `${at}: one 48 px row`);
+          // A full row: nothing overflows; no control sits over another.
+          if (c.width === '100%') {
+            const fit = await header.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+            assert.ok(fit.scroll <= fit.client, `${at}: the row clips nothing (${JSON.stringify(fit)})`);
+            const boxes = await header.evaluate((el: HTMLElement) => [...el.querySelectorAll('button, label, [role="tab"]')]
+              .map((node) => { const r = node.getBoundingClientRect(); return { name: (node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent || '').trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom }; })
+              .filter((b) => b.right > b.left && b.bottom > b.top));
+            const hits: string[] = [];
+            for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+              const a = boxes[i], b = boxes[j];
+              if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) hits.push(`${a.name} / ${b.name}`);
+            }
+            assert.deepEqual(hits, [], `${at}: no control overlaps another`);
+          }
+          // The keyboard: Tab reaches the picker, the pill shows a focus ring, an arrow key sets the next level.
+          if (!c.touch && c.width === '100%') {
+            for (let i = 0; i < 25 && !(await picker.evaluate((el: HTMLElement) => el === document.activeElement)); i++) await page.keyboard.press('Tab');
+            assert.equal(await picker.evaluate((el: HTMLElement) => el === document.activeElement), true, `${at}: Tab reaches the picker`);
+            const ring = await pill.evaluate((el: HTMLElement) => { const s = getComputedStyle(el); return { style: s.outlineStyle, width: parseFloat(s.outlineWidth) }; });
+            assert.ok(ring.style !== 'none' && ring.width >= 2, `${at}: the pill shows a focus ring (${JSON.stringify(ring)})`);
+            await page.keyboard.press('ArrowDown');
+            assert.equal(await page.evaluate(() => (window as any).__level), 'mentions', `${at}: ArrowDown sets the next level`);
+            assert.equal(await picker.inputValue(), 'mentions');
+            assert.equal(await pill.locator('svg').getAttribute('data-icon'), 'at-sign', `${at}: and its icon`);
+          }
+          assert.deepEqual(errors, []);
+        } finally { await context.close(); }
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 // D1 phone views (167): the Chat/Docs switch lives in More on a phone. In each theme, at 390 and 360 px, for a
 // channel and a DM: More lists Chat and Docs first (menuitemradio, the current one aria-checked), a separator, then
-// Members and Mute. Picking Docs switches and closes the menu; the "Docs" chip ("Back to chat") then follows the name
+// Members and the notification level. Picking Docs switches and closes the menu; the "Docs" chip ("Back to chat") then follows the name
 // on its row, at least 44 px, and tapping it goes back to Chat. The keyboard works the same: arrows move, Enter picks.
 test('polish2 D1 phone views: Chat and Docs are in More with the current one checked; in Docs a chip after the name goes back to Chat', async () => {
   const css = await appStyles(['src/components/space-chat-header.tsx']);
@@ -155,7 +322,7 @@ test('polish2 D1 phone views: Chat and Docs are in More with the current one che
           assert.equal(await tab.locator('[data-chat-tabs]').isVisible(), false, `${label}: no tab row`);
           assert.equal(await chip.count(), 0, `${label}: no chip in Chat`);
 
-          // More: the views first, then Members and Mute.
+          // More: the views first, then Members and the notification level.
           const more = tab.getByRole('button', { name: 'More channel actions' });
           await more.click();
           const sheet = tab.getByRole('dialog', { name: 'Channel actions' });
@@ -168,7 +335,10 @@ test('polish2 D1 phone views: Chat and Docs are in More with the current one che
             { role: 'menuitemradio', name: 'Docs', checked: 'false' },
             { role: 'separator', name: '', checked: null },
             { role: 'menuitem', name: 'Members (3)', checked: null },
-            { role: 'menuitem', name: 'Mute channel', checked: null },
+            { role: 'separator', name: '', checked: null },
+            { role: 'menuitemradio', name: 'All messages', checked: 'true' },
+            { role: 'menuitemradio', name: 'Direct mentions only', checked: 'false' },
+            { role: 'menuitemradio', name: 'Mute', checked: 'false' },
           ], `${label}: the menu`);
           for (const name of ['Chat', 'Docs']) {
             const box = (await sheet.getByRole('menuitemradio', { name }).boundingBox())!;
