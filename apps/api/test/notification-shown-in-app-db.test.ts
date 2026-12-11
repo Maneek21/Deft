@@ -165,16 +165,17 @@ test('a browser alert for a notification not shown in the app is sent as before,
 test('a later notification merged into an Inbox item whose first one was shown is still sent', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { sendAttentionDelivery } = await import('../src/lib/web-push.js');
-  const key = `mention:${randomUUID()}`;
-  const first = await notice(lee, { type: 'mention', title: 'Ana Example replied in a thread', metadata: { attention_dedupe_key: key } });
+  // Two assignments of the same task are one Inbox item (task-assigned:<task>).
+  const task = randomUUID();
+  const first = await notice(lee, { metadata: { task_id: task } });
   const one = await queueAlert(first);
   assert.equal((await shown(lee, first)).status, 204);
   assert.deepEqual(await sendAttentionDelivery(one.delivery.id), { skipped: true, reason: 'shown_in_app' });
-  const second = await notice(lee, { type: 'mention', title: 'Ana Example replied in a thread', metadata: { attention_dedupe_key: key } });
+  const second = await notice(lee, { title: 'Max Example assigned you YRD-4', metadata: { task_id: task } });
   const two = await queueAlert(second);
   assert.equal(two.item.id, one.item.id, 'the same Inbox item');
   const before = sends.length;
   const result = await sendAttentionDelivery(two.delivery.id) as { skipped?: boolean };
   assert.notEqual(result.skipped, true, JSON.stringify(result));
-  assert.equal(sends.length, before + 1, 'the new reply, not shown, alerts');
+  assert.equal(sends.length, before + 1, 'the new assignment, not shown, alerts');
 });
