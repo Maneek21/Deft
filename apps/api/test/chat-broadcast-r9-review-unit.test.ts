@@ -30,6 +30,11 @@ const cases: [string, string, { here: boolean; all: boolean }][] = [
   ['text that only looks like www', 'awww.@all ok @here', H],
   ['an address and a handle in rich text', '<p>https://social.example/x <b>@all</b></p>', A],
   ['many dotted letters (no address) before a handle', `${'a.'.repeat(2000)} @all`, A],
+  // Review r10: code inside an image's alt text is not shown, and leaves nothing behind for the text after it.
+  ['an address right after an image whose alt text holds code', '![`aaaaaaaaaaaaaaaaaaa`](u)https://x/@all', N],
+  ['an address after an image whose alt text holds code', 'x ![aa `b`](u) https://x/@all', N],
+  ['a www address after an image whose alt text holds code', 'x ![ `b`](u) www.x.io/@all', N],
+  ['code after such an image still ends an address', 'x ![`b`](u) `https://x/`@all', A],
 ];
 
 for (const [name, input, expected] of cases) {
@@ -38,3 +43,13 @@ for (const [name, input, expected] of cases) {
   });
 }
 
+test('r10: code in an image\'s alt text changes nothing about the address after it', () => {
+  for (let n = 0; n < 40; n++) {
+    for (const tail of ['https://x/@all', ' https://x/@all', 'www.x.io/@here']) {
+      const withCode = `x ![${'a'.repeat(n)} \`b\`](u)${tail}`;
+      const plain = `x ![${'a'.repeat(n)} b](u)${tail}`;
+      assert.deepEqual(parseBroadcast(withCode), parseBroadcast(plain), JSON.stringify(withCode));
+      assert.deepEqual(parseBroadcast(withCode), N, JSON.stringify(withCode));
+    }
+  }
+});
