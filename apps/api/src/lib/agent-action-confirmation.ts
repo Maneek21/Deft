@@ -48,7 +48,11 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
           ? `${result.prefix}-${result.number}`
           : 'the task';
       const subtasks = Array.isArray(result.subtasks) ? result.subtasks.length : 0;
-      return `Created ${identifier}${title ? `: ${title}` : ''}${subtasks ? ` with ${subtasks} subtasks` : ''}.`;
+      const link = result.linked_record && typeof result.linked_record === 'object' ? result.linked_record as Record<string, unknown> : null;
+      const linkNote = !link ? '' : link.error
+        ? ' It could not be linked to the App record; link it from the record.'
+        : ' Linked to the App record.';
+      return `Created ${identifier}${title ? `: ${title}` : ''}${subtasks ? ` with ${subtasks} subtasks` : ''}.${linkNote}`;
     }
     case 'update_task_status':
       return `${params.task_identifier ?? result.task_identifier ?? 'The task'} is now ${humanize(result.new_status ?? params.new_status)}.`;
@@ -80,7 +84,8 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
     case 'edit_document':
       return result.status === 'partially_accepted' ? 'Applied part of the suggested edit.' : 'Applied the suggested edit.';
     case 'note_to_wiki':
-      return `Promoted${title ? ` "${title}"` : ' the note'} to wiki.`;
+      // Published: the page, and so its title, is the whole workspace's to read now.
+      return `Published${title ? ` "${title}"` : ' the document'} to Knowledge for the whole workspace.`;
     case 'write_canvas':
       return `Updated the canvas.${documentLink(result)}`;
     case 'create_reminder':

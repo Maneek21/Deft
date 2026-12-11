@@ -9,8 +9,11 @@ import { appStyles, appHtml } from '../../test/mounted/app-styles';
 // DOCS-UI polish wave 2 (visual review, 2 Dec): layout checks at 390 px with touch and at 1280 px, on component
 // harnesses (the component alone, with U1's appStyles in appHtml({ theme })).
 // - D1: the chat header. At 390 nothing clips: the name and three 44 px icon actions (Catch up, Knowledge, More) on
-//   the first row, the Chat and Docs tabs on their own row; Members and the channel's notification level (All
-//   messages, Direct mentions only, Mute) are in More. At 1280 one 48 px row, as before, with the level's picker.
+//   one row; Members and the channel's notification level (All messages, Direct mentions only, Mute) are in More.
+//   At 1280 one 48 px row, as before, with the level's picker.
+// - D1 phone views (167): on a phone there is no Chat/Docs tab row. More lists the views first (Chat and Docs, the
+//   current one checked), then Members and the notification level. In Docs a small "Docs" chip follows the name and
+//   goes back to Chat.
 // - r2 I1: an agent edit's run of blocks in the editor: one label, a continuous tint, a gap before the next run.
 // - P12: the sidebar's scroll area (ScrollFadeArea) fades its bottom edge while more is below, its top once scrolled,
 //   and neither when everything fits.
@@ -43,11 +46,12 @@ import { SpaceChatHeader } from './src/components/space-chat-header';
 function Harness() {
   const [tab, setTab] = useState('chat');
   const [level, setLevel] = useState('all');
+  const onTab = (next) => { window.__tabs = (window.__tabs || []).concat(next); setTab(next); };
   return <div className="px-3 md:px-5 border-b" style={{ borderColor: 'var(--outline-variant)', width: window.__width }}>
-    <SpaceChatHeader isDm={false}
+    <SpaceChatHeader isDm={!!window.__dm}
       name={window.__name || 'docs-room'} onStartRename={() => { window.__rename = true; }}
       topic="Where the docs live" spaceDescription="Olive, Mia and the Scribe agent"
-      activeTab={tab} onTab={setTab} pinCount={2} memberCount={3}
+      activeTab={tab} onTab={onTab} pinCount={2} memberCount={3}
       onMembers={() => { window.__members = (window.__members || 0) + 1; }}
       notifyLevel={level} onNotifyLevel={(next) => { setLevel(next); window.__level = next; }}
       recapLoading={false} onCatchUp={() => { window.__catchUp = true; }}
@@ -57,7 +61,7 @@ function Harness() {
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
 
-test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row, 44 px icon actions, Members and the notification level in More); at 1280 px one row as before, with the level picker', async () => {
+test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px icon actions, Members and the notification level in More); at 1280 px one row as before, with the level picker', async () => {
   const css = await appStyles(['src/components/space-chat-header.tsx']);
   const js = await bundleOf(HEADER_HARNESS);
   const browser = await launch();
@@ -87,12 +91,11 @@ test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row
       assert.equal(await tab.getByRole('heading', { name: 'docs-room' }).evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth), true, `${theme}: the name is whole`);
       const catchUp = (await tab.getByRole('button', { name: 'Catch up on this space' }).boundingBox())!;
       assert.ok(name.x + name.width <= catchUp.x, `${theme}: the name ends before the actions`);
-      // The tabs: their own row, under the name, each 44 px and on screen.
-      for (const label of ['Chat', 'Docs']) {
-        const box = await tab.getByRole('tab', { name: label }).boundingBox();
-        assert.ok(inside(box, 390) && box!.height >= 44, `${theme}: the ${label} tab (${JSON.stringify(box)})`);
-        assert.ok(box!.y >= name.y + name.height, `${theme}: the ${label} tab is below the name`);
-      }
+      // No Chat/Docs tab row on a phone: the views are in More, and the header is one row.
+      assert.equal(await tab.locator('[data-chat-tabs]').isVisible(), false, `${theme}: no tab row`);
+      assert.equal(await tab.getByRole('tab').count(), 0, `${theme}: no tabs`);
+      const headerBox = (await header.boundingBox())!;
+      assert.ok(headerBox.height < 70, `${theme}: one row, nothing below the name's row (${JSON.stringify(headerBox)})`);
       // Members and the notification level are not on the bar; More holds them. The level is three choices, the
       // current one checked (#769: they replace the old mute toggle).
       assert.equal(await tab.locator('button[title="View members"]').isVisible(), false, `${theme}: no members pill`);
@@ -287,6 +290,120 @@ test('#769 r4: the level picker is an icon pill the size of the old mute toggle;
         } finally { await context.close(); }
       }
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+// D1 phone views (167): the Chat/Docs switch lives in More on a phone. In each theme, at 390 and 360 px, for a
+// channel and a DM: More lists Chat and Docs first (menuitemradio, the current one aria-checked), a separator, then
+// Members and the notification level. Picking Docs switches and closes the menu; the "Docs" chip ("Back to chat") then follows the name
+// on its row, at least 44 px, and tapping it goes back to Chat. The keyboard works the same: arrows move, Enter picks.
+test('polish2 D1 phone views: Chat and Docs are in More with the current one checked; in Docs a chip after the name goes back to Chat', async () => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundleOf(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    for (const theme of ['dark', 'light'] as const) {
+      for (const width of [390, 360]) {
+        for (const dm of [false, true]) {
+          const label = `${theme} ${width}${dm ? ' DM' : ''}`;
+          const phone = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
+          const tab = await phone.newPage();
+          const errors: string[] = [];
+          tab.on('pageerror', (e: Error) => errors.push(e.message));
+          await tab.setContent(appHtml({ theme, css }));
+          await tab.evaluate((isDm: boolean) => { (window as any).__dm = isDm; }, dm);
+          await tab.addScriptTag({ content: js });
+          const header = tab.locator('[data-chat-header]');
+          await header.waitFor();
+          const heading = tab.getByRole('heading', { name: 'docs-room' });
+          const chip = tab.getByRole('button', { name: 'Back to chat' });
+          assert.equal(await tab.locator('[data-chat-tabs]').isVisible(), false, `${label}: no tab row`);
+          assert.equal(await chip.count(), 0, `${label}: no chip in Chat`);
+
+          // More: the views first, then Members and the notification level.
+          const more = tab.getByRole('button', { name: 'More channel actions' });
+          await more.click();
+          const sheet = tab.getByRole('dialog', { name: 'Channel actions' });
+          await sheet.waitFor();
+          const entries = await sheet.locator('[role="menuitemradio"], [role="menuitem"], [role="separator"]').evaluateAll((els: HTMLElement[]) => els.map((el) => ({
+            role: el.getAttribute('role'), name: el.textContent?.trim() ?? '', checked: el.getAttribute('aria-checked'),
+          })));
+          assert.deepEqual(entries, [
+            { role: 'menuitemradio', name: 'Chat', checked: 'true' },
+            { role: 'menuitemradio', name: 'Docs', checked: 'false' },
+            { role: 'separator', name: '', checked: null },
+            { role: 'menuitem', name: 'Members (3)', checked: null },
+            { role: 'separator', name: '', checked: null },
+            { role: 'menuitemradio', name: 'All messages', checked: 'true' },
+            { role: 'menuitemradio', name: 'Direct mentions only', checked: 'false' },
+            { role: 'menuitemradio', name: 'Mute', checked: 'false' },
+          ], `${label}: the menu`);
+          for (const name of ['Chat', 'Docs']) {
+            const box = (await sheet.getByRole('menuitemradio', { name }).boundingBox())!;
+            assert.ok(box.height >= 44 && inside(box, width), `${label}: ${name} is a 44 px target on screen (${JSON.stringify(box)})`);
+          }
+          await sheet.getByRole('menuitemradio', { name: 'Docs' }).click();
+          await sheet.waitFor({ state: 'hidden' });
+          assert.deepEqual(await tab.evaluate(() => (window as any).__tabs), ['docs'], `${label}: Docs picked`);
+
+          // Docs: the chip follows the name on its row, and nothing clips.
+          await chip.waitFor();
+          assert.equal((await chip.innerText()).trim(), 'Docs');
+          const nameBox = (await heading.boundingBox())!;
+          const chipBox = (await chip.boundingBox())!;
+          assert.ok(chipBox.width >= 44 && chipBox.height >= 44 && inside(chipBox, width), `${label}: the chip is a 44 px target on screen (${JSON.stringify(chipBox)})`);
+          assert.ok(Math.abs((chipBox.y + chipBox.height / 2) - (nameBox.y + nameBox.height / 2)) <= 2, `${label}: the chip is on the name's row`);
+          assert.ok(chipBox.x >= nameBox.x + nameBox.width - 0.5, `${label}: the chip follows the name`);
+          const catchUp = (await tab.getByRole('button', { name: 'Catch up on this space' }).boundingBox())!;
+          assert.ok(chipBox.x + chipBox.width <= catchUp.x, `${label}: the chip ends before the actions`);
+          const clip = await header.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+          assert.ok(clip.scroll <= clip.client, `${label}: the row clips nothing in Docs (${JSON.stringify(clip)})`);
+          assert.ok(await tab.evaluate((w: number) => document.documentElement.scrollWidth <= w, width), `${label}: no sideways scroll`);
+          for (const name of ['Catch up on this space', 'Open knowledge panel', 'More channel actions']) {
+            const box = (await tab.getByRole('button', { name }).boundingBox())!;
+            assert.ok(box.width >= 44 && box.height >= 44 && inside(box, width), `${label}: ${name} in Docs (${JSON.stringify(box)})`);
+          }
+
+          // More in Docs: Docs is checked now.
+          await more.click();
+          await sheet.waitFor();
+          assert.equal(await sheet.getByRole('menuitemradio', { name: 'Docs' }).getAttribute('aria-checked'), 'true', `${label}: Docs checked`);
+          assert.equal(await sheet.getByRole('menuitemradio', { name: 'Chat' }).getAttribute('aria-checked'), 'false', `${label}: Chat unchecked`);
+          await tab.keyboard.press('Escape');
+          await sheet.waitFor({ state: 'hidden' });
+
+          // The chip goes back to Chat and leaves.
+          await chip.click();
+          await chip.waitFor({ state: 'detached' });
+          assert.deepEqual(await tab.evaluate(() => (window as any).__tabs), ['docs', 'chat'], `${label}: back to Chat`);
+
+          // The keyboard: open More, the first view has focus, ArrowDown moves to Docs, Enter picks it.
+          await more.focus();
+          await tab.keyboard.press('Enter');
+          await sheet.waitFor();
+          await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Chat');
+          await tab.keyboard.press('ArrowDown');
+          assert.equal(await tab.evaluate(() => document.activeElement?.textContent?.trim()), 'Docs', `${label}: ArrowDown moves to Docs`);
+          await tab.keyboard.press('Enter');
+          await sheet.waitFor({ state: 'hidden' });
+          await chip.waitFor();
+          assert.deepEqual(await tab.evaluate(() => (window as any).__tabs), ['docs', 'chat', 'docs'], `${label}: Enter picks Docs`);
+          assert.deepEqual(errors, []);
+          await phone.close();
+        }
+      }
+    }
+    // A desktop keeps the inline tabs and shows no chip in Docs.
+    const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const wide = await desktop.newPage();
+    await wide.setContent(appHtml({ theme: 'light', css }));
+    await wide.addScriptTag({ content: js });
+    await wide.getByRole('tab', { name: 'Docs' }).click();
+    assert.equal(await wide.getByRole('tab', { name: 'Docs' }).getAttribute('aria-selected'), 'true');
+    assert.equal(await wide.getByRole('button', { name: 'Back to chat' }).isVisible(), false, 'no chip on a desktop');
+    await desktop.close();
   } finally {
     await browser.close();
   }

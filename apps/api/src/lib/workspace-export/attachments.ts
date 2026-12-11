@@ -8,6 +8,7 @@ import { readableSpaceSql } from '../space-visibility.js';
 import { col } from './datasets.js';
 import { exportableTask } from './datasets-content.js';
 import { exportedDocumentFileSql } from './datasets-documents.js';
+import { exportedDriveFileVersionSql, isDriveFileVersionSql } from './datasets-drive-files.js';
 import { memberId, workspaceAuthor, type ExportContext } from './scope.js';
 import type { Snapshot } from './snapshot.js';
 import { assertArchivePath, type ArchiveFile, type ArchiveWriter } from './writer.js';
@@ -32,7 +33,10 @@ function attachableMessage(ctx: ExportContext, ref: SQL): SQL {
  * the export also keeps a guest to the files in the document, and the whole
  * workspace to files a live document links: exportedDocumentFileSql);
  * a file attached to nothing belongs to its uploader (note images are
- * document images since the notes move, F15).
+ * document images since the notes move, F15). A drive file's version is
+ * never one of these, not even its uploader's: visibleDriveFileVersionsSql
+ * lists the ones the export holds, in a statement of its own (the drive
+ * access check planned inside this one costs about 15 MB a time).
  */
 export function visibleFilesSql(ctx: ExportContext): SQL {
   const userId = memberId(ctx);
@@ -41,6 +45,7 @@ export function visibleFilesSql(ctx: ExportContext): SQL {
       EXISTS (SELECT 1 FROM files other WHERE lower(other.storage_key) = lower(f.storage_key)
         AND other.org_id <> f.org_id) AS storage_shared,
       CASE
+        WHEN ${isDriveFileVersionSql(ctx.orgId, col('f.id'))} THEN NULL
         WHEN typed.message_links + typed.task_links > 1 THEN 'ambiguous'
         WHEN typed.message_links = 1 THEN CASE WHEN ${attachableMessage(ctx, col('typed.message_id'))} THEN 'message' END
         WHEN typed.task_links = 1 THEN CASE WHEN ${exportableTask(ctx, col('typed.task_id'))} THEN 'task' END
@@ -64,6 +69,22 @@ export function visibleFilesSql(ctx: ExportContext): SQL {
 
 function attachmentsQuery(ctx: ExportContext): SQL {
   return sql`${visibleFilesSql(ctx)} ORDER BY candidate.created_at, candidate.id`;
+}
+
+/**
+ * The versions of files in drives that the export holds
+ * (exportedDriveFileVersionSql: by their drive alone; nothing in a drive's
+ * trash or a deleted drive), as rows of the same shape, attached to nothing.
+ */
+export function visibleDriveFileVersionsSql(ctx: ExportContext): SQL {
+  return sql`SELECT f.id, f.filename, f.mime_type, f.size_bytes, f.content_sha256, f.storage_key, f.processing_status,
+      ${workspaceAuthor(ctx, col('f.uploaded_by'))} AS uploaded_by, f.created_at,
+      EXISTS (SELECT 1 FROM files other WHERE lower(other.storage_key) = lower(f.storage_key)
+        AND other.org_id <> f.org_id) AS storage_shared,
+      'unattached' AS attached_as, NULL::text AS link_message_id, NULL::text AS link_task_id
+    FROM files f
+    WHERE f.org_id = ${ctx.orgId} AND ${exportedDriveFileVersionSql(ctx, col('f.id'))}
+    ORDER BY f.created_at, f.id`;
 }
 
 type FileRow = {
@@ -375,7 +396,12 @@ export async function exportAttachments(snapshot: Snapshot, writer: ArchiveWrite
   }
   const list = await writer.jsonl('data/files.jsonl');
   let filesCopied = 0;
-  for await (const row of snapshot.rows<FileRow>(attachmentsQuery(ctx))) {
+  // Attachments, then the versions of files in drives (their own statement: visibleDriveFileVersionsSql).
+  const rows = async function* () {
+    yield* snapshot.rows<FileRow>(attachmentsQuery(ctx));
+    yield* snapshot.rows<FileRow>(visibleDriveFileVersionsSql(ctx));
+  };
+  for await (const row of rows()) {
     const result = row.attached_as === 'ambiguous'
       ? { reason: 'Linked to more than one message or task, so Deft shows it to nobody.' }
       : !copy ? NOT_COPIED

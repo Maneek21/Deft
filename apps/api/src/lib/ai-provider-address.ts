@@ -42,6 +42,24 @@ function sameAddress(a: string, b: string): boolean {
 }
 
 /**
+ * True when `customAddress` points a keyed provider somewhere other than its
+ * standard address. Callers use it to decide whether the install's own
+ * environment API key may be sent: a custom address only ever receives the
+ * workspace's own key for that provider. Ollama takes no key, so it is never
+ * custom here. An omitted or empty address means the standard one. A stored
+ * value that is not a string is treated as custom.
+ */
+export function isCustomAiProviderAddress(provider: AiAddressProvider, customAddress?: string | null): boolean {
+  if (provider === 'ollama') return false;
+  if (customAddress === undefined || customAddress === null) return false;
+  if (typeof customAddress !== 'string') return true;
+  const trimmed = customAddress.trim();
+  if (trimmed === '') return false;
+  if (!Object.hasOwn(STANDARD_AI_PROVIDER_ADDRESSES, provider)) return true;
+  return !sameAddress(trimmed, STANDARD_AI_PROVIDER_ADDRESSES[provider as keyof typeof STANDARD_AI_PROVIDER_ADDRESSES]);
+}
+
+/**
  * Decides the address for a provider. `customAddress` is whatever the caller
  * would use today (a route's baseUrl, the org's Ollama URL, an embedding
  * base_url, an environment value). Self-hosted: returned unchanged (null
@@ -77,10 +95,14 @@ export function requireAiProviderAddress(provider: AiAddressProvider, customAddr
 /**
  * Options for the Anthropic SDK client. The SDK reads ANTHROPIC_BASE_URL from
  * the environment when no baseURL is given; hosted mode pins the standard
- * address instead. Self-hosted: no option, exactly as before.
+ * address instead. Self-hosted honors an explicit non-empty route baseUrl (with
+ * trailing slashes stripped) and otherwise passes no option, preserving
+ * ANTHROPIC_BASE_URL and SDK default behavior.
  */
-export function anthropicClientAddress(): { baseURL?: string } {
-  return isHostedMode() ? { baseURL: STANDARD_AI_PROVIDER_ADDRESSES.anthropic } : {};
+export function anthropicClientAddress(customBaseUrl?: string | null): { baseURL?: string } {
+  if (isHostedMode()) return { baseURL: STANDARD_AI_PROVIDER_ADDRESSES.anthropic };
+  const trimmed = typeof customBaseUrl === 'string' ? customBaseUrl.trim().replace(/\/+$/u, '') : '';
+  return trimmed ? { baseURL: trimmed } : {};
 }
 
 /**

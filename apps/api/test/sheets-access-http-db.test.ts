@@ -63,7 +63,7 @@ test('creating a spreadsheet creates both documents (kind=spreadsheet) and docum
   await withSheetsFlag('true', async () => {
     const capRes = await fx!.request(fx!.people.member, 'GET', '/api/documents/capabilities');
     assert.equal(capRes.status, 200);
-    assert.deepEqual(await capRes.json(), { sheets_enabled: true });
+    assert.equal(((await capRes.json()) as { sheets_enabled?: boolean }).sheets_enabled, true);
 
     const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
       drive_id: fx!.workspaceDriveId,
@@ -192,7 +192,7 @@ test('DEFT_SHEETS_ENABLED=false hides spreadsheets fail-closed across every rout
   await withSheetsFlag('false', async () => {
     const capRes = await fx!.request(fx!.people.member, 'GET', '/api/documents/capabilities');
     assert.equal(capRes.status, 200);
-    assert.deepEqual(await capRes.json(), { sheets_enabled: false });
+    assert.equal(((await capRes.json()) as { sheets_enabled?: boolean }).sheets_enabled, false);
 
     // Creation refused.
     const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {

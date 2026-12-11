@@ -7,6 +7,7 @@ import {
   sanitizeActionParamsForReceipt,
   sanitizeModuleActionParamsForReceipt,
 } from '../src/lib/receipt-params.js';
+import { documentTextParamsForViewer, receiptForViewer } from '../src/lib/document-draft-params.js';
 
 test('module receipts retain field names and concurrency metadata but no record values', () => {
   const create = sanitizeModuleActionParamsForReceipt('module_record_create', {
@@ -86,4 +87,43 @@ test('receipt sanitization redacts exact secret keys and keeps audit fields', ()
   assert.equal(sanitized.secret, '[redacted]');
   assert.equal(sanitized.credentials, '[redacted]');
   assert.deepEqual(sanitized.nested, { Authorization: '[redacted]' });
+});
+
+// Lane SECFIX, blind tester round 2. The server only ever writes the title at
+// the top of the params, but a rule that hides it does not depend on that.
+test('a note_to_wiki title is left out of a receipt, and of another reader\'s card, wherever it sits in the params', () => {
+  const title = 'Private title';
+  const shapes: Array<[params: unknown, shown: unknown]> = [
+    [{ note_id: 'n1', type: 'fact', resolved_note_title: title }, { note_id: 'n1', type: 'fact' }],
+    [[{ resolved_note_title: title }], [{}]],
+    [{ note_id: 'n1', nested: { resolved_note_title: title, kept: 1 } }, { note_id: 'n1', nested: { kept: 1 } }],
+    [{ note_id: 'n1', list: [{ resolved_note_title: title }, 'kept', [{ resolved_note_title: title }]] }, { note_id: 'n1', list: [{}, 'kept', [{}]] }],
+  ];
+  for (const [params, shown] of shapes) {
+    // A receipt stored with the title, as it is shown.
+    assert.deepEqual(receiptForViewer({ action_name: 'note_to_wiki', action_params_json: params, result_json: null }).action_params_json, shown);
+    // A card, as anyone but its requester reads it.
+    assert.deepEqual(documentTextParamsForViewer({ action: 'note_to_wiki', params, user_id: 'requester' }, 'reviewer').params, shown);
+    // What a receipt signs and stores.
+    assert.equal(JSON.stringify(sanitizeActionParamsForReceipt('note_to_wiki', params)).includes(title), false, JSON.stringify(params));
+  }
+
+  // The requester's own card keeps the title.
+  const own = { action: 'note_to_wiki', params: shapes[0]![0], user_id: 'requester' };
+  assert.equal(documentTextParamsForViewer(own, 'requester'), own);
+  // Params that hold no title are returned as they are, and another action's params are not this rule's.
+  const plain = { note_id: 'n1', list: [{ a: 1 }] };
+  assert.equal(receiptForViewer({ action_name: 'note_to_wiki', action_params_json: plain }).action_params_json, plain);
+  assert.deepEqual(sanitizeActionParamsForReceipt('create_reminder', { nested: [{ resolved_note_title: 'kept' }] }), { nested: [{ resolved_note_title: 'kept' }] });
+
+  // A key named __proto__ stays an ordinary key.
+  const odd = JSON.parse('{"__proto__": {"resolved_note_title": "Private title", "x": 1}, "note_id": "n1"}');
+  const shownOdd = receiptForViewer({ action_name: 'note_to_wiki', action_params_json: odd }).action_params_json;
+  assert.equal(JSON.stringify(shownOdd), '{"__proto__":{"x":1},"note_id":"n1"}');
+  assert.equal(Object.getPrototypeOf(shownOdd), Object.prototype);
+
+  // Params nested too deep to read through are not shown.
+  let deep: unknown = { resolved_note_title: title };
+  for (let level = 0; level < 500; level++) deep = [deep];
+  assert.equal(JSON.stringify(receiptForViewer({ action_name: 'note_to_wiki', action_params_json: deep }).action_params_json).includes(title), false);
 });

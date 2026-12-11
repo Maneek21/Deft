@@ -6,9 +6,12 @@
 // request never fires; a deep link to one shows Documents and drops the param.
 // U9b: editors move and delete documents from the row menu and restore them
 // from Trash; every write re-reads the drive, and a refusal shows above the
-// table.
+// table. Files in drives (lib/drive-files.ts), while switched on: editors
+// upload with the Upload button, by dropping files on the listing or on a
+// folder row, or from a folder's "Upload files here"; files list beside the
+// documents, and their trash sits under the documents' in Trash.
 
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { FolderPlus, HardDrive, Lock, Search, X } from 'lucide-react';
@@ -31,6 +34,15 @@ import { DriveTrashList, type TrashItem } from '@/components/drive/drive-trash-l
 import { createDocumentFromTemplate, NewDocumentMenu } from '@/components/documents/new-document-menu';
 import { DocumentMoveDialog } from '@/components/documents/document-move-dialog';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
+import {
+  DriveDropZone, DriveUploadButton, DriveUploadList, droppedFiles, useDriveFilesCapabilities, useDriveUploads,
+} from '@/components/drive/drive-upload';
+import { DriveFileTrashList } from '@/components/drive/drive-file-trash-list';
+import { useDriveFavorites } from '@/components/drive/drive-favorites';
+import { DriveFileDeleteDialog, DriveFileMoveDialog } from '@/components/drive/drive-file-dialogs';
+import {
+  downloadDriveFile, driveFileKey, driveFilesKey, driveFileTrashKey, type DriveFileDto, type DriveFileTrashItem,
+} from '@/lib/drive-files';
 
 type DriveDetail = { id: string; name: string; icon: string | null; kind: string; role: MemberRole | null };
 
@@ -155,7 +167,26 @@ export default function DriveDetailPage() {
   const [deleting, setDeleting] = useState<string | null>(null);
   /** The "New document" gallery: the header's "More ways to start" and the empty state's "Start from a template" (U12b). */
   const [galleryOpen, setGalleryOpen] = useState(false);
-  const nodes = useMemo(() => (tree.data ? buildDriveTree(tree.data) : []), [tree.data]);
+  // Files in drives: only while switched on (DEFT_DRIVE_FILES_ENABLED); off, no file request ever fires.
+  const fileCaps = useDriveFilesCapabilities();
+  // Drive Home's Favourites: the row menu stars a document or file; a failed star says so in the page's message.
+  const favorites = useDriveFavorites();
+  const filesOn = fileCaps.enabled && drive.data !== undefined && !drive.error;
+  const driveFiles = useSWR<{ files: DriveFileDto[] }>(filesOn ? driveFilesKey(driveId) : null, fetchJson);
+  const fileTrash = useSWR<{ files: DriveFileTrashItem[]; can_delete_forever: boolean }>(
+    filesOn && canEdit ? driveFileTrashKey(driveId) : null, fetchJson, { shouldRetryOnError: (err) => !isNoAccess(err) });
+  const refreshFiles = useCallback(async () => {
+    await Promise.allSettled([mutateCache(driveFilesKey(driveId)), mutateCache(driveFileTrashKey(driveId))]);
+  }, [mutateCache, driveId]);
+  const uploads = useDriveUploads({ maxBytes: fileCaps.maxBytes, enabled: fileCaps.enabled, onUploaded: () => { void refreshFiles(); } });
+  const canUpload = filesOn && canEdit;
+  const folderPicker = useRef<HTMLInputElement>(null);
+  const [pickFolder, setPickFolder] = useState<string | null>(null);
+  /** The file whose Move or Delete dialog is open, from its row menu; and the one asked to be deleted forever, from Trash. */
+  const [movingFile, setMovingFile] = useState<DriveFileDto | null>(null);
+  const [deletingFile, setDeletingFile] = useState<string | null>(null);
+  const [purgingFile, setPurgingFile] = useState<string | null>(null);
+  const nodes = useMemo(() => (tree.data ? buildDriveTree({ ...tree.data, files: driveFiles.data?.files ?? [] }) : []), [tree.data, driveFiles.data]);
 
   // No access: what was cached for this drive leaves the cache (the admin path keeps its members list).
   useEffect(() => {
@@ -226,6 +257,48 @@ export default function DriveDetailPage() {
     return outcome;
   });
 
+  const fileById = (id: string) => driveFiles.data?.files.find((f) => f.id === id) ?? null;
+  const uploadTo = (folderId: string | null, files: File[]) => uploads.add(files, { driveId, folderId });
+  const dropInto = (folderId: string, transfer: DataTransfer) => {
+    const { files, folders } = droppedFiles(transfer);
+    if (folders > 0) setMessage('Folders can’t be uploaded yet. Drop the files inside them instead.');
+    if (files.length > 0) uploadTo(folderId, files);
+  };
+  const downloadFile = (id: string) => {
+    const file = fileById(id);
+    if (!file) return;
+    void downloadDriveFile(file.id, file.name).catch((error: unknown) => {
+      setMessage(error instanceof Error ? error.message : 'Could not download the file.');
+    });
+  };
+  const moveFile = (target: { driveId: string; folderId: string | null }) => run(async () => {
+    const file = movingFile;
+    if (!file) return { ok: true };
+    const outcome = await driveWrite(() => api.patch(driveFileKey(file.id), { drive_id: target.driveId, folder_id: target.folderId }),
+      'Could not move the file');
+    if (outcome.ok) setMovingFile(null);
+    await refreshFiles();
+    if (target.driveId !== driveId) void mutateCache(driveFilesKey(target.driveId));
+    return outcome;
+  });
+  const trashFile = (id: string) => run(async () => {
+    const outcome = await driveWrite(() => api.delete(driveFileKey(id)), 'Could not delete the file');
+    setDeletingFile(null);
+    await refreshFiles();
+    return outcome;
+  });
+  const restoreFile = (id: string) => run(async () => {
+    const outcome = await driveWrite(() => api.post(`${driveFileKey(id)}/restore`), 'Could not restore that file');
+    await refreshFiles();
+    return outcome;
+  });
+  const purgeFile = (id: string) => run(async () => {
+    const outcome = await driveWrite(() => api.delete(`${driveFileKey(id)}/permanent`), 'Could not delete the file');
+    setPurgingFile(null);
+    await refreshFiles();
+    return outcome;
+  });
+
   const listed = drives.data?.drives.find((d) => d.id === driveId);
 
   if (drive.error && !adminPath) {
@@ -254,7 +327,10 @@ export default function DriveDetailPage() {
     ? [{ id: 'members', count: membersCount }]
     : [
       { id: 'documents' },
-      ...(canEdit ? [{ id: 'trash' as const, count: trash.error ? undefined : trash.data?.items.length }] : []),
+      ...(canEdit ? [{
+        id: 'trash' as const,
+        count: trash.error || !trash.data ? undefined : trash.data.items.length + (fileTrash.data && !fileTrash.error ? fileTrash.data.files.length : 0),
+      }] : []),
       ...(canManage ? [{ id: 'members' as const, count: membersCount }] : []),
     ];
   const hits = query.trim() ? searchDriveTree(nodes, query) : null;
@@ -294,6 +370,7 @@ export default function DriveDetailPage() {
               >
                 <FolderPlus size={14} strokeWidth={1.5} aria-hidden="true" /><span className="hidden md:inline">New folder</span>
               </button>
+              {canUpload && <DriveUploadButton compact disabled={busy} onFiles={(files) => uploadTo(null, files)} />}
               <NewDocumentMenu
                 driveId={driveId} scope={sessionCacheScope} disabled={busy} onCreated={openCreated}
                 galleryOpen={galleryOpen} onGalleryOpenChange={setGalleryOpen}
@@ -306,7 +383,19 @@ export default function DriveDetailPage() {
         <div role="tabpanel" id={`drive-panel-${tab}`} aria-labelledby={`drive-tab-${tab}`} className="flex flex-col gap-4 pt-3">
           {message && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
           {tab === 'documents' && (
-            <>
+            <DriveDropZone
+              enabled={canUpload}
+              onFiles={(files) => uploadTo(null, files)}
+              onFolders={() => setMessage('Folders can’t be uploaded yet. Drop the files inside them instead.')}
+            >
+              <div className="flex flex-col gap-4">
+              <DriveUploadList items={uploads.items} onCancel={uploads.cancel} onDismiss={uploads.dismissFinished} />
+              {fileCaps.failed && drive.data !== undefined && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+                  <span>Couldn&apos;t check for files in this drive.</span>
+                  <button type="button" className="deft-btn deft-btn-ghost" onClick={fileCaps.retry}>Check for files again</button>
+                </div>
+              )}
               {folderName !== null && (
                 <form onSubmit={newFolder} className="flex gap-2">
                   <input
@@ -322,9 +411,9 @@ export default function DriveDetailPage() {
                   <button type="submit" disabled={busy || !folderName.trim()} className="deft-btn deft-btn-secondary">Create</button>
                 </form>
               )}
-              {tree.error ? (
-                <LoadError onRetry={() => { void tree.mutate(); }} />
-              ) : !tree.data ? (
+              {tree.error || (filesOn && driveFiles.error) ? (
+                <LoadError onRetry={() => { void tree.mutate(); if (filesOn) void driveFiles.mutate(); }} />
+              ) : !tree.data || (filesOn && !driveFiles.data) ? (
                 <DriveTableSkeleton />
               ) : nodes.length === 0 ? (
                 <DriveEmptyState
@@ -358,18 +447,26 @@ export default function DriveDetailPage() {
                   </div>
                   {hits && hits.length === 0 ? (
                     <div className="flex flex-col items-center gap-3 py-16">
-                      <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No documents match “{query.trim()}”.</p>
+                      <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{filesOn ? 'Nothing matches' : 'No documents match'} “{query.trim()}”.</p>
                       <button type="button" className="deft-btn deft-btn-secondary" onClick={() => setQuery('')}>Clear search</button>
                     </div>
                   ) : (
                     <DriveTable
                       title={title} nodes={nodes} names={names} canEdit={canEdit} sort={sort} onSort={setSort} query={query}
                       onMove={canEdit ? setMoving : undefined} onDelete={canEdit ? setDeleting : undefined}
+                      onFileDownload={downloadFile}
+                      onFileMove={canEdit ? (id) => setMovingFile(fileById(id)) : undefined}
+                      onFileDelete={canEdit ? setDeletingFile : undefined}
+                      onUploadInto={canUpload ? (folderId) => { setPickFolder(folderId); folderPicker.current?.click(); } : undefined}
+                      onDropInto={canUpload ? dropInto : undefined}
+                      isStarred={favorites.isStarred}
+                      onToggleStar={(kind, id) => { void favorites.toggle(kind, id).then((outcome) => { if (!outcome.ok) setMessage(outcome.message); }); }}
                     />
                   )}
                 </>
               )}
-            </>
+              </div>
+            </DriveDropZone>
           )}
           {tab === 'trash' && (
             <DriveTrashList
@@ -378,6 +475,17 @@ export default function DriveDetailPage() {
               busy={busy}
               onRetry={() => { void trash.mutate(); }}
               onRestore={(id) => { void restore(id); }}
+            />
+          )}
+          {tab === 'trash' && filesOn && (
+            <DriveFileTrashList
+              items={fileTrash.data?.files}
+              error={fileTrash.error !== undefined}
+              busy={busy}
+              canDeleteForever={fileTrash.data?.can_delete_forever === true}
+              onRetry={() => { void fileTrash.mutate(); }}
+              onRestore={(id) => { void restoreFile(id); }}
+              onDeleteForever={setPurgingFile}
             />
           )}
           {tab === 'members' && (
@@ -398,6 +506,33 @@ export default function DriveDetailPage() {
       )}
       {deleting !== null && canEdit && (
         <DeleteDocumentDialog busy={busy} onConfirm={() => { void remove(deleting); }} onClose={() => setDeleting(null)} />
+      )}
+      {movingFile !== null && canEdit && (
+        <DriveFileMoveDialog
+          fileName={movingFile.name} currentDriveId={movingFile.drive_id} currentFolderId={movingFile.folder_id} busy={busy}
+          onMove={(target) => { void moveFile(target); }} onClose={() => setMovingFile(null)}
+        />
+      )}
+      {deletingFile !== null && canEdit && (
+        <DriveFileDeleteDialog busy={busy} onConfirm={() => { void trashFile(deletingFile); }} onClose={() => setDeletingFile(null)} />
+      )}
+      {purgingFile !== null && canEdit && (
+        <DriveFileDeleteDialog forever busy={busy} onConfirm={() => { void purgeFile(purgingFile); }} onClose={() => setPurgingFile(null)} />
+      )}
+      {canUpload && (
+        <input
+          ref={folderPicker}
+          type="file"
+          multiple
+          hidden
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = '';
+            if (files.length > 0) uploadTo(pickFolder, files);
+          }}
+        />
       )}
     </div>
   );

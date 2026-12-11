@@ -1,5 +1,6 @@
 import { and, eq, inArray, ne } from 'drizzle-orm';
 import { agentEmployees, spaceMembers, spaces } from '@deft/db/schema';
+import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { db } from './db.js';
 import { parseMentions } from './mentions.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
@@ -53,6 +54,7 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
       eq(agentEmployees.is_active, true),
       eq(agentEmployees.is_deleted, false),
       ne(agentEmployees.runtime_kind, 'defty_system'),
+      employeeNotPostingOnlyCondition(),
     ));
 
   const targetUserIds = new Set<string>([

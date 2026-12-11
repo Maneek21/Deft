@@ -472,3 +472,58 @@ export type DocumentAccessRequestRow = typeof documentAccessRequests.$inferSelec
 export type DocumentCommentRow = typeof documentComments.$inferSelect;
 export type DocumentCommentReplyRow = typeof documentCommentReplies.$inferSelect;
 export type DocumentBlockAuthorRow = typeof documentBlockAuthors.$inferSelect;
+
+/** A drive linked to a project (upgrade 0.3.0-preview.162): any number per
+ * project, each once. A link is a pointer and grants nobody a role on the
+ * drive; each viewer is shown only the linked drives they can already open
+ * (apps/api/src/lib/linked-documents.ts). The upgrade holds what this mirror
+ * leaves out: the org-qualified drive key, the project key, the triggers
+ * `project_link_org_check` (the project is in the row's workspace) and
+ * `document_link_member_check` (`linked_by` has an `org_members` row there),
+ * and removal with the project or the drive. */
+export const projectDriveLinks = pgTable('project_drive_links', {
+  id: id(),
+  org_id: text('org_id').notNull(),
+  project_id: text('project_id').notNull(),
+  drive_id: text('drive_id').notNull(),
+  linked_by: text('linked_by'),
+  created_at: createdAt(),
+}, (t) => [
+  unique('project_drive_links_project_drive_key').on(t.project_id, t.drive_id),
+  index('project_drive_links_drive_idx').on(t.org_id, t.drive_id),
+]);
+
+/** A document linked to a project (upgrade 0.3.0-preview.162), each once. A
+ * pointer, as `projectDriveLinks`: it grants no access, and is listed only
+ * to someone who can open the document. Removed with the project or the
+ * document. */
+export const projectDocumentLinks = pgTable('project_document_links', {
+  id: id(),
+  org_id: text('org_id').notNull(),
+  project_id: text('project_id').notNull(),
+  document_id: text('document_id').notNull(),
+  linked_by: text('linked_by'),
+  created_at: createdAt(),
+}, (t) => [
+  unique('project_document_links_project_document_key').on(t.project_id, t.document_id),
+  index('project_document_links_document_idx').on(t.org_id, t.document_id),
+]);
+
+/** A document linked to a task (upgrade 0.3.0-preview.162), each once. A
+ * pointer, as `projectDriveLinks`. Both keys are org-qualified in the
+ * upgrade. Removed with the task or the document. */
+export const taskDocumentLinks = pgTable('task_document_links', {
+  id: id(),
+  org_id: text('org_id').notNull(),
+  task_id: text('task_id').notNull(),
+  document_id: text('document_id').notNull(),
+  linked_by: text('linked_by'),
+  created_at: createdAt(),
+}, (t) => [
+  unique('task_document_links_task_document_key').on(t.task_id, t.document_id),
+  index('task_document_links_document_idx').on(t.org_id, t.document_id),
+]);
+
+export type ProjectDriveLinkRow = typeof projectDriveLinks.$inferSelect;
+export type ProjectDocumentLinkRow = typeof projectDocumentLinks.$inferSelect;
+export type TaskDocumentLinkRow = typeof taskDocumentLinks.$inferSelect;

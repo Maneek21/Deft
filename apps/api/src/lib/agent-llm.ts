@@ -88,9 +88,15 @@ async function agentFetch(p: CreateAgentMessageParams, input: RequestInfo | URL,
 
 export async function createAgentMessage(params: CreateAgentMessageParams): Promise<AgentMessageResult> {
   assertNotPaused('the language model provider');
+  if (params.resolved.baseUrl !== undefined && params.resolved.baseUrl !== null && typeof params.resolved.baseUrl !== 'string') {
+    throw new Error('Invalid AI provider base URL');
+  }
+  const normalizedBaseUrl = typeof params.resolved.baseUrl === 'string'
+    ? params.resolved.baseUrl.trim() || undefined
+    : undefined;
   // Hosted mode: refuses Ollama and custom addresses, pins standard ones.
   // Self-hosted: the resolved baseUrl is returned unchanged.
-  const baseUrl = requireAiProviderAddress(params.resolved.provider, params.resolved.baseUrl);
+  const baseUrl = requireAiProviderAddress(params.resolved.provider, normalizedBaseUrl);
   // A retired Anthropic id or OpenRouter slug (saved route or config) calls its
   // successor. The adapters below send `model`, and the result reports it.
   const model = modelForCall(params.resolved.provider, params.resolved.model);
@@ -133,7 +139,7 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
   }
   const anthropic = new Anthropic({ apiKey: p.resolved.apiKey, timeout: 60_000, logLevel: 'off',
     maxRetries: p.privateResponseBytes === undefined ? 1 : 0,
-    ...(p.privateResponseBytes === undefined ? anthropicClientAddress() : { baseURL: p.resolved.baseUrl }),
+    ...(p.privateResponseBytes === undefined ? anthropicClientAddress(p.resolved.baseUrl) : { baseURL: p.resolved.baseUrl }),
     ...(p.privateResponseBytes === undefined ? {} : { authToken: null }),
     ...(p.privateResponseBytes === undefined ? {} : { fetch: (input, init) => agentFetch(p, input, init) }),
   });
@@ -181,7 +187,10 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<ProviderAge
   if (!p.resolved.apiKey) {
     throw new Error(`${p.resolved.provider} API key not configured (org or env)`);
   }
-  const baseURL = (p.resolved.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
+  const baseURL = (
+    p.resolved.baseUrl?.trim()
+    || (p.resolved.provider === 'openrouter' ? 'https://openrouter.ai/api/v1' : 'https://api.openai.com/v1')
+  ).replace(/\/+$/, '');
 
   // GPT-5/6 families + o-series are reasoning models: they reject `max_tokens`
   // (require `max_completion_tokens`), accept `reasoning_effort`, and need a
@@ -235,7 +244,7 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<ProviderAge
 
 async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
   if (!p.resolved.apiKey) throw new Error('openai API key not configured (org or env)');
-  const baseURL = (p.resolved.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
+  const baseURL = (p.resolved.baseUrl?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
 
   const body: any = {
     model: p.resolved.model,
@@ -291,7 +300,7 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
 // ─── Ollama (/api/chat, OpenAI-ish tool calling on capable models) ───
 
 async function callOllamaAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
-  const baseURL = (p.resolved.baseUrl || 'http://localhost:11434').replace(/\/$/, '');
+  const baseURL = (p.resolved.baseUrl || 'http://localhost:11434').replace(/\/+$/u, '');
 
   const body: any = {
     model: p.resolved.model,

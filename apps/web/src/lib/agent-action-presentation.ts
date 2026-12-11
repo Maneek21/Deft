@@ -1,5 +1,6 @@
 import { stripHtml } from '@/lib/strip-html';
 import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-copy';
+import { formatDueDate } from '@/lib/due-date';
 
 export type AgentActionForPresentation = {
   action: string;
@@ -53,6 +54,8 @@ export type ApprovalCardPresentation = {
   headline: string;
   title: string;
   summary: string;
+  /** The card shows the whole summary instead of its first two lines. */
+  fullSummary?: true;
   approveLabel: string;
   doneLabel: string;
   sourceLabel: string;
@@ -257,6 +260,8 @@ const INTERNAL_APPROVAL_PARAM_KEYS = new Set([
   'agent_employee_id',
   'org_id',
   'user_id',
+  // The title the server keeps for a note_to_wiki's requester: the card's summary names the document from it.
+  'resolved_note_title',
 ]);
 
 export function getSafeGenericParams(params: Record<string, unknown>) {
@@ -277,6 +282,20 @@ function cleanText(value: unknown): string {
 export function truncateApprovalText(value: string, max = 140) {
   const cleaned = value.replace(/\s+/g, ' ').trim();
   return cleaned.length > max ? `${cleaned.slice(0, max - 3)}...` : cleaned;
+}
+
+/** The most of an approval's error a card shows. No refusal the server writes comes near it. */
+export const APPROVAL_ERROR_TEXT_LIMIT = 1000;
+
+/**
+ * What a card shows when an approve or a reject failed or was refused: the
+ * whole message on one line of text. The reason is what the reviewer acts
+ * on (a note_to_wiki refusal states its rule in a second sentence), so it is
+ * cut only when it runs past APPROVAL_ERROR_TEXT_LIMIT, which keeps a
+ * runaway text from filling the card.
+ */
+export function approvalErrorText(message: string): string {
+  return truncateApprovalText(message, APPROVAL_ERROR_TEXT_LIMIT);
 }
 
 export function getStringParam(params: Record<string, any>, keys: string[]) {
@@ -324,15 +343,12 @@ function getNumberParam(params: Record<string, any>, keys: string[]) {
 }
 
 function getDueLabel(params: Record<string, any>) {
-  const value = getNestedStringParam(params, [
-    'due_date',
-    'dueDate',
-    'deadline',
-    'due_at',
-    'scheduled_for',
-    'patch.due_date',
-    'remind_at',
-  ]);
+  // A task's due date is a calendar date, the same in every time zone (lib/due-date.ts).
+  const dueDate = getNestedStringParam(params, ['due_date', 'dueDate', 'deadline', 'patch.due_date']);
+  if (dueDate) {
+    return formatDueDate(dueDate, { year: 'numeric', month: 'short', day: 'numeric' }, undefined) ?? formatApprovalDateTime(dueDate);
+  }
+  const value = getNestedStringParam(params, ['due_at', 'scheduled_for', 'remind_at']);
   if (!value) return '';
   return formatApprovalDateTime(value);
 }
@@ -658,6 +674,9 @@ export function getAgentActionPresentation(action: AgentActionForPresentation): 
     pushChip(chips, project, 'project');
     if (subtasks.length > 0) pushChip(chips, `${subtasks.length} subtasks`, 'task');
     pushChip(chips, priority.toUpperCase(), 'task');
+    // A task created for an app record is linked to it by the same approval.
+    const linkRecord = getStringParam(params, ['link_record_title']);
+    if (linkRecord && getStringParam(params, ['link_record'])) pushChip(chips, `Links to ${truncateApprovalText(linkRecord, 60)}`, 'tag');
     return {
       kind,
       icon: 'task',
@@ -720,6 +739,38 @@ export function getAgentActionPresentation(action: AgentActionForPresentation): 
       detailsLabel: 'Full message',
       emptyDetails: 'Nothing is posted until you approve this draft.',
       badge: 'Visible',
+      badgeTone: 'caution',
+      chips,
+    };
+  }
+
+  // note_to_wiki copies a document into a Knowledge page the whole workspace
+  // reads, so its card says who that is and what is copied. The document's
+  // title is the one the server kept for the requester (`resolved_note_title`);
+  // anyone else is not sent it, and the card then names no document. That
+  // card may be read by a reviewer approving in the requester's place, whom
+  // the server lets publish only a document they can open themselves
+  // (apps/api lib/legacy-notes.ts noteToWikiApprovedBy), so it says so.
+  if (action.action === 'note_to_wiki') {
+    const documentTitle = truncateApprovalText(cleanText(params.resolved_note_title), 80);
+    const standIn = documentTitle ? ''
+      : ' If you are approving this for an agent or for someone else, you can publish it only if you can open the document yourself.';
+    pushChip(chips, type.replaceAll('_', ' '), 'book');
+    return {
+      kind,
+      icon: 'knowledge',
+      eyebrow: 'Publish to Knowledge',
+      headline: `${proposerName} wants to publish a document`,
+      title: 'Publish to Knowledge for the whole workspace',
+      summary: `A copy of ${documentTitle ? `"${documentTitle}"` : 'this document'}, as it is now, becomes a new Knowledge page. `
+        + `Everyone in the workspace can read it, including guests and agents. The document is not changed, and later edits are not copied.${standIn}`,
+      fullSummary: true,
+      approveLabel: 'Publish to workspace',
+      doneLabel: 'Published to Knowledge',
+      sourceLabel,
+      detailsLabel: 'Before you publish',
+      emptyDetails: 'Nothing is published until you approve.',
+      badge: 'Whole workspace',
       badgeTone: 'caution',
       chips,
     };

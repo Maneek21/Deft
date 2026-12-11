@@ -58,8 +58,8 @@ test('archive recovery retains canonical data and live links without resurrectin
   assert.equal((await listArchivedModuleRecords(actor, installation.id, { collection_key: 'contacts', search: '100%' })).records.length, 0);
   assert.equal((await db.select().from(auditLog).where(and(eq(auditLog.org_id, orgId), eq(auditLog.action, 'module_record.restore')))).length, 1);
   const guest = humanModuleActor({ orgId, userId, role: 'guest', source: 'rest' });
-  await assert.rejects(listArchivedModuleRecords(guest, installation.id, { collection_key: 'contacts' }), /access|denied/i);
-  await assert.rejects(restoreModuleRecord(guest, installation.id, request), /access|denied/i);
+  await assert.rejects(listArchivedModuleRecords(guest, installation.id, { collection_key: 'contacts' }), /App not found/);
+  await assert.rejects(restoreModuleRecord(guest, installation.id, request), /App not found/);
   const foreignActor = humanModuleActor({ orgId: randomUUID(), userId, role: 'owner', source: 'rest' });
   await assert.rejects(restoreModuleRecord(foreignActor, installation.id, request), /not found|access|denied/i);
   await db.update(moduleInstallations).set({ is_enabled: false, disabled_at: new Date() }).where(eq(moduleInstallations.id, installation.id));

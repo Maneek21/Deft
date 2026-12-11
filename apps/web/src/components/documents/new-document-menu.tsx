@@ -11,10 +11,11 @@
 
 import { useState } from 'react';
 import useSWR from 'swr';
-import { ChevronDown, FileSpreadsheet, LayoutTemplate, Plus } from 'lucide-react';
+import { ChevronDown, FileSpreadsheet, LayoutTemplate, Plus, Upload } from 'lucide-react';
 import { api } from '@/lib/api';
 import { driveWrite } from '@/lib/drive-actions';
 import { documentCapabilitiesKey, fetchScopedJson, type SessionScope } from './document-keys';
+import { DocumentImportDialog } from './document-import-dialog';
 import { TemplateGallery, TemplateGalleryDialog, templateChoiceKey, type TemplateChoice, type TemplateList } from './template-gallery-dialog';
 
 // The gallery's body, exported here too for tests.
@@ -63,12 +64,14 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
   const [creating, setCreating] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const capabilities = useSWR<{ sheets_enabled?: boolean }>(
+  const [importOpen, setImportOpen] = useState(false);
+  const capabilities = useSWR<{ sheets_enabled?: boolean; import_export_enabled?: boolean }>(
     documentCapabilitiesKey(scope),
     fetchScopedJson,
     { shouldRetryOnError: false, revalidateOnFocus: false },
   );
   const sheetsEnabled = capabilities.data?.sheets_enabled === true;
+  const importEnabled = capabilities.data?.import_export_enabled === true;
   const busy = creating !== null;
 
   const setOpen = (next: boolean) => {
@@ -116,6 +119,18 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
   return (
     <div className="relative flex flex-col items-end">
       <div className="flex items-center gap-2">
+        {importEnabled && (
+          <button
+            type="button"
+            disabled={disabled || busy}
+            onClick={() => setImportOpen(true)}
+            aria-label="Import documents"
+            className="deft-control deft-control-md flex items-center gap-1.5 rounded-full border py-1.5 px-3 text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+          >
+            <Upload size={14} strokeWidth={1.5} aria-hidden="true" /><span className="hidden md:inline">Import</span>
+          </button>
+        )}
         {sheetsEnabled && (
           <button
             type="button"
@@ -163,6 +178,15 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
         refusal={refusal}
         onPick={(choice) => { void create(choice, true); }}
       />
+      {importEnabled && (
+        <DocumentImportDialog
+          open={importOpen}
+          defaultDriveId={driveId}
+          scope={scope}
+          onClose={() => setImportOpen(false)}
+          onImported={(id) => { void onCreated(id); }}
+        />
+      )}
       {message && <p role="alert" className="mt-1 max-w-[16rem] text-right text-[12px]" style={{ color: 'var(--danger)' }}>{message}</p>}
     </div>
   );

@@ -187,6 +187,13 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
           description:
             'Optional — id of the chat message that prompted this task. Usually set automatically; leave empty unless you are linking to a specific different message.',
         },
+        link_record: {
+          type: 'string',
+          description:
+            'Optional — the resource_id (module_record:...) of an app record to link the new task to, from module_record_search or module_record_get. '
+            + 'Set it whenever the user asks for a task for, from or linked to an app record: the same approval creates the task and links it. '
+            + 'Do not plan a separate module_record_task_link for a task you are creating; it does not exist until approval.',
+        },
       },
       required: ['title', 'project_name'],
     },
@@ -969,7 +976,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'note_to_wiki',
     description:
-      'Promote a note into a wiki page so it is durably searchable by every agent in the org. Creates a new wiki page seeded with the note\'s title + content; the original note stays put (this is a copy, not a move).',
+      'Publish a document (a note) to Knowledge for the whole workspace. Creates a new Knowledge page from the document\'s title and its content as it is now; everyone in the workspace can read the page, including guests and agents. The original document stays put (this is a copy, not a move). Works only for a document the requester created, or one in a drive open to the whole workspace, and always waits for the requester\'s approval.',
     input_schema: {
       type: 'object' as const,
       properties: {

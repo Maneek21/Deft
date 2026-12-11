@@ -56,7 +56,7 @@ type ChatContextType = {
   setThreadMessage: (msg: ThreadMessage | null) => void;
   unreadCounts: Map<string, number>;
   mentionCounts: Map<string, number>;
-  markSpaceRead: (spaceId: string) => void;
+  markSpaceRead: (spaceId: string, through?: string) => void;
   refreshSpaces: () => void;
   orgMembers: OrgMember[];
   /** Opens (or reuses) a DM and selects it. Resolves true only when it opened. */

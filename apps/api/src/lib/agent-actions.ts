@@ -54,6 +54,7 @@ import { clientSafeErrorMessage } from './client-safe-error.js';
 import { authorizeNativeActionTarget } from './agent-action-visibility.js';
 import {
   createNoteDocument, logDeprecatedNoteTool, noteContentJson, noteToolError, omitExecutedToolContent,
+  NOTE_TO_WIKI_ACTION, NOTE_TO_WIKI_REFUSAL, noteToWikiApprovedBy,
   promotableNoteDocument, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR,
 } from './legacy-notes.js';
 import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
@@ -79,6 +80,8 @@ import {
   archiveModuleRecord,
   createModuleRecord,
   deftyModuleActor,
+  getModuleRecord,
+  assertAgentModuleMutationPolicyWithExecutor,
   employeeModuleActor,
   humanModuleActor,
   moduleIdempotencyDigest,
@@ -91,6 +94,7 @@ import {
   sanitizeModuleActionParamsForHistory,
   updateModuleRecord,
 } from './module-service.js';
+import { assertNotGuestLookup } from './module-access-policy.js';
 import {
   linkModuleRecordToTask,
   preflightModuleRecordTaskMutationWithExecutor,
@@ -201,6 +205,36 @@ async function buildModuleActionActor(
     role: membership.role,
     ...(actionId ? { actionId } : {}),
   });
+}
+
+/** A task created for an app record (create_task's link_record) is linked to
+ * it by the same approval, in the executor. Refuse a record the requester
+ * cannot see now, and keep its title for the approval card. */
+export async function prepareCreateTaskRecordLink(
+  action: string,
+  params: Record<string, any>,
+  orgId: string,
+  userId: string,
+  agentEmployeeId?: string | null,
+): Promise<void> {
+  if (action !== 'create_task') return;
+  delete params.link_record_title; // only ever the checked record's own title
+  if (params.link_record === undefined || params.link_record === null || params.link_record === '') return;
+  const raw = String(params.link_record).trim();
+  const resourceId = ModuleRecordResourceIdSchema.parse(raw.startsWith('module_record:') ? raw : `module_record:${raw}`);
+  const actor = await buildModuleTaskLinkActor(orgId, userId, agentEmployeeId ?? undefined);
+  const record = await getModuleRecord(actor, parseModuleRecordResourceId(resourceId));
+  // The requester's card names the record, so an employee's access never stands in for theirs.
+  if (agentEmployeeId) await getModuleRecord(await buildModuleTaskLinkActor(orgId, userId), record.id);
+  // Refuse now what the link at approval would refuse: write access, employee policy.
+  await db.transaction(async (tx) => {
+    await assertAgentModuleMutationPolicyWithExecutor(tx, actor, 'module_record_task_link');
+    await requireModuleInstallationWriteAccessWithExecutor(tx, actor, { installationId: record.installation_id });
+  });
+  const [stored] = await db.select({ title: moduleRecords.search_title }).from(moduleRecords)
+    .where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id))).limit(1);
+  params.link_record = resourceId;
+  params.link_record_title = stored?.title || `App record ${record.id.slice(0, 8)}`;
 }
 
 async function buildModuleTaskLinkActor(
@@ -782,14 +816,24 @@ export async function claimModuleAgentAction(params: {
   });
 }
 
-function terminalModuleBulkCreateParams(
+export function terminalModuleBulkCreateParams(
   value: Record<string, unknown>,
   orgId: string,
   userId: string,
   agentEmployeeId?: string,
+  /** The person whose import this is, when the caller has verified the stored row; kept on the settled row. */
+  trustedPrincipal?: HumanMcpPrincipal | null,
 ): Record<string, unknown> {
   const principal = humanMcpPrincipal(value);
   const retryOfActionId = bulkRetryOfActionId(value);
+  if (!moduleBulkCreateParamsRunnable(value)) {
+    // Already scrubbed (an older failure): keep what history keeps, never throw.
+    return {
+      ...sanitizeModuleBulkCreateParamsForHistory(value),
+      ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
+      ...(trustedPrincipal ? { [HUMAN_MCP_PRINCIPAL_KEY]: trustedPrincipal } : {}),
+    };
+  }
   const input = normalizeAgentModuleBulkCreateParams(MODULE_RECORD_BULK_CREATE_ACTION, value);
   const idempotencyKey = input.idempotency_key as string;
   return {
@@ -803,7 +847,22 @@ function terminalModuleBulkCreateParams(
     }),
     input_digest: moduleBulkCreateInputDigest(input as ModuleRecordBulkCreateParams),
     ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
+    ...(trustedPrincipal ? { [HUMAN_MCP_PRINCIPAL_KEY]: trustedPrincipal } : {}),
   };
+}
+
+/**
+ * Whether a stored bulk create still carries the rows and key it needs to run.
+ * A settled one keeps only its history fields, so it never runs again.
+ */
+export function moduleBulkCreateParamsRunnable(params: unknown): boolean {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return false;
+  try {
+    normalizeAgentModuleBulkCreateParams(MODULE_RECORD_BULK_CREATE_ACTION, params as Record<string, unknown>);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** One reviewed parent action owns a batch. Child record receipts remain
@@ -1465,6 +1524,7 @@ export async function preflightPlanActionInput(
     agentEmployeeId ?? null,
   );
   if (taskScopeError) throw new Error(taskScopeError);
+  await prepareCreateTaskRecordLink(action, params, orgId, userId, agentEmployeeId);
 
   if (options?.replay && (isModuleWriteAction(action) || isModuleRecordBulkCreateAction(action))) {
     const actor = await buildModuleActionActor(
@@ -1474,6 +1534,7 @@ export async function preflightPlanActionInput(
       undefined,
       agentEmployeeId,
     );
+    assertNotGuestLookup(actor);
     const identifier = action === 'module_record_create' || isModuleRecordBulkCreateAction(action)
       ? { moduleId: ModuleIdSchema.parse(params.module_id) }
       : await (async () => {
@@ -1574,6 +1635,12 @@ export async function executeAction(
      * write (fix round 1, I4).
      */
     documentEdit?: DirectDocumentEdit;
+    /**
+     * Set only by an approval's execution (executeClaimedApproval): who
+     * approved this run. note_to_wiki publishes only under a known approval
+     * (noteToWikiApprovedBy, lib/legacy-notes.ts).
+     */
+    approvedByUserId?: string | null;
   },
 ): Promise<{ success: boolean; result: any; error?: string }> {
   // write_canvas is retired (CONN-A1): a row queued before it was, approved
@@ -1870,19 +1937,20 @@ export async function executeAction(
         );
         // Child mutations deliberately omit agent_action_id: one parent action
         // owns many independently idempotent module receipts.
+        const principal = options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null;
         const actor = await buildModuleActionActor(
           MODULE_RECORD_BULK_CREATE_ACTION,
           orgId,
           userId,
           undefined,
           agentEmployeeId ?? undefined,
-          options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null,
+          principal,
         );
         const result = await executeModuleRecordBulkCreate(actor, input);
         await db.update(agentActions).set({
           result,
           error: null,
-          params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined),
+          params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined, principal),
           after_state: result,
           executed_at: new Date(),
         }).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
@@ -1994,6 +2062,21 @@ export async function executeAction(
         });
         const task = bundle.parent;
 
+        // The approved task is linked to the app record it was created for,
+        // with the same checks as module_record_task_link. A failed link keeps
+        // the task; the result says so, and the link can be retried alone.
+        let linkedRecord: { resource_id: string; title: unknown; edge_id?: string; error?: string } | null = null;
+        if (typeof params.link_record === 'string' && params.link_record) {
+          linkedRecord = { resource_id: params.link_record, title: params.link_record_title ?? null };
+          try {
+            const actor = await buildModuleTaskLinkActor(orgId, userId, agentEmployeeId ?? undefined, actionId);
+            const linked = await linkModuleRecordToTask(actor, task.id, ModuleRecordResourceIdSchema.parse(params.link_record));
+            linkedRecord.edge_id = linked.link.edge_id;
+          } catch (linkError) {
+            linkedRecord.error = linkError instanceof Error ? linkError.message : 'The link could not be made';
+          }
+        }
+
         await db
           .update(agentActions)
           .set({
@@ -2002,6 +2085,7 @@ export async function executeAction(
               number: task.number,
               prefix: project.prefix,
               subtasks: bundle.subtasks,
+              ...(linkedRecord ? { linked_record: linkedRecord } : {}),
             },
             before_state: null,
             after_state: {
@@ -2066,6 +2150,7 @@ export async function executeAction(
             identifier: task.identifier,
             title: params.title,
             subtasks: bundle.subtasks,
+            ...(linkedRecord ? { linked_record: linkedRecord } : {}),
           },
         };
       }
@@ -3377,9 +3462,17 @@ export async function executeAction(
           : 'fact';
         if (!noteId) return { success: false, result: null, error: 'note_id is required' };
 
+        // Checked now, as the requester, whenever the card was stored: a card
+        // from before the rule was narrowed follows today's rule.
         const note = await promotableNoteDocument(orgId, userId, noteId);
         if (!note) {
-          return { success: false, result: null, error: 'Note not found or not visible to caller' };
+          return { success: false, result: null, error: NOTE_TO_WIKI_REFUSAL };
+        }
+        // And only under an approval: the requester's own, or one given in
+        // their place by a reviewer who can open the document themselves,
+        // checked now. The same answer, so it tells nothing more.
+        if (!(await noteToWikiApprovedBy(orgId, userId, options?.approvedByUserId, note.id))) {
+          return { success: false, result: null, error: NOTE_TO_WIKI_REFUSAL };
         }
 
         // Build a unique slug from the title.
@@ -3467,7 +3560,13 @@ export async function executeAction(
         result: partialBulkResult,
         after_state: partialBulkResult,
         error: msg,
-        params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined),
+        params: terminalModuleBulkCreateParams(
+          params,
+          orgId,
+          userId,
+          agentEmployeeId ?? undefined,
+          options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null,
+        ),
         executed_at: new Date(),
       }).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
     } else {
@@ -3645,6 +3744,7 @@ async function executeActionDirectLocked(
     options?.agentEmployeeId ?? null,
   );
   if (taskScopeError) throw new Error(taskScopeError);
+  await prepareCreateTaskRecordLink(action, params, orgId, userId, options?.agentEmployeeId);
 
   let effectiveApprovalTier = approvalTier;
   let effectiveMcpConnectionId = options?.mcpConnectionId;
@@ -3684,6 +3784,11 @@ async function executeActionDirectLocked(
       requiresFreshApproval = true;
     }
   }
+  // note_to_wiki publishes to the whole workspace, so it never runs here,
+  // whoever calls and whatever they decided: it is stored as a full-review
+  // card for its requester and nothing is published (always-ask,
+  // lib/agent-approval.ts). The callers gate it too; this holds for any new one.
+  if (action === NOTE_TO_WIKI_ACTION) requiresFreshApproval = true;
   if (requiresFreshApproval) effectiveApprovalTier = mandatoryApprovalTier(action, effectiveApprovalTier, params, liveAnnotations);
 
   const actionValues = {
