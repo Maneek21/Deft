@@ -356,7 +356,7 @@ for (const c of CORPUS) {
 test(`${BROWSER}: switched off, a PDF shows the download card and the viewer is never loaded`, { timeout: 60_000 }, async () => {
   const opened = await openPdf({ pdf: CORPUS[0].pdf(), switchOn: false });
   try {
-    await opened.tab.getByText('PDF preview is coming soon. Download the file to view it.').waitFor();
+    await opened.tab.getByText('PDF preview is turned off on this server. Download the file to view it.').waitFor();
     await opened.tab.waitForTimeout(500);
     assert.equal(opened.tab.frames().length, 1);
     assert.deepEqual(opened.viewerAssets, []);
