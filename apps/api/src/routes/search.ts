@@ -75,7 +75,7 @@ export async function searchMessagesPage(i: {
   const conditions: any[] = [
     eq(messages.org_id, user.org_id),
     eq(messages.is_deleted, false),
-    ilike(messages.content, `%${q}%`),
+    ilike(messages.content, `%${escapeSearchLike(q)}%`),
   ];
   if (filters.authorId) conditions.push(eq(messages.user_id, filters.authorId));
   if (filters.spaceId) conditions.push(eq(messages.space_id, filters.spaceId));
@@ -202,8 +202,11 @@ searchRoutes.get('/', async (c) => {
         wiki: [], privateNotes: [], decisions: [], modules: [],
       });
     }
+    // Postgres text can't hold NUL.
+    if (q.includes('\u0000')) return c.json({ error: 'q is not valid', code: 'VALIDATION_ERROR' }, 400);
 
-    const pattern = `%${q}%`;
+    // `%`, `_` and `\` in q match themselves (lib/search-like.ts).
+    const pattern = `%${escapeSearchLike(q)}%`;
 
     // Message date filters must be dates; anything else is the caller's error.
     if (badMessageDates(c)) {
@@ -292,7 +295,7 @@ searchRoutes.get('/', async (c) => {
     const tagResults = await db.select({
       id: tags.id, name: tags.name, color: tags.color,
     }).from(tags)
-      .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${tagQuery}%`)))
+      .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${escapeSearchLike(tagQuery)}%`)))
       .limit(5);
 
     // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for

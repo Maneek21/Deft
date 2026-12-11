@@ -24,6 +24,8 @@ const url = safeTestDatabaseUrl();
 const orgId = randomUUID();
 const TOKEN = `pagemsg${Date.now()}q`;
 const ids = { member: randomUUID(), guest: randomUUID(), outsider: randomUUID() };
+const wildSpaces = { [randomUUID()]: `${TOKEN} 50% room`, [randomUUID()]: `${TOKEN} 500 room`, [randomUUID()]: `${TOKEN} a_b room`, [randomUUID()]: `${TOKEN} axb room` };
+const wildPeople = { [randomUUID()]: `${TOKEN} Pat 50% Lee`, [randomUUID()]: `${TOKEN} Pat 500 Lee`, [randomUUID()]: `${TOKEN} Kim a_b Roy`, [randomUUID()]: `${TOKEN} Kim axb Roy` };
 const S = { open: randomUUID(), privateRoom: randomUUID(), otherOpen: randomUUID() };
 let client: pg.Client | undefined;
 let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
@@ -101,6 +103,15 @@ before(async () => {
   for (let i = 0; i < 6; i++) await add(S.privateRoom, 103 + i * 11);
   for (let i = 0; i < 4; i++) await add(S.otherOpen, 2000 + i * 1000);
   for (let i = 0; i < 3; i++) await add(S.open, 150 + i, true);
+  // Spaces and people whose names hold LIKE's wildcards, beside look-alikes the wildcards would match.
+  for (const [id, name] of Object.entries(wildSpaces)) {
+    await q(`INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,'public',$4)`, [id, orgId, name, ids.member]);
+    await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), id, ids.member]);
+  }
+  for (const [id, name] of Object.entries(wildPeople)) {
+    await q(`INSERT INTO users(id,email,name,kind) VALUES($1,$2,$3,'human')`, [id, `${id}@example.test`, name]);
+    await q('INSERT INTO org_members(id,org_id,user_id,role) VALUES($1,$2,$3,$4)', [randomUUID(), orgId, id, 'member']);
+  }
   app = new Hono().route('/api/search', (await import('../src/routes/search.js')).searchRoutes);
   seeded = true;
 });
@@ -112,7 +123,7 @@ after(async () => {
     await client.query('DELETE FROM spaces WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM org_members WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM orgs WHERE id=$1', [orgId]);
-    await client.query('DELETE FROM users WHERE id=ANY($1::text[])', [Object.values(ids)]);
+    await client.query('DELETE FROM users WHERE id=ANY($1::text[])', [[...Object.values(ids), ...Object.keys(wildPeople)]]);
   }
   await client?.end().catch(() => undefined);
   await closeDb();
@@ -167,6 +178,32 @@ test('a page edge inside rows at the very same time lists each of them once', as
     assert.equal(rows.length, expected.length, `limit=${limit}: no row twice, none missing`);
     assert.deepEqual(sorted(rows.map((r) => r.id)), sorted(expected), `limit=${limit}`);
     assert.deepEqual(rows.map((r) => micros.get(r.id)), timesNewestFirst(expected), `limit=${limit}: newest first`);
+  }
+});
+
+test('%, _ and \\ in q match themselves in every group: spaces, people and messages', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const names = async (q: string) => {
+    const res = await call(ids.member, 'member', `/api/search?q=${encodeURIComponent(`${TOKEN} ${q}`)}`);
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    return {
+      spaces: res.json.spaces.map((s: { name: string }) => s.name).sort(),
+      people: res.json.people.map((p: { name: string }) => p.name).sort(),
+    };
+  };
+  assert.deepEqual(await names('50%'), { spaces: [`${TOKEN} 50% room`], people: [] });
+  assert.deepEqual(await names('a_b'), { spaces: [`${TOKEN} a_b room`], people: [] });
+  assert.deepEqual((await names('Pat 50%')).people, [`${TOKEN} Pat 50% Lee`]);
+  assert.deepEqual((await names('Kim a_b')).people, [`${TOKEN} Kim a_b Roy`]);
+  // Messages: "%" alone is a percent sign, not "everything".
+  const percent = await call(ids.member, 'member', `/api/search/messages?q=${encodeURIComponent(`${TOKEN} note %`)}&limit=50`);
+  assert.equal(percent.status, 200);
+  assert.deepEqual(percent.json.messages, []);
+  // A NUL in q is the caller's error on both routes.
+  for (const path of ['/api/search?q=a%00b', `/api/search/messages?q=a%00b`]) {
+    const nul = await call(ids.member, 'member', path);
+    assert.equal(nul.status, 400, path);
+    assert.equal(nul.json.code, 'VALIDATION_ERROR');
   }
 });
 

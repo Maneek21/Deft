@@ -690,17 +690,14 @@ test('q with a NUL character on the page route is not a 500', async (t) => {
   else assert.deepEqual(res.body, { messages: [], next_cursor: null });
 });
 
-test('q with a NUL character on GET /api/search is not a 500 (spaces/people ran before messages on master too)', {
-  todo: 'pre-existing on master: the spaces and people groups pass the raw q to ILIKE',
-}, async (t) => {
+test('q with a NUL character on GET /api/search is a 400, as on the page route', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const res = await get(viewers.asha, '/api/search?q=a%00b');
-  assert.notEqual(res.status, 500, res.text);
+  assert.equal(res.status, 400, res.text);
+  assert.equal(res.body.code, VALIDATION);
 });
 
-test('%, _ and \\ in q match themselves, as the documents group does', {
-  todo: 'the messages group passes q to ILIKE unescaped, as master did; documents use escapeSearchLike',
-}, async (t) => {
+test('%, _ and \\ in q match themselves, as the documents group does', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const token = `lit${run}`;
   const [pct, snake, slash] = await seed(token, [
