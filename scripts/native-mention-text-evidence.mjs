@@ -279,11 +279,8 @@ try {
     check('The row names Sam, never the "@Person" placeholder', text.includes(`@${sam.name} ${fixture.words}`) && !text.includes('@Person'), text.slice(0, 600));
     await shot(page, 'sam-inbox-row-with-text');
     itemId = item.id;
-  });
 
-  // The alert payloads, and Sam's setting off (unrecorded: the captures run the product's payload function in a child process).
-  await journey('alert-payloads', { video: false }, async (page) => {
-    await signIn(page, sam);
+    // The alert payloads, and Sam's setting off, in the same recording (the captures run the product's payload function in a child process).
     payloads.on = capturePayload(itemId);
     check('The alert Sam would get names Jordan and the room and carries the text',
       payloads.on.title === `${jordan.name} in #${fixture.spaceName}` && payloads.on.body === `@${sam.name} ${fixture.words}`, JSON.stringify(payloads.on));
