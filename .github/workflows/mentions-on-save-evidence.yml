@@ -93,7 +93,9 @@ jobs:
             "tagged when a task is created is told once" \
             "tagged when a wiki page is created is told once" \
             "project task form in the app tells the tagged person" \
-            "typing back to earlier text still tells the tagged person"; do
+            "typing back to earlier text still tells the tagged person" \
+            "is not told again when someone else saves next" \
+            "saved from the chat Knowledge panel is told once"; do
             if grep -F -- "not ok" "$dir/master.tap" | grep -F -- "$name" >/dev/null; then
               echo "PASS: on master's files, fails: $name" | tee -a "$dir/summary.txt"
             else
