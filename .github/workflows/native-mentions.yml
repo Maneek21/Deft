@@ -57,7 +57,7 @@ jobs:
           export DEFT_MENTION_EVIDENCE_DIR="$RUNNER_TEMP/native-mention-evidence"
           mkdir -p "$DEFT_MENTION_EVIDENCE_DIR"
           set -o pipefail
-          pnpm --filter @deft/api exec tsx --test test/native-mentions-db.test.ts test/native-mention-agents-db.test.ts test/native-mention-agent-catalog.test.ts test/mentions-notify-on-save-db.test.ts | tee "$DEFT_MENTION_EVIDENCE_DIR/agent-and-native-tests.log"
+          pnpm --filter @deft/api exec tsx --test test/native-mentions-db.test.ts test/native-mention-agents-db.test.ts test/native-mention-agent-catalog.test.ts test/mentions-notify-on-save-db.test.ts test/description-plain-mentions-db.test.ts | tee "$DEFT_MENTION_EVIDENCE_DIR/agent-and-native-tests.log"
       - name: Separate browser fixture database
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE deft_mentions_browser_test"
