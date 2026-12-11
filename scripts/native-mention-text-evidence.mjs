@@ -110,14 +110,14 @@ async function query(text, values) {
 }
 
 /** Sam's Inbox item for the mention, once the product's workers have delivered it. */
-async function samsItem(timeoutMs = 90_000) {
+async function samsItem(timeoutMs = 90_000, sourceMessageId = messageId) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const rows = await query(`SELECT a.id, a.title, a.body FROM attention_items a
       JOIN native_mention_deliveries d ON d.id = a.source_id AND d.org_id = a.org_id
       JOIN native_reference_states s ON s.id = d.source_state_id
       WHERE a.org_id=$1 AND a.user_id=$2 AND a.source_type='native_mention' AND s.source_kind='message' AND s.source_id=$3`,
-    [fixture.orgId, sam.id, messageId]);
+    [fixture.orgId, sam.id, sourceMessageId]);
     if (rows.length > 0) return rows[0];
     if (Date.now() > deadline) throw new Error('the mention never reached Sam');
     await sleep(1000);
@@ -273,12 +273,23 @@ try {
     // for whoever reads it, at read time (a rename shows). Readers below show the name.
     check('The stored text is plain: no chip markup, no "@Person", the words kept', !/<span|data-deft-ref|@Person/.test(String(item.body ?? '')) && String(item.body ?? '').includes(fixture.words), JSON.stringify(item));
 
+    // A second tag, in text typed with angle brackets and ampersands, sent as the composer stores it:
+    // it must read exactly as typed in Sam's Inbox row and in the alert.
+    const typedText = 'use <br>, ask <Ann> & AT&T &lt;x&gt;';
+    const typedHtml = `<p><span data-deft-ref-kind="person" data-deft-ref-id="${sam.id}">@Person</span> use &lt;br&gt;, ask &lt;Ann&gt; &amp; AT&amp;T &amp;lt;x&amp;gt;</p>`;
+    const literal = await apiCall(page, 'POST', `/api/messages/${fixture.spaceId}`, { content: typedHtml });
+    check('Jordan tags Sam again, in text typed with angle brackets and ampersands (201)', literal.status === 201, String(literal.status));
+    const literalItem = await samsItem(90_000, literal.data?.id ?? null);
+
     await caption(page, `${sam.name}'s Inbox: the mention row shows what ${jordan.name} wrote`);
     await signIn(page, sam);
     const text = await needsYouText(page);
     check(`Sam's Needs-you list: "${mentionTitle}" with the message text`, text.includes(mentionTitle) && text.includes(fixture.words), text.slice(0, 600));
     check('The row reads the mention as a name, never as a token', !text.includes('[[deft:'), text.slice(0, 600));
     check('The row names Sam, never the "@Person" placeholder', text.includes(`@${sam.name} ${fixture.words}`) && !text.includes('@Person'), text.slice(0, 600));
+    check(`The second row reads exactly as typed: "@${sam.name} ${typedText}"`, text.includes(`@${sam.name} ${typedText}`), text.slice(0, 800));
+    payloads.typed = capturePayload(literalItem.id);
+    check('Its alert reads exactly as typed too (plain text, not read as HTML again)', payloads.typed.body === `@${sam.name} ${typedText}`, JSON.stringify(payloads.typed));
     await shot(page, 'sam-inbox-row-with-text');
     itemId = item.id;
 
