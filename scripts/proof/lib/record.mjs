@@ -11,7 +11,7 @@ const RANK = { broken: 4, issue: 3, proven: 2, off: 1, untestable: 0 };
 const UNSAFE = [
   /\b[\w.+-]+@[\w-]+\.(example|com|org|net|io)\b/i, // an email address
   /\blocalhost\b|127\.0\.0\.1/i,
-  /\b(test|testing|lorem|ipsum|fixture|dummy|asdf|proof run)\b/i,
+  /\b(?<!load[- ])(test|testing)\b|\b(lorem|ipsum|fixture|dummy|asdf|proof run)\b/i, // "load test" is product talk, not test text
   /\b(error|failed|something went wrong|not found)\b/i,
 ];
 

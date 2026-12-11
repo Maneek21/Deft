@@ -94,19 +94,23 @@ export const scenes = {
     await rec.prove(['chat.thread', 'chat.reaction'], 'reply in a thread and react', async () => {
       const page = kaiCtx.page;
       await page.goto(`/chat?space=${launch}`);
-      const msg = page.getByText(ask.slice(0, 40)).first();
-      await msg.hover();
-      await page.getByRole('button', { name: /reply in thread|reply/i }).first().click();
-      const box = page.locator('.deft-composer-editor, [contenteditable="true"]').last();
+      // Every hover toolbar button is scoped to the one message row (data-message-id).
+      const row = page.locator('[data-message-id]').filter({ hasText: ask.slice(0, 40) }).last();
+      await row.hover();
+      await row.getByRole('button', { name: /^reply$/i }).first().click();
+      const box = page.locator('[contenteditable="true"][aria-label^="Reply"]').first();
       await typeSlow(box, 'Yes, it\'s in the calendar: me primary, Nadia secondary. Runbook link is pinned.');
       await page.keyboard.press('Enter');
       await expectText(page, 'me primary, Nadia secondary');
+      await row.getByText(/1 thread repl/i).waitFor({ timeout: 15_000 });
       await rec.shot(page, { name: 'thread-reply', ids: ['chat.thread'], persona: 'kai', caption: 'Answering in a thread' });
-      await msg.hover();
-      await page.getByRole('button', { name: /add reaction|react/i }).first().click();
-      // The picker's emoji are plain buttons named by the emoji itself.
-      await page.getByRole('button', { name: '👍', exact: true }).first().click();
-      await page.getByRole('button', { name: /👍\s*\d/ }).first().waitFor({ timeout: 10_000 });
+      await row.hover();
+      await row.getByRole('button', { name: /^react$/i }).first().click();
+      const search = page.getByPlaceholder('Search emoji...');
+      await search.fill('thumbs');
+      // While searching the picker shows only results: its first button is the first match.
+      await page.locator('div').filter({ has: search }).last().getByRole('button').first().click();
+      await row.locator('button').filter({ hasText: /\d/ }).first().waitFor({ timeout: 10_000 });
       await rec.shot(page, { name: 'reaction', ids: ['chat.reaction'], persona: 'kai', caption: 'A reaction on the message' });
     }, { page: kaiCtx.page, critical: true });
 
@@ -136,6 +140,7 @@ export const scenes = {
     }, { page, critical: true });
     await rec.prove(['tasks.detail', 'tasks.comments', 'tasks.dependencies'], 'task detail with comments and a blocker', async () => {
       await page.getByText('Status page: public page with 90-day uptime strip').first().click();
+      await page.getByRole('tab', { name: /^comments/i }).or(page.getByRole('button', { name: /^comments\s*\d*$/i })).first().click();
       await expectText(page, 'Fixed the date format');
       await rec.shot(page, { name: 'task-detail', ids: ['tasks.detail', 'tasks.comments'], persona: 'kai', caption: 'Task detail, comments and activity' });
     }, { page, critical: true });
@@ -144,7 +149,8 @@ export const scenes = {
       await page.goto(`/tasks?project=${state.ids.projects.launch}&task=${t.id}`);
       await expectText(page, 'Beta feedback triage');
       // In task detail the Status label sits next to a button showing the current status; options are buttons.
-      const field = page.getByText('Status', { exact: true }).first().locator('..');
+      // The detail's Status field: the smallest block holding the label and the current-status button (not the board's filter chip).
+      const field = page.locator('div').filter({ has: page.getByText('Status', { exact: true }) }).filter({ has: page.getByRole('button', { name: /in progress/i }) }).last();
       await field.getByRole('button', { name: /in progress/i }).first().click();
       await field.getByRole('button', { name: /in review/i }).first().click();
       await expectText(page, 'In review');
