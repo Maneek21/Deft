@@ -72,10 +72,12 @@ function ToastCard({
     }, remaining.current);
   }, []);
 
+  // Stopped, not just cleared, on cleanup: an effect run twice (React's StrictMode, or a remount) starts the
+  // time again from where it was, instead of finding a stale timer and leaving the card up for good.
   useEffect(() => {
     start();
-    return () => { if (timer.current !== undefined) clearTimeout(timer.current); };
-  }, [start]);
+    return stop;
+  }, [start, stop]);
 
   useEffect(() => {
     if (!leaving) return;

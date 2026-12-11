@@ -1,5 +1,5 @@
 /**
- * The in-app notification pop-ups where the (app) layout puts them: inside the shell's bottom notice column, with
+ * The in-app notification pop-ups where the (app) layout puts them, under React's StrictMode: inside the shell's bottom notice column, with
  * the stack kept by the same functions the layout uses (lib/notification-toast.ts). For the mounted test only.
  *
  * window.__toast(notification) delivers a notification as the layout's `notification:new` handler does;
@@ -50,4 +50,5 @@ function Host() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<Host />);
+// StrictMode, as the app runs in development: effects run, are cleaned up and run again.
+createRoot(document.getElementById('root')!).render(<React.StrictMode><Host /></React.StrictMode>);
