@@ -159,9 +159,9 @@ test('@here reaches only people online now; nobody idle or offline', async (t) =
 });
 
 // The live chat composer writes person mentions as native tokens ([[deft:person:<id>]]) when native mentions are on.
-// Those are direct mentions too: Mentions only lets them through, Mute does not, and nobody also gets the
-// ordinary notice for the same message.
-test('Mentions only: a native person mention reaches its person; Mute still hears nothing', async (t) => {
+// Those are direct mentions too: Mentions only lets them through, and nobody also gets the ordinary notice for
+// the same message. A personal tag reaches the Inbox even in a muted room (#855), as in Slack; an @all does not.
+test('Mentions only: a native person mention reaches its person; Mute still gets a personal tag, as in #855', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const before = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
   process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
@@ -176,7 +176,7 @@ test('Mentions only: a native person mention reaches its person; Mute still hear
     const deliveries = await jobs('native-mention-deliver');
     assert.equal(deliveries.length, 3, 'a delivery for each person mentioned');
     for (const data of deliveries) await deliverNativeMention(data.orgId, data.deliveryId);
-    assert.deepEqual(await mentioned(id), ['Max', 'Mia'], 'Mia on Mentions only and Max on All messages are told; Mo on Mute is not');
+    assert.deepEqual(await mentioned(id), ['Max', 'Mia', 'Mo'], 'Mia on Mentions only, Max on All messages and Mo on Mute are each told of their tag');
     assert.deepEqual(await told(id), [], 'no ordinary notice on top of the mention, and nobody else on Mentions only');
   } finally {
     if (before === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = before;
