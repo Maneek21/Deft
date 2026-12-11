@@ -193,3 +193,12 @@ test('the API mounts the session limiter on refresh and keeps the auth limiter o
     assert.ok(source.includes(`app.use('${path}', authLimiter);`), `${path} keeps authLimiter`);
   }
 });
+
+test('the web app, on another origin, can read Retry-After on a 429', async () => {
+  // Retry-After is not a CORS-safelisted response header: unless it is
+  // exposed, the browser hides it and the web client cannot wait as asked.
+  const source = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
+  const exposed = source.match(/exposeHeaders:\s*\[([^\]]*)\]/);
+  assert.ok(exposed, 'the CORS policy lists exposed headers');
+  assert.match(exposed[1], /'Retry-After'/);
+});
