@@ -39,7 +39,8 @@ export const scenes = {
         await s.acceptInvite(inviteTokenFrom(invite.invite_url));
         await s.patch('/api/auth/onboarding', { profile_set: true }).catch(() => {});
         await s.patch('/api/auth/onboarding', { completed: true }).catch(() => {});
-        if (general) await nadia.post(`/api/spaces/${general}/members`, { user_id: s.userId });
+        // A new guest may already be in #general (the workspace adds them); that is fine.
+        if (general) await nadia.post(`/api/spaces/${general}/members`, { user_id: s.userId }).catch((e) => { if (e.status !== 409) throw e; });
         CROWD_JOINED.push({ person, s, signedInAt: Date.now() });
       }
     });
