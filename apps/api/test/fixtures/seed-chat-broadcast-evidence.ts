@@ -5,7 +5,7 @@ import { onboardingState, orgMembers, orgs, spaceMembers, spaces, users } from '
 import { db, closeDb } from '../../src/lib/db.js';
 import { safeTestDatabaseUrl } from './safe-test-database.js';
 
-// Seeds one made-up workspace for the evidence run of #776: Owen, Mia, Max and
+// Seeds one made-up workspace for the evidence run of #769 and #776: Owen, Mia, Max and
 // Nora are in #ops. Mia and Max start on "All messages" (in the browser Mia
 // switches to "Mentions only", then to "Mute"); Nora is on "Mentions only" and
 // never signs in during the journey, so she is offline when @here is posted.

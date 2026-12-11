@@ -1,7 +1,9 @@
 name: Chat Broadcast Evidence
-# Photo and video evidence for PR #776: @here, @all and @channel reach a
-# channel set to "Mentions only" (@here only people online now), @all written
-# as code does not, and Mute still stops everything.
+# Photo and video evidence for PRs #769 and #776: the channel's alerts level
+# (an icon pill on a desktop, three choices in More on a phone); "Mentions only"
+# gets a native @mention and not a plain post; @here, @all and @channel reach
+# "Mentions only" (@here only people online now), @all written as code does
+# not, and Mute still stops everything.
 # Made-up people; no AI model runs.
 # Evidence is made here, on GitHub Actions, against a made-up workspace;
 # nothing in it is real.
@@ -42,6 +44,8 @@ jobs:
       NEXT_PUBLIC_API_URL: http://localhost:4011
       NEXT_PUBLIC_WS_URL: http://localhost:4011
       DEFT_WEB_URL: http://localhost:4010
+      # As on the live cells: the chat composer writes person mentions as native tokens.
+      DEFT_NATIVE_MENTIONS_ENABLED: 'true'
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6.1.0

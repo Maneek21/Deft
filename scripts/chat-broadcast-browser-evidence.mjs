@@ -1,14 +1,18 @@
-// Browser evidence for #776: @here, @all and @channel reach a channel set to
-// "Mentions only". In #ops, Mia switches to "Mentions only": a normal post
-// gives her nothing; @here reaches her because she is online; @all and
-// @channel reach everyone in #ops; @all written as code reaches no one as a
-// mention. Then she mutes #ops and even @all gives her nothing. Nora is on
+// Browser evidence for #769 and #776: each person sets how a channel notifies
+// them (All messages, Mentions only, Mute), and @here, @all and @channel reach
+// "Mentions only". On a desktop the level is an icon pill in the channel
+// header (a bell, an @, a crossed bell); on a phone it is in the More menu.
+// In #ops, Mia switches to "Mentions only": a normal post gives her nothing; a
+// native @mention of her (the live composer's [[deft:person:<id>]] form, with
+// native mentions on) reaches her; @here reaches her because she is online;
+// @all and @channel reach everyone in #ops; @all written as code reaches no one
+// as a mention. Then she mutes #ops and even @all gives her nothing. Nora is on
 // "Mentions only" and offline, so @here passes her by; Max stays on All
 // messages. Runs on GitHub Actions only, against a made-up workspace
 // (apps/api/test/fixtures/seed-chat-broadcast-evidence.ts).
 //
 // One continuous captioned video (desktop, light) plus unrecorded shots: the
-// channel at phone width and Nora's and Max's Inboxes. Every screenshot is
+// More menu at phone width and Nora's and Max's Inboxes. Every screenshot is
 // taken only after what it shows has been checked; the database is checked
 // too. summary.json lists each check; the process exits non-zero if one fails.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -32,7 +36,10 @@ const HOLD_MS = 2500;
 const CAPTION_READ_MS = 2600;
 const VIDEO_MIN_SECONDS = 30;
 const VIDEO_MAX_SECONDS = 60;
-const pickerName = `Notifications for #${fixture.spaceName}`;
+// The desktop picker: an icon pill with the real select laid invisibly over it, named by its level.
+const pickerName = /^Channel alerts: /;
+const LEVEL_LABELS = { all: 'All messages', mentions: 'Mentions only', nothing: 'Mute' };
+const LEVEL_ICONS = { all: 'bell', mentions: 'at-sign', nothing: 'bell-off' };
 await mkdir(path.join(output, 'videos'), { recursive: true });
 
 const checks = [];
@@ -171,6 +178,16 @@ async function expectNotices(name, messageId, expected) {
   const notices = await noticesFor(messageId);
   check(name, JSON.stringify(notices) === JSON.stringify(expected), JSON.stringify(notices));
 }
+/** The same, for a notice a background job delivers (a native mention): waits up to 30 s for it. */
+async function expectNoticesSoon(name, messageId, expected) {
+  let notices = [];
+  for (let attempt = 0; attempt < 30; attempt++) {
+    notices = await noticesFor(messageId);
+    if (JSON.stringify(notices) === JSON.stringify(expected)) break;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  check(name, JSON.stringify(notices) === JSON.stringify(expected), JSON.stringify(notices));
+}
 
 /** Owen posts through the API, as the app does. */
 let owenToken = null;
@@ -199,11 +216,26 @@ async function choose(page, level, label) {
   check(`Mia chooses "${label}" (saved, 200)`, response.status() === 200, response.status());
   const row = await levelOf(mia);
   check(`The database keeps Mia's choice: ${level}`, row.notification_level === level && row.is_muted === (level === 'nothing'), JSON.stringify(row));
+  await checkPill(page, level);
+}
+
+/** The desktop pill: the size of the old mute toggle, its icon and its name the level. */
+async function checkPill(page, level) {
+  const picker = page.getByRole('combobox', { name: pickerName });
+  const pill = page.locator('[data-chat-header] label', { has: picker });
+  const box = await pill.boundingBox();
+  check(`Desktop: the pill is an icon pill, about 36 x 30 px (${level})`,
+    Boolean(box && Math.abs(box.width - 36) <= 2 && Math.abs(box.height - 30) <= 2), JSON.stringify(box));
+  check(`Desktop: the pill's icon is ${LEVEL_ICONS[level]}`, await pill.locator('svg').getAttribute('data-icon') === LEVEL_ICONS[level]);
+  check(`Desktop: the pill is named "Channel alerts: ${LEVEL_LABELS[level]}"`,
+    await picker.getAttribute('aria-label') === `Channel alerts: ${LEVEL_LABELS[level]}` && await pill.getAttribute('title') === `Channel alerts: ${LEVEL_LABELS[level]}`);
+  check(`Desktop: the select itself is invisible over the pill`, await picker.evaluate((el) => getComputedStyle(el).opacity) === '0');
 }
 
 // What Owen posts. The editor sends rich text; an agent or API client may send markdown.
 const POSTS = {
   normal: '<p>Lunch is in the kitchen.</p>',
+  native: `[[deft:person:${mia.id}]] can you check the gate?`,
   here: '<p>@here standup in 5</p>',
   all: '<p>@all fire drill at 3</p>',
   channel: '@channel the van is back',
@@ -234,14 +266,28 @@ try {
     await picker.waitFor();
     const options = await picker.locator('option').allTextContents();
     check('The choices are All messages, Mentions only, Mute', JSON.stringify(options) === JSON.stringify(['All messages', 'Mentions only', 'Mute']), JSON.stringify(options));
+    await checkPill(page, 'all');
+    check('Desktop: no old mute toggle', await page.locator('button[title="Mute channel"], button[title="Unmute channel"]').count() === 0);
     await choose(page, 'mentions', 'Mentions only');
     await page.reload({ waitUntil: 'domcontentloaded' });
     await picker.waitFor();
     check('After a reload the picker still shows "Mentions only"', await picker.inputValue() === 'mentions');
+    await checkPill(page, 'mentions');
     await shot(page, 'picker-mentions-only');
 
-    await caption(page, `${owen.name} posts a normal message: it does not tell ${mia.name}. Then @here: she is online, so it reaches her. ${nora.name} (Mentions only, offline) is not told.`);
+    await caption(page, `${owen.name} posts a normal message: it does not tell ${mia.name}. Then he @mentions her: that reaches her.`);
     await expectNotices('A normal post: only Max (All messages) is told', await owenPosts(POSTS.normal), ['Max:message']);
+    const nativeId = await owenPosts(POSTS.native);
+    await expectNoticesSoon('A native @mention of Mia: she gets a mention on Mentions only; Max the usual notice; Nora nothing',
+      nativeId, ['Max:message', 'Mia:mention']);
+    const nativeAttention = await query(`SELECT count(*)::int AS n FROM attention_items WHERE org_id=$1 AND user_id=$2 AND source_type='native_mention' AND link LIKE '%message=' || $3 || '%'`, [fixture.orgId, mia.id, nativeId]);
+    check('The native @mention waits for Mia in "Needs you" (one attention item)', nativeAttention[0]?.n === 1, JSON.stringify(nativeAttention));
+    await page.getByText('can you check the gate').first().waitFor();
+    check(`${mia.name}'s #${fixture.spaceName} shows the @mention as a person chip, not a raw token`,
+      !(await pageText(page)).includes('[[deft:person:'));
+    await shot(page, 'native-mention');
+
+    await caption(page, `@here: ${mia.name} is online, so it reaches her. ${nora.name} (Mentions only, offline) is not told.`);
     await expectNotices('@here: Mia (online) gets a mention; Nora (offline) nothing; Max (offline, All messages) the usual notice',
       await owenPosts(POSTS.here), ['Max:message', 'Mia:mention']);
 
@@ -270,17 +316,35 @@ try {
     await shot(page, 'picker-mute');
   });
 
-  // The channel at phone width (unrecorded).
+  // The channel at phone width (unrecorded): the level is in the More menu, after the views and Members.
   await journey('phone', { video: false, viewport: PHONE }, async (page) => {
     await signIn(page, mia);
     await page.goto(chatHref, { waitUntil: 'domcontentloaded' });
-    const picker = page.getByRole('combobox', { name: pickerName });
-    await picker.waitFor();
-    const box = await picker.boundingBox();
-    check('Phone: the picker is on screen in the channel header', Boolean(box && box.x >= 0 && box.x + box.width <= PHONE.width + 1), JSON.stringify(box));
-    check('Phone: the picker shows Mute', await picker.inputValue() === 'nothing');
+    const more = page.getByRole('button', { name: 'More channel actions' });
+    await more.waitFor();
+    check('Phone: no level picker on the header bar', !(await page.getByRole('combobox', { name: pickerName }).isVisible()));
     check('Phone: the page does not scroll sideways', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
-    await shot(page, 'phone-channel');
+    await more.click();
+    const sheet = page.getByRole('dialog', { name: 'Channel actions' });
+    await sheet.waitFor();
+    const radios = await sheet.getByRole('menuitemradio').evaluateAll((els) => els.map((el) => `${el.textContent?.trim()}:${el.getAttribute('aria-checked')}`));
+    check('Phone: More lists Chat, Docs, then the three levels, Mute checked',
+      JSON.stringify(radios) === JSON.stringify(['Chat:true', 'Docs:false', 'All messages:false', 'Mentions only:false', 'Mute:true']), JSON.stringify(radios));
+    const box = await sheet.boundingBox();
+    check('Phone: the open menu fits the screen', Boolean(box && box.x >= -0.5 && box.x + box.width <= PHONE.width + 0.5), JSON.stringify(box));
+    await shot(page, 'phone-more-levels');
+    const [response] = await Promise.all([
+      page.waitForResponse((candidate) => candidate.request().method() === 'PATCH' && new URL(candidate.url()).pathname === `/api/spaces/${fixture.spaceId}/notification-level`),
+      sheet.getByRole('menuitemradio', { name: 'Mentions only', exact: true }).click(),
+    ]);
+    check('Phone: Mia picks "Mentions only" in More (saved, 200)', response.status() === 200, response.status());
+    const row = await levelOf(mia);
+    check('Phone: the database keeps it', row.notification_level === 'mentions' && row.is_muted === false, JSON.stringify(row));
+    await more.click();
+    await sheet.waitFor();
+    check('Phone: More now shows "Mentions only" checked',
+      await sheet.getByRole('menuitemradio', { name: 'Mentions only', exact: true }).getAttribute('aria-checked') === 'true');
+    await shot(page, 'phone-more-mentions-only');
   });
 
   // Nora, on Mentions only and offline for @here (unrecorded).
@@ -314,7 +378,7 @@ try {
   await browser.close();
   await writeFile(path.join(output, 'summary.json'), JSON.stringify({
     passed: failed === null && checks.every((entry) => entry.pass),
-    pr: 776,
+    pr: '769+776',
     failure: failed ? String(failed.message ?? failed) : null,
     total: checks.length, screenshots, videos, errors, checks,
   }, null, 2));
