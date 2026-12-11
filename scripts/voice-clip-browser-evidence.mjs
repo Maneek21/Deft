@@ -234,9 +234,13 @@ try {
     check('A real audio element is playing the stored recording', facts.audioWhilePlaying && !facts.audioWhilePlaying.paused,
       JSON.stringify(facts.audioWhilePlaying));
 
+    // Pause at once: the message is only 3 seconds long, and a caption takes
+    // longer than what is left of it. If it has already ended, it is stopped too.
+    const pause = page.getByRole('button', { name: 'Pause voice message' }).first();
+    if (await pause.isVisible()) await pause.click().catch(() => {});
+    await page.getByRole('button', { name: 'Play voice message' }).first().waitFor();
     await caption(page, `${leo.name} pauses and clicks near the end of the bar. Playback jumps there.`);
     const bar = await page.locator('[data-clip-seek]').first().boundingBox();
-    await page.getByRole('button', { name: 'Pause voice message' }).first().click();
     await page.mouse.click(bar.x + bar.width * 0.85, bar.y + bar.height / 2);
     await page.waitForFunction(() => { const audio = window.__audios.at(-1); return audio && !audio.seeking; });
     const sought = await progressPercent(page);
