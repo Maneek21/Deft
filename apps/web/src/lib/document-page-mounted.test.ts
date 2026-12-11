@@ -2056,10 +2056,12 @@ test('168 M4 (read-only): ?block= scrolls the stored copy to that block when liv
 test('168 M4: a block the document no longer has, or an id that is not a block id, leaves the page at the top with no error', async () => {
   const browser = await launch();
   try {
-    for (const path of ['/d/doc1?block=gone', `/d/doc1?block=${encodeURIComponent('x"] , body, [a="')}`]) {
+    // The crafted id would select b45 if it reached the selector unescaped: the page must stay at the top.
+    for (const path of ['/d/doc1?block=gone', `/d/doc1?block=${encodeURIComponent('x"], [data-id="b45')}`]) {
       const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path, ready: 'Line 0 of the plan' });
       await tab.waitForTimeout(800);
       assert.equal(await blockInView(tab, 'b0'), true, `${path}: still at the top`);
+      assert.equal(await blockInView(tab, 'b45'), false, `${path}: b45 not brought into view`);
       assert.deepEqual(errors, [], `${path}: no page errors`);
       await tab.close();
     }
