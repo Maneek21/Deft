@@ -36,7 +36,7 @@ try {
     .where(eq(users.id, item.user_id));
   const { scheduleAttentionDelivery, sendAttentionDelivery } = await import('../../src/lib/web-push.js');
   const delivery = await scheduleAttentionDelivery(item);
-  if (!delivery) throw new Error('no browser alert was queued');
+  if (!delivery) throw new Error(`no browser alert was queued (item state ${item.state}, priority ${item.priority})`);
   const result = await sendAttentionDelivery(delivery.id);
   console.log(`RESULT ${JSON.stringify({ result, sent })}`);
 } finally {

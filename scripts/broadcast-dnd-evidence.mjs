@@ -297,6 +297,12 @@ try {
     const kayNotices = await noticesFor(kay.id, ids.all);
     check('Kay (Do Not Disturb, watching "gate") gets one notice: the keyword alert', kayNotices.length === 1 && kayNotices[0].metadata?.keyword_alert === true, JSON.stringify(kayNotices.map((row) => row.metadata?.keyword_alert ?? null)));
 
+    // The browser alert leaves about 10 seconds after the item is made, before Pia opens her Inbox (an item she
+    // has seen sends no alert at all), so it is checked now, at the time it would leave.
+    hold = holdResult(item.id);
+    check('Its browser alert, at the time it would leave, is held by Do Not Disturb, and nothing is sent',
+      hold.result?.skipped === true && hold.result?.reason === 'do_not_disturb' && hold.sent === 0, JSON.stringify(hold));
+
     // 4. Pia's Inbox.
     await caption(page, `${pia.name}'s Inbox, on Do Not Disturb: the @all is there, with its text`);
     await signIn(page, pia);
@@ -305,10 +311,7 @@ try {
     check('The ordinary message is not in Pia\'s Needs-you list', !piaText.includes(fixture.plain), piaText.slice(0, 800));
     await shot(page, 'pia-inbox-all-row');
 
-    // 5. The browser alert is held.
-    hold = holdResult(item.id);
-    check('Its browser alert, at the time it would leave, is held by Do Not Disturb, and nothing is sent',
-      hold.result?.skipped === true && hold.result?.reason === 'do_not_disturb' && hold.sent === 0, JSON.stringify(hold));
+    // 5. The browser alert is held (checked above, while the item was still unseen).
     await caption(page, 'Only the browser alert is held: Do Not Disturb keeps the Inbox item and sends nothing');
     await showOutcome(page, 'Pia\'s browser alert for the @all', [
       `Inbox item: in Needs you ("${roomTitle}")`,
