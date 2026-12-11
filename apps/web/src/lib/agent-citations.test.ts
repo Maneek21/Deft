@@ -69,3 +69,29 @@ test('preserves generic canonical local citations and only applies the legacy co
     { title: 'Acme, Inc.', href: '/modules/contacts/companies/1' },
   ]);
 });
+
+test('source chips read as words: stored timestamps become a short date in the viewer locale', () => {
+  const at = { locale: 'en-GB', timeZone: 'UTC', now: new Date('2026-12-11T18:00:00.000Z') };
+  const sources = normalizeAgentCitations([
+    { type: 'message', id: 'legacy', title: 'Kai Moreno · 2026-10-30T16:00:00.000Z', url: '/chat?space=eng&message=legacy' },
+    { type: 'message', id: 'labelled', title: 'Kai Moreno · #eng', url: '/chat?space=eng&message=labelled', created_at: '2026-11-11T10:00:00.000Z' },
+    { type: 'message', id: 'last-year', title: 'Mei Lin Zhang', url: '/chat?space=dm&message=last-year', created_at: '2025-11-11T10:00:00.000Z' },
+    { type: 'message', id: 'unreadable', title: 'Jonah Becker · #eng', url: '/chat?space=eng&message=unreadable', created_at: 'soon' },
+    { type: 'event', id: 'event-1', title: 'Standup 2026-11-11T10:00:00Z', url: '/calendar?date=2026-11-11' },
+  ], at);
+  assert.deepEqual(sources.map(source => source.title), [
+    'Kai Moreno · 30 Oct',
+    'Kai Moreno · #eng · 11 Nov',
+    'Mei Lin Zhang · 11 Nov 2025',
+    'Jonah Becker · #eng',
+    'Standup 11 Nov',
+  ]);
+  for (const source of sources) assert.doesNotMatch(source.title, /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/u);
+});
+
+test('a date that needs a comma in the viewer locale does not hide the chip', () => {
+  const sources = normalizeAgentCitations([
+    { type: 'message', id: 'm', title: 'Kai Moreno · #eng', url: '/chat?space=eng&message=m', created_at: '2025-11-11T10:00:00.000Z' },
+  ], { locale: 'en-US', timeZone: 'UTC', now: new Date('2026-12-11T18:00:00.000Z') });
+  assert.deepEqual(sources.map(source => source.title), ['Kai Moreno · #eng · Nov 11, 2025']);
+});
