@@ -75,7 +75,9 @@ jobs:
           if pnpm --filter @deft/api exec tsx --test test/notification-shown-in-app-db.test.ts > "$out/db-test-on-master.log" 2>&1; then
             echo "RED MISSING: the database test passed on master's code" | tee -a "$out/red-green.txt"; exit 1
           fi
-          if grep -qE "TransformError|SyntaxError" "$out/db-test-on-master.log"; then
+          # A load failure, not a failing assertion (master answers the missing route with a plain-text 404, which the
+          # test then fails to read as JSON: that is a real red).
+          if grep -qE "TransformError|ERR_MODULE_NOT_FOUND|Cannot find module" "$out/db-test-on-master.log"; then
             echo "RED INVALID: the database test did not load" | tee -a "$out/red-green.txt"; exit 1
           fi
           echo "red: the database test fails on master's code ($(grep -cE '^not ok' "$out/db-test-on-master.log" || true) top-level failures)" | tee -a "$out/red-green.txt"
