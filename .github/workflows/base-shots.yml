@@ -107,7 +107,9 @@ jobs:
         run: |
           set -euo pipefail
           npm install --no-save --no-fund playwright@1.64.1
-          npx playwright install --with-deps chromium
+          # Only Ubuntu's own package sources are needed; a third-party source that refuses (403) must not stop the job.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          for attempt in 1 2 3; do npx playwright install --with-deps chromium && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb x11-utils xdotool ffmpeg dmz-cursor-theme fonts-noto-color-emoji fonts-inter > /dev/null || \
             sudo apt-get install -y -qq xvfb x11-utils xdotool ffmpeg dmz-cursor-theme fonts-noto-color-emoji > /dev/null
