@@ -75,7 +75,7 @@ async function told(userId: string, messageId: string) {
   const [item] = await db.select({ body: attentionItems.body }).from(attentionItems).where(and(
     eq(attentionItems.org_id, fixture.orgId), eq(attentionItems.source_type, 'native_mention'), eq(attentionItems.source_id, delivery.id)));
   const [notice] = await db.select({ body: notifications.body }).from(notifications).where(eq(notifications.id, delivery.id));
-  return { item: item?.body ?? null, notice: notice ? notice.body : undefined };
+  return { listed: Boolean(item), item: item?.body ?? null, notice: notice ? notice.body : undefined };
 }
 
 before(async () => {
@@ -128,6 +128,7 @@ test("an agent's passive feed stays without text after an edit, and it gets no n
   const id = await post(`${tag(fixture.agentId)} ${tag(fixture.samId)} please summarise the numbers.`);
   await edit(id, `${tag(fixture.agentId)} ${tag(fixture.samId)} please summarise the final numbers.`);
   const agent = await told(fixture.agentId, id);
+  assert.ok(agent.listed, 'the agent has its passive feed item');
   assert.equal(agent.item, null);
   assert.equal(agent.notice, undefined);
   assert.match((await told(fixture.samId, id)).item ?? '', /final numbers/);
