@@ -19,7 +19,6 @@ import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './docume
 import { documentLinkedIn } from './document-links.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { upsertAttentionItem } from './attention.js';
-import { emitToUser } from '../socket.js';
 import { nativeSourceAccessSql, nativeTaskAccessSql, nativeDeliveryAccessSql } from './native-mention-visibility.js';
 import { canSeePerson, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
 
@@ -577,8 +576,9 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
     }).where(and(eq(nativeMentionDeliveries.id, deliveryId), eq(nativeMentionDeliveries.org_id, orgId)));
   });
   if (!delivery.agent && delivery.pending.status !== 'delivered') {
-    const [notification] = await db.select().from(notifications).where(eq(notifications.id, deliveryId));
-    if (notification) emitToUser(notification.org_id, delivery.pending.recipient_user_id, 'notification:new', notification);
+    // Reloaded under the reader's access rule right before it leaves: it may carry the message's text now.
+    await emitVisibleNotifications([{ id: deliveryId, org_id: orgId, user_id: delivery.pending.recipient_user_id }])
+      .catch(() => console.error('[native-mentions] a mention notification could not be sent'));
   }
 }
 
