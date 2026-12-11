@@ -15,7 +15,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { agentEmployees, messages, orgMembers, orgs, spaceMembers, spaces, userGroupMembers, userGroups, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from './ensure-defty-membership.js';
-import { parseMentions } from './mentions.js';
+import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
 import { resolveReasonProvider, type ResolvedReasonProvider } from './org-ai-config.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
@@ -54,7 +54,7 @@ async function resolveGroupMentionUserIds(content: string, orgId: string): Promi
     new Set(
       Array.from(content.matchAll(/(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/g))
         .map((match) => match[2]?.toLowerCase())
-        .filter((handle): handle is string => !!handle),
+        .filter((handle): handle is string => !!handle && !BROADCAST_HANDLES.includes(handle)),
     ),
   );
   if (handles.length === 0) return [];
