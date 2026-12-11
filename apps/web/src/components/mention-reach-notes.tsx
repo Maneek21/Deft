@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/core';
 import {
-  fetchMentionReach, mentionReachNote, taggedPersonId, type MentionReachContext, type MentionReachItem,
+  MENTION_REACH_MAX, fetchMentionReach, mentionReachNote, taggedPersonId, type MentionReachContext, type MentionReachItem,
 } from '@/lib/mention-reach';
 
 const contextKey = (context: MentionReachContext | null) =>
@@ -23,6 +23,7 @@ type Found = { key: string; items: MentionReachItem[] };
 function stillTagged(editor: Editor, ids: ReadonlySet<string>): Set<string> {
   const found = new Set<string>();
   editor.state.doc.descendants((node) => {
+    // Once every id is found, every later node is skipped without a look inside.
     if (found.size === ids.size) return false;
     const id = taggedPersonId(node.type.name, node.attrs);
     if (id && ids.has(id)) found.add(id);
@@ -59,6 +60,7 @@ export function useMentionReach(editor: Editor | null, context: MentionReachCont
   }, []);
 
   // While a note shows: drop it once its mention is gone, and ask again when the box gets focus back.
+  // It also runs whenever a note is added, so an answer that arrives after its mention was deleted shows nothing.
   const watching = unreached.length > 0;
   useEffect(() => {
     if (!editor || !watching) return;
@@ -75,9 +77,13 @@ export function useMentionReach(editor: Editor | null, context: MentionReachCont
       const asked = contextRef.current;
       const current = foundRef.current;
       if (!asked || current.key !== keyRef.current || current.items.length === 0) return;
-      void fetchMentionReach(asked, current.items.map((item) => item.id)).then((answer) => {
+      // At most MENTION_REACH_MAX people per question.
+      const ids = current.items.map((item) => item.id);
+      const batches: string[][] = [];
+      for (let at = 0; at < ids.length; at += MENTION_REACH_MAX) batches.push(ids.slice(at, at + MENTION_REACH_MAX));
+      void Promise.all(batches.map((batch) => fetchMentionReach(asked, batch))).then((answers) => {
         // Only a yes is acted on: anyone not answered yes keeps their note.
-        const nowTold = new Set(answer.filter((entry) => entry.will_notify).map((entry) => entry.id));
+        const nowTold = new Set(answers.flat().filter((entry) => entry.will_notify).map((entry) => entry.id));
         if (nowTold.size === 0 || keyRef.current !== current.key) return;
         setFound((previous) => previous.key !== current.key ? previous
           : { key: previous.key, items: previous.items.filter((item) => !nowTold.has(item.id)) });
@@ -87,7 +93,7 @@ export function useMentionReach(editor: Editor | null, context: MentionReachCont
     editor.on('update', prune);
     editor.on('focus', recheck);
     return () => { editor.off('update', prune); editor.off('focus', recheck); };
-  }, [editor, watching]);
+  }, [editor, watching, unreached.length]);
 
   const notes = context ? unreached.map((item) => ({ id: item.id, text: mentionReachNote(context, item.name) })) : [];
   return { tagged, notes };

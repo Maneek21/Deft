@@ -10,6 +10,9 @@ export type MentionReachContext =
   | { kind: 'space'; id: string; label: string | null }
   | { kind: 'document'; id: string };
 
+/** The most people POST /api/native-mentions/reach answers about per question (the API's own limit). */
+export const MENTION_REACH_MAX = 20;
+
 /** One tagged person, as POST /api/native-mentions/reach answers. */
 export type MentionReachItem = { id: string; name: string; will_notify: boolean; reason?: string };
 
