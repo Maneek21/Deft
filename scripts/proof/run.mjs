@@ -7,7 +7,7 @@ import { chromium } from 'playwright';
 import { Recorder, freshBrowserSessions } from './lib/record.mjs';
 import { Session } from './lib/api.mjs';
 import { PASSWORD, people, AVATAR_LICENCE } from './people.mjs';
-import { usage as aiUsage } from './lib/ai-usage.mjs';
+import { usage as aiUsage, deftyTurns } from './lib/ai-usage.mjs';
 import * as critical from './scenes/critical.mjs';
 import * as talk from './scenes/story-talk.mjs';
 import * as work from './scenes/story-work.mjs';
@@ -93,6 +93,10 @@ try {
 } finally {
   await browser.close();
   // Scenes where Defty was not picked from the mention list (typed "@Defty" instead): not for marketing.
+  if (process.env.PROOF_REAL_AI === '1') {
+    try { fs.writeFileSync(path.join(OUT, 'defty-tools.json'), JSON.stringify(deftyTurns(), null, 2)); }
+    catch (e) { console.log(`defty tools not read: ${String(e.message).slice(0, 160)}`); }
+  }
   fs.writeFileSync(path.join(OUT, 'typed-defty.json'), JSON.stringify({ scenes_using_typed_fallback: MENTION_NOTES }, null, 2));
   const summary = await rec.save();
   console.log(JSON.stringify({ counts: summary.counts, passed: summary.checks_passed, failed: summary.checks_failed, launch_critical: summary.launch_critical_failures.length }, null, 2));

@@ -19,6 +19,22 @@ const SQL = "SELECT coalesce(json_agg(t), '[]') FROM (SELECT coalesce(metadata->
   + "coalesce(sum((metadata->>'tokens_in')::bigint), 0)::bigint AS tokens_in, coalesce(sum((metadata->>'tokens_out')::bigint), 0)::bigint AS tokens_out "
   + "FROM messages WHERE metadata ? 'tokens_in' GROUP BY 1) t";
 
+// Each stored Defty turn: where, the question it answered, the tools it called, and whether it was the
+// shared-conversation refusal. Tool names only, never tool inputs or results.
+const TURNS_SQL = "SELECT coalesce(json_agg(t ORDER BY t.at), '[]') FROM (SELECT m.created_at AS at, s.name AS space, "
+  + "left(regexp_replace(coalesce(q.content, ''), '<[^>]+>', '', 'g'), 120) AS question, "
+  + "jsonb_path_query_array(m.metadata, '$.tool_calls[*].tool') || jsonb_path_query_array(m.metadata, '$.tool_calls[*].name') "
+  + "|| jsonb_path_query_array(m.metadata, '$.tool_calls[*].function.name') "
+  + "|| jsonb_path_query_array(m.metadata, '$.agent_blocks[*] ? (@.type == \"tool_use\").name') AS tools, "
+  + "(m.content ILIKE '%direct message%') AS asked_for_dm, m.metadata->>'model' AS model "
+  + "FROM messages m LEFT JOIN spaces s ON s.id = m.space_id LEFT JOIN messages q ON q.id = m.parent_id "
+  + "WHERE m.metadata ? 'tokens_in') t";
+
+export function deftyTurns() {
+  const raw = execFileSync('psql', [DB, '-tAq', '-c', TURNS_SQL], { encoding: 'utf8', timeout: 20_000 }).trim();
+  return JSON.parse(raw || '[]');
+}
+
 export function storedTurns() {
   const raw = execFileSync('psql', [DB, '-tAq', '-c', SQL], { encoding: 'utf8', timeout: 20_000 }).trim();
   return JSON.parse(raw || '[]');
