@@ -30,3 +30,10 @@ test('attention mutations reject an old session before request and before cache 
  active=scope;const held=transition('id','seen');active='org:other:sid-b:2';resolve(Response.json({ok:true}));await assert.rejects(held,/access changed/);assert.equal(published,0);
  active=scope;const fresh=transition('id','seen');resolve(Response.json({ok:true}));await fresh;assert.equal(published,1);
 });
+test('an item already gone (404) is dropped quietly: the list refreshes and nothing throws; other failures still throw',async()=>{
+ const scope='org:owner:sid-a:1';let published=0,reply:Response=Response.json({error:'Not found'},{status:404});
+ const node=nodeNamed('transition') as ts.VariableDeclaration;
+ const transition=compile(`(${node.initializer!.getText(tree)})`,{useCallback:(callback:unknown)=>callback,sessionCacheScope:scope,getActiveSessionCacheScope:()=>scope,api:{post:async()=>reply},mutate:async()=>{published++;}});
+ assert.equal(await transition('gone-id','seen'),null);assert.equal(published,1,'the list refreshes so the gone row leaves');
+ reply=Response.json({error:'Server error'},{status:500});await assert.rejects(transition('id','seen'),/Server error/);assert.equal(published,1);
+});
