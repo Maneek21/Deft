@@ -229,6 +229,8 @@ try {
     await caption(page, `${pia.name} opens Settings → Profile → Keyword alerts`);
     await signIn(page, pia);
     await page.goto(`${base}/settings/profile`, { waitUntil: 'domcontentloaded' });
+    // Keyword alerts live under the page's "Availability & notifications" section.
+    await page.getByRole('navigation', { name: 'Profile settings sections' }).getByRole('button', { name: 'Availability & notifications' }).click();
     const field = page.getByPlaceholder('launch, buyer, blocker, invoice');
     await field.waitFor();
     await page.getByText(HINT).first().waitFor();
