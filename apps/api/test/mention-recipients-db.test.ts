@@ -134,9 +134,16 @@ test('reach for a guest answers only about the people the guest can see', { skip
   assert.equal(items.get(people.member2)?.will_notify, true);
 });
 
+// A person has one personal drive (drives_personal_owner_uidx), so the document tests share member's.
+let memberDrive: string | undefined;
+async function memberPersonalDrive() {
+  memberDrive ??= await fx.insertDrive({ kind: 'personal', ownerUserId: fx.people.member, name: 'Member drive' });
+  return memberDrive;
+}
+
 test('reach in a document: an editor learns who can open it; a reader is refused', { skip }, async () => {
   const { people } = fx;
-  const drive = await fx.insertDrive({ kind: 'personal', ownerUserId: people.member, name: 'Budget drive' });
+  const drive = await memberPersonalDrive();
   const documentId = await fx.insertDocument({ driveId: drive, title: 'Budget' });
   await fx.share(documentId, { user: people.member2 }, 'view');
 
@@ -152,7 +159,7 @@ test('reach in a document: an editor learns who can open it; a reader is refused
 
 test('reach in a document reached through a chat the editor cannot read answers about no one', { skip }, async () => {
   const { people, spaces } = fx;
-  const drive = await fx.insertDrive({ kind: 'personal', ownerUserId: people.member, name: 'Hidden share drive' });
+  const drive = await memberPersonalDrive();
   const documentId = await fx.insertDocument({ driveId: drive, title: 'Plans' });
   // `other` is a private chat with member2 only; the editor (member) is not in it and can't read it.
   await fx.share(documentId, { space: spaces.other }, 'view');
