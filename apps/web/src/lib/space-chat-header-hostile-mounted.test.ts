@@ -88,7 +88,7 @@ test('R2: in a 560px desktop pane with long names, counts and a huddle, the leve
           assert.ok(icon.width >= 12 && icon.x >= box.x && icon.x + icon.width <= box.x + box.width && icon.y >= box.y && icon.y + icon.height <= box.y + box.height,
             `the icon is whole inside the picker: ${JSON.stringify(icon)}`);
           assert.equal(await pill.locator('svg').getAttribute('data-icon'), 'at-sign');
-          assert.equal(await picker.getAttribute('aria-label'), `${dm ? 'Alerts' : 'Channel alerts'}: Direct mentions only`);
+          assert.equal(await picker.getAttribute('aria-label'), `${dm ? 'Alerts' : 'Channel alerts'}: Mentions only`);
           assert.equal(await picker.inputValue(), 'mentions');
           await picker.selectOption('nothing');
           assert.equal(await page.evaluate(() => (window as any).__chosen), 'nothing', 'the picker works');
@@ -126,15 +126,15 @@ test('R3/R5: a 320px phone and a 390px phone expose exactly one checked radio, a
             const box = (await page.getByRole('button', { name: label }).boundingBox())!;
             assert.ok(box.x >= 0 && box.x + box.width <= width + 0.5, `${label} is fully on screen`);
           }
-          for (const [current, next, label] of [['Mute', 'mentions', 'Direct mentions only'], ['Direct mentions only', 'all', 'All messages'], ['All messages', 'nothing', 'Mute']]) {
+          for (const [current, next, label] of [['Mute', 'mentions', 'Mentions only'], ['Mentions only', 'all', 'All messages'], ['All messages', 'nothing', 'Mute']]) {
             await more.click();
             // Since 167 More also lists the views (Chat, Docs) as radios first; the levels follow, after Members.
             const radios = page.getByRole('menuitemradio');
             await radios.first().waitFor();
             assert.equal(await radios.count(), 5);
-            assert.deepEqual(await radios.allTextContents(), ['Chat', 'Docs', 'All messages', 'Direct mentions only', 'Mute']);
+            assert.deepEqual(await radios.allTextContents(), ['Chat', 'Docs', 'All messages', 'Mentions only', 'Mute']);
             const checkedLevels = await radios.evaluateAll((els: Element[]) => els
-              .filter((el) => ['All messages', 'Direct mentions only', 'Mute'].includes(el.textContent?.trim() ?? '') && el.getAttribute('aria-checked') === 'true').length);
+              .filter((el) => ['All messages', 'Mentions only', 'Mute'].includes(el.textContent?.trim() ?? '') && el.getAttribute('aria-checked') === 'true').length);
             assert.equal(checkedLevels, 1, 'exactly one level is checked');
             assert.equal(await page.getByRole('menuitemradio', { name: current, exact: true }).getAttribute('aria-checked'), 'true');
             const menu = (await page.getByRole('dialog', { name: 'Channel actions' }).boundingBox())!;
@@ -338,7 +338,7 @@ test('R4: a level that cannot be saved (offline) goes back to the saved one and 
     await page.getByRole('combobox').selectOption('nothing');
     await waitLevel(page, 'mentions');
     await page.getByText(/Couldn.t change alerts/).waitFor();
-    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Direct mentions only', 'the picker names the saved level again');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mentions only', 'the picker names the saved level again');
     assert.deepEqual(await page.evaluate(() => { const s = (window as any).__snapshot()[0]; return [s.notification_level, s.is_muted]; }), ['mentions', false]);
     await page.evaluate(() => { (window as any).__fixture.offline = false; });
     await page.getByRole('combobox').selectOption('nothing');
@@ -382,7 +382,7 @@ test('R5: /mute finishing in one channel does not change the level another space
   } finally { await browser.close(); }
 });
 
-test('R5: after /mute then /unmute keep Direct mentions only, a failed choice rolls back to Direct mentions only', async () => {
+test('R5: after /mute then /unmute keep Mentions only, a failed choice rolls back to Mentions only', async () => {
   const { browser, page, errors } = await mountedChat();
   try {
     await waitLevel(page, 'mentions');
@@ -397,7 +397,7 @@ test('R5: after /mute then /unmute keep Direct mentions only, a failed choice ro
     await release(page, 1);
     await page.getByText(/Couldn.t change alerts/).waitFor();
     await waitLevel(page, 'mentions');
-    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Direct mentions only');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mentions only');
     assert.deepEqual(await page.evaluate(() => { const s = (window as any).__snapshot()[0]; return [s.notification_level, s.is_muted]; }), ['mentions', false]);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }

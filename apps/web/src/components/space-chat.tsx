@@ -2536,7 +2536,7 @@ export function SpaceChat({
                 const space = spaceId;
                 const response = await saveLevel(() => api.patch(`/api/spaces/${space}/mute`, { muted: false }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
-                // As the server does: unmuting keeps Direct mentions only, and a muted level goes back to all.
+                // As the server does: unmuting keeps Mentions only, and a muted level goes back to all.
                 const level = confirmed.current.get(space)?.level;
                 confirmed.current.set(space, { level: !level || level === 'nothing' ? 'all' : level, muted: false });
                 if (change === levelChange.current) { const shown = shownLevel(space); setNotifyLevel(shown); setIsMuted(shown === 'nothing'); }
