@@ -1,0 +1,158 @@
+name: Refresh Burst Evidence
+on:
+  pull_request:
+    branches: [master, main]
+    paths:
+      - '.github/workflows/refresh-burst-evidence.yml'
+      - 'scripts/refresh-burst-evidence.mjs'
+      - 'scripts/refresh-burst-table.mjs'
+      - 'apps/api/test/fixtures/seed-refresh-burst-evidence.ts'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  burst:
+    name: Burst (${{ matrix.side }})
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_refresh_burst_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_refresh_burst_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_refresh_burst_test
+      JWT_SECRET: refresh-burst-ci-only-access-secret
+      JWT_REFRESH_SECRET: refresh-burst-ci-only-refresh-secret
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+      # Production limits: the shared auth limit, and (after the change) the refresh limits.
+      DEFT_AUTH_RATE_LIMIT_PER_MINUTE: '10'
+      DEFT_AUTH_REFRESH_SESSION_RATE_LIMIT_PER_MINUTE: '10'
+      DEFT_AUTH_REFRESH_IP_RATE_LIMIT_PER_MINUTE: '300'
+    steps:
+      - name: Paths
+        run: |
+          echo "DEFT_BURST_FIXTURE_PATH=$RUNNER_TEMP/refresh-burst-fixture.json" >> "$GITHUB_ENV"
+          echo "DEFT_BURST_EVIDENCE_DIR=$RUNNER_TEMP/refresh-burst-evidence" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Use the app as it was before the change
+        if: matrix.side == 'before'
+        run: |
+          git checkout 207465b1cb552c17ec9685499de61dc20ce6f27a -- apps/api/src apps/web/src
+          git status --short
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm db:push-full
+      - name: Twelve people open Deft at once
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_BURST_EVIDENCE_DIR"
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-refresh-burst-evidence.ts
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_BURST_EVIDENCE_DIR/api-burst.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/api.pid"
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_BURST_EVIDENCE_DIR/web.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/web.pid"
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          expect=none
+          if [ "${{ matrix.side }}" = after ]; then expect=all-usable; fi
+          DEFT_BURST_SCENARIO=burst DEFT_BURST_EXPECT=$expect DEFT_BURST_WINDOW_MS=90000 node scripts/refresh-burst-evidence.mjs
+      - name: Forced 429s back off quietly
+        if: matrix.side == 'after'
+        run: |
+          set -euo pipefail
+          kill "$(cat "$RUNNER_TEMP/api.pid")" 2>/dev/null || true
+          sleep 2
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-refresh-burst-evidence.ts
+          DEFT_AUTH_REFRESH_IP_RATE_LIMIT_PER_MINUTE=6 pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_BURST_EVIDENCE_DIR/api-forced-429.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/api.pid"
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://localhost:4011/health >/dev/null; then break; fi
+            sleep 1
+          done
+          DEFT_BURST_SCENARIO=forced-429 DEFT_BURST_EXPECT=quiet-backoff DEFT_BURST_WINDOW_MS=150000 node scripts/refresh-burst-evidence.mjs
+      - name: Check no token reached the logs
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -f "$DEFT_BURST_FIXTURE_PATH" ]; then
+            node -e '
+              const fs = require("fs"), path = require("path");
+              const f = JSON.parse(fs.readFileSync(process.env.DEFT_BURST_FIXTURE_PATH, "utf8"));
+              const secrets = [...f.people, f.warm].flatMap((p) => [p.accessToken, p.refreshToken].map((t) => t.split(".")[2]));
+              const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+              const leaks = walk(process.env.DEFT_BURST_EVIDENCE_DIR).filter((file) => /\.(log|json)$/.test(file)).filter((file) => { const text = fs.readFileSync(file, "utf8"); return secrets.some((s) => text.includes(s)); });
+              if (leaks.length) { console.error("Token text found in: " + leaks.join(", ")); process.exit(1); }
+              console.log("No token text in any kept log or result.");
+            '
+            rm -f "$DEFT_BURST_FIXTURE_PATH"
+          fi
+      - name: Stop servers
+        if: always()
+        run: |
+          kill "$(cat "$RUNNER_TEMP/api.pid" 2>/dev/null)" "$(cat "$RUNNER_TEMP/web.pid" 2>/dev/null)" 2>/dev/null || true
+      - name: Keep screenshots, recordings, results and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: refresh-burst-${{ matrix.side }}
+          path: ${{ runner.temp }}/refresh-burst-evidence
+          if-no-files-found: warn
+
+  table:
+    name: Before and after table
+    needs: burst
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v7
+        with:
+          path: ${{ runner.temp }}/burst
+      - name: Table
+        run: |
+          set -euo pipefail
+          forced="$RUNNER_TEMP/burst/refresh-burst-after/forced-429/results.json"
+          [ -f "$forced" ] || forced=""
+          node scripts/refresh-burst-table.mjs \
+            "$RUNNER_TEMP/burst/refresh-burst-before/burst/results.json" \
+            "$RUNNER_TEMP/burst/refresh-burst-after/burst/results.json" \
+            $forced | tee "$RUNNER_TEMP/refresh-burst-table.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: refresh-burst-table
+          path: ${{ runner.temp }}/refresh-burst-table.md
