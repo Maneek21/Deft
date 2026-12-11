@@ -76,6 +76,15 @@ async function open(browser, { width, height, theme }) {
 let built;
 const assetsOnce = () => (built ??= assets());
 const cards = (page) => page.locator('[data-notification-toast]');
+/**
+ * Moves the paused clock on in small steps until no card is left (at most `ms`). A card's time running out starts
+ * its fade timer only once React has re-rendered, after the step that ran out its time, so one big step is not
+ * enough on a paused clock.
+ */
+async function runUntilGone(page, ms) {
+  for (let spent = 0; spent < ms && await cards(page).count() > 0; spent += 250) await page.clock.runFor(250);
+  return cards(page).count();
+}
 const launch = () => chromium.launch({ headless: true,
   ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 
@@ -114,9 +123,7 @@ test('pop-ups: a polite live region, three cards at most with "+N more", click o
     await cards(page).first().waitFor();
     await page.clock.runFor(5000);
     assert.equal(await cards(page).count(), 1, 'still there at 5 s');
-    await page.clock.runFor(1500);
-    await cards(page).waitFor({ state: 'detached' });
-    assert.equal(await cards(page).count(), 0, 'gone on its own after 6 s');
+    assert.equal(await runUntilGone(page, 1500), 0, 'gone on its own after 6 s');
 
     await page.evaluate((value) => window.__toast(value), notice(7));
     await cards(page).first().waitFor();
@@ -124,8 +131,9 @@ test('pop-ups: a polite live region, three cards at most with "+N more", click o
     await page.clock.runFor(10_000);
     assert.equal(await cards(page).count(), 1, 'kept while the pointer is over it');
     await page.mouse.move(5, 5);
-    await page.clock.runFor(6500);
-    await cards(page).waitFor({ state: 'detached' });
+    await page.clock.runFor(5000);
+    assert.equal(await cards(page).count(), 1, 'its time starts again once the pointer leaves');
+    assert.equal(await runUntilGone(page, 2000), 0, 'then it fades');
 
     await page.evaluate((value) => window.__toast(value), notice(8));
     await cards(page).first().waitFor();
@@ -133,8 +141,9 @@ test('pop-ups: a polite live region, three cards at most with "+N more", click o
     await page.clock.runFor(10_000);
     assert.equal(await cards(page).count(), 1, 'kept while keyboard focus is in it');
     await page.evaluate(() => document.activeElement.blur());
-    await page.clock.runFor(6500);
-    await cards(page).waitFor({ state: 'detached' });
+    await page.clock.runFor(5000);
+    assert.equal(await cards(page).count(), 1, 'its time starts again once focus leaves');
+    assert.equal(await runUntilGone(page, 2000), 0, 'then it fades');
 
     assert.deepEqual(errors, []);
     await page.close();
