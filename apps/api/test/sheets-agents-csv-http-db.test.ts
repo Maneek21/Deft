@@ -174,7 +174,8 @@ test('CSV import/export enforces CWE-1236 neutralization, literal escaping, impo
 
     // 3. Re-import with import_formulas: true and mode: 'replace', then test strict_neutralize=1 on negative number
     const replaceRes = await fx!.request(fx!.people.member, 'POST', `/api/documents/${sheetId}/sheet/import-csv`, {
-      csv: 'Metric,Val,Calc\nLoss,-42,=B1*2\n',
+      // The file counts its header line as row 1, so the Loss row's Val is B2.
+      csv: 'Metric,Val,Calc\nLoss,-42,=B2*2\n',
       mode: 'replace',
       has_header: true,
       import_formulas: true,
