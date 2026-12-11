@@ -91,7 +91,7 @@ function partnerBriefDocx() {
 
 export const scenes = {
   // ---------------- Access ----------------
-  async edgeAccess({ rec, browser, base, state }) {
+  async edge_access({ rec, browser, base, state }) {
     rec.scene = 'edge-access';
     const aria = api(state, base, 'aria');
     const voice = state.ids.docs.voice;
@@ -118,7 +118,7 @@ export const scenes = {
   },
 
   // ---------------- Concurrency ----------------
-  async edgeConcurrency({ rec, browser, base, state }) {
+  async edge_concurrency({ rec, browser, base, state }) {
     rec.scene = 'edge-concurrency';
     const doc = state.ids.docs.brief;
     const mei = await personaContext(browser, rec, { base, person: people.mei, session: state.sessions.mei });
@@ -179,7 +179,7 @@ export const scenes = {
   },
 
   // ---------------- Limits ----------------
-  async edgeLimits({ rec, browser, base, state }) {
+  async edge_limits({ rec, browser, base, state }) {
     rec.scene = 'edge-limits';
     const kai = api(state, base, 'kai');
     const eng = state.ids.spaces.eng;
@@ -237,7 +237,7 @@ export const scenes = {
   },
 
   // ---------------- Alerts ----------------
-  async edgeAlerts({ rec, browser, base, state }) {
+  async edge_alerts({ rec, browser, base, state }) {
     rec.scene = 'edge-alerts';
     const nadia = api(state, base, 'nadia');
     const jonah = api(state, base, 'jonah');
@@ -280,7 +280,7 @@ export const scenes = {
   },
 
   // ---------------- Agents ----------------
-  async edgeAgents({ rec, browser, base, state, out }) {
+  async edge_agents({ rec, browser, base, state, out }) {
     rec.scene = 'edge-agents';
     const forge = state.ids.agents.forge;
     const scout = state.ids.agents.scout;
@@ -342,7 +342,7 @@ export const scenes = {
   },
 
   // ---------------- Data ----------------
-  async edgeData({ rec, browser, base, state }) {
+  async edge_data({ rec, browser, base, state }) {
     rec.scene = 'edge-data';
     const nadia = api(state, base, 'nadia');
     let docId = null;
@@ -372,7 +372,7 @@ export const scenes = {
   },
 
   // ---------------- Accounts (last: it changes passwords and authenticators) ----------------
-  async edgeAccounts({ rec, browser, base, state, out }) {
+  async edge_accounts({ rec, browser, base, state, out }) {
     rec.scene = 'edge-accounts';
     const nadia = api(state, base, 'nadia');
     await rec.prove(['auth.logout_revokes'], 'signing out ends the session at once', async () => {
@@ -431,4 +431,4 @@ export const scenes = {
   },
 };
 
-export const order = ['edgeAccess', 'edgeConcurrency', 'edgeAlerts', 'edgeAgents', 'edgeData', 'edgeLimits', 'edgeAccounts'];
+export const order = ['edge_access', 'edge_concurrency', 'edge_alerts', 'edge_agents', 'edge_data', 'edge_limits', 'edge_accounts'];
