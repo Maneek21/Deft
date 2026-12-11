@@ -152,7 +152,10 @@ export const scenes = {
       // The detail's Status field: the smallest block holding the label and the current-status button (not the board's filter chip).
       const field = page.locator('div').filter({ has: page.getByText('Status', { exact: true }) }).filter({ has: page.getByRole('button', { name: /in progress/i }) }).last();
       await field.getByRole('button', { name: /in progress/i }).first().click();
-      await field.getByRole('button', { name: /in review/i }).first().click();
+      // The options open as a list beside the field; pick "In review" wherever it renders.
+      const opt = page.getByRole('button', { name: /in review/i }).or(page.getByRole('option', { name: /in review/i })).or(page.getByRole('menuitem', { name: /in review/i })).last();
+      await opt.waitFor({ timeout: 10_000 });
+      await opt.click();
       await expectText(page, 'In review');
       await rec.shot(page, { name: 'status-changed', ids: ['tasks.status'], persona: 'kai', caption: 'Moving a task to review' });
     }, { page, critical: true });

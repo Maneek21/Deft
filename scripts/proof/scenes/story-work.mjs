@@ -113,12 +113,13 @@ export const scenes = {
       // From the "Beacon (2.0)" cell, five to the right is the empty F2.
       await page.getByRole('gridcell', { name: /Beacon \(2\.0\)/ }).first().click();
       for (let i = 0; i < 5; i += 1) await page.keyboard.press('ArrowRight');
-      for (const r of [2, 3, 4, 5, 6]) {
+      // The grid numbers data rows from 1 (the header row is not a numbered row): Beacon is row 1.
+      for (const r of [1, 2, 3, 4, 5]) {
         await page.keyboard.type(`=C${r}/D${r}*100`, { delay: 30 });
         await page.keyboard.press('Enter');
         await pause(250);
       }
-      await page.keyboard.type('=AVERAGE(F2:F6)', { delay: 30 });
+      await page.keyboard.type('=AVERAGE(F1:F5)', { delay: 30 });
       await page.keyboard.press('Enter');
       await expectText(page, '24.5');
       await expectText(page, '32.98');
@@ -141,7 +142,8 @@ export const scenes = {
       await input.setInputFiles({ name: 'pingwell-pricing.pdf', mimeType: 'application/pdf', buffer: pdf });
       await expectText(page, 'pingwell-pricing.pdf', 30_000);
       await rec.shot(page, { name: 'design-drive-upload', ids: ['drive.upload'], persona: 'mei', caption: 'A file in the Design drive' });
-      await page.getByText('pingwell-pricing.pdf').first().click();
+      await page.getByRole('button', { name: 'Clear' }).first().click().catch(() => {});
+      await page.getByText('pingwell-pricing.pdf').last().click();
       await page.locator('canvas, iframe, embed, object, [data-pdf-page]').first().waitFor({ timeout: 30_000 });
       await pause(1200);
       await rec.shot(page, { name: 'competitor-pdf', ids: ['drive.pdf_preview'], persona: 'mei', caption: 'Reading a PDF in Deft' });
@@ -161,7 +163,7 @@ export const scenes = {
       await say(mei.page, 'Day 5. Design review in a huddle');
       await mei.page.getByRole('button', { name: /^Start a huddle in/ }).click();
       await kai.page.goto(`/chat?space=${design}`);
-      await kai.page.getByRole('button', { name: /^Join huddle in/ }).click({ timeout: 30_000 });
+      await kai.page.getByRole('button', { name: /^Join huddle in/ }).first().click({ timeout: 30_000 });
       for (const c of [mei, kai]) {
         const open = c.page.getByRole('button', { name: /^Open huddle in/ });
         if (await open.isVisible({ timeout: 3000 }).catch(() => false)) await open.click();

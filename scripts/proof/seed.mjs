@@ -334,7 +334,9 @@ async function seedAgents() {
       const r = await sessions[creator].post('/api/agent-employees', {
         name: a.name, role: roles[key], runtime_kind: key === 'forge' ? 'claude_code' : 'chatgpt', job_title: key === 'forge' ? 'Engineering agent' : 'Research agent',
         wake_mode: 'polling', system_prompt: prompts[key], expertise_description: a.description, trust_level: 'standard', max_daily_actions: 40,
-        space_ids: [state.ids.spaces.launch, state.ids.spaces.eng].filter(Boolean), project_ids: [state.ids.projects.launch].filter(Boolean),
+        space_ids: [state.ids.spaces.launch, state.ids.spaces.eng].filter(Boolean), project_ids: [state.ids.projects.launch, state.ids.projects.rel].filter(Boolean),
+        // Workspace documents are opt-in per agent; both get read and edit, as an admin would tick on create.
+        mcp_resource_scopes: ['read:workspace', 'write:workspace'],
       });
       state.ids.agents[key] = { employeeId: r.employee?.id, slug: r.employee?.slug, userId: r.user_id, token: r.api_key, endpoint: r.channel_endpoint_url ?? null };
     });

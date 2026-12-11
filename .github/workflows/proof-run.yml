@@ -150,11 +150,12 @@ jobs:
             }
           }
           CADDY
-      - name: Fresh schema with the release image
+      - name: Fresh schema and platform bundles with the release image
         run: |
           set -euo pipefail
+          # Like a normal install: the schema, then the prod-safe seed (system user, bundled skills and task templates).
           docker run --rm --network host --env-file "$PRIVATE/app.env" -v "$PRIVATE/cert.pem:/certs/cert.pem:ro" "$IMAGE" \
-            sh -c "pnpm db:assert-fresh && pnpm db:push-full"
+            sh -c "pnpm db:assert-fresh && pnpm db:push-full && pnpm db:seed"
       - name: Start the release image and the HTTPS proxy
         env:
           OPENAI_KEY: ${{ steps.opts.outputs.real_ai == 'true' && secrets.AI_EVIDENCE_OPENAI_KEY || '' }}

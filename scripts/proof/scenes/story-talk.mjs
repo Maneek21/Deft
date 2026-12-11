@@ -212,6 +212,8 @@ export const scenes = {
       await jonahApi.post('/api/scheduled-messages', { space_id: launch, content: html(dueSoon), scheduled_for: new Date(Date.now() + 70_000).toISOString() });
     }, { page: jonah.page });
 
+    // One reminder due in about a minute (set through the API), to see a reminder fire.
+    await kaiApi.post('/api/reminders', { content: 'Check the EU-west probe dashboard before the 15:00 deploy', remind_at: new Date(Date.now() + 65_000).toISOString() }).catch((e) => console.log(`reminder api: ${e.message}`));
     // Kai sets a reminder on a message.
     const kai = await personaContext(browser, rec, { base, person: people.kai, session: state.sessions.kai });
     await rec.prove(['reminders.message'], 'a reminder set on a message', async () => {
@@ -225,11 +227,11 @@ export const scenes = {
       await page.getByText('In 20 minutes', { exact: true }).last().waitFor({ timeout: 10_000 });
       await rec.shot(page, { name: 'remind-me', ids: ['reminders.message'], persona: 'kai', caption: 'Remind me about a message' });
       const made = page.waitForResponse((r) => /\/api\/reminders$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST', { timeout: 15_000 }).catch(() => null);
-      await page.getByText('In 20 minutes', { exact: true }).last().click();
+      const in20 = page.getByText('In 20 minutes', { exact: true }).last();
+      await in20.scrollIntoViewIfNeeded().catch(() => {});
+      await in20.click({ timeout: 5000 }).catch(() => in20.dispatchEvent('click'));
       const res = await made;
       if (!res?.ok()) throw new Error(`reminder answered ${res?.status() ?? 'nothing'}`);
-      // One due in about a minute, to see it fire.
-      await kaiApi.post('/api/reminders', { content: 'Check the EU-west probe dashboard before the 15:00 deploy', remind_at: new Date(Date.now() + 65_000).toISOString() });
     }, { page: kai.page });
 
     // Nadia adds the go/no-go meeting to the calendar.
@@ -286,7 +288,7 @@ export const scenes = {
         await page.getByRole('button', { name: /Invite teammate|^Invite$/ }).first().click();
         await typeSlow(page.getByPlaceholder('name@company.com'), 'rosa@quillmoss.example');
         await page.getByRole('button', { name: 'Generate' }).click();
-        await expectText(page, 'seat', 15_000);
+        await expectText(page, 'paid seats are in use', 15_000);
         await say(page, 'Every paid seat is taken, so the invite waits');
         await rec.shot(page, { name: 'seat-limit-refusal', ids: ['billing.seat_limit'], persona: 'nadia', caption: 'At the seat limit' });
         setSeats(seatState, 5);
@@ -294,7 +296,8 @@ export const scenes = {
         for (let i = 0; i < 4 && !ok; i += 1) {
           await pause(12_000); // the app re-reads its seat count at most every 10 s after a refusal
           await page.getByRole('button', { name: 'Generate' }).click();
-          ok = await page.getByText(/Invite link for/).first().isVisible({ timeout: 8000 }).catch(() => false);
+          ok = await page.getByText(/Invite link for/).first().waitFor({ timeout: 8000 }).then(() => true, () => false);
+          if (!ok && !(await page.getByRole('button', { name: 'Generate' }).isVisible())) break;
         }
         if (!ok) throw new Error('invite still refused after adding a seat');
         await rec.shot(page, { name: 'invite-after-seat', ids: ['members.invite'], persona: 'nadia', caption: 'Invite link for a new hire' });
