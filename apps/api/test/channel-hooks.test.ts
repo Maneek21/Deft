@@ -14,6 +14,7 @@ import {
   channelHookLimits,
   generateHookToken,
   hashHookToken,
+  hookContentRefusal,
   hookTokenLast4,
 } from '../src/lib/channel-hook-core.js';
 
@@ -78,4 +79,16 @@ test('limits are deployment defaults that a setting can change', () => {
   }), { ipPerMinute: 50, hookPerMinute: 6, hookBurst: 2, orgPerMinute: 30 });
   // Nonsense falls back to the default.
   assert.equal(channelHookLimits({ DEFT_CHANNEL_HOOK_BURST: '-3' }).hookBurst, 20);
+});
+
+test('converted text that holds a NUL is refused with 400, not a server error; other text is judged as before', () => {
+  for (const content of ['a\u0000b', '\u0000', '`x\u0000y`']) {
+    assert.deepEqual(hookContentRefusal(content), { status: 400, error: 'The text holds a character that cannot be stored', code: 'INVALID_TEXT' }, JSON.stringify(content));
+  }
+  // Positive controls: ordinary text, other control characters and the limits.
+  assert.equal(hookContentRefusal('Deploy finished'), null);
+  assert.equal(hookContentRefusal('tab\there\u0001\u007f'), null);
+  assert.equal(hookContentRefusal('x'.repeat(10_000)), null);
+  assert.deepEqual(hookContentRefusal(null), { status: 400, error: 'No text to post', code: 'NO_TEXT' });
+  assert.deepEqual(hookContentRefusal('x'.repeat(10_001)), { status: 413, error: 'Message is too long (10,000 characters max).', code: 'MESSAGE_TOO_LONG' });
 });

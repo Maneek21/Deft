@@ -4,6 +4,7 @@
  * See lib/channel-hooks.ts.
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE } from '@deft/shared';
 
 export const HOOK_TOKEN_PREFIX = 'dhk_';
 
@@ -108,4 +109,21 @@ export function markChannelHookIpStrike(request: Request): void {
 
 export function isChannelHookIpStrike(request: Request): boolean {
   return ipStrikes.has(request);
+}
+
+// ─── converted text ───────────────────────────────────────────────────────
+
+export type HookContentRefusal = { status: 400 | 413; error: string; code: string };
+
+const NO_TEXT: HookContentRefusal = { status: 400, error: 'No text to post', code: 'NO_TEXT' };
+const INVALID_TEXT: HookContentRefusal = { status: 400, error: 'The text holds a character that cannot be stored', code: 'INVALID_TEXT' };
+
+/** Why converted text (null or empty: nothing to post) can't be posted, or
+ * null when it can. Judged before the post's transaction opens. */
+export function hookContentRefusal(content: string | null): HookContentRefusal | null {
+  if (!content) return NO_TEXT;
+  if (content.length > MAX_MESSAGE_CONTENT_LENGTH) return { status: 413, ...MESSAGE_TOO_LONG_RESPONSE };
+  // A text column can't hold U+0000: the insert would fail as a server error.
+  if (content.includes('\u0000')) return INVALID_TEXT;
+  return null;
 }
