@@ -7,7 +7,7 @@
 // two minutes, whether one reload fixes it, and whether anyone is signed out. Made-up people only.
 import fs from 'node:fs';
 import path from 'node:path';
-import { pause } from '../lib/record.mjs';
+import { pause, personaContext, closeWithVideo } from '../lib/record.mjs';
 import { Session, sharedSession, inviteTokenFrom } from '../lib/api.mjs';
 import { people } from '../people.mjs';
 
@@ -26,6 +26,26 @@ async function screenState(page) {
 let CROWD_JOINED = []; // { person, s, signedInAt }
 
 export const scenes = {
+  // Does the @-mention list offer Defty in a new workspace? (Model not needed: only the list is checked.)
+  async deftymention({ rec, browser, base, state }) {
+    rec.scene = 'deftymention';
+    const nadia = sharedSession(state, base, 'nadia', people.nadia);
+    const ctx = await personaContext(browser, rec, { base, person: people.nadia, session: state.sessions.nadia });
+    await rec.prove(['chat.mention_defty'], 'the @-mention list offers Defty', async () => {
+      const found = await nadia.get('/api/native-mentions/search?q=Defty').catch((e) => ({ error: e.message }));
+      await ctx.page.goto(`/chat?space=${state.ids.spaces.launch}`);
+      const box = ctx.page.locator('.deft-composer-editor').last();
+      await box.click();
+      await box.pressSequentially('@Defty', { delay: 60 });
+      await pause(3000);
+      await rec.shot(ctx.page, { name: 'mention-list-defty', ids: ['chat.mention_defty'], persona: 'nadia', caption: 'Typing @Defty in a channel' });
+      const offered = await ctx.page.getByRole('option', { name: /Defty/i }).first().isVisible().catch(() => false);
+      const labels = (found?.items ?? []).map((i) => i.label).join(', ');
+      if (!offered) throw new Error(`not offered; search answered ${(found?.items ?? []).length} item(s)${labels ? ` (${labels})` : ''}`);
+      return `offered; search: ${labels}`;
+    }, { page: ctx.page });
+    await closeWithVideo(rec, ctx, { name: 'mention-list-defty', ids: ['chat.mention_defty'], persona: 'nadia', caption: 'Mentioning Defty' });
+  },
   async crowdjoin({ rec, base, state }) {
     rec.scene = 'crowdjoin';
     const nadia = sharedSession(state, base, 'nadia', people.nadia);

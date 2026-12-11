@@ -30,14 +30,24 @@ async function until(read, ok, { tries = 20, waitMs = 3000, what = 'condition' }
 
 // Ask Defty in a channel with a real @-mention, then wait for Defty's finished reply (read back through the API).
 // Defty may answer in the channel or in a thread on the question; when it is a thread, the thread is opened for the shot.
+export const MENTION_NOTES = [];
 export async function askDefty({ page, state, base, asker, spaceId, question }) {
   const t0 = Date.now();
   const box = composer(page);
   await box.click();
   await typeSlow(box, '@Defty');
   const option = page.getByRole('option', { name: /Defty/i }).first();
-  if (!(await option.waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false))) throw new Error('the mention list did not offer Defty');
-  await option.click();
+  if (await option.waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false)) {
+    await option.click();
+  } else {
+    // The list did not offer Defty. Record what the search answered, then send "@Defty" as typed text,
+    // as a person would; the app also answers a typed "@Defty".
+    const found = await api(state, base, asker).get('/api/native-mentions/search?q=Defty').catch((e) => ({ error: e.message }));
+    const n = (found?.items ?? []).length;
+    MENTION_NOTES.push(`${asker}: list offered no Defty; search answered ${n} item(s)${n ? ': ' + found.items.map((i) => i.label).join(', ') : ''}`);
+    console.log(`note: ${MENTION_NOTES.at(-1)}`);
+    await page.keyboard.press('Escape');
+  }
   await box.pressSequentially(` ${question}`, { delay: 14 });
   await page.keyboard.press('Enter');
   const reader = api(state, base, asker);
