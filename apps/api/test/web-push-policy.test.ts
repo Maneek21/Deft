@@ -8,6 +8,7 @@ import {
   emailNotificationPushStillCurrent,
   messagePushPayload,
   PUSH_PAYLOAD_MAX_BYTES,
+  PUSH_WAIT_MS,
   pushPreviewText,
   safeAttentionPushPayload,
   webPushPolicy,
@@ -68,10 +69,29 @@ test('quiet hours defer non-critical pushes across midnight', () => {
   assert.equal(webPushPolicy.quietHoursDelay(outside, 'UTC', '22:00', '07:00'), 0);
   assert.equal(webPushPolicy.quietHoursDelay(during, 'UTC', '22:00', '07:00'), 7.5 * 60 * 60_000);
   assert.equal(webPushPolicy.baseDelay(item({ priority: 'critical' })), 0);
-  assert.equal(webPushPolicy.baseDelay(item({ priority: 'high' })), 2 * 60_000);
+  assert.equal(webPushPolicy.baseDelay(item({ priority: 'high' })), PUSH_WAIT_MS);
   assert.equal(webPushPolicy.failureStatus(1), 'queued');
   assert.equal(webPushPolicy.failureStatus(3), 'queued');
   assert.equal(webPushPolicy.failureStatus(4), 'failed');
+});
+
+test('every alert that waits waits the same 10 seconds; the immediate ones stay immediate', () => {
+  assert.equal(PUSH_WAIT_MS, 10_000);
+  const waits = [
+    item({ kind: 'mention' }),
+    item({ kind: 'mention', priority: 'high' }),
+    item({ kind: 'approval', source_type: 'agent_action' }),
+    item({ kind: 'task_assigned', source_type: 'task' }),
+    item({ kind: 'agent_failure', source_type: 'agent' }),
+    item({ kind: 'message', lane: 'updates' }),
+  ];
+  for (const waiting of waits) assert.equal(webPushPolicy.baseDelay(waiting), 10_000, `${waiting.kind}/${waiting.priority}`);
+  for (const now of [
+    item({ priority: 'critical' }),
+    item({ kind: 'approval', priority: 'critical', source_type: 'agent_action' }),
+    item({ kind: 'reminder', source_type: 'calendar' }),
+    item({ kind: 'huddle_started', source_type: 'space' }),
+  ]) assert.equal(webPushPolicy.baseDelay(now), 0, `${now.kind}/${now.priority}`);
 });
 
 test('message previews strip markup and cut long text', () => {
