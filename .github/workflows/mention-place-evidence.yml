@@ -1,0 +1,93 @@
+name: Mention Place Evidence
+on:
+  pull_request:
+    branches: [master, main]
+    paths:
+      - '.github/workflows/mention-place-evidence.yml'
+      - 'scripts/mention-place-browser-evidence.mjs'
+      - 'apps/api/test/fixtures/seed-mention-place-evidence.ts'
+      - 'apps/api/src/**'
+      - 'apps/web/src/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_mention_place_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_mention_place_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_mention_place_test
+      JWT_SECRET: mention-place-ci-only-secret
+      JWT_REFRESH_SECRET: mention-place-ci-only-refresh
+      DEFT_NATIVE_MENTIONS_ENABLED: 'true'
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - name: Paths
+        run: |
+          echo "DEFT_MENTION_FIXTURE_PATH=$RUNNER_TEMP/mention-place-fixture.json" >> "$GITHUB_ENV"
+          echo "DEFT_MENTION_EVIDENCE_DIR=$RUNNER_TEMP/mention-place-evidence" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: The change's DB tests
+        run: |
+          set -o pipefail
+          pnpm db:push-full
+          mkdir -p "$DEFT_MENTION_EVIDENCE_DIR"
+          pnpm --filter @deft/api exec tsx --test test/native-mention-place-db.test.ts test/native-mention-m1-hostile-db.test.ts test/native-mentions-db.test.ts \
+            | tee "$DEFT_MENTION_EVIDENCE_DIR/db-tests.log"
+      - name: Separate browser database
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE deft_mention_place_browser"
+          echo "DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_mention_place_browser" >> "$GITHUB_ENV"
+          echo "DEFT_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_mention_place_browser" >> "$GITHUB_ENV"
+      - name: Browser journey
+        run: |
+          set -euo pipefail
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-mention-place-evidence.ts
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_MENTION_EVIDENCE_DIR/api.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_MENTION_EVIDENCE_DIR/web.log" 2>&1 &
+          web_pid=$!
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          node scripts/mention-place-browser-evidence.mjs
+      - name: Keep screenshots, recordings and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mention-place-evidence
+          path: ${{ runner.temp }}/mention-place-evidence
+          if-no-files-found: warn
