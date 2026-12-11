@@ -65,7 +65,12 @@ function sharedRefreshNotBefore(): number {
   try {
     stored = Number(typeof window !== 'undefined' ? localStorage.getItem(REFRESH_NOT_BEFORE_KEY) : null) || 0;
   } catch { /* storage unavailable: this tab's own wait still applies */ }
-  return Math.min(Math.max(refreshNotBefore, stored), Date.now() + REFRESH_NOT_BEFORE_MAX_AHEAD_MS);
+  const latest = Date.now() + REFRESH_NOT_BEFORE_MAX_AHEAD_MS;
+  const at = Math.max(refreshNotBefore, stored);
+  if (at <= latest) return at;
+  // Further ahead than any wait this client sets: keep it no later than that.
+  setSharedRefreshNotBefore(latest);
+  return latest;
 }
 
 type RefreshWaitingListener = (waiting: boolean) => void;
@@ -129,14 +134,17 @@ function requestSignal(callerSignal: AbortSignal | null | undefined, timeoutMs: 
   const timeout = AbortSignal.timeout(timeoutMs);
   if (!callerSignal) return timeout;
   if (typeof AbortSignal.any === 'function') return AbortSignal.any([callerSignal, timeout]);
-  // Older browsers: whichever of the two aborts first cancels the request.
+  // Older browsers: whichever of the two aborts first cancels the request,
+  // and nothing stays listening on the caller's signal after that.
   const combined = new AbortController();
-  const abortFrom = (source: AbortSignal) => {
-    if (source.aborted) combined.abort(source.reason);
-    else source.addEventListener('abort', () => combined.abort(source.reason), { once: true });
-  };
-  abortFrom(callerSignal);
-  abortFrom(timeout);
+  if (callerSignal.aborted) {
+    combined.abort(callerSignal.reason);
+    return combined.signal;
+  }
+  const onCaller = () => { timeout.removeEventListener('abort', onTimeout); combined.abort(callerSignal.reason); };
+  const onTimeout = () => { callerSignal.removeEventListener('abort', onCaller); combined.abort(timeout.reason); };
+  callerSignal.addEventListener('abort', onCaller, { once: true });
+  timeout.addEventListener('abort', onTimeout, { once: true });
   return combined.signal;
 }
 
@@ -186,10 +194,18 @@ export async function refreshAccessToken(): Promise<string | null> {
       ? localStorage.getItem('deft-refresh-token')
       : null;
   let announcedWaiting = false;
+  const announceWaiting = () => {
+    if (announcedWaiting) return;
+    announcedWaiting = true;
+    announceRefreshWaiting(true);
+  };
   const rotate = async () => {
     for (let tries = 1; ; tries++) {
       const wait = sharedRefreshNotBefore() - Date.now();
-      if (wait > 0) await sleep(wait);
+      if (wait > 0) {
+        announceWaiting();
+        await sleep(wait);
+      }
       const outcome = await rotateOnce();
       if (outcome !== RATE_LIMITED) return outcome;
       if (tries >= REFRESH_RATE_LIMIT_TRIES) {
@@ -218,10 +234,7 @@ export async function refreshAccessToken(): Promise<string | null> {
         const delay = refreshBackoffDelayMs(refreshRateLimitStreak, parseRetryAfterMs(r.headers.get('Retry-After')));
         refreshRateLimitStreak += 1;
         setSharedRefreshNotBefore(Date.now() + delay);
-        if (!announcedWaiting) {
-          announcedWaiting = true;
-          announceRefreshWaiting(true);
-        }
+        announceWaiting();
         return RATE_LIMITED;
       }
       refreshRateLimitStreak = 0;

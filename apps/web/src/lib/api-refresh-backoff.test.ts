@@ -8,6 +8,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import {
   api,
   parseRetryAfterMs,
@@ -273,6 +274,8 @@ test('a stored wait far in the future (a clock that moved back) never holds refr
   api.setTokens(token('access-c1'), token('refresh-c1'));
   browser.local.setItem('deft-refresh-not-before', String(7_000_000 + 2 * 60 * 60 * 1000));
   const pending = refreshAccessToken();
+  await settle();
+  assert.ok(Number(browser.local.getItem('deft-refresh-not-before')) <= 7_000_000 + 61_000, 'the stored time is brought back within a minute');
   await advance(t, 61_000);
   assert.equal(calls.length, 1, 'refresh is sent within a minute and a second');
   assert.equal(await pending, token('access-c2'));
@@ -309,6 +312,31 @@ test('listeners hear when a refresh starts waiting out a 429 and when the wait i
   assert.deepEqual(heard, [true, false], 'an unsubscribed listener hears nothing more');
 });
 
+test("a refresh that must first wait out another tab's 429 announces the wait at once", async (t) => {
+  const browser = installBrowserGlobals(t, '/tasks');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 9_000_000 });
+  t.mock.method(Math, 'random', () => 0);
+  const originalFetch = globalThis.fetch;
+  let refreshes = 0;
+  globalThis.fetch = (async () => {
+    refreshes++;
+    return new Response(JSON.stringify({ accessToken: token('access-p2'), refreshToken: token('refresh-p2') }));
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-p1'), token('refresh-p1'));
+  browser.local.setItem('deft-refresh-not-before', String(9_000_000 + 30_000));
+  const heard: boolean[] = [];
+  const unsubscribe = subscribeRefreshWaiting((waiting) => heard.push(waiting));
+  t.after(unsubscribe);
+  const pending = refreshAccessToken();
+  await settle();
+  assert.deepEqual(heard, [true], 'heard before the wait, with no request sent');
+  assert.equal(refreshes, 0);
+  await advance(t, 30_000);
+  assert.equal(await pending, token('access-p2'));
+  assert.deepEqual(heard, [true, false]);
+});
+
 test('without AbortSignal.any a request still honours both the caller signal and its own timeout', async (t) => {
   installBrowserGlobals(t, '/tasks');
   const any = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
@@ -329,9 +357,12 @@ test('without AbortSignal.any a request still honours both the caller signal and
   caller.abort();
   assert.equal(signals[0].aborted, true, 'the caller can still cancel');
 
-  await api.fetch('/api/two', { signal: new AbortController().signal, requestTimeoutMs: 20 });
+  const longLived = new AbortController();
+  await api.fetch('/api/two', { signal: longLived.signal, requestTimeoutMs: 20 });
+  assert.equal(getEventListeners(longLived.signal, 'abort').length, 1);
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(signals[1].aborted, true, 'the timeout still applies');
+  assert.equal(getEventListeners(longLived.signal, 'abort').length, 0, 'nothing is left listening on a long-lived caller signal');
 });
 
 test('a rate-limited identity check retries quietly; other failures still show the reconnect screen', () => {
