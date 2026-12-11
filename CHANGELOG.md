@@ -10,6 +10,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Push
+
+- A notification that arrives while Deft is open now pops up in the corner: click to open it, dismiss it, or let it fade; up to three at once, the rest as "+N more". Do Not Disturb holds it (critical items still show), it never shows for your own actions, and one you saw here is not sent to the browser or your phone as well (#886).
+
 ## [0.3.0-preview.168] — 2026-12-11 (prerelease)
 
 Changes since `v0.3.0-preview.167`: per-channel notifications, keyword alerts,
