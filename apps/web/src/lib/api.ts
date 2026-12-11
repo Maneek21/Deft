@@ -65,12 +65,16 @@ function sharedRefreshNotBefore(): number {
   try {
     stored = Number(typeof window !== 'undefined' ? localStorage.getItem(REFRESH_NOT_BEFORE_KEY) : null) || 0;
   } catch { /* storage unavailable: this tab's own wait still applies */ }
+  // A time further ahead than any wait this client sets (the clock moved
+  // back) is kept no later than that. Each is brought back on its own, so
+  // this tab's own value never overwrites another tab's shorter wait.
   const latest = Date.now() + REFRESH_NOT_BEFORE_MAX_AHEAD_MS;
-  const at = Math.max(refreshNotBefore, stored);
-  if (at <= latest) return at;
-  // Further ahead than any wait this client sets: keep it no later than that.
-  setSharedRefreshNotBefore(latest);
-  return latest;
+  if (refreshNotBefore > latest) refreshNotBefore = latest;
+  if (stored > latest) {
+    stored = latest;
+    try { localStorage.setItem(REFRESH_NOT_BEFORE_KEY, String(latest)); } catch { /* storage unavailable */ }
+  }
+  return Math.max(refreshNotBefore, stored);
 }
 
 type RefreshWaitingListener = (waiting: boolean) => void;
@@ -254,6 +258,9 @@ export async function refreshAccessToken(): Promise<string | null> {
     }
   };
   const locks = typeof window !== 'undefined' ? window.navigator?.locks : undefined;
+  // Another tab may hold the lock while it waits out a 429: say so now, not
+  // only once this tab gets the lock.
+  if (sharedRefreshNotBefore() > Date.now()) announceWaiting();
   _refreshPromise = locks ? locks.request('deft-web-session-refresh', rotate) : rotate();
   try {
     return await _refreshPromise;

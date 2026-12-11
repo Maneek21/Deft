@@ -337,6 +337,70 @@ test("a refresh that must first wait out another tab's 429 announces the wait at
   assert.deepEqual(heard, [true, false]);
 });
 
+test('a tab queued behind another tab that is waiting out a 429 announces the wait while it queues', async (t) => {
+  const browser = installBrowserGlobals(t, '/tasks');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000_000 });
+  t.mock.method(Math, 'random', () => 0);
+  let releaseOtherTab: () => void = () => {};
+  const otherTabHolds = new Promise<void>((resolve) => { releaseOtherTab = resolve; });
+  (globalThis.window as unknown as Record<string, unknown>).navigator = {
+    locks: { request: (_name: string, callback: () => Promise<unknown>) => otherTabHolds.then(callback) },
+  };
+  const originalFetch = globalThis.fetch;
+  let refreshes = 0;
+  globalThis.fetch = (async () => {
+    refreshes++;
+    return new Response(JSON.stringify({ accessToken: token('access-q2'), refreshToken: token('refresh-q2') }));
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-q1'), token('refresh-q1'));
+  browser.local.setItem('deft-refresh-not-before', String(10_000_000 + 30_000));
+  const heard: boolean[] = [];
+  const unsubscribe = subscribeRefreshWaiting((waiting) => heard.push(waiting));
+  t.after(unsubscribe);
+  const pending = refreshAccessToken();
+  await settle();
+  assert.deepEqual(heard, [true], 'heard while queued for the lock');
+  releaseOtherTab();
+  await settle();
+  await advance(t, 30_000);
+  assert.equal(await pending, token('access-q2'));
+  assert.equal(refreshes, 1);
+  assert.deepEqual(heard, [true, false]);
+});
+
+test("this tab's own far-ahead wait (clock moved back) is not copied over another tab's shorter one", async (t) => {
+  const browser = installBrowserGlobals(t, '/tasks');
+  const start = 11_000_000_000;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: start });
+  t.mock.method(Math, 'random', () => 0);
+  const originalFetch = globalThis.fetch;
+  let refreshes = 0;
+  globalThis.fetch = (async () => {
+    refreshes++;
+    if (refreshes === 1) return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+    return new Response(JSON.stringify({ accessToken: token('access-k2'), refreshToken: token('refresh-k2') }));
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-k1'), token('refresh-k1'));
+  // This tab is answered 429 and signed out while it waits, keeping its own wait in memory.
+  const first = refreshAccessToken();
+  await settle();
+  api.clearTokens();
+  await advance(t, 60_000);
+  assert.equal(await first, null);
+  // The clock moves back two hours; another tab then records a correct 5 s wait.
+  const now = start + 60_000 - 2 * 60 * 60 * 1000;
+  t.mock.timers.setTime(now);
+  api.setTokens(token('access-k1'), token('refresh-k1'));
+  browser.local.setItem('deft-refresh-not-before', String(now + 5_000));
+  const second = refreshAccessToken();
+  await settle();
+  assert.equal(browser.local.getItem('deft-refresh-not-before'), String(now + 5_000), "the other tab's wait is left as it is");
+  await advance(t, 61_000);
+  assert.equal(await second, token('access-k2'));
+});
+
 test('without AbortSignal.any a request still honours both the caller signal and its own timeout', async (t) => {
   installBrowserGlobals(t, '/tasks');
   const any = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
