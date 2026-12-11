@@ -2,7 +2,7 @@ import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-detai
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
 import { stripNativeMentionAtoms, NativeMentionLimitError } from '@deft/shared';
-import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
+import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { isGuestRole } from '../lib/guest-org-memory.js';
 import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, or, isNull, type SQL } from 'drizzle-orm';
@@ -2381,8 +2381,13 @@ taskRoutes.patch('/:id', async (c) => {
       ).returning({ id: taskActivity.id, action: taskActivity.action, field: taskActivity.field });
     }
 
-    // Task 6.4 — dispatch mention notifications on description edits.
-    if (parsed.data.description !== undefined && parsed.data.description !== existingTask.description) {
+    // Task 6.4 — dispatch mention notifications on description edits. With
+    // native mentions on, a description tags people with the picker and the
+    // save tells them (above); the plain-text "@name" alert is off there: it
+    // filed a mention the Inbox cannot show, alerted on every autosave and
+    // matched partial names.
+    if (!nativeMentionsEnabled()
+      && parsed.data.description !== undefined && parsed.data.description !== existingTask.description) {
       try {
         const [author] = await db.select({ name: users.name })
           .from(users).where(eq(users.id, user.id)).limit(1);
