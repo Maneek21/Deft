@@ -451,9 +451,18 @@ test('MCP project_create: a guest cannot set a project lead', async () => {
 });
 
 test('an @mention on a restricted task notifies only people it names', async () => {
-  const res = await call(owner, `/api/tasks/${ids.hidden}`, {
-    method: 'PATCH', body: { description: `<p>rt9 ${run} mention @Ria and @Ray</p>` },
-  });
+  // The plain-text @name alert for descriptions runs only with native mentions off.
+  const nativeMentions = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'false';
+  let res: Awaited<ReturnType<typeof call>>;
+  try {
+    res = await call(owner, `/api/tasks/${ids.hidden}`, {
+      method: 'PATCH', body: { description: `<p>rt9 ${run} mention @Ria and @Ray</p>` },
+    });
+  } finally {
+    if (nativeMentions === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+    else process.env.DEFT_NATIVE_MENTIONS_ENABLED = nativeMentions;
+  }
   assert.equal(res.status, 200);
   const notified = async (userId: string) => (await c.query(
     `SELECT count(*)::int AS n FROM notifications WHERE org_id = $1 AND user_id = $2 AND type = 'mention' AND metadata->>'task_id' = $3`,

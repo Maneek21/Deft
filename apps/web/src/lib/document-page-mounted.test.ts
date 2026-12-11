@@ -1991,3 +1991,81 @@ test('6b final review I4: a link to an unavailable thread opens Comments with no
     await browser.close();
   }
 });
+
+// --- 168 M4: a document mention's link (`?block=<id>`) opens at the block that holds the tag ---
+
+const LINES = Array.from({ length: 60 }, (_, i): [string, string] => [`b${i}`, `Line ${i} of the plan`]);
+/** The same lines as stored JSON, for the read-only copy. */
+const LINES_JSON = { type: 'doc', content: LINES.map(([id, text]) => ({ type: 'paragraph', attrs: { id }, content: [{ type: 'text', text }] })) };
+
+/** Whether the block `id` is on screen (its whole box inside the viewport). */
+async function blockInView(tab: any, id: string): Promise<boolean> {
+  return tab.evaluate((blockId: string) => {
+    const el = document.querySelector(`.deft-document-editor [data-id="${CSS.escape(blockId)}"]`);
+    if (!el) return false;
+    const box = el.getBoundingClientRect();
+    return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
+  }, id);
+}
+
+async function waitInView(tab: any, id: string): Promise<void> {
+  await tab.waitForFunction((blockId: string) => {
+    const el = document.querySelector(`.deft-document-editor [data-id="${CSS.escape(blockId)}"]`);
+    if (!el) return false;
+    const box = el.getBoundingClientRect();
+    return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
+  }, id);
+}
+
+test('168 M4 (live): ?block= scrolls the live editor to that block once it has synced; without it the page stays at the top', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [390, 1280]) {
+      // Control: the block is below the fold when the link names no block.
+      const plain = await open(browser, width, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: idDoc(LINES).doc }, ready: 'Line 0 of the plan' });
+      await plain.tab.waitForTimeout(500);
+      assert.equal(await blockInView(plain.tab, 'b45'), false, `${width}: b45 starts below the fold`);
+      assert.equal(await blockInView(plain.tab, 'b0'), true, `${width}: the top is shown`);
+      await plain.tab.close();
+
+      const { tab, errors } = await open(browser, width, {
+        document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: idDoc(LINES).doc },
+        path: '/d/doc1?block=b45', ready: 'Line 0 of the plan',
+      });
+      await waitInView(tab, 'b45');
+      assert.equal(await blockInView(tab, 'b0'), false, `${width}: the page moved away from the top`);
+      assert.deepEqual(errors, [], `${width}: no page errors`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('168 M4 (read-only): ?block= scrolls the stored copy to that block when live editing is off', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path: '/d/doc1?block=b50', ready: 'Line 0 of the plan' });
+    await waitInView(tab, 'b50');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('168 M4: a block the document no longer has, or an id that is not a block id, leaves the page at the top with no error', async () => {
+  const browser = await launch();
+  try {
+    // The crafted id would select b45 if it reached the selector unescaped: the page must stay at the top.
+    for (const path of ['/d/doc1?block=gone', `/d/doc1?block=${encodeURIComponent('x"], [data-id="b45')}`]) {
+      const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path, ready: 'Line 0 of the plan' });
+      await tab.waitForTimeout(800);
+      assert.equal(await blockInView(tab, 'b0'), true, `${path}: still at the top`);
+      assert.equal(await blockInView(tab, 'b45'), false, `${path}: b45 not brought into view`);
+      assert.deepEqual(errors, [], `${path}: no page errors`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

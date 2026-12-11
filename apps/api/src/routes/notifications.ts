@@ -5,6 +5,7 @@ import { notifications } from '@deft/db/schema';
 import { currentlyVisibleNotificationIds, nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js';
 import { withoutHiddenRequesters } from '../lib/access-request-notice-people.js';
+import { withMentionNames } from '../lib/mention-preview-text.js';
 
 export const notificationRoutes = new Hono();
 
@@ -41,7 +42,8 @@ notificationRoutes.get('/', async (c) => {
     const visible = await currentlyVisibleNotificationIds(user, results.map((row) => row.id));
     return c.json({
       // Owner review (c): a request's requester only for a reader who can see them.
-      notifications: (await withoutHiddenRequesters(results.filter((row) => visible.has(row.id)))).map(withoutUnverifiableReplyText),
+      // A body's mentions are named for the reader, never served as tokens.
+      notifications: (await withMentionNames(await withoutHiddenRequesters(results.filter((row) => visible.has(row.id))))).map(withoutUnverifiableReplyText),
       unread_count: unreadResult?.count ?? 0,
     });
   } catch (err) {

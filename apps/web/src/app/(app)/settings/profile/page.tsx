@@ -380,7 +380,7 @@ export default function ProfileSettingsPage() {
                   <div>
                     <h3 className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Notifications</h3>
                     <p className="mt-1 text-[11px] leading-5" style={{ color: 'var(--muted)' }}>
-                      Choose the work surfaces that can interrupt you. Keyword alerts still work across enabled surfaces.
+                      Choose the work surfaces that can interrupt you.
                     </p>
                   </div>
                   <div className="grid gap-2">
@@ -406,7 +406,7 @@ export default function ProfileSettingsPage() {
                   <label className="block space-y-1.5">
                     <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Keyword alerts</span>
                     <input value={notificationKeywords} onChange={(e) => setNotificationKeywords(e.target.value)} placeholder="launch, buyer, blocker, invoice" className="w-full rounded-lg px-3 py-2 text-[14px] outline-none" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
-                    <span className="block text-[11px]" style={{ color: 'var(--muted)' }}>Comma separated. These add attention, they do not replace mentions or assignments.</span>
+                    <span className="block text-[11px]" style={{ color: 'var(--muted)' }}>Comma separated. A message in a channel you're in that uses one of these words or phrases alerts you. Muted channels stay silent.</span>
                   </label>
                   <BrowserNotificationSettings />
                 </div>

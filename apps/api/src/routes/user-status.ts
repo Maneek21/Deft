@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { users } from '@deft/db/schema';
+import { DO_NOT_DISTURB_STATUS } from '../lib/do-not-disturb.js';
 import { emitToVisiblePeople } from '../socket.js';
 
 export const userStatusRoutes = new Hono();
@@ -44,7 +45,7 @@ userStatusRoutes.patch('/dnd', async (c) => {
   const { enabled } = body;
 
   const emoji = enabled ? '🌙' : null;
-  const text = enabled ? 'Do Not Disturb' : null;
+  const text = enabled ? DO_NOT_DISTURB_STATUS : null;
 
   await db.update(users).set({
     status_emoji: emoji,

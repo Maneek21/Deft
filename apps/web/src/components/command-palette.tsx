@@ -103,12 +103,23 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const searchRequestRef = useRef(0);
+  // Message search pages (S1): the cursor for the next page of messages (null when every match is listed),
+  // whether that page is loading, and why the last load failed. A page that comes back for an older query is dropped.
+  const [messagesCursor, setMessagesCursor] = useState<string | null>(null);
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
+  const [moreMessagesError, setMoreMessagesError] = useState<string | null>(null);
+  // After "Show more" the selection moves to the first new message instead of back to the top.
+  const selectAfterLoadRef = useRef<number | null>(null);
 
   const close = useCallback(() => {
     searchRequestRef.current += 1;
     setOpen(false);
     setQuery('');
     setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
+    setMessagesCursor(null);
+    setLoadingMoreMessages(false);
+    setMoreMessagesError(null);
+    selectAfterLoadRef.current = null;
     setSelectedIndex(0);
     setActivePrompt(null);
     setPromptError(null);
@@ -231,6 +242,10 @@ export function CommandPalette() {
   useEffect(() => {
     const requestId = ++searchRequestRef.current;
     setSearchNotice(null);
+    setMessagesCursor(null);
+    setLoadingMoreMessages(false);
+    setMoreMessagesError(null);
+    selectAfterLoadRef.current = null;
     if (!query || query.startsWith('/') || activePrompt) {
       setSearching(false);
       setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
@@ -257,6 +272,7 @@ export function CommandPalette() {
             documents: paletteDocuments(data),
             decisions: data.decisions ?? [],
           });
+          setMessagesCursor(typeof data.messages_next_cursor === 'string' ? data.messages_next_cursor : null);
         }
       } catch {
         if (requestId === searchRequestRef.current) setSearchNotice('Search is unavailable. Please try again.');
@@ -266,6 +282,31 @@ export function CommandPalette() {
     }, 200);
     return () => clearTimeout(timer);
   }, [query, activePrompt]);
+
+  // "Show more messages": the next page of the messages group, added under the ones listed.
+  const loadMoreMessages = useCallback(async (selectIndex: number) => {
+    if (!messagesCursor || loadingMoreMessages) return;
+    const requestId = searchRequestRef.current;
+    setLoadingMoreMessages(true);
+    setMoreMessagesError(null);
+    try {
+      const res = await api.get(`/api/search/messages?q=${encodeURIComponent(query)}&cursor=${encodeURIComponent(messagesCursor)}&limit=20`);
+      if (!res.ok) throw new Error('Search unavailable');
+      const data = await res.json();
+      if (requestId !== searchRequestRef.current) return;
+      const page: SearchResults['messages'] = Array.isArray(data.messages) ? data.messages : [];
+      selectAfterLoadRef.current = selectIndex;
+      setResults((current) => {
+        const listed = new Set(current.messages.map((message) => message.id));
+        return { ...current, messages: [...current.messages, ...page.filter((message) => !listed.has(message.id))] };
+      });
+      setMessagesCursor(typeof data.next_cursor === 'string' ? data.next_cursor : null);
+    } catch {
+      if (requestId === searchRequestRef.current) setMoreMessagesError('More messages could not be loaded. Please try again.');
+    } finally {
+      if (requestId === searchRequestRef.current) setLoadingMoreMessages(false);
+    }
+  }, [messagesCursor, loadingMoreMessages, query]);
 
   // Build flat items list for keyboard navigation
   const flatItems = useMemo(() => {
@@ -282,17 +323,20 @@ export function CommandPalette() {
     results.tasks.forEach((t) => items.push({ type: 'task', item: t, index: idx++ }));
     results.people.forEach((p) => items.push({ type: 'person', item: p, index: idx++ }));
     results.messages.forEach((m) => items.push({ type: 'message', item: m, index: idx++ }));
+    if (messagesCursor && results.messages.length > 0) items.push({ type: 'moreMessages', item: { id: 'more-messages' }, index: idx++ });
     results.tags.forEach((t) => items.push({ type: 'tag', item: t, index: idx++ }));
     results.modules.forEach((moduleRecord) => items.push({ type: 'moduleRecord', item: moduleRecord, index: idx++ }));
     (results.wiki ?? []).forEach((w) => items.push({ type: 'wiki', item: w, index: idx++ }));
     results.documents.forEach((d) => items.push({ type: 'document', item: d, index: idx++ }));
     (results.decisions ?? []).forEach((d) => items.push({ type: 'decision', item: d, index: idx++ }));
     return items;
-  }, [mode, query, results, COMMANDS]);
+  }, [mode, query, results, messagesCursor, COMMANDS]);
 
-  // Reset selected index when results change
+  // Reset selected index when results change (after "Show more", to the first new message)
   useEffect(() => {
-    setSelectedIndex(0);
+    const keep = selectAfterLoadRef.current;
+    selectAfterLoadRef.current = null;
+    setSelectedIndex(keep !== null && keep < flatItems.length ? keep : 0);
   }, [flatItems.length]);
 
   // Keyboard navigation
@@ -365,6 +409,8 @@ export function CommandPalette() {
           const m = selected.item;
           router.push(`/chat?space=${m.space_id}&message=${m.id}`);
           close();
+        } else if (selected.type === 'moreMessages') {
+          void loadMoreMessages(selectedIndex);
         } else if (selected.type === 'tag') {
           router.push(`/settings/tags?tag=${selected.item.id}`);
           close();
@@ -386,7 +432,7 @@ export function CommandPalette() {
         }
       }
     },
-    [flatItems, selectedIndex, router, close, activePrompt, query, openDmWith]
+    [flatItems, selectedIndex, router, close, activePrompt, query, openDmWith, loadMoreMessages]
   );
 
   // Scroll selected item into view
@@ -401,6 +447,8 @@ export function CommandPalette() {
   if (!open) return null;
 
   const hasResults = flatItems.length > 0;
+  // The messages group's rows: its messages, and "Show more messages" while more match.
+  const messageRows = results.messages.length + (messagesCursor && results.messages.length > 0 ? 1 : 0);
   const hasQuery = query.length > 0;
 
   return (
@@ -650,12 +698,43 @@ export function CommandPalette() {
                   </button>
                 )}
               />
+              {/* More messages (S1): the next page of the messages group. */}
+              {messagesCursor && results.messages.length > 0 && (() => {
+                const moreIndex = results.spaces.length + results.tasks.length + results.people.length + results.messages.length;
+                const isSelected = moreIndex === selectedIndex;
+                return (
+                  <div data-index={moreIndex} onMouseEnter={() => setSelectedIndex(moreIndex)}>
+                    <button
+                      type="button"
+                      data-more-messages=""
+                      className="w-full flex items-center gap-3 px-4 text-left"
+                      style={{
+                        height: '36px',
+                        background: isSelected ? 'var(--bg-hover)' : 'transparent',
+                        color: 'var(--primary)',
+                        transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
+                      }}
+                      // Not `disabled`: a click on a disabled button moves the focus out of the search box.
+                      // A second click while loading is ignored by loadMoreMessages.
+                      aria-disabled={loadingMoreMessages}
+                      aria-busy={loadingMoreMessages}
+                      // Keep the focus in the search box, where the arrows, Enter and Escape are heard.
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => { void loadMoreMessages(moreIndex); }}
+                    >
+                      <MessageSquare size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
+                      <span className="text-[13px] flex-1 truncate">{loadingMoreMessages ? 'Loading more messages…' : 'Show more messages'}</span>
+                    </button>
+                  </div>
+                );
+              })()}
+              {moreMessagesError && <p role="status" className="px-4 py-2 text-xs" style={{ color: 'var(--on-surface-variant)' }}>{moreMessagesError}</p>}
               {/* Tags */}
               <ResultGroup
                 title="Tags"
                 icon={Tag}
                 items={results.tags}
-                startIndex={results.spaces.length + results.tasks.length + results.people.length + results.messages.length}
+                startIndex={results.spaces.length + results.tasks.length + results.people.length + messageRows}
                 selectedIndex={selectedIndex}
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item, isSelected) => (
@@ -679,7 +758,7 @@ export function CommandPalette() {
                 title="Apps"
                 icon={Boxes}
                 items={results.modules ?? []}
-                startIndex={results.spaces.length + results.tasks.length + results.people.length + results.messages.length + results.tags.length}
+                startIndex={results.spaces.length + results.tasks.length + results.people.length + messageRows + results.tags.length}
                 selectedIndex={selectedIndex}
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item: ModuleSearchResult, isSelected: boolean) => (
@@ -709,7 +788,7 @@ export function CommandPalette() {
                 title="Knowledge"
                 icon={BookOpen}
                 items={results.wiki ?? []}
-                startIndex={results.spaces.length + results.tasks.length + results.people.length + results.messages.length + results.tags.length + (results.modules ?? []).length}
+                startIndex={results.spaces.length + results.tasks.length + results.people.length + messageRows + results.tags.length + (results.modules ?? []).length}
                 selectedIndex={selectedIndex}
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item: WikiResult, isSelected: boolean) => (
@@ -736,7 +815,7 @@ export function CommandPalette() {
                 title="Documents"
                 icon={FileText}
                 items={results.documents}
-                startIndex={results.spaces.length + results.tasks.length + results.people.length + results.messages.length + results.tags.length + (results.modules ?? []).length + (results.wiki ?? []).length}
+                startIndex={results.spaces.length + results.tasks.length + results.people.length + messageRows + results.tags.length + (results.modules ?? []).length + (results.wiki ?? []).length}
                 selectedIndex={selectedIndex}
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item: PaletteDocument, isSelected: boolean) => (
@@ -762,7 +841,7 @@ export function CommandPalette() {
                 title="Decisions"
                 icon={Scale}
                 items={results.decisions ?? []}
-                startIndex={results.spaces.length + results.tasks.length + results.people.length + results.messages.length + results.tags.length + (results.modules ?? []).length + (results.wiki ?? []).length + results.documents.length}
+                startIndex={results.spaces.length + results.tasks.length + results.people.length + messageRows + results.tags.length + (results.modules ?? []).length + (results.wiki ?? []).length + results.documents.length}
                 selectedIndex={selectedIndex}
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item: DecisionResult, isSelected: boolean) => (
