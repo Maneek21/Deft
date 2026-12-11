@@ -1,6 +1,6 @@
 {
   "phase": "A",
-  "shots": "doc-coediting,history-restore,export-word,agent-suggestion,standup,keyword-alert,keyword-in-inbox,do-not-disturb,dnd-mention-waits,announce-all",
+  "shots": "",
   "themes": [
     "light",
     "dark"
@@ -10,8 +10,7 @@
   "max_model_shots": 6,
   "source_commit": "c239b77754609dc5ec1cb0a893d811fb95d591dd",
   "release_version": "0.3.0-preview.168",
-  "batch": "retakes-2",
-  "mode": "final",
+  "mode": "record",
   "final": {
     "phase": "A",
     "artifacts": [
