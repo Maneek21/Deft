@@ -38,6 +38,7 @@ import {
 import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.js';
 import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
 import { notADriveFileSql } from '../lib/drive-file-guards.js';
+import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
 
 export const messageRoutes = new Hono();
 
@@ -1120,6 +1121,8 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
         target: [threadReads.user_id, threadReads.parent_message_id],
         set: { last_read_at: sql`GREATEST(${threadReads.last_read_at}, ${shownAt})` },
       });
+      // A mention read in the thread is seen in the Inbox too (168 M1); never fails the read.
+      await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, parentId });
       return c.json({ success: true });
     }
 
@@ -1131,6 +1134,7 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
       target: [threadReads.user_id, threadReads.parent_message_id],
       set: { last_read_at: new Date() },
     });
+    await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, parentId });
 
     return c.json({ success: true });
   } catch (err) {

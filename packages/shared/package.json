@@ -5,7 +5,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "test": "tsx --test test/modules.test.ts test/module-issues.test.ts test/module-issues-hostile.test.ts test/module-schema-key.test.ts test/module-schema-key-diagnostics.test.ts test/module-json-schema.test.ts test/capabilities.test.ts test/app-runs.test.ts test/resources.test.ts test/resources-v2.test.ts test/app-platform-authority.test.ts test/task-view-config.test.ts test/native-mentions.test.ts test/slack-payload.test.ts",
+    "test": "tsx --test test/modules.test.ts test/module-issues.test.ts test/module-issues-hostile.test.ts test/module-schema-key.test.ts test/module-schema-key-diagnostics.test.ts test/module-json-schema.test.ts test/capabilities.test.ts test/app-runs.test.ts test/resources.test.ts test/resources-v2.test.ts test/app-platform-authority.test.ts test/task-view-config.test.ts test/native-mentions.test.ts test/slack-payload.test.ts test/task-branch-name.test.ts test/task-branch-name-blind.test.ts",
     "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit"
   },
   "exports": {
@@ -15,7 +15,8 @@
     "./resources": "./src/resources.ts",
     "./resources-v2": "./src/resources-v2.ts",
     "./schemas": "./src/schemas.ts",
-    "./rich-text": "./src/rich-text.ts"
+    "./rich-text": "./src/rich-text.ts",
+    "./task-refs": "./src/task-refs.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"
