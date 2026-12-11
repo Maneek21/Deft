@@ -202,3 +202,38 @@ test('reading the room marks a mention in it seen; a thread reply is seen once t
   assert.equal(throughLater.status, 200);
   assert.equal((await samItem(laterDelivery))?.state, 'open_seen');
 });
+
+test('a tag taken out and put back through the edit path tells the person once: the first notice comes back, no second one', { skip: !enabled }, async () => {
+  const msg = await message(fixture.publicSpaceId, `First ${samToken()}`);
+  const source = { kind: 'message' as const, id: msg.id };
+  const first = await mentionSam(source, msg.content);
+  const edit = async (content: string) => {
+    await db.update(messages).set({ content }).where(eq(messages.id, msg.id));
+    await publishNativeMentions(owner(), source, nativeContentHash(content));
+  };
+  await edit('Tag taken out');
+  assert.equal(await samItem(first), null, 'taken out: gone');
+  await edit(`Put back ${samToken()}`);
+  const deliveries = await db.select({ id: nativeMentionDeliveries.id }).from(nativeMentionDeliveries)
+    .innerJoin(nativeReferenceStates, eq(nativeReferenceStates.id, nativeMentionDeliveries.source_state_id))
+    .where(and(eq(nativeMentionDeliveries.recipient_user_id, fixture.samId), eq(nativeReferenceStates.source_id, msg.id)));
+  assert.deepEqual(deliveries.map(d => d.id), [first], 'no second delivery');
+  assert.ok(await samItem(first), 'the first notice is back');
+  assert.equal((await samNotificationIds()).filter(id => id === first).length, 1);
+});
+
+test('a mention already read in chat before its notice is made is seen from the start', { skip: !enabled }, async () => {
+  const space = randomUUID();
+  await db.insert(spaces).values({ id: space, org_id: fixture.orgId, name: 'Open room', type: 'public', created_by: fixture.ownerId });
+  await db.insert(spaceMembers).values([{ space_id: space, user_id: fixture.ownerId }, { space_id: space, user_id: fixture.samId }]);
+  const msg = await message(space, `While you watch ${samToken()}`);
+  const read = await appFor(fixture.samId).request(`/api/spaces/${space}/read`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ through: msg.id }) });
+  assert.equal(read.status, 200);
+  const delivery = await mentionSam({ kind: 'message', id: msg.id }, msg.content);
+  assert.equal((await samItem(delivery))?.state, 'open_seen', 'read before the notice: seen');
+  // Not read yet: unseen.
+  const unread = await message(space, `Later on ${samToken()}`);
+  const unreadDelivery = await mentionSam({ kind: 'message', id: unread.id }, unread.content);
+  assert.equal((await samItem(unreadDelivery))?.state, 'open_unseen');
+});
