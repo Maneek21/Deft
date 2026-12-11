@@ -10,6 +10,7 @@ import { and, eq, asc, or, desc, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
 import { messages, users, spaces, spaceMembers, agentEmployees, agentActions } from '@deft/db/schema';
+import { messageAuthorForAgents } from '../message-author-for-agents.js';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { manifestsByMessageId } from '../attachment-manifests.js';
@@ -97,7 +98,7 @@ export async function threadFetch(
         id: messages.id,
         parent_id: messages.parent_id,
         user_id: messages.user_id,
-        user_name: users.name,
+        user_name: messageAuthorForAgents,
         content: messages.content,
         created_at: messages.created_at,
         edited_at: messages.edited_at,
@@ -190,7 +191,7 @@ export async function fetchUnread(
         id: messages.id,
         space_id: messages.space_id,
         user_id: messages.user_id,
-        user_name: users.name,
+        user_name: messageAuthorForAgents,
         content: messages.content,
         parent_id: messages.parent_id,
         space_type: spaces.type,

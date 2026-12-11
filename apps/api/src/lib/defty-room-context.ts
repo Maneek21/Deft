@@ -1,6 +1,7 @@
 ﻿import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { messages, orgMembers, projects, projectSpaces, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
 import { db } from './db.js';
+import { messageAuthorForAgents } from './message-author-for-agents.js';
 import { toPlainText } from './plain-text.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { deftyMessageCitation, type DeftyMessageCitation } from './defty-message-source.js';
@@ -151,7 +152,7 @@ export async function buildRoomContextPackWithSources(input: RoomContextInput): 
   const beforeTrigger = or(lt(messages.created_at, triggerAt),
     and(eq(messages.created_at, triggerAt), lt(messages.id, trigger.id)));
   const atOrBeforeTrigger = or(beforeTrigger, eq(messages.id, trigger.id));
-  const selection = { id: messages.id, author: users.name, content: messages.content,
+  const selection = { id: messages.id, author: messageAuthorForAgents, content: messages.content,
     createdAt: messages.created_at, parentId: messages.parent_id, metadata: messages.metadata };
   const common = and(eq(messages.org_id, input.orgId), eq(messages.space_id, input.spaceId), eq(messages.is_deleted, false));
 

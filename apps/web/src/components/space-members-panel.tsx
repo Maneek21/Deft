@@ -44,6 +44,8 @@ type Props = {
   spaceName: string;
   spaceType?: string;
   onClose: () => void;
+  /** Called after this panel adds or removes someone, so the header can read the count again. */
+  onMembersChanged?: () => void;
 };
 
 function avatarColor(name: string) {
@@ -125,7 +127,7 @@ function renderPickerRow(
   );
 }
 
-export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Props) {
+export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMembersChanged }: Props) {
   const { user } = useAuth();
   const [members, setMembers] = useState<Member[]>([]);
   const [allMembers, setAllMembers] = useState<Member[]>([]);
@@ -137,6 +139,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Pr
   const [loading, setLoading] = useState(true);
   const [addingMemberId, setAddingMemberId] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [leaveError, setLeaveError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
@@ -145,6 +148,8 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Pr
   const { refreshSpaces } = useChatContext();
 
   const isDmLike = spaceType === 'dm' || spaceType === 'group_dm';
+  const membersChanged = useRef(onMembersChanged);
+  membersChanged.current = onMembersChanged;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -251,13 +256,20 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Pr
       const res = await api.post(`/api/spaces/${spaceId}/members`, { user_id: userId });
       if (res.ok) {
         const added = allMembers.find(m => m.id === userId);
-        if (added) setMembers(prev => prev.some((m) => m.id === added.id) ? prev : [...prev, added]);
+        if (added) {
+          setMembers(prev => prev.some((m) => m.id === added.id) ? prev : [...prev, added]);
+        }
+        setReloadKey((k) => k + 1); // the server's list after the add
+        membersChanged.current?.();
         setPendingAgent(null);
         setSearch('');
         return true;
       }
       const data = await res.json().catch(() => ({}));
       setAddError(data.error || 'Could not add this member.');
+      return false;
+    } catch {
+      setAddError('Could not add this member. Check your connection and try again.');
       return false;
     } finally {
       setAddingMemberId(null);
@@ -273,9 +285,19 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Pr
   };
 
   const removeMember = async (userId: string) => {
-    const res = await api.delete(`/api/spaces/${spaceId}/members/${userId}`);
-    if (res.ok) {
-      setMembers(prev => prev.filter(m => m.id !== userId));
+    setRemoveError(null);
+    try {
+      const res = await api.delete(`/api/spaces/${spaceId}/members/${userId}`);
+      if (res.ok) {
+        setMembers(prev => prev.filter(m => m.id !== userId));
+        setReloadKey((k) => k + 1); // the server's list after the removal
+        membersChanged.current?.();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      setRemoveError(data.error || 'Could not remove this member.');
+    } catch {
+      setRemoveError('Could not remove this member. Check your connection and try again.');
     }
   };
 
@@ -386,6 +408,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Pr
                   );
                 })}
               </div>
+
+              {removeError && (
+                <p role="alert" className="px-5 pb-2 text-[12px]" style={{ color: 'var(--danger)' }}>{removeError}</p>
+              )}
 
               {/* Add member section — DMs spawn a fresh group DM (chat semantics);
                   channels mutate in place. */}

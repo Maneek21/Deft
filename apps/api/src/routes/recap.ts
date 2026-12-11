@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { messageAuthorForAgents } from '../lib/message-author-for-agents.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { messages, users, spaceMembers, spaces } from '@deft/db/schema';
 import { toPlainText } from '../lib/plain-text.js';
@@ -36,7 +37,7 @@ recapRoutes.post('/:spaceId/recap', async (c) => {
   let recentMessages = await db.select({
     content: messages.content,
     id: messages.id,
-    user_name: users.name,
+    user_name: messageAuthorForAgents,
     created_at: messages.created_at,
   })
     .from(messages)
@@ -55,7 +56,7 @@ recapRoutes.post('/:spaceId/recap', async (c) => {
     recentMessages = await db.select({
       content: messages.content,
       id: messages.id,
-      user_name: users.name,
+      user_name: messageAuthorForAgents,
       created_at: messages.created_at,
     })
       .from(messages)
