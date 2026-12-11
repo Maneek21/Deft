@@ -326,7 +326,7 @@ jobs:
       - name: Test the channel member count while it loads
         run: node --test apps/web/test/chat-member-count-mounted.test.mjs apps/web/test/chat-member-count-hostile-mounted.test.mjs
       - name: Test Copy branch name on the task page
-        run: pnpm --filter @deft/web exec tsx --test src/lib/task-copy-branch-name-mounted.test.ts
+        run: pnpm --filter @deft/web exec tsx --test src/components/copy-branch-name-button.test.ts src/lib/task-copy-branch-name-mounted.test.ts src/lib/task-copy-branch-name-blind-mounted.test.ts
       - name: Test 164 S2 web shell speed contracts
         run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
       - name: Test Inbox approval links across pages

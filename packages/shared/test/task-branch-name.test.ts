@@ -8,13 +8,15 @@ import { parseTaskRefs, taskBranchName, TASK_BRANCH_SLUG_MAX } from '../src/task
 test('a branch name is the task key, then the title as a short lowercase slug', () => {
   assert.equal(taskBranchName('REF', 12, 'Repaint the hull before launch'), 'REF-12-repaint-the-hull-before-launch');
   assert.equal(taskBranchName('DEFT', 7, '  Fix: login page (Safari) — again!  '), 'DEFT-7-fix-login-page-safari-again');
-  assert.equal(taskBranchName('ops', 3, 'Rotate keys'), 'OPS-3-rotate-keys', 'the prefix is the project key, upper case');
 });
 
 test('accents become their plain letters; anything else outside a-z and 0-9 is a word break', () => {
   assert.equal(taskBranchName('REF', 1, 'Café menü für Zoë'), 'REF-1-cafe-menu-fur-zoe');
   assert.equal(taskBranchName('REF', 2, 'snake_case and dots.v2/path\\x'), 'REF-2-snake-case-and-dots-v2-path-x');
   assert.equal(taskBranchName('REF', 3, 'Ship 2.0 🚀 now'), 'REF-3-ship-2-0-now');
+  assert.equal(taskBranchName('REF', 4, 'ß straße Æon øre Łódź Œuvre þing'), 'REF-4-ss-strasse-aeon-ore-lodz-oeuvre-thing',
+    'letters with no accent to strip still become plain letters, not word breaks');
+  assert.equal(taskBranchName('REF', 5, 'Đak ðe ẞ'), 'REF-5-dak-de-ss');
 });
 
 test('a title with nothing to keep gives the task key alone', () => {
@@ -25,7 +27,7 @@ test('a title with nothing to keep gives the task key alone', () => {
 
 test('a long title is cut at a word boundary; one very long word is cut to the limit', () => {
   const name = taskBranchName('REF', 4, 'Move every invoice template into the new shared document store for finance');
-  const slug = name.slice('REF-4-'.length);
+  const slug = name!.slice('REF-4-'.length);
   assert.ok(slug.length <= TASK_BRANCH_SLUG_MAX, slug);
   assert.equal(slug, 'move-every-invoice-template-into-the-new');
   assert.ok(!slug.endsWith('-'));
@@ -33,18 +35,23 @@ test('a long title is cut at a word boundary; one very long word is cut to the l
   assert.equal(long, `REF-5-${'a'.repeat(TASK_BRANCH_SLUG_MAX)}`);
 });
 
-test('a project key with characters a branch cannot carry keeps only its letters and digits', () => {
-  assert.equal(taskBranchName('R&D', 8, 'Bench test'), 'RD-8-bench-test');
-  assert.equal(taskBranchName('A B', 8, 'x'), 'AB-8-x');
-  assert.equal(taskBranchName('~^:', 8, 'Bench test'), 'task-8-bench-test', 'no usable key: a plain task branch');
+test('a project key the sync cannot read back exactly gives no branch name', () => {
+  // The sync reads keys as upper-case letters, a hyphen, digits, and matches the project's prefix exactly. A key with
+  // digits, symbols, accents or lower case would never close its task, or would read as another project's task.
+  for (const prefix of ['A1', '2024', 'Q2X', 'R&D', 'Q-A', 'ÉCO', 'É', 'A B', '~^:', 'ops', 'Ref', '', ' ']) {
+    assert.equal(taskBranchName(prefix, 8, 'Bench test'), null, JSON.stringify(prefix));
+  }
+  for (const number of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(taskBranchName('REF', number, 'Bench test'), null, String(number));
+  }
 });
 
 test('a branch name holds only characters git allows in a branch, and never "..", "@{" or a trailing "."', () => {
   const titles = ['Fix ../../etc', 'a..b', 'end.', 'x@{1}', 'lock.lock', 'tab\there', 'nul\u0000byte', 'ctl\u007fdel'];
   for (const title of titles) {
     const name = taskBranchName('REF', 6, title);
-    assert.match(name, /^[A-Za-z0-9-]+$/, `${JSON.stringify(title)} gave ${name}`);
-    assert.ok(!name.endsWith('-'));
+    assert.match(name!, /^[A-Za-z0-9-]+$/, `${JSON.stringify(title)} gave ${name}`);
+    assert.ok(!name!.endsWith('-'));
   }
 });
 
@@ -57,6 +64,12 @@ test('the sync reads back exactly the task the branch was named for, whatever it
     const name = taskBranchName('REF', 12, title);
     assert.deepEqual(parseTaskRefs(name), [{ prefix: 'REF', number: 12 }], `${JSON.stringify(title)} gave ${name}`);
     assert.deepEqual(parseTaskRefs(`feature/${name}`), [{ prefix: 'REF', number: 12 }]);
+  }
+  for (const prefix of ['AB', 'DEFT', 'OPS', 'ZZZZZZ']) {
+    for (const number of [1, 12, 99999]) {
+      const name = taskBranchName(prefix, number, 'Follow up on DEFT-42');
+      assert.deepEqual(parseTaskRefs(name), [{ prefix, number }], String(name));
+    }
   }
 });
 

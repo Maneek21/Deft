@@ -23,9 +23,13 @@ window.__copied = [];
 Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
   writeText: async (text) => { if (window.__refuse) throw new Error('refused'); window.__copied.push(text); },
 } });
-createRoot(document.getElementById('root')).render(<div style={{ display: 'flex', gap: 8, padding: 16 }}>
-  <CopyBranchNameButton prefix="REF" number={12} title="Repaint the hull before launch" />
-</div>);` },
+const root = createRoot(document.getElementById('root'));
+const render = (number, title) => root.render(<div style={{ display: 'flex', gap: 8, padding: 16 }}>
+  <CopyBranchNameButton prefix="REF" number={number} title={title} />
+  <span data-testid="digits"><CopyBranchNameButton prefix="A1" number={5} title="Digits in the key" /></span>
+</div>);
+window.__openTask = render;
+render(12, 'Repaint the hull before launch');` },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
     banner: { js: 'var process = { env: {} };' },
     alias: { '@': path.join(web, 'src') }, define: { 'process.env.NODE_ENV': '"test"' },
@@ -42,6 +46,7 @@ test('Copy branch name copies PREFIX-N-slug, says so, and says so when the copy 
   try {
     for (const [width, theme] of [[1280, 'light'], [390, 'dark']] as const) {
       const context = await browser.newContext({ viewport: { width, height: 800 } });
+      await context.clock.install({ time: Date.parse('2026-12-11T09:00:00Z') });
       const page = await context.newPage();
       const errors: string[] = [];
       page.on('pageerror', (error: Error) => errors.push(error.message));
@@ -50,6 +55,9 @@ test('Copy branch name copies PREFIX-N-slug, says so, and says so when the copy 
 
       const button = page.getByRole('button', { name: 'Copy branch name' });
       await button.waitFor();
+      // A project key the sync could not read back gets no button at all.
+      assert.equal(await page.getByTestId('digits').getByRole('button').count(), 0, 'no branch name for a key with digits');
+      assert.equal(await button.count(), 1);
       assert.equal(await button.getAttribute('title'), `Copy branch name: ${NAME}`, 'the tooltip shows the name it copies');
       const box = (await button.boundingBox())!;
       assert.ok(box.width >= 24 && box.height >= 24, `${width}px: the button is at least 24 by 24 (${box.width}x${box.height})`);
@@ -71,6 +79,33 @@ test('Copy branch name copies PREFIX-N-slug, says so, and says so when the copy 
       await refused.waitFor();
       assert.match(await refused.innerText(), new RegExp(NAME));
       assert.equal(await page.evaluate(() => (window as any).__copied.length), 2);
+
+      // The name stays until it is closed: it is the only way left to copy it.
+      await page.clock.fastForward(60_000);
+      assert.ok(await refused.isVisible(), 'the name is still there a minute later');
+      await page.getByRole('button', { name: 'Close' }).click();
+      await refused.waitFor({ state: 'detached' });
+      assert.ok(await button.evaluate((element) => element === document.activeElement), 'closing puts focus back on the button');
+
+      // Pressing Escape closes it too.
+      await button.click();
+      await refused.waitFor();
+      await page.keyboard.press('Escape');
+      await refused.waitFor({ state: 'detached' });
+
+      // Another task opened in the same panel starts clean: no message about a copy it never tried.
+      await button.click();
+      await refused.waitFor();
+      await page.evaluate(() => (window as any).__openTask(13, 'Varnish the mast'));
+      await page.waitForFunction(() => document.querySelector('button[aria-label="Copy branch name"]')?.getAttribute('title')
+        === 'Copy branch name: REF-13-varnish-the-mast');
+      assert.equal(await page.getByRole('status').filter({ hasText: /Couldn.t copy|copied/ }).count(), 0);
+      await page.evaluate(() => { (window as any).__refuse = false; });
+      await button.click();
+      await page.getByRole('status').filter({ hasText: 'Branch name copied' }).waitFor();
+      await page.evaluate(() => (window as any).__openTask(12, 'Repaint the hull before launch'));
+      assert.equal(await page.getByRole('status').filter({ hasText: 'Branch name copied' }).count(), 0, 'a new task shows no tick');
+      await page.evaluate(() => { (window as any).__refuse = true; });
 
       assert.deepEqual(errors, [], `${width}px ${theme}: no page errors`);
       await context.close();
