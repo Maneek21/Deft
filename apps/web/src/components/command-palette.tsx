@@ -714,7 +714,9 @@ export function CommandPalette() {
                         color: 'var(--primary)',
                         transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                       }}
-                      disabled={loadingMoreMessages}
+                      // Not `disabled`: a click on a disabled button moves the focus out of the search box.
+                      // A second click while loading is ignored by loadMoreMessages.
+                      aria-disabled={loadingMoreMessages}
                       aria-busy={loadingMoreMessages}
                       // Keep the focus in the search box, where the arrows, Enter and Escape are heard.
                       onMouseDown={(event) => event.preventDefault()}

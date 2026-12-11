@@ -380,6 +380,7 @@ jobs:
           src/lib/comment-mention-placement-mounted.test.ts
           src/lib/controls-mounted.test.ts
           src/lib/command-palette-more-messages-mounted.test.ts
+          src/lib/command-palette-hostile-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
           src/lib/dashboard-attention-chips-mounted.test.ts
           src/lib/task-rules-read-only-mounted.test.ts

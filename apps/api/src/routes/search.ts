@@ -48,7 +48,10 @@ export function decodeMessageCursor(raw: string): MessageCursor | null {
     // A real calendar time: Date rolls 2026-02-30 over to 2 March, so the round trip must match.
     const asDate = new Date(`${at.slice(0, 23)}Z`);
     if (Number.isNaN(asDate.getTime()) || asDate.toISOString().slice(0, 23) !== at.slice(0, 23)) return null;
-    if (typeof id !== 'string' || id.length < 1 || id.length > 200) return null;
+    // Postgres has no year 0.
+    if (asDate.getUTCFullYear() < 1) return null;
+    // Postgres text can't hold NUL; no id has control characters.
+    if (typeof id !== 'string' || id.length < 1 || id.length > 200 || /[\u0000-\u001f]/.test(id)) return null;
     return { at, id };
   } catch {
     return null;
@@ -164,6 +167,8 @@ searchRoutes.get('/messages', async (c) => {
     const user = c.get('user');
     const q = c.req.query('q') || '';
     if (q.length < 1) return c.json({ messages: [], next_cursor: null });
+    // Postgres text can't hold NUL.
+    if (q.includes('\u0000')) return c.json({ error: 'q is not valid', code: 'VALIDATION_ERROR' }, 400);
     if (badMessageDates(c)) {
       return c.json({ error: 'date_from and date_to must be dates', code: 'VALIDATION_ERROR' }, 400);
     }
