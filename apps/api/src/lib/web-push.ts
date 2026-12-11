@@ -23,6 +23,7 @@ import {
 import { db } from './db.js';
 import { env } from './env.js';
 import { toPlainText } from './plain-text.js';
+import { mentionSafeEnd } from './preview-cut.js';
 import { revealPushSubscription } from './push-subscription.js';
 import { pushAgentFor } from './push-endpoint.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
@@ -164,9 +165,12 @@ export function pushPreviewText(content: string): string {
     .replace(/^(#{1,6}|>)\s+/, '');
 }
 
-function cutChars(value: string, max: number): string {
+/** `value` cut to at most `max` characters, ending in "…"; never inside a mention token (lib/preview-cut.ts). */
+export function cutAlertText(value: string, max: number): string {
   const chars = Array.from(value);
-  return chars.length <= max ? value : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
+  if (chars.length <= max) return value;
+  const kept = chars.slice(0, max - 1).join('');
+  return `${value.slice(0, mentionSafeEnd(value, kept.length)).trimEnd()}…`;
 }
 
 /** The body of a chat alert for a person who turned "Show message text in alerts" off. */
@@ -181,10 +185,10 @@ export function messagePushPayload(
   preview: { senderName: string; spaceName: string | null; content: string },
   { withText = true }: { withText?: boolean } = {},
 ): string | null {
-  const sender = cutChars(preview.senderName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS);
-  const body = withText ? cutChars(pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS) : MESSAGE_TEXT_HIDDEN_BODY;
+  const sender = cutAlertText(preview.senderName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS);
+  const body = withText ? cutAlertText(pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS) : MESSAGE_TEXT_HIDDEN_BODY;
   if (!sender || !body) return null;
-  const space = preview.spaceName ? cutChars(preview.spaceName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS) : '';
+  const space = preview.spaceName ? cutAlertText(preview.spaceName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS) : '';
   const payload = JSON.stringify({
     title: space ? `${sender} in #${space}` : sender,
     body,

@@ -19,6 +19,7 @@ import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './docume
 import { documentLinkedIn } from './document-links.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { upsertAttentionItem } from './attention.js';
+import { cutStoredPreview } from './preview-cut.js';
 import { nativeSourceAccessSql, nativeTaskAccessSql, nativeDeliveryAccessSql } from './native-mention-visibility.js';
 import { canSeePerson, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
 
@@ -552,10 +553,10 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
   if (!delivery) return;
   if (delivery.source.kind === 'document') return deliverDocumentMention(orgId, deliveryId, delivery);
   // A mention in a chat message shows the message, as an ordinary chat mention does (routes/messages.ts): the
-  // same 200-character cut, stored with the notice and shown only while the reader may still read that message
+  // same 200-character cut (never inside a mention token: lib/preview-cut.ts), stored with the notice and shown only while the reader may still read that message
   // (nativeDeliveryAccessSql, checked on every read). A task, comment or wiki mention keeps its title alone, and
   // an agent's passive feed is unchanged.
-  const body = delivery.source.kind === 'message' && !delivery.agent ? delivery.current.content.slice(0, 200) : null;
+  const body = delivery.source.kind === 'message' && !delivery.agent ? cutStoredPreview(delivery.current.content, 200) : null;
   // Stable sourceEventId makes attention repair idempotent after an uncertain response.
   const attention = await upsertAttentionItem({
     orgId, userId: delivery.pending.recipient_user_id, kind: 'mention', lane: 'needs_you', priority: 'normal',
