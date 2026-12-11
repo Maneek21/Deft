@@ -278,10 +278,16 @@ export async function handleNativeMentionReconciliation(data: { orgId: string; s
   await reconcileNativeMentions(data.orgId, parsed);
 }
 
-/** Called only at authenticated human Send/Post boundaries, in the content transaction. */
+/**
+ * Called only at authenticated human Send/Post/Save boundaries, in the content
+ * transaction. `delay` holds the publication back: a task description autosaves
+ * as the person types, and a publication whose content a later save replaced
+ * stops at its hash check, so only the save after a pause tells anyone.
+ */
 export async function enqueueNativeMentionPublication(
   executor: CoreDatabaseTransaction,
   ctx: NativeMentionContext, source: NativeMentionSource, content: string,
+  options: { delay?: number } = {},
 ) {
   if (!nativeMentionsEnabled()) return;
   const actor = await activeActor(ctx, executor);
@@ -296,7 +302,8 @@ export async function enqueueNativeMentionPublication(
   const contentHash = nativeContentHash(content);
   await enqueue(QUEUE_NAMES.AGENT_JOBS, 'native-mention-publish',
     { orgId: ctx.orgId, actorUserId: ctx.userId, source, contentHash },
-    { orgId: ctx.orgId, dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}`, executor, maxAttempts: 5 });
+    { orgId: ctx.orgId, dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}`, executor, maxAttempts: 5,
+      ...(options.delay ? { delay: options.delay } : {}) });
 }
 
 export async function handleNativeMentionPublication(data: {
