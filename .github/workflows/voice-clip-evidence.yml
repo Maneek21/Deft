@@ -1,0 +1,155 @@
+name: Voice Clip Evidence
+# Evidence for PR #844: a voice message is sent with the length that was
+# recorded, shows it (0:03, not 0:00), plays with a moving progress bar and
+# seeks in a real browser recording; Cancel sends nothing.
+# 1. Failing first: the final test files run against master's recorder, card
+#    and clip-summary files, then against those files as they were before the
+#    playback and review fixes (6e342c4ca), then against this branch. The named
+#    tests must fail in the first two and everything must pass in the last.
+# 2. The real app: a made-up workspace, Chromium's fake microphone (a test
+#    tone), one captioned video and screenshots.
+# Made here, on GitHub Actions; nothing in it is real. No AI model runs.
+on:
+  pull_request:
+    branches: [fix/voice-clip-length]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  voice-clip-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_voice_clip_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_voice_clip_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_voice_clip_evidence_test
+      # CI-only values, used by nothing else. No AI key: no transcription and no model runs,
+      # which is the self-hosted default this fix is about.
+      JWT_SECRET: voice-clip-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: voice-clip-evidence-ci-only-refresh
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+      BEFORE_REVIEW_FIXES: 6e342c4caaa0242e7072d3359d9a877445689138
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the fixture and the evidence go
+        run: |
+          echo "DEFT_VOICE_CLIP_FIXTURE_PATH=$RUNNER_TEMP/voice-clip-evidence-fixture.json" >> "$GITHUB_ENV"
+          echo "DEFT_VOICE_CLIP_EVIDENCE_DIR=$RUNNER_TEMP/voice-clip-evidence" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/voice-clip-evidence/failing-first"
+      - name: Failing first - the final tests against master, against the files before the fixes, then this branch
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin master
+          dir="$DEFT_VOICE_CLIP_EVIDENCE_DIR/failing-first"
+          files="apps/web/src/components/clip-recorder.tsx apps/web/src/components/clip-card.tsx apps/api/src/lib/clip-summary.ts"
+          run_phase() {
+            name="$1"; ref="$2"
+            if [ "$ref" != "HEAD" ]; then git checkout "$ref" -- $files; fi
+            git diff --stat HEAD -- $files > "$dir/$name-files.txt" || true
+            set +e
+            node --test apps/web/test/clip-recorder-mounted.test.mjs apps/web/test/clip-card-playback-mounted.test.mjs > "$dir/$name-web.tap" 2>&1
+            web=$?
+            pnpm --filter @deft/api exec tsx --test test/clip-summary.test.ts > "$dir/$name-api.tap" 2>&1
+            api=$?
+            set -e
+            git checkout HEAD -- $files
+            echo "$name: web tests exit $web, API helper tests exit $api" | tee -a "$dir/summary.txt"
+            grep -E '^(not )?ok [0-9]+ - ' "$dir/$name-web.tap" "$dir/$name-api.tap" | sed "s#^$dir/##" | tee -a "$dir/summary.txt" || true
+            eval "${name//-/_}_web=$web; ${name//-/_}_api=$api"
+          }
+          failed_in() { grep -F -- "not ok" "$dir/$1-web.tap" | grep -F -- "$2" >/dev/null; }
+          run_phase master origin/master
+          run_phase before-fixes "$BEFORE_REVIEW_FIXES"
+          run_phase branch HEAD
+          fail=0
+          expect() { if eval "$1"; then echo "PASS: $2" | tee -a "$dir/summary.txt"; else echo "::error::$2" ; echo "FAIL: $2" | tee -a "$dir/summary.txt"; fail=1; fi; }
+          expect 'failed_in master "a voice message is sent with the length that was recorded"' "On master's files, the length test fails"
+          expect 'failed_in master "a cancelled recording is never sent"' "On master's files, the Cancel test fails"
+          expect 'failed_in master "still moves its progress bar and seeks"' "On master's files, the playback test fails"
+          expect '[ "$master_api" -ne 0 ]' "On master's files, the API helper tests fail"
+          expect 'failed_in before-fixes "still moves its progress bar and seeks"' "Before the playback fix, the playback test fails"
+          expect 'failed_in before-fixes "goes to the chat it was recorded in"' "Before review round 1, the right-chat test fails"
+          expect 'failed_in before-fixes "a microphone granted after Cancel is released"' "Before review round 1, the late-microphone test fails"
+          expect 'failed_in before-fixes "a recording the browser ends by itself is still sent"' "Before the blind-tester fix, the microphone-drop test fails"
+          expect '[ "$before_fixes_api" -ne 0 ]' "Before review round 1, the length-bound helper test fails"
+          expect '[ "$branch_web" -eq 0 ] && [ "$branch_api" -eq 0 ]' "On this branch, every test passes"
+          { echo "## Voice clip failing-first"; echo; echo '```'; cat "$dir/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$fail" -eq 0 ]
+      - name: Fresh schema and a made-up workspace
+        run: |
+          set -euo pipefail
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-voice-clip-evidence.ts
+      - name: Start the API and the web app
+        # The voice message is stored in the API's local file store, the same
+        # place GET /api/clips/<id>/audio reads it from.
+        run: |
+          set -euo pipefail
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_VOICE_CLIP_EVIDENCE_DIR/api.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_VOICE_CLIP_EVIDENCE_DIR/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+      - name: The journey
+        run: node scripts/voice-clip-browser-evidence.mjs
+      - name: The video is 25 to 90 seconds and under 10 MB
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf "$DEFT_VOICE_CLIP_EVIDENCE_DIR/videos/raw"
+          ls -la "$DEFT_VOICE_CLIP_EVIDENCE_DIR" "$DEFT_VOICE_CLIP_EVIDENCE_DIR/videos" || true
+          cat "$DEFT_VOICE_CLIP_EVIDENCE_DIR/summary.json" || true
+          command -v ffprobe >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+          fail=0
+          count=0
+          for video in "$DEFT_VOICE_CLIP_EVIDENCE_DIR"/videos/*.webm; do
+            [ -e "$video" ] || continue
+            count=$((count + 1))
+            bytes=$(stat -c %s "$video")
+            seconds=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 "$video" | tail -n 1 | cut -d, -f1)
+            echo "$(basename "$video"): ${seconds} s, ${bytes} bytes"
+            awk -v s="$seconds" 'BEGIN { exit !(s >= 25 && s <= 90) }' || { echo "::error::$(basename "$video") is not 25 to 90 seconds long"; fail=1; }
+            [ "$bytes" -lt 10485760 ] || { echo "::error::$(basename "$video") is 10 MB or more"; fail=1; }
+          done
+          [ "$count" -eq 1 ] || { echo "::error::expected 1 video, found $count"; fail=1; }
+          [ "$fail" -eq 0 ]
+      - name: Keep the screenshots, video, test output and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: voice-clip-evidence
+          path: ${{ runner.temp }}/voice-clip-evidence
+          retention-days: 14
+          if-no-files-found: warn
