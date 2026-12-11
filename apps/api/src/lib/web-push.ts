@@ -27,6 +27,7 @@ import { revealPushSubscription } from './push-subscription.js';
 import { pushAgentFor } from './push-endpoint.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { assertNotPaused } from './paused-start.js';
+import { isDoNotDisturb } from './do-not-disturb.js';
 
 type AttentionItem = typeof attentionItems.$inferSelect;
 export const PUSH_MAX_ATTEMPTS = 4;
@@ -66,6 +67,8 @@ function pushCategory(item: AttentionItem): keyof Omit<UserNotificationPreferenc
   if (item.source_type === 'task' || item.kind.startsWith('task') || item.kind === 'blocked') return 'tasks';
   if (item.source_type === 'calendar' || item.kind === 'reminder') return 'calendar';
   if (item.source_type === 'agent' || item.kind.startsWith('agent_')) return 'agents';
+  // A mention in a document's body or a comment alerts like a chat mention, with the fixed body (no document text).
+  if (item.kind === 'document_mention') return 'chat';
   if (item.source_type === 'message' || item.source_type === 'space' || ['mention', 'message', 'huddle_started'].includes(item.kind)) return 'chat';
   return null;
 }
@@ -491,7 +494,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   assertNotPaused('web push');
   if (!webPushConfigured()) throw new Error('Web Push is not configured');
   const [row] = await db
-    .select({ delivery: attentionDeliveries, item: attentionItems, preferences: users.notification_preferences })
+    .select({ delivery: attentionDeliveries, item: attentionItems, preferences: users.notification_preferences, statusText: users.status_text })
     .from(attentionDeliveries)
     .innerJoin(attentionItems, eq(attentionItems.id, attentionDeliveries.attention_item_id))
     .innerJoin(users, eq(users.id, attentionDeliveries.user_id))
@@ -511,6 +514,11 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   if (!preferenceAllows(row.item, normalizedPreferences(row.preferences))) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'preference' };
+  }
+  // Do Not Disturb when the alert would leave holds it; the Inbox item stays (do-not-disturb.ts).
+  if (row.item.priority !== 'critical' && isDoNotDisturb(row.statusText)) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'do_not_disturb' };
   }
   if (row.item.source_type === 'email' && !(await emailNotificationPushStillCurrent(row.item))) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
