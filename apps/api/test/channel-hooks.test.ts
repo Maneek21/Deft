@@ -104,15 +104,19 @@ test('a name that reads as the assistant is refused however it is spelled; direc
     'Def\u2060ty', 'De\u00adfty', '\ufeffDefty', 'Defty\u200e', 'Jun\u200biper', '\uff24\uff45\uff46\uff54\uff59', 'Def ty',
     // Invisible characters outside the format category: joiners, variation
     // selectors, fillers.
-    'Def\u034fty', 'Defty\ufe0f', 'De\ufe00fty', 'Defty\u{e0100}', 'Defty\u3164', '\uffa0Defty', 'Defty\u115f', 'Def\u17b4ty', 'Def\u180bty']) {
+    'Def\u034fty', 'Defty\ufe0f', 'De\ufe00fty', 'Defty\u{e0100}', 'Defty\u3164', '\uffa0Defty', 'Defty\u115f', 'Def\u17b4ty', 'Def\u180bty',
+    // The Braille blank shows as an empty cell.
+    'Def\u2800ty', 'Defty\u2800']) {
     assert.equal(verdict(name), 'RESERVED_NAME', JSON.stringify(name));
   }
-  for (const name of ['\u202aDefty\u202c', 'Sentry\u2067x\u2069', 'Builds\u202e', 'Sentry\nDefty', '\u200b', '\u00ad\u200d', '\u034f', '\ufe0f', '\u3164', '', '   ', 'x'.repeat(81), 42, null]) {
+  for (const name of ['\u202aDefty\u202c', 'Sentry\u2067x\u2069', 'Builds\u202e', 'Sentry\nDefty', '\u200b', '\u00ad\u200d', '\u034f', '\ufe0f', '\u3164', '\u2800',
+    // Every control character, C1 included (drawn as nothing by most text views).
+    'Defty\u0085', 'Def\u0080ty', '\u009b', 'Defty\u0001', '', '   ', 'x'.repeat(81), 42, null]) {
     assert.equal(verdict(name), 'VALIDATION_ERROR', JSON.stringify(name));
   }
   // Positive controls: ordinary names, accents, emoji (a joined one too) and
   // names that only contain a reserved word.
-  for (const name of ['Sentry', 'Grafana alerts', 'Déploiements', 'Build 🚀', '👩\u200d💻 Builds', '1\ufe0f\u20e3 deploys', 'می\u200cخواهم', 'तैनाती', 'Defty fan club', 'Juniper Ops', 'x'.repeat(80)]) {
+  for (const name of ['Sentry', 'Grafana alerts', 'Déploiements', 'Build 🚀', '👩\u200d💻 Builds', '1\ufe0f\u20e3 deploys', 'می\u200cخواهم', 'तैनाती', '\u2813\u280a builds', 'Defty fan club', 'Juniper Ops', 'x'.repeat(80)]) {
     assert.deepEqual(checkHookNameShape(` ${name} `, reserved), { name }, name);
   }
 });

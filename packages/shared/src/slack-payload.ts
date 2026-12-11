@@ -50,10 +50,11 @@ const MARKDOWN_PUNCTUATION = /[!#$&()*+\-.<=>[\\\]^_`{|}~]/g;
  * and everything else is percent-encoded. */
 const HREF_KEEP = /^[A-Za-z0-9\-._~:/?#@!$'*+,;=%]$/;
 
-/** Any character that shows: not a format or other default-ignorable
+/** Any character that shows: not a control, format or other default-ignorable
  * character (zero-width spaces and joiners, soft hyphens, direction marks,
- * variation selectors, fillers), a space or a line break. */
-const VISIBLE = /[^\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\s]/u;
+ * variation selectors, fillers), the Braille blank, a space or a line
+ * break. */
+const VISIBLE = /[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\s\u2800]/u;
 
 /** How deep a payload's nested elements are read. */
 const MAX_DEPTH = 32;
@@ -181,11 +182,13 @@ function harden(content: string): string {
     .replace(/^[ \t]+/gm, (ws) => ws.replace(/\t/g, NBSP.repeat(4)).replace(/ /g, NBSP));
 }
 
-/** A link this module writes. The label is one line, so a blank line can
+/** A link this module writes. A label that shows nothing is replaced by the
+ * address, so no link is invisible. The label is one line, so a blank line can
  * never split the link. Split rather than matched with a pattern, so a long
  * run of spaces costs time in step with its length. */
 function link(label: string, url: string): string {
-  const oneLine = label.includes('\n') ? label.split('\n').map((part) => part.trim()).filter(Boolean).join(' ') : label;
+  const shown = VISIBLE.test(label) ? label : url;
+  const oneLine = shown.includes('\n') ? shown.split('\n').map((part) => part.trim()).filter(Boolean).join(' ') : shown;
   return `[${escapeLiteral(oneLine)}](${encodeHref(url)})`;
 }
 
