@@ -695,9 +695,17 @@ export async function runAgentQuery(params: {
   // SHARED_CONVERSATION_REFUSAL, edit_document's own wording (M9).
   const sharedRefusalTexts = new Set<string>();
   let sharedRefusalReply = false;
+  // The calls that ran as a read held to the readers, by the name they ran
+  // as (search_blockers runs as search_messages in chat).
+  const heldReads = new Set<unknown>();
   /** A read held to the readers ran and answered in this turn (169). */
-  const heldReadAnswered = () => executedActions.some((action) => action.readOnly && action.success
-    && AUDIENCE_HELD_READS.has(String(action.action)) && !sharedRefusedReads.has(action));
+  const heldReadAnswered = () => executedActions.some((action) => action.success && heldReads.has(action) && !sharedRefusedReads.has(action));
+  /**
+   * A lookup that really failed. Not a refusal (169), and in a shared
+   * conversation not remember or create_plan either: they read nothing.
+   */
+  const genuineReadFailure = (action: any) => action.readOnly && !action.success && !sharedRefusedReads.has(action)
+    && !(heldAudience && incidentalWrites.has(String(action.action)));
   const moduleNextReads = createModuleNextReadsResolver({
     availableToolNames: tools.map((tool) => tool.name),
     executeRead: async (operation, input) => {
@@ -831,8 +839,7 @@ export async function runAgentQuery(params: {
     if (toolUseBlocks.length === 0 || response.stop_reason === 'end_turn') {
       // A refused tool (169) is not a failed lookup: it read nothing, and the
       // turn's own reads decide the answer.
-      const failedLookup = executedActions.some(action => action.readOnly && !action.success && !sharedRefusedReads.has(action))
-        && allCitations.length === 0;
+      const failedLookup = executedActions.some(genuineReadFailure) && allCitations.length === 0;
       const missingLookup = requiresWorkspaceEvidence(content)
         && allCitations.length === 0
         && !executedActions.some(action => action.readOnly && action.success
@@ -1155,6 +1162,7 @@ export async function runAgentQuery(params: {
           result: stored.result,
           readOnly: !installedWrites.has(tool.name) && !['app_action_batch_propose', 'app_action_batch_cancel'].includes(tool.name),
         });
+        if (AUDIENCE_HELD_READS.has(readToolName)) heldReads.add(executedActions[executedActions.length - 1]);
         if (heldAudience && sharedConversationRefused) {
           sharedRefusedReads.add(executedActions[executedActions.length - 1]);
           sharedRefusalTexts.add(SHARED_CONVERSATION_REFUSAL);
@@ -1212,14 +1220,15 @@ export async function runAgentQuery(params: {
     // longer ends the turn (169): its refusal went back to the model above,
     // and the fixed reply is decided once the turn ends. A real failed read
     // keeps the existing grounding/fallback path, including in a mixed batch.
-    if (sharedRefusalTexts.has(SHARED_CONVERSATION_EDIT_REFUSAL) && !executedActions.some(action =>
-      action.readOnly && !action.success && !sharedRefusedReads.has(action))) {
+    if (sharedRefusalTexts.has(SHARED_CONVERSATION_EDIT_REFUSAL) && !executedActions.some(genuineReadFailure)) {
       sharedRefusalReply = true;
-      // One refused kind: its text alone (#642's reply for a refused read).
-      // A refused read and a refused edit in one batch: both texts, in order,
-      // unless a held read in this turn answered (169 review 4).
-      finalText = [...sharedRefusalTexts].filter((text) => text !== SHARED_CONVERSATION_REFUSAL || !heldReadAnswered())
-        .join('\n\n');
+      // The edit's own words (M9), after the lookup's when a lookup was
+      // refused and no held read answered (169 review 4), whatever order
+      // the calls came in.
+      finalText = [
+        ...(sharedRefusalTexts.has(SHARED_CONVERSATION_REFUSAL) && !heldReadAnswered() ? [SHARED_CONVERSATION_REFUSAL] : []),
+        SHARED_CONVERSATION_EDIT_REFUSAL,
+      ].join('\n\n');
       allCitations = [];
       lastResponseContent = [{ type: 'text', text: finalText, citations: null }];
       break;
@@ -1240,7 +1249,7 @@ export async function runAgentQuery(params: {
     && !(params.followed && finalText === 'NO_REPLY')
     && !heldReadAnswered()
     && !executedActions.some((action) => !action.readOnly && action.success)
-    && !executedActions.some((action) => action.readOnly && !action.success && !sharedRefusedReads.has(action))) {
+    && !executedActions.some(genuineReadFailure)) {
     sharedRefusalReply = true;
     finalText = [...sharedRefusalTexts].join('\n\n');
     allCitations = [];
