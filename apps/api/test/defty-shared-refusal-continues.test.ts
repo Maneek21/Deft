@@ -13,7 +13,7 @@ const actualDb = await import('../src/lib/db.js');
 mock.module(new URL('../src/lib/db.ts', import.meta.url).href, { namedExports: { ...actualDb, db: query } });
 
 const REFUSAL = 'Other people can read this conversation, and this lookup could show things not all of them can see. Ask me in a direct message.';
-const ALLOWED_HERE = new Set(['search_tasks', 'search_messages']);
+const ALLOWED_HERE = new Set(['search_tasks', 'search_messages', 'remember', 'create_plan']);
 let ran: string[] = [];
 let citeReads = true;
 mock.module(new URL('../src/lib/agent-context.ts', import.meta.url).href, { namedExports: { buildModuleReadActor: async () => ({}),
@@ -22,6 +22,7 @@ mock.module(new URL('../src/lib/agent-context.ts', import.meta.url).href, { name
       return { result: { error: REFUSAL, code: 'SHARED_CONVERSATION_READ_UNAVAILABLE' }, citations: [], sharedConversationRefused: true };
     }
     ran.push(name);
+    if (name === 'remember') return { result: { saved: true }, citations: [] };
     if (name === 'search_messages') {
       return { result: { messages: [{ content: 'CI: build 412 passed on main' }] },
         citations: citeReads ? [{ type: 'message', id: 'm1', title: 'CI post' }] : [] };
@@ -62,12 +63,13 @@ mock.module(new URL('../src/lib/retrieve-context.ts', import.meta.url).href, { n
 const { runAgentQuery } = await import('../src/lib/agent-runner.js');
 const { SHARED_CONVERSATION_REFUSAL } = await import('../src/lib/defty-audience.js');
 
-async function ask(content: string, steps: Step[], { shared = true, cite = true, maxIterations = 4 } = {}) {
+async function ask(content: string, steps: Step[], { shared = true, cite = true, maxIterations = 4, followed = false } = {}) {
   script = steps; requests = []; ran = []; citeReads = cite;
   return runAgentQuery({ orgId: 'org', userId: 'owner', orgName: 'Test', conversationId: 'room',
     audience: { orgId: 'org', conversationId: 'room', askerId: 'owner', shared,
       readerIds: shared ? ['owner', 'reader'] : ['owner'], narrowReaderIds: [], agentProjectScopes: [] },
-    content, mode: 'chat_mention', skipVerification: true, maxIterations, systemPromptOverride: 'Test.' });
+    content, mode: 'chat_mention', skipVerification: true, maxIterations, systemPromptOverride: 'Test.',
+    ...(followed ? { followed: true } : {}) });
 }
 
 /** The tool results the model was given in request `index`, by tool_use id. */
@@ -165,4 +167,16 @@ test('1:1 DM: nothing is refused and the tool runs', async () => {
   const result = await ask(BLOCKERS, [{ tools: ['find_expert'] }, { text: ANSWER_BLOCKERS }], { shared: false });
   assert.equal(result.text, ANSWER_BLOCKERS);
   assert.deepEqual(ran, ['find_expert']);
+});
+
+test('review 1: a followed turn that stays silent after a refusal posts nothing', async () => {
+  const result = await ask('the status page is still blocked', [{ tools: ['find_expert'] }, { text: 'NO_REPLY' }], { followed: true });
+  assert.equal(result.text, 'NO_REPLY', 'the model chose not to reply; no refusal is posted for it');
+  assert.equal(result.sharedConversationRefused, undefined);
+});
+
+test('review 2: remember is not a read: a refused tool, remember, then words: the fixed refusal', async () => {
+  const result = await ask(BLOCKERS, [{ tools: ['find_expert'] }, { tools: ['remember'] }, { text: 'Rui owns that.' }]);
+  assert.deepEqual(ran, ['remember']);
+  assert.equal(result.text, SHARED_CONVERSATION_REFUSAL);
 });
