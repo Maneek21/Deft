@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { Hono, type MiddlewareHandler } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import jwt from 'jsonwebtoken';
 
 process.env.DEFT_AUTH_RATE_LIMIT_PER_MINUTE = '3';
@@ -133,6 +134,44 @@ test('once the address ceiling is reached, further requests are refused before t
   assert.equal(stores.session.size, 2);
   assert.equal((await refresh(app, refreshToken())).status, 429);
   assert.equal(stores.session.size, 2, 'a refused request makes no session bucket');
+});
+
+function streamedRefresh(app: Hono, text: string, address = '203.0.113.10') {
+  // A streamed body has no Content-Length, so body-limit middleware reads the stream itself.
+  const bytes = new TextEncoder().encode(text);
+  const body = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(bytes); controller.close(); } });
+  return app.fetch(new Request('http://api.test/api/auth/refresh', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
+    duplex: 'half',
+  } as RequestInit), { incoming: { socket: { remoteAddress: address } } });
+}
+
+test('the limiter leaves the request body readable by a later body limit and the route', async () => {
+  const { middleware, stores } = limiter();
+  const app = new Hono();
+  app.use('/api/auth/refresh', middleware);
+  app.use('*', bodyLimit({ maxSize: 64 * 1024 }));
+  app.post('/api/auth/refresh', async (c) => {
+    const body = await c.req.json().catch(() => null) as { refreshToken?: unknown } | null;
+    return c.json({ sawToken: typeof body?.refreshToken === 'string' });
+  });
+  const response = await streamedRefresh(app, JSON.stringify({ refreshToken: refreshToken() }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { sawToken: true });
+  assert.equal(stores.session.size, 1, 'the session was still counted');
+});
+
+test('the limiter never reads more than a small body to find the session', async () => {
+  const { middleware, stores } = limiter();
+  const app = appWith(middleware);
+  const padded = JSON.stringify({ refreshToken: refreshToken(), padding: 'x'.repeat(64 * 1024) });
+  const response = await streamedRefresh(app, padded);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, sawToken: true });
+  assert.equal(stores.session.size, 0, 'an oversized body gets no session budget');
+  assert.equal(stores.ip.size, 1, 'it still counts towards the address ceiling');
 });
 
 test('a token with a forged session id never gets a session budget of its own', async () => {

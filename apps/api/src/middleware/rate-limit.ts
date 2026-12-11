@@ -449,6 +449,42 @@ export interface AuthRefreshRateLimiterOptions {
   stores?: { session: Map<string, FixedWindowBucket>; ip: Map<string, FixedWindowBucket> };
 }
 
+// A refresh body is a JSON object holding a token of at most 8192 characters.
+const REFRESH_BODY_PEEK_MAX_BYTES = 16 * 1024;
+
+/**
+ * The refresh token from a copy of the request body, reading at most
+ * REFRESH_BODY_PEEK_MAX_BYTES. The request's own body stream is left
+ * untouched for body limits and the route that run after this.
+ */
+async function peekRefreshToken(c: Context): Promise<unknown> {
+  try {
+    const copy = c.req.raw.clone().body;
+    if (!copy) return null;
+    const reader = copy.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > REFRESH_BODY_PEEK_MAX_BYTES) return null;
+        chunks.push(value);
+      }
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    const body = JSON.parse(new TextDecoder().decode(bytes)) as { refreshToken?: unknown } | null;
+    return body?.refreshToken;
+  } catch {
+    return null;
+  }
+}
+
 function authRefreshLimitResponse(c: Context, remainingMs: number): Response {
   c.header('Retry-After', String(Math.max(1, Math.ceil(remainingMs / 1000))));
   return c.json({ error: 'Too many requests. Try again shortly.', code: 'RATE_LIMITED' }, 429);
@@ -477,12 +513,11 @@ export function createAuthRefreshRateLimiter(options: AuthRefreshRateLimiterOpti
     if (ipSoFar && currentNow >= ipSoFar.windowStart && currentNow - ipSoFar.windowStart < windowMs && ipSoFar.count >= ipLimit) {
       return authRefreshLimitResponse(c, ipSoFar.windowStart + windowMs - currentNow);
     }
-    // The route reads the same parsed body afterwards (Hono caches it).
-    const body = await c.req.json().catch(() => null) as { refreshToken?: unknown } | null;
+    const token = await peekRefreshToken(c);
     // Loaded on first use: it reads the signing secret (lib/env.ts), which
     // importing this module must not require.
     const { refreshSessionRateLimitKey } = await import('../lib/refresh-session-key.js');
-    const sessionKey = refreshSessionRateLimitKey(body?.refreshToken);
+    const sessionKey = refreshSessionRateLimitKey(token);
     if (sessionKey) {
       const sessionBucket = incrementFixedWindowBucket(bySession, sessionKey, currentNow, windowMs, maxBuckets);
       if (sessionBucket.count > sessionLimit) {
