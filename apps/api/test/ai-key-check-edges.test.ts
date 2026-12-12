@@ -90,11 +90,26 @@ test('a body that never ends does not hold up the save', async () => {
     assert.equal(await checkAiKey('openai', KEY), 'accepted');
     assert.equal(cancelled, true, 'the unread list is let go');
     reply(endless(401));
-    assert.notEqual(await checkAiKey('openai', KEY), 'accepted');
+    assert.equal(await checkAiKey('openai', KEY), 'refused', 'a 401 whose body never ends is still a refusal');
     assert.ok(Date.now() - started < 2_000, 'both answered within the timeout');
   } finally {
     clearInterval(hold);
   }
+});
+
+test('a 401 whose body breaks off is still a refusal', async () => {
+  for (const provider of PROVIDERS) {
+    reply(() => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"error":{"message":"Incorrect'));
+        controller.error(new TypeError('terminated'));
+      },
+    }), { status: 401 }));
+    assert.equal(await checkAiKey(provider, KEY), 'refused', provider);
+  }
+  // Without any answer the key is still only unchecked.
+  aiKeyCheckDeps.fetch = (async () => { throw new TypeError('fetch failed'); }) as typeof fetch;
+  assert.equal(await checkAiKey('openai', KEY), 'unchecked');
 });
 
 test('a provider that redirects, or a call that throws at once, leaves the key unchecked after one try', async () => {
