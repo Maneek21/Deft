@@ -22,8 +22,7 @@ import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
-import { emailKnowledgeAudienceCondition } from '../email-knowledge-visibility.js';
-import { retrieveContext, roomPageEveryReaderOpensCondition } from '../retrieve-context.js';
+import { retrieveContext, retrievedWikiAudienceCondition, roomPageEveryReaderOpensCondition } from '../retrieve-context.js';
 import { wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
 import {
   employeeMcpWikiVisibilityCondition,
@@ -85,7 +84,7 @@ function recalledRoomPagesCondition(input: {
   return and(
     eq(wikiPages.scope, 'space'),
     or(eq(wikiPages.space_id, input.spaceId), input.includeOrg ? roomPageEveryReaderOpensCondition(input.readers) : undefined),
-    emailKnowledgeAudienceCondition(input.orgId, input.employeeUserId, input.spaceId, input.employeeId),
+    retrievedWikiAudienceCondition(input.orgId, input.employeeUserId, input.spaceId, input.employeeId),
   );
 }
 
