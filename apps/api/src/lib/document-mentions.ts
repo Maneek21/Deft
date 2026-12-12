@@ -54,9 +54,8 @@ import { db } from './db.js';
 import { onDocumentEvent, type DocumentLifecycleEvent } from './document-events.js';
 import { documentMentionContent, nativeContentHash, nativeMentionsEnabled, reconcileNativeMentions } from './native-mentions.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
-import type { NativeMentionRef } from '@deft/shared';
 
-const personIds = (refs: Array<Pick<NativeMentionRef, 'resource_type' | 'resource_id'>>): string[] =>
+const personIds = (refs: Array<{ resource_type: string; resource_id: string }>): string[] =>
   refs.filter((ref) => ref.resource_type === 'person').map((ref) => ref.resource_id);
 
 async function hasState(orgId: string, documentId: string): Promise<boolean> {

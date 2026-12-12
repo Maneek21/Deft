@@ -401,8 +401,8 @@ test('a later save by another editor that adds an EARLIER tag: a new recipient g
   assert.equal((await toldAbout(x!, id)).length, 1);
   assert.equal((await toldAbout(y!, id)).length, 1);
   assert.equal((await toldAbout(member, id)).length, 1);
-  assert.deepEqual(await linksFor(member2, id), [anchored(id, 'p-last')], 'member2, tagged by member now, is told once at their first tag');
-  assert.deepEqual(await deliveryRecipients(id), [x!, y!, member, member2].sort());
+  assert.deepEqual(await toldAbout(member2, id), [], 'member2 put their own tag in, so whoever moves it tells them nothing (169)');
+  assert.deepEqual(await deliveryRecipients(id), [x!, y!, member].sort());
 });
 
 test('metadata is { document_id } only; title and body are the same as an unanchored notice; no document text is in the link', { skip }, async () => {

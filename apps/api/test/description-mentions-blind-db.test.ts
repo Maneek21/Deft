@@ -230,11 +230,11 @@ test('switch on: a comment with "@Sam" still alerts Sam once, on the comment sur
   assert.equal(await plainAlerts(taskId, f.samId, 'description'), 0);
 });
 
-test('switch on: a comment with part of a name still alerts by the old partial match', { skip: !enabled }, async () => {
+test('switch on: a comment with part of a name alerts nobody (169)', { skip: !enabled }, async () => {
   switchOn();
   const taskId = await newTask();
   await comment(taskId, 'ping @Sa');
-  assert.equal(await plainAlerts(taskId, f.samId, 'comment'), 1);
+  assert.equal(await plainAlerts(taskId, f.samId, 'comment'), 0);
 });
 
 test('switch on: each comment with "@Sam" alerts again, as before', { skip: !enabled }, async () => {
@@ -281,11 +281,11 @@ test('switch off: a description with "@Sam" alerts Sam once, on the description 
   assert.equal((await publishJobs(taskId)).length, 0, 'nothing native is queued with the switch off');
 });
 
-test('switch off: part of a name in a description still alerts by the old partial match', { skip: !enabled }, async () => {
+test('switch off: part of a name in a description alerts nobody (169)', { skip: !enabled }, async () => {
   switchOff();
   const taskId = await newTask();
   await patchTask(taskId, { description: '<p>@Sa, please</p>' });
-  assert.equal(await plainAlerts(taskId, f.samId, 'description'), 1);
+  assert.equal(await plainAlerts(taskId, f.samId, 'description'), 0);
 });
 
 test('switch off: every changed save alerts again; an unchanged save does not', { skip: !enabled }, async () => {
