@@ -3,7 +3,7 @@
 // Returns array of mentioned user IDs
 // Also handle @here and @all
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
-import { BROADCAST_HANDLES, parseBroadcast } from './broadcast-text.js';
+import { BROADCAST_HANDLES, mentionChipIds, parseBroadcast } from './broadcast-text.js';
 
 export function parseMentions(content: string): { userIds: string[]; here: boolean; all: boolean } {
   const userIds = new Set<string>();
@@ -15,19 +15,19 @@ export function parseMentions(content: string): { userIds: string[]; here: boole
   let here = false;
   let all = false;
 
-  const mentionRegex = /<@([^|>]+)\|[^>]+>/g;
+  // The name ends at the marker's first ">" and may hold more of them: only the id counts here.
+  const mentionRegex = /<@([^|<>]{1,256})\|/g;
   let match;
   while ((match = mentionRegex.exec(content)) !== null) {
+    const end = content.indexOf('>', mentionRegex.lastIndex);
+    if (end < 0) break;
     userIds.add(match[1]!);
+    mentionRegex.lastIndex = end + 1;
   }
 
   // TipTap thread composers can submit the mention node before the web
   // serializer converts it to the canonical <@id|name> marker.
-  const htmlMentionRegex = /<span\b[^>]*\bdata-mention-uuid=(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>/gi;
-  while ((match = htmlMentionRegex.exec(content)) !== null) {
-    const userId = match[1] ?? match[2] ?? match[3];
-    if (userId) userIds.add(userId);
-  }
+  for (const userId of mentionChipIds(content)) userIds.add(userId);
 
   for (const id of userIds) if (BROADCAST_HANDLES.includes(id.toLowerCase())) userIds.delete(id);
   ({ here, all } = parseBroadcast(content));
