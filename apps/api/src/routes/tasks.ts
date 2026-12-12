@@ -32,6 +32,8 @@ import { resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { resolveAttentionBySource } from '../lib/attention.js';
 import { toPlainText } from '../lib/plain-text.js';
+import { storedMessagePreview } from '../lib/preview-cut.js';
+import { emitVisibleNotification } from '../lib/notification-delivery.js';
 import {
   decodeTaskTableCursor,
   encodeTaskTableCursor,
@@ -310,8 +312,7 @@ async function dispatchMentionNotifications(params: {
 
   const taskRef = `${taskPrefix}-${taskNumber}`;
   const link = `/tasks?task=${taskRef}`;
-  const plain = toPlainText(content);
-  const snippet = plain.slice(0, 200);
+  const snippet = storedMessagePreview(content ?? '') || null;
 
   for (const userId of mentionedIds) {
     try {
@@ -330,7 +331,7 @@ async function dispatchMentionNotifications(params: {
         metadata: { task_id: taskId, surface },
       }, { channel: 'tasks', isMention: true });
       if (notification) {
-        emitToUser(notification.org_id, userId, 'notification:new', notification);
+        await emitVisibleNotification(notification);
       }
     } catch (err) {
       console.error('Failed to create mention notification:');
@@ -1530,12 +1531,12 @@ taskRoutes.post('/:id/comments', async (c) => {
           user_id: commentedTask.assignee_id,
           type: 'task_updated',
           title: `${userData?.name || 'Someone'} commented on ${taskId_str}`,
-          body: parsed.data.content.slice(0, 200),
+          body: storedMessagePreview(parsed.data.content) || null,
           link: `/tasks?task=${taskId_str}`,
           metadata: { task_id: taskId },
         }, { channel: 'tasks' });
         if (notification) {
-          emitToUser(notification.org_id, commentedTask.assignee_id, 'notification:new', notification);
+          await emitVisibleNotification(notification);
         }
       }
 

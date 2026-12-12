@@ -102,6 +102,7 @@ before(async () => {
   }
   app = new Hono()
     .route('/api/messages', (await import('../src/routes/messages.js')).messageRoutes)
+    .route('/api/tasks', (await import('../src/routes/tasks.js')).taskRoutes)
     .route('/api/notifications', (await import('../src/routes/notifications.js')).notificationRoutes)
     .route('/api/inbox', (await import('../src/routes/inbox.js')).inboxRoutes)
     .route('/api/attention', (await import('../src/routes/attention.js')).attentionRoutes);
@@ -111,7 +112,7 @@ before(async () => {
 after(async () => {
   if (seeded && client) {
     await client.query('DELETE FROM job_queue WHERE org_id=$1', [orgId]).catch(() => undefined);
-    for (const table of ['oauth_audit_events', 'attention_events', 'attention_items', 'notifications', 'agent_actions', 'agent_nudges', 'tasks', 'projects']) {
+    for (const table of ['oauth_audit_events', 'task_comments', 'task_activity', 'attention_events', 'attention_items', 'notifications', 'agent_actions', 'agent_nudges', 'tasks', 'projects']) {
       await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]).catch(() => undefined);
     }
     await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
@@ -244,6 +245,30 @@ test('every notice about a message shows what was typed, angle brackets included
       assert.equal(seen?.body, text === typed ? `zebra ${typed}` : `zebra ${'a'.repeat(193)}…`);
     });
   }
+});
+
+test('a notice about a task comment shows the comment as it reads, not its markup', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const project = randomUUID(), task = randomUUID();
+  await client!.query(`INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Comment notices','CMN',$3)`, [project, orgId, ids.alice]);
+  await client!.query(`INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by) VALUES($1,$2,$3,1,'A task','in_progress',$4,$4)`, [task, orgId, project, ids.alice]);
+  const comment = async (content: string) => {
+    const before = new Set((await client!.query(`SELECT id FROM notifications WHERE org_id=$1`, [orgId])).rows.map((row) => row.id));
+    const response = await call(ids.bob, 'POST', `/api/tasks/${task}/comments`, { content });
+    assert.equal(response.status, 201, response.text);
+    const { rows } = await client!.query(`SELECT id, title, body FROM notifications WHERE org_id=$1 AND user_id=$2 AND metadata->>'task_id'=$3`, [orgId, ids.alice, task]);
+    return rows.filter((row) => !before.has(row.id));
+  };
+  // 190 characters of formatting before the words: cut as markup, the notice used to say almost nothing.
+  const bold = '<strong></strong>'.repeat(11);
+  const [notice, ...more] = await comment(`<p>${bold}Try &lt;Button&gt; &amp; <em>tell me</em></p>`);
+  assert.equal(more.length, 0);
+  assert.equal(notice.title, 'bob commented on CMN-1');
+  assert.equal(htmlToText(notice.body), 'Try <Button> & tell me');
+  const [long] = await comment(`<p>${'b'.repeat(300)}</p>`);
+  assert.equal(htmlToText(long.body), `${'b'.repeat(199)}…`);
+  const mention = (await comment('<p>@alice see &lt;div&gt;</p>')).find((row) => row.title === 'bob mentioned you in a comment on CMN-1');
+  assert.equal(htmlToText(mention?.body ?? ''), '@alice see <div>');
 });
 
 test('link previews are not stored or announced for a message deleted while they were fetched', async (t) => {
