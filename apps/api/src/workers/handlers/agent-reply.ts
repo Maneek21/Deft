@@ -1233,7 +1233,8 @@ function hasApprovalQueuedClaim(text: string): boolean {
   return /\b(?:queued|ready|prepared|drafted|set up).{0,80}\b(?:approval|approve|card)\b/i.test(toPlainText(text));
 }
 
-const OTHER_WORK = /\b(?:channel|space|message|post|send|share|remind\w*|wiki|page|note|document|sheet|record|contact|event|meeting|calendar|status|which\s+(?:task|review))\b/i;
+const OTHER_WORK = /\b(?:channel|space|message|post|send|share|announcement|task update|remind\w*|wiki|page|note|document|sheet|record|contact|event|meeting|calendar|status|which\s+(?:task|review))\b/i;
+const PROJECT_REQUEST = /\b(?:(?:which|what)\s+(?:of\s+)?(?:(?:the|your|our)\s+)?|name\s+the\s+)projects?\b/i;
 
 /** Defty's AI words its own questions, so this goes by what they are about, not by set phrases. */
 function asksAboutNewTask(question: string, onlyTaskDrafted: boolean): boolean {
@@ -1243,9 +1244,20 @@ function asksAboutNewTask(question: string, onlyTaskDrafted: boolean): boolean {
   // A message waiting for its channel may not be in the draft yet. Look at
   // the question itself, excluding context before it and later steps.
   const ask = question.split(/(?<=[.!?])\s+/).find(sentence => sentence.endsWith('?')) ?? question;
-  const focus = ask.match(/\b(?:which|what|where)\b[^,;]*/i)?.[0]
-    .split(/\b(?:before|after|once|and (?:then|which|what|where))\b/i, 1)[0];
-  return !!focus && taskOrProject.test(focus) && !OTHER_WORK.test(focus);
+  const focus = ask.match(/\b(?:which|what|where|name)\b[^,;]*/i)?.[0]
+    .split(/\b(?:before|after|once|so|and (?:then|which|what|where))\b/i, 1)[0];
+  if (!focus || !taskOrProject.test(focus)) return false;
+
+  // "Which project should hold the task …" asks for a project regardless
+  // of the task title. Keep "project channel" and "should I post the task"
+  // intact so a missing posting destination still gets an answer.
+  if (PROJECT_REQUEST.test(focus)) {
+    const target = focus
+      .replace(/\btasks?\b(?!\s+(?:announcement|update|message|post)\b).*$/i, '')
+      .replace(/\bin (?:this|the|our|your) (?:space|channel)\b/i, '');
+    return !OTHER_WORK.test(target);
+  }
+  return !OTHER_WORK.test(focus.replace(/\btasks?\s+to\b.*$/i, ''));
 }
 
 /** Only replace short project questions when the run made no changes. */
@@ -1255,14 +1267,14 @@ function onlyAskedForProject(result: { text: string; executedActions: Array<{ ac
   const sentences = text.split(/(?<=[.!?])\s+/);
   const asksForProject = sentences.some((sentence, index) => {
     if (!sentence.endsWith('?')) return false;
-    if (/\bprojects?\b/i.test(sentence)) return true;
+    if (PROJECT_REQUEST.test(sentence) || /\b(?:create|make|start|set up) a (?:new )?project\b/i.test(sentence)) return true;
     // Resolve an implied destination or "create one" only when the preceding
     // sentence says a project is needed or missing, not in a project summary.
     const previous = sentences[index - 1] ?? '';
-    const needsProject = /(?:\bno|\bneeds? a|(?:not|n['’]t) find (?:any|a)) (?:active |available )?(?:projects\b|project(?=[.!?]|\s+(?:in|for|to)\b))/i;
+    const needsProject = /(?:\bno|\bneeds? a|(?:not|n['’]t) find (?:any|a)) (?:active |available |accessible )?(?:projects\b|project(?=[.!?]|\s+(?:in|for|to|here|yet|is available)\b))/i;
     return needsProject.test(previous) && (
       /\bwhere\b.*\b(?:go|belong|put)\b/i.test(sentence)
-      || /\b(?:(?:create|make|set up) (?:a new )?one|set one up)\b/i.test(sentence)
+      || /\b(?:(?:create|make|start|set up) (?:a new )?one|set one up)\b/i.test(sentence)
     );
   });
   return asksForProject && result.executedActions.every((action) =>

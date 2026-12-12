@@ -177,7 +177,13 @@ test('Defty never asks about a project there is none of, however its AI words it
 });
 
 test('Defty says it at once, not after first asking for another detail of the same task', skip, async () => {
-  const questions = ['What title should the task have?', 'Who should I assign the task to?', 'When is this task due?'];
+  const questions = [
+    'What title should the task have?',
+    'Who should I assign the task to?',
+    'When is this task due?',
+    'What should I call the task to send estimates?',
+    'Which project in this space should hold the task to share the designs?',
+  ];
   const answers: string[] = [];
   for (const clarification of questions) answers.push((await deftyAnswer(REQUEST, { draft: draft({ pendingActions: [TASK], clarification }) })).content);
   assert.deepEqual(answers, questions.map(() => NO_PROJECT));
@@ -259,6 +265,9 @@ test('in a request for a task and a message, a question about the task\'s projec
 test('a posting destination stays open even when the project task is named first or the draft is incomplete', skip, async () => {
   for (const clarification of [
     'Which project channel should I post the task update in?',
+    'Which project should I post the task update to?',
+    'Which project should receive the task announcement?',
+    'Where should the project task announcement go?',
     'For the project task, where should I post the message?',
     'For the project task, where should I send the update?',
     'Which channel should I post the project task update in?',
@@ -277,12 +286,26 @@ test('a task destination gets project guidance even with a message draft and dra
     'Which project should I use before I post the message?',
     'Where should the task go before I post the message?',
     'Which project should hold the task before I post the message?',
+    'Which project should hold the task from the message?',
+    'Which project should the task “Share designs” go in?',
+    'Can you name the project for the task before I post?',
   ]) {
     const reply = await deftyAnswer(TASK_AND_MESSAGE, {
       draft: draft({ pendingActions: [TASK, MESSAGE], clarification, warnings: ['I could not infer the due date.'] }),
     });
     assert.deepEqual([reply.content, reply.metadata.defty_pending, reply.metadata.pending_actions], [NO_PROJECT, undefined, undefined], clarification);
   }
+});
+
+test('after a channel answer, a project question about a task from the message closes the draft', skip, async () => {
+  const asked = await deftyAnswer(TASK_AND_MESSAGE, {
+    draft: draft({ pendingActions: [TASK, MESSAGE], clarification: 'Which channel should I use?' }),
+  });
+  const reply = await deftyAnswer('Use #general', {
+    dmId: asked.dmId,
+    draft: draft({ pendingActions: [TASK, MESSAGE], clarification: 'Which project should this task from the message go in?' }),
+  });
+  assert.deepEqual([reply.content, reply.metadata.defty_pending, reply.metadata.pending_actions], [NO_PROJECT, undefined, undefined]);
 });
 
 test('tasks from a discussion with nothing found or drafted get the same answer, one task or several', skip, async () => {
@@ -314,6 +337,9 @@ test('a discussion gets project guidance for an offer to create a missing projec
       'There are no available projects. Would you like me to set one up?',
       "I couldn't find any projects. Should I create one?",
       'I could not find any active projects. Shall I make one?',
+      'There is no active project yet. Shall I make one?',
+      'No project is available. Would you like me to create one?',
+      'You have no accessible projects. Should I start one?',
     ]) {
       const offer = await deftyAnswer(request, { text });
       assert.deepEqual([offer.content, offer.metadata.defty_pending, offer.metadata.pending_actions], [NO_PROJECT, undefined, undefined], text);
@@ -323,6 +349,9 @@ test('a discussion gets project guidance for an offer to create a missing projec
       'The project team agreed on new badges and a launch date. Want me to draft one for each?',
       'The project team agreed on new badges and a launch date. Should I create one for each?',
       "I couldn't find any project tasks. Should I create one?",
+      'No project owner was chosen. Should I create one?',
+      'The team reported no project delays. Shall I create one?',
+      'The badges are ready. Does the project still need a reviewer?',
     ]) {
       assert.equal((await deftyAnswer(request, { text: summary })).content, summary);
     }
