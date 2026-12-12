@@ -34,7 +34,9 @@ hand_over_to_node() {
   for uploads in /app/uploads/ /app/apps/api/uploads/; do
     [ -w "$uploads" ] || continue
     find "$uploads" ! -user node -exec chown -h node {} + 2>/dev/null || true
-    [ -z "$(su node -c 'find "$0" -type d ! -exec test -w {} ; -print' "$uploads" 2>/dev/null)" ] || return 1
+    # Pass the terminator to find, and distinguish a failed scan from an empty result.
+    blocked=$(su node -c "find '$uploads' -type d ! -exec test -w {} ';' -print" 2>/dev/null) || return 1
+    [ -z "$blocked" ] || return 1
   done
 }
 

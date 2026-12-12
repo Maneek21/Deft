@@ -30,6 +30,15 @@ function waitForExit(child, timeoutMs = 1_500) {
   });
 }
 
+async function writeEntrypoint(root) {
+  // Use paths relative to the fixture, even when the temp folder contains spaces.
+  // Git for Windows puts its own tools ahead of PATH, so set it inside the script.
+  const entrypoint = (await readFile(path.join(repoRoot, 'scripts', 'docker-entrypoint.sh'), 'utf8'))
+    .replaceAll('/app/', './')
+    .replace('set -eu\n', 'set -eu\nexport PATH="$PWD/bin:$PATH"\n');
+  await writeFile(path.join(root, 'docker-entrypoint.sh'), entrypoint, { mode: 0o755 });
+}
+
 async function createFixture({ api, web }) {
   const root = await mkdtemp(path.join(tmpdir(), 'deft-entrypoint-'));
   const bin = path.join(root, 'bin');
@@ -47,23 +56,18 @@ async function createFixture({ api, web }) {
     { mode: 0o755 },
   );
 
-  const entrypoint = (await readFile(path.join(repoRoot, 'scripts', 'docker-entrypoint.sh'), 'utf8'))
-    .replaceAll('/app/', `${toShellPath(root)}/`);
-  const entrypointPath = path.join(root, 'docker-entrypoint.sh');
-  await writeFile(entrypointPath, entrypoint, { mode: 0o755 });
+  await writeEntrypoint(root);
 
   return {
     root,
     start() {
-      return spawn(shell, [toShellPath(entrypointPath)], {
+      return spawn(shell, ['./docker-entrypoint.sh', 'servers'], {
+        cwd: root,
         env: {
           ...process.env,
-          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
           FAKE_API: toShellPath(path.join(root, 'api-fixture.sh')),
           FAKE_WEB: toShellPath(path.join(root, 'web-fixture.sh')),
           TERMINATION_MARKER: toShellPath(path.join(root, 'terminated')),
-          API_TERMINATION_MARKER: toShellPath(path.join(root, 'api-terminated')),
-          WEB_TERMINATION_MARKER: toShellPath(path.join(root, 'web-terminated')),
         },
         stdio: 'ignore',
       });
@@ -95,20 +99,6 @@ test('exits with the web failure when the API remains alive', async (t) => {
   assert.equal(await readFile(path.join(fixture.root, 'terminated'), 'utf8'), 'terminated\n');
 });
 
-test('forwards SIGTERM to both children before exiting', { skip: process.platform === 'win32' }, async (t) => {
-  const fixture = await createFixture({
-    api: '#!/bin/sh\ntrap \'echo terminated > "$API_TERMINATION_MARKER"; exit 0\' TERM\nwhile :; do sleep 0.1; done\n',
-    web: '#!/bin/sh\ntrap \'echo terminated > "$WEB_TERMINATION_MARKER"; exit 0\' TERM\nwhile :; do sleep 0.1; done\n',
-  });
-  t.after(async () => rm(fixture.root, { recursive: true, force: true }));
-
-  const entrypoint = fixture.start();
-  setTimeout(() => entrypoint.kill('SIGTERM'), 150);
-  assert.deepEqual(await waitForExit(entrypoint), { code: 0, signal: null });
-  assert.equal(await readFile(path.join(fixture.root, 'api-terminated'), 'utf8'), 'terminated\n');
-  assert.equal(await readFile(path.join(fixture.root, 'web-terminated'), 'utf8'), 'terminated\n');
-});
-
 test('the web server keeps idle connections open longer than the proxy in front of it', async () => {
   // Caddy keeps an idle upstream connection for 120 seconds; Node's default is 5.
   const entrypoint = await readFile(path.join(repoRoot, 'scripts', 'docker-entrypoint.sh'), 'utf8');
@@ -118,46 +108,63 @@ test('the web server keeps idle connections open longer than the proxy in front 
 
 // The container starts as root and hands over to `node`. These stand-ins record
 // each step; the Docker job in ci.yml checks the same start in the real image.
-async function createRootFixture({ suWorks = true, nodeCanWrite = true, runningAs = 0 } = {}) {
+async function createRootFixture({ suWorks = true, nodeCanWrite = true, probeFails = false, runningAs = 0 } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'deft-entrypoint-root-'));
   const bin = path.join(root, 'bin');
-  for (const dir of ['bin', 'uploads', 'apps/api/uploads', 'apps/web']) await mkdir(path.join(root, dir), { recursive: true });
+  for (const dir of ['bin', 'uploads', 'apps/api/uploads/older clips', 'apps/web']) await mkdir(path.join(root, dir), { recursive: true });
   const stub = (name, body) => writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   await stub('id', 'echo "${FAKE_UID:-$START_UID}"');
-  await stub('find', 'echo "find $1" >> "$STEPS"');
+  // Stub ownership changes, but let the shell parse the probe and find visit real directories.
+  await stub('find', [
+    'if [ "$FAKE_UID" != 1000 ]; then echo "find $1" >> "$STEPS"; exit 0; fi',
+    probeFails ? 'exit 1' : 'exec /usr/bin/find "$@"',
+  ].join('\n'));
+  await stub('test', nodeCanWrite ? 'exit 0' : '[ "$2" != "./apps/api/uploads/older clips" ]');
   await stub('node', [
     'user=$(id -u)',
     'case "$*" in',
-    '  *inject-public-env.mjs*) echo "inject as $user" >> "$STEPS" ;;',
-    '  *src/server.ts*) echo "api as $user" >> "$STEPS"; sleep 0.3; exit 7 ;;',
-    '  *) echo "web as $user" >> "$STEPS"; trap "exit 0" TERM; while :; do sleep 0.1; done ;;',
+    '  *inject-public-env.mjs*) echo "inject as $user" >> "$STEPS"; exit 0 ;;',
+    '  *src/server.ts*) server=api ;;',
+    '  *) server=web ;;',
     'esac',
+    'trap \'echo "$server stopped" >> "$STEPS"; exit 0\' TERM',
+    'echo "$server as $user" >> "$STEPS"',
+    'if [ "$server" = api ] && [ "$STOP_AFTER_START" != 1 ]; then sleep 0.3; exit 7; fi',
+    'for i in $(seq 1 80); do sleep 0.1; done; exit 99',
   ].join('\n'));
   // su <user> -c <command> [args] runs a check; su <user> <file> [args] runs the script.
   await stub('su', [
     '[ "$1" = node ] || exit 98',
     'shift',
     `${suWorks ? ':' : 'exit 1'}`,
-    `if [ "$1" = -c ]; then case "$2" in *test*) ${nodeCanWrite ? ':' : 'echo "$3clips"'} ;; esac; exit 0; fi`,
-    'echo "switch to node" >> "$STEPS"',
+    '[ "$1" = -c ] || echo "switch to node" >> "$STEPS"',
     'FAKE_UID=1000 exec sh "$@"',
   ].join('\n'));
-  const entrypointPath = path.join(root, 'docker-entrypoint.sh');
-  const entrypoint = (await readFile(path.join(repoRoot, 'scripts', 'docker-entrypoint.sh'), 'utf8')).replaceAll('/app/', `${toShellPath(root)}/`);
-  // Git for Windows puts its own tools ahead of PATH, so set it inside the script.
-  await writeFile(entrypointPath, entrypoint.replace('set -eu\n', () => `set -eu\nPATH="${toShellPath(bin)}:$PATH"\nexport PATH\n`), { mode: 0o755 });
+  await writeEntrypoint(root);
   const steps = path.join(root, 'steps');
   return {
     root,
-    async run() {
-      const child = spawn(shell, [toShellPath(entrypointPath)], {
-        env: { ...process.env, STEPS: toShellPath(steps), START_UID: String(runningAs) },
+    async run({ stopAfterStart = false } = {}) {
+      // Signal the same process that started as root, after both servers have installed traps.
+      const args = stopAfterStart ? ['-c', `
+        sh ./docker-entrypoint.sh &
+        pid=$!
+        until [ -f "$STEPS" ] && grep -q '^api as ' "$STEPS" && grep -q '^web as ' "$STEPS"; do
+          kill -0 "$pid" || exit 1
+          sleep 0.1
+        done
+        kill -TERM "$pid"
+        wait "$pid"
+      `] : ['./docker-entrypoint.sh'];
+      const child = spawn(shell, args, {
+        cwd: root,
+        env: { ...process.env, STEPS: toShellPath(steps), START_UID: String(runningAs), STOP_AFTER_START: stopAfterStart ? '1' : '0' },
         stdio: ['ignore', 'ignore', 'pipe'],
       });
       let stderr = '';
       child.stderr.on('data', (chunk) => { stderr += chunk; });
       const exit = await waitForExit(child, 15_000);
-      const recorded = (await readFile(steps, 'utf8')).trim().split('\n').map((line) => line.replaceAll(toShellPath(root), ''));
+      const recorded = (await readFile(steps, 'utf8')).trim().split('\n');
       return { exit, steps: recorded, stderr };
     },
   };
@@ -168,13 +175,23 @@ test('started as root, it prepares uploads and runs both servers as node', async
   t.after(async () => rm(fixture.root, { recursive: true, force: true }));
   const { exit, steps } = await fixture.run();
   assert.deepEqual(exit, { code: 7, signal: null });
-  assert.deepEqual(steps.slice(0, 4), ['inject as 0', 'find /uploads/', 'find /apps/api/uploads/', 'switch to node']);
-  assert.deepEqual(steps.slice(4).sort(), ['api as 1000', 'web as 1000']);
+  assert.deepEqual(steps.slice(0, 4), ['inject as 0', 'find ./uploads/', 'find ./apps/api/uploads/', 'switch to node']);
+  assert.deepEqual(steps.slice(4).sort(), ['api as 1000', 'web as 1000', 'web stopped']);
+});
+
+test('forwards SIGTERM to both children after switching to node and exits cleanly', async (t) => {
+  const fixture = await createRootFixture();
+  t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+  const { exit, steps } = await fixture.run({ stopAfterStart: true });
+  assert.deepEqual(exit, { code: 0, signal: null });
+  assert.deepEqual(steps.slice(4, 6).sort(), ['api as 1000', 'web as 1000']);
+  assert.deepEqual(steps.slice(6).sort(), ['api stopped', 'web stopped']);
 });
 
 for (const [name, options] of [
   ['the container may not change user', { suWorks: false }],
   ['node cannot write to a folder inside uploads', { nodeCanWrite: false }],
+  ['the uploads scan fails without printing a path', { probeFails: true }],
 ]) {
   test(`started as root, it keeps running as root and says why when ${name}`, async (t) => {
     const fixture = await createRootFixture(options);
@@ -191,6 +208,6 @@ test('started as another user, it changes no owner and no user', async (t) => {
   const fixture = await createRootFixture({ runningAs: 1234 });
   t.after(async () => rm(fixture.root, { recursive: true, force: true }));
   const { steps, stderr } = await fixture.run();
-  assert.deepEqual(steps.sort(), ['api as 1234', 'inject as 1234', 'web as 1234']);
+  assert.deepEqual(steps.sort(), ['api as 1234', 'inject as 1234', 'web as 1234', 'web stopped']);
   assert.equal(stderr, '');
 });
