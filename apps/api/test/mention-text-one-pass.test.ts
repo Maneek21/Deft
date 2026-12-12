@@ -48,9 +48,14 @@ const ORDINARY = [
 test('ordinary text gives the same mentions as before', () => {
   let found = 0;
   for (const text of texts(ORDINARY, 2_000)) {
-    const ids = earlierMentionIds(text);
-    assert.deepEqual(parseMentions(text).userIds.filter((id) => ids.includes(id) || !text.includes(`:${id}]]`)).sort(), ids.sort(), text);
-    found += ids.length;
+    const ids = new Set(earlierMentionIds(text));
+    // ORDINARY includes two native person forms alongside the legacy markers and chips.
+    if (process.env.DEFT_NATIVE_MENTIONS_ENABLED === 'true'
+      && (text.includes('[[deft:person:sam-1]]') || text.includes('data-deft-ref-kind="person" data-deft-ref-id="sam-1"'))) {
+      ids.add('sam-1');
+    }
+    assert.deepEqual(parseMentions(text).userIds.sort(), [...ids].sort(), text);
+    found += ids.size;
   }
   assert.ok(found > 500, 'the texts hold mentions');
 });
