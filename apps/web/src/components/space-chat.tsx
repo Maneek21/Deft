@@ -51,8 +51,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
-import { SpaceChatHeader, type NotifyLevel } from './space-chat-header';
-import { serialWrites } from '@/lib/serial-writes';
+import { SpaceChatHeader } from './space-chat-header';
+import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { Lightbox } from './lightbox';
@@ -572,10 +572,6 @@ function ApprovalContinuationControl({
   );
 }
 
-// Alert level changes save one at a time, in the order made, so the last choice is the one kept (#769). One queue for
-// the page, not per chat, so a chat that is left and opened again mid-save still waits its turn (review r10).
-const levelWrites = serialWrites();
-
 export function SpaceChat({
   spaceId,
   spaceName,
@@ -594,7 +590,7 @@ export function SpaceChat({
   const { user, org, sessionCacheScope } = useAuth();
   const router = useRouter();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
-  const { setThreadMessage, markSpaceRead, presence, spaces, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
+  const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
   const messageEventScopeRef = useRef(new ChatMessageEventScope());
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
@@ -646,36 +642,11 @@ export function SpaceChat({
   const [pinCount, setPinCount] = useState(0);
   const [quotedMessage, setQuotedMessage] = useState<{ userName: string; content: string } | null>(null);
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
-  const [isMuted, setIsMuted] = useState(false);
-  const [notifyLevel, setNotifyLevel] = useState<NotifyLevel>('all');
-  // What the server last confirmed for each space, the level and mute apart (as stored).
-  const confirmed = useRef(new Map<string, { level: NotifyLevel; muted: boolean }>());
-  const shownLevel = (id: string): NotifyLevel => { const saved = confirmed.current.get(id); return !saved ? 'all' : saved.muted ? 'nothing' : saved.level; };
-  // Saves still on their way, per space. While the space on screen has a save on its way, the picker keeps the choice
-  // made there (coming back to a space whose save is still on its way shows its confirmed level until the save
-  // settles). Once the last save for a space settles, saved or not, the picker of that space (if it is on screen)
-  // shows what the server confirmed: the last choice saved, or the level before the ones that failed (blind tester).
-  const saving = useRef(new Map<string, number>());
-  // Spaces saved since the queue was last idle. A space list read before one of their saves landed is older than it,
-  // so it does not replace what was confirmed (review r9, r10). When the queue goes idle the list is loaded again;
-  // that load makes any older load still on its way drop its answer (the layout's loadSpaces), so the hold can end.
-  const held = useRef(new Set<string>());
-  const spaceOnScreen = useRef(spaceId);
-  useEffect(() => { spaceOnScreen.current = spaceId; }, [spaceId]);
-  const queueLevelSave = (space: string, write: () => Promise<Response>, saved: () => void): Promise<Response> => {
-    saving.current.set(space, (saving.current.get(space) ?? 0) + 1);
-    held.current.add(space);
-    const result = levelWrites(write, () => { held.current.clear(); refreshSpaces(); });
-    void result
-      .then((response) => { if (response.ok) saved(); }, () => undefined)
-      .finally(() => {
-        const left = (saving.current.get(space) ?? 1) - 1;
-        if (left > 0) { saving.current.set(space, left); return; }
-        saving.current.delete(space);
-        if (spaceOnScreen.current === space) { const shown = shownLevel(space); setNotifyLevel(shown); setIsMuted(shown === 'nothing'); }
-      });
-    return result;
-  };
+  const levels = React.useMemo(() => notificationLevels ?? new NotificationLevels(), [notificationLevels]);
+  const currentSpace = spaces.find(space => space.id === spaceId);
+  const readLevel = () => levels.shown(spaceId, currentSpace);
+  const notifyLevel = React.useSyncExternalStore(levels.subscribe, readLevel, readLevel);
+  const isMuted = notifyLevel === 'nothing';
   // Mirror mute state to the slash-menu's chat-mute-toggle command so its
   // label + dispatched action match what the user actually expects.
   useEffect(() => { setCurrentSpaceMuted(isMuted); }, [isMuted]);
@@ -934,26 +905,6 @@ export function SpaceChat({
     setDocumentPickerOpen(false);
     setPostingPrompts({});
   }, [spaceId, setThreadMessage]);
-
-  // The space list is what the server confirmed when it was fetched; going to another space reads it, not reloads it.
-  useEffect(() => {
-    for (const s of spaces) {
-      if (held.current.has(s.id)) continue; // saved, or saving, since the queue was last idle: the list may be older
-      confirmed.current.set(s.id, { level: s.notification_level === 'mentions' || s.notification_level === 'nothing' ? s.notification_level : 'all', muted: !!s.is_muted });
-    }
-  }, [spaces]);
-
-  // Sync mute status from spaces list. A new list for the space on screen leaves the picker alone while a choice made
-  // here is still saving; the save shows its result when it settles.
-  const syncedSpace = useRef<string | null>(null);
-  useEffect(() => {
-    if (syncedSpace.current === spaceId && saving.current.has(spaceId)) return;
-    syncedSpace.current = spaceId;
-    const saved = confirmed.current.get(spaceId);
-    const level: NotifyLevel = !saved ? 'all' : saved.muted ? 'nothing' : saved.level;
-    setNotifyLevel(level);
-    setIsMuted(level === 'nothing');
-  }, [spaceId, spaces]);
 
   // Fetch member count for header; again when someone joins this space from Browse spaces, and when the members
   // panel adds or removes someone (rereadMemberCount). Every read is numbered: an answer shows only if no later read
@@ -1602,13 +1553,7 @@ export function SpaceChat({
             onMembers={() => setShowMembers(true)}
             notifyLevel={notifyLevel}
             onNotifyLevel={(level) => {
-              setNotifyLevel(level);
-              setIsMuted(level === 'nothing');
-              const space = spaceId;
-              // "nothing" mutes the channel (is_muted), as PATCH /mute does. What the picker shows once the save
-              // settles is queueLevelSave's: the saved level, or the one before if it could not be saved.
-              void queueLevelSave(space, () => api.patch(`/api/spaces/${space}/notification-level`, { level }),
-                () => { confirmed.current.set(space, { level, muted: level === 'nothing' }); })
+              void levels.save(spaceId, currentSpace, { level }, refreshSpaces)
                 .then((response) => { if (!response.ok) throw new Error('not saved'); })
                 .catch(() => { setCmdToast(`Couldn't change alerts for ${displayName}. Try again.`); });
             }}
@@ -2580,23 +2525,14 @@ export function SpaceChat({
               }
 
               case 'mute': {
-                // In the picker's queue, so a level save still in flight cannot land after it (#769).
-                // The picker follows once the queue for this space settles (queueLevelSave).
-                const space = spaceId;
-                const response = await queueLevelSave(space, () => api.patch(`/api/spaces/${space}/mute`, { muted: true }),
-                  () => { confirmed.current.set(space, { level: confirmed.current.get(space)?.level ?? 'all', muted: true }); });
+                const response = await levels.save(spaceId, currentSpace, { muted: true }, refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
                 setCmdToast(`#${spaceName} muted`);
                 break;
               }
 
               case 'unmute': {
-                const space = spaceId;
-                const response = await queueLevelSave(space, () => api.patch(`/api/spaces/${space}/mute`, { muted: false }), () => {
-                  // As the server does: unmuting keeps Mentions only, and a muted level goes back to all.
-                  const level = confirmed.current.get(space)?.level;
-                  confirmed.current.set(space, { level: !level || level === 'nothing' ? 'all' : level, muted: false });
-                });
+                const response = await levels.save(spaceId, currentSpace, { muted: false }, refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
                 setCmdToast(`#${spaceName} unmuted`);
                 break;

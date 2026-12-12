@@ -411,9 +411,10 @@ class ApiClient {
     });
   }
 
-  async patch(path: string, body?: unknown) {
+  async patch(path: string, body?: unknown, options?: { signal: AbortSignal }) {
     return this.fetch(path, {
       method: 'PATCH',
+      ...(options && { signal: options.signal }),
       body: body ? JSON.stringify(body) : undefined,
     });
   }
