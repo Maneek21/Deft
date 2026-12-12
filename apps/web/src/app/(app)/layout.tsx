@@ -563,9 +563,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       }
 
       if (!isNativeFormFieldTarget(e.target) && isPrintShortcut(e)) {
+        // Sheets share /d/ with documents, but only documents render the printable main area.
+        if (!document.querySelector('[data-print-main]')) return;
         e.preventDefault();
-        if (pathname.startsWith('/d/')) void printCurrentDocument();
-        else window.print();
+        void printCurrentDocument();
         return;
       }
 
