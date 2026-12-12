@@ -710,10 +710,9 @@ messageRoutes.post('/:spaceId', async (c) => {
             type: 'mention',
             title: `${userData?.name ?? 'Someone'}${REPLY_NOTIFICATION_TITLE_SUFFIX}`,
             body: noticeText,
-            link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(parsed.data.parent_id)}`,
-            // The body is the reply's text while the link opens the parent, so the
-            // reply is named here: the notification is hidden once the reply is
-            // deleted. The needs-you list keeps one entry per thread, as before.
+            link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(message!.id)}&thread=${encodeURIComponent(parsed.data.parent_id)}`,
+            // The notification is hidden once the reply it names is deleted. The
+            // needs-you list keeps one entry per thread.
             metadata: {
               message_id: message!.id,
               space_id: spaceId,

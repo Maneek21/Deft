@@ -2,7 +2,7 @@
  * Text that outlives its message, part two.
  *
  *   - "X replied to your message": the notification's body is the reply's
- *     text, but its link opens the parent. It now names the reply, so
+ *     text. It names the reply, so
  *     deleting the reply removes the text from the notification list, the
  *     inbox, the outside-agent inbox tool and the needs-you list. A row
  *     written before that names no reply and returns no reply text at all.
@@ -132,12 +132,12 @@ test('Alice posts, Bob replies "secret", Bob deletes the reply: the text is gone
   const parent = await post(ids.alice, S.room, 'Where shall we meet?');
   const reply = await post(ids.bob, S.room, 'CANARY-SECRET at the usual place', parent);
 
-  // The notification names the reply, although its link opens the parent.
+  // The notification names the reply, and opens it in its thread.
   const stored = await client!.query(`SELECT body, link, metadata FROM notifications WHERE org_id=$1 AND user_id=$2`, [orgId, ids.alice]);
   assert.equal(stored.rows.length, 1, JSON.stringify(stored.rows));
   assert.equal(stored.rows[0].metadata.message_id, reply);
   assert.equal(stored.rows[0].metadata.space_id, S.room);
-  assert.ok(stored.rows[0].link.includes(`message=${parent}`));
+  assert.equal(stored.rows[0].link, `/chat?space=${S.room}&message=${reply}&thread=${parent}`);
 
   const before = await places(ids.alice);
   for (const [place, text] of Object.entries(before)) assert.ok(text.includes('CANARY-SECRET'), `${place} should show the reply while it exists: ${text}`);
