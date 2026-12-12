@@ -16,3 +16,16 @@ export function deftyMessageCitation(input: {
     created_at: input.createdAt.toISOString(),
   };
 }
+
+function relativeTime(time: Date, reference: Date): string {
+  const minutes = Math.max(0, Math.floor((reference.getTime() - time.getTime()) / 60_000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
+  return `${Math.floor(minutes / 1440)}d ago`;
+}
+
+/** Keep message links in room context and search results labelled alike. */
+export function deftyMessageSourceLabel(author: string, time: Date, reference: Date): string {
+  return `${author}, ${relativeTime(time, reference)}`;
+}

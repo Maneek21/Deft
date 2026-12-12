@@ -5,7 +5,7 @@ import { messageAuthorForAgents } from './message-author-for-agents.js';
 import { toPlainText } from './plain-text.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { beforeDeftyMessage } from './defty-message-order.js';
-import { deftyMessageCitation, type DeftyMessageCitation } from './defty-message-source.js';
+import { deftyMessageCitation, deftyMessageSourceLabel, type DeftyMessageCitation } from './defty-message-source.js';
 import { projectVisibleToAudienceSql, tasksVisibleToAudience, type DeftyAudience } from './defty-audience.js';
 import { visibleProjectSql } from './project-visibility.js';
 
@@ -48,19 +48,11 @@ export type RoomContextWithSources = {
   withheld?: boolean;
 };
 
-function relativeTime(time: Date, reference: Date): string {
-  const minutes = Math.max(0, Math.floor((reference.getTime() - time.getTime()) / 60_000));
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m ago`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
-  return `${Math.floor(minutes / 1440)}d ago`;
-}
-
 function messageLine(message: ContextMessage, input: RoomContextPack): string {
-  const time = relativeTime(message.createdAt, input.triggerTime);
+  const label = deftyMessageSourceLabel(message.author, message.createdAt, input.triggerTime);
   const source = `/chat?space=${encodeURIComponent(input.spaceId)}&message=${encodeURIComponent(message.id)}`;
   const body = toPlainText(message.content).replace(/\s+/g, ' ').slice(0, MAX_BODY_CHARS);
-  return `- [${message.author}, ${time}](${source}) (${message.replyCount} replies): ${body}`;
+  return `- [${label}](${source}) (${message.replyCount} replies): ${body}`;
 }
 
 /** The returned text is workspace data: callers must place it in untrusted user context. */
