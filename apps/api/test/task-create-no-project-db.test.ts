@@ -184,6 +184,8 @@ test('asked for a task, Defty answers with that message and does not ask which p
   assert.equal(await deftyAnswer(request, {
     draft: draft({ pendingActions: [task], clarification: 'Which project should this task belong to?' }),
   }), NO_PROJECT, 'a question about the project');
+  assert.equal(await deftyAnswer('Create a task', { draft: draft({ clarification: 'What should this task accomplish? Give me a title or a concrete outcome.' }) }),
+    NO_PROJECT, 'a question about what the task is');
   assert.equal(await count('agent_actions'), 0);
 });
 
@@ -200,9 +202,13 @@ test('a request for more than the task still gets its other question, and can be
   const dmId = await deftyChat();
   const task = { action: 'create_task', params: { title: 'Order the new badges' } };
   const post = { action: 'post_message', params: { content: 'New badges are coming' } };
-  const which = 'Which channel, #team-ops or #team-web?';
-  assert.equal(await deftyAnswer('Create a task to order the new badges and post an update to the team channel',
-    { draft: draft({ pendingActions: [task, post], clarification: which }) }, dmId), which);
+  const request = 'Create a task to order the new badges and post the project update to the team channel';
+  // A message without a channel yet is not among the drafted actions.
+  const where = 'Which channel should I post it in?';
+  assert.equal(await deftyAnswer(request, { draft: draft({ pendingActions: [task], clarification: where }) }), where);
+  assert.equal(lastReply.defty_pending.question, where);
+  const which = 'Which channel should the project update go to, #team-ops or #team-web?';
+  assert.equal(await deftyAnswer(request, { draft: draft({ pendingActions: [task, post], clarification: which }) }, dmId), which);
   const understood = 'Understood. I will not queue or execute that change.';
   assert.equal(await deftyAnswer('Never mind, do not create any tasks', { draft: draft({ pendingActions: [task, post], clarification: understood }) }, dmId), understood);
 });
