@@ -1,0 +1,96 @@
+/**
+ * The calendar's days are the viewer's: the browser's time zone, else the
+ * person's own, else the workspace's. Defty reads "today" the same way.
+ *
+ * Run:
+ *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/calendar-viewer-day-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import { Hono } from 'hono';
+import pg from 'pg';
+import { executeToolCall } from '../src/lib/agent-context.js';
+import { closeDb } from '../src/lib/db.js';
+import { calendarRoutes } from '../src/routes/calendar.js';
+
+const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
+const org = randomUUID(), india = randomUUID(), unset = randomUUID(), project = randomUUID();
+const people = [india, unset];
+
+// 10 December 2037 in Kolkata is 9 Dec 18:30Z to 10 Dec 18:30Z; in Los Angeles
+// it is 10 Dec 08:00Z to 11 Dec 08:00Z.
+const EVENTS: Record<string, string> = {
+  'late on the 9th in both': '2037-12-09T18:29:00Z',
+  'early on the 10th in India': '2037-12-09T19:00:00Z',
+  'noon UTC on the 10th': '2037-12-10T12:00:00Z',
+  'the 11th in India, the 10th in LA': '2037-12-10T19:00:00Z',
+};
+
+before(async () => {
+  await c.connect();
+  await c.query(`INSERT INTO orgs(id,name,slug,timezone) VALUES($1,$1,$1,'America/Los_Angeles')`, [org]);
+  for (const [id, tz] of [[india, 'Asia/Kolkata'], [unset, 'UTC']] as const) {
+    await c.query(`INSERT INTO users(id,email,name,timezone) VALUES($1,$1||'@viewer-day.test',$1,$2)`, [id, tz]);
+    await c.query(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)`, [randomUUID(), org, id]);
+  }
+  await c.query(`INSERT INTO projects(id,org_id,name,prefix) VALUES($1,$2,$1,'VDAY')`, [project, org]);
+  for (const [n, person] of people.entries()) {
+    for (const [title, at] of Object.entries(EVENTS)) {
+      await c.query(`INSERT INTO events(id,org_id,user_id,source,event_type,external_id,title,timestamp,metadata)
+        VALUES($1,$2,$3,'native','calendar_event',$1,$4,$5,'{}'::jsonb)`, [randomUUID(), org, person, title, at.replace('Z', '')]);
+    }
+    for (const day of [9, 10, 11]) {
+      await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by,due_date)
+        VALUES($1,$2,$3,$4,$5,'todo',$6,$6,$7)`, [randomUUID(), org, project, n * 10 + day, `due ${day}`, person, `2037-12-${String(day).padStart(2, '0')}`]);
+    }
+  }
+});
+
+after(async () => {
+  for (const table of ['events', 'tasks', 'projects', 'org_members']) await c.query(`DELETE FROM ${table} WHERE org_id=$1`, [org]).catch(() => undefined);
+  await c.query('DELETE FROM orgs WHERE id=$1', [org]).catch(() => undefined);
+  await c.query('DELETE FROM users WHERE id=ANY($1)', [people]).catch(() => undefined);
+  await c.end();
+  await closeDb();
+});
+
+async function calendar(user: string, from: string, to: string, tz?: string) {
+  const app = new Hono();
+  app.use('*', async (ctx, next) => {
+    ctx.set('user' as never, { id: user, org_id: org, email: `${user}@viewer-day.test`, role: 'member', sid: 's' } as never);
+    await next();
+  });
+  app.route('/', calendarRoutes);
+  const res = await app.request(`/?${new URLSearchParams({ from, to, ...(tz ? { tz } : {}) })}`);
+  assert.equal(res.status, 200, await res.clone().text());
+  const body = await res.json() as { events: Array<{ title: string }>; tasks: Array<{ title: string }> };
+  return { events: body.events.map((row) => row.title).sort(), tasks: body.tasks.map((row) => row.title) };
+}
+const INDIA_10 = ['2037-12-09T18:30:00.000Z', '2037-12-10T18:29:59.999Z'] as const;
+const LA_10 = ['2037-12-10T08:00:00.000Z', '2037-12-11T07:59:59.999Z'] as const;
+const inIndia = { events: ['early on the 10th in India', 'noon UTC on the 10th'], tasks: ['due 10'] };
+const inLa = { events: ['noon UTC on the 10th', 'the 11th in India, the 10th in LA'], tasks: ['due 10'] };
+
+test('a person in India sees their own 10 December in a Los Angeles workspace', async () => {
+  assert.deepEqual(await calendar(india, ...INDIA_10), inIndia);
+});
+
+test('a person without a time zone sees the workspace\'s day', async () => {
+  assert.deepEqual(await calendar(unset, ...LA_10), inLa);
+});
+
+test('the browser\'s time zone comes first, and one that is not a time zone is ignored', async () => {
+  assert.deepEqual(await calendar(india, ...LA_10, 'America/Los_Angeles'), inLa);
+  assert.deepEqual(await calendar(unset, ...INDIA_10, 'Asia/Kolkata'), inIndia);
+  assert.deepEqual(await calendar(india, ...INDIA_10, 'Not/A_Zone'), inIndia);
+});
+
+test('Defty reads a day on the calendar as the asker\'s', async () => {
+  const day = async (user: string) => {
+    const { result } = await executeToolCall('check_calendar', { date: '2037-12-10' }, org, user);
+    return (result as Array<{ title: string }>).map((row) => row.title).sort();
+  };
+  assert.deepEqual(await day(india), inIndia.events);
+  assert.deepEqual(await day(unset), inLa.events);
+});

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { dueDateAsLocalDay, dueDateKey, dueDateMatches, dueDayOffset, formatDueDate } from './due-date';
 
 // The API sends a due date as midnight UTC of its calendar date.
@@ -73,4 +75,14 @@ test('the due filters count as the server does: this week is today through the n
     assert.equal(dueDateMatches(due('2026-12-09'), 'this_week', thursday), false, 'yesterday is not');
     assert.equal(dueDateMatches(null, 'today', thursday), false);
   });
+});
+
+test('every place that saves a due date sends the calendar date, never an instant', () => {
+  // Local midnight as an ISO instant is the day before east of UTC: a task
+  // dragged to 10 December in India was saved as 9 December.
+  const source = path.resolve(import.meta.dirname, '..');
+  const files = fs.readdirSync(source, { recursive: true, encoding: 'utf8' })
+    .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file));
+  const offenders = files.filter((file) => /due_date: [^,}]*toISOString\(\)/.test(fs.readFileSync(path.join(source, file), 'utf8')));
+  assert.deepEqual(offenders, []);
 });

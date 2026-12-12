@@ -32,13 +32,23 @@ test('isDueToday: task due at 23:00 UTC is due today in America/Los_Angeles (16:
   assert.equal(isDueToday(due, 'America/Los_Angeles', now), true);
 });
 
-test('isDueToday: task at 23:00 UTC on a day where LA is UTC-7 crossing forward (ahead-of-UTC tz)', () => {
-  // Asia/Kolkata is UTC+5:30, no DST. 23:00 UTC on Jul 15 = 04:30 IST on Jul 16.
-  const now = new Date('2025-07-16T10:00:00.000Z'); // 15:30 IST Jul 16
-  const due = new Date('2025-07-15T23:00:00.000Z'); // 04:30 IST Jul 16
-  assert.equal(isDueToday(due, 'Asia/Kolkata', now), true);
-  // Same instant is *not* today for a user in UTC (where it was Jul 15).
-  assert.equal(isDueToday(due, 'UTC', now), false);
+test('isDueToday: a due date is the stored UTC date, the same day for everyone', () => {
+  // Stored with a time (no writer does), 23:00 UTC on Jul 15 is still Jul 15 in
+  // Kolkata, though that instant is already 04:30 on Jul 16 there.
+  const due = new Date('2025-07-15T23:00:00.000Z');
+  const jul15 = new Date('2025-07-15T10:00:00.000Z'); // 15:30 IST Jul 15
+  const jul16 = new Date('2025-07-16T10:00:00.000Z'); // 15:30 IST Jul 16
+  assert.equal(isDueToday(due, 'Asia/Kolkata', jul15), true);
+  assert.equal(isDueToday(due, 'Asia/Kolkata', jul16), false);
+  assert.equal(isOverdue(due, 'Asia/Kolkata', jul16), true);
+});
+
+test('isOverdue: a task due today, stored at midnight UTC, is not overdue west of UTC', () => {
+  const due = new Date('2025-07-15T00:00:00.000Z'); // 17:00 PDT on Jul 14
+  assert.equal(isOverdue(due, 'America/Los_Angeles', new Date('2025-07-15T18:00:00.000Z')), false);
+  assert.equal(isDueToday(due, 'America/Los_Angeles', new Date('2025-07-15T18:00:00.000Z')), true);
+  assert.equal(isOverdue(due, 'America/Los_Angeles', new Date('2025-07-16T06:59:59.000Z')), false);
+  assert.equal(isOverdue(due, 'America/Los_Angeles', new Date('2025-07-16T07:00:00.000Z')), true);
 });
 
 test('isOverdue: task due at start of yesterday is overdue; due later today is not', () => {

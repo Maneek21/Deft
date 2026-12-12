@@ -199,6 +199,8 @@ test('link previews never use the calendar allowlist', async () => {
 
 test('the sync worker logs fixed events without feed metadata, and stores the humanised error', async () => {
   const sets: Array<Record<string, unknown>> = [];
+  // The sync reads its own subscription, held, before it writes (ics-sync.ts).
+  const selected = { from: () => selected, where: () => selected, for: () => Promise.resolve([{ id: 'sub-1' }]) };
   const chain = {
     set(value: Record<string, unknown>) { sets.push(value); return chain; },
     where() { return Promise.resolve(); },
@@ -206,9 +208,11 @@ test('the sync worker logs fixed events without feed metadata, and stores the hu
     onConflictDoUpdate() { return Promise.resolve(); },
   };
   const subRow = { id: 'sub-1', org_id: 'o', user_id: 'u', ics_url: 'http://cal.lan.test/dav/unlisted.ics?token=s3cret', label: null, sync_interval_min: 15 };
-  mock.module(new URL('../src/lib/db.ts', import.meta.url).href, {
-    namedExports: { db: { update: () => chain, insert: () => chain, execute: async () => ({ rows: [subRow] }) } },
-  });
+  const fakeDb = {
+    update: () => chain, insert: () => chain, select: () => selected, execute: async () => ({ rows: [subRow] }),
+    transaction: async (run: (tx: unknown) => unknown) => run(fakeDb),
+  };
+  mock.module(new URL('../src/lib/db.ts', import.meta.url).href, { namedExports: { db: fakeDb } });
   const { syncOne, handleIcsSync } = await import('../src/workers/handlers/ics-sync.js');
   const log = mock.method(console, 'log', () => {});
   const warn = mock.method(console, 'warn', () => {});
