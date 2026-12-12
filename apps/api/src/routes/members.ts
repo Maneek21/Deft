@@ -33,7 +33,7 @@ import { env } from '../lib/env.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
-import { evictActiveHuddleParticipants } from '../socket.js';
+import { connectedSessionIds, evictActiveHuddleParticipants } from '../socket.js';
 import { emitWebSessionRevocations } from '../lib/web-sessions.js';
 import { buySeatsUrlFor, getSeatStatus, reserveSeat, withSeatRetry, type SeatReservation } from '../lib/seat-limit.js';
 import { buildInviteUrl as buildSecretInviteUrl, buildRecoveryUrl as buildSecretRecoveryUrl } from '../lib/secret-links.js';
@@ -247,7 +247,11 @@ async function endWorkspaceAccess(
   // one departure seam (lib/drives.ts), shared with deleting an agent: it
   // freezes their personal drive, unless a removal handed it on already.
   documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId));
-  return sessions.map(session => session.id);
+  // A session revoked elsewhere may still have a connected tab awaiting
+  // disconnect. Include it while the lock still excludes new sign-ins.
+  const sessionIds = connectedSessionIds(orgId, memberId);
+  for (const session of sessions) sessionIds.add(session.id);
+  return [...sessionIds];
 }
 
 /** Runs one step after commit: false when it failed, which never stops the next. The caller logs fixed text. */
@@ -262,38 +266,32 @@ async function afterCommitStep(step: () => unknown): Promise<boolean> {
 
 /**
  * After commit: the live effects of a removal. Each step runs on its own, so
- * one that fails (a lookup, a huddle eviction) never skips another. Drive and
- * document access finish first (rule C3: the access generation moves and live
- * document connections re-check; a frozen or handed-on drive's documents are
- * refetched by their viewers, C4), then the handed-on drives (the new
- * holder's notice), then sessions, the closed room actions, and the huddle
- * eviction, which only applies if the person is still removed.
+ * one that fails never skips another. End the revoked sessions before any
+ * unrelated work. Session issuance takes the membership lock, so a session
+ * issued after a reactivation is outside this transaction's list.
  */
 async function afterWorkspaceAccessEnded(
   orgId: string, memberId: string, sessionIds: string[], closedActions: string[], documentLosses: PendingAccessLoss[] = [],
   handovers: DriveHandover[] = [],
 ) {
+  if (!(await afterCommitStep(() => evictActiveHuddleParticipants({
+    orgId, userId: memberId, reason: 'org_membership_revoked', sessionIds: new Set(sessionIds),
+  })))) {
+    console.error('[members] ending huddles after a removal failed');
+  }
+  if (!(await afterCommitStep(() => emitWebSessionRevocations(sessionIds)))) {
+    console.error('[members] revoking web sessions after a removal failed');
+  }
   if (!(await afterCommitStep(() => finishDriveLosses(documentLosses)))) {
     console.error('[members] finishing document access after a removal failed');
   }
   for (const handover of handovers) {
     if (!(await afterCommitStep(() => finishDriveHandover(handover)))) console.error('[members] finishing a personal drive handover failed');
   }
-  if (!(await afterCommitStep(() => emitWebSessionRevocations(sessionIds)))) {
-    console.error('[members] revoking web sessions after a removal failed');
-  }
   // DFX2: receipts and attention items of the actions closed in the removal.
   if (!(await afterCommitStep(() => finishLostRoomCancellations(orgId, closedActions)))) {
     console.error('[members] finishing closed room actions after a removal failed');
   }
-  const huddlesEnded = await afterCommitStep(async () => {
-    const [still] = await db.select({ is_active: orgMembers.is_active }).from(orgMembers)
-      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, memberId))).limit(1);
-    if (still && !still.is_active) {
-      await evictActiveHuddleParticipants({ orgId, userId: memberId, reason: 'org_membership_revoked' });
-    }
-  });
-  if (!huddlesEnded) console.error('[members] ending huddles after a removal failed');
 }
 
 type Reassigned = { replacement_user_id: string | null; primary_open_tasks: number; led_projects: number; led_teams: number };

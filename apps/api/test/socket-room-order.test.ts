@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as huddle from '../src/huddle-rooms.js';
-import { bumpRealtimeAccessGeneration, evictActiveHuddleParticipants, setupSocket, type SocketUser } from '../src/socket.js';
+import { bumpRealtimeAccessGeneration, connectedSessionIds, evictActiveHuddleParticipants, setupSocket, type SocketUser } from '../src/socket.js';
 
 const { io: connect } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
 const user: SocketUser = {
@@ -520,6 +520,75 @@ test('a verified join waiting behind a leave is discarded after a change here, e
     } finally {
       await run.close();
     }
+  }
+});
+
+test('workspace removal ends the captured sessions and leaves a restored membership alone', async () => {
+  const run = await page({});
+  const room = await call(run);
+  try {
+    const otherTab = await run.openTab(user.org_id);
+    const elsewhere = await run.openTab('another-org');
+    const sessionIds = connectedSessionIds(user.org_id, user.id);
+    assert.equal(sessionIds.size, 2);
+
+    // A new session after the membership was restored won the race with
+    // the old removal's post-commit handler.
+    const restored = await run.openTab(user.org_id);
+    await restored.timeout(5000).emitWithAck('space:join', 'one');
+    restored.emit('huddle:join', { huddle_id: room.id });
+    await until('the restored session joined the call', room.inCall);
+    assert.equal(await evictActiveHuddleParticipants({
+      orgId: user.org_id, userId: user.id, reason: 'org_membership_revoked', sessionIds,
+    }), 0);
+    await until('both old sessions ended', () => !run.client.connected && !otherTab.connected);
+    assert.equal(room.inCall(), true);
+    assert.equal(run.inRoom('one'), true);
+    assert.equal(elsewhere.connected, true);
+    assert.equal(restored.connected, true);
+    restored.close();
+    elsewhere.close();
+  } finally {
+    await run.close();
+    huddle.destroyRoom(room.id);
+  }
+});
+
+test('a pending call leave cannot delay space revocation or undo a later rejoin', async () => {
+  const run = await page({});
+  const room = await call(run);
+  const leaving = held();
+  try {
+    const otherTab = await run.openTab(user.org_id);
+    await run.client.timeout(5000).emitWithAck('space:join', 'one');
+    await otherTab.timeout(5000).emitWithAck('space:join', 'one');
+    await otherTab.timeout(5000).emitWithAck('space:join', 'two');
+    run.client.emit('huddle:join', { huddle_id: room.id });
+    await until('joined the call', room.inCall);
+
+    const socket = run.serverSocket();
+    const leave = socket.leave.bind(socket);
+    socket.leave = (name) => {
+      const result = leave(name);
+      return name === `huddle:${room.id}` ? leaving.promise : result;
+    };
+    const eviction = evictActiveHuddleParticipants({
+      orgId: user.org_id, userId: user.id, spaceId: 'one', reason: 'space_membership_revoked',
+    });
+    assert.equal(socket.nsp.adapter.rooms.has('space:one'), false, 'both tabs left before cleanup');
+    assert.equal(run.inRoom('two'), true);
+    assert.equal(room.inCall(), false);
+
+    // The next access check grants membership again.
+    await otherTab.timeout(5000).emitWithAck('space:join', 'one');
+    leaving.pass();
+    assert.equal(await eviction, 1);
+    assert.equal(run.inRoom('one'), true);
+    otherTab.close();
+  } finally {
+    leaving.pass();
+    await run.close();
+    huddle.destroyRoom(room.id);
   }
 });
 

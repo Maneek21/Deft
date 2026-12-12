@@ -61,6 +61,11 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
     return { removed, closedActions, documentLoss };
   });
+  // Drop live access as soon as the transaction returns. A later rejoin
+  // must not be evicted when the receipts or document work finishes.
+  if (removed.length) {
+    await evictActiveHuddleParticipants({ orgId, spaceId, userId, reason: 'space_membership_revoked' });
+  }
   // Receipts and attention items (never throws; the sweep repairs a failure).
   await finishLostRoomCancellations(orgId, closedActions);
   if (documentLoss) await finishAccessLoss(documentLoss.change, documentLoss.result);
@@ -770,13 +775,6 @@ spaceRoutes.delete('/:id/members/me', async (c) => {
 
     if (deleted.length === 0) return c.json(NOT_A_MEMBER, 403);
 
-    await evictActiveHuddleParticipants({
-      orgId: user.org_id,
-      spaceId,
-      userId: user.id,
-      reason: 'space_membership_revoked',
-    });
-
     return c.json({ success: true });
   } catch (err) {
     console.error('Failed to leave space:');
@@ -809,13 +807,6 @@ spaceRoutes.delete('/:id/members/:userId', async (c) => {
     if (deleted.length === 0) {
       return c.json({ error: 'User is not a member of this space', code: 'NOT_FOUND' }, 404);
     }
-
-    await evictActiveHuddleParticipants({
-      orgId: user.org_id,
-      spaceId,
-      userId,
-      reason: 'space_membership_revoked',
-    });
 
     return c.json({ success: true });
   } catch (err) {
@@ -860,9 +851,6 @@ spaceRoutes.delete('/:id', async (c) => {
       const change = { orgId: user.org_id, spaceId };
       return { closedActions, documentLoss: { change, result: await applyAccessLossInTx(tx, change) } };
     });
-    await finishLostRoomCancellations(user.org_id, closedActions);
-    await finishAccessLoss(documentLoss.change, documentLoss.result);
-
     await evictActiveHuddleParticipants({
       orgId: user.org_id,
       spaceId,
@@ -874,6 +862,9 @@ spaceRoutes.delete('/:id', async (c) => {
       const io = getIO();
       if (io) io.to(`org:${user.org_id}`).emit('space:deleted', { id: spaceId });
     } catch {}
+
+    await finishLostRoomCancellations(user.org_id, closedActions);
+    await finishAccessLoss(documentLoss.change, documentLoss.result);
 
     return c.json({ success: true });
   } catch (err) {

@@ -137,7 +137,13 @@ export type HuddleEvictionScope =
   | {
       orgId: string;
       userId: string;
-      reason: 'org_membership_revoked' | 'org_role_changed';
+      reason: 'org_membership_revoked';
+      sessionIds?: ReadonlySet<string>;
+    }
+  | {
+      orgId: string;
+      userId: string;
+      reason: 'org_role_changed';
     };
 
 export type RealtimeRevocationServer = {
@@ -146,6 +152,21 @@ export type RealtimeRevocationServer = {
     disconnectSockets(close?: boolean): void;
   };
 };
+
+function socketSessionId(socketId: string): string | undefined {
+  const socket = io?.sockets.sockets.get(socketId) as { user?: SocketUser } | undefined;
+  return socket?.user?.sid;
+}
+
+/** Snapshot only. The caller still holds the membership lock and may roll back. */
+export function connectedSessionIds(orgId: string, userId: string): Set<string> {
+  const ids = new Set<string>();
+  for (const socketId of io?.sockets.adapter.rooms.get(`org-user:${orgId}:${userId}`) ?? []) {
+    const sid = socketSessionId(socketId);
+    if (sid) ids.add(sid);
+  }
+  return ids;
+}
 
 /**
  * Remove realtime access after the durable membership/archive mutation has
@@ -168,6 +189,13 @@ export function revokeRealtimeAccess(
 
     if (scope.reason === 'space_archived') {
       server.in(`space:${scope.spaceId}`).socketsLeave(`space:${scope.spaceId}`);
+      return;
+    }
+
+    if (scope.reason === 'org_membership_revoked' && scope.sessionIds) {
+      // A restored member can already have a new session. Only end the
+      // sessions captured under the membership lock.
+      for (const id of scope.sessionIds) server.in(`web-session:${id}`).disconnectSockets(true);
       return;
     }
 
@@ -201,15 +229,22 @@ export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope):
       for (const targetUserId of targetUserIds) {
         const participantSocketId = huddle.getParticipantSocketId(roomId, targetUserId);
         if (!participantSocketId) continue;
+        if (scope.reason === 'org_membership_revoked' && scope.sessionIds) {
+          const sid = socketSessionId(participantSocketId);
+          if (sid && !scope.sessionIds.has(sid)) continue;
+        }
         const removed = huddle.removeParticipant(roomId, targetUserId, participantSocketId);
         if (!removed.removed) continue;
         evicted += 1;
 
-        const participantSocket = io?.sockets.sockets.get(participantSocketId);
+        // The in-process adapter leaves synchronously. Never yield between
+        // invalidating pending checks and removing the chat subscriptions.
+        const failedLeave = () => console.warn('Failed to remove revoked participant from socket room:');
         try {
-          await participantSocket?.leave(`huddle:${roomId}`);
-        } catch (error) {
-          console.warn('Failed to remove revoked participant from socket room:');
+          const leaving = io?.sockets.sockets.get(participantSocketId)?.leave(`huddle:${roomId}`);
+          if (leaving) void leaving.catch(failedLeave);
+        } catch {
+          failedLeave();
         }
 
         io?.to(participantSocketId).emit('huddle:ended', {
