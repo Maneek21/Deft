@@ -12,7 +12,7 @@ described under [AI data flow](#ai-data-flow).
 
 Each deployment supports one organisation. The first user to sign up becomes
 the workspace owner; everyone else joins through invite links generated from
-Settings -> Members. This one-workspace boundary is the supported v1 product
+Settings -> People. This one-workspace boundary is the supported v1 product
 contract, not a license restriction. AGPL-3.0-only permits network use under
 its terms, including the Corresponding Source obligation for modified versions.
 
@@ -29,7 +29,7 @@ Redis and BullMQ are not runtime dependencies. See the
 |---|---|
 | Docker Desktop or Docker Engine | A running Linux container engine and Compose v2 |
 | openssl | Used to generate secrets; ships with macOS, Linux, Git for Windows |
-| AI provider | Optional; configure later from Settings -> AI |
+| AI provider | Optional; configure later from Settings -> AI configuration |
 
 Start with 2 vCPU / 4 GB RAM for a small evaluation and measure resource use on
 your workload. This is a starting configuration, not a capacity guarantee.
@@ -41,7 +41,7 @@ Commands below use Bash; Windows users can use Git Bash with Docker Desktop.
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.147`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.168`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -55,7 +55,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.147` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.168` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -75,7 +75,7 @@ and surrounding whitespace, and preserves accepted key bytes exactly. Docker
 runs in production mode even on localhost. Set the image in `.env` (the tag has no leading `v`):
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.147
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.168
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -286,7 +286,7 @@ docker compose run --rm smoke
 The smoke test verifies API health, OAuth discovery metadata, dynamic client
 registration, MCP initialize, and the protected MCP auth challenge. To also
 exercise an authenticated MCP `tools/list` call, set `DEFT_MCP_BEARER_TOKEN` in
-`.env` to a personal MCP token from Settings -> MCP Access and rerun smoke.
+`.env` to a personal MCP token from Settings -> Personal AI connections and rerun smoke.
 
 ### 5. Open the app
 
@@ -385,10 +385,10 @@ For a full VPS, DNS, reverse proxy, and HTTPS runbook, see
 ## Invites And Password Recovery
 
 After the first account is created, direct signup is blocked. Add teammates from
-Settings -> Members. Deft generates one-time invite URLs; share them out of band.
+Settings -> People. Deft generates one-time invite URLs; share them out of band.
 
 Core self-hosted account recovery does not send email. This is separate from the independently installed Email App. Password recovery is admin-generated:
-owners/admins create recovery URLs from Settings -> Members and share them
+owners/admins create recovery URLs from Settings -> People and share them
 manually. Admins can make new admins (invite or promote someone who has never been
 an owner or admin), but only the owner can change, remove, re-invite or recover a
 person who is or was an owner or admin, a pending admin invite included. The same
@@ -417,7 +417,7 @@ Defty is seeded by `docker compose run --rm init`. It becomes active once a
 usable AI provider is configured. Without a provider, Defty and AI features stay
 off while chat, tasks, notes, calendar, wiki, and the dashboard continue to work.
 
-Human employees can connect personal AI clients through Settings -> MCP Access.
+Human employees can connect personal AI clients through Settings -> Personal AI connections.
 Create a personal token, choose read-only or write-enabled scopes, and paste the
 generated streamable HTTP MCP config into Claude Desktop, Claude Code, ChatGPT
 MCP clients, or any compatible MCP runtime. Personal tokens act as the user who
@@ -448,12 +448,12 @@ https://your-domain.com/.well-known/oauth-authorization-server
 ```
 
 For clients that support HTTP MCP but do not complete OAuth, create a personal
-token in Settings -> MCP Access and use it as a bearer token.
+token in Settings -> Personal AI connections and use it as a bearer token.
 
 | Client | Status | Recommended setup |
 |---|---|---|
 | Claude Code | Verified with Deft remote HTTP MCP. Runtime tool use still depends on the user's Claude Code subscription/API access. | `claude mcp add --transport http deft https://your-domain.com/api/mcp/v1`, then authenticate if the client asks. |
-| Codex CLI / IDE | Codex documents streamable HTTP MCP with bearer-token and OAuth support. | Add Deft as a streamable HTTP MCP server in Codex config. Use OAuth when available, or a personal bearer token from Settings -> MCP Access. |
+| Codex CLI / IDE | Codex documents streamable HTTP MCP with bearer-token and OAuth support. | Add Deft as a streamable HTTP MCP server in Codex config. Use OAuth when available, or a personal bearer token from Settings -> Personal AI connections. |
 | ChatGPT main app | Account gated. Developer Mode/custom MCP apps are not visible in every plan or workspace. | In an eligible ChatGPT workspace, create a custom app/connector that points at the Deft MCP endpoint and follows the OAuth flow. |
 | Claude Desktop / Claude web | Support varies by surface and release channel. | Prefer OAuth when the client offers it; otherwise use a personal bearer token if HTTP MCP headers are supported. |
 | Generic MCP runtime | Compatible when it supports streamable HTTP plus OAuth or bearer headers. | Point the runtime at `/api/mcp/v1` and grant only the scopes needed for that workflow. |
@@ -473,7 +473,7 @@ Bring-your-own-agent employees connect through MCP:
 POST https://your-domain.com/api/mcp/v1
 ```
 
-Create an agent employee from Settings -> Agent Employees, copy the bearer token,
+Create an agent employee from Settings -> Agent employees, copy the bearer token,
 and paste the generated MCP config into your runtime. Agent employee tokens act
 as that employee and are governed by the employee's trust level, approval rules,
 health status, and MCP audit log. Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. The unhealthy (circuit breaker) state also applies.
