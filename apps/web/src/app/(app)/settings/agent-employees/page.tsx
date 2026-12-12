@@ -420,7 +420,16 @@ export default function AgentEmployeesPage() {
               {/* Controls stay aligned on desktop and wrap below the identity on mobile.
                   An agent that is or was an owner or admin is the owner's to pause or delete. */}
               {canManageAgent(emp.management) ? (
-              <div className="ml-11 flex flex-shrink-0 items-center gap-3 md:ml-0">
+              <div className="ml-11 flex flex-shrink-0 flex-wrap items-center gap-3 md:ml-0">
+                {emp.unhealthy && emp.management?.can_manage !== false && (
+                  <Link
+                    href={`/settings/agent-employees/${emp.id}/heartbeats`}
+                    aria-label={`Recovery options for ${emp.name}`}
+                    className="deft-pill"
+                  >
+                    Recovery options
+                  </Link>
+                )}
                 {/* Toggle switch */}
                 <button
                   onClick={(e) => { e.stopPropagation(); handleToggleActive(emp); }}
