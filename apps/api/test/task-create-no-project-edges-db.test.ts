@@ -243,6 +243,7 @@ test('in a request for a task and a message, a question about the task\'s projec
   for (const question of [
     'Which project should I put the task in before I post the message?',
     'Which project should the task go in, and which channel should I post the message to?',
+    'Which project should the task go in and which channel should I post in?',
     "Which project should the task go in? I'll post the message once that's set.",
     'Which project should the task go in before I post in the channel?',
   ]) {
@@ -252,6 +253,35 @@ test('in a request for a task and a message, a question about the task\'s projec
   for (const question of ['Where should I post the project task update?', 'In which channel should I post the message about the project task?']) {
     const reply = await deftyAnswer(TASK_AND_MESSAGE, { draft: draft({ pendingActions: [TASK, MESSAGE], clarification: question }) });
     assert.deepEqual([reply.content, reply.metadata.defty_pending?.request_text], [question, TASK_AND_MESSAGE], question);
+  }
+});
+
+test('a posting destination stays open even when the project task is named first or the draft is incomplete', skip, async () => {
+  for (const clarification of [
+    'Which project channel should I post the task update in?',
+    'For the project task, where should I post the message?',
+    'For the project task, where should I send the update?',
+    'Which channel should I post the project task update in?',
+  ]) {
+    for (const pendingActions of [[TASK, MESSAGE], [TASK], []]) {
+      const reply = await deftyAnswer(TASK_AND_MESSAGE, { draft: draft({ pendingActions, clarification }) });
+      const pending = reply.metadata.defty_pending;
+      assert.deepEqual([reply.content, pending?.question, pending?.request_text], [clarification, clarification, TASK_AND_MESSAGE]);
+      assert.deepEqual(pending.draft.actions.map((action: Drafted) => action.action), pendingActions.map(action => action.action));
+    }
+  }
+});
+
+test('a task destination gets project guidance even with a message draft and drafting notes', skip, async () => {
+  for (const clarification of [
+    'Which project should I use before I post the message?',
+    'Where should the task go before I post the message?',
+    'Which project should hold the task before I post the message?',
+  ]) {
+    const reply = await deftyAnswer(TASK_AND_MESSAGE, {
+      draft: draft({ pendingActions: [TASK, MESSAGE], clarification, warnings: ['I could not infer the due date.'] }),
+    });
+    assert.deepEqual([reply.content, reply.metadata.defty_pending, reply.metadata.pending_actions], [NO_PROJECT, undefined, undefined], clarification);
   }
 });
 
@@ -273,6 +303,8 @@ test('a summary of tasks from a discussion that mentions a project is kept, and 
   }
   const asked = await deftyAnswer('Create tasks from this discussion', { text: 'The team agreed on new badges and a launch date. Which project should the tasks go in?' });
   assert.deepEqual([asked.content, asked.metadata.defty_pending], [NO_PROJECT, undefined]);
+  const destination = await deftyAnswer('Create a task from this discussion', { text: 'I need a project for this task. Where should it go?' });
+  assert.deepEqual([destination.content, destination.metadata.defty_pending], [NO_PROJECT, undefined]);
 });
 
 test('a discussion gets project guidance for an offer to create a missing project but keeps offers to draft tasks', skip, async () => {
@@ -280,6 +312,8 @@ test('a discussion gets project guidance for an offer to create a missing projec
     for (const text of [
       'There are no active projects in this workspace. Should I create one for this task?',
       'There are no available projects. Would you like me to set one up?',
+      "I couldn't find any projects. Should I create one?",
+      'I could not find any active projects. Shall I make one?',
     ]) {
       const offer = await deftyAnswer(request, { text });
       assert.deepEqual([offer.content, offer.metadata.defty_pending, offer.metadata.pending_actions], [NO_PROJECT, undefined, undefined], text);
@@ -288,6 +322,7 @@ test('a discussion gets project guidance for an offer to create a missing projec
     for (const summary of [
       'The project team agreed on new badges and a launch date. Want me to draft one for each?',
       'The project team agreed on new badges and a launch date. Should I create one for each?',
+      "I couldn't find any project tasks. Should I create one?",
     ]) {
       assert.equal((await deftyAnswer(request, { text: summary })).content, summary);
     }

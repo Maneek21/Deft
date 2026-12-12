@@ -1233,25 +1233,19 @@ function hasApprovalQueuedClaim(text: string): boolean {
   return /\b(?:queued|ready|prepared|drafted|set up).{0,80}\b(?:approval|approve|card)\b/i.test(toPlainText(text));
 }
 
-const OTHER_WORK = /\b(?:channel|message|post|remind\w*|wiki|page|note|document|sheet|record|contact|event|meeting|calendar|status|which\s+(?:task|review))\b/i;
+const OTHER_WORK = /\b(?:channel|space|message|post|send|share|remind\w*|wiki|page|note|document|sheet|record|contact|event|meeting|calendar|status|which\s+(?:task|review))\b/i;
 
 /** Defty's AI words its own questions, so this goes by what they are about, not by set phrases. */
-function asksAboutNewTask(question: string, onlyTaskDrafted: boolean, otherWorkDrafted: boolean): boolean {
-  const project = /\bprojects?\b/i.test(question);
-  const task = /\btasks?\b/i.test(question);
-  const otherWork = OTHER_WORK.test(question);
-  // A question about the other part of the same request may still name the task.
-  if (project && task) return !(otherWorkDrafted && otherWork) || asksForProjectFirst(question);
-  if (otherWork) return false;
-  return project || task || (onlyTaskDrafted && question.includes('?'));
-}
+function asksAboutNewTask(question: string, onlyTaskDrafted: boolean): boolean {
+  const taskOrProject = /\b(?:projects?|tasks?)\b/i;
+  if (!OTHER_WORK.test(question)) return taskOrProject.test(question) || (onlyTaskDrafted && question.includes('?'));
 
-/** What the question asks for ("which project", "which channel"), else what it names first. */
-function asksForProjectFirst(question: string): boolean {
-  const askedFor = [...question.matchAll(/\b(?:which|what)\s+(?:of\s+)?(?:(?:the|your|our)\s+)?(\w+)/gi)].map((match) => match[1]!);
-  if (askedFor.some((word) => /^projects?$/i.test(word))) return true;
-  if (askedFor.some((word) => OTHER_WORK.test(word))) return false;
-  return question.search(/\b(?:projects?|tasks?)\b/i) < question.search(OTHER_WORK);
+  // A message waiting for its channel may not be in the draft yet. Look at
+  // the question itself, excluding context before it and later steps.
+  const ask = question.split(/(?<=[.!?])\s+/).find(sentence => sentence.endsWith('?')) ?? question;
+  const focus = ask.match(/\b(?:which|what|where)\b[^,;]*/i)?.[0]
+    .split(/\b(?:before|after|once|and (?:then|which|what|where))\b/i, 1)[0];
+  return !!focus && taskOrProject.test(focus) && !OTHER_WORK.test(focus);
 }
 
 /** Only replace short project questions when the run made no changes. */
@@ -1262,9 +1256,14 @@ function onlyAskedForProject(result: { text: string; executedActions: Array<{ ac
   const asksForProject = sentences.some((sentence, index) => {
     if (!sentence.endsWith('?')) return false;
     if (/\bprojects?\b/i.test(sentence)) return true;
-    // "Create one?" can refer to a missing project or to a task in a summary.
-    return /\bno (?:active |available )?projects?\b/i.test(sentences[index - 1] ?? '')
-      && /\b(?:(?:create|make|set up) (?:a new )?one|set one up)\b/i.test(sentence);
+    // Resolve an implied destination or "create one" only when the preceding
+    // sentence says a project is needed or missing, not in a project summary.
+    const previous = sentences[index - 1] ?? '';
+    const needsProject = /(?:\bno|\bneeds? a|(?:not|n['’]t) find (?:any|a)) (?:active |available )?(?:projects\b|project(?=[.!?]|\s+(?:in|for|to)\b))/i;
+    return needsProject.test(previous) && (
+      /\bwhere\b.*\b(?:go|belong|put)\b/i.test(sentence)
+      || /\b(?:(?:create|make|set up) (?:a new )?one|set one up)\b/i.test(sentence)
+    );
   });
   return asksForProject && result.executedActions.every((action) =>
     /^(?:(?:list|get|read|search|find)_\w+|recall|wiki_(?:read|search))$/.test(String(action.action)));
@@ -1290,8 +1289,7 @@ async function orNoProjectForTask(
     ? drafted.some((action) => action.action === 'create_task')
     : wantsDiscussionTask || hasExplicitCreateTaskIntent(request);
   const onlyTaskDrafted = drafted.length > 0 && drafted.every((action) => action.action === 'create_task');
-  const otherWorkDrafted = drafted.some((action) => action.action !== 'create_task');
-  return (wantsTask && asksAboutNewTask(question, onlyTaskDrafted, otherWorkDrafted) ? await noProjectForTask(orgId, userId) : null) ?? question;
+  return (wantsTask && asksAboutNewTask(question, onlyTaskDrafted) ? await noProjectForTask(orgId, userId) : null) ?? question;
 }
 
 function buildWriteIntentClarification(content: string, replyText: string): string {
@@ -2415,9 +2413,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       // A task from a discussion keeps its own reply, apart from this one answer.
       if (!wantsDiscussionTask || isNoProjectAnswer(answer)) writeIntentClarificationMessage = answer;
     }
-    // Notes from drafting a request for nothing but tasks don't matter either, when only a question was drafted.
+    // Unfinished drafts aren't proposals. Only actual targets can have
+    // another failure that needs to be shown alongside the project problem.
     const noProjectOverNotes = pendingActions.length === 0 && isNoProjectAnswer(writeIntentClarificationMessage)
-      && [...rawPendingActions, ...(compiledActionDraft?.pendingActions ?? [])].every((action: any) => action.action === 'create_task');
+      && rawPendingActions.every((action: any) => action.action === 'create_task');
     const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
       ? normalizeApprovalSurfaceCopy([
         `I drafted ${fallbackReferentialStatusUpdates.length} task status update${fallbackReferentialStatusUpdates.length === 1 ? '' : 's'} for approval:`,
