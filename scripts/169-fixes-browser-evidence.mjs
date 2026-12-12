@@ -178,6 +178,11 @@ async function askDefty(page, spaceId, question, expected) {
     return found > count;
   }, { text: expected, count: before }, { timeout: 60_000 });
 }
+/** Defty's whole last message, so that nothing added around the answer goes unseen. */
+async function checkWholeAnswer(page, what, expected) {
+  const shown = (await page.locator('.message-content').last().innerText()).replace(/\s+/g, ' ').trim();
+  check(what, shown === expected, shown);
+}
 async function openAiSettings(page) {
   await page.goto(`${base}/settings/ai`, { waitUntil: 'domcontentloaded' });
   return page.locator('div.p-4.rounded-lg').filter({ has: page.locator('p', { hasText: /^OpenAI$/ }) }).first();
@@ -301,7 +306,7 @@ async function workspacesPart() {
     await caption(page, 'Nobody is asked to approve a task that cannot be created');
     await shot(page, 'inbox-empty-desktop-light');
     await askDefty(page, harbor.deftyDmId, 'Create a task to order the new badges', NO_PROJECT);
-    check('Defty gives the same answer in chat', true, NO_PROJECT);
+    await checkWholeAnswer(page, 'Defty gives the same answer in chat, and nothing else', NO_PROJECT);
     await caption(page, 'Defty gives the same answer');
     await shot(page, 'defty-no-project-desktop-light');
     await inboxIsEmpty(page, 'After Defty was asked');
@@ -310,6 +315,7 @@ async function workspacesPart() {
     await journey(`still-no-project-${name}`, { video: false, viewport, theme }, async (page) => {
       await signIn(page, harbor.owner, harbor.password);
       await askDefty(page, harbor.deftyDmId, 'Create a task to order the new badges', NO_PROJECT);
+      await checkWholeAnswer(page, `${name}: Defty gives that answer and nothing else`, NO_PROJECT);
       if (viewport === PHONE) await noSidewaysScroll(page, name);
       await shot(page, `defty-no-project-${name}`);
     });
