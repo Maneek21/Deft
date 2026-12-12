@@ -1,0 +1,152 @@
+name: 169 Fixes Evidence
+# Photo and video evidence for PRs #900, #901 and #902, all merged together
+# here: an AI key is checked when it is saved and named when it is refused; a
+# task is proposed only when there is a project to put it in; the People page
+# of a workspace that has just started shows its seats. Made-up workspaces
+# and made-up keys only, on GitHub Actions only. No real model runs.
+on:
+  pull_request:
+    branches: [apps/169-fix-a]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fixes-169-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_169_workspaces_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # CI-only values, used by nothing else.
+      JWT_SECRET: fixes-169-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: fixes-169-evidence-ci-only-refresh
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+      WORKSPACES_DB: postgres://postgres:postgres@localhost:5432/deft_169_workspaces_evidence_test
+      SEATS_DB: postgres://postgres:postgres@localhost:5432/deft_169_seats_evidence_test
+      EVIDENCE_WORKSPACE_ID: workspace-169-evidence
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the evidence goes
+        run: |
+          echo "EVIDENCE_DIR=$RUNNER_TEMP/apps-evidence" >> "$GITHUB_ENV"
+          echo "EVIDENCE_AI_MODE_FILE=$RUNNER_TEMP/ai-mode.txt" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/apps-evidence"
+      - name: Fresh schemas and made-up workspaces
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" createdb -U postgres deft_169_seats_evidence_test
+          DATABASE_URL="$WORKSPACES_DB" DEFT_TEST_DATABASE_URL="$WORKSPACES_DB" pnpm db:push-full
+          DATABASE_URL="$WORKSPACES_DB" DEFT_TEST_DATABASE_URL="$WORKSPACES_DB" EVIDENCE_SEED=workspaces \
+            EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/workspaces.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-169-fixes-evidence.ts
+          DATABASE_URL="$SEATS_DB" DEFT_TEST_DATABASE_URL="$SEATS_DB" pnpm db:push-full
+          DATABASE_URL="$SEATS_DB" DEFT_TEST_DATABASE_URL="$SEATS_DB" EVIDENCE_SEED=seats \
+            EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/seats.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-169-fixes-evidence.ts
+      - name: Start the web app and compile its pages
+        run: |
+          set -euo pipefail
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$EVIDENCE_DIR/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            curl -fsS http://localhost:4010/login >/dev/null 2>&1 && break
+            sleep 1
+          done
+          for page in login setup-ai dashboard chat tasks inbox settings/ai settings/members; do
+            curl -sS -o /dev/null -w "$page %{http_code} %{time_total}s\n" --max-time 120 "http://localhost:4010/$page"
+          done
+      - name: AI keys and tasks without a project (PRs 902 and 900)
+        run: |
+          set -euo pipefail
+          echo real > "$EVIDENCE_AI_MODE_FILE"
+          DATABASE_URL="$WORKSPACES_DB" DEFT_TEST_DATABASE_URL="$WORKSPACES_DB" \
+            NODE_OPTIONS="--import=file://$GITHUB_WORKSPACE/scripts/evidence-ai-provider.mjs" \
+            pnpm --filter @deft/api exec tsx src/server.ts > "$EVIDENCE_DIR/api-workspaces.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            curl -fsS http://localhost:4011/health >/dev/null 2>&1 && break
+            sleep 1
+          done
+          EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/workspaces.json" node scripts/169-fixes-browser-evidence.mjs workspaces
+      - name: Seats on a workspace that has just started (PR 901)
+        if: always()
+        run: |
+          set -euo pipefail
+          pkill -TERM -f "src/server.ts" || true
+          for attempt in $(seq 1 30); do
+            curl -fsS http://localhost:4011/health >/dev/null 2>&1 || break
+            sleep 1
+          done
+          export SEAT_CERT_FILE="$RUNNER_TEMP/seat-cert.pem" SEAT_KEY_FILE="$RUNNER_TEMP/seat-key.pem"
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$SEAT_KEY_FILE" -out "$SEAT_CERT_FILE" -days 1 \
+            -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" 2>/dev/null
+          DEFT_SEAT_PUBLIC_KEYS="$(node -p "JSON.parse(require('node:fs').readFileSync('apps/api/test/fixtures/seat-statement-v1.json','utf8')).keys.signing.public_key")"
+          export DEFT_SEAT_PUBLIC_KEYS
+          DATABASE_URL="$SEATS_DB" DEFT_TEST_DATABASE_URL="$SEATS_DB" \
+            DEFT_HOSTED=true DEFT_CELL_ID="$EVIDENCE_WORKSPACE_ID" \
+            DEFT_SEAT_STATEMENT_URL=https://127.0.0.1:4019/v1/seat-statement DEFT_SEAT_FETCH_TOKEN=ci-only-made-up-token \
+            NODE_EXTRA_CA_CERTS="$SEAT_CERT_FILE" \
+            pnpm --filter @deft/api exec tsx src/server.ts > "$EVIDENCE_DIR/api-seats.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            curl -fsS http://localhost:4011/health >/dev/null 2>&1 && break
+            sleep 1
+          done
+          sleep 3
+          EVIDENCE_API_LOG="$EVIDENCE_DIR/api-seats.log" EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/seats.json" node scripts/169-fixes-browser-evidence.mjs seats
+      - name: No log carries a key
+        if: always()
+        run: |
+          ! grep -nE "sk-made-up-key-for-this-run" "$EVIDENCE_DIR"/*.log
+      - name: Each video is 30 to 60 seconds and under 10 MB
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf "$EVIDENCE_DIR/videos/raw"
+          ls -la "$EVIDENCE_DIR" "$EVIDENCE_DIR/videos"
+          command -v ffprobe >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+          fail=0
+          count=0
+          for video in "$EVIDENCE_DIR"/videos/*.webm; do
+            count=$((count + 1))
+            bytes=$(stat -c %s "$video")
+            seconds=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 "$video" | tail -n 1 | cut -d, -f1)
+            echo "$(basename "$video"): ${seconds} s, ${bytes} bytes"
+            awk -v s="$seconds" 'BEGIN { exit !(s >= 30 && s <= 62) }' || { echo "::error::$(basename "$video") is not 30 to 60 seconds long"; fail=1; }
+            [ "$bytes" -lt 10485760 ] || { echo "::error::$(basename "$video") is 10 MB or more"; fail=1; }
+          done
+          [ "$count" -eq 5 ] || { echo "::error::expected 5 videos, found $count"; fail=1; }
+          [ "$fail" -eq 0 ]
+      - name: Keep the pictures, videos and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: apps-evidence
+          path: ${{ runner.temp }}/apps-evidence
+          retention-days: 14
+          if-no-files-found: warn
