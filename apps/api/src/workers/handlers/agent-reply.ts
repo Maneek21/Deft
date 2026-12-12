@@ -6,7 +6,7 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
-import { eq, and, desc, sql, ne, lt, inArray, or } from 'drizzle-orm';
+import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
@@ -40,6 +40,7 @@ import { prepareCreateTaskRecordLink } from '../../lib/agent-actions.js';
 import { getMessageAttachmentContext } from '../../lib/agent-message-attachments.js';
 import { compileMessageModuleCsvImport } from '../../lib/module-csv-import.js';
 import { compileMessageWorkspacePlanImport } from '../../lib/workspace-plan-import.js';
+import { beforeDeftyMessage } from '../../lib/defty-message-order.js';
 import { buildRoomContextPackWithSources } from '../../lib/defty-room-context.js';
 import { loadPendingDeftyDraft, pendingDeftyDraftContext, type PendingDeftyDraft } from '../../lib/defty-pending-action.js';
 import { emitMessageToSpaceViewers, projectAgentMessageMetadata, projectMessagesForViewer } from '../../lib/agent-message-run-details.js';
@@ -1064,7 +1065,7 @@ type PriorReplyScope = {
  */
 async function priorAgentRepliesForRequester(options: PriorReplyScope) {
   const [trigger] = await db
-    .select({ created_at: messages.created_at })
+    .select({ id: messages.id })
     .from(messages)
     .where(and(eq(messages.id, options.messageId), eq(messages.org_id, options.orgId)))
     .limit(1);
@@ -1078,9 +1079,9 @@ async function priorAgentRepliesForRequester(options: PriorReplyScope) {
       eq(messages.user_id, options.agentUserId),
       eq(messages.is_deleted, false),
       options.parentId ? eq(messages.parent_id, options.parentId) : sql`${messages.parent_id} IS NULL`,
-      lt(messages.created_at, trigger.created_at),
+      beforeDeftyMessage(options.orgId, options.spaceId, options.messageId),
     ))
-    .orderBy(desc(messages.created_at))
+    .orderBy(desc(messages.created_at), desc(messages.id))
     .limit(5);
   if (rows.length === 0) return rows;
   // In a shared conversation an earlier reply is read as everyone there reads
@@ -1711,9 +1712,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           eq(messages.is_deleted, false),
           sql`${messages.parent_id} IS NULL`,
           ne(messages.id, messageId),
-          lt(messages.created_at, trigger.created_at),
+          beforeDeftyMessage(orgId, spaceId, messageId),
         ))
-        .orderBy(desc(messages.created_at))
+        .orderBy(desc(messages.created_at), desc(messages.id))
         .limit(10);
       for (const msg of recent.reverse()) {
         const resultHistory = await approvedResultHistory(msg.metadata);
@@ -1737,11 +1738,11 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         .where(and(
           eq(messages.parent_id, historyParentId),
           eq(messages.space_id, spaceId),
-          lt(messages.created_at, trigger.created_at),
+          beforeDeftyMessage(orgId, spaceId, messageId),
           eq(messages.org_id, orgId),
           eq(messages.is_deleted, false),
         ))
-        .orderBy(desc(messages.created_at))
+        .orderBy(desc(messages.created_at), desc(messages.id))
         .limit(10);
 
       const [parentMsg] = await db.select({
@@ -1820,7 +1821,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
     const pendingClarification = await loadPendingDeftyDraft({
       orgId, spaceId, threadParentId: isDmLike ? (parentId ?? null) : (parentId || messageId),
-      triggerMessageId: messageId, requesterId: userId, agentUserId, triggerCreatedAt: trigger.created_at,
+      triggerMessageId: messageId, requesterId: userId, agentUserId,
     });
     const originalRoomContext = pendingClarification ? await buildRoomContextPackWithSources({ orgId, spaceId, requesterId: userId, audience,
       triggerMessageId: pendingClarification.pending.request_message_id, threadParentId: pendingClarification.requestParentId }) : null;
@@ -1842,7 +1843,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
 
     if (wantsDiscussionTask && !isDmLike && !parentId) {
       const [trigger] = await db
-        .select({ created_at: messages.created_at })
+        .select({ id: messages.id })
         .from(messages)
         .where(and(
           eq(messages.id, messageId),
@@ -1864,10 +1865,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             eq(messages.org_id, orgId),
             eq(messages.is_deleted, false),
             sql`${messages.parent_id} IS NULL`,
-            lt(messages.created_at, trigger.created_at),
+            beforeDeftyMessage(orgId, spaceId, messageId),
             ne(messages.user_id, agentUserId),
           ))
-          .orderBy(desc(messages.created_at))
+          .orderBy(desc(messages.created_at), desc(messages.id))
           .limit(80);
 
         const orderedRecentMessages = recentChannelMessages.reverse();
