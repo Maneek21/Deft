@@ -66,8 +66,8 @@ export async function ensureDeftyMembership(orgId: string): Promise<string> {
 /**
  * Ensure Defty has an internal agent_employee row for approval-resolver
  * execution. This row is intentionally soft-hidden from normal Agent
- * Employees lists (`is_deleted=true`) while remaining active for canonical
- * MCP-style execution and receipt attribution.
+ * Employees lists (`is_deleted=true`). It starts active, but refreshing its
+ * identity must preserve the admin's choice of whether it stays active.
  */
 export async function ensureDeftyEmployee(
   orgId: string,
@@ -92,7 +92,6 @@ export async function ensureDeftyEmployee(
         role: 'superintendent',
         system_prompt: 'Internal Defty system employee for governed workspace captures.',
         trust_level: 'conservative',
-        is_active: true,
         is_deleted: true,
         is_byoa: false,
         runtime_kind: DEFTY_SYSTEM_RUNTIME_KIND,
