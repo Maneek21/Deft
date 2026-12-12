@@ -1267,11 +1267,15 @@ async function executePlanUnlocked(
           throw new PlanApprovalBoundaryError(PLAN_DOCUMENT_TEXT_ERROR);
         }
         // Nobody is asked to approve a task that has no project to go to, and
-        // trying the step again cannot help.
-        const noProject = !priorDecision && step.tool === 'create_task'
-          ? await noProjectForNewTask(orgId, userId, plan.agent_employee_id)
-          : null;
-        if (noProject) throw new PlanApprovalBoundaryError(noProject);
+        // trying the step again cannot help. A step with an action row of its
+        // own was already reviewed or run: its outcome stands.
+        if (step.tool === 'create_task') {
+          const [ownAction] = await db.select({ id: agentActions.id }).from(agentActions)
+            .where(and(eq(agentActions.org_id, orgId), eq(agentActions.plan_id, planId), eq(agentActions.plan_step_id, step.id)))
+            .limit(1);
+          const noProject = ownAction ? null : await noProjectForNewTask(orgId, userId, plan.agent_employee_id);
+          if (noProject) throw new PlanApprovalBoundaryError(noProject);
+        }
         const execResult = priorDecision && priorDecision.key === null
           // Still pending (checked above): keep waiting on that row.
           ? { actionId: priorDecision.id, success: false, result: null, requiresApproval: true,
