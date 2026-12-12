@@ -59,7 +59,7 @@ const REFUSED = { status: 500, body: { error: 'Failed', code: 'INTERNAL_ERROR' }
  * says ('network-error' for a request that never arrives). m2 is Priya's own
  * message with her thumbs-up on it, and is pinned when `pinned` is set.
  */
-async function open({ url = '/chat?space=s1', width = 1280, answers = {}, pinned = false } = {}) {
+async function open({ url = '/chat?space=s1', width = 1280, answers = {}, pinned = false, content = 'Destination message from Priya' } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 844 } });
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -68,15 +68,15 @@ async function open({ url = '/chat?space=s1', width = 1280, answers = {}, pinned
     ? route.fulfill({ contentType: 'text/html', body: PAGE_HTML })
     : route.abort());
   await page.goto(`http://127.0.0.1${url}`);
-  await page.evaluate(({ answers, pinned }) => {
-    const message = (id, content, at, more = {}) => ({
-      id, space_id: 's1', content, user_id: 'u-priya', user_name: 'Priya Shah', user_avatar: null,
+  await page.evaluate(({ answers, pinned, content }) => {
+    const message = (id, text, at, more = {}) => ({
+      id, space_id: 's1', content: text, user_id: 'u-priya', user_name: 'Priya Shah', user_avatar: null,
       is_deleted: false, is_pinned: false, edited_at: null, created_at: at,
       reactions: [{ emoji: '👍', count: 1, users: ['u-priya'] }, { emoji: '🎉', count: 1, users: ['u-rahul'] }],
       reply_count: 0, latest_reply_at: null, file_ids: [], ...more,
     });
     const root = message('t1', 'Launch is Friday', '2026-10-22T10:00:00.000Z', { reply_count: 1, latest_reply_at: '2026-10-22T10:05:00.000Z' });
-    const last = message('m2', 'Destination message from Priya', '2026-10-22T10:10:00.000Z', { is_pinned: pinned });
+    const last = message('m2', content, '2026-10-22T10:10:00.000Z', { is_pinned: pinned });
     const reads = {
       'GET /api/messages/s1': { body: { messages: [root, last] } },
       'GET /api/messages/t1/thread': { body: { parent: root, replies: [message('r1', 'See the plan', '2026-10-22T10:05:00.000Z')] } },
@@ -84,7 +84,7 @@ async function open({ url = '/chat?space=s1', width = 1280, answers = {}, pinned
     };
     window.__deftAnswers = answers;
     window.__deftApiOverride = (method, bare) => window.__deftAnswers[`${method} ${bare}`] ?? reads[`${method} ${bare}`];
-  }, { answers, pinned });
+  }, { answers, pinned, content });
   await page.addScriptTag({ content: await bundle() });
   await row(page).getByText('Destination message from Priya').waitFor();
   return { page, errors };
@@ -125,6 +125,56 @@ for (const width of [1280, 390]) {
       await page.getByRole('button', { name: 'Save message', exact: true }).click();
       await edit.waitFor({ state: 'detached' });
       assert.equal(await alert.count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+
+  test(`a person tagged in a message is still tagged after it is edited (${width}px)`, async () => {
+    const tag = '<span data-deft-ref-kind="person" data-deft-ref-id="u-rahul">@Person</span>';
+    const { page, errors } = await open({ width, content: `<p>Destination message from Priya ${tag} please lok</p>` });
+    try {
+      await page.locator('.deft-editor').first().click();
+      await page.keyboard.press('ArrowUp');
+      const edit = page.locator('[aria-label="Edit message"]');
+      await edit.waitFor();
+      await edit.click();
+      await page.keyboard.press('End');
+      await page.keyboard.press('Backspace');
+      await page.keyboard.type('ok');
+      await page.keyboard.press('Enter');
+      await asked(page, 'PATCH', '/api/messages/m2');
+      const saved = await page.evaluate(() => window.__deftLastPatch.content);
+      assert.equal(saved, `<p>Destination message from Priya ${tag} please look</p>`);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+
+  test(`a save that fails after another message's edit was opened says so and leaves the new edit alone (${width}px)`, async () => {
+    const { page, errors } = await open({ width });
+    try {
+      await page.evaluate(() => {
+        const reads = window.__deftApiOverride;
+        window.__deftApiOverride = (method, bare) => method === 'PATCH'
+          ? new Promise(resolve => { window.__deftFail = () => resolve({ status: 500, body: { error: 'Failed' } }); })
+          : reads(method, bare);
+      });
+      await page.locator('.deft-editor').first().click();
+      await page.keyboard.press('ArrowUp');
+      const edit = page.locator('[aria-label="Edit message"]');
+      await edit.waitFor();
+      await edit.click();
+      await page.keyboard.press('End');
+      await page.keyboard.type(' at noon');
+      await page.keyboard.press('Enter');
+      await asked(page, 'PATCH', '/api/messages/m2');
+      await row(page, 't1').hover();
+      await row(page, 't1').getByRole('button', { name: 'Open message actions', exact: true }).first().evaluate(button => button.click());
+      await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+      await row(page, 't1').locator('[aria-label="Edit message"]').waitFor();
+      await page.evaluate(() => window.__deftFail());
+      await page.getByText('Your edit to the earlier message was not saved.', { exact: true }).waitFor();
+      assert.equal((await edit.innerText()).trim(), 'Launch is Friday');
+      assert.equal(await page.getByRole('alert').count(), 0);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });

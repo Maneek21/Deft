@@ -63,7 +63,7 @@ export const api = {
   fetch: async (path: string, options: RequestInit = {}) => call((options.method ?? 'GET').toUpperCase(), path),
   get: async (path: string) => call('GET', path),
   post: async (path: string, _body?: unknown, _options?: { headers?: HeadersInit }) => call('POST', path),
-  patch: async (path: string, _body?: unknown) => call('PATCH', path),
+  patch: async (path: string, body?: unknown) => { window.__deftLastPatch = body; return call('PATCH', path); },
   delete: async (path: string, _body?: unknown) => call('DELETE', path),
   upload: async (path: string) => call('POST', path),
   getAccessToken: () => 'mounted-test-token',
@@ -75,6 +75,8 @@ export const api = {
 declare global {
   interface Window {
     __deftApiCalls?: Array<{ method: string; path: string }>;
+    /** What the last PATCH sent. */
+    __deftLastPatch?: unknown;
     __deftApiOverride?: (method: string, path: string, fullPath: string) =>
       Route | 'network-error' | undefined | Promise<Route | 'network-error' | undefined>;
   }

@@ -99,6 +99,7 @@ import {
 import { stripHtml } from '@/lib/strip-html';
 import { isTrustedSystemMessage, serializeQuotedMessage } from '@/lib/message-presentation';
 import { useEditor, EditorContent } from '@tiptap/react';
+import { NativeMention } from '@/lib/editor/native-mention-extension';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
 
@@ -607,7 +608,16 @@ export function SpaceChat({
   // Which save the open edit box is waiting for. Saving again, cancelling or
   // opening another edit moves it on, so a late answer says nothing there.
   const editAttempt = useRef(0);
-  useEffect(() => { editAttempt.current += 1; setEditError(null); }, [editingId]);
+  // The save left waiting when another message's edit took the box's place:
+  // its text is gone from the screen, so if it fails the person is told.
+  const replacedAttempt = useRef<number | null>(null);
+  const editedBefore = useRef<string | null>(null);
+  useEffect(() => {
+    if (editingId && editedBefore.current) replacedAttempt.current = editAttempt.current;
+    editedBefore.current = editingId;
+    editAttempt.current += 1;
+    setEditError(null);
+  }, [editingId]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
@@ -1498,7 +1508,10 @@ export function SpaceChat({
     const attempt = ++editAttempt.current;
     setEditError(null);
     const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content: editContent }));
-    if (attempt !== editAttempt.current) return;
+    if (attempt !== editAttempt.current) {
+      if (!done && attempt === replacedAttempt.current) setCmdToast('Your edit to the earlier message was not saved.');
+      return;
+    }
     // Not saved: the box stays open with the text, and says why.
     if (!done) { setEditError(said ?? 'Your edit was not saved. Try again.'); return; }
     setEditingId(null);
@@ -3113,6 +3126,8 @@ function EditBox({ content, onChange, onSave, onCancel, error }: { content: stri
     extensions: [
       StarterKit.configure({ heading: false, link: false }),
       Link.configure({ openOnClick: false }),
+      // A tag stays a tag when its message is edited. Only that: the box offers no list of people.
+      NativeMention.extend({ addProseMirrorPlugins: () => [] }),
     ],
     content,
     onUpdate: ({ editor: e }) => onChange(e.getHTML()),
