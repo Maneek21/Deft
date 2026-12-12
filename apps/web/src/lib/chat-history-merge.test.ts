@@ -67,6 +67,41 @@ test('R2-1: only the latest read applies, and none after dispose', () => {
   assert.equal(reads.isLatest(second), false);
 });
 
+test('the first applied history owns opening effects even when the checked join wins the race', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const initialFirst of [true, false]) {
+    const effects: string[] = [];
+    const reads = new ConversationReads<MessageEvent<Row>>(() => {
+      effects.push('read');
+      setTimeout(() => effects.push('scroll'), 100);
+    });
+    const initial = reads.begin();
+    if (initialFirst) {
+      reads.settle(initial);
+      reads.finishInitialLoad(initial);
+    }
+    const joined = reads.begin();
+    reads.record({ type: 'edited', id: 'gap', content: 'live edit', edited_at: null });
+    if (!initialFirst) {
+      reads.settle(initial);
+      reads.finishInitialLoad(initial);
+      assert.deepEqual(effects, [], 'a superseded snapshot cannot mark the thread read');
+    }
+    const shown = replayMessageEvents(mergeMessagesById<Row>([msg('first', 1)], [msg('first', 1), msg('gap', 2)]), reads.settle(joined));
+    reads.finishInitialLoad(joined);
+    assert.deepEqual(shown.map((row) => row.content), ['first', 'live edit']);
+    t.mock.timers.tick(100);
+    assert.deepEqual(effects, ['read', 'scroll']);
+  }
+});
+
+test('leaving before the first history applies cancels its opening effects', () => {
+  const reads = new ConversationReads(() => assert.fail('closed conversation'));
+  const ticket = reads.begin();
+  reads.dispose();
+  reads.finishInitialLoad(ticket);
+});
+
 const at = (i: number) => new Date(Date.parse('2026-11-10T00:00:00.000Z') + i * 1000).toISOString();
 const serverOf = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `s-${i}`, content: `s-${i}`, created_at: at(i) }));
 function pagedGet(all: ReturnType<typeof serverOf>, calls: string[]) {

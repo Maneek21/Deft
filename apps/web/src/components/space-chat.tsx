@@ -1132,7 +1132,7 @@ export function SpaceChat({
     setLoadingEarlier(false);
     setCatchUpError(false);
     historyReadsRef.current.dispose();
-    const reads = new ConversationReads<MessageEvent<Message>>();
+    const reads = new ConversationReads<MessageEvent<Message>>(positionInitialHistory);
     historyReadsRef.current = reads;
     replacingCountRef.current = 0;
     setReplacingBusy(false);
@@ -1160,6 +1160,9 @@ export function SpaceChat({
         : previous);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
+      reads.finishInitialLoad(ticket);
+    }
+    function positionInitialHistory() {
       if (highlightMessageId) {
         // Scroll to the highlighted message after render
         setTimeout(() => {
@@ -1209,6 +1212,7 @@ export function SpaceChat({
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
+      reads.finishInitialLoad(ticket);
     } catch {
       if (visit.isCurrent() && reads.isLatest(ticket)) setHistoryStatus('error');
     } finally {
@@ -1345,6 +1349,7 @@ export function SpaceChat({
           : read.nextCursor);
         setHistoryStatus('ready');
         setCatchUpError(false);
+        reads.finishInitialLoad(ticket);
         return 'ok';
       } catch {
         reads.settle(ticket);

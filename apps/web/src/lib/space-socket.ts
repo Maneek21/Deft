@@ -16,15 +16,16 @@ export function spaceJoined(spaceId: string): Promise<void> {
   return joins.get(spaceId) ?? Promise.resolve();
 }
 
-// A retry or a membership change can leave a gap without a disconnect.
-// Both the open chat and its thread wait on the same checked join.
-const joinDelayed = new Set<(joined: Promise<void>) => void>();
-const delayedJoins = new WeakSet<Promise<void>>();
+// Initial history can be read before the room starts receiving events.
+// Both the open chat and its thread wait on the same checked join, including
+// a watcher that starts between the join request and its answer.
+const joinWatchers = new Set<(joined: Promise<void>) => void>();
+const catchUpJoins = new WeakSet<Promise<void>>();
 
 function expectCatchUp(joined: Promise<void>) {
-  if (delayedJoins.has(joined)) return;
-  delayedJoins.add(joined);
-  for (const listener of joinDelayed) listener(joined);
+  if (catchUpJoins.has(joined)) return;
+  catchUpJoins.add(joined);
+  for (const listener of joinWatchers) listener(joined);
 }
 
 // Pause before sending a join the server could not finish yet, doubling each time.
@@ -53,7 +54,7 @@ export function subscribeToSpace(socket: SpaceSocket, spaceId: string, userId?: 
       const send = () => socket.emit('space:join', spaceId, (reply?: unknown) => {
         if (generation !== mine) return;
         if (!asksToRetry(reply)) {
-          delayedJoins.delete(joined);
+          catchUpJoins.delete(joined);
           resolve();
           return;
         }
@@ -77,7 +78,7 @@ export function subscribeToSpace(socket: SpaceSocket, spaceId: string, userId?: 
     // restore a room locally or rejoin a call.
     expectCatchUp(join());
   };
-  if (socket.connected) join();
+  if (socket.connected) expectCatchUp(join());
   socket.on('connect', join);
   socket.on('space:member_joined', onAdded);
 
@@ -133,8 +134,8 @@ export function pendingCatchUpCount(): number {
 }
 
 /**
- * Run `catchUp` on the next connect whenever `key` may have missed events:
- * the socket was down when this started watching, or dropped since. The
+ * Run `catchUp` after a connected subscription starts, or on the next
+ * connect if the socket was down when watching started or dropped since. The
  * flag clears only after a catch-up succeeds while connected throughout and
  * nothing marked `key` again since it started; a failed one keeps it, and
  * `retry()` runs another. A watcher created while
@@ -201,17 +202,15 @@ export function watchCatchUp(
   const onConnect = () => {
     if (needsCatchUp.has(key)) void run();
   };
-  // The join this watcher waits for could not be finished yet: read once it is.
-  const onJoinDelayed = (joined: Promise<void>) => {
+  const onJoin = (joined: Promise<void>) => {
     if (disposed || !ready || ready() !== joined) return;
     markNeedsCatchUp(key);
     void run();
   };
   socket.on('disconnect', onDisconnect);
   socket.on('connect', onConnect);
-  joinDelayed.add(onJoinDelayed);
-  // Started after the server asked for its join to be sent again: read once it is.
-  if (socket.connected && ready && delayedJoins.has(ready())) markNeedsCatchUp(key);
+  joinWatchers.add(onJoin);
+  if (socket.connected && ready && catchUpJoins.has(ready())) markNeedsCatchUp(key);
   // Created while already connected with work left over (for example a
   // failed catch-up before the effect re-ran): do it now, not on the next connect.
   if (socket.connected && needsCatchUp.has(key)) void run();
@@ -224,7 +223,7 @@ export function watchCatchUp(
       disposed = true;
       socket.off('disconnect', onDisconnect);
       socket.off('connect', onConnect);
-      joinDelayed.delete(onJoinDelayed);
+      joinWatchers.delete(onJoin);
     },
   };
 }

@@ -289,6 +289,72 @@ function conversation() {
   return { stored, shown, held, state, catchUp, release: () => held.splice(0).forEach((resolve) => resolve()) };
 }
 
+test('a connected first join fills the gap after the chat and thread snapshots exactly once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = socketHarness(true);
+  const room = conversation();
+  const thread = conversation();
+  const ready = () => spaceJoined('opening');
+  // The thread can mount before the room effect. Its first response is slow.
+  thread.state.holding = true;
+  const initial = thread.catchUp();
+  const watchThread = watchCatchUp(harness.socket, 'thread:early-open', thread.catchUp, ready);
+  await room.catchUp();
+  const unsubscribe = subscribeToSpace(harness.socket, 'opening');
+  const watchRoom = watchCatchUp(harness.socket, 'space:opening', room.catchUp, ready);
+  await flush();
+  t.mock.timers.tick(10);
+  room.stored.push('chat row');
+  thread.stored.push('reply');
+  thread.state.holding = false;
+  await flush();
+  const reads = () => [room.state.reads, thread.state.reads];
+  assert.deepEqual(reads(), [1, 1]);
+  t.mock.timers.tick(10);
+  harness.answers.shift()!();
+  await flush();
+  t.mock.timers.tick(12);
+  thread.release();
+  await initial;
+  assert.deepEqual([...room.shown, ...thread.shown], ['chat row', 'reply']);
+  assert.deepEqual(reads(), [2, 2]);
+  const later = watchCatchUp(harness.socket, 'thread:after-open', thread.catchUp, ready);
+  await nothingLeftToRead(t, harness, reads, [2, 2]);
+  later.dispose();
+  watchThread.dispose();
+  watchRoom.dispose();
+  unsubscribe();
+});
+
+test('a thread opened during an ordinary join has a bounded wait and follows a late answer', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, 'slow-open');
+  const thread = conversation();
+  const closed = conversation();
+  const ready = () => spaceJoined('slow-open');
+  await flush();
+  const open = watchCatchUp(harness.socket, 'thread:slow-open', thread.catchUp, ready);
+  const gone = watchCatchUp(harness.socket, 'thread:closed-open', closed.catchUp, ready);
+  await flush();
+  gone.dispose();
+  t.mock.timers.tick(4_900);
+  harness.answers.shift()!({ retry: true });
+  await flush();
+  assert.equal(thread.state.reads, 0);
+  t.mock.timers.tick(100);
+  await flush();
+  assert.equal(thread.state.reads, 1);
+  thread.stored.push('reply after the deadline');
+  t.mock.timers.tick(900);
+  harness.answers.shift()!();
+  await flush();
+  assert.ok(thread.shown.has('reply after the deadline'));
+  await nothingLeftToRead(t, harness, () => [thread.state.reads, closed.state.reads], [2, 0]);
+  open.dispose();
+  unsubscribe();
+});
+
 // The chat and an open thread, with an older read of each still in flight.
 async function chatWithReadsInFlight(spaceId: string, userId: string) {
   const harness = socketHarness(true);
@@ -439,13 +505,14 @@ test('a chat closed or switched while a newer join is delayed does not read for 
   room.release();
   thread.release();
   await flush();
-  t.mock.timers.tick(5_000);
   harness.answers.shift()!();
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads, next.state.reads], [1, 1, 0], 'the old answer does not read either chat');
   harness.answers.shift()!();
   await flush();
   t.mock.timers.tick(60_000);
   await flush();
-  assert.deepEqual([room.state.reads, thread.state.reads, next.state.reads], [1, 1, 0]);
+  assert.deepEqual([room.state.reads, thread.state.reads, next.state.reads], [1, 1, 1], 'only the newly joined chat catches up');
   watchNext.dispose();
   unsubscribeNext();
 });
