@@ -91,11 +91,11 @@ export type NormalizedChatContent =
 export async function normalizeChatMentions(orgId: string, content: string): Promise<NormalizedChatContent> {
   let normalizedContent = content;
   if (!/<@[^|]+\|Defty?>/i.test(normalizedContent)) {
-    const hasLegacyAgent = /(^|[^a-z0-9_])@(defty|deft|agent)\b/i.test(normalizedContent);
+    const hasLegacyAgent = /(^|[^\p{L}\p{M}\p{N}_])@(defty|deft|agent)\b/iu.test(normalizedContent);
     if (hasLegacyAgent) {
       const deftyUserId = await ensureDeftyMembership(orgId);
       normalizedContent = normalizedContent.replace(
-        /(^|[^a-z0-9_])@(defty|deft|agent)\b/gi,
+        /(^|[^\p{L}\p{M}\p{N}_])@(defty|deft|agent)\b/giu,
         (_match, prefix) => `${prefix}<@${deftyUserId}|Defty>`,
       );
     }
@@ -171,7 +171,7 @@ async function resolveExplicitDeftyWake(params: {
   }
   // Backwards-compat fallback: legacy `<@agent|Deft>` and freeform `@defty`/`@deft`/`@agent` still trigger Defty;
   // an email address at such a name does not.
-  if (/(^|[^a-z0-9_])@(agent|defty|deft)\b|<@agent\|Defty?>/i.test(params.content)) return true;
+  if (/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b|<@agent\|Defty?>/iu.test(params.content)) return true;
   const [spaceRow] = await db.select({ type: spaces.type })
     .from(spaces).where(and(eq(spaces.id, params.spaceId), eq(spaces.org_id, params.orgId))).limit(1);
   if (spaceRow && (spaceRow.type === 'dm' || spaceRow.type === 'agent_conversation')) {
