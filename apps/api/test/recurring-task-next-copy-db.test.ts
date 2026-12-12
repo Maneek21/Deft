@@ -63,6 +63,37 @@ const copies = async (source: string) => (await c.query(
   [source],
 )).rows as Array<{ id: string; due: string; number: number }>;
 
+for (const [recurrence, due, next] of [
+  ['daily', '2027-02-28', '2027-03-01'],
+  ['weekly', '2027-12-29', '2028-01-05'],
+  ['biweekly', '2027-02-22', '2027-03-08'],
+  ['monthly', '2027-03-15', '2027-04-15'],
+] as const) {
+  test(`closing a ${recurrence} task makes exactly one next task, due ${next}`, async () => {
+    const source = await repeating(due, recurrence);
+    await patch(source, { status: 'done' });
+    const { rows } = await c.query(
+      `SELECT title, status, recurrence, to_char(due_date,'YYYY-MM-DD HH24:MI') AS due FROM tasks WHERE recurrence_source_id=$1`, [source]);
+    assert.deepEqual(rows, [{ title: 'Send the report', status: 'todo', recurrence, due: `${next} 00:00` }]);
+    await patch(source, { status: 'in_progress' });
+    await patch(source, { status: 'done' });
+    assert.equal((await copies(source)).length, 1, 'closed a second time');
+  });
+}
+
+for (const [due, following] of [
+  ['2027-01-29', ['2027-02-28', '2027-03-29', '2027-04-29']],
+  ['2027-01-30', ['2027-02-28', '2027-03-30', '2027-04-30']],
+  ['2028-01-31', ['2028-02-29', '2028-03-31', '2028-04-30']],
+] as const) {
+  test(`a monthly task first due ${due} returns to its day after a shorter month`, async () => {
+    const source = await repeating(due);
+    await patch(source, { status: 'done' });
+    for (let month = 1; month < following.length; month += 1) await close((await copies(source)).at(-1)!.id);
+    assert.deepEqual((await copies(source)).map((row) => row.due), following);
+  });
+}
+
 test('a monthly task set for the 31st comes back on the 31st after February', async () => {
   const source = await repeating('2027-01-31');
   await patch(source, { status: 'done' });
