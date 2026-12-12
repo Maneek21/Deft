@@ -866,7 +866,7 @@ function validRoomId(value: unknown): value is string {
 /** More ordered requests than this waiting on one connection is not a page at work. */
 const MAX_WAITING_ORDERED_REQUESTS = 200;
 
-/** Lookups of one space join while access keeps changing, before the connection is ended. */
+/** Lookups of one space join while access keeps changing, before the page is asked to send it again. */
 const MAX_SPACE_ACCESS_LOOKUPS = 5;
 
 type SocketSetupDependencies = {
@@ -1091,8 +1091,11 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
     };
 
     // Space rooms. `answer` tells the page that its join has been handled, so
-    // it can read what it missed without leaving a gap.
-    const joinSpace = async (spaceId: string) => {
+    // it can read what it missed without leaving a gap, or that it could not
+    // be finished yet and should be sent again. Ending the connection instead
+    // would also end any call on it.
+    // Resolves true when the page should send the join again.
+    const joinSpace = async (spaceId: string): Promise<boolean> => {
       const request = { room: `space:${spaceId}` };
       joining.add(request);
       let access: Awaited<ReturnType<typeof getSpaceAccess>> | undefined;
@@ -1100,51 +1103,47 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       let lookups = 0;
       do {
         // Access changed somewhere during the lookup: look again, a few times.
-        // After that, as with a failed lookup, the page connects and joins again.
-        if (lookups === MAX_SPACE_ACCESS_LOOKUPS) {
-          if (joining.delete(request)) socket.disconnect(true);
-          return;
-        }
+        if (lookups === MAX_SPACE_ACCESS_LOOKUPS) return joining.delete(request);
         lookups += 1;
         authorizationGeneration = captureRealtimeAccessGeneration();
         try {
           access = await getSpaceAccess(spaceId, user);
         } catch {
-          // As with a failed packet check: the page connects and joins again,
-          // rather than staying outside the room without knowing it.
-          if (joining.delete(request)) socket.disconnect(true);
-          return;
+          return joining.delete(request);
         }
       } while (access && joining.has(request) && !isRealtimeAccessGenerationCurrent(authorizationGeneration));
       if (!access) joining.delete(request);
-      if (!access || !joining.has(request)) return;
+      if (!access || !joining.has(request)) return false;
       authenticatedUserName = access.user_name;
       try {
         await socket.join(`space:${spaceId}`);
       } catch {
-        joining.delete(request);
-        return;
+        return joining.delete(request);
       }
-      if (!joining.delete(request) || !isRealtimeAccessGenerationCurrent(authorizationGeneration)) {
+      const current = joining.delete(request);
+      if (!current || !isRealtimeAccessGenerationCurrent(authorizationGeneration)) {
         try {
           await socket.leave(`space:${spaceId}`);
         } catch {}
-        return;
+        return current;
       }
       const room = huddle.getRoomBySpace(spaceId, user.org_id);
-      if (!room) return;
+      if (!room) return false;
       const participants = huddle.getParticipantList(room.id);
-      if (participants.length === 0) return;
+      if (participants.length === 0) return false;
       socket.emit('huddle:started', {
         huddle_id: room.id,
         space_id: room.space_id,
         created_by: room.created_by,
         participants,
       });
+      return false;
     };
     socket.on('space:join', async (spaceId: unknown, answer?: unknown) => {
-      if (validRoomId(spaceId)) await joinSpace(spaceId);
-      if (typeof answer === 'function') answer();
+      const retry = validRoomId(spaceId) && await joinSpace(spaceId);
+      if (typeof answer !== 'function') return;
+      if (retry) answer({ retry: true });
+      else answer();
     });
 
     socket.on('space:leave', (spaceId: unknown) => {

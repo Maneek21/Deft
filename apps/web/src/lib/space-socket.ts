@@ -14,18 +14,57 @@ export function spaceJoined(spaceId: string): Promise<void> {
   return joins.get(spaceId) ?? Promise.resolve();
 }
 
+// Told the pending join of a conversation when the server could not finish
+// it yet: events may be missed until it is sent again and handled.
+const joinDelayed = new Set<(joined: Promise<void>) => void>();
+
+// Pause before sending a join the server could not finish yet, doubling each time.
+const JOIN_RETRY_FIRST_MS = 1_000;
+const JOIN_RETRY_MAX_MS = 30_000;
+
+function asksToRetry(reply: unknown): boolean {
+  return typeof reply === 'object' && reply !== null && (reply as { retry?: unknown }).retry === true;
+}
+
 /** Keep the active space subscription alive across Socket.IO reconnects. */
 export function subscribeToSpace(socket: SpaceSocket, spaceId: string) {
+  // Bumped by every new join and by leaving, so an older join stops.
+  let generation = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    generation += 1;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+  };
   const join = () => {
-    joins.set(spaceId, new Promise((resolve) => {
-      socket.emit('space:join', spaceId, () => resolve());
-    }));
+    stop();
+    const mine = generation;
+    let tries = 0;
+    const joined = new Promise<void>((resolve) => {
+      const send = () => socket.emit('space:join', spaceId, (reply?: unknown) => {
+        if (generation !== mine) return;
+        if (!asksToRetry(reply)) {
+          resolve();
+          return;
+        }
+        if (tries === 0) for (const listener of joinDelayed) listener(joined);
+        const wait = Math.min(JOIN_RETRY_MAX_MS, JOIN_RETRY_FIRST_MS * 2 ** tries);
+        tries += 1;
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined;
+          if (generation === mine && socket.connected) send();
+        }, wait);
+      });
+      send();
+    });
+    joins.set(spaceId, joined);
   };
 
   if (socket.connected) join();
   socket.on('connect', join);
 
   return () => {
+    stop();
     socket.off('connect', join);
     joins.delete(spaceId);
     if (socket.connected) socket.emit('space:leave', spaceId);
@@ -80,7 +119,8 @@ export function pendingCatchUpCount(): number {
  *
  * `ready` is waited for first. New messages only arrive once the conversation
  * has been joined again, so a read made before that could miss one. When it
- * takes too long the page reads anyway, and once more when it is ready.
+ * takes too long the page reads anyway, and once more when it is ready. A
+ * join the server asks to send again also leads to a read once it is handled.
  */
 export function watchCatchUp(
   socket: Pick<SpaceSocket, 'connected' | 'on' | 'off'>,
@@ -118,8 +158,15 @@ export function watchCatchUp(
   const onConnect = () => {
     if (needsCatchUp.has(key)) void run();
   };
+  // The join this watcher waits for could not be finished yet: read once it is.
+  const onJoinDelayed = (joined: Promise<void>) => {
+    if (disposed || !ready || ready() !== joined) return;
+    markNeedsCatchUp(key);
+    void run();
+  };
   socket.on('disconnect', onDisconnect);
   socket.on('connect', onConnect);
+  joinDelayed.add(onJoinDelayed);
   // Created while already connected with work left over (for example a
   // failed catch-up before the effect re-ran): do it now, not on the next connect.
   if (socket.connected && needsCatchUp.has(key)) void run();
@@ -132,6 +179,7 @@ export function watchCatchUp(
       disposed = true;
       socket.off('disconnect', onDisconnect);
       socket.off('connect', onConnect);
+      joinDelayed.delete(onJoinDelayed);
     },
   };
 }
