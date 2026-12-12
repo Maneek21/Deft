@@ -239,6 +239,22 @@ test('in a request for a task and a message, a question about the message is ask
   assert.equal(destination.content, NO_PROJECT);
 });
 
+test('in a request for a task and a message, a question about the task\'s project gets the answer, also when it mentions the message', skip, async () => {
+  for (const question of [
+    'Which project should I put the task in before I post the message?',
+    'Which project should the task go in, and which channel should I post the message to?',
+    "Which project should the task go in? I'll post the message once that's set.",
+    'Which project should the task go in before I post in the channel?',
+  ]) {
+    const reply = await deftyAnswer(TASK_AND_MESSAGE, { draft: draft({ pendingActions: [TASK, MESSAGE], clarification: question }) });
+    assert.deepEqual([reply.content, reply.metadata.defty_pending], [NO_PROJECT, undefined], question);
+  }
+  for (const question of ['Where should I post the project task update?', 'In which channel should I post the message about the project task?']) {
+    const reply = await deftyAnswer(TASK_AND_MESSAGE, { draft: draft({ pendingActions: [TASK, MESSAGE], clarification: question }) });
+    assert.deepEqual([reply.content, reply.metadata.defty_pending?.request_text], [question, TASK_AND_MESSAGE], question);
+  }
+});
+
 test('tasks from a discussion with nothing found or drafted get the same answer, one task or several', skip, async () => {
   for (const request of ['Create tasks from this discussion', 'Create a task from this discussion']) {
     const reply = await deftyAnswer(request, { text: 'Which project should these tasks go in?' });
@@ -246,6 +262,17 @@ test('tasks from a discussion with nothing found or drafted get the same answer,
   }
   const summary = 'The discussion settled on new badges and a launch date. Want me to draft them?';
   assert.equal((await deftyAnswer('Create tasks from this discussion', { text: summary })).content, summary);
+});
+
+test('a summary of tasks from a discussion that mentions a project is kept, and only a question about the project is answered', skip, async () => {
+  for (const summary of [
+    'The project team agreed on new badges and a launch date. Want me to draft them?',
+    'The project team agreed on new badges and a launch date. Want me to draft the tasks?',
+  ]) {
+    assert.equal((await deftyAnswer('Create tasks from this discussion', { text: summary })).content, summary);
+  }
+  const asked = await deftyAnswer('Create tasks from this discussion', { text: 'The team agreed on new badges and a launch date. Which project should the tasks go in?' });
+  assert.deepEqual([asked.content, asked.metadata.defty_pending], [NO_PROJECT, undefined]);
 });
 
 test('a note from drafting does not replace the answer when only a question was drafted', skip, async () => {
