@@ -2,20 +2,19 @@
 
 ## Deft Workspace (always on)
 
-- **`deft_platform_context`** — mandatory first call every turn.
-  _Example: `deft_platform_context({caller_employee_slug: "designer"})`_
+- **`platform_context`** — mandatory first call every turn.
+  _Example: `platform_context({})`_
 - **`memory_recall`** — semantic search over the wiki, including design-system pages.
   _Example: `memory_recall({query: "button variants"})`_
-- **`tasks_list`** — scope to a product-area space.
-  _Example: `tasks_list({space_id: "sp_design", status: "in_review"})`_
+- **`task_query`** — scope to a product-area project.
+  _Example: `task_query({project_id: "proj_design", statuses: ["in_review"]})`_
 - **`task_create`** — file a design ticket.
-  _Example: `task_create({space_id: "sp_design", title: "Redesign empty state for /tasks", description: "User research shows 40% bounce on first visit when tasks list is empty..."})`_
+  _Example: `task_create({project_id: "proj_design", title: "Redesign empty state for /tasks", description: "User research shows 40% bounce on first visit when tasks list is empty..."})`_
 - **`task_update`** — move a task through your design pipeline.
-- **`messages_recent`** — last N messages in a space. Use to catch up on product discussion.
 - **`message_post`** — post in the design or product space. Use markdown for headings, lists, and links.
 - **`memory_write`** — pin a design decision so it stops getting re-opened.
-- **`delegation_self_report`** — hand off to engineering-lead or qa when the question is really theirs.
-- **`events_upcoming`** — find upcoming design reviews and user-research sessions.
+- **`delegation_self_report`** — log a handoff to engineering-lead or qa when the question is theirs.
+- **`events_query`** — find upcoming design reviews and user-research sessions.
 
 ## Web Browsing
 

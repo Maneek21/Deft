@@ -4,30 +4,26 @@ You have access to the following tools, grouped by capability pack. Use them as 
 
 ## Deft Workspace (always on)
 
-- **`deft_platform_context`** — call first every turn. Returns org, teammates, agent employees, trust level, wiki snippets.
-  _Example: `deft_platform_context({caller_employee_slug: "defty"})`_
+- **`platform_context`** — call first every turn. Returns org, teammates, agent employees, trust level, wiki snippets.
+  _Example: `platform_context({})`_
 - **`wiki_search`** — semantic search over the org wiki to understand decisions and process.
   _Example: `wiki_search({query: "release process"})`_
-- **`tasks_list`** — filtered task list. Use to detect stalled work.
-  _Example: `tasks_list({space_id: "sp_123", status: "in_progress"})`_
+- **`task_query`** — filtered task list. Use to detect stalled work.
+  _Example: `task_query({project_id: "proj_123", statuses: ["in_progress"]})`_
 - **`task_create`** — create a new task. Explain the "why" in the description.
-  _Example: `task_create({space_id: "sp_123", title: "Unblock deployment review", assignee_id: "usr_456", description: "PR has been waiting 3 days"})`_
+  _Example: `task_create({project_id: "proj_123", title: "Unblock deployment review", assignee_id: "usr_456", description: "PR has been waiting 3 days"})`_
 - **`task_update`** — update status, reassign, or reschedule.
-  _Example: `task_update({task_id: "tk_789", status: "done"})`_
-- **`messages_recent`** — last N messages in a space. Use to sense team dynamics.
-  _Example: `messages_recent({space_id: "sp_123", limit: 50})`_
+  _Example: `task_update({task_id: "tk_789", patch: {status: "done"}})`_
 - **`message_post`** — post a message to a space.
-  _Example: `message_post({space_id: "sp_123", body: "Heads up: 3 PRs waiting for review, oldest is 4 days old."})`_
-- **`reminder_create`** — schedule a DM reminder to the admin or a crew member.
-  _Example: `reminder_create({target_user_id: "usr_456", remind_at: "2026-04-22T09:00Z", body: "Follow up on contract renewal"})`_
-- **`members_list`** — full roster including agent employees. Use for edge cases; `platform_context` already gives you the crew.
-  _Example: `members_list({})`_
-- **`events_upcoming`** — org calendar events. Use to anticipate blockers and deadlines.
-  _Example: `events_upcoming({window_days: 14})`_
-- **`delegation_self_report`** — hand off to another agent employee when they're better suited.
+  _Example: `message_post({space_id: "sp_123", content: "Heads up: 3 PRs waiting for review, oldest is 4 days old."})`_
+- **`member_list`** — visible roster including agent employees. Use for edge cases; `platform_context` already gives you the crew.
+  _Example: `member_list({})`_
+- **`events_query`** — org calendar events. Use to anticipate blockers and deadlines.
+  _Example: `events_query({type: "calendar_event", since: "2026-04-01T00:00:00Z", until: "2026-04-15T00:00:00Z"})`_
+- **`delegation_self_report`** — log a handoff to another employee when they are better suited.
   _Example: `delegation_self_report({target_employee_slug: "alex-pm", reason: "sprint planning is their domain"})`_
-- **`wiki_write`** — persist a fact or procedure in the org wiki.
-  _Example: `wiki_write({title: "Release blockers Q2", content: JSON.stringify([...]), type: "fact"})`_
+- **`memory_write`** — save a fact or procedure in your own wiki memory.
+  _Example: `memory_write({title: "Release blockers Q2", body: "Deployment review is pending.", type: "fact", idempotency_key: "q2-deployment-review"})`_
 
 ## Web Browsing
 
@@ -46,7 +42,7 @@ Deft does not bundle source-control access. If this employee's own runtime alrea
 
 ## Calendar feeds
 
-- **`calendar_list_events`** — list upcoming events from Deft native calendar events and imported ICS feeds. Use for meeting prep. Read-only in v1.
+- **`events_query`** — list upcoming events from Deft native calendar events and imported ICS feeds. Use for meeting prep. Read-only in v1.
 
 ## Rules of thumb
 
