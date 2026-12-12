@@ -105,6 +105,7 @@ import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
 import { ModuleError } from './module-errors.js';
 import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, assertNotGuestLookup, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
+import { isGuestRole } from './people-visibility-sql.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
 import { logId } from './log-metadata.js';
@@ -1105,9 +1106,15 @@ async function assertMemberFieldsValid(
    * field key. A person who has left keeps their inactive membership row and
    * may stay named in that same field, as history. A new or moved reference
    * still needs an active member, and anyone never a member of this workspace
-   * is still refused. `appUpdate` words the refusal for an App update.
+   * is still refused. A guest is kept the same way and can't be newly chosen
+   * (an AI employee can). `keptGuestIdsByField` keeps guests alone, for a
+   * merge. `appUpdate` words the refusal for an App update.
    */
-  options: { keptMemberIdsByField?: ReadonlyMap<string, ReadonlySet<string>>; appUpdate?: boolean } = {},
+  options: {
+    keptMemberIdsByField?: ReadonlyMap<string, ReadonlySet<string>>;
+    keptGuestIdsByField?: ReadonlyMap<string, ReadonlySet<string>>;
+    appUpdate?: boolean;
+  } = {},
 ): Promise<void> {
   const references: Array<{ id: string; fieldKey: string }> = [];
   for (const field of collectionFor(manifest, collectionKey).fields) {
@@ -1120,23 +1127,25 @@ async function assertMemberFieldsValid(
 
   const requested = [...new Set(references.map((reference) => reference.id))];
   const members = await executor
-    .select({ user_id: orgMembers.user_id, is_active: orgMembers.is_active })
+    .select({ user_id: orgMembers.user_id, is_active: orgMembers.is_active, role: orgMembers.role })
     .from(orgMembers)
     .where(and(
       eq(orgMembers.org_id, orgId),
       inArray(orgMembers.user_id, requested),
     ));
-  const activeIds = new Set(members.filter((member) => member.is_active).map((member) => member.user_id));
+  const guestIds = new Set(members.filter((member) => member.is_active && isGuestRole(member.role)).map((member) => member.user_id));
+  const choosableIds = new Set(members.filter((member) => member.is_active && !guestIds.has(member.user_id)).map((member) => member.user_id));
   const memberIds = new Set(members.map((member) => member.user_id));
-  const problems = references.filter(({ id, fieldKey }) => !activeIds.has(id)
-    && !(memberIds.has(id) && options.keptMemberIdsByField?.get(fieldKey)?.has(id)));
+  const problems = references.filter(({ id, fieldKey }) => !choosableIds.has(id)
+    && !(memberIds.has(id) && options.keptMemberIdsByField?.get(fieldKey)?.has(id))
+    && !(guestIds.has(id) && options.keptGuestIdsByField?.get(fieldKey)?.has(id)));
   if (problems.length === 0) return;
 
   // Name a person only when they are, or were, a member of THIS workspace; any
   // other id is "someone who isn't in this workspace", never a name.
-  const departedIds = [...new Set(problems.map(({ id }) => id).filter((id) => memberIds.has(id)))];
-  const nameRows = departedIds.length > 0
-    ? await executor.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, departedIds))
+  const namedIds = [...new Set(problems.map(({ id }) => id).filter((id) => memberIds.has(id)))];
+  const nameRows = namedIds.length > 0
+    ? await executor.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, namedIds))
     : [];
   const names = new Map(nameRows.map((row) => [row.id, cleanIssueLabel(row.name) ?? 'a former member']));
   const sentences: string[] = [];
@@ -1145,10 +1154,14 @@ async function assertMemberFieldsValid(
     if (ids.length === 0) continue;
     const label = cleanIssueLabel(field.label);
     const subject = label ? `The "${label}" field` : 'A person field';
-    const departed = ids.filter((id) => memberIds.has(id)).map((id) => names.get(id) ?? 'a former member');
+    const departed = ids.filter((id) => memberIds.has(id) && !guestIds.has(id)).map((id) => names.get(id) ?? 'a former member');
+    const guests = ids.filter((id) => guestIds.has(id)).map((id) => names.get(id) ?? 'someone');
     const outside = ids.filter((id) => !memberIds.has(id)).length;
     if (departed.length > 0) {
       sentences.push(`${subject} names ${joinNames(departed)}, who ${departed.length === 1 ? 'is no longer an active member' : 'are no longer active members'}.`);
+    }
+    if (guests.length > 0) {
+      sentences.push(`${subject} names ${joinNames(guests)}, who ${guests.length === 1 ? 'is a guest' : 'are guests'}. Guests can't be chosen here.`);
     }
     if (outside > 0) {
       sentences.push(`${subject} names ${outside === 1 ? 'someone who isn\'t' : `${outside} people who aren't`} in this workspace.`);
@@ -5186,7 +5199,12 @@ async function moduleMergeSnapshot(executor: DbExecutor, actor: ModuleActor, ins
   await authorizeMergeTasks(executor, actor, taskContext.taskIds, false);
   const plan = planModuleRecordMerge({ id: source.id, data: source.data as ModuleRecordData }, { id: target.id, data: target.data as ModuleRecordData }, collection.fields, edges, input);
   const data = parseRecordData(manifest, collection.key, plan.data);
-  await assertMemberFieldsValid(executor, actor.org_id, manifest, collection.key, data);
+  // A guest either record already names in a field stays there.
+  const keptGuestIdsByField = storedMemberIdsByField(manifest, collection.key, source.data);
+  for (const [fieldKey, memberIds] of storedMemberIdsByField(manifest, collection.key, target.data)) {
+    keptGuestIdsByField.set(fieldKey, new Set([...keptGuestIdsByField.get(fieldKey) ?? [], ...memberIds]));
+  }
+  await assertMemberFieldsValid(executor, actor.org_id, manifest, collection.key, data, { keptGuestIdsByField });
   // Include archived endpoints so retained relationships remain recoverable, without making them live.
   const relatedIds = [...new Set(edges.flatMap((edge) => [edge.source_record_id, edge.target_record_id]))];
   const related = relatedIds.length ? await executor.select().from(moduleRecords).where(and(eq(moduleRecords.org_id, actor.org_id),
