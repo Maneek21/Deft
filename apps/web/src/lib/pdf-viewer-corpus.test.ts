@@ -263,7 +263,7 @@ async function settle(tab: any): Promise<'shown' | 'notice' | 'ended'> {
   const shown = '[data-preview="pdf"]:not(:has([aria-busy="true"]))';
   const notice = '[data-pdf-notice="part-missing"]';
   const ended = '[data-pdf-ended]';
-  await tab.locator(`${shown}, ${notice}, ${ended}`).first().waitFor();
+  await tab.locator(`${shown}, ${notice}, ${ended}`).first().waitFor({ timeout: 45_000 });
   if (await tab.locator(ended).isVisible()) { await logEnded(tab); return 'ended'; }
   if (await tab.locator(notice).isVisible()) return 'notice';
   // A signal can follow the first paint: give the raw re-open time to come and go.

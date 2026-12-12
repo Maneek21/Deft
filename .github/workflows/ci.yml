@@ -559,6 +559,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Test the viewer generator's build guard and asset map
         run: node --test apps/web/scripts/pdf-viewer/build.test.mjs
+      - name: Test PDF frame render and reopen ordering
+        if: matrix.browser == 'chromium'
+        run: node --test apps/web/scripts/pdf-viewer/frame-boot.test.mjs
+      - name: Test PDF viewer startup deadlines
+        if: matrix.browser == 'chromium'
+        run: pnpm --filter @deft/web exec tsx --test src/lib/pdf-viewer/host.test.ts
       - name: Build the viewer
         run: pnpm --filter @deft/web pdf-viewer:build
       - name: Test the corpus against pinned pdf.js in Node
