@@ -232,7 +232,7 @@ The protected resource metadata should name:
 https://demo.example.com/api/mcp/v1
 ```
 
-In Deft, go to Settings -> MCP Access, create a personal token, add it to
+In Deft, go to Settings -> Personal AI connections, create a personal token, add it to
 `.env` as `DEFT_MCP_BEARER_TOKEN`, and run:
 
 ```bash

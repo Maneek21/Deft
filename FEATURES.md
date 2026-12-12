@@ -1,6 +1,6 @@
 # Deft capability reference
 
-> Availability last reconciled on December 12, 2026. The latest published image is `v0.3.0-preview.168`, a core release. Features present on `master` may be absent from that image; the [changelog](CHANGELOG.md) lists them under Unreleased. See the [availability map](docs/product-status.md).
+> The latest published image is `v0.3.0-preview.168`, a core release. Features present on `master` may be absent from that image; the [changelog](CHANGELOG.md) lists them under Unreleased. See the [availability map](docs/product-status.md).
 >
 > Deft is an alpha. This file describes the current product surface, not a compatibility guarantee. See [current limitations](docs/current-limitations.md) and the [roadmap](ROADMAP.md) before planning a production deployment.
 
