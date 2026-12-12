@@ -326,8 +326,8 @@ test('a card about a document the viewer cannot open reads the same as one about
       for (const target of [hidden, deleted, missing]) {
         const id = randomUUID();
         const value = (name: string) => JSON.stringify({ summary: 'Card text', ...(name === column ? { [key]: target } : {}) });
-        await q(`INSERT INTO agent_actions(id,org_id,user_id,conversation_id,action,params,result,after_state,approval_tier,approval_status,executed_at,created_at,source)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,'quick','approved','2026-12-01T09:00:00Z','2026-12-01T09:00:00Z','mention')`,
+        await q(`INSERT INTO agent_actions(id,org_id,user_id,conversation_id,action,params,result,after_state,approval_tier,approval_status,executed_at,created_at,updated_at,source)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,'quick','approved','2026-12-01T09:00:00Z','2026-12-01T09:00:00Z','2026-12-01T09:00:00Z','mention')`,
         [id, orgId, ids.requester, room.readable, action, value('params'), value('result'), value('after_state')]);
         cards.push({ label: `${action} ${column}.${key}`, target, id });
       }
