@@ -26,7 +26,7 @@ const miaDm = randomUUID(), gusDm = randomUUID(), mixedRoom = randomUUID(), plan
 const word = `quillstone${run}`;
 const roomPage = { id: randomUUID(), slug: `room-page-${run}` };
 const orgPage = { id: randomUUID(), slug: `org-page-${run}` };
-const openPage = { id: randomUUID(), slug: `open-room-page-${run}` };
+const openPage = { id: randomUUID(), slug: `open-page-${run}` };
 const ownPage = { id: randomUUID(), slug: `own-page-${run}` };
 const routedPage = { id: randomUUID(), slug: `routed-page-${run}` };
 
