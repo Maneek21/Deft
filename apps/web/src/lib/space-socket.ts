@@ -5,15 +5,35 @@ type SpaceSocket = {
   off: (event: string, listener: () => void) => unknown;
 };
 
+// The newest join of each open conversation; settles when the server has
+// handled it.
+const joins = new Map<string, Promise<void>>();
+// A server that does not answer must not keep the catch-up waiting.
+const JOIN_ANSWER_TIMEOUT_MS = 5_000;
+
+/** Settles when the server has handled the newest join of this conversation, or at once when there is none. */
+export function spaceJoined(spaceId: string): Promise<void> {
+  return joins.get(spaceId) ?? Promise.resolve();
+}
+
 /** Keep the active space subscription alive across Socket.IO reconnects. */
 export function subscribeToSpace(socket: SpaceSocket, spaceId: string) {
-  const join = () => socket.emit('space:join', spaceId);
+  const join = () => {
+    joins.set(spaceId, new Promise((resolve) => {
+      const timer = setTimeout(resolve, JOIN_ANSWER_TIMEOUT_MS);
+      socket.emit('space:join', spaceId, () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    }));
+  };
 
   if (socket.connected) join();
   socket.on('connect', join);
 
   return () => {
     socket.off('connect', join);
+    joins.delete(spaceId);
     if (socket.connected) socket.emit('space:leave', spaceId);
   };
 }
@@ -49,17 +69,27 @@ export function pendingCatchUpCount(): number {
  * flag clears only after a catch-up succeeds with no disconnect during it;
  * a failed one keeps it, and `retry()` runs another. A watcher created while
  * connected runs any catch-up still pending for `key` at once.
+ *
+ * `ready` is waited for first. New messages only arrive once the conversation
+ * has been joined again, so a read made before that could miss one.
  */
 export function watchCatchUp(
   socket: Pick<SpaceSocket, 'connected' | 'on' | 'off'>,
   key: string,
   catchUp: () => Promise<CatchUpResult>,
+  ready?: () => Promise<void>,
 ) {
   if (!socket.connected) markNeedsCatchUp(key);
   let drops = 0;
   let disposed = false;
   const run = async (): Promise<CatchUpResult> => {
     const dropsAtStart = drops;
+    if (ready) {
+      // Every listener of this connect runs first, the one that joins included.
+      await Promise.resolve();
+      await ready();
+      if (disposed) return 'superseded';
+    }
     const result = await catchUp();
     if (!disposed && result === 'ok' && drops === dropsAtStart) needsCatchUp.delete(key);
     return result;
