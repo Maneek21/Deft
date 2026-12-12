@@ -71,6 +71,19 @@ jobs:
           DATABASE_URL="$SEATS_DB" DEFT_TEST_DATABASE_URL="$SEATS_DB" pnpm db:push-full
           DATABASE_URL="$SEATS_DB" DEFT_TEST_DATABASE_URL="$SEATS_DB" EVIDENCE_SEED=seats \
             EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/seats.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-169-fixes-evidence.ts
+      - name: A second tester's checks of the same three changes
+        env:
+          CHECKS_DB: postgres://postgres:postgres@localhost:5432/deft_169_checks_evidence_test
+        run: |
+          set -euo pipefail
+          docker exec "${{ job.services.postgres.id }}" createdb -U postgres deft_169_checks_evidence_test
+          export DATABASE_URL="$CHECKS_DB" DEFT_TEST_DATABASE_URL="$CHECKS_DB"
+          pnpm db:push-full
+          cd apps/api
+          for file in ai-key-check-edges seat-limit-edges-db task-create-no-project-edges-db task-create-no-project-db; do
+            pnpm exec tsx --test --test-reporter=spec "test/$file.test.ts" 2>&1 | tee "$RUNNER_TEMP/$file.log"
+            if grep -qE "^ℹ skipped [1-9]" "$RUNNER_TEMP/$file.log"; then echo "::error::$file skipped tests"; exit 1; fi
+          done
       - name: Start the web app and compile its pages
         run: |
           set -euo pipefail
