@@ -44,6 +44,7 @@ function rowTone(status: BulkInviteRowResult['status']): { label: string; color:
     case 'seat_frozen':
       return { label: 'Seats paused', color: 'var(--error)', bg: 'rgba(147,0,10,0.16)' };
     case 'validation_error':
+      return { label: 'Not invited', color: 'var(--warning)', bg: 'rgba(234,179,8,0.14)' };
     case 'invalid':
       return { label: 'Invalid address', color: 'var(--warning)', bg: 'rgba(234,179,8,0.14)' };
     case 'forbidden':

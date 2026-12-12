@@ -1,6 +1,7 @@
 import { buySeatsHref, buySeatsHrefForRefusal } from './buy-seats';
 
 export const BULK_INVITE_MAX_ADDRESSES = 50;
+export const INVITE_VALIDATION_GUIDANCE = 'Try a different email address to invite this person.';
 
 export type BulkInviteRole = 'admin' | 'member' | 'guest';
 
@@ -314,7 +315,7 @@ export function classifyInviteError(
     return {
       status: 'validation_error',
       code,
-      message: serverError ?? 'Invalid email address',
+      message: INVITE_VALIDATION_GUIDANCE,
       buySeatsUrl: null,
     };
   }
