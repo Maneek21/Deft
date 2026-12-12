@@ -257,14 +257,15 @@ test('a task created from the project task form in the app tells the tagged pers
   assert.equal(await toldOn(id, f.samId), 1);
 });
 
-test('a description with more references than one publication carries still saves and tells nobody', { skip: !enabled }, async () => {
+test('a description with more references than one publication carries still saves and tells the person tagged in it', { skip: !enabled }, async () => {
   const taskId = await newTask();
   const many = Array.from({ length: 101 }, () => nativeMentionToken(nativeMentionRef('task', randomUUID()))).join(' ');
   const res = await patch(f.ownerId, `/api/tasks/${taskId}`, { description: `<p>${tag(f.samId)} ${many}</p>` });
   assert.equal(res.status, 200, await res.text());
-  assert.equal((await publishJobs(taskId)).length, 0);
   const [saved] = await db.select({ description: tasks.description }).from(tasks).where(eq(tasks.id, taskId));
   assert.ok((saved!.description ?? '').includes(tag(f.samId)));
+  await runPublications(taskId);
+  assert.equal(await toldOn(taskId, f.samId), 1);
 });
 
 test('the tagged person editing the description is not told again when someone else saves next', { skip: !enabled }, async () => {

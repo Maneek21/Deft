@@ -3,7 +3,7 @@ import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-i
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import {
-  NativeMentionKindSchema, NativeMentionRefsSchema, NativeMentionSourceSchema, ResourceOpaqueIdSchema, extractNativeMentions,
+  NativeMentionKindSchema, NativeMentionRefsSchema, NativeMentionSourceSchema, ResourceOpaqueIdSchema, extractNativeMentions, leadingNativeMentions,
   nativeMentionKey, nativeMentionRef, nativeMentionToken,
   NativeMentionLimitError,
   type NativeMentionRef, type NativeMentionSource,
@@ -187,16 +187,17 @@ export async function loadNativeSource(
  */
 const manyEditors = (kind: NativeMentionSource['kind']) => kind === 'task' || kind === 'wiki_page' || kind === 'document';
 
+/**
+ * The references a source carries. A source with many editors saves however many it holds, so the first hundred count,
+ * people first (169); a message or a task comment is refused past the limit, and here throws NativeMentionLimitError.
+ */
+const sourceReferences = (kind: NativeMentionSource['kind'], content: string): NativeMentionRef[] =>
+  manyEditors(kind) ? leadingNativeMentions(content) : extractNativeMentions(content);
+
 type StoredMentionRef = (typeof nativeReferenceStates.$inferSelect)['current_refs'][number];
 
 /** One save of a source with many editors: its content before, and who put in a tag the save brought (undefined: not known). */
 export type MentionSave = { previous: string; addedBy: (personId: string) => string | undefined };
-
-/** The people `content` tags; nobody when it holds more references than one publication carries. */
-function taggedPeople(content: string): Set<string> {
-  try { return new Set(extractNativeMentions(content).filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id)); }
-  catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; return new Set(); }
-}
 
 /**
  * `refs` with who put in each person's tag: for a tag `save` brought, who the save says (nobody when it doesn't
@@ -204,7 +205,7 @@ function taggedPeople(content: string): Set<string> {
  * agent's write) has no author.
  */
 function withAuthors(refs: NativeMentionRef[], recorded: StoredMentionRef[], save?: MentionSave): StoredMentionRef[] {
-  const before = save ? taggedPeople(save.previous) : null;
+  const before = save ? new Set(leadingNativeMentions(save.previous).filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id)) : null;
   const known = new Map(recorded.filter(ref => ref.resource_type === 'person').map(ref => [ref.resource_id, ref.added_by]));
   return refs.map(ref => {
     if (ref.resource_type !== 'person') return ref;
@@ -221,9 +222,8 @@ async function reconcileWithin(executor: CoreDatabaseTransaction, orgId: string,
     return null;
   }
   let refs: StoredMentionRef[];
-  let quarantined = false;
-  try { refs = extractNativeMentions(current.content); }
-  catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; refs = []; quarantined = true; }
+  try { refs = sourceReferences(source.kind, current.content); }
+  catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; refs = []; }
   if (manyEditors(source.kind) && refs.some(ref => ref.resource_type === 'person')) {
     const [recorded] = await executor.select({ refs: nativeReferenceStates.current_refs }).from(nativeReferenceStates).where(and(
       eq(nativeReferenceStates.org_id, orgId), eq(nativeReferenceStates.source_kind, source.kind), eq(nativeReferenceStates.source_id, source.id)));
@@ -241,7 +241,7 @@ async function reconcileWithin(executor: CoreDatabaseTransaction, orgId: string,
         THEN ${nativeReferenceStates.revision} ELSE ${nativeReferenceStates.revision} + 1 END`,
     },
   }).returning();
-  return { state: state!, current, refs, quarantined };
+  return { state: state!, current, refs };
 }
 
 export async function reconcileNativeMentions(orgId: string, source: NativeMentionSource, save?: MentionSave) {
@@ -307,7 +307,7 @@ export async function publishNativeMentions(
     if (nativeContentHash(current.content) !== expectedHash) {
       throw new NativeMentionError('NATIVE_MENTION_REVISION_CONFLICT', 'Content changed. Save or reload before notifying mentions.', 409);
     }
-    try { extractNativeMentions(current.content); }
+    try { sourceReferences(source.kind, current.content); }
     catch (error) {
       if (error instanceof NativeMentionLimitError) throw new NativeMentionError('NATIVE_MENTION_LIMIT', error.message, 400);
       throw error;
@@ -434,7 +434,7 @@ export async function enqueueNativeMentionPublication(
   if (!nativeMentionsEnabled()) return;
   const actor = await activeActor(ctx, executor);
   if (actor?.kind !== 'human') return;
-  const refs = extractNativeMentions(content);
+  const refs = sourceReferences(source.kind, content);
   if (!refs.some(ref => ref.resource_type === 'person')) {
     const [state] = await executor.select({ published: nativeReferenceStates.published_person_ids, refs: nativeReferenceStates.current_refs })
       .from(nativeReferenceStates).where(and(
@@ -459,22 +459,13 @@ export async function enqueueNativeMentionPublication(
       dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}${options.revision ? ':' + options.revision : ''}${edition}` });
 }
 
-/**
- * The publication for a person's save of a task or wiki page. A save with more
- * references than one publication carries still saves; it tells nobody, as
- * before saves published, instead of failing the save.
- */
+/** The publication for a person's save of a task or wiki page: `previous` is always needed here. */
 export async function enqueueSavedNativeMentionPublication(
   executor: CoreDatabaseTransaction,
   ctx: NativeMentionContext, source: NativeMentionSource, content: string,
   options: { delay?: number; revision?: string; previous: string | null },
 ) {
-  try {
-    await enqueueNativeMentionPublication(executor, ctx, source, content, options);
-  } catch (error) {
-    if (error instanceof NativeMentionLimitError) return;
-    throw error;
-  }
+  await enqueueNativeMentionPublication(executor, ctx, source, content, options);
 }
 
 export async function handleNativeMentionPublication(data: {
@@ -631,7 +622,7 @@ export async function documentMentionedIn(ctx: NativeMentionContext, documentId:
       const current = await loadNativeSource(ctx, source.data);
       let named = false;
       try {
-        named = Boolean(current && extractNativeMentions(current.content).some(ref => ref.resource_type === 'document' && ref.resource_id === documentId));
+        named = Boolean(current && sourceReferences(source.data.kind, current.content).some(ref => ref.resource_type === 'document' && ref.resource_id === documentId));
       } catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
       if (!current || !named) continue;
       add({ source_kind: source.data.kind, source_id: source.data.id, title: current.label || 'Untitled', link: current.href,
@@ -659,7 +650,7 @@ export async function nativeMentionBacklinks(ctx: NativeMentionContext, target: 
     const source = NativeMentionSourceSchema.parse({ kind: state.source_kind, id: state.source_id });
     const current = await loadNativeSource(ctx, source);
     let references: NativeMentionRef[] = [];
-    try { if (current) references = extractNativeMentions(current.content); } catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
+    try { if (current) references = sourceReferences(source.kind, current.content); } catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
     if (current && references.some(ref => nativeMentionKey(ref) === nativeMentionKey(target))) {
       backlinks.push({ source, label: current.label || 'Untitled', href: current.href });
     }
@@ -726,7 +717,7 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
     const author = await activeActor({ orgId, userId: pending.actor_user_id }, tx);
     const recipient = await activeActor({ orgId, userId: pending.recipient_user_id }, tx);
     let remainsMentioned = false;
-    try { remainsMentioned = Boolean(current && extractNativeMentions(current.content).some(ref =>
+    try { remainsMentioned = Boolean(current && sourceReferences(source!.kind, current.content).some(ref =>
       ref.resource_type === 'person' && ref.resource_id === pending.recipient_user_id)); }
     catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
     if (!state || !source || !current || !author || !recipient || !remainsMentioned) {

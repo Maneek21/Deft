@@ -119,8 +119,7 @@ export async function scanStoredDocumentMentions(e: DocumentStoredEvent): Promis
   if (!documentMentionContent(e.json) && !documentMentionContent(e.previousJson) && !(await hasState(e.orgId, e.documentId))) return;
   const source = { kind: 'document' as const, id: e.documentId };
   const reconciled = await reconcileNativeMentions(e.orgId, source, { previous: documentMentionContent(e.previousJson), addedBy: tagAuthors(e) });
-  // Over the reference limit the document is quarantined (no references) and nobody is told.
-  if (!reconciled || reconciled.quarantined) return;
+  if (!reconciled) return;
   // A later store is already in place: its own run says who put in the tags only it holds.
   if (reconciled.current.content !== documentMentionContent(e.json)) return;
   const author = await storeAuthor(e);
