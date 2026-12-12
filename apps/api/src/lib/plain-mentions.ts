@@ -4,14 +4,14 @@
 
 export type NamedPerson = { id: string; name: string | null; email: string | null };
 
-const WORD = '\\p{L}\\p{N}_';
+const WORD = '\\p{L}\\p{M}\\p{N}_';
 // An "@" that starts a word: the one inside an email address names nobody.
 const MENTION_START = new RegExp(`(?<![${WORD}.\\-])@(?=[${WORD}])`, 'gu');
 const TOKEN = new RegExp(`^[${WORD}.\\-]+`, 'u');
 /** The name ended here: what follows doesn't carry on the same word. */
 const NAME_END = new RegExp(`^(?![${WORD}]|[.\\-][${WORD}])`, 'u');
 
-const plain = (value: string | null) => (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+const plain = (value: string | null) => (value ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 
 /**
  * The people among `people` that the plain "@" names in `text` mean, each
@@ -27,7 +27,7 @@ export function plainMentionIds(text: string, people: NamedPerson[]): string[] {
   });
   const ids = new Set(people.map((person) => person.id));
   const longest = Math.max(0, ...known.map((person) => person.name.length));
-  const line = text.replace(/\s+/g, ' ');
+  const line = text.normalize('NFC').replace(/\s+/g, ' ');
   const meant = new Set<string>();
   const read = new Set<string>();
   for (const at of line.matchAll(MENTION_START)) {
@@ -35,7 +35,7 @@ export function plainMentionIds(text: string, people: NamedPerson[]): string[] {
     const typed = line.slice(at.index + 1, at.index + 1 + Math.max(longest + 2, 64));
     if (read.has(typed)) continue;
     read.add(typed);
-    const token = TOKEN.exec(typed)![0].replace(/[.\-_]+$/, '');
+    const token = TOKEN.exec(typed)![0].replace(/[.\-]+$/, '');
     if (ids.has(token)) { meant.add(token); continue; }
     const lower = typed.toLowerCase();
     const full = known.filter(({ name }) => name && lower.startsWith(name) && NAME_END.test(lower.slice(name.length)));

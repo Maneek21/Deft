@@ -34,6 +34,13 @@ test('a piece of a name, a longer word and an email address mean nobody', () => 
 
 test('an id means that person', () => assert.deepEqual(meant('@u-77 done'), ['u-77']));
 
+test('a trailing underscore or combining mark cannot shorten a name to someone else’s', () => {
+  const roster = [person('sam', 'Sam'), person('other', 'Sam_ Lee'), person('joe', 'Jose'), person('j', 'José Ruiz')];
+  assert.deepEqual(plainMentionIds('@Sam_', roster), ['other']);
+  assert.deepEqual(plainMentionIds('@Jose\u0301', roster), ['j']);
+  assert.deepEqual(plainMentionIds('@Sam_ @Jose\u0301', [roster[0]!, roster[2]!]), []);
+});
+
 test('a very long text is read quickly', () => {
   const many = Array.from({ length: 2_000 }, (_, i) => person(`p${i}`, `Person Number${i}`));
   const started = Date.now();
