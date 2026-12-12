@@ -435,7 +435,6 @@ function renderImage(node: JSONContent, ctx: BlockContext): DocxBlock[] {
   ctx.budget.consumeRuns(1);
   const fileId = typeof node.attrs?.fileId === 'string' && node.attrs.fileId ? node.attrs.fileId : null;
   const alt = typeof node.attrs?.alt === 'string' ? sanitizeXmlText(node.attrs.alt.trim()) : '';
-  const src = typeof node.attrs?.src === 'string' ? node.attrs.src.trim() : null;
   if (fileId) {
     const embedded = ctx.images.get(fileId);
     if (embedded) {
@@ -454,16 +453,6 @@ function renderImage(node: JSONContent, ctx: BlockContext): DocxBlock[] {
         }, ctx)),
       ];
     }
-  }
-  const safeHref = safeDocxHref(src);
-  if (safeHref) {
-    const label = alt ? `[Image: ${alt}]` : `[Image: ${safeHref}]`;
-    return [
-      new Paragraph(mergeParagraphStyle({
-        children: [new ExternalHyperlink({ link: safeHref, children: [makeTextRun(label, { link: safeHref, italics: true })] })],
-        spacing: { before: 80, after: 80 },
-      }, ctx)),
-    ];
   }
   const placeholder = alt ? `[Image not available: ${alt}]` : '[Image not available]';
   return [
