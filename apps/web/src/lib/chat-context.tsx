@@ -8,6 +8,7 @@ type Space = {
   id: string;
   name: string;
   type: string;
+  can_rename?: boolean;
   description: string | null;
   topic: string | null;
   is_default: boolean;
