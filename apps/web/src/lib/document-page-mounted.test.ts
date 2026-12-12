@@ -2086,11 +2086,21 @@ const PRINT_JSON = {
 };
 
 test('169 L-115: Print / Save as PDF prints the whole document in black on white, without the app around it', async () => {
+  // The boxes below stand in for the app layout; these are the marks the print styles know them by.
+  const layout = readFileSync(path.join(web, 'src/app/(app)/layout.tsx'), 'utf8');
+  for (const mark of ['<div data-print-shell=""', '<main data-print-shell-main=""', '<div data-print-shell-content=""']) {
+    assert.equal(layout.split(mark).length, 2, `the app layout has ${mark}`);
+  }
+  assert.equal(layout.split('<div data-print-hide="" className=').length, 3, 'the app layout keeps its sidebar and its header off paper');
+
   const browser = await launch();
   try {
     const { tab, errors } = await open(browser, 1280, {
       document: { live: false, content_json: PRINT_JSON }, capabilities: { import_export_enabled: true }, ready: 'Step 1 of the run of show',
     });
+    // The test runner names the functions below with a helper the page does not have. Colours change at once, not over 150 ms.
+    await tab.addScriptTag({ content: 'window.__name = (value) => value;' });
+    await tab.addStyleTag({ content: '* { transition: none !important; }' });
     await tab.evaluate(() => {
       const root = document.getElementById('root')!;
       const box = (attribute: string, style: string): HTMLElement => {
@@ -2128,7 +2138,7 @@ test('169 L-115: Print / Save as PDF prints the whole document in black on white
 
     await tab.emulateMedia({ media: 'print' });
     for (const part of aroundIt) assert.equal(await part.isVisible(), false, 'on paper, the app is left out');
-    assert.equal(await tab.getByText('Launch spec').first().isVisible(), true, 'the title is printed');
+    assert.equal(await tab.getByRole('heading', { name: 'Launch spec', exact: true }).isVisible(), true, 'the title is printed');
     const paper = await tab.evaluate((last: string) => {
       const line = [...document.querySelectorAll('.ProseMirror p')].find((el) => el.textContent === last)!;
       const clipping: string[] = [];
