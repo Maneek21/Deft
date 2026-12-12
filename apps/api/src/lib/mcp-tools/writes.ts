@@ -69,6 +69,8 @@ import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
 import {
   employeeProjectAccessAllows,
   loadEmployeeProjectAccess,
+  defaultTaskProjectId,
+  noTaskProjectMessage,
 } from './employee-project-access.js';
 
 /**
@@ -442,26 +444,8 @@ export async function executeTaskCreate(
         return errorResult('task_create: project not found');
       }
     } else {
-      const availableProjects = await db
-        .select({ id: projects.id })
-        .from(projects)
-        .where(and(
-          eq(projects.org_id, ctx.org_id),
-          eq(projects.is_archived, false),
-          eq(projects.is_deleted, false),
-          projectAccess.unrestricted
-            ? undefined
-            : inArray(projects.id, projectAccess.projectIds),
-        ))
-        .limit(projectAccess.unrestricted ? 1 : projectAccess.projectIds.length);
-      const availableProjectIds = new Set(availableProjects.map((project) => project.id));
-      const p = projectAccess.unrestricted
-        ? availableProjects[0]
-        : projectAccess.projectIds
-          .map((allowedProjectId) => ({ id: allowedProjectId }))
-          .find((project) => availableProjectIds.has(project.id));
-      if (!p) return errorResult('task_create: no project available in org');
-      projectId = p.id;
+      projectId = await defaultTaskProjectId(ctx.org_id, projectAccess);
+      if (!projectId) return errorResult('task_create: no project available in org');
     }
 
     const shadowUserId = projectAccess.userId;
@@ -631,6 +615,11 @@ export async function taskCreate(
     ))
   ) {
     return errorResult('task_create: project not found');
+  }
+  // With no project the task could only fail after someone approved it, so the
+  // agent hears about it now and nothing reaches the Inbox.
+  if (!args.project_id && !(await defaultTaskProjectId(ctx.org_id, projectAccess))) {
+    return errorResult(noTaskProjectMessage(projectAccess));
   }
 
   if (!shouldAutoExecute('task_create', ctx.trust_level)) {

@@ -26,7 +26,7 @@ import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
-import { resolveProjectTarget } from '../../lib/resolve-project-target.js';
+import { NO_PROJECT_FOR_GUEST_TASK, NO_PROJECT_FOR_TASK, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
   ensureModuleWriteIdempotencyKeys,
@@ -771,6 +771,8 @@ export async function resolvePendingActionTargets(
 function buildTargetClarificationMessage(warnings: string[]) {
   const uniqueWarnings = [...new Set(warnings)].filter(Boolean);
   if (uniqueWarnings.length === 0) return '';
+  // No detail they could reply with would help.
+  if (uniqueWarnings.length === 1 && [NO_PROJECT_FOR_TASK, NO_PROJECT_FOR_GUEST_TASK].includes(uniqueWarnings[0]!)) return uniqueWarnings[0]!;
   return [
     'I need one clarification before I can create the approval card.',
     ...uniqueWarnings.map((warning) => `- ${warning}`),
@@ -1228,6 +1230,19 @@ export function extractPostMessageAction(content: string, sourceMessageId: strin
 
 function hasApprovalQueuedClaim(text: string): boolean {
   return /\b(?:queued|ready|prepared|drafted|set up).{0,80}\b(?:approval|approve|card)\b/i.test(toPlainText(text));
+}
+
+/** A question about a new task (which project, which title) is pointless while the asker has no project for it. */
+async function noProjectForAskedTask(
+  orgId: string,
+  userId: string,
+  request: string,
+  draft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null,
+): Promise<string | null> {
+  const asksForTask = draft?.pendingActions?.length
+    ? draft.pendingActions.some((action) => action.action === 'create_task')
+    : hasExplicitCreateTaskIntent(request) && !hasExplicitStatusUpdateIntent(request) && !hasExplicitPostMessageIntent(request);
+  return asksForTask ? noProjectForTask(orgId, userId) : null;
 }
 
 function buildWriteIntentClarification(content: string, replyText: string): string {
@@ -2339,7 +2354,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const targetClarificationMessage = buildTargetClarificationMessage(pendingActionTargetWarnings);
     // M7 consult O-F3: a request whose edit already went in asks for no clarification.
     const writeIntentClarificationMessage = !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !wantsDiscussionTask && !triggerEdits?.lines.length
-      ? (compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text))
+      ? await noProjectForAskedTask(orgId, userId, pendingDraft?.request_text ?? promptContent, compiledActionDraft)
+        || compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text)
       : '';
     const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
       ? normalizeApprovalSurfaceCopy([
