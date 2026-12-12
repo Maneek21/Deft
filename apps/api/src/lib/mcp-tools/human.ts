@@ -3,6 +3,7 @@ import { discoverPersonalInstalledTools } from './installed-apps.js';
 import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { HOOK_AUTHOR_MARK, messageAuthorForAgentsSql } from '../message-author-for-agents.js';
+import { withWebhookMatch } from '../message-search-match.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { z } from 'zod';
 import { projectNameSchema } from '../input-text.js';
@@ -1589,7 +1590,7 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
       WHERE m.org_id = ${ctx.org_id}
         AND m.is_deleted = false
         AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
-        AND lower(m.content) LIKE ${pattern}
+        AND ${withWebhookMatch(query, sql`lower(m.content) LIKE ${pattern}`, sql`m.content`, sql`m.metadata`)}
       ORDER BY m.created_at DESC
       LIMIT ${limit}
     `);

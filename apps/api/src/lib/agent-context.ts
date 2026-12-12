@@ -46,6 +46,7 @@ import { messageAuthorForAgents } from './message-author-for-agents.js';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
 import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
 import { escapeSearchLike } from './search-like.js';
+import { messageSearchMatch } from './message-search-match.js';
 import { isManager } from '../middleware/privacy-guard.js';
 import { velocityCalculator, workloadAnalyzer, skillsGapAnalyzer } from '../services/team-analytics.js';
 import { generateOneOnePrep } from '../services/oneone-prep.js';
@@ -503,7 +504,7 @@ async function executeToolCallFor(
       const conditions: any[] = [
         eq(messages.org_id, orgId),
         eq(messages.is_deleted, false),
-        query ? ilike(messages.content, `%${escapeSearchLike(query)}%`) : undefined,
+        query ? messageSearchMatch(query) : undefined,
         eq(spaces.is_archived, false),
         or(
           publicSpaceVisibleSql(spaces.type, spaces.org_id, _userId),
