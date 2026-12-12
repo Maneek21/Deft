@@ -133,15 +133,19 @@ test('Defty prepares no card and says the same thing', skip, async () => {
   }
 });
 
-/** What Defty posts in a direct chat when the owner asks for a task, with its AI answering as given. */
-async function deftyAnswer(content: string, ai: { pendingActions?: unknown[]; draft?: unknown }): Promise<string> {
-  const deftyId = await ensureDeftyMembership(orgId);
+async function deftyChat(): Promise<string> {
   const dmId = randomUUID();
-  const messageId = randomUUID();
   await client.query(`INSERT INTO spaces (id,org_id,name,type,created_by) VALUES ($1,$2,'Defty','dm',$3)`, [dmId, orgId, ownerId]);
-  for (const userId of [ownerId, deftyId]) {
+  for (const userId of [ownerId, await ensureDeftyMembership(orgId)]) {
     await client.query(`INSERT INTO space_members (id,space_id,user_id) VALUES ($1,$2,$3)`, [randomUUID(), dmId, userId]);
   }
+  return dmId;
+}
+
+/** What Defty posts in a direct chat with the owner, with its AI answering as given. */
+async function deftyAnswer(content: string, ai: { text?: string; pendingActions?: unknown[]; draft?: unknown }, dmId?: string): Promise<string> {
+  dmId ??= await deftyChat();
+  const messageId = randomUUID();
   await client.query(`INSERT INTO messages (id,org_id,space_id,user_id,content) VALUES ($1,$2,$3,$4,$5)`, [messageId, orgId, dmId, ownerId, content]);
   await handleAgentReply(
     { id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId, spaceId: dmId, messageId, userId: ownerId, content } },
@@ -149,16 +153,20 @@ async function deftyAnswer(content: string, ai: { pendingActions?: unknown[]; dr
       io: null,
       compileDraft: async () => (ai.draft ?? null) as any,
       runQuery: async () => ({
-        text: 'Which project should I put it in?', pendingActions: ai.pendingActions ?? [], executedActions: [], assistantBlocks: [],
+        text: ai.text ?? 'Which project should I put it in?', pendingActions: ai.pendingActions ?? [], executedActions: [], assistantBlocks: [],
         citations: [], model: 'test-model', tokensIn: 1, tokensOut: 1, withheld: false,
         metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 1 },
       }) as any,
     },
   );
-  const { rows } = await client.query(`SELECT content FROM messages WHERE space_id = $1 AND user_id = $2`, [dmId, deftyId]);
+  const { rows } = await client.query(`SELECT content FROM messages WHERE space_id = $1 AND metadata->>'reply_to_message_id' = $2`, [dmId, messageId]);
   assert.equal(rows.length, 1);
   return String(rows[0].content);
 }
+
+const draft = (parts: { pendingActions?: unknown[]; clarification?: string }) => ({
+  actions: [], ...parts, graph: { summary: '', actions: [] }, metrics: { duration_ms: 0, tokens_in: 0, tokens_out: 0, model: 'test-model' },
+});
 
 test('asked for a task, Defty answers with that message and does not ask which project', skip, async () => {
   const request = 'Create a task to order the new badges';
@@ -166,12 +174,25 @@ test('asked for a task, Defty answers with that message and does not ask which p
   assert.equal(await deftyAnswer(request, { pendingActions: [task] }), NO_PROJECT, 'a drafted task');
   assert.equal(await deftyAnswer(request, {}), NO_PROJECT, 'no draft at all');
   assert.equal(await deftyAnswer(request, {
-    draft: {
-      actions: [], pendingActions: [task], clarification: 'Which project should this task belong to?',
-      graph: { summary: '', actions: [] }, metrics: { duration_ms: 0, tokens_in: 0, tokens_out: 0, model: 'test-model' },
-    },
+    draft: draft({ pendingActions: [task], clarification: 'Which project should this task belong to?' }),
   }), NO_PROJECT, 'a question about the project');
   assert.equal(await count('agent_actions'), 0);
+});
+
+test('after that answer, Defty still answers other messages in the chat', skip, async () => {
+  const dmId = await deftyChat();
+  const task = { action: 'create_task', params: { title: 'Order the new badges' } };
+  assert.equal(await deftyAnswer('Create a task to order the new badges', { pendingActions: [task] }, dmId), NO_PROJECT);
+  assert.equal(await deftyAnswer('Who is in this workspace?', { text: 'Two people and one agent.', draft: draft({}) }, dmId), 'Two people and one agent.');
+
+  assert.equal(await deftyAnswer('Create a task to order the new badges', { pendingActions: [task] }, dmId), NO_PROJECT);
+  const understood = 'Understood. I will not queue or execute that change.';
+  assert.equal(await deftyAnswer('Never mind, do not create any tasks', { draft: draft({ pendingActions: [task], clarification: understood }) }, dmId), understood);
+});
+
+test('a question that is not about the task is asked as it is', skip, async () => {
+  const when = 'When should I remind you?';
+  assert.equal(await deftyAnswer('Create a reminder to close the supplier ticket', { draft: draft({ clarification: when }) }), when);
 });
 
 test('an approved plan of Defty stops at the task with that message, and nothing waits for approval', skip, async () => {
@@ -202,6 +223,31 @@ test('with a project the task waits for approval, and approving it creates the t
 
   const legacy = await legacyCreate();
   assert.equal((await legacy.json()).status, 'pending_approval');
+});
+
+test('a plan step that was approved and created its task stays done when the project is gone', skip, async () => {
+  const planId = randomUUID();
+  const step = (id: string, title: string, depends_on?: string[]) => ({ id, tool: 'create_task', description: title, status: 'pending', params: { title, project_name: 'Operations' }, ...(depends_on ? { depends_on } : {}) });
+  await client.query(
+    `INSERT INTO agent_plans (id, org_id, user_id, title, steps, status, context) VALUES ($1,$2,$3,'Desks',$4::jsonb,'approved','{}'::jsonb)`,
+    [planId, orgId, ownerId, JSON.stringify([step('order', 'Order the new desks'), step('place', 'Place the new desks', ['order'])])],
+  );
+  await executePlan(planId, orgId, ownerId);
+  const { rows: [waiting] } = await client.query('SELECT id, approval_status FROM agent_actions WHERE plan_id = $1', [planId]);
+  assert.equal(waiting?.approval_status, 'pending');
+  await approveAction(waiting.id, ownerId);
+  await client.query('UPDATE projects SET is_archived = true WHERE id = $1', [projectId]);
+  try {
+    const { rows: [paused] } = await client.query('SELECT steps FROM agent_plans WHERE id = $1', [planId]);
+    const steps = paused.steps.map((entry: { status: string }) => entry.status === 'completed' ? entry : { ...entry, status: 'pending' });
+    await client.query(`UPDATE agent_plans SET status = 'approved', steps = $2::jsonb WHERE id = $1`, [planId, JSON.stringify(steps)]);
+    await executePlan(planId, orgId, ownerId);
+    const { rows: [resumed] } = await client.query('SELECT status, error, steps FROM agent_plans WHERE id = $1', [planId]);
+    assert.equal(resumed.steps[0].status, 'completed', JSON.stringify(resumed.steps[0]));
+    assert.deepEqual([resumed.status, resumed.error, resumed.steps[1].error], ['paused', NO_PROJECT, NO_PROJECT], 'the next task has no project to go to');
+  } finally {
+    await client.query('UPDATE projects SET is_archived = false WHERE id = $1', [projectId]);
+  }
 });
 
 test('a guest who sees no project is told to ask for one, not that there is none', skip, async () => {
