@@ -2168,7 +2168,7 @@ export function SpaceChat({
                                     <WorkIntentReceiptChips intents={messageWorkIntents} inline className="ml-1 align-middle" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
-                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
+                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                                   ))}
@@ -2349,7 +2349,7 @@ export function SpaceChat({
                                     {renderContent(displayContentForMessage(msg))}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
-                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
+                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                                   ))}
@@ -2983,10 +2983,10 @@ function EditedIndicator({ messageId }: { messageId: string }) {
 /** File attachments below a message */
 function MessageFiles({
   files,
-  onImageClick,
+  setLightboxSrc,
 }: {
   files?: FileAttachment[];
-  onImageClick: (src: string) => void;
+  setLightboxSrc: React.Dispatch<React.SetStateAction<string | null>>;
 }) {
   if (!files || files.length === 0) return null;
   const uniqueFiles = Array.from(files.reduce((byId, file) => {
@@ -3001,7 +3001,8 @@ function MessageFiles({
           <ProtectedImage
             key={file.id}
             file={file}
-            onOpen={onImageClick}
+            onOpen={setLightboxSrc}
+            onRevoke={(src) => setLightboxSrc((open) => (open === src ? null : open))}
             buttonClassName="rounded-lg overflow-hidden"
             className="max-w-full md:max-w-[400px] max-h-[300px] object-cover"
           />
