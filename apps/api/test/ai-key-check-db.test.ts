@@ -174,8 +174,11 @@ test('self-hosted: a key for a server of their own is not sent to the standard p
   providerSays({ [OPENAI]: 401 });
   const route = { provider: 'openai', model: 'local-model', baseUrl: 'http://models.example.test/v1' };
   // In one request, and with the address saved before the key.
-  assert.equal((await put({ api_keys: { openai: KEY }, ai_models: { reason: route } })).status, 200);
-  assert.equal((await put({ api_keys: { openai: OTHER_KEY } })).status, 200);
+  for (const body of [{ api_keys: { openai: KEY }, ai_models: { reason: route } }, { api_keys: { openai: OTHER_KEY } }]) {
+    const res = await put(body);
+    assert.equal(res.status, 200);
+    assert.match(res.body.key_notice, /^Your OpenAI key is saved, but it could not be checked yet\./, 'the answer says it was not checked');
+  }
   assert.deepEqual(asked, []);
   // With the address gone the standard provider is the one that decides, and the answer says what to do.
   const res = await put({ api_keys: { openai: KEY }, ai_models: { reason: null } });
