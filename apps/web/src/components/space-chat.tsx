@@ -19,7 +19,7 @@ import { getSocket } from '@/lib/socket';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
-import { subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
+import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
@@ -1362,7 +1362,7 @@ export function SpaceChat({
     // The socket may have been down before this space opened, so the watcher
     // starts from its real connection state and remembers drops across
     // effect re-runs.
-    const catchUpWatch = watchCatchUp(socket, `space:${spaceId}`, catchUp);
+    const catchUpWatch = watchCatchUp(socket, `space:${spaceId}`, catchUp, () => spaceJoined(spaceId));
     catchUpRetryRef.current = catchUpWatch.retry;
 
     return () => {

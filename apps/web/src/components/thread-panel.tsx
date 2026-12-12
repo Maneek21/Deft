@@ -16,7 +16,7 @@ import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
-import { watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
+import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { X, Smile, ArrowLeft, FileText } from 'lucide-react';
@@ -548,7 +548,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
     };
     // Starts from the socket's real connection state, so a thread opened
     // while offline also catches up on the next connect.
-    const catchUpWatch = watchCatchUp(socket, `thread:${messageId}`, catchUp);
+    const catchUpWatch = watchCatchUp(socket, `thread:${messageId}`, catchUp, () => spaceJoined(spaceIdRef.current));
     catchUpRetryRef.current = catchUpWatch.retry;
 
     return () => {
