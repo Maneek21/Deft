@@ -10,7 +10,7 @@
 //
 // Every store writes `ydoc_state` and `size_bytes` and bumps `revision`;
 // derived copies are written by the stores that ask for them (collab/server.ts
-// decides: at most once a minute for a live document, and when that minute
+// decides: on a new person mention, otherwise once a minute when the window
 // ends with a change still underived; on unload, at shutdown and on every
 // non-socket write). The stored listeners (`onDocumentStored`, which states
 // the contract) hear each derived store after its row is written: S5
