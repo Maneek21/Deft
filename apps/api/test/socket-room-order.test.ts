@@ -151,6 +151,27 @@ test('access that changes for someone else during the lookup does not keep the p
   }
 });
 
+test('access that changes during every lookup ends the connection after a few lookups, as a failed lookup does', async () => {
+  const rooms = Array.from({ length: 12 }, () => held());
+  const run = await page({ rooms });
+  try {
+    let told = false;
+    run.client.emit('space:join', 'one', () => { told = true; });
+    for (let lookup = 1; lookup <= rooms.length && run.online(); lookup += 1) {
+      await until('a lookup starts', () => run.roomChecks() === lookup || !run.online());
+      if (!run.online()) break;
+      bumpRealtimeAccessGeneration({ orgId: 'another-org', userId: 'someone-else', reason: 'org_role_changed' });
+      rooms[lookup - 1]!.pass();
+      await settle();
+    }
+    assert.equal(run.online(), false, 'the connection ends');
+    assert.equal(run.roomChecks(), 5);
+    assert.equal(told, false, 'the page is not told that it joined');
+  } finally {
+    await run.close();
+  }
+});
+
 test('the page is told when its join has been handled, and is in the room by then', async () => {
   const rooms = [held()];
   const run = await page({ rooms });
