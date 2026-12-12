@@ -24,6 +24,7 @@
 // and falls back to env when missing — see `resolveApiKey` and `getModelConfig`
 // in llm.ts.
 
+import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db } from './db.js';
 import { orgs } from '@deft/db/schema';
@@ -36,12 +37,18 @@ import { DEFAULT_ANTHROPIC_REASON_MODEL } from './anthropic-model.js';
 export type LLMProvider = 'anthropic' | 'openai' | 'openrouter' | 'ollama';
 export type LLMTask = 'classify' | 'summarize' | 'reason' | 'extract';
 
+/** The providers that take a key. */
+export type KeyedAiProvider = Exclude<LLMProvider, 'ollama'>;
+export const KEYED_AI_PROVIDERS: readonly KeyedAiProvider[] = ['anthropic', 'openai', 'openrouter'];
+
 export type { ModelRoute } from '@deft/shared';
 
 export type OrgAIConfigStored = {
   api_keys?: Partial<Record<LLMProvider, string>>; // values are encrypted
   ai_models?: Partial<Record<LLMTask, ModelRoute>>;
   ollama_url?: string;
+  /** A fingerprint of the stored key a provider refused (lib/ai-key-check.ts). Any other key makes it void. */
+  refused_keys?: Partial<Record<KeyedAiProvider, string>>;
 };
 
 export type OrgAIConfigRuntime = {
@@ -56,9 +63,23 @@ export type OrgAIConfigMasked = {
   ollama_url: string | null;
   /** True when the env has a usable fallback for that provider. */
   env_fallback: Record<LLMProvider, boolean>;
+  /** Providers that refused the stored key when Defty last used it. */
+  refused_keys: KeyedAiProvider[];
 };
 
 const PROVIDERS: readonly LLMProvider[] = ['anthropic', 'openai', 'openrouter', 'ollama'];
+
+/** Names one stored (encrypted) key without revealing anything about it. */
+export function storedKeyFingerprint(encrypted: string): string {
+  return createHash('sha256').update(encrypted, 'utf8').digest('hex').slice(0, 16);
+}
+
+function refusedKeys(stored: OrgAIConfigStored): KeyedAiProvider[] {
+  return KEYED_AI_PROVIDERS.filter((provider) => {
+    const encrypted = stored.api_keys?.[provider];
+    return Boolean(encrypted) && stored.refused_keys?.[provider] === storedKeyFingerprint(encrypted!);
+  });
+}
 
 function safeDecrypt(value: string | undefined | null): string | null {
   if (!value) return null;
@@ -418,6 +439,7 @@ export async function getOrgAIConfigMasked(orgId: string): Promise<OrgAIConfigMa
       ollama: aiProviderAddress('ollama').allowed
         && Boolean(stored.ollama_url?.trim() || process.env.OLLAMA_URL?.trim()),
     },
+    refused_keys: refusedKeys(stored),
   };
 }
 

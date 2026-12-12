@@ -2032,7 +2032,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
               else abort.signal.addEventListener('abort', rejectAborted, { once: true });
             }),
           ]),
-          (queryResult) => !(followed && queryResult.text.trim() === 'NO_REPLY') && shouldAttemptActionCompiler({
+          (queryResult) => !queryResult.aiKeyRefused && !(followed && queryResult.text.trim() === 'NO_REPLY') && shouldAttemptActionCompiler({
             attempted: actionCompilerRecoveryAttempted,
             readOnlyRequest,
             wantsDiscussionTask,
@@ -2170,7 +2170,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       ...result.executedActions,
       ...(triggerEdits?.pending ?? []),
     ]);
-    const providerUnavailable = result.model === 'agent-unconfigured';
+    const providerUnavailable = result.model === 'agent-unconfigured' || result.aiKeyRefused === true;
     const allowDeterministicFallbacks = !providerUnavailable && result.pendingActions.length === 0 && !runnerSettledWrite;
     if (fallbackProjectName === null && allowDeterministicFallbacks && !wantsDiscussionTask) {
       fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId, audience);

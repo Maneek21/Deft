@@ -11,6 +11,7 @@ import {
   setOrgModelRoute,
   setOrgOllamaUrl,
   hasAnyAIProvider,
+  KEYED_AI_PROVIDERS,
   type LLMProvider,
   type LLMTask,
 } from '../lib/org-ai-config.js';
@@ -20,6 +21,13 @@ import { env } from '../lib/env.js';
 import { aiProviderAddress, HOSTED_AI_ADDRESS_REFUSED, transcriptionProviderAllowed } from '../lib/ai-provider-address.js';
 import { effectiveTranscriptionProvider } from '../lib/transcription.js';
 import { isHostedMode } from '../lib/hosted-mode.js';
+import {
+  AI_KEY_REFUSED,
+  aiKeyNotSavedMessage,
+  aiKeyUncheckedMessage,
+  checkAiKey,
+  usesCustomAiAddress,
+} from '../lib/ai-key-check.js';
 
 export const orgRoutes = new Hono();
 
@@ -145,6 +153,43 @@ function refusedAiAddress(data: z.infer<typeof updateSchema>): string | null {
   return null;
 }
 
+type AiConfigForKeys = Parameters<typeof usesCustomAiAddress>[1];
+
+/**
+ * Asks each provider about the key being saved. A key the provider does not
+ * accept refuses the whole request, before anything is written. A provider
+ * that cannot answer never stops a save: the key is kept and `notice` says
+ * it was not checked.
+ */
+async function checkNewAiKeys(
+  orgId: string,
+  data: z.infer<typeof updateSchema>,
+): Promise<{ refused: string | null; notice: string | null }> {
+  const fresh = KEYED_AI_PROVIDERS.flatMap((provider) => {
+    const key = data.api_keys?.[provider]?.trim();
+    return key ? [{ provider, key }] : [];
+  });
+  if (fresh.length === 0) return { refused: null, notice: null };
+  // Addresses as they will be once this request is saved.
+  const [row] = await db.select({ ai_config: orgs.ai_config }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
+  const stored = (row?.ai_config ?? {}) as AiConfigForKeys;
+  const ai_models = { ...stored.ai_models };
+  for (const task of TASKS) {
+    const route = data.ai_models?.[task];
+    if (route === null) delete ai_models[task];
+    else if (route) ai_models[task] = route;
+  }
+  const embed = data.embed?.base_url === undefined ? stored.embed : { base_url: data.embed.base_url };
+  const results = await Promise.all(fresh
+    .filter(({ provider }) => !usesCustomAiAddress(provider, { ai_models, embed }))
+    .map(async ({ provider, key }) => ({ provider, check: await checkAiKey(provider, key) })));
+  for (const { provider, check } of results) {
+    if (check === 'refused' || check === 'malformed') return { refused: aiKeyNotSavedMessage(provider, check), notice: null };
+  }
+  const unchecked = results.filter(({ check }) => check === 'unchecked').map(({ provider }) => aiKeyUncheckedMessage(provider));
+  return { refused: null, notice: unchecked.join(' ') || null };
+}
+
 // PUT /api/org/ai-config — admin-only partial update
 orgRoutes.put('/ai-config', async (c) => {
   const guard = await requireAdmin(c);
@@ -159,6 +204,8 @@ orgRoutes.put('/ai-config', async (c) => {
   // Checked before anything is written, so a refused request changes nothing.
   const refused = refusedAiAddress(parsed.data);
   if (refused) return c.json({ error: refused, code: HOSTED_AI_ADDRESS_REFUSED }, 400);
+  const keys = await checkNewAiKeys(user.org_id, parsed.data);
+  if (keys.refused) return c.json({ error: keys.refused, code: AI_KEY_REFUSED }, 400);
 
   // Apply api_keys updates. Empty string = clear that provider.
   if (parsed.data.api_keys) {
@@ -222,5 +269,7 @@ orgRoutes.put('/ai-config', async (c) => {
     // Hosted cells refuse Ollama, custom AI addresses and local transcription;
     // the settings page hides those options when this is true.
     hosted: isHostedMode(),
+    // Says a saved key could not be checked yet; null when there is nothing to say.
+    key_notice: keys.notice,
   });
 });
