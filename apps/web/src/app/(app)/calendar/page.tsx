@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch } from '@/lib/task-event-refetch';
+import { getUserTimezone } from '@/lib/time';
 import {
   CalendarView, CalendarData, CalBrief, CalEvent, DayBucket,
   bucketByDay, getDateRangeForView, parseCalendarDateParam, toDateKey,
@@ -83,7 +84,7 @@ export default function CalendarPage() {
   const refetchCalData = useCallback(async () => {
     const { from, to } = getDateRangeForView(view, anchor);
     try {
-      const res = await api.get(`/api/calendar?from=${from.toISOString()}&to=${to.toISOString()}`);
+      const res = await api.get(`/api/calendar?from=${from.toISOString()}&to=${to.toISOString()}&tz=${encodeURIComponent(getUserTimezone())}`);
       if (!res.ok) throw new Error('Calendar failed to load');
       setCalData(await res.json());
       setLoadFailed(false);

@@ -91,6 +91,20 @@ export function buildWeekDates(dateInWeek: Date): Date[] {
   return days;
 }
 
+/** Deft's own events carry `allDay`, subscribed calendars `all_day`. */
+export function isAllDayEvent(event: Pick<CalEvent, 'metadata'>): boolean {
+  return event.metadata?.allDay === true || event.metadata?.all_day === true;
+}
+
+/**
+ * The day an event is on. An all-day event is stored at midnight UTC of its
+ * date and is on that date in every time zone; any other is on the viewer's day.
+ */
+export function eventDayKey(event: Pick<CalEvent, 'timestamp' | 'metadata'>): string {
+  if (isAllDayEvent(event) && /T00:00:00(\.0+)?Z$/.test(event.timestamp)) return event.timestamp.slice(0, 10);
+  return dateKeyInUserTimezone(event.timestamp);
+}
+
 export function bucketByDay(data: CalendarData): Map<string, DayBucket> {
   const buckets = new Map<string, DayBucket>();
   const ensure = (k: string) => {
@@ -104,7 +118,7 @@ export function bucketByDay(data: CalendarData): Map<string, DayBucket> {
     ensure(key).tasks.push(t);
   }
   for (const e of data.events) {
-    ensure(dateKeyInUserTimezone(e.timestamp)).events.push(e);
+    ensure(eventDayKey(e)).events.push(e);
   }
   for (const n of data.documents ?? []) {
     ensure(dateKeyInUserTimezone(n.created_at)).notes.push({ ...n, legacy: false });

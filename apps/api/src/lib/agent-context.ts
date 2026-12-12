@@ -79,7 +79,7 @@ import {
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
-import { calendarDayInZone, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { calendarDayInZone, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { deftyMessageCitation } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
@@ -289,7 +289,8 @@ async function executeToolCallFor(
   // project scope from the live employee row inside each tool call so neither
   // surface can bypass a scope change by supplying (or caching) its own ids.
   // Overdue counts from the asker's own day (lib/task-dates.ts).
-  const askersToday = async () => calendarDayInZone(await resolveViewerTimezone({ userId: _userId, orgId }));
+  const askersTimezone = () => resolveViewerTimezone({ userId: _userId, orgId });
+  const askersToday = async () => calendarDayInZone(await askersTimezone());
 
   let employeeProjectAccessPromise: Promise<EmployeeProjectAccess> | null = null;
   const employeeProjectAccess = async (): Promise<EmployeeProjectAccess | null> => {
@@ -874,15 +875,16 @@ async function executeToolCallFor(
     }
 
     case 'check_calendar': {
-      const dateStr = params.date || new Date().toISOString().split('T')[0];
-      const dayStart = new Date(dateStr + 'T00:00:00');
-      const dayEnd = new Date(dateStr + 'T23:59:59');
+      // The asker's day, start to end, where they are (lib/task-dates.ts).
+      const tz = await askersTimezone();
+      const today = calendarDayInZone(tz);
+      const day = params.date ? String(params.date).slice(0, 10) : today;
+      const bounds = getDayBoundaries(tz, (Date.parse(day) - Date.parse(today)) / 86_400_000);
 
       const conditions: any[] = [
         inArray(events.source, ['google_calendar', 'ics', 'native']),
         eq(events.event_type, 'calendar_event'),
-        gte(events.timestamp, dayStart),
-        lt(events.timestamp, dayEnd),
+        eventOnDaysSql({ ...bounds, from: day, to: day }),
         agentEmployeeId
           ? liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)
           : liveHumanCalendarEventCondition(orgId, _userId),

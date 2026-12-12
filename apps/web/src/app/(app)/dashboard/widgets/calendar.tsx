@@ -8,12 +8,13 @@ import { PRI_COLOR } from '../lib/shared';
 import { formatCalendarDayAriaLabel, formatCalendarDayHeading } from '../lib/dashboard-helpers';
 import {
   CalTask, CalEvent, CalNote, DayBucket, toDateKey, buildMonthGrid,
-  bucketByDay, CAL_DAYS_SHORT, ITEM_COLORS,
+  bucketByDay, CAL_DAYS_SHORT, isAllDayEvent, ITEM_COLORS,
 } from '@/lib/calendar';
+import { dateKeyInUserTimezone } from '@/lib/time';
 
 function CalendarWidget(_props: WidgetProps) {
   const { widgetContext } = useDashboardData();
-  const today = toDateKey(new Date());
+  const today = dateKeyInUserTimezone(new Date());
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [calData, setCalData] = useState<{ tasks: CalTask[]; events: CalEvent[]; documents?: CalNote[]; notes?: CalNote[] } | null>(null);
   const [calLoading, setCalLoading] = useState(true);
@@ -154,7 +155,7 @@ function CalendarWidget(_props: WidgetProps) {
                 <span style={{ width: 6, height: 6, borderRadius: 99, background: ITEM_COLORS.event, flexShrink: 0 }} />
                 <span style={{ color: 'var(--text-primary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.title}</span>
                 <span style={{ color: 'var(--text-tertiary)', fontSize: 10, fontFamily: 'var(--font-mono)' }}>
-                  {new Date(e.timestamp).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+                  {isAllDayEvent(e) ? 'All day' : new Date(e.timestamp).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
                 </span>
               </div>
             ))}

@@ -11,7 +11,7 @@ import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { mentionPreviewStarts } from '../lib/mention-preview-text.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
-import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
+import { calendarDayInZone, dueDaySql, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
@@ -403,8 +403,7 @@ dashboardRoutes.get('/', async (c) => {
           liveHumanCalendarEventCondition(user.org_id, user.id),
           inArray(events.source, ['native', 'ics', 'google_calendar']),
           eq(events.event_type, 'calendar_event'),
-          gte(events.timestamp, todayStart),
-          lt(events.timestamp, todayEnd),
+          eventOnDaysSql({ start: todayStart, end: todayEnd, from: today, to: today }),
           sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
         ))
         .orderBy(events.timestamp)

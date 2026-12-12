@@ -256,7 +256,7 @@ export const widgetApi: WidgetApiFacade = {
   },
   getCalendarResult: (fromIso, toIso) =>
     fetchJson<CalendarPayload>(
-      api.get(`/api/calendar?from=${fromIso}&to=${toIso}`),
+      api.get(`/api/calendar?from=${fromIso}&to=${toIso}&tz=${encodeURIComponent(getUserTimezone())}`),
       'Couldn\u2019t load calendar.',
     ),
   getCalendar: async (fromIso, toIso) => {

@@ -22,8 +22,8 @@
 // timezone data is user-editable and a bad value should never crash a
 // background job.
 import { db } from './db.js';
-import { orgs, tasks, users } from '@deft/db/schema';
-import { eq, sql, type SQL } from 'drizzle-orm';
+import { events, orgs, tasks, users } from '@deft/db/schema';
+import { and, eq, gte, lt, or, sql, type SQL } from 'drizzle-orm';
 
 const DEFAULT_TZ = 'UTC';
 
@@ -148,6 +148,25 @@ export function getDayBoundaries(
 export function calendarDayInZone(tz: string, dayOffset = 0, now: Date = new Date()): string {
   const today = wallClockYMD(now, safeTz(tz));
   return new Date(Date.UTC(today.y, today.m - 1, today.day + dayOffset)).toISOString().slice(0, 10);
+}
+
+/**
+ * Calendar events on the days `from` to `to` (calendarDayInZone), which start
+ * and end at the instants `start` and `end` (getDayBoundaries). An all-day
+ * event is stored at midnight UTC and stands for that date in every time zone.
+ */
+export function eventOnDaysSql(days: { start: Date; end: Date; from: string; to: string }): SQL {
+  const dateOnly = sql`(coalesce(${events.metadata}->>'all_day', ${events.metadata}->>'allDay') = 'true' and ${events.timestamp}::time = '00:00')`;
+  const dayMs = 86_400_000;
+  return and(
+    // A day either side, so the index on the time still narrows the read.
+    gte(events.timestamp, new Date(days.start.getTime() - dayMs)),
+    lt(events.timestamp, new Date(days.end.getTime() + dayMs)),
+    or(
+      and(sql`${dateOnly} is true`, sql`${events.timestamp}::date between ${days.from}::date and ${days.to}::date`),
+      and(sql`${dateOnly} is not true`, gte(events.timestamp, days.start), lt(events.timestamp, days.end)),
+    ),
+  )!;
 }
 
 /** The calendar date `YYYY-MM-DD` a stored due date stands for. */
