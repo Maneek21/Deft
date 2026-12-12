@@ -304,3 +304,52 @@ test('review fixes: wiki targets, room-name targets, receipts and employee-backe
     assertRedacted(read.actions!, envelope, 'envelope', `${roles[viewer]} employee-backed read`);
   }
 });
+
+test('a card about a document the viewer cannot open reads the same as one about a document that does not exist, for every action that names a document', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const q = (text: string, values: unknown[]) => client!.query(text, values);
+  // A document in the requester's private drive, one of them deleted, and an id that was never used.
+  const drive = randomUUID(), hidden = randomUUID(), deleted = randomUUID(), missing = randomUUID();
+  await q("INSERT INTO drives(id,org_id,name,kind,created_by) VALUES($1,$2,'Requester drive','private',$3)", [drive, orgId, ids.requester]);
+  try {
+    for (const id of [hidden, deleted]) {
+      await q(`INSERT INTO documents(id,org_id,drive_id,title,content_json,content_text,size_bytes,created_by,is_deleted)
+        VALUES($1,$2,$3,'Requester plan','{"type":"doc","content":[]}'::jsonb,'',0,$4,$5)`, [id, orgId, drive, ids.requester, id === deleted]);
+    }
+    const names: Array<[string, 'params' | 'result' | 'after_state', string]> = [
+      ['note_to_wiki', 'params', 'note_id'], ['create_note', 'result', 'note_id'], ['create_note', 'after_state', 'document_id'],
+      ['edit_document', 'params', 'document_id'], ['write_sheet_cells', 'params', 'document_id'], ['comment_on_document', 'params', 'document_id'],
+      ['create_document', 'params', 'parent_document_id'], ['create_document', 'result', 'document_id'],
+    ];
+    const cards: Array<{ label: string; target: string; id: string }> = [];
+    for (const [action, column, key] of names) {
+      for (const target of [hidden, deleted, missing]) {
+        const id = randomUUID();
+        const value = (name: string) => JSON.stringify({ summary: 'Card text', ...(name === column ? { [key]: target } : {}) });
+        await q(`INSERT INTO agent_actions(id,org_id,user_id,conversation_id,action,params,result,after_state,approval_tier,approval_status,executed_at,created_at,source)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,'quick','approved','2026-12-01T09:00:00Z','2026-12-01T09:00:00Z','mention')`,
+        [id, orgId, ids.requester, room.readable, action, value('params'), value('result'), value('after_state')]);
+        cards.push({ label: `${action} ${column}.${key}`, target, id });
+      }
+    }
+    const { humanApprovalGet } = await import('../src/lib/mcp-tools/human.js');
+    for (const viewer of [ids.owner, ids.admin]) {
+      const listed = await request(viewer, '/api/agent', '/actions') as Array<Record<string, any>>;
+      const ctx = { org_id: orgId, user_id: viewer, role: roles[viewer], scopes: ['read:workspace', 'write:workspace'] };
+      const shown = async (card: { target: string; id: string }) => {
+        const row = listed.find((r) => r.id === card.id);
+        assert.ok(row, 'the action is listed');
+        const got = (await humanApprovalGet({ action_id: card.id }, ctx as any)).content[0]!.text;
+        return [JSON.stringify(row), got].map((text) => text.replaceAll(card.id, '<action>').replaceAll(card.target, '<document>'));
+      };
+      for (let i = 0; i < cards.length; i += 3) {
+        const [cannotOpen, gone, neverExisted] = [await shown(cards[i]!), await shown(cards[i + 1]!), await shown(cards[i + 2]!)];
+        assert.deepEqual(cannotOpen, neverExisted, `${roles[viewer]}: ${cards[i]!.label}, hidden against missing`);
+        assert.deepEqual(gone, neverExisted, `${roles[viewer]}: ${cards[i]!.label}, deleted against missing`);
+      }
+    }
+  } finally {
+    await q('DELETE FROM documents WHERE drive_id=$1', [drive]);
+    await q('DELETE FROM drives WHERE id=$1', [drive]);
+  }
+});

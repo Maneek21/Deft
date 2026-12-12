@@ -207,7 +207,9 @@ export function actionContentVisibleSql(
  *    with that id is held to the rule notes had (legacy-note-rule.ts), as
  *    before the move; and the document it names (a document id as given, or
  *    the document a legacy note moved to, note_document_map) is held to the
- *    document's own access check (document-access-sql.ts visibleDocumentIdSql);
+ *    document's own access check (document-access-sql.ts visibleDocumentIdSql).
+ *    An id that is neither hides the content too, so a card never tells a
+ *    document the user cannot open apart from one that does not exist;
  *  - wiki pages: `page_id`, the frozen proposal target
  *    (`before_state.wiki_proposal_target.page_id` / `.slug`, wiki-proposal-target.ts)
  *    and `slug` (completed writes keep only the slug; unique per workspace);
@@ -218,7 +220,7 @@ export function actionContentVisibleSql(
  *    DMs included;
  *  - the rooms of named messages: `message_id` and `parent_message_id` in
  *    params, result or before/after state.
- * A reference that resolves to nothing in the workspace adds nothing.
+ * Any other reference that resolves to nothing in the workspace adds nothing.
  */
 function actionTargetsReadableSql(userId: string | SQL): SQL {
   // Keys are constants of this function, written as SQL literals.
@@ -245,6 +247,14 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
             WHERE action_target_map.org_id = ${agentActions.org_id} AND action_target_map.source_type = 'note'
               AND action_target_map.source_id IN (${ids('note_id')})))
         AND NOT COALESCE(${visibleDocumentIdSql(userId, sql.raw('action_target_document.org_id'), sql.raw('action_target_document.id'))}, false))
+    AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY[${ids('note_id')}]) action_target_note(id)
+      WHERE action_target_note.id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM ${notes} WHERE ${notes.org_id} = ${agentActions.org_id} AND ${notes.id} = action_target_note.id)
+        AND NOT EXISTS (SELECT 1 FROM documents action_named_document
+          WHERE action_named_document.org_id = ${agentActions.org_id} AND action_named_document.id = action_target_note.id)
+        AND NOT EXISTS (SELECT 1 FROM note_document_map action_named_map
+          WHERE action_named_map.org_id = ${agentActions.org_id} AND action_named_map.source_type = 'note'
+            AND action_named_map.source_id = action_target_note.id))
     AND NOT EXISTS (SELECT 1 FROM ${wikiPages}
       WHERE ${wikiPages.org_id} = ${agentActions.org_id}
         AND (${wikiPages.id} IN (${ids('page_id')}, ${frozenWiki('page_id')})
