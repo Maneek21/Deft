@@ -104,6 +104,7 @@ import { getActiveOrgMembership, requireActiveOrgMembership } from './org-member
 import { generateReceipt } from './receipts.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { visibleProjectSql } from './project-visibility.js';
+import { escapeSearchLike } from './search-like.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { resolveReadableRoom } from './retrieve-context.js';
 import {
@@ -1994,21 +1995,40 @@ export async function executeAction(
       }
 
       case 'create_task': {
-        const projectQuery = typeof params.resolved_project_id === 'string' && params.resolved_project_id.trim()
-          ? db
-            .select()
-            .from(projects)
-            .where(and(eq(projects.org_id, orgId), eq(projects.id, params.resolved_project_id),
-              // A guest requester cannot create a task in a project they cannot see (project-visibility.ts).
-              visibleProjectSql(userId)))
-            .limit(1)
-          : db
-            .select()
-            .from(projects)
-            .where(and(eq(projects.org_id, orgId), visibleProjectSql(userId), ilike(projects.name, `%${params.project_name}%`)))
-            .limit(1);
-        const [project] = await projectQuery;
+        const projectId = typeof params.resolved_project_id === 'string' ? params.resolved_project_id.trim() : '';
+        const name = typeof params.project_name === 'string' ? params.project_name.trim() : '';
+        if (!projectId && !name) return { success: false, result: null, error: 'Project not found' };
+
+        // Resolve the visible target before checking its state. Filtering out an
+        // archived "Delta" first could send its approval to "Delta Plus".
+        const pattern = escapeSearchLike(name);
+        const matches = await db.select().from(projects)
+          .where(and(
+            eq(projects.org_id, orgId),
+            visibleProjectSql(userId),
+            projectId ? eq(projects.id, projectId) : ilike(projects.name, `%${pattern}%`),
+          ))
+          .orderBy(desc(ilike(projects.name, pattern)))
+          .limit(2);
+        const exact = matches.filter((row) => row.name.toLowerCase() === name.toLowerCase());
+        const project = matches.length === 1 ? matches[0] : exact.length === 1 ? exact[0] : undefined;
         if (!project) return { success: false, result: null, error: 'Project not found' };
+
+        if (project.is_archived || project.is_deleted) {
+          // A previous attempt may have committed before reporting its result.
+          // Only that action's existing bundle can be recovered in this project.
+          const [committed] = await db.select({ id: tasks.id }).from(tasks)
+            .innerJoin(taskActivity, eq(taskActivity.task_id, tasks.id))
+            .where(and(
+              eq(tasks.org_id, orgId),
+              eq(tasks.project_id, project.id),
+              eq(taskActivity.org_id, orgId),
+              eq(taskActivity.agent_action_id, actionId),
+              eq(taskActivity.action, 'created'),
+            ))
+            .limit(1);
+          if (!committed) return { success: false, result: null, error: 'Project not found' };
+        }
 
         let assigneeId: string | null = null;
         if (params.assignee_name) {
