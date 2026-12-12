@@ -42,7 +42,7 @@ export function shortcutGroupsForPlatform(isMac: boolean): ShortcutGroup[] {
         { keys: ['G', 'D'], description: 'Go to Dashboard' },
         { keys: ['G', 'C'], description: 'Go to Chat' },
         { keys: ['G', 'T'], description: 'Go to Tasks' },
-        { keys: ['G', 'A'], description: 'Go to Agent' },
+        { keys: ['G', 'A'], description: 'Go to Inbox → Needs you' },
         { keys: ['G', 'L'], description: 'Go to Calendar' },
         { keys: ['G', 'K'], description: 'Go to Knowledge' },
         { keys: ['G', 'R'], description: 'Go to Reminders' },
@@ -53,10 +53,8 @@ export function shortcutGroupsForPlatform(isMac: boolean): ShortcutGroup[] {
       title: 'Tasks & Chat',
       shortcuts: [
         { keys: ['C'], description: 'Create new task' },
-        { keys: ['V', 'B'], description: 'Board view' },
-        { keys: ['V', 'L'], description: 'List view' },
         { keys: ['\u2191'], description: 'Edit last message' },
-        { keys: [mod, 'Shift', 'M'], description: 'Mute space' },
+        { keys: [mod, 'Shift', 'M'], description: 'Mark current chat as read' },
       ],
     },
   ];

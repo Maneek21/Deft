@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { getSettingsNavGroups, isSettingsItemActive } from './settings-navigation';
+
+test('OAuth consent names the settings page where members can revoke access', () => {
+  const destination = getSettingsNavGroups('member').flatMap((group) => group.items)
+    .find((item) => item.href === '/settings/mcp-access');
+  assert.ok(destination);
+  const consent = readFileSync(new URL('../app/oauth/authorize/page.tsx', import.meta.url), 'utf8');
+  assert.ok(consent.includes(`Settings → ${destination.name}`), `Expected Settings → ${destination.name}`);
+});
 
 test('members and guests see personal settings without admin destinations', () => {
   for (const role of ['member', 'guest'] as const) {
