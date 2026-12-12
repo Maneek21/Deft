@@ -6,7 +6,8 @@ import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blo
 import { NativeMentionContent } from '@/components/native-mention-content';
 import { AnchoredOverlay } from '@/components/overlay-primitives';
 
-import { formatChatInline, isSafeChatHref } from '@/lib/chat-links';
+import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
+import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -500,7 +501,7 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string) {
+function renderContent(content: string, broadcasts: boolean) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
@@ -512,28 +513,11 @@ function renderContent(content: string) {
   }
 
   if (isHtml) {
-    // Process mentions within HTML: replace <@id|name> with styled spans
-    let processed = text.replace(
-      /&lt;@([^|]+)\|([^&]+)&gt;/g,
-      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>'
-    ).replace(
-      /<@([^|]+)\|([^>]+)>/g,
-      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>'
-    );
-    // Replace #PREFIX-N with styled task reference chips
-    processed = processed.replace(
-      /#([A-Z]{2,6})-(\d+)/g,
-      '<a href="/tasks?task=$1-$2" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium" style="background:var(--accent-subtle);color:var(--accent);text-decoration:none">$1-$2</a>'
-    );
-    // Highlight @here/@all/@channel broadcast mentions
-    processed = processed.replace(
-      /@(here|all|channel)\b/g,
-      '<span style="background:rgba(234,179,8,0.2);color:var(--accent);font-weight:600;padding:1px 4px;border-radius:3px">@$1</span>'
-    );
+    const processed = decorateSpaceChatHtml(text, broadcasts);
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} /></div>;
 }
 
 /** Extract embedded files from message content markers */
@@ -1547,6 +1531,7 @@ export function SpaceChat({
 
   const typingText = Array.from(typingUsers.values());
   const isDm = spaceType === 'dm' || spaceType === 'group_dm';
+  const broadcasts = supportsChatBroadcasts(spaceType);
   const displayName = isDm
     ? (() => {
         const others = spaceName.split(',').map((n) => n.trim()).filter((n) => n !== user?.name);
@@ -1805,7 +1790,7 @@ export function SpaceChat({
                         background: 'var(--surface)',
                       }}
                     >
-                      {renderContent(displayContentForMessage(msg))}
+                      {renderContent(displayContentForMessage(msg), broadcasts)}
                     </span>
                   </div>
                 )}
@@ -2164,7 +2149,7 @@ export function SpaceChat({
                               return (
                                 <>
                                   <div className="text-[13px] whitespace-pre-wrap break-words" style={{ color: 'var(--foreground)', lineHeight: '20px' }}>
-                                    {renderContent(displayContentForMessage(msg))}
+                                    {renderContent(displayContentForMessage(msg), broadcasts)}
                                     <WorkIntentReceiptChips intents={messageWorkIntents} inline className="ml-1 align-middle" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
@@ -2346,7 +2331,7 @@ export function SpaceChat({
                               return (
                                 <>
                                   <div className="text-[13px] whitespace-pre-wrap break-words mt-0.5" style={{ color: 'var(--foreground)', lineHeight: '20px' }}>
-                                    {renderContent(displayContentForMessage(msg))}
+                                    {renderContent(displayContentForMessage(msg), broadcasts)}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
@@ -2531,7 +2516,7 @@ export function SpaceChat({
             });
           }}
           spaceId={spaceId}
-          directMessage={isDm}
+          broadcasts={broadcasts}
           mentionReach={{ kind: 'space', id: spaceId, label: isDm ? null : spaceName }}
           onSlashCommand={async (command, args) => {
             switch (command) {

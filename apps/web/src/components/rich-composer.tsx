@@ -126,8 +126,8 @@ type Props = {
   slashCommandsOnly?: readonly string[];
   onAskDefty?: () => void;
   spaceId?: string;
-  /** A direct message or group DM (M2): the @ list offers no @here or @all. */
-  directMessage?: boolean;
+  /** Only top-level channel messages can broadcast. */
+  broadcasts?: boolean;
   /** The chat, for the note under the box when someone tagged won't be told (M2). */
   mentionReach?: MentionReachContext | null;
   /** Keeps the half-written text in this tab under this key (lib/chat-drafts.ts); null keeps nothing. */
@@ -167,7 +167,7 @@ export function RichComposer({
   slashCommandsOnly,
   onAskDefty,
   spaceId,
-  directMessage = false,
+  broadcasts = true,
   mentionReach = null,
   draftKey = null,
 }: Props) {
@@ -286,7 +286,7 @@ export function RichComposer({
         disable: ['link', 'codeBlock', 'heading'],
         onChatCommand: (name, args) => forwardMenuCommand(onSlashCommandRef.current, slashOnlyRef.current, name, args, (message) => sendErrorRef.current(message)),
         onMenuStateChange: (open) => { slashMenuOpenRef.current = open; },
-        nativeMentionBroadcasts: !directMessage,
+        nativeMentionBroadcasts: broadcasts,
         onPersonTagged: (id) => personTaggedRef.current(id),
       }),
       Link.configure({
@@ -646,7 +646,7 @@ export function RichComposer({
           onSelect={handleMentionSelect}
           onClose={() => setMentionsOpen(false)}
           onOptionCountChange={reportMentionOptionCount}
-          noBroadcast={directMessage}
+          noBroadcast={!broadcasts}
         />
       )}
       {showTaskAutocomplete && (
