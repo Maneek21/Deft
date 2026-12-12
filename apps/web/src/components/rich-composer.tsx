@@ -127,7 +127,7 @@ type Props = {
   onAskDefty?: () => void;
   spaceId?: string;
   /** Only top-level channel messages can broadcast. */
-  broadcasts: boolean;
+  broadcasts?: boolean;
   /** The chat, for the note under the box when someone tagged won't be told (M2). */
   mentionReach?: MentionReachContext | null;
   /** Keeps the half-written text in this tab under this key (lib/chat-drafts.ts); null keeps nothing. */
@@ -167,7 +167,7 @@ export function RichComposer({
   slashCommandsOnly,
   onAskDefty,
   spaceId,
-  broadcasts,
+  broadcasts = true,
   mentionReach = null,
   draftKey = null,
 }: Props) {

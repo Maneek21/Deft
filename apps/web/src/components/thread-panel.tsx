@@ -261,10 +261,11 @@ type Props = {
   /** The chat's name and whether it is a DM, for the posting prompt under a document card the viewer posts here. */
   spaceName: string;
   isDm: boolean;
+  broadcasts: boolean;
   onClose: () => void;
 };
 
-export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }: Props) {
+export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcasts, onClose }: Props) {
   const messageId = parentMessage.id;
   // The shown parent follows live edits, deletes and reactions, each thread
   // read and each new copy the caller passes; another thread replaces it.
@@ -741,7 +742,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
                 className="text-[13px] break-words mt-0.5"
                 style={{ color: 'var(--text-primary)', lineHeight: '20px' }}
               >
-                <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && !isDm} />
+                <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} />
                 {msg.edited_at && (
                   <span className="text-[10px] ml-1.5" style={{ color: 'var(--muted)' }}>
                     (edited)

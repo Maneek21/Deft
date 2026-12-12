@@ -5,6 +5,7 @@ import createDOMPurify from 'dompurify';
 import { isExternalHttpHref, sanitizeHtml, sanitizeInlineStyle, type SanitizeWindowLike } from './sanitize';
 import { decorateSpaceChatHtml, formatChatInline, linkifyChatTaskReferences } from './chat-links';
 import { escapeChatCode, splitChatMarkdownBlocks } from './chat-markdown-blocks';
+import { broadcastMentionOptions, supportsChatBroadcasts } from './mention-suggestions';
 
 // ── A real DOM in Node ──────────────────────────────────────────────────
 // domino ships with turndown, a direct dependency of @deft/web. Two small
@@ -144,13 +145,28 @@ function renderChatMarkdown(text: string): string {
 test('chat preserves task IDs and broadcasts in links and code while decorating ordinary text', () => {
   const html = '<p><a href="/docs/@here#OPS-1"><strong>@all #OPS-2</strong></a> '
     + '<code>@here #OPS-3</code> @all #OPS-4</p><pre>@all #OPS-5</pre>';
-  const root = parse(sanitizeHtml(decorateSpaceChatHtml(html, win.document), win));
+  const root = parse(sanitizeHtml(decorateSpaceChatHtml(html, true, win.document), win));
   assert.equal(root.querySelector('a')?.getAttribute('href'), '/docs/@here#OPS-1');
   assert.equal(root.querySelector('a')?.innerHTML, '<strong>@all #OPS-2</strong>');
   assert.equal(root.querySelector('code')?.innerHTML, '@here #OPS-3');
   assert.equal(root.querySelector('pre')?.innerHTML, '@all #OPS-5');
   assert.equal(root.querySelector('p > span')?.textContent, '@all');
   assert.equal(root.querySelector('a[href="/tasks?task=OPS-4"]')?.textContent, 'OPS-4');
+});
+
+test('agent chats omit broadcast suggestions and highlighting while channels keep both', () => {
+  function chat(spaceType: string) {
+    const broadcasts = supportsChatBroadcasts(spaceType);
+    const html = decorateSpaceChatHtml('<p>@here @all #OPS-1</p>', broadcasts, win.document);
+    const root = parse(sanitizeHtml(html, win));
+    assert.equal(root.querySelector('a')?.textContent, 'OPS-1');
+    return {
+      options: broadcastMentionOptions('', { directMessage: !broadcasts }),
+      highlights: Array.from(root.querySelectorAll('span'), node => node.textContent),
+    };
+  }
+  assert.deepEqual(chat('agent_conversation'), { options: [], highlights: [] });
+  assert.deepEqual(chat('public'), { options: ['here', 'all'], highlights: ['@here', '@all'] });
 });
 
 // Mirrors the HTML message branch of renderContent in components/thread-panel.tsx.
@@ -189,7 +205,7 @@ const unchangedCases: Array<[string, string]> = [
     '```\nconst ok = 1 < 2 && 3 > 2;\n```',
   ].join('\n\n'))],
   ['space chat mentions, task chips and broadcast mentions', decorateSpaceChatHtml(
-    '<p>Hi &lt;@u_1|Riley Chen&gt; and <@u_2|Sam>, see #ENG-42 and #OPS-7 before standup @here, @all and @channel.</p>', win.document,
+    '<p>Hi &lt;@u_1|Riley Chen&gt; and <@u_2|Sam>, see #ENG-42 and #OPS-7 before standup @here, @all and @channel.</p>', true, win.document,
   )],
   ['thread panel mentions', decorateThreadHtml('<p>Thanks &lt;@u_1|Riley Chen&gt; and <@u_2|Sam></p>')],
   ['inline chat formatting with task links', linkifyChatTaskReferences(formatChatInline(
@@ -243,7 +259,7 @@ test('in-app links keep same-tab navigation', () => {
     '<a target="_blank" rel="noopener">no href</a>',
     '<a href="/people/u_1" data-mention-id="u_1" data-type="mention" target="_blank">@Riley</a>',
   ];
-  const html = sanitizeHtml(cases.join('') + decorateSpaceChatHtml('<p>#ENG-42</p>', win.document), win);
+  const html = sanitizeHtml(cases.join('') + decorateSpaceChatHtml('<p>#ENG-42</p>', true, win.document), win);
   const anchors = Array.from(parse(html).querySelectorAll('a')) as Element[];
   assert.equal(anchors.length, cases.length + 1);
   for (const anchor of anchors) {

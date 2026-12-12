@@ -37,6 +37,10 @@ export function matchingMentionGroups(groups: MentionGroup[], query: string): Me
     && (group.handle.includes(value) || group.name.toLowerCase().includes(value)));
 }
 
+export function supportsChatBroadcasts(spaceType: string): boolean {
+  return spaceType === 'public' || spaceType === 'private';
+}
+
 /** Offer @here and @all only when composing a top-level channel message. */
 export function broadcastMentionOptions(query: string, where: { directMessage: boolean }): Array<'here' | 'all'> {
   if (where.directMessage) return [];

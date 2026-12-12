@@ -7,6 +7,7 @@ import { NativeMentionContent } from '@/components/native-mention-content';
 import { AnchoredOverlay } from '@/components/overlay-primitives';
 
 import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
+import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -500,7 +501,7 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string) {
+function renderContent(content: string, broadcasts: boolean) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
@@ -512,11 +513,11 @@ function renderContent(content: string) {
   }
 
   if (isHtml) {
-    const processed = decorateSpaceChatHtml(text);
+    const processed = decorateSpaceChatHtml(text, broadcasts);
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} /></div>;
 }
 
 /** Extract embedded files from message content markers */
@@ -1530,6 +1531,7 @@ export function SpaceChat({
 
   const typingText = Array.from(typingUsers.values());
   const isDm = spaceType === 'dm' || spaceType === 'group_dm';
+  const broadcasts = supportsChatBroadcasts(spaceType);
   const displayName = isDm
     ? (() => {
         const others = spaceName.split(',').map((n) => n.trim()).filter((n) => n !== user?.name);
@@ -1788,7 +1790,7 @@ export function SpaceChat({
                         background: 'var(--surface)',
                       }}
                     >
-                      {renderContent(displayContentForMessage(msg))}
+                      {renderContent(displayContentForMessage(msg), broadcasts)}
                     </span>
                   </div>
                 )}
@@ -2147,7 +2149,7 @@ export function SpaceChat({
                               return (
                                 <>
                                   <div className="text-[13px] whitespace-pre-wrap break-words" style={{ color: 'var(--foreground)', lineHeight: '20px' }}>
-                                    {renderContent(displayContentForMessage(msg))}
+                                    {renderContent(displayContentForMessage(msg), broadcasts)}
                                     <WorkIntentReceiptChips intents={messageWorkIntents} inline className="ml-1 align-middle" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
@@ -2329,7 +2331,7 @@ export function SpaceChat({
                               return (
                                 <>
                                   <div className="text-[13px] whitespace-pre-wrap break-words mt-0.5" style={{ color: 'var(--foreground)', lineHeight: '20px' }}>
-                                    {renderContent(displayContentForMessage(msg))}
+                                    {renderContent(displayContentForMessage(msg), broadcasts)}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
@@ -2514,7 +2516,7 @@ export function SpaceChat({
             });
           }}
           spaceId={spaceId}
-          broadcasts={!isDm}
+          broadcasts={broadcasts}
           mentionReach={{ kind: 'space', id: spaceId, label: isDm ? null : spaceName }}
           onSlashCommand={async (command, args) => {
             switch (command) {
