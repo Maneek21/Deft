@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
+import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { X, ChevronDown } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { useProjectResolvedConfig } from '@/hooks/use-project-resolved-config';
@@ -48,6 +49,7 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
   const [priority, setPriority] = useState(defaultPriority || 'p2');
   const [assigneeId, setAssigneeId] = useState<string | null>(defaultAssigneeId ?? null);
   const [description, setDescription] = useState(initialDescription || '');
+  const mentionsEnabled = useNativeMentionsCapability();
   const [dueDate, setDueDate] = useState(defaultDueDate || '');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -230,6 +232,11 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
                   fontFamily: 'var(--font-body)',
                 }}
               />
+              {mentionsEnabled && /(?:^|\s)@/.test(description) && (
+                <p role="status" className="mt-2 text-xs text-[var(--foreground-secondary)]">
+                  A typed name won’t notify anyone here. After creating the task, type @ in its description and choose them from the list.
+                </p>
+              )}
               {sourceLink && <a href={sourceLink.href} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-xs underline" style={{color:'var(--primary)'}}>{sourceLink.label}</a>}
             </div>
 
