@@ -111,6 +111,11 @@ export const NO_PROJECT_FOR_TASK = 'There is no project to put this task in yet.
 /** A guest sees only projects shared with them, so there may be others. */
 export const NO_PROJECT_FOR_GUEST_TASK = 'There is no project you can add this task to. Ask a member of the workspace to share one with you.';
 
+/** Whether a text is (or starts with) one of the two answers above. */
+export function isNoProjectAnswer(text: string): boolean {
+  return [NO_PROJECT_FOR_TASK, NO_PROJECT_FOR_GUEST_TASK].some((answer) => text.startsWith(answer));
+}
+
 async function noProjectMessage(orgId: string, requesterId?: string): Promise<string> {
   return requesterId && await isWorkspaceGuest(orgId, requesterId) ? NO_PROJECT_FOR_GUEST_TASK : NO_PROJECT_FOR_TASK;
 }

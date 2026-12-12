@@ -26,7 +26,7 @@ import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
-import { NO_PROJECT_FOR_GUEST_TASK, NO_PROJECT_FOR_TASK, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
+import { isNoProjectAnswer, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
   ensureModuleWriteIdempotencyKeys,
@@ -772,7 +772,7 @@ function buildTargetClarificationMessage(warnings: string[]) {
   const uniqueWarnings = [...new Set(warnings)].filter(Boolean);
   if (uniqueWarnings.length === 0) return '';
   // No detail they could reply with would help.
-  if (uniqueWarnings.length === 1 && [NO_PROJECT_FOR_TASK, NO_PROJECT_FOR_GUEST_TASK].includes(uniqueWarnings[0]!)) return uniqueWarnings[0]!;
+  if (uniqueWarnings.length === 1 && isNoProjectAnswer(uniqueWarnings[0]!)) return uniqueWarnings[0]!;
   return [
     'I need one clarification before I can create the approval card.',
     ...uniqueWarnings.map((warning) => `- ${warning}`),
