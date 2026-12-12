@@ -258,20 +258,19 @@ async function logEnded(tab: any) {
 
 /** Waits for the viewer to settle: page 1 painted (and any signal handled), the notice, or the download card. */
 async function settle(tab: any): Promise<'shown' | 'notice' | 'ended'> {
-  // The two that lose the race never settle quietly otherwise (they reject when the tab closes).
-  const quiet = <T,>(p: Promise<T>): Promise<T> => p.catch(() => new Promise<T>(() => {}));
-  const shown = quiet<'shown'>(tab.locator('[data-preview="pdf"]:not(:has([aria-busy="true"]))').waitFor().then(() => 'shown' as const));
-  const notice = quiet<'notice'>(tab.locator('[data-pdf-notice="part-missing"]').waitFor().then(() => 'notice' as const));
-  const ended = quiet<'ended'>(tab.locator('[data-pdf-ended]').waitFor().then(() => 'ended' as const));
-  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the viewer did not settle in 45 s')), 45_000).unref());
-  const first = await Promise.race([shown, notice, ended, timeout]);
-  if (first === 'ended') await logEnded(tab);
-  if (first !== 'shown') return first;
+  // A single wait preserves Playwright's crash/close errors. Swallowing the three
+  // locator failures used to turn even a crashed tab into a 45-second timeout.
+  const shown = '[data-preview="pdf"]:not(:has([aria-busy="true"]))';
+  const notice = '[data-pdf-notice="part-missing"]';
+  const ended = '[data-pdf-ended]';
+  await tab.locator(`${shown}, ${notice}, ${ended}`).first().waitFor();
+  if (await tab.locator(ended).isVisible()) { await logEnded(tab); return 'ended'; }
+  if (await tab.locator(notice).isVisible()) return 'notice';
   // A signal can follow the first paint: give the raw re-open time to come and go.
   await tab.waitForTimeout(2500);
-  if (await tab.locator('[data-pdf-ended]').count()) { await logEnded(tab); return 'ended'; }
-  if (await tab.locator('[data-pdf-notice="part-missing"]').count()) return 'notice';
-  await tab.locator('[data-preview="pdf"]:not(:has([aria-busy="true"]))').waitFor();
+  if (await tab.locator(ended).isVisible()) { await logEnded(tab); return 'ended'; }
+  if (await tab.locator(notice).isVisible()) return 'notice';
+  await tab.locator(shown).waitFor();
   return 'shown';
 }
 

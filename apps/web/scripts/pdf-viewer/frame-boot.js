@@ -27,8 +27,9 @@
 
   let port = null;
   let doc = null;
-  let raw = false;
+  let requestedRaw = false;
   let missingSent = false;
+  let missingPending = false;
   let renderingPage = 0;
   let seq = 0;
   const pending = new Map();
@@ -40,6 +41,13 @@
   const fail = (code) => send({ t: 'failed', code });
   function imagesMissing() {
     if (missingSent) return;
+    // The parent removes the frame on a warning to reopen with raw pixels. Don't
+    // tear down a live render in WebKit. Keep the parent's render deadline intact.
+    if (rendering) { missingPending = true; return; }
+    reportMissing();
+  }
+  function reportMissing() {
+    missingPending = false;
     missingSent = true;
     send({ t: 'images-missing', page: renderingPage });
   }
@@ -159,18 +167,24 @@
     }
     slot.rendered = true;
     page.cleanup();
-    send({ t: 'page-done', n });
   }
 
   /** Renders the visible pages one at a time, nearest first, and lets go of far ones. */
   async function pump() {
-    if (rendering || !doc) return;
+    if (rendering || !doc || (missingSent && !requestedRaw)) return;
     rendering = true;
     try {
       for (;;) {
         const next = [...visible].sort((a, b) => a - b).find((n) => pages[n] && !pages[n].rendered);
         if (next === undefined) break;
-        await renderPage(next);
+        try {
+          await renderPage(next);
+        } finally {
+          // Report before page-done or failed, even when the render rejected.
+          if (missingPending) reportMissing();
+        }
+        send({ t: 'page-done', n: next });
+        if (missingSent && !requestedRaw) return;
       }
       const near = [...visible];
       for (let n = 1; n < pages.length; n += 1) {
@@ -198,7 +212,7 @@
     }
     // Ruling 1: where the worker can't make an ImageBitmap from an OffscreenCanvas, images
     // travel as raw pixels from the start.
-    if (!bitmaps) raw = true;
+    const raw = requestedRaw || !bitmaps;
     const task = pdfjsLib.getDocument({
       data: new Uint8Array(bytes),
       enableXfa: false, useWorkerFetch: false, disableRange: true, disableStream: true, disableAutoFetch: true,
@@ -255,7 +269,7 @@
       return;
     }
     if (message.t === 'open' && !doc && message.bytes instanceof ArrayBuffer) {
-      raw = message.raw === true;
+      requestedRaw = message.raw === true;
       document.documentElement.dataset.theme = message.theme === 'dark' ? 'dark' : 'light';
       void open(message.bytes, Number.isInteger(message.page) ? message.page : 1);
     }
