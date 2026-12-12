@@ -7,9 +7,10 @@
  *   2. Reject if the page belongs to a different employee (cross-employee
  *      isolation). Org-scoped pages are shared knowledge even when
  *      agent_employee_id is retained for audit.
- *   3. If patch.scope === 'org' → cross-scope promotion → apply approval
- *      gating. Conservative/standard employees must queue; autonomous can
- *      auto-execute (quick tier + autonomous = auto-exec).
+ *   3. A change to an org page, whoever wrote it, and a promotion to org
+ *      (patch.scope === 'org') follow the approval rule wiki_update has: the
+ *      same 'quick' tier, so a conservative employee queues and a standard
+ *      or autonomous one runs at once.
  *   4. Else → direct update. Raw SQL with explicit column list to dodge the
  *      deferred pgvector column (same pattern as Phase 3 `memory_write`).
  *   5. Invalidate platform_context cache on successful auto-executes.
@@ -105,7 +106,8 @@ export function memoryUpdateApprovalGuardError(
 export async function executeMemoryUpdate(
   args: MemoryUpdateArgs,
   ctx: ToolContext,
-  opts?: { skipReceipt?: boolean },
+  /** `refuseOrgPage`: the caller saw a page that needs no approval; one made workspace-wide since does. */
+  opts?: { skipReceipt?: boolean; refuseOrgPage?: boolean },
 ): Promise<ToolResult> {
   if (!args.slug) return errorResult('memory_update requires slug');
   if (!args.patch || Object.keys(args.patch).length === 0) {
@@ -114,9 +116,11 @@ export async function executeMemoryUpdate(
 
   try {
     const shadowUserId = await getShadowUserIdForEmployee(ctx.employee_id);
-    // The space check and the write share one transaction, and the check
-    // holds the space and membership rows, so a removal from the space
-    // either comes first (and is refused here) or waits for the write.
+    // The space check and the write share one transaction. It holds the page
+    // row, then the space row (employeeCanAccessSpace reads the membership
+    // without a lock; every membership change takes the space row), so a
+    // move or a removal from the space either comes first (and is refused
+    // here) or waits for the write.
     const outcome = await db.transaction(async (tx): Promise<{ error: string } | { pageId: string; isPromotion: boolean }> => {
       const [page] = await tx
         .select({
@@ -150,6 +154,9 @@ export async function executeMemoryUpdate(
         args._approval_guard,
       );
       if (guardError) return { error: guardError };
+      if (opts?.refuseOrgPage && page.scope === 'org') {
+        return { error: 'memory_update: the page has just become workspace-wide. Try again to ask for approval.' };
+      }
 
       if (page.scope === 'user') {
         const ownedByEmployee = page.agent_employee_id === ctx.employee_id;
@@ -281,8 +288,9 @@ export async function memoryUpdate(
   }
 
   try {
-    // Look up the page to check if this is a scope promotion that needs
-    // approval. We intentionally duplicate the lookup with executeMemoryUpdate
+    // Look up the page to check if this changes what the whole workspace
+    // reads (an org page, or a promotion to one), which may need approval.
+    // We intentionally duplicate the lookup with executeMemoryUpdate
     // so the gating decision can run before we queue vs execute.
     const [page] = await db
       .select({
@@ -319,6 +327,7 @@ export async function memoryUpdate(
         );
       }
     } else if (
+      page.scope !== 'org' &&
       page.agent_employee_id !== null &&
       page.agent_employee_id !== ctx.employee_id
     ) {
@@ -328,7 +337,8 @@ export async function memoryUpdate(
     }
 
     const isPromotion = args.patch.scope === 'org' && page.scope !== 'org';
-    if (isPromotion && !shouldAutoExecute('memory_update', ctx.trust_level, args)) {
+    const runsAtOnce = shouldAutoExecute('memory_update', ctx.trust_level, args);
+    if ((isPromotion || page.scope === 'org') && !runsAtOnce) {
       if (!shadowUserId) {
         return errorResult(
           `memory_update: no shadow user for employee ${ctx.employee_id}`,
@@ -360,11 +370,13 @@ export async function memoryUpdate(
       }
       return asPseudoResult(
         actionRow.id,
-        'Scope promotion to org-wide requires human approval. Tell the user the change is pending review.',
+        isPromotion
+          ? 'Scope promotion to org-wide requires human approval. Tell the user the change is pending review.'
+          : 'Changing a workspace-wide page requires human approval. Tell the user the change is pending review.',
       );
     }
 
-    return executeMemoryUpdate(args, ctx);
+    return executeMemoryUpdate(args, ctx, { refuseOrgPage: !runsAtOnce });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return errorResult(`memory_update failed: ${msg}`);

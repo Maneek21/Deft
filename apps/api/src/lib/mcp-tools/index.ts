@@ -797,8 +797,9 @@ export const toolSchemas: ToolSchema[] = [
   {
     name: 'memory_update',
     description:
-      'Update one of your existing wiki pages. Scope promotion to org-wide ' +
-      'requires human approval unless your trust level is autonomous.',
+      'Update one of your existing wiki pages, or a workspace-wide one. Changing ' +
+      'a workspace-wide page, or promoting a page to org-wide, follows the same ' +
+      'approval rule as wiki_update.',
     inputSchema: {
       type: 'object',
       properties: {
