@@ -29,6 +29,7 @@ import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
 import { resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
+  pendingEditLinkCondition,
   ensureModuleWriteIdempotencyKeys,
   formatDeftyApprovalReply,
   hasUnrequestedWikiPlaceholder,
@@ -343,17 +344,14 @@ async function pendingEditLinkIsOwn(
 ): Promise<boolean> {
   const id = action.existing_action_id;
   if (typeof id !== 'string' || !id || !requestMessageId || !documentId) return false;
-  const agentEmployeeId = typeof action.agent_employee_id === 'string' && action.agent_employee_id ? action.agent_employee_id : null;
   const [row] = await db.select({ id: agentActions.id }).from(agentActions).where(and(
     eq(agentActions.id, id),
     eq(agentActions.org_id, orgId),
     eq(agentActions.user_id, userId),
     eq(agentActions.approval_status, 'pending'),
     eq(agentActions.conversation_id, conversationId),
-    eq(agentActions.message_id, requestMessageId),
     eq(agentActions.action, String(action.action ?? '')),
-    sql`${agentActions.params}->>'document_id' = ${documentId}`,
-    agentEmployeeId ? eq(agentActions.agent_employee_id, agentEmployeeId) : sql`${agentActions.agent_employee_id} IS NULL`,
+    pendingEditLinkCondition(requestMessageId, documentId, action.agent_employee_id),
   )).limit(1);
   return Boolean(row);
 }
@@ -679,7 +677,10 @@ export async function resolvePendingActionTargets(
         warnings.push('I could not attach that edit suggestion to this reply.');
         continue;
       }
-      resolvedActions.push({ ...action, params: editParams });
+      resolvedActions.push({
+        ...action, params: editParams,
+        ...(action.existing_action_id ? { edit_request_message_id: run?.requestMessageId } : {}),
+      });
       continue;
     }
 
