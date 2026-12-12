@@ -92,7 +92,7 @@ async function scenario(kind, mode) {
     const client = connect(`http://127.0.0.1:${server.address().port}`, {
       auth: { token: sid }, transports: ['websocket'], forceNew: true, reconnection: false,
     });
-    const tab = { user, client, messages: [], lost: [], lookups: [], checks: 0, initializing };
+    const tab = { user, client, messages: [], lost: [], rosters: [], ended: [], lookups: [], checks: 0, initializing };
     sessions.set(sid, tab);
     tabs.push(tab);
     tab.ready = once(client, 'presence:init');
@@ -102,6 +102,8 @@ async function scenario(kind, mode) {
     tab.socket.onAnyOutgoing((event, data) => {
       if (event === 'message:new') tab.messages.push(data);
       if (event === 'space:access_lost') tab.lost.push(data.space_id);
+      if (data?.participants || event === 'huddle:snapshot') tab.rosters.push([event, data.participants]);
+      if (event === 'huddle:ended') tab.ended.push(data.huddle_id);
     });
     return tab;
   }
@@ -230,6 +232,7 @@ async function scenario(kind, mode) {
       assert.equal((await response).status, mode === 'rollback' ? 500 : kind === 'leave' ? 403 : 404);
       assert.equal(captureRealtimeAccessGeneration(), generation);
       assert.ok(calls.isParticipant(call, 'target', a.socket.id));
+      assert.deepEqual(a.ended, []);
       io.to('space:one').emit('message:new', 'one');
       for (const tab of [a, b]) assert.deepEqual(tab.messages, ['one']);
       if (stale) assert.ok(stale.socket.connected, 'rollback has no local effects');
@@ -247,12 +250,12 @@ async function scenario(kind, mode) {
       verifying = join(a, 'one').catch(error => error);
       await packet.entered;
     }
-    if (['restore', 'restore-call', 'late-read', 'initializing'].includes(mode)) {
+    if (['restore', 'restore-chat', 'restore-call', 'late-read', 'initializing'].includes(mode)) {
       // A new grant completes before the old transaction returns to its handler.
       membership = 'replacement';
       fresh = workspace ? await open() : a;
       if (mode !== 'restore-call') await join(fresh, 'one');
-      await enterCall(fresh, call);
+      if (mode !== 'restore-chat') await enterCall(fresh, call);
       if (mode === 'late-read') {
         lookup.open();
         assert.equal(await checking, undefined);
@@ -261,8 +264,22 @@ async function scenario(kind, mode) {
       verifying = join(fresh, 'three').catch(error => error);
       await packet.entered;
     }
+    // Count dispatches from the local cutoff, including events sent just
+    // before a disconnect. Frames queued before this point aren't revocable.
+    for (const tab of tabs) tab.rosters.length = 0;
     committed.open();
     await reached(cleanup);
+    const keptCall = !!fresh && mode !== 'restore-chat';
+    const remaining = [{ user_id: 'peer', user_name: 'peer', muted: false }];
+    const changed = !archive && !keptCall;
+    for (const tab of tabs) {
+      const expected = [];
+      if (changed && tab === peer) expected.push(['huddle:user_left', remaining]);
+      if (changed && (tab === peer || tab === fresh)) expected.push(['huddle:updated', remaining]);
+      assert.deepEqual(tab.rosters, expected, 'rosters at cutoff for tab ' + tabs.indexOf(tab));
+    }
+    if (!keptCall && mode !== 'call-adapter') assert.ok(a.ended.includes(call), 'direct termination');
+    if (archive) assert.equal(calls.getRoom(call), undefined);
     for (const room of ['one', 'two', 'elsewhere']) io.to('space:' + room).emit('message:new', room);
     io.to('org:org').emit('message:new', 'org');
     if (stale) {
@@ -284,7 +301,7 @@ async function scenario(kind, mode) {
       const expected = mode === 'restore-call' ? ['two', 'org'] : ['one', 'two', 'org'];
       assert.deepEqual(fresh.messages, workspace ? ['one', 'org'] : expected);
       assert.deepEqual(fresh.lost, []);
-      assert.ok(calls.isParticipant(call, 'target', fresh.socket.id));
+      assert.equal(calls.isParticipant(call, 'target', fresh.socket.id), keptCall);
       packet.open();
       assert.equal(await verifying, undefined, 'valid packet completed');
       assert.ok(fresh.socket.connected && fresh.socket.rooms.has('space:three'));
@@ -336,7 +353,7 @@ async function scenario(kind, mode) {
     if (fresh) {
       assert.ok(fresh.socket.connected);
       assert.equal(fresh.socket.rooms.has('space:one'), mode !== 'restore-call');
-      assert.ok(calls.isParticipant(call, 'target', fresh.socket.id));
+      assert.equal(calls.isParticipant(call, 'target', fresh.socket.id), mode !== 'restore-chat');
     }
   } finally {
     for (const barrier of [beforeCommit, committed, cleanup, lookup, callLookup, packet, initialization, delayedInsert]) barrier.open();
@@ -351,7 +368,7 @@ async function scenario(kind, mode) {
 
 for (const kind of Object.keys(paths)) {
   const modes = ['pending', 'failure', 'rollback', 'adapter'];
-  if (kind !== 'archive') modes.push('restore');
+  if (kind !== 'archive') modes.push('restore', 'restore-chat');
   if (['workspace', 'invite'].includes(kind)) modes.push('disconnect', 'initializing');
   if (['remove', 'leave'].includes(kind)) {
     modes.push('absent', 'same-row', 'older-row', 'restore-call', 'late-read', 'notice', 'self-join', 'old-notice', 'expired');

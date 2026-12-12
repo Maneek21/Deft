@@ -330,6 +330,7 @@ export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope):
   // observes the new generation and rolls itself back.
   bumpRealtimeAccessGeneration(scope);
   let evicted = 0;
+  const changedCalls: { roomId: string; spaceId: string; departed: string }[] = [];
   const spaceId = 'spaceId' in scope ? scope.spaceId : undefined;
   const userId = 'userId' in scope ? scope.userId : undefined;
   const roomIds = huddle.getRoomIdsForScope(scope.orgId, spaceId, userId);
@@ -363,25 +364,18 @@ export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope):
           space_id: room.space_id,
           reason: scope.reason,
         });
-        io?.to(`huddle:${roomId}`).emit('huddle:user_left', {
-          huddle_id: roomId,
-          user_id: targetUserId,
-          participants: huddle.getParticipantList(roomId),
-        });
+        // An archive removes everyone. Never send an intermediate roster
+        // to the participants still waiting for their termination notice.
+        if (scope.reason !== 'space_archived') {
+          changedCalls.push({ roomId, spaceId: room.space_id, departed: targetUserId });
+        }
       }
 
-      const participants = huddle.getParticipantList(roomId);
-      if (participants.length === 0) {
+      if (room.participants.size === 0) {
         huddle.destroyRoom(roomId);
         const ended = { huddle_id: roomId, space_id: room.space_id, reason: scope.reason };
         io?.to(`space:${room.space_id}`).emit('huddle:ended', ended);
         io?.to(`org:${room.org_id}`).emit('huddle:ended', ended);
-      } else {
-        io?.to(`space:${room.space_id}`).emit('huddle:updated', {
-          huddle_id: roomId,
-          space_id: room.space_id,
-          participants,
-        });
       }
     } catch (error) {
       // Revocation already succeeded in the database. Realtime cleanup must not
@@ -390,9 +384,23 @@ export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope):
     }
   }
 
-  // Do this after huddle teardown so direct huddle:ended/user_left events can
-  // be delivered before an org socket is disconnected or a space room emptied.
+  // Send direct termination first, then remove every revoked tab before
+  // broadcasting any roster. A renewed call with no departure needs no update.
   revokeRealtimeAccess(scope);
+  for (const { roomId, spaceId, departed } of changedCalls) {
+    const participants = huddle.getParticipantList(roomId);
+    if (!participants.length) continue;
+    try {
+      io?.to(`huddle:${roomId}`).emit('huddle:user_left', {
+        huddle_id: roomId, user_id: departed, participants,
+      });
+      io?.to(`space:${spaceId}`).emit('huddle:updated', {
+        huddle_id: roomId, space_id: spaceId, participants,
+      });
+    } catch {
+      console.error('Failed to send updated huddle participants');
+    }
+  }
   // W2-LIFE-003: every tab of the person who lost the space drops it now.
   if (scope.reason === 'space_membership_revoked') emitSpaceAccessLost(scope.orgId, scope.userId, scope.spaceId, scope.removed);
   return evicted;
