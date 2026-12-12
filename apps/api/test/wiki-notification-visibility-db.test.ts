@@ -127,6 +127,7 @@ before(async () => {
 
 after(async () => {
   if (seeded) {
+    await q("DELETE FROM job_queue WHERE org_id=$1 AND name='notification-attention-sync'", [orgId]);
     await q('DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id=$1)', [orgId]);
     await q('DELETE FROM space_members WHERE space_id=$1', [room]);
     for (const table of ['attention_deliveries', 'attention_events', 'attention_items', 'wiki_citations', 'wiki_links', 'wiki_ops_log', 'wiki_pages', 'notifications', 'spaces', 'org_members']) {
@@ -181,11 +182,48 @@ for (const scope of ['user', 'space', 'org'] as const) {
         }
         const notices = await recipients(method === 'POST' ? `New wiki page: ${title}` : `Wiki updated: ${title}`, expected.length > 0);
         assert.deepEqual(notices.map(row => row.user_id).sort(), expected.sort(), `${method} ${scope} recipient set`);
-        for (const row of notices) assert.equal(row.metadata?.wiki_page_id, page.id, 'new notices retain canonical wiki identity');
+        for (const row of notices) {
+          assert.equal(row.metadata?.wiki_page_id, page.id, 'new notices retain canonical wiki identity');
+          assert.equal(row.metadata?.delivery_policy?.channel, 'chat');
+        }
       });
     }
   });
 }
+
+test('Knowledge notices respect room mute, mentions-only and personal chat preferences', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const actor = people.memberIn, reader = people.guestIn;
+  const title = `Room settings ${randomUUID()}`;
+  const membership = [room, reader];
+  const prefs = (await q('SELECT notification_preferences FROM users WHERE id=$1', [reader])).rows[0].notification_preferences;
+  try {
+    await q('UPDATE space_members SET is_muted=true WHERE space_id=$1 AND user_id=$2', membership);
+    const created = await call(actor, 'POST', '/api/wiki', { title, content: 'First', type: 'fact', scope: 'space', space_id: room });
+    assert.equal(created.status, 201);
+    const page = await created.json() as { id: string; slug: string };
+    const notices = async () => (await q(`SELECT id FROM notifications WHERE org_id=$1 AND user_id=$2
+      AND type='wiki_update' AND metadata->>'wiki_page_id'=$3`, [orgId, reader, page.id])).rowCount;
+    assert.equal(await notices(), 0, 'muted');
+    const edit = async (content: string) => {
+      const changed = await call(actor, 'PATCH', `/api/wiki/${page.slug}`, { content });
+      assert.equal(changed.status, 200);
+    };
+    await q("UPDATE space_members SET is_muted=false, notification_level='mentions' WHERE space_id=$1 AND user_id=$2", membership);
+    await edit('Second');
+    assert.equal(await notices(), 0, 'mentions only');
+    await q("UPDATE space_members SET notification_level='all' WHERE space_id=$1 AND user_id=$2", membership);
+    await q('UPDATE users SET notification_preferences=$2 WHERE id=$1', [reader, { channels: { chat: false } }]);
+    await edit('Third');
+    assert.equal(await notices(), 0, 'chat disabled');
+    await q('UPDATE users SET notification_preferences=$2 WHERE id=$1', [reader, prefs]);
+    await edit('Fourth');
+    assert.equal(await notices(), 1, 'ordinary room updates enabled');
+  } finally {
+    await q("UPDATE space_members SET is_muted=false, notification_level='all' WHERE space_id=$1 AND user_id=$2", membership);
+    await q('UPDATE users SET notification_preferences=$2 WHERE id=$1', [reader, prefs]);
+  }
+});
 
 const context = (user: string) => ({ org_id: orgId, user_id: user, role: roles[user],
   scopes: ['read:workspace', 'write:workspace', 'read:wiki'], principal_kind: 'human' } as any);

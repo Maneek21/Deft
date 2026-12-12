@@ -1,9 +1,9 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, sql, or, ilike, inArray, getTableColumns } from 'drizzle-orm';
+import { eq, and, desc, gt, ne, sql, or, ilike, inArray, getTableColumns } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, notifications, orgMembers, messages } from '@deft/db/schema';
-import { ne } from 'drizzle-orm';
+import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
+import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
@@ -32,25 +32,25 @@ import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js'
 /** Notify current wiki readers (except the actor), using the GET/list rule. */
 async function notifyWikiChange(orgId: string, actorId: string, title: string, body: string, slug: string, pageId: string) {
   try {
-    const members = await db.select({ user_id: orgMembers.user_id })
-      .from(orgMembers)
-      .innerJoin(wikiPages, and(eq(wikiPages.id, pageId), eq(wikiPages.org_id, orgId)))
-      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.user_id, actorId),
-        eq(wikiPages.is_deleted, false), visibleWikiPageCondition(orgMembers.user_id)))
-      .limit(50);
-
-    if (members.length > 0) {
-      await db.insert(notifications).values(
-        members.map(u => ({
-          org_id: orgId,
-          user_id: u.user_id,
-          type: 'wiki_update' as const,
-          title,
-          body,
-          link: `/knowledge?slug=${slug}`,
-          metadata: { wiki_page_id: pageId },
-        }))
-      );
+    const batchSize = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const members = await db.select({ user_id: orgMembers.user_id, scope: wikiPages.scope, space_id: wikiPages.space_id })
+        .from(orgMembers)
+        .innerJoin(wikiPages, and(eq(wikiPages.id, pageId), eq(wikiPages.org_id, orgId)))
+        .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.user_id, actorId),
+          cursor === undefined ? undefined : gt(orgMembers.user_id, cursor),
+          eq(wikiPages.is_deleted, false), visibleWikiPageCondition(orgMembers.user_id, orgId)))
+        .orderBy(orgMembers.user_id).limit(batchSize);
+      const page = members[0];
+      if (!page) return;
+      // Knowledge mentions use the chat preference too. Ordinary updates also respect room mute and mentions-only.
+      await createNotificationsIfAllowed(members.map(({ user_id }) => ({
+        org_id: orgId, user_id, type: 'wiki_update' as const, title, body,
+        link: `/knowledge?slug=${slug}`, metadata: { wiki_page_id: pageId },
+      })), { channel: 'chat', spaceId: page.scope === 'space' ? page.space_id : null });
+      if (members.length < batchSize) return;
+      cursor = members[members.length - 1]!.user_id;
     }
   } catch {
     // Non-critical
