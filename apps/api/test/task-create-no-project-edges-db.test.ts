@@ -275,6 +275,25 @@ test('a summary of tasks from a discussion that mentions a project is kept, and 
   assert.deepEqual([asked.content, asked.metadata.defty_pending], [NO_PROJECT, undefined]);
 });
 
+test('a discussion gets project guidance for an offer to create a missing project but keeps offers to draft tasks', skip, async () => {
+  for (const request of ['Create a task from this discussion', 'Create tasks from this discussion']) {
+    for (const text of [
+      'There are no active projects in this workspace. Should I create one for this task?',
+      'There are no available projects. Would you like me to set one up?',
+    ]) {
+      const offer = await deftyAnswer(request, { text });
+      assert.deepEqual([offer.content, offer.metadata.defty_pending, offer.metadata.pending_actions], [NO_PROJECT, undefined, undefined], text);
+    }
+
+    for (const summary of [
+      'The project team agreed on new badges and a launch date. Want me to draft one for each?',
+      'The project team agreed on new badges and a launch date. Should I create one for each?',
+    ]) {
+      assert.equal((await deftyAnswer(request, { text: summary })).content, summary);
+    }
+  }
+});
+
 test('a note from drafting does not replace the answer when only a question was drafted', skip, async () => {
   const warning = 'wiki_read read 0: whole fact omitted by compiler context budget; do not infer missing fields';
   const clarification = 'Which project should this task belong to?';

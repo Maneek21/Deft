@@ -1254,11 +1254,19 @@ function asksForProjectFirst(question: string): boolean {
   return question.search(/\b(?:projects?|tasks?)\b/i) < question.search(OTHER_WORK);
 }
 
-/** The run looked things up at most, and its short reply ends by asking about a project (what it only said is not the question). */
+/** Only replace short project questions when the run made no changes. */
 function onlyAskedForProject(result: { text: string; executedActions: Array<{ action?: unknown }> }): boolean {
   const text = toPlainText(result.text).trim();
-  const question = text.split(/(?<=[.!?])\s+/).filter((sentence) => sentence.endsWith('?')).join(' ');
-  return text.endsWith('?') && text.length <= 300 && /\bprojects?\b/i.test(question) && result.executedActions.every((action) =>
+  if (!text.endsWith('?') || text.length > 300) return false;
+  const sentences = text.split(/(?<=[.!?])\s+/);
+  const asksForProject = sentences.some((sentence, index) => {
+    if (!sentence.endsWith('?')) return false;
+    if (/\bprojects?\b/i.test(sentence)) return true;
+    // "Create one?" can refer to a missing project or to a task in a summary.
+    return /\bno (?:active |available )?projects?\b/i.test(sentences[index - 1] ?? '')
+      && /\b(?:(?:create|make|set up) (?:a new )?one|set one up)\b/i.test(sentence);
+  });
+  return asksForProject && result.executedActions.every((action) =>
     /^(?:(?:list|get|read|search|find)_\w+|recall|wiki_(?:read|search))$/.test(String(action.action)));
 }
 
