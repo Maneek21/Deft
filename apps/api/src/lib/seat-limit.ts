@@ -6,8 +6,9 @@
  * Agents, the system user and guests never count.
  *
  * How the cell learns its limit: it fetches a signed `deft-seat-v1` statement
- * from the control plane with its own fetch token (at start, on a timer, and
- * when adding a person is refused), checks it (lib/seat-statement.ts) and
+ * from the control plane with its own fetch token (at start, on a timer, when
+ * adding a person is refused, and when someone looks at the seats before any
+ * statement was accepted), checks it (lib/seat-statement.ts) and
  * stores the newest in `seat_statements`. Nothing is pushed into the cell and
  * the cell reports nothing.
  *
@@ -50,7 +51,7 @@ const SEAT_LOCK_KEY = 'deft:seat-limit';
 const FETCH_TIMEOUT_MS = 5_000;
 const FETCH_MAX_BYTES = 8 * 1024;
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
-/** On-demand refreshes (after a refusal) are coalesced and spaced at least this far apart. */
+/** On-demand refreshes (after a refusal, or a first look) are coalesced and spaced at least this far apart. */
 const ON_DEMAND_MIN_INTERVAL_MS = 10_000;
 
 export type SeatFrozenReason =
@@ -175,7 +176,13 @@ export async function getSeatStatus(orgId: string): Promise<SeatStatus> {
   if (!isHostedMode()) {
     return { hosted: false, seats_in_use: seatsInUse, seat_limit: null, growth_frozen: false, frozen_reason: null };
   }
-  const policy = await readPolicy(db);
+  let policy = await readPolicy(db);
+  // The fetch at start may have failed or not finished yet. Ask now rather
+  // than tell a new owner that adding people is paused.
+  if (policy.frozen === 'not_fetched_since_start' && !isPausedStart()) {
+    await refreshOnDemand();
+    policy = await readPolicy(db);
+  }
   return {
     hosted: true,
     seats_in_use: seatsInUse,
@@ -341,8 +348,8 @@ export function refreshSeatStatement(): Promise<SeatIntakeResult> {
   return inFlight;
 }
 
-/** After a refusal for lack of seats: refresh, at most once per short interval. */
-async function refreshAfterRefusal(): Promise<boolean> {
+/** After a refusal for lack of seats, or a look at unconfirmed seats: refresh, at most once per short interval. */
+async function refreshOnDemand(): Promise<boolean> {
   if (inFlight) return (await inFlight).ok;
   const now = seatFetchDeps.now();
   if (now - lastOnDemandAt < ON_DEMAND_MIN_INTERVAL_MS) return false;
@@ -361,7 +368,7 @@ export async function withSeatRetry<T>(
 ): Promise<T> {
   const first = await attempt();
   if (!isHostedMode() || !refusal(first)) return first;
-  if (!(await refreshAfterRefusal())) return first;
+  if (!(await refreshOnDemand())) return first;
   return attempt();
 }
 
