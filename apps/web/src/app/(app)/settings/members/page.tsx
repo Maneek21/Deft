@@ -25,6 +25,7 @@ import {
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { buySeatsHref, buySeatsHrefForRefusal } from '@/lib/buy-seats';
+import { INVITE_VALIDATION_GUIDANCE, isValidInviteEmail } from '@/lib/bulk-invite';
 import { BulkInvitePanel } from '@/components/bulk-invite-panel';
 import { PersonalDriveNote } from './personal-drive-note';
 
@@ -536,7 +537,10 @@ export default function MembersPage() {
       const res = await api.post('/api/members/invite', { email: inviteEmail, role: inviteRole });
       const data = await res.json();
       if (!res.ok) {
-        showInviteError(data.error || 'Failed to create invite', buySeatsHrefForRefusal(data));
+        const message = data.code === 'VALIDATION_ERROR' && isValidInviteEmail(inviteEmail)
+          ? INVITE_VALIDATION_GUIDANCE
+          : data.error || 'Failed to create invite';
+        showInviteError(message, buySeatsHrefForRefusal(data));
         return;
       }
       setShareLink({
