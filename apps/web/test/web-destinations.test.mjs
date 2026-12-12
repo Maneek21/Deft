@@ -63,3 +63,19 @@ test('Skills keeps View and Fork without offering an unsupported install', async
   assert.ok(!action('Install'), 'Skills still offers Install');
   assert.deepEqual(requests, ['/api/skills']);
 });
+
+test('closing an integration preparation opens the installed Apps page', () => {
+  const destinations = [];
+  const Page = loadPage('apps/integration-preparations/[invocationId]', {
+    'next/navigation': {
+      useParams: () => ({ invocationId: 'review-1' }),
+      useRouter: () => ({ push: href => destinations.push(href) }),
+    },
+    '@/components/apps/integrations/original-preparation': { OriginalPreparation: 'review' },
+  });
+  const review = Page();
+  assert.equal(review.props.invocationId, 'review-1');
+  assert.deepEqual(destinations, []);
+  review.props.onClose();
+  assert.deepEqual(destinations, ['/settings/apps']);
+});
