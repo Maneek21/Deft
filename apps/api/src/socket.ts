@@ -1423,6 +1423,8 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         emitHuddleError('huddle:join', 'INTERNAL_ERROR', 'Unable to join huddle');
         return;
       }
+      // Gone during the room join: the disconnect handler has already run.
+      if (!socket.connected) return;
 
       const roomAfterJoin = huddle.getRoom(data.huddle_id);
       const conflictingRoomAfterJoin = huddle.getConflictingRoomId(user.id, user.org_id, data.huddle_id);
