@@ -37,7 +37,7 @@ if (!DATABASE_URL) {
   throw new Error('P6 guest limits DB test requires a disposable DEFT_TEST_DATABASE_URL');
 }
 
-const EMOJI_DIR = join(process.cwd(), '..', '..', 'uploads', 'emoji');
+const EMOJI_DIR = join(process.cwd(), 'uploads', 'emoji');
 const VALID_PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 
 const ORG_ID = randomUUID();

@@ -1,5 +1,6 @@
 import { mkdir, open, readFile, stat as fsStat, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { uploadsRoot } from './uploads-root.js';
 import { isDiskFullError, reserveStorage, storageFullError, storageLimitApplies } from './workspace-limits.js';
 
 export type StoredFileStat = {
@@ -33,7 +34,7 @@ export function localStorageKeyPath(rootDir: string, key: string): string {
 export class LocalFileStore implements FileStore {
   readonly rootDir: string;
 
-  constructor(rootDir = join(process.cwd(), 'uploads')) {
+  constructor(rootDir = uploadsRoot()) {
     this.rootDir = resolve(rootDir);
   }
 

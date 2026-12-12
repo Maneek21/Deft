@@ -24,7 +24,7 @@ const userId = randomUUID();
 const spaceId = randomUUID();
 const messageId = randomUUID();
 const clipId = randomUUID();
-const CLIP_DIR = join(process.cwd(), '..', '..', 'uploads', 'clips');
+const CLIP_DIR = join(process.cwd(), 'uploads', 'clips');
 let client: pg.Client | undefined;
 let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 

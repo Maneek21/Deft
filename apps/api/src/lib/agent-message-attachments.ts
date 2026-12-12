@@ -7,12 +7,12 @@ import {
   loadMessageAttachmentRecords,
 } from './attachment-manifests.js';
 import { localFileStore } from './file-store.js';
+import { uploadsRoot } from './uploads-root.js';
 import {
   answerImageAttachmentQuestion,
   MAX_VISION_ATTACHMENT_BYTES,
 } from './attachment-vision.js';
 
-const UPLOAD_DIR = join(process.cwd(), 'uploads');
 const MAX_AGENT_ATTACHMENT_BYTES = 256 * 1024;
 const MAX_AGENT_ATTACHMENT_TOTAL_BYTES = 512 * 1024;
 const MAX_AGENT_IMAGE_ATTACHMENTS = 3;
@@ -74,7 +74,7 @@ export async function fileRecordToUntrustedAgentSection(
   }
 
   try {
-    const data = await readFile(join(UPLOAD_DIR, safeStorageKey));
+    const data = await readFile(join(uploadsRoot(), safeStorageKey));
     if (data.byteLength > MAX_AGENT_ATTACHMENT_BYTES || data.byteLength > remainingBytes) {
       return { section: unavailableSection(file, 'file_or_total_size_limit'), consumedBytes: 0 };
     }

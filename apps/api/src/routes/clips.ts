@@ -7,21 +7,17 @@ import { db } from '../lib/db.js';
 import { clips, messages, projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { getIO } from '../socket.js';
-import { writeFile, mkdir, unlink } from 'node:fs/promises';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
-import { WorkspaceLimitError, isDiskFullError, limitResponse, reserveStorage, storageFullError, storageLimitApplies } from '../lib/workspace-limits.js';
+import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
+import { clipFiles } from '../lib/uploaded-media.js';
 import { parseRecordedSeconds } from '../lib/clip-summary.js';
 
 export const clipRoutes = new Hono();
 export const MAX_CLIP_BYTES = 50 * 1024 * 1024;
 export const CLIP_MAX_BODY_BYTES = MAX_CLIP_BYTES + 1024 * 1024;
-
-const CLIP_DIR = join(process.cwd(), '..', '..', 'uploads', 'clips');
 
 async function canAccessMessage(messageId: string, orgId: string, userId: string) {
   const [row] = await db.select({ id: messages.id, space_id: messages.space_id })
@@ -246,21 +242,8 @@ clipRoutes.post(
     const buffer = Buffer.from(await file.arrayBuffer());
     const fileKey = `${randomUUID()}.webm`;
 
-    // Ensure clips directory exists; the hosted storage limit applies (workspace-limits.ts).
-    let release = (): void => undefined;
-    let opened = false;
-    try {
-      await mkdir(CLIP_DIR, { recursive: true });
-      release = await reserveStorage(CLIP_DIR, buffer.byteLength);
-      opened = true;
-      await writeFile(join(CLIP_DIR, fileKey), buffer);
-    } catch (error) {
-      if (!isDiskFullError(error) || !storageLimitApplies()) throw error;
-      if (opened) await unlink(join(CLIP_DIR, fileKey)).catch(() => undefined);
-      throw storageFullError(null);
-    } finally {
-      release();
-    }
+    // The hosted storage limit applies (file-store.ts put).
+    await clipFiles.put(fileKey, buffer);
 
     // Create clip record
     const [clip] = await db.insert(clips).values({
@@ -377,11 +360,10 @@ clipRoutes.get('/:id/audio', async (c) => {
       return c.json({ error: 'Clip not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const filePath = join(CLIP_DIR, clip.file_key);
-
     try {
-      const data = await readFile(filePath);
-      return new Response(data, {
+      const data = await clipFiles.get(clip.file_key);
+      // The bytes as read: a clip can be large, so no second copy.
+      return new Response(data as Buffer<ArrayBuffer>, {
         headers: {
           'Content-Type': clip.mime_type,
           // Sent as a download like every other file route (check 14.3). The

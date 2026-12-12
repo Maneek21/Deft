@@ -2,10 +2,9 @@ import { Hono } from 'hono';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { customEmoji } from '@deft/db/schema';
-import { writeFile, mkdir, unlink, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { WorkspaceLimitError, isDiskFullError, limitResponse, reserveStorage, storageFullError, storageLimitApplies } from '../lib/workspace-limits.js';
+import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
+import { emojiFiles } from '../lib/uploaded-media.js';
 
 import { detectEmojiImage, emojiStoredFilename } from '../lib/emoji-image.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
@@ -13,7 +12,6 @@ import { getActiveOrgMembership } from '../lib/org-membership.js';
 export const emojiFileRoutes = new Hono();
 export const emojiRoutes = new Hono();
 
-const EMOJI_DIR = join(process.cwd(), '..', '..', 'uploads', 'emoji');
 const NAME_REGEX = /^[a-zA-Z0-9_]+$/;
 const MAX_SIZE = 256 * 1024; // 256KB
 
@@ -73,21 +71,12 @@ emojiRoutes.post('/', async (c) => {
   // Save file
 
   const filename = `${randomUUID()}.${image.extension}`;
-  // The hosted storage limit applies (workspace-limits.ts).
-  let release = (): void => undefined;
-  let opened = false;
+  // The hosted storage limit applies (file-store.ts put).
   try {
-    await mkdir(EMOJI_DIR, { recursive: true });
-    release = await reserveStorage(EMOJI_DIR, buffer.byteLength);
-    opened = true;
-    await writeFile(join(EMOJI_DIR, filename), buffer);
+    await emojiFiles.put(filename, buffer);
   } catch (error) {
     if (error instanceof WorkspaceLimitError) return limitResponse(c, error);
-    if (!isDiskFullError(error) || !storageLimitApplies()) throw error;
-    if (opened) await unlink(join(EMOJI_DIR, filename)).catch(() => undefined);
-    return limitResponse(c, storageFullError(null));
-  } finally {
-    release();
+    throw error;
   }
 
   const imageUrl = `/api/files/emoji/${filename}`;
@@ -127,7 +116,7 @@ emojiRoutes.delete('/:id', async (c) => {
     .where(eq(customEmoji.id, id));
 
   const filename = emojiStoredFilename(emoji.image_url);
-  if (filename) await unlink(join(EMOJI_DIR, filename)).catch(() => undefined);
+  if (filename) await emojiFiles.delete(filename).catch(() => undefined);
 
   return c.json({ success: true });
 });
@@ -145,7 +134,7 @@ emojiFileRoutes.get('/:filename', async c => {
   const filename = emoji && emojiStoredFilename(emoji.image_url);
   if (!filename) return c.json({ error: 'Emoji not found', code: 'NOT_FOUND' }, 404);
   try {
-    const data = await readFile(join(EMOJI_DIR, filename));
+    const data = await emojiFiles.get(filename);
     const image = detectEmojiImage(data);
     if (!image || data.length > MAX_SIZE) return c.json({ error: 'Emoji not found', code: 'NOT_FOUND' }, 404);
     return new Response(new Uint8Array(data), { headers: {

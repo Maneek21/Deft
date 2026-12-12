@@ -20,7 +20,7 @@ import { sql } from 'drizzle-orm';
 import { clipRoutes } from '../src/routes/clips.js';
 import { closeDb, db } from '../src/lib/db.js';
 
-const CLIP_DIR = join(process.cwd(), '..', '..', 'uploads', 'clips');
+const CLIP_DIR = join(process.cwd(), 'uploads', 'clips');
 const AUDIO = 'CANARY-CLIP-AUDIO-BYTES';
 const TRANSCRIPT = 'CANARY-CLIP-TRANSCRIPT';
 const orgId = randomUUID();
