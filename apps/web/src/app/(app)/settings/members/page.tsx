@@ -409,7 +409,7 @@ export default function MembersPage() {
   // (the one asked before the viewer was known) never moves the selection.
   // Its caller still gets the invites that answer listed.
   const directoryRequest = useRef(0);
-  const fetchDirectory = async (preferredId?: string | null): Promise<InviteRow[]> => {
+  const fetchDirectory = async (removedId?: string): Promise<InviteRow[]> => {
     const request = ++directoryRequest.current;
     const latest = () => request === directoryRequest.current;
     setLoading(true);
@@ -423,10 +423,10 @@ export default function MembersPage() {
           setMembers(data.members);
           setInvites(data.invites);
           setSummary(data.summary);
-          const nextId = preferredId && data.members.some((m) => m.id === preferredId)
-            ? preferredId
-            : data.members[0]?.id ?? null;
-          setSelectedId(nextId);
+          // A pending action may have started before the viewer picked someone else.
+          setSelectedId((current) => current && current !== removedId && data.members.some((m) => m.id === current)
+            ? current
+            : data.members[0]?.id ?? null);
         }
       }
     } finally {
@@ -448,7 +448,10 @@ export default function MembersPage() {
   // Likewise only the latest detail request writes, so a slow answer for a
   // member someone has moved on from never replaces the one they picked.
   const detailRequest = useRef(0);
+  const detailMemberId = useRef<string | null>(null);
   const fetchDetail = async (id: string | null) => {
+    // A late action must not start a newer request for the previous member.
+    if (id !== detailMemberId.current) return;
     const request = ++detailRequest.current;
     if (!id) {
       setDetail(null);
@@ -464,9 +467,11 @@ export default function MembersPage() {
     setDetailLoading(false);
   };
 
-  // Learning the viewer is an admin reloads the list; keep whoever they already picked.
-  useEffect(() => { fetchDirectory(selectedId); }, [isAdmin]);
-  useEffect(() => { fetchDetail(selectedId); }, [selectedId]);
+  useEffect(() => { fetchDirectory(); }, [isAdmin]);
+  useEffect(() => {
+    detailMemberId.current = selectedId;
+    fetchDetail(selectedId);
+  }, [selectedId]);
 
   const filteredMembers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -547,7 +552,7 @@ export default function MembersPage() {
       setInviteEmail('');
       setInviteRole('member');
       setShowInvite(false);
-      await fetchDirectory(selectedId);
+      await fetchDirectory();
     } catch (err: any) {
       showInviteError(err.message);
     } finally {
@@ -560,7 +565,7 @@ export default function MembersPage() {
     setRoleSeatsHref(null);
     const res = await api.patch(`/api/members/${memberId}`, { role: newRole });
     if (res.ok) {
-      await fetchDirectory(memberId);
+      await fetchDirectory();
       await fetchDetail(memberId);
     } else {
       const data = await res.json().catch(() => ({}));
@@ -628,8 +633,8 @@ export default function MembersPage() {
         setOffboardingError(data.error || 'Failed to remove member');
         return;
       }
-      await fetchDirectory(null);
-      setDetail(null);
+      await fetchDirectory(memberId);
+      setDetail((current) => current?.member.id === memberId ? null : current);
       closeRemovePreview();
     } finally {
       setRemovingId(null);
@@ -669,7 +674,7 @@ export default function MembersPage() {
         expiresAt: data.expires_at,
         context: `Fresh invite link for ${invite.email}`,
       });
-      await fetchDirectory(selectedId);
+      await fetchDirectory();
     } catch (err: any) {
       showInviteError(err.message);
     } finally {
@@ -683,9 +688,9 @@ export default function MembersPage() {
     const res = await api.delete(`/api/members/invites/${invite.id}`);
     if (res.ok) {
       setShareLink(null);
-      await fetchDirectory(selectedId);
+      await fetchDirectory();
       if (detail?.pending_invites.some((i) => i.id === invite.id)) {
-        await fetchDetail(selectedId);
+        await fetchDetail(detail.member.id);
       }
     } else {
       const data = await res.json().catch(() => ({}));
@@ -775,7 +780,7 @@ export default function MembersPage() {
             existingActiveEmails={existingActiveEmails}
             seatStatus={seatStatus}
             onRefreshPreflight={refreshBulkPreflight}
-            onRefreshDirectory={() => fetchDirectory(selectedId)}
+            onRefreshDirectory={fetchDirectory}
             onSendingChange={setBulkInviteBusy}
             onClose={() => { if (!bulkInviteBusy) setShowBulkInvite(false); }}
           />

@@ -59,18 +59,14 @@ function CloseButton({ onClose }: { onClose: () => void }) {
 }
 
 export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  return open ? <ReportProblemForm onClose={onClose} /> : null;
+}
+
+function ReportProblemForm({ onClose }: { onClose: () => void }) {
   const [category, setCategory] = useState<Category>('bug');
   const [text, setText] = useState('');
   const [emailMe, setEmailMe] = useState(false);
   const [state, setState] = useState<SendState>({ kind: 'editing' });
-
-  useEffect(() => {
-    if (!open) return;
-    setCategory('bug');
-    setText('');
-    setEmailMe(false);
-    setState({ kind: 'editing' });
-  }, [open]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -98,7 +94,7 @@ export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose:
 
   if (state.kind === 'sent') {
     return (
-      <AppDialog open={open} onClose={onClose} title="Thanks for the report" width={460} headerActions={<CloseButton onClose={onClose} />}>
+      <AppDialog onClose={onClose} title="Thanks for the report" width={460} headerActions={<CloseButton onClose={onClose} />}>
         <div className="space-y-3 text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>
           <p>The Deft team has your report.</p>
           <p>
@@ -116,7 +112,7 @@ export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose:
 
   const sending = state.kind === 'sending';
   return (
-    <AppDialog open={open} onClose={onClose} title="Report a problem" width={520} headerActions={<CloseButton onClose={onClose} />}>
+    <AppDialog onClose={onClose} title="Report a problem" width={520} headerActions={<CloseButton onClose={onClose} />}>
       <form onSubmit={submit} className="space-y-4 text-[0.875rem]">
         <fieldset className="space-y-2">
           <legend className="mb-1 text-[0.75rem] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>What kind of problem?</legend>
