@@ -864,7 +864,11 @@ test('Drive page (polish3 P17): folder rows fill Last edited and Edited by, with
   const browser = await launch();
   try {
     const tree = { folders: [...TREE.folders, { id: 'f-archive', parent_folder_id: null, name: 'Archive', position: 1 }], documents: TREE.documents };
-    const { tab } = await open(browser, { ...still('full'), tree });
+    const { tab } = await open(browser, { ...still('full'), tree }, {
+      // The tree renders before the people lookup fills in editor names for both documents and folders.
+      ready: (t) => t.locator('[data-row]', { has: t.getByRole('link', { name: 'Launch spec', exact: true }) })
+        .locator('[data-col="edited-by"]').getByText('Ana Rao', { exact: true }).waitFor(),
+    });
     const cells: CellText[] = await tab.evaluate((): CellText[] => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]')).map((row): CellText => ({
       name: row.querySelector('[title]')?.getAttribute('title') ?? '',
       edited: (row.querySelector('[data-col="last-edited"]')?.textContent ?? '').trim(),
