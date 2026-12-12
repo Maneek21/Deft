@@ -15,14 +15,20 @@ export function parseMentions(content: string): { userIds: string[]; here: boole
   let here = false;
   let all = false;
 
-  // The name ends at the marker's first ">" and may hold more of them: only the id counts here.
   const mentionRegex = /<@([^|<>]{1,256})\|/g;
+  const nextBracket = /[<>]/g;
   let match;
   while ((match = mentionRegex.exec(content)) !== null) {
-    const end = content.indexOf('>', mentionRegex.lastIndex);
+    const labelStart = mentionRegex.lastIndex;
+    const end = content.indexOf('>', labelStart);
     if (end < 0) break;
-    userIds.add(match[1]!);
     mentionRegex.lastIndex = end + 1;
+    // A leading ">" needs a separate terminator before the next marker or tag.
+    if (end === labelStart) {
+      nextBracket.lastIndex = end + 1;
+      if (nextBracket.exec(content)?.[0] !== '>') continue;
+    }
+    userIds.add(match[1]!);
   }
 
   // TipTap thread composers can submit the mention node before the web

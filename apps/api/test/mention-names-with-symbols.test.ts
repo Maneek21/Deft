@@ -21,6 +21,17 @@ test('a marker mention is found when the name holds ">" anywhere', () => {
   }
 });
 
+test('an empty marker label cannot borrow a closing bracket from the next marker or tag', () => {
+  assert.deepEqual(parseMentions('<@p|>').userIds, []);
+  assert.deepEqual(parseMentions('<@p|> <@q|Quinn>').userIds, ['q']);
+  assert.deepEqual(parseMentions('<p><@p|></p>').userIds, []);
+});
+
+test('a leading ">" belongs to a nonempty label with its own closing bracket', () => {
+  assert.deepEqual(parseMentions('<@p|>>').userIds, ['p']);
+  assert.deepEqual(parseMentions('<@p|> Pat> <@q|Quinn>').userIds, ['p', 'q']);
+});
+
 test('an id that only appears inside another attribute, or in a tag never finished, is not a mention', () => {
   assert.deepEqual(parseMentions(chip(`title='data-mention-uuid="${ID}"'`, 'x')).userIds, []);
   assert.deepEqual(parseMentions(`<span data-mention-uuid="${ID}"`).userIds, []);
