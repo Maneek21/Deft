@@ -8,6 +8,7 @@ import {
 } from './module-action-visibility.js';
 import { terminalizePendingModuleActions } from './module-action-terminalization.js';
 import { cancelLostRoomActions } from './lost-room-action-cancellation.js';
+import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION } from './document-comments.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
 import { isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
 
@@ -50,7 +51,6 @@ export async function maintainAttentionSystem(
     })).length;
   }
 
-  // Preserve the legacy status-only behavior for every non-module action.
   // A document edit suggestion keeps its action for 14 days and expires with
   // it in its own daily job (lib/document-suggestions.ts), never here.
   const expired = await db.transaction(async (tx) => {
@@ -71,6 +71,10 @@ export async function maintainAttentionSystem(
       });
     // M7 fix round 3 (I3): and its approval items name nothing, in this same commit.
     await scrubDocumentDraftItems(tx, rows.filter((row) => isDraftTextAction(row.action)).map((row) => row.id));
+    // As on rejection, clear the hidden comment only when this transaction claimed the action.
+    for (const row of rows) {
+      if (row.action === COMMENT_ON_DOCUMENT_ACTION) await clearPendingCommentInTx(tx, row.org_id, row.id);
+    }
     return rows;
   });
 
