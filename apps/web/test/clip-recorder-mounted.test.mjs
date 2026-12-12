@@ -11,7 +11,7 @@ const { chromium } = require('playwright');
 
 // The production ClipRecorder, recording from Chromium's fake microphone. The
 // upload is caught in the page: what the recorder sends is what the server stores.
-async function recorderScript() {
+async function recorderScript({ chat = false } = {}) {
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: `import React from 'react';
       import {createRoot} from 'react-dom/client';
@@ -87,11 +87,17 @@ async function recorderScript() {
             onCancel={() => { window.cancelled += 1; setOpen(false); }} />
         </>;
       }
-      createRoot(document.getElementById('root')).render(<Harness />);` },
+      ${chat ? "require('./test/mounted/defty-chat-harness');" : "createRoot(document.getElementById('root')).render(<Harness />);"}` },
     bundle: true, write: false, platform: 'browser', format: 'iife',
     define: { 'process.env.NODE_ENV': '"test"' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
-    alias: { '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'), '@': path.join(web, 'src') },
+    alias: {
+      'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'),
+      '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'),
+      '@/lib/socket': path.join(web, 'test/mounted/deft-socket.ts'),
+      '@/lib/auth-context': path.join(web, 'test/mounted/deft-auth.tsx'),
+      '@': path.join(web, 'src'),
+    },
   });
   return result.outputFiles[0].text;
 }
@@ -114,6 +120,34 @@ async function mount(browser, js, query = '', origin = 'http://127.0.0.1') {
   await page.addScriptTag({ content: js });
   return { context, page, errors };
 }
+
+test('opening Docs discards an active or pending voice message and returning to Chat does not restart it', async () => {
+  const js = await recorderScript({ chat: true });
+  const browser = await launch();
+  try {
+    for (const pending of [false, true]) {
+      const { context, page, errors } = await mount(browser, js, pending ? '&hold=1' : '');
+      try {
+        const record = page.getByTitle('Record audio clip');
+        await record.click();
+        await page.getByRole('button', { name: 'Cancel recording' }).waitFor();
+        if (!pending) await page.waitForFunction(() => window.micOn() && window.recorders.length === 1);
+
+        await page.getByRole('tab', { name: 'Docs' }).click();
+        await page.getByRole('button', { name: 'Cancel recording' }).waitFor({ state: 'detached' });
+        if (pending) await page.evaluate(() => window.releaseMic());
+        await page.waitForFunction(() => window.streams.length === 1 && !window.micOn());
+        // Deliver the final stop event even if the browser hasn't dispatched it yet.
+        await page.evaluate(() => window.recorders[0]?.onstop());
+        await page.getByRole('tab', { name: 'Chat', exact: true }).click();
+        await record.waitFor();
+        assert.deepEqual(await page.evaluate(() => [window.streams.length, window.recorders.length, window.uploads.length]),
+          [1, pending ? 0 : 1, 0]);
+        assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+});
 
 test('a voice message is sent with the length that was recorded', async () => {
   const js = await recorderScript();

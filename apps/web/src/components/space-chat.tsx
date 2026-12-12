@@ -1596,7 +1596,11 @@ export function SpaceChat({
             topic={spaceTopic}
             spaceDescription={spaceDescription}
             activeTab={activeTab}
-            onTab={setActiveTab}
+            onTab={(tab) => {
+              // Docs hides the composer. Unmount the recorder so it discards the clip.
+              if (tab === 'docs') setClipRecording(false);
+              setActiveTab(tab);
+            }}
             pinCount={pinCount}
             memberCount={memberCount?.spaceId === spaceId ? memberCount.count : null}
             onMembers={() => setShowMembers(true)}
