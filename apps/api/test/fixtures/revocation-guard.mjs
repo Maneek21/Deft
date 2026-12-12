@@ -58,6 +58,7 @@ const url = path => new URL(path, import.meta.url).href;
 const socket = url('../../src/socket.ts');
 const sources = new Set([
   socket, url('../../src/huddle-rooms.ts'), url('../../src/lib/task-realtime.ts'),
+  url('../../../web/src/lib/space-socket.ts'),
   url('../../src/routes/members.ts'), url('../../src/routes/spaces.ts'),
   url('./revocation-routes.mjs'), url('./revocation-fakes.mjs'),
 ]);

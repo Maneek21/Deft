@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { after, test } from 'node:test';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import * as fake from './revocation-fakes.mjs';
 
 if (!process.execArgv.includes('./revocation-guard.mjs')) throw new Error('Missing isolation');
@@ -12,6 +12,7 @@ const { memberRoutes } = await import('../../src/routes/members.ts');
 const { spaceRoutes } = await import('../../src/routes/spaces.ts');
 const { setupSocket, captureRealtimeAccessGeneration } = await import('../../src/socket.ts');
 const calls = await import('../../src/huddle-rooms.ts');
+const { subscribeToSpace, spaceJoined, watchCatchUp } = await import('../../../web/src/lib/space-socket.ts');
 const { io: connect } = createRequire(new URL('../../../web/package.json', import.meta.url))('socket.io-client');
 
 const app = new Hono();
@@ -55,10 +56,42 @@ async function enterCall(tab, id) {
   await joined;
 }
 
+// The same subscription and history watchers as the open chat and thread.
+// Only the history reads are fake. Observe requests without answering them.
+function openChat(tab, canRead, visit) {
+  const requests = [], reads = [];
+  const observe = (event, id) => requests.push([event, id]);
+  tab.client.onAnyOutgoing(observe);
+  const unsubscribe = subscribeToSpace(tab.client, 'one', tab.user.id);
+  const ready = () => spaceJoined('one');
+  const watches = ['space:one', 'thread:reply'].map(key => watchCatchUp(tab.client, key + visit, async () => {
+    if (!canRead()) return 'failed';
+    reads.push([key, tab.socket.rooms.has('space:one')]);
+    return 'ok';
+  }, ready));
+  return {
+    ready, reads, requests,
+    async recovered() {
+      await ready();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(reads, [['space:one', true], ['thread:reply', true]]);
+      assert.deepEqual(requests, [['space:join', 'one']]);
+    },
+    dispose() {
+      for (const watch of watches) watch.dispose();
+      unsubscribe();
+      tab.client.offAnyOutgoing(observe);
+    },
+  };
+}
+
 async function scenario(kind, mode) {
   const workspace = kind === 'workspace' || kind === 'invite';
   const archive = kind === 'archive';
-  const restoredByNotice = ['notice', 'self-join', 'expired'].includes(mode);
+  const early = mode === 'notice-early' || mode === 'self-join-early';
+  const selfJoin = mode.startsWith('self-join');
+  const restoredByNotice = early || ['notice', 'self-join', 'expired'].includes(mode);
+  const useClient = restoredByNotice || mode === 'old-notice' || mode === 'denied';
   const delayedInsert = gate();
   const beforeCommit = gate(), committed = gate(), cleanup = gate();
   const lookup = gate(), callLookup = gate(), packet = gate(), initialization = gate();
@@ -108,17 +141,21 @@ async function scenario(kind, mode) {
     return tab;
   }
 
-  let response, checking, verifying, addition;
+  let response, checking, verifying, addition, chat;
   try {
     const a = await open(), b = await open(), peer = await open('peer'), other = await open('target', 'other');
     for (const tab of [a, b, peer]) {
-      await join(tab, 'one');
+      if (tab === a && useClient) {
+        chat = openChat(a, () => !!membership && !a.revoked, ':' + kind + ':' + mode);
+        await chat.ready();
+      } else await join(tab, 'one');
       await join(tab, 'two');
     }
     await join(other, 'elsewhere');
     calls.reserveRoom(call, 'one', 'org', 'peer');
     await enterCall(peer, call);
     if (!workspace || !['restore', 'initializing'].includes(mode)) await enterCall(a, call);
+    if (chat) chat.requests.length = 0;
 
     let stale;
     if (workspace && (mode === 'initializing' || mode === 'rollback')) {
@@ -152,7 +189,7 @@ async function scenario(kind, mode) {
       },
       delete: table => query(table === fake.spaceMembers && mode !== 'absent' ? [{ id: membership }] : []),
       async transaction(fn) {
-        if (transactionDone && mode === 'self-join') return fn(database);
+        if (transactionDone && selfJoin) return fn(database);
         const result = await fn(database);
         await beforeCommit.wait();
         if (mode === 'rollback') throw new Error('rolled back');
@@ -241,14 +278,21 @@ async function scenario(kind, mode) {
     await reached(committed);
     let fresh;
     if (restoredByNotice || mode === 'old-notice') {
+      const prior = chat.ready();
+      a.holdPacket = !early;
       const added = once(a.client, 'space:member_joined');
       delayedInsert.open();
-      addition ??= mode === 'self-join' ? app.request('/spaces/one/join', { method: 'POST' }) : add();
-      assert.equal((await addition).status, mode === 'self-join' ? 200 : 201);
+      addition ??= selfJoin ? app.request('/spaces/one/join', { method: 'POST' }) : add();
+      assert.equal((await addition).status, selfJoin ? 200 : 201);
       assert.equal((await added)[0].space_id, 'one');
-      a.holdPacket = true;
-      verifying = join(a, 'one').catch(error => error);
-      await packet.entered;
+      assert.notEqual(chat.ready(), prior, 'the open chat requested a checked rejoin');
+      if (early) {
+        await chat.recovered();
+        fresh = a;
+      } else {
+        await packet.entered;
+        assert.deepEqual(chat.reads, []);
+      }
     }
     if (['restore', 'restore-chat', 'restore-call', 'late-read', 'initializing'].includes(mode)) {
       // A new grant completes before the old transaction returns to its handler.
@@ -269,7 +313,7 @@ async function scenario(kind, mode) {
     for (const tab of tabs) tab.rosters.length = 0;
     committed.open();
     await reached(cleanup);
-    const keptCall = !!fresh && mode !== 'restore-chat';
+    const keptCall = !!fresh && mode !== 'restore-chat' && !early;
     const remaining = [{ user_id: 'peer', user_name: 'peer', muted: false }];
     const changed = !archive && !keptCall;
     for (const tab of tabs) {
@@ -302,9 +346,11 @@ async function scenario(kind, mode) {
       assert.deepEqual(fresh.messages, workspace ? ['one', 'org'] : expected);
       assert.deepEqual(fresh.lost, []);
       assert.equal(calls.isParticipant(call, 'target', fresh.socket.id), keptCall);
-      packet.open();
-      assert.equal(await verifying, undefined, 'valid packet completed');
-      assert.ok(fresh.socket.connected && fresh.socket.rooms.has('space:three'));
+      if (!early) {
+        packet.open();
+        assert.equal(await verifying, undefined, 'valid packet completed');
+        assert.ok(fresh.socket.connected && fresh.socket.rooms.has('space:three'));
+      }
     } else {
       assert.equal(calls.isParticipant(call, 'target'), false);
     }
@@ -323,20 +369,34 @@ async function scenario(kind, mode) {
     if (mode === 'old-notice' || mode === 'expired') {
       // Neither a delayed notice nor a genuine re-add overrides a denial.
       if (mode === 'expired') a.revoked = true;
+      const closed = once(a.client, 'disconnect');
       packet.open();
-      assert.ok(await verifying instanceof Error);
+      await closed;
+      assert.deepEqual(chat.reads, []);
       assert.equal(a.socket.connected, false);
-    } else if (restoredByNotice) {
+    } else if (mode === 'denied') {
+      // Replay a stale addition after access has gone. A checked request
+      // gets a terminal answer, never a subscription or a call.
+      const added = once(a.client, 'space:member_joined');
+      a.socket.emit('space:member_joined', { space_id: 'one', user_id: 'target' });
+      await added;
+      await chat.ready();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(chat.requests, [['space:join', 'one']]);
+      assert.deepEqual(chat.reads, []);
+      assert.ok(a.socket.connected && !a.socket.rooms.has('space:one'));
+      assert.ok(!calls.isParticipant(call, 'target'));
+    } else if (restoredByNotice && !early) {
       // Neither notice nor pending verification grants chat or call access.
       assert.ok(!a.socket.rooms.has('space:one'));
       packet.open();
-      assert.equal(await verifying, undefined, 'replacement join completed');
+      await chat.recovered();
       assert.ok(a.socket.connected && a.socket.rooms.has('space:one'));
       io.to('space:one').emit('message:new', 'after join');
       assert.deepEqual(a.messages, ['two', 'org', 'after join']);
       assert.deepEqual(b.messages, ['two', 'org']);
     }
-    if (!archive && !fresh) {
+    if (!archive && !fresh && !chat) {
       membership = 'replacement';
       fresh = workspace ? await open() : b;
       await join(fresh, 'one');
@@ -353,9 +413,18 @@ async function scenario(kind, mode) {
     if (fresh) {
       assert.ok(fresh.socket.connected);
       assert.equal(fresh.socket.rooms.has('space:one'), mode !== 'restore-call');
-      assert.equal(calls.isParticipant(call, 'target', fresh.socket.id), mode !== 'restore-chat');
+      assert.equal(calls.isParticipant(call, 'target', fresh.socket.id), mode !== 'restore-chat' && !early);
+    }
+    if (chat) {
+      assert.ok(!calls.isParticipant(call, 'target'));
+      if (restoredByNotice && mode !== 'expired') {
+        io.to('space:one').emit('message:new', 'live after response');
+        assert.equal(a.messages.at(-1), 'live after response');
+        assert.deepEqual(chat.requests, [['space:join', 'one']]);
+      }
     }
   } finally {
+    chat?.dispose();
     for (const barrier of [beforeCommit, committed, cleanup, lookup, callLookup, packet, initialization, delayedInsert]) barrier.open();
     for (const tab of tabs) tab.client.close();
     await Promise.allSettled([response, checking, verifying, addition]);
@@ -366,12 +435,47 @@ async function scenario(kind, mode) {
   }
 }
 
+// Run the fake clock before opening transports so it cannot interfere with
+// WebSocket close timers from earlier scenarios.
+test('only the open chat for this member rejoins, and switching cancels its pending recovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const client = new EventEmitter();
+  client.connected = true;
+  const sent = [], answers = [];
+  client.on('space:join', (id, answer) => { sent.push(id); answers.push(answer); });
+  const added = (space_id, user_id) => client.emit('space:member_joined', { space_id, user_id });
+  const close = subscribeToSpace(client, 'one', 'me');
+  answers.shift()();
+  let reads = 0;
+  const watch = watchCatchUp(client, 'thread:switch', async () => { reads++; return 'ok'; }, () => spaceJoined('one'));
+  added('two', 'me');
+  added('one', 'peer');
+  client.emit('space:member_joined', null);
+  assert.deepEqual(sent, ['one']);
+  added('one', 'me');
+  assert.deepEqual(sent, ['one', 'one']);
+  await new Promise(resolve => setImmediate(resolve));
+  watch.dispose();
+  close();
+  const closeNext = subscribeToSpace(client, 'two', 'me');
+  added('one', 'me');
+  answers.shift()({ retry: true });
+  answers.shift()();
+  t.mock.timers.tick(60_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, ['one', 'one', 'two']);
+  assert.equal(reads, 0);
+  closeNext();
+  assert.equal(client.listenerCount('space:member_joined'), 0);
+});
+
 for (const kind of Object.keys(paths)) {
   const modes = ['pending', 'failure', 'rollback', 'adapter'];
   if (kind !== 'archive') modes.push('restore', 'restore-chat');
   if (['workspace', 'invite'].includes(kind)) modes.push('disconnect', 'initializing');
   if (['remove', 'leave'].includes(kind)) {
-    modes.push('absent', 'same-row', 'older-row', 'restore-call', 'late-read', 'notice', 'self-join', 'old-notice', 'expired');
+    modes.push('absent', 'same-row', 'older-row', 'restore-call', 'late-read', 'notice', 'self-join',
+      'notice-early', 'self-join-early', 'old-notice', 'expired', 'denied');
   }
   if (['remove', 'leave', 'archive'].includes(kind)) modes.push('documents', 'call-adapter');
   for (const mode of modes) test(`${kind} / ${mode}`, () => scenario(kind, mode));

@@ -1223,7 +1223,7 @@ export function SpaceChat({
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
-    const unsubscribeFromSpace = subscribeToSpace(socket, spaceId);
+    const unsubscribeFromSpace = subscribeToSpace(socket, spaceId, user?.id);
 
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
     const onNew = createChatMessageNewHandler<Message>({

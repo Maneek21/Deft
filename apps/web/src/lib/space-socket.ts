@@ -1,8 +1,10 @@
+import type { MemberJoinedEvent } from './public-spaces';
+
 type SpaceSocket = {
   connected: boolean;
   emit: (event: string, ...args: unknown[]) => unknown;
-  on: (event: string, listener: () => void) => unknown;
-  off: (event: string, listener: () => void) => unknown;
+  on: (event: string, listener: (event?: MemberJoinedEvent) => void) => unknown;
+  off: (event: string, listener: (event?: MemberJoinedEvent) => void) => unknown;
 };
 
 // The newest join of each open conversation; settles when the server has
@@ -14,12 +16,16 @@ export function spaceJoined(spaceId: string): Promise<void> {
   return joins.get(spaceId) ?? Promise.resolve();
 }
 
-// Told the pending join of a conversation when the server could not finish
-// it yet: events may be missed until it is sent again and handled.
+// A retry or a membership change can leave a gap without a disconnect.
+// Both the open chat and its thread wait on the same checked join.
 const joinDelayed = new Set<(joined: Promise<void>) => void>();
-// Joins the server could not finish yet and that are still waiting to be sent
-// again, so a watcher that starts meanwhile knows it may miss events too.
 const delayedJoins = new WeakSet<Promise<void>>();
+
+function expectCatchUp(joined: Promise<void>) {
+  if (delayedJoins.has(joined)) return;
+  delayedJoins.add(joined);
+  for (const listener of joinDelayed) listener(joined);
+}
 
 // Pause before sending a join the server could not finish yet, doubling each time.
 const JOIN_RETRY_FIRST_MS = 1_000;
@@ -29,8 +35,8 @@ function asksToRetry(reply: unknown): boolean {
   return typeof reply === 'object' && reply !== null && (reply as { retry?: unknown }).retry === true;
 }
 
-/** Keep the active space subscription alive across Socket.IO reconnects. */
-export function subscribeToSpace(socket: SpaceSocket, spaceId: string) {
+/** Keep the active space subscription alive across reconnects and re-adds. */
+export function subscribeToSpace(socket: SpaceSocket, spaceId: string, userId?: string) {
   // Bumped by every new join and by leaving, so an older join stops.
   let generation = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -51,10 +57,7 @@ export function subscribeToSpace(socket: SpaceSocket, spaceId: string) {
           resolve();
           return;
         }
-        if (tries === 0) {
-          delayedJoins.add(joined);
-          for (const listener of joinDelayed) listener(joined);
-        }
+        if (tries === 0) expectCatchUp(joined);
         const wait = Math.min(JOIN_RETRY_MAX_MS, JOIN_RETRY_FIRST_MS * 2 ** tries);
         tries += 1;
         retryTimer = setTimeout(() => {
@@ -65,14 +68,23 @@ export function subscribeToSpace(socket: SpaceSocket, spaceId: string) {
       send();
     });
     joins.set(spaceId, joined);
+    return joined;
   };
 
+  const onAdded = (event?: MemberJoinedEvent) => {
+    if (!socket.connected || !userId || event?.space_id !== spaceId || event.user_id !== userId) return;
+    // This notice can be stale. Request the usual server check, never
+    // restore a room locally or rejoin a call.
+    expectCatchUp(join());
+  };
   if (socket.connected) join();
   socket.on('connect', join);
+  socket.on('space:member_joined', onAdded);
 
   return () => {
     stop();
     socket.off('connect', join);
+    socket.off('space:member_joined', onAdded);
     joins.delete(spaceId);
     if (socket.connected) socket.emit('space:leave', spaceId);
   };
