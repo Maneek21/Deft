@@ -21,7 +21,7 @@ import { createNotificationIfAllowed, createNotificationsIfAllowed } from '../li
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
-import { toPlainText } from '../lib/plain-text.js';
+import { storedMessagePreview } from '../lib/preview-cut.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
@@ -642,6 +642,8 @@ messageRoutes.post('/:spaceId', async (c) => {
     // Create mention notifications (mentions were parsed before the insert).
     const nativeRecipients = new Set(nativeMentionsEnabled() ? extractNativeMentions(normalizedContent)
       .filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id) : []);
+    // What every notice about this message shows of it.
+    const noticeText = storedMessagePreview(normalizedContent) || null;
     const mentionNotifications: Parameters<typeof emitVisibleNotifications>[0] = [];
     for (const mentionedUserId of mentionedUserIds) {
       if (nativeRecipients.has(mentionedUserId)) continue; // The durable native publication owns this alert.
@@ -660,7 +662,7 @@ messageRoutes.post('/:spaceId', async (c) => {
           user_id: mentionedUserId,
           type: 'mention',
           title: `${userData?.name ?? 'Someone'} mentioned you`,
-          body: normalizedContent.slice(0, 200),
+          body: noticeText,
           link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(message!.id)}`,
         }, { channel: 'chat', spaceId, isMention: true });
 
@@ -707,7 +709,7 @@ messageRoutes.post('/:spaceId', async (c) => {
             user_id: parentMessage.user_id,
             type: 'mention',
             title: `${userData?.name ?? 'Someone'}${REPLY_NOTIFICATION_TITLE_SUFFIX}`,
-            body: normalizedContent.slice(0, 200),
+            body: noticeText,
             link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(parsed.data.parent_id)}`,
             // The body is the reply's text while the link opens the parent, so the
             // reply is named here: the notification is hidden once the reply is
@@ -762,8 +764,6 @@ messageRoutes.post('/:spaceId', async (c) => {
             sql`${spaceMembers.user_id} != ${user.id}`,
           ));
 
-        const plainContent = toPlainText(normalizedContent).slice(0, 200);
-
         const isDm = space.type === 'dm' || space.type === 'group_dm';
         const title = isDm
           ? `${userData?.name ?? 'Someone'} sent you a message`
@@ -777,7 +777,7 @@ messageRoutes.post('/:spaceId', async (c) => {
             // A broadcast notice is a mention: it passes "Mentions only" and lands in Needs you.
             type: promoted.has(member.user_id) ? 'mention' as const : 'message' as const,
             title,
-            body: plainContent,
+            body: noticeText,
             link,
             metadata: {
               message_id: message!.id,

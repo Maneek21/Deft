@@ -35,8 +35,8 @@ export function cutStoredPreview(text: string, max: number): string {
 }
 
 /**
- * A chat message's text as a mention's Inbox row stores it, from the
- * message's content alone (the same for every recipient):
+ * A chat message's (or a task comment's) text as a notice about it stores it,
+ * from its content alone (the same for every recipient):
  * - its text, read as HTML once, at most 200 characters as shown, cut by
  *   cutStoredPreview;
  * - each mention kept as its token, including the chat composer's chip
@@ -44,8 +44,8 @@ export function cutStoredPreview(text: string, max: number): string {
  *   they read it (mention-preview-text.ts withMentionNames): a rename or a lost
  *   access shows at once;
  * - written as HTML text (escapeHtmlText), since a notification's body is HTML
- *   (an ordinary chat mention stores the message's HTML, and the Inbox reads a
- *   body as HTML once): what was typed reads exactly as typed.
+ *   and the Inbox reads a body as HTML once: what was typed reads exactly as
+ *   typed.
  */
 export function storedMessagePreview(content: string): string {
   return escapeHtmlText(cutStoredPreview(toPlainText(nativeMentionChipsToTokens(content)), 200));

@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import test, { before, after } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
+import { htmlToText } from '@deft/shared/rich-text';
 import { closeDb } from '../src/lib/db.js';
 import { setupSocket } from '../src/socket.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -187,9 +188,9 @@ test('markup is plain text and long notification bodies are at most 200 characte
   const f = await fixture(); await earlier(f.reader, f.space, f.parent);
   const reply = await post(f.sender, f.space, `<p>Hello <strong>team</strong> &amp; friends</p><p>${'x'.repeat(240)}</p>`, f.parent);
   const n = (await notices(reply)).find(n => n.user_id === f.reader);
-  assert.ok(n); assert.ok(n.body.length <= 200, `length=${n.body.length}`);
+  assert.ok(n); assert.ok(htmlToText(n.body).length <= 200, `length=${n.body.length}`);
   assert.ok(!/<\/?(?:p|strong)>/.test(n.body), n.body);
-  assert.ok(n.body.includes('Hello team & friends'), n.body);
+  assert.ok(htmlToText(n.body).includes('Hello team & friends'), n.body);
   assert.ok(n.link.includes(`message=${reply}`) && n.link.includes(`thread=${f.parent}`), n.link);
 });
 for (const type of ['dm', 'group_dm']) test(`${type} thread has direct-message wording`, async t => {

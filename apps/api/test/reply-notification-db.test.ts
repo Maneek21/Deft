@@ -22,6 +22,7 @@ import { sql } from 'drizzle-orm';
 import { notifications } from '@deft/db/schema';
 import { Hono } from 'hono';
 import pg from 'pg';
+import { htmlToText } from '@deft/shared/rich-text';
 import { closeDb, db } from '../src/lib/db.js';
 import { syncNotificationToAttention, upsertAttentionItem, filterVisibleAttentionItems } from '../src/lib/attention.js';
 import { setupSocket } from '../src/socket.js';
@@ -201,6 +202,48 @@ test('a reply to a reply, from the web or an assistant, is stored under the thre
   const thread = await call(ids.alice, 'GET', `/api/messages/${root}/thread`);
   assert.equal(thread.status, 200, thread.text);
   for (const id of [reply, ...Object.values(posted)]) assert.ok(thread.text.includes(id), thread.text);
+});
+
+/** Every notice `message` made, by recipient, its body read the way the Inbox reads it (as HTML, once). */
+async function notices(message: string) {
+  const { rows } = await client!.query(`SELECT n.user_id, n.title, n.body, ai.body AS item FROM notifications n
+    LEFT JOIN attention_items ai ON ai.source_event_id = 'notification:' || n.id
+    WHERE n.org_id=$1 AND (n.metadata->>'message_id'=$2 OR n.link LIKE '%message=' || $2 || '%') ORDER BY n.title`, [orgId, message]);
+  return rows.map((row) => ({ to: row.user_id as string, title: row.title as string, body: htmlToText(row.body ?? ''), item: htmlToText(row.item ?? '') }));
+}
+
+async function withKeyword(user: string, keyword: string, run: () => Promise<void>) {
+  await client!.query(`UPDATE users SET notification_preferences=$2 WHERE id=$1`, [user, { keywords: [keyword] }]);
+  try { await run(); } finally { await client!.query(`UPDATE users SET notification_preferences='{}' WHERE id=$1`, [user]); }
+}
+
+test('every notice about a message shows what was typed, angle brackets included, and says when it was cut', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const typed = 'use <Button> & <br>, not a <div>';
+  const html = (text: string) => `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`;
+  const cut = `${'a'.repeat(199)}…`;
+  const root = await post(ids.bob, S.room, 'A thread of Bob\'s');
+  await post(ids.alice, S.room, 'Alice was here', root);
+  const alicesRoot = await post(ids.alice, S.room, 'A thread of Alice\'s');
+  for (const [text, shown] of [[typed, typed], ['a'.repeat(300), cut]] as const) {
+    const told = {
+      'a room notice': await post(ids.bob, S.room, html(text)),
+      'a mention': await post(ids.bob, S.room, `<@${ids.alice}|alice> ${text === typed ? html(text) : html(text).slice(3)}`),
+      'a reply to your message': await post(ids.bob, S.room, html(text), alicesRoot),
+      'a reply in a thread you are in': await post(ids.bob, S.room, html(text), root),
+    };
+    for (const [kind, message] of Object.entries(told)) {
+      const seen = (await notices(message)).find((notice) => notice.to === ids.alice);
+      const expected = kind !== 'a mention' ? shown : text === typed ? `@alice ${typed}` : `@alice ${'a'.repeat(192)}…`;
+      assert.equal(seen?.body, expected, kind);
+      assert.equal(seen?.item, expected, `${kind}: the needs-you item`);
+    }
+    await withKeyword(ids.alice, 'zebra', async () => {
+      const seen = (await notices(await post(ids.bob, S.room, html(`zebra ${text}`)))).find((notice) => notice.to === ids.alice);
+      assert.match(seen?.title ?? '', /said "zebra"/);
+      assert.equal(seen?.body, text === typed ? `zebra ${typed}` : `zebra ${'a'.repeat(193)}…`);
+    });
+  }
 });
 
 test('link previews are not stored or announced for a message deleted while they were fetched', async (t) => {
