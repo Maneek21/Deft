@@ -1,6 +1,6 @@
 'use client';
 
-import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventSourceColor, getEventSourceLabel } from '@/lib/calendar';
+import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventSourceColor, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
 import { formatCalendarDateLong, formatEventTime } from '@/lib/time';
 import { plainAutomationText } from '@/components/automation-text';
 import { meetingPrepText } from '@/lib/meeting-prep-text';
@@ -103,8 +103,7 @@ export function DayDetailPanel({
                           {e.title}
                         </p>
                         <p className="mt-1 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                          {startTime}{endTime ? ` - ${endTime}` : ''}
-                          {e.metadata?.allDay ? ' (All day)' : ''}
+                          {isAllDayEvent(e) ? 'All day' : `${startTime}${endTime ? ` - ${endTime}` : ''}`}
                         </p>
                         <p className="text-[10px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
                           {getEventSourceLabel(e)}

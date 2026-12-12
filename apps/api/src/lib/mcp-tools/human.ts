@@ -51,6 +51,7 @@ import { createTaskBundle, type TaskBundleSubtaskInput } from '../task-bundle.js
 import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../task-bulk-update.js';
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../task-compact-query.js';
+import { calendarDayInZone, resolveViewerTimezone } from '../task-dates.js';
 import { docFavorites } from '@deft/db/documents';
 import {
   documentIdForNoteRef, noteContentJson, noteToolError, readNoteDocument, searchNoteDocuments,
@@ -1438,7 +1439,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
 
   return textResult({
     generated_at: new Date().toISOString(),
-    date: new Date().toISOString().slice(0, 10),
+    date: calendarDayInZone(await resolveViewerTimezone({ userId: ctx.user_id, orgId: ctx.org_id })),
     org,
     user: { ...me, role: ctx.role },
     teammates,
@@ -3157,6 +3158,8 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
   }
 
   if (hasScope(ctx, 'read:tasks')) {
+    // Overdue once the due day has ended for this person (lib/task-dates.ts).
+    const today = calendarDayInZone(await resolveViewerTimezone({ userId: ctx.user_id, orgId: ctx.org_id }));
     const taskRows = await db.execute(sql`
       SELECT
         t.id,
@@ -3164,6 +3167,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
         t.status,
         t.priority,
         t.due_date,
+        (t.due_date)::date < ${today}::date AS is_overdue,
         p.name AS project_name,
         p.prefix AS project_prefix,
         (p.prefix || '-' || t.number) AS task_key
@@ -3180,14 +3184,12 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
         t.updated_at DESC
       LIMIT ${limit}
     `);
-    const assigned = ((taskRows as any).rows ?? []) as Array<Record<string, unknown>>;
-    digest.assigned_tasks = assigned.map((row) => ({
-      ...row,
-      url: `/tasks?task=${encodeURIComponent(String(row.id))}`,
+    const assigned = (((taskRows as any).rows ?? []) as Array<Record<string, unknown>>).map(({ is_overdue, ...row }) => ({
+      overdue: is_overdue === true,
+      task: { ...row, url: `/tasks?task=${encodeURIComponent(String(row.id))}` },
     }));
-    digest.overdue_tasks = assigned
-      .filter((row) => row.due_date && new Date(String(row.due_date)).getTime() < Date.now())
-      .map((row) => ({ ...row, url: `/tasks?task=${encodeURIComponent(String(row.id))}` }));
+    digest.assigned_tasks = assigned.map((entry) => entry.task);
+    digest.overdue_tasks = assigned.filter((entry) => entry.overdue).map((entry) => entry.task);
   }
 
   if ((args.include_calendar ?? true) && hasScope(ctx, 'read:calendar')) {

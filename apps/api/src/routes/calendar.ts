@@ -5,7 +5,7 @@ import { db } from '../lib/db.js';
 import { tasks, events, projects, meetingBriefs, reminders, automationRuns, orgMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
-import { getOrgTimezone, getDayBoundaries, calendarDayInZone } from '../lib/task-dates.js';
+import { calendarRange, dueDaySql, eventOnDaysSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { DocumentRefusal } from '../lib/documents.js';
 import { briefCitationsVisibleSql, createMeetingNotes, linkedDocumentsByEvent } from '../lib/meeting-notes.js';
@@ -26,32 +26,15 @@ calendarRoutes.get('/', async (c) => {
     return c.json({ error: 'from and to query params required', code: 'MISSING_PARAMS' }, 400);
   }
 
-  const fromRaw = new Date(fromStr);
-  const toRaw = new Date(toStr);
-
-  if (isNaN(fromRaw.getTime()) || isNaN(toRaw.getTime())) {
+  const viewerTz = await resolveViewerTimezone({ requestedTz: c.req.query('tz'), userId: user.id, orgId: user.org_id });
+  const range = calendarRange(fromStr, toStr, viewerTz);
+  if (range === 'INVALID_DATE') {
     return c.json({ error: 'Invalid date format', code: 'INVALID_DATE' }, 400);
   }
-
-  // Max range: 45 days (6 weeks + padding)
-  const diffDays = (toRaw.getTime() - fromRaw.getTime()) / (1000 * 60 * 60 * 24);
-  if (diffDays > 45 || diffDays < 0) {
+  if (range === 'RANGE_TOO_LARGE') {
     return c.json({ error: 'Date range must be 0-45 days', code: 'RANGE_TOO_LARGE' }, 400);
   }
-
-  // Reinterpret `from`/`to` as org-local calendar-day boundaries. A client
-  // asking for "from 2025-07-15" expects "start of Jul 15 in the org's tz",
-  // not a UTC midnight instant — otherwise a Los_Angeles user would miss
-  // tasks due at 02:00 UTC on Jul 15 (which is still Jul 14 locally).
-  const orgTz = await getOrgTimezone(user.org_id);
-  const fromWC = new Date(fromRaw.getTime());
-  const toWC = new Date(toRaw.getTime());
-  const { start: from } = getDayBoundaries(orgTz, 0, fromWC);
-  const { end: to } = getDayBoundaries(orgTz, 0, toWC);
-  // A task's due date is a calendar date (the date part of the stored value,
-  // in UTC), so tasks are chosen by date: the org-local days from and to.
-  const fromDay = calendarDayInZone(orgTz, 0, fromWC);
-  const toDay = calendarDayInZone(orgTz, 0, toWC);
+  const { start: from, end: to, from: fromDay, to: toDay } = range;
 
   // Run three queries in parallel
   const [taskRows, eventRows, documentRows, reminderRows, invitationOccurrences] = await Promise.all([
@@ -72,7 +55,7 @@ calendarRoutes.get('/', async (c) => {
         assignedToUserSql(user.id),
         eq(tasks.is_deleted, false),
         liveProjectSql(),
-        sql`(${tasks.due_date})::date between ${fromDay}::date and ${toDay}::date`,
+        sql`${dueDaySql} between ${fromDay}::date and ${toDay}::date`,
       ))
       .orderBy(tasks.due_date),
 
@@ -91,7 +74,7 @@ calendarRoutes.get('/', async (c) => {
     }).from(events)
       .where(and(
         liveHumanCalendarEventCondition(user.org_id, user.id),
-        between(events.timestamp, from, to),
+        eventOnDaysSql(range),
         sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
       ))
       .orderBy(events.timestamp),

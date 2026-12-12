@@ -79,7 +79,9 @@ export async function syncOne(sub: {
   const parsed = parseICS(text);
 
   // Upsert each event. We rely on the existing
-  // uniqueIndex(source, external_id) on the events table.
+  // uniqueIndex(source, external_id) on the events table. Each one is written
+  // while the subscription is held: after it is removed nothing more is
+  // imported, and a removal in between takes the events written so far.
   let count = 0;
   for (const ev of parsed) {
     const externalId = `${sub.id}:${ev.uid}`;
@@ -89,34 +91,20 @@ export async function syncOne(sub: {
       .filter(Boolean)
       .join('\n\n');
 
-    await db
-      .insert(events)
-      .values({
-        org_id: sub.org_id,
-        source: 'ics' as const,
-        event_type: 'calendar_event',
-        external_id: externalId,
-        title,
-        body,
-        url: null,
-        actor: ev.organizer,
-        timestamp: ev.start,
-        metadata: {
-          start: ev.start.toISOString(),
-          end: ev.end ? ev.end.toISOString() : null,
-          all_day: ev.all_day,
-          location: ev.location,
-          ics_uid: ev.uid,
-          ics_subscription_id: sub.id,
-          ics_label: sub.label,
-        },
-        user_id: sub.user_id,
-      })
-      .onConflictDoUpdate({
-        target: [events.source, events.external_id],
-        set: {
+    const live = await db.transaction(async (tx) => {
+      const [held] = await tx.select({ id: icsSubscriptions.id }).from(icsSubscriptions)
+        .where(eq(icsSubscriptions.id, sub.id)).for('key share');
+      if (!held) return false;
+      await tx
+        .insert(events)
+        .values({
+          org_id: sub.org_id,
+          source: 'ics' as const,
+          event_type: 'calendar_event',
+          external_id: externalId,
           title,
           body,
+          url: null,
           actor: ev.organizer,
           timestamp: ev.start,
           metadata: {
@@ -128,8 +116,29 @@ export async function syncOne(sub: {
             ics_subscription_id: sub.id,
             ics_label: sub.label,
           },
-        },
-      });
+          user_id: sub.user_id,
+        })
+        .onConflictDoUpdate({
+          target: [events.source, events.external_id],
+          set: {
+            title,
+            body,
+            actor: ev.organizer,
+            timestamp: ev.start,
+            metadata: {
+              start: ev.start.toISOString(),
+              end: ev.end ? ev.end.toISOString() : null,
+              all_day: ev.all_day,
+              location: ev.location,
+              ics_uid: ev.uid,
+              ics_subscription_id: sub.id,
+              ics_label: sub.label,
+            },
+          },
+        });
+      return true;
+    });
+    if (!live) return { count: 0 };
     count += 1;
   }
 

@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { bucketByDay, type CalEvent } from './calendar';
+import { moduleTaskDueLabel } from './module-task-links';
+import { getUserTimezone, setUserTimezone } from './time';
 import { dueDateAsLocalDay, dueDateKey, dueDateMatches, dueDayOffset, formatDueDate } from './due-date';
 
 // The API sends a due date as midnight UTC of its calendar date.
@@ -8,8 +13,11 @@ const ZONES = ['America/New_York', 'America/Los_Angeles', 'UTC', 'Asia/Kolkata',
 
 function inZone<T>(zone: string, run: () => T): T {
   const before = process.env.TZ;
+  const viewer = getUserTimezone();
   process.env.TZ = zone;
+  setUserTimezone(zone);
   try { return run(); } finally {
+    setUserTimezone(viewer);
     if (before === undefined) delete process.env.TZ;
     else process.env.TZ = before;
   }
@@ -52,6 +60,26 @@ test('due today, tomorrow and overdue are counted from the viewer\'s local today
   });
 });
 
+test('today is the day in the time zone the person chose, not the device\'s', () => {
+  // 04:00 UTC on 11 December is still the 10th in Los Angeles and the 11th in Kolkata.
+  const now = new Date('2026-12-11T04:00:00.000Z');
+  const viewer = getUserTimezone();
+  try {
+    for (const device of ZONES) {
+      inZone(device, () => {
+        setUserTimezone('America/Los_Angeles');
+        assert.equal(dueDayOffset(STORED, now), 0, device);
+        assert.equal(moduleTaskDueLabel({ status: 'todo', dueDate: STORED }, now), 'Due today', device);
+        setUserTimezone('Asia/Kolkata');
+        assert.equal(dueDateMatches(STORED, 'overdue', now), true, device);
+        assert.equal(moduleTaskDueLabel({ status: 'todo', dueDate: STORED }, now), 'Overdue · 2026-12-10', device);
+      });
+    }
+  } finally {
+    setUserTimezone(viewer);
+  }
+});
+
 test('a day with a clock change still counts as one day', () => {
   inZone('America/New_York', () => {
     // New York falls back on 1 Nov 2026 (a 25-hour day) and springs forward on 8 Mar 2026 (23 hours).
@@ -73,4 +101,35 @@ test('the due filters count as the server does: this week is today through the n
     assert.equal(dueDateMatches(due('2026-12-09'), 'this_week', thursday), false, 'yesterday is not');
     assert.equal(dueDateMatches(null, 'today', thursday), false);
   });
+});
+
+test('every place that saves a due date sends the calendar date, never an instant', () => {
+  // Local midnight as an ISO instant is the day before east of UTC: a task
+  // dragged to 10 December in India was saved as 9 December.
+  const source = path.resolve(import.meta.dirname, '..');
+  const files = fs.readdirSync(source, { recursive: true, encoding: 'utf8' })
+    .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file));
+  const offenders = files.filter((file) => /due_date: [^,}]*toISOString\(\)/.test(fs.readFileSync(path.join(source, file), 'utf8')));
+  assert.deepEqual(offenders, []);
+});
+
+test('an all-day event is on its own date in every time zone, and a timed one on the viewer\'s day', () => {
+  const event = (id: string, timestamp: string, metadata: Record<string, unknown>): CalEvent =>
+    ({ id, title: id, event_type: 'calendar_event', url: null, source: 'ics', timestamp, metadata });
+  const events = [
+    event('holiday', '2026-12-10T00:00:00.000Z', { all_day: true }),
+    event('native all-day', '2026-12-10T00:00:00.000Z', { allDay: true }),
+    event('call', '2026-12-10T01:00:00.000Z', { all_day: false }),
+  ];
+  const before = getUserTimezone();
+  try {
+    for (const [zone, callDay] of [['America/Los_Angeles', '2026-12-09'], ['UTC', '2026-12-10'], ['Asia/Kolkata', '2026-12-10']] as const) {
+      setUserTimezone(zone);
+      const buckets = bucketByDay({ tasks: [], events });
+      const dayOf = (id: string) => [...buckets].find(([, bucket]) => bucket.events.some((row) => row.id === id))?.[0];
+      assert.deepEqual([dayOf('holiday'), dayOf('native all-day'), dayOf('call')], ['2026-12-10', '2026-12-10', callDay], zone);
+    }
+  } finally {
+    setUserTimezone(before);
+  }
 });
