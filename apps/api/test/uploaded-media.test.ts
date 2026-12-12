@@ -34,13 +34,14 @@ test('clips and emoji are kept inside the folder every other file is kept in', (
   assert.equal(emojiFiles.previousDir, resolve('..', '..', 'uploads', 'emoji'));
 });
 
-test('only lib/uploads-root.ts builds the path of the uploads folder', async () => {
+test('only lib/uploads-root.ts takes a path from the folder the API runs in', async () => {
   const src = fileURLToPath(new URL('../src/', import.meta.url));
   const builders: string[] = [];
   for (const name of await readdir(src, { recursive: true })) {
     if (!name.endsWith('.ts') || name.endsWith('.test.ts')) continue;
-    const text = await readFile(join(src, name), 'utf8');
-    if (/process\.cwd\(\)[^;\n]*['"`/]uploads/.test(text)) builders.push(name.replaceAll('\\', '/'));
+    // Without comments: any other use would be a second way to build an uploads path.
+    const code = (await readFile(join(src, name), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    if (/process\.cwd\(|resolve\(\s*['"`]uploads/.test(code)) builders.push(name.replaceAll('\\', '/'));
   }
   assert.deepEqual(builders, ['lib/uploads-root.ts']);
 });

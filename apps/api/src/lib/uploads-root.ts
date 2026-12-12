@@ -1,8 +1,9 @@
 import { join } from 'node:path';
 
 /**
- * The folder every uploaded file lives in, on disk. It is the one folder an
- * install has to keep and back up. Every writer and reader takes the path from
+ * The folder every uploaded file is written to, on disk: the folder an install
+ * has to keep and back up, together with previousUploadsRoot() while earlier
+ * clips and emoji are still there. Every writer and reader takes the path from
  * here; none builds its own.
  */
 export function uploadsRoot(): string {

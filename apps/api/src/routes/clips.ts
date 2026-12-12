@@ -362,7 +362,8 @@ clipRoutes.get('/:id/audio', async (c) => {
 
     try {
       const data = await clipFiles.get(clip.file_key);
-      return new Response(new Uint8Array(data), {
+      // The bytes as read: a clip can be large, so no second copy.
+      return new Response(data as Buffer<ArrayBuffer>, {
         headers: {
           'Content-Type': clip.mime_type,
           // Sent as a download like every other file route (check 14.3). The

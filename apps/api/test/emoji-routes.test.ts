@@ -29,9 +29,13 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     insert: () => ({ values: (value: any) => ({ returning: async () => { const row = { ...value, id: randomUUID() }; rows.push(row); return [row]; } }) }),
     delete: () => ({ where: async (condition: any) => { for (const row of selected(condition)) rows.splice(rows.indexOf(row), 1); } }),
   } } });
+  class WorkspaceLimitError extends Error {}
+  const reserved: string[] = [];
+  let storageFull = false;
   mock.module(new URL('../src/lib/workspace-limits.js', import.meta.url).href, { namedExports: {
-    WorkspaceLimitError: class extends Error {}, isDiskFullError: () => false, limitResponse: () => {},
-    reserveStorage: async () => () => {}, storageFullError: () => new Error(), storageLimitApplies: () => false,
+    WorkspaceLimitError, isDiskFullError: () => false, limitResponse: (c: any) => c.json({ code: 'STORAGE_FULL' }, 413),
+    reserveStorage: async (root: string) => { reserved.push(root); if (storageFull) throw new WorkspaceLimitError(); return () => {}; },
+    storageFullError: () => new Error(), storageLimitApplies: () => false,
   } });
   mock.module(new URL('../src/lib/org-membership.js', import.meta.url).href, { namedExports: {
     getActiveOrgMembership: async () => ({ id: 'membership-1', role: 'member' }),
@@ -73,6 +77,16 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     assert.equal((await upload(Buffer.from(body!), 'invalid', filename)).status, 400);
     assert.equal(rows.length, 0); assert.deepEqual(await readdir(dir), before);
   }
+  // The limit is measured where the file goes; when it is reached, nothing is kept.
+  assert.deepEqual([...new Set(reserved)], [dir]);
+  const beforeFull = await readdir(dir);
+  storageFull = true;
+  const refused = await upload(Buffer.from('474946383961', 'hex'), 'full');
+  storageFull = false;
+  assert.equal(refused.status, 413);
+  assert.equal(((await refused.json()) as any).code, 'STORAGE_FULL');
+  assert.equal(rows.length, 0); assert.deepEqual(await readdir(dir), beforeFull);
+
   // An emoji saved before the move still shows, for its own workspace only, and deleting it removes its file.
   const earlier = `${randomUUID()}.gif`;
   const earlierBytes = Buffer.from('474946383961', 'hex');
