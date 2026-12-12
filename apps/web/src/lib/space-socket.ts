@@ -8,8 +8,6 @@ type SpaceSocket = {
 // The newest join of each open conversation; settles when the server has
 // handled it.
 const joins = new Map<string, Promise<void>>();
-// A server that does not answer must not keep the catch-up waiting.
-const JOIN_ANSWER_TIMEOUT_MS = 5_000;
 
 /** Settles when the server has handled the newest join of this conversation, or at once when there is none. */
 export function spaceJoined(spaceId: string): Promise<void> {
@@ -20,11 +18,7 @@ export function spaceJoined(spaceId: string): Promise<void> {
 export function subscribeToSpace(socket: SpaceSocket, spaceId: string) {
   const join = () => {
     joins.set(spaceId, new Promise((resolve) => {
-      const timer = setTimeout(resolve, JOIN_ANSWER_TIMEOUT_MS);
-      socket.emit('space:join', spaceId, () => {
-        clearTimeout(timer);
-        resolve();
-      });
+      socket.emit('space:join', spaceId, () => resolve());
     }));
   };
 
@@ -36,6 +30,20 @@ export function subscribeToSpace(socket: SpaceSocket, spaceId: string) {
     joins.delete(spaceId);
     if (socket.connected) socket.emit('space:leave', spaceId);
   };
+}
+
+// A join that is not confirmed must not keep the catch-up waiting for longer.
+const JOIN_WAIT_MS = 5_000;
+
+/** True when `joined` settles in time. */
+function settlesInTime(joined: Promise<void>): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), JOIN_WAIT_MS);
+    void joined.then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
 }
 
 export type CatchUpResult = 'ok' | 'failed' | 'superseded';
@@ -66,12 +74,13 @@ export function pendingCatchUpCount(): number {
 /**
  * Run `catchUp` on the next connect whenever `key` may have missed events:
  * the socket was down when this started watching, or dropped since. The
- * flag clears only after a catch-up succeeds with no disconnect during it;
+ * flag clears only after a catch-up succeeds while connected throughout;
  * a failed one keeps it, and `retry()` runs another. A watcher created while
  * connected runs any catch-up still pending for `key` at once.
  *
  * `ready` is waited for first. New messages only arrive once the conversation
- * has been joined again, so a read made before that could miss one.
+ * has been joined again, so a read made before that could miss one. When it
+ * takes too long the page reads anyway, and once more when it is ready.
  */
 export function watchCatchUp(
   socket: Pick<SpaceSocket, 'connected' | 'on' | 'off'>,
@@ -84,14 +93,22 @@ export function watchCatchUp(
   let disposed = false;
   const run = async (): Promise<CatchUpResult> => {
     const dropsAtStart = drops;
+    let live = socket.connected;
     if (ready) {
       // Every listener of this connect runs first, the one that joins included.
       await Promise.resolve();
-      await ready();
+      const joined = ready();
+      const inTime = await settlesInTime(joined);
       if (disposed) return 'superseded';
+      if (!inTime) {
+        live = false;
+        void joined.then(() => {
+          if (!disposed && needsCatchUp.has(key)) void run();
+        });
+      }
     }
     const result = await catchUp();
-    if (!disposed && result === 'ok' && drops === dropsAtStart) needsCatchUp.delete(key);
+    if (!disposed && result === 'ok' && live && drops === dropsAtStart) needsCatchUp.delete(key);
     return result;
   };
   const onDisconnect = () => {

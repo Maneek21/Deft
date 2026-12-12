@@ -1097,7 +1097,14 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       do {
         // Access changed somewhere during the lookup: look again.
         authorizationGeneration = captureRealtimeAccessGeneration();
-        access = await getSpaceAccess(spaceId, user).catch(() => undefined);
+        try {
+          access = await getSpaceAccess(spaceId, user);
+        } catch {
+          // As with a failed packet check: the page connects and joins again,
+          // rather than staying outside the room without knowing it.
+          if (joining.delete(request)) socket.disconnect(true);
+          return;
+        }
       } while (access && joining.has(request) && !isRealtimeAccessGenerationCurrent(authorizationGeneration));
       if (!access) joining.delete(request);
       if (!access || !joining.has(request)) return;
@@ -1130,7 +1137,8 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       if (typeof answer === 'function') answer();
     });
 
-    socket.on('space:leave', (spaceId: string) => {
+    socket.on('space:leave', (spaceId: unknown) => {
+      if (!validRoomId(spaceId)) return;
       takeBackJoins(`space:${spaceId}`);
       socket.leave(`space:${spaceId}`);
     });
@@ -1221,6 +1229,8 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         emitHuddleError('huddle:create', 'INTERNAL_ERROR', 'Unable to start huddle');
         return;
       }
+      // Gone meanwhile: the disconnect below has already run, so nothing would take them out of the call.
+      if (!socket.connected) return;
       if (!isRealtimeAccessGenerationCurrent(authorizationGeneration)) {
         emitHuddleError('huddle:create', 'FORBIDDEN', 'Workspace access changed; retry the request');
         return;
@@ -1366,8 +1376,8 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       let access: Awaited<ReturnType<typeof getHuddleSpaceAccess>>;
       try {
         access = await getSpaceAccess(room.space_id, user);
-        // Left again meanwhile. From here to the end of the join nothing else can come in between.
-        if (!joining.delete(request)) return;
+        // Left again or gone meanwhile. From here to the end of the join nothing else can come in between.
+        if (!joining.delete(request) || !socket.connected) return;
       } catch (error) {
         if (!joining.delete(request)) return;
         console.error('Failed to authorize huddle join:');
