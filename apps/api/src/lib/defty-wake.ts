@@ -169,8 +169,9 @@ async function resolveExplicitDeftyWake(params: {
       .limit(1);
     if (deftyMatch.length > 0) return true;
   }
-  // Backwards-compat fallback: legacy `<@agent|Deft>` and freeform `@defty`/`@deft`/`@agent` still trigger Defty.
-  if (/@(agent|defty|deft)\b|<@agent\|Defty?>/i.test(params.content)) return true;
+  // Backwards-compat fallback: legacy `<@agent|Deft>` and freeform `@defty`/`@deft`/`@agent` still trigger Defty;
+  // an email address at such a name does not.
+  if (/(^|[^a-z0-9_])@(agent|defty|deft)\b|<@agent\|Defty?>/i.test(params.content)) return true;
   const [spaceRow] = await db.select({ type: spaces.type })
     .from(spaces).where(and(eq(spaces.id, params.spaceId), eq(spaces.org_id, params.orgId))).limit(1);
   if (spaceRow && (spaceRow.type === 'dm' || spaceRow.type === 'agent_conversation')) {
