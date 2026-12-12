@@ -14,6 +14,7 @@ import { sourceMessageRoomSql, visibleAgentActionSourceSql } from '../lib/module
 import { actionPlanRoomsReadableSql } from '../lib/plan-room-access.js';
 import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
 import { resolveSpaceTargetFromRows } from '../lib/resolve-space-target.js';
+import { noProjectForNewTask } from '../lib/mcp-tools/employee-project-access.js';
 import { employeeCanAccessSpace } from '../lib/mcp-tools/employee-space-access.js';
 import { messagePost } from '../lib/mcp-tools/writes.js';
 import type { ToolContext, TrustLevel } from '../lib/mcp-tools/types.js';
@@ -363,6 +364,9 @@ mcpServerRoutes.post('/call', async (c) => {
     }
     result = posted.result;
   } else if (ACTION_TOOLS.has(internalToolName)) {
+    // Nobody is asked to approve a task that has no project to go to.
+    const noProject = internalToolName === 'create_task' ? await noProjectForNewTask(orgId, userId, agentEmployeeId) : null;
+    if (noProject) return c.json({ error: { code: 'bad_request', message: noProject } }, 400);
     if (shouldAutoExecute(internalToolName, trustLevel)) {
       const tier = getApprovalTier(internalToolName);
       const actionResult = await executeActionDirect(

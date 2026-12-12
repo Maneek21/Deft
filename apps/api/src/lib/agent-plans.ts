@@ -31,6 +31,7 @@ import { runAgentQuery } from './agent-runner.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
 import { WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { documentToolCallForStorage, editDocumentInputForStorage, omittedText, storableRef, type OmittedText } from './document-audience.js';
+import { noProjectForNewTask } from './mcp-tools/employee-project-access.js';
 import { isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
 import type { TrustLevel } from './agent-approval.js';
@@ -1265,6 +1266,12 @@ async function executePlanUnlocked(
         if (!priorDecision && documentStepTextUnavailable(step.tool, step.params, resolvedParams, planStepIds)) {
           throw new PlanApprovalBoundaryError(PLAN_DOCUMENT_TEXT_ERROR);
         }
+        // Nobody is asked to approve a task that has no project to go to, and
+        // trying the step again cannot help.
+        const noProject = !priorDecision && step.tool === 'create_task'
+          ? await noProjectForNewTask(orgId, userId, plan.agent_employee_id)
+          : null;
+        if (noProject) throw new PlanApprovalBoundaryError(noProject);
         const execResult = priorDecision && priorDecision.key === null
           // Still pending (checked above): keep waiting on that row.
           ? { actionId: priorDecision.id, success: false, result: null, requiresApproval: true,
