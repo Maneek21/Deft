@@ -2,6 +2,7 @@ import { mkdir, open, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { RESOURCE_ATTACHMENT_LIMITS } from '@deft/app-kit/core';
 import { LocalFileStore } from './file-store.js';
+import { uploadsRoot } from './uploads-root.js';
 import { isDiskFullError, reserveStorage, storageFullError, storageLimitApplies } from './workspace-limits.js';
 
 export interface AppAttachmentObjectStore {
@@ -18,7 +19,7 @@ export interface AppAttachmentObjectStore {
  * inode, fencing late/restarted writers without a ciphertext temporary path. */
 export class LocalAppAttachmentObjectStore implements AppAttachmentObjectStore {
   readonly #files: LocalFileStore;
-  constructor(rootDir = join(process.cwd(), 'uploads', 'app-attachments')) {
+  constructor(rootDir = join(uploadsRoot(), 'app-attachments')) {
     this.#files = new LocalFileStore(rootDir);
   }
   #key(objectId: string): string {

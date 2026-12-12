@@ -7,10 +7,13 @@ import { randomUUID } from 'node:crypto';
 
 // Route tests use a disposable disk directory and an in-memory Drizzle seam.
 test('emoji upload and delivery enforce raster bytes and workspace membership', async t => {
-  const dir = join(process.cwd(), '..', '..', 'uploads', 'emoji');
+  const dir = join(process.cwd(), 'uploads', 'emoji');
+  // Where emoji were kept before they moved next to every other file (169).
+  const previousDir = join(process.cwd(), '..', '..', 'uploads', 'emoji');
   await mkdir(dir, { recursive: true });
+  await mkdir(previousDir, { recursive: true });
   const ownedFiles = new Set<string>();
-  t.after(async () => { for (const name of ownedFiles) await rm(join(dir, name), { force: true }); });
+  t.after(async () => { for (const name of ownedFiles) for (const folder of [dir, previousDir]) await rm(join(folder, name), { force: true }); });
   const rows: any[] = [];
   // Evaluate Drizzle's org and URL predicates against the fixture rows.
   const { PgDialect } = await import('drizzle-orm/pg-core');
@@ -61,6 +64,7 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     assert.equal((await app.request(row.image_url, { headers: { 'test-org': 'two' } })).status, 404);
     const filename = row.image_url.split('/').at(-1);
     assert.deepEqual(await readFile(join(dir, filename)), bytes);
+    await assert.rejects(readFile(join(previousDir, filename)), 'a new emoji is not written to the previous folder');
     assert.equal((await app.request(`/api/emoji/${row.id}`, { method: 'DELETE', headers: { 'test-org': 'one' } })).status, 200);
     await assert.rejects(readFile(join(dir, filename)));
   }
@@ -69,6 +73,21 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     assert.equal((await upload(Buffer.from(body!), 'invalid', filename)).status, 400);
     assert.equal(rows.length, 0); assert.deepEqual(await readdir(dir), before);
   }
+  // An emoji saved before the move still shows, for its own workspace only, and deleting it removes its file.
+  const earlier = `${randomUUID()}.gif`;
+  const earlierBytes = Buffer.from('474946383961', 'hex');
+  ownedFiles.add(earlier);
+  await writeFile(join(previousDir, earlier), earlierBytes);
+  const earlierRow = { id: randomUUID(), org_id: 'one', image_url: `/api/files/emoji/${earlier}`, uploaded_by: 'member' };
+  rows.push(earlierRow);
+  const shown = await app.request(earlierRow.image_url, { headers: { 'test-org': 'one' } });
+  assert.equal(shown.status, 200);
+  assert.deepEqual(Buffer.from(await shown.arrayBuffer()), earlierBytes);
+  assert.equal((await app.request(earlierRow.image_url, { headers: { 'test-org': 'two' } })).status, 404);
+  assert.equal((await app.request(`/api/emoji/${earlierRow.id}`, { method: 'DELETE', headers: { 'test-org': 'one' } })).status, 200);
+  await assert.rejects(readFile(join(previousDir, earlier)), { code: 'ENOENT' });
+  assert.equal(rows.length, 0);
+
   const filename = `${randomUUID()}.html`;
   ownedFiles.add(filename);
   await writeFile(join(dir, filename), '<html>legacy</html>');

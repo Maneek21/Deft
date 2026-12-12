@@ -29,7 +29,7 @@ const ONE_MIB = 1024 * 1024;
 const WEBHOOK_LIMIT_BYTES = ONE_MIB;
 const UPLOAD_LIMIT_BYTES = MAX_ATTACHMENT_BYTES + ONE_MIB;
 const CLIP_LIMIT_BYTES = 50 * ONE_MIB + ONE_MIB;
-const CLIP_DIR = join(process.cwd(), '..', '..', 'uploads', 'clips');
+const CLIP_DIR = join(process.cwd(), 'uploads', 'clips');
 
 const orgId = randomUUID();
 const userId = randomUUID();

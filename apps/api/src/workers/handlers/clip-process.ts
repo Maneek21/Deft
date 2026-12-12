@@ -8,13 +8,12 @@ import { transcribe } from '../../lib/transcription.js';
 import { llm } from '../../lib/llm.js';
 import { getOrgAIConfig } from '../../lib/org-ai-config.js';
 import { getIO } from '../../socket.js';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import type { JobData } from '../types.js';
 import { guestTaskScopeSql, unrestrictedTaskCondition, visibleTaskCondition } from '../../lib/task-visibility.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { clipCardSeconds, parseClipSummaryJson, type ClipSummary } from '../../lib/clip-summary.js';
-
-const CLIP_DIR = join(process.cwd(), '..', '..', 'uploads', 'clips');
+import { clipFiles } from '../../lib/uploaded-media.js';
 
 export async function loadShareableClipContext(params: {
   contextType: string;
@@ -152,7 +151,7 @@ export async function handleClipProcess(job: JobData): Promise<void> {
       .set({ status: 'transcribing' })
       .where(and(eq(clips.id, clip_id), eq(clips.org_id, org_id), eq(clips.is_deleted, false)));
 
-    const audioPath = join(CLIP_DIR, basename(file_key));
+    const audioPath = await clipFiles.locate(basename(file_key));
     transcription = await transcribe(audioPath, org_id);
 
     await db.update(clips)

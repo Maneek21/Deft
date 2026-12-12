@@ -130,7 +130,7 @@ before(async () => {
 
     privateClipId = `drp-private-clip-${stamp}`;
     privateClipFileKey = `drp-private-clip-${stamp}.webm`;
-    const clipDir = join(process.cwd(), '..', '..', 'uploads', 'clips');
+    const clipDir = join(process.cwd(), 'uploads', 'clips');
     await mkdir(clipDir, { recursive: true });
     await writeFile(join(clipDir, privateClipFileKey), 'private clip audio');
     await c.query(
@@ -338,7 +338,7 @@ after(async () => {
   });
   await rm(join(process.cwd(), 'uploads', privateStorageKey), { force: true });
   await rm(join(process.cwd(), 'uploads', restrictedTaskStorageKey), { force: true });
-  await rm(join(process.cwd(), '..', '..', 'uploads', 'clips', privateClipFileKey), { force: true });
+  await rm(join(process.cwd(), 'uploads', 'clips', privateClipFileKey), { force: true });
 });
 
 async function routeResponse(routeName: 'messages' | 'spaces' | 'wiki' | 'knowledge' | 'files' | 'tasks' | 'clips' | 'decisions' | 'daily-notes' | 'agent-plans' | 'recap' | 'reminders' | 'cross-references', path: string, userId = USER_ID, init?: RequestInit) {
