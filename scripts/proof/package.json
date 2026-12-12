@@ -1,0 +1,10 @@
+{
+  "name": "deft-proof-run",
+  "private": true,
+  "type": "module",
+  "description": "Seeds a made-up company into a fresh hosted-mode Deft and records proof screenshots and videos. Runs on GitHub Actions only.",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "playwright": "1.64.1"
+  }
+}

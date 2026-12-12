@@ -1,0 +1,277 @@
+name: Proof Cases
+# Four states people rarely see, proven on the real app (169): an agent stopped for repeating itself, full file
+# storage, the PDF viewer switched off, and print. Evidence only: this branch is never merged.
+# - "the tests notice" breaks the product code on purpose, one line at a time, and expects the matching test to fail.
+# - "the real app" builds the app from this head (the product code is the pull request under proof), runs it with the
+#   hosted settings on a disposable database with made-up people, and takes the screenshots.
+# Artifacts of a public repository can be downloaded by anyone signed in, so every file is checked for this run's
+# secrets before upload.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+concurrency:
+  group: proof-cases-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests-notice:
+    name: The tests notice
+    if: github.head_ref == 'evidence/proof-guards-169' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_test
+      JWT_SECRET: ci-test-secret-not-for-prod
+      JWT_REFRESH_SECRET: ci-test-refresh-secret-not-for-prod
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Schema
+        run: |
+          psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          pnpm --filter @deft/db push-full
+          pnpm db:seed
+      - name: Browser
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          for attempt in 1 2 3; do pnpm exec playwright install --with-deps chromium && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
+      - name: Each test passes as it is, and fails when its behaviour is broken
+        run: node scripts/proof/tests-notice.mjs "$RUNNER_TEMP/tests-notice.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: proof-cases-tests-notice
+          path: ${{ runner.temp }}/tests-notice.json
+          retention-days: 14
+
+  real-app:
+    name: The real app
+    if: github.head_ref == 'evidence/proof-guards-169' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_proof
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      BASE: https://localhost:8443
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_proof
+      IMAGE: deft-proof:local
+      PROOF_BUILD: ${{ github.event.pull_request.head.sha }}
+      NODE_TLS_REJECT_UNAUTHORIZED: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Folders, and room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          echo "PRIVATE=$RUNNER_TEMP/proof-private" >> "$GITHUB_ENV"
+          echo "OUT=$RUNNER_TEMP/proof-out" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/proof-private" "$RUNNER_TEMP/proof-out"
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the app image (the release build arguments)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: deft-proof:local
+          platforms: linux/amd64
+          cache-from: type=gha,scope=proof-cases
+          cache-to: type=gha,scope=proof-cases,mode=max
+          build-args: |
+            NEXT_PUBLIC_FEATURE_HUDDLES=true
+            NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL=true
+            NEXT_PUBLIC_FEATURE_APPS=true
+            NEXT_PUBLIC_FEATURE_APP_RESOURCE_SYNC=true
+            NEXT_PUBLIC_FEATURE_APP_ATTACHMENT_BROKER=true
+            DEFT_RELEASE_VERSION=0.3.0-preview.168
+            VCS_REF=${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Browser
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-fund playwright@1.64.1
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          for attempt in 1 2 3; do npx playwright install --with-deps chromium && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
+          sudo apt-get install -y -qq poppler-utils fonts-noto-color-emoji > /dev/null
+      - name: Certificate, secrets and the stand-in seat server
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          umask 077
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -addext "basicConstraints=critical,CA:TRUE" \
+            -keyout "$PRIVATE/key.pem" -out "$PRIVATE/cert.pem" 2>/dev/null
+          chmod 644 "$PRIVATE/cert.pem" "$PRIVATE/key.pem"
+          instance="proof-$(openssl rand -hex 4)"
+          seat=$(node lib/seat.mjs init "$PRIVATE/seat-state.json" "$instance" "4")
+          setup_token=$(openssl rand -hex 24)
+          echo "::add-mask::$setup_token"
+          keyring=$(node -e "const k=()=>require('crypto').randomBytes(32).toString('base64');console.log(JSON.stringify({schema_version:'deft.app_run_keyring.v1',run_encryption:{current:'enc-v1',keys:{'enc-v1':k()}},receipt_signing:{current:'sign-v1',keys:{'sign-v1':k()}},fingerprint:{current:'fp-v1',keys:{'fp-v1':k()}}}))")
+          {
+            echo "NODE_ENV=production"
+            echo "DEFT_HOSTED=true"
+            echo "DEFT_PAUSED_START=false"
+            echo "API_PORT=3001"
+            echo "DATABASE_URL=$DATABASE_URL"
+            for k in NEXT_PUBLIC_APP_URL NEXT_PUBLIC_API_URL NEXT_PUBLIC_WS_URL DEFT_PUBLIC_URL; do echo "$k=$BASE"; done
+            echo "DEFT_INVITE_TRUSTED_PROXIES=127.0.0.1,::1"
+            echo "DEFT_HOSTED_SEATS_URL=https://localhost:9443/seats"
+            echo "DEFT_PDF_VIEWER_ENABLED=true"
+            echo "DEFT_NATIVE_MENTIONS_ENABLED=true"
+            for k in DEFT_APPS_ENABLED DEFT_APP_RUNS_ENABLED DEFT_APP_RUN_APP_ORIGIN_ENABLED DEFT_APP_RUNTIME_CHANNEL_ENABLED \
+              DEFT_APP_V5_RUNTIME_ACTIONS_ENABLED DEFT_APP_RESOURCE_SYNC_CHANNEL_ENABLED DEFT_APP_ATTACHMENT_BROKER_ENABLED \
+              DEFT_APP_OWNER_CONNECTIONS_ENABLED DEFT_APP_EXPERIENCE_RESOURCE_EXPOSURE_ENABLED DEFT_APP_PRIVATE_STATE_ENABLED; do echo "$k=true"; done
+            for k in DEFT_APP_RESOURCE_SYNC_SCHEDULER_ENABLED DEFT_APP_DEVELOPER_PAIRING_ENABLED DEFT_APP_PUBLIC_INGRESS_ENABLED \
+              DEFT_APP_AUTOMATIONS_ENABLED DEFT_APP_RUN_LEGACY_MCP_CUTOVER_ENABLED DEFT_APP_NATIVE_CALENDAR_ENABLED \
+              DEFT_APP_PRIVATE_SHARING_ENABLED DEFT_APP_PRIVATE_MCP_ENABLED DEFT_APP_PRIVATE_DEFTY_ENABLED; do echo "$k=false"; done
+            echo "JWT_SECRET=$(openssl rand -hex 32)"
+            echo "JWT_REFRESH_SECRET=$(openssl rand -hex 32)"
+            echo "ENCRYPTION_KEY=$(openssl rand -hex 32)"
+            echo "METRICS_SCRAPE_TOKEN=$(openssl rand -hex 24)"
+            echo "DEFT_CELL_ID=$instance"
+            echo "DEFT_SEAT_PUBLIC_KEYS=$(node -e "console.log(JSON.parse(process.argv[1]).publicKey)" "$seat")"
+            echo "DEFT_SEAT_STATEMENT_URL=https://localhost:9443/statement"
+            echo "DEFT_SEAT_FETCH_TOKEN=$(node -e "console.log(JSON.parse(process.argv[1]).fetchToken)" "$seat")"
+            echo "DEFT_SETUP_TOKEN_SHA256=$(printf '%s' "$setup_token" | sha256sum | cut -d' ' -f1)"
+            echo "DEFT_SETUP_TOKEN_EXPIRES_AT=$(date -u -d '+6 hours' +%Y-%m-%dT%H:%M:%SZ)"
+            echo "DEFT_APP_RUN_KEYRINGS=$keyring"
+            # Test web-push keys made for this run only (never stored or printed), so the browser-notification
+            # settings show the real Enable control instead of the "not configured" note.
+            node -e "const c=require('crypto');const {publicKey,privateKey}=c.generateKeyPairSync('ec',{namedCurve:'prime256v1'});const p=publicKey.export({format:'jwk'}),k=privateKey.export({format:'jwk'});const b=(s)=>Buffer.from(s,'base64url');console.log('VAPID_PUBLIC_KEY='+Buffer.concat([Buffer.from([4]),b(p.x),b(p.y)]).toString('base64url'));console.log('VAPID_PRIVATE_KEY='+k.d)"
+            echo "VAPID_SUBJECT=mailto:push@example.com"
+            echo "NODE_EXTRA_CA_CERTS=/certs/cert.pem"
+          } > "$PRIVATE/app.env"
+          # Mask every generated secret in the job log as well.
+          grep -E '^[A-Z_]*(SECRET|KEY|TOKEN|KEYRING|SHA256)[A-Z_]*=' "$PRIVATE/app.env" | cut -d= -f2- | while IFS= read -r v; do [ -n "$v" ] && echo "::add-mask::$v"; done
+          echo "$setup_token" > "$PRIVATE/setup-token"
+          nohup node lib/seat.mjs serve "$PRIVATE/seat-state.json" 9443 "$PRIVATE/cert.pem" "$PRIVATE/key.pem" > "$PRIVATE/seat.log" 2>&1 &
+          cat > "$PRIVATE/Caddyfile" <<'CADDY'
+          {
+            auto_https off
+            admin off
+          }
+          https://localhost:8443 {
+            tls /certs/cert.pem /certs/key.pem
+            @machine path /api /api/* /health /health/* /.well-known /.well-known/* /oauth/token /oauth/register /oauth/revoke /mcp /mcp/* /socket.io /socket.io/*
+            handle @machine {
+              reverse_proxy 127.0.0.1:3001 {
+                flush_interval -1
+              }
+            }
+            handle {
+              reverse_proxy 127.0.0.1:3000
+            }
+          }
+          CADDY
+      - name: Fresh schema and platform bundles
+        run: |
+          set -euo pipefail
+          docker run --rm --network host --env-file "$PRIVATE/app.env" -v "$PRIVATE/cert.pem:/certs/cert.pem:ro" "$IMAGE" \
+            sh -c "pnpm db:assert-fresh && pnpm db:push-full && pnpm db:seed"
+      - name: A start script (the app again, with extra settings)
+        run: |
+          cat > "$RUNNER_TEMP/start-app.sh" <<'START'
+          set -euo pipefail
+          docker rm -f deft > /dev/null 2>&1 || true
+          docker run -d --name deft --network host --env-file "$PRIVATE/app.env" "$@" -v deft-proof-uploads:/app/uploads -v "$PRIVATE/cert.pem:/certs/cert.pem:ro" "$IMAGE" > /dev/null
+          for attempt in $(seq 1 150); do
+            if curl -ksf "$BASE/health/ready" >/dev/null && curl -ksf "$BASE/login" >/dev/null; then echo "up after ${attempt}x2s"; exit 0; fi
+            sleep 2
+          done
+          echo "The app did not come up. Last lines:"; docker logs deft 2>&1 | tail -n 60 | cut -c1-400; exit 1
+          START
+      - name: Start the app and the HTTPS proxy
+        run: |
+          docker run -d --name proxy --network host -v "$PRIVATE/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$PRIVATE:/certs:ro" caddy:2 > /dev/null
+          bash "$RUNNER_TEMP/start-app.sh"
+      - name: Seed the made-up company
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          PROOF_SETUP_TOKEN="$(cat "$PRIVATE/setup-token")" node seed.mjs --base "$BASE" --out "$PRIVATE"
+          PGPASSWORD=postgres psql -h localhost -U postgres -d deft_proof -v ON_ERROR_STOP=1 -q -f "$PRIVATE/backdate.sql"
+          node -e "const s=require(process.argv[1]);console.log(JSON.stringify({seed_errors:s.errors},null,2))" "$PRIVATE/state.json"
+      - name: The agent safety stop, and print
+        working-directory: scripts/proof
+        run: |
+          node run.mjs --base "$BASE" --out "$OUT/normal" --state "$PRIVATE/state.json" --scenes case_print,case_stop
+          for f in "$OUT"/normal/print/*.pdf; do pdftoppm -r 60 -png "$f" "${f%.pdf}" || true; done
+      - name: The PDF viewer switched off
+        if: always()
+        working-directory: scripts/proof
+        run: |
+          bash "$RUNNER_TEMP/start-app.sh" -e DEFT_PDF_VIEWER_ENABLED=false
+          node run.mjs --base "$BASE" --out "$OUT/pdf-viewer-off" --state "$PRIVATE/state.json" --scenes case_pdf_off
+      - name: Full file storage (the limit set to 1% of the disk, which this runner is past)
+        if: always()
+        working-directory: scripts/proof
+        run: |
+          bash "$RUNNER_TEMP/start-app.sh" -e DEFT_HOSTED_LIMIT_STORAGE_PERCENT=1
+          node run.mjs --base "$BASE" --out "$OUT/storage-full" --state "$PRIVATE/state.json" --scenes case_storage
+      - name: Tidy
+        if: always()
+        run: rm -rf "$OUT"/*/raw-video "$OUT"/*/videos; find "$OUT" -type f | sed "s|$OUT/||" | sort | head -200
+      - name: Secret check (this run's secrets must not appear in anything uploaded)
+        id: secretcheck
+        if: always()
+        working-directory: scripts/proof
+        run: node lib/secret-check.mjs "$PRIVATE" "$OUT"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.secretcheck.outcome == 'success'
+        with:
+          name: proof-cases-real-app
+          path: ${{ runner.temp }}/proof-out
+          retention-days: 14
+      - name: Every check passed, apart from the one written up as a finding
+        if: always()
+        run: |
+          node -e "
+          const fs=require('fs');let bad=0;
+          for(const d of ['normal','pdf-viewer-off','storage-full']){
+            const f=process.env.OUT+'/'+d+'/results.json';
+            if(!fs.existsSync(f)){console.log('no results for',d);bad+=1;continue;}
+            for(const c of JSON.parse(fs.readFileSync(f)).checks){
+              const finding=c.ids.includes('agents.safety_stop_way_back');
+              console.log((c.pass?'PASS':finding?'FINDING':'FAIL'),d,'::',c.name,c.detail?'('+c.detail+')':'');
+              if(!c.pass&&!finding)bad+=1;
+            }
+          }
+          process.exit(bad?1:0)"
