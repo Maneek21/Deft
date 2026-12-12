@@ -9,7 +9,7 @@
  * Tasks 1.3–1.5 will swap the existing call sites over to this gateway.
  */
 
-import { eq, and, or, sql, inArray, ilike } from 'drizzle-orm';
+import { eq, and, or, sql, inArray, ilike, isNotNull } from 'drizzle-orm';
 import { db } from './db.js';
 import { wikiPages, agentMemory, tasks, spaceMembers, spaces, projects, agentEmployees, orgMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
@@ -31,6 +31,7 @@ import {
   type ModuleReadDiagnostic,
 } from './resource-search-service.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
+import { wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { emailKnowledgeAudienceCondition, EMAIL_KNOWLEDGE_ORIGIN } from './email-knowledge-visibility.js';
 
 // ─── Public types ─────────────────────────────────────────────────────────────
@@ -57,6 +58,11 @@ export interface RetrieveContextParams {
   agent_employee_id?: string;
   space_id?: string;
   include_org?: boolean;
+  /**
+   * With `space_id` and `include_org`: also the Knowledge pages of other
+   * rooms that everyone who can read the conversation can open.
+   */
+  readers?: DeftyAudience;
   types?: Array<'wiki' | 'memory' | 'notes' | 'decisions' | 'tasks' | 'modules'>;
   limit?: number;
   /**
@@ -142,10 +148,17 @@ function employeeWikiCondition(agentEmployeeId: string) {
   );
 }
 
-function wikiRetrievalScopeCondition(orgId: string, spaceId: string | undefined, includeOrg: boolean) {
+function wikiRetrievalScopeCondition(orgId: string, spaceId: string | undefined, includeOrg: boolean, readers?: DeftyAudience) {
   if (!spaceId) return undefined;
   const spaceRelevant = wikiPageRelevantToSpaceCondition(spaceId, orgId);
-  return includeOrg ? or(eq(wikiPages.scope, 'org'), spaceRelevant) : spaceRelevant;
+  return includeOrg
+    ? or(eq(wikiPages.scope, 'org'), spaceRelevant, readers ? roomPageEveryReaderOpensCondition(readers) : undefined)
+    : spaceRelevant;
+}
+
+/** A room's Knowledge page that everyone who can read the conversation can open. */
+export function roomPageEveryReaderOpensCondition(readers: DeftyAudience) {
+  return and(eq(wikiPages.scope, 'space'), isNotNull(wikiPages.space_id), wikiPageVisibleToAudienceSql(readers));
 }
 
 function wikiMatchedSpaceIdExpr(orgId: string, spaceId: string | undefined) {
@@ -224,11 +237,12 @@ async function runWikiQuery(
   agent_employee_id: string | undefined,
   space_id: string | undefined,
   include_org: boolean,
+  readers: DeftyAudience | undefined,
   limit: number,
   scoreExpr: ReturnType<typeof hybridScoreExpr> | ReturnType<typeof ftsScoreExpr>,
   orderExpr: ReturnType<typeof hybridScoreExpr> | ReturnType<typeof ftsScoreExpr>,
 ) {
-  const retrievalScope = wikiRetrievalScopeCondition(org_id, space_id, include_org);
+  const retrievalScope = wikiRetrievalScopeCondition(org_id, space_id, include_org, readers);
   const guardedSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id) : wikiPages.space_id;
   const guardedOriginSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id) : wikiPages.origin_space_id;
   const guardedOriginMessageId = user_id
@@ -466,6 +480,7 @@ async function fetchWiki(
   agent_employee_id: string | undefined,
   space_id: string | undefined,
   include_org: boolean,
+  readers: DeftyAudience | undefined,
   limit: number,
   queryEmbedding: number[] | null,
   hybrid: boolean,
@@ -479,7 +494,7 @@ async function fetchWiki(
 
   try {
     const { tier1Rows, tier2Rows, singleRows } = await runWikiQuery(
-      org_id, user_id, forFTS, agent_employee_id, space_id, include_org, limit, scoreExpr, orderExpr,
+      org_id, user_id, forFTS, agent_employee_id, space_id, include_org, readers, limit, scoreExpr, orderExpr,
     );
     const mapped = mapWikiRows(tier1Rows, tier2Rows, singleRows);
     if (mapped.length >= limit) {
@@ -493,6 +508,7 @@ async function fetchWiki(
         agent_employee_id,
         space_id,
         include_org,
+        readers,
         limit - mapped.length,
       new Set(mapped.map((r) => r.source_id)),
     );
@@ -507,7 +523,7 @@ async function fetchWiki(
       try {
         const ftsSE = ftsScoreExpr(forFTS);
         const { tier1Rows: t1, tier2Rows: t2, singleRows: sr } = await runWikiQuery(
-          org_id, user_id, forFTS, agent_employee_id, space_id, include_org, limit, ftsSE, ftsSE,
+          org_id, user_id, forFTS, agent_employee_id, space_id, include_org, readers, limit, ftsSE, ftsSE,
         );
         const mapped = mapWikiRows(t1, t2, sr);
         if (mapped.length >= limit) {
@@ -521,6 +537,7 @@ async function fetchWiki(
           agent_employee_id,
           space_id,
           include_org,
+          readers,
           limit - mapped.length,
           new Set(mapped.map((r) => r.source_id)),
         );
@@ -544,6 +561,7 @@ async function fetchWikiIlike(
   agent_employee_id: string | undefined,
   space_id: string | undefined,
   include_org: boolean,
+  readers: DeftyAudience | undefined,
   limit: number,
   excludeIds = new Set<string>(),
 ): Promise<ContextResult[]> {
@@ -596,7 +614,7 @@ async function fetchWikiIlike(
     matched_space_id: wikiMatchedSpaceIdExpr(org_id, space_id),
     agent_employee_id: wikiPages.agent_employee_id,
   };
-  const retrievalScope = wikiRetrievalScopeCondition(org_id, space_id, include_org);
+  const retrievalScope = wikiRetrievalScopeCondition(org_id, space_id, include_org, readers);
 
   const rows: Array<Omit<WikiRow, 'rawScore'>> = [];
   if (agent_employee_id) {
@@ -1165,6 +1183,7 @@ export async function retrieveContextWithDiagnostics(
     agent_employee_id,
     space_id,
     include_org = true,
+    readers,
     types = ['wiki', 'memory', 'notes', 'decisions', 'tasks', 'modules'],
     limit = 10,
     hybrid = true,
@@ -1191,7 +1210,7 @@ export async function retrieveContextWithDiagnostics(
   // 4. Run all requested branches concurrently; each returns its own array.
   const [wikiRows, decisionRows, memRows, noteRows, taskRows, moduleOutcome] = await Promise.all([
     types.includes('wiki')
-      ? fetchWiki(org_id, user_id, forFTS, forIlike, words, agent_employee_id, space_id, include_org, limit, queryEmbedding, hybrid)
+      ? fetchWiki(org_id, user_id, forFTS, forIlike, words, agent_employee_id, space_id, include_org, readers, limit, queryEmbedding, hybrid)
       : Promise.resolve([]),
 
     // 5. Decisions branch: queries wikiPages WHERE type='decision'. Forward-
