@@ -1233,8 +1233,16 @@ function hasApprovalQueuedClaim(text: string): boolean {
   return /\b(?:queued|ready|prepared|drafted|set up).{0,80}\b(?:approval|approve|card)\b/i.test(toPlainText(text));
 }
 
-/** "Which project ...?", "What should this task accomplish?", "Please include the target project and ...". */
-const NEW_TASK_QUESTION = /\b(?:(?:which|what)\s+(?:\w+\s+)?projects?|target\s+project|what\s+should\s+(?:this|the)\s+task)\b/i;
+const OTHER_WORK = /\b(?:channel|message|post|remind\w*|wiki|page|note|document|sheet|record|contact|event|meeting|calendar|status|which\s+(?:task|review))\b/i;
+
+/** Defty's AI words its own questions, so this goes by what they are about, not by set phrases. */
+function asksAboutNewTask(question: string, onlyTaskDrafted: boolean): boolean {
+  const project = /\bprojects?\b/i.test(question);
+  const task = /\btasks?\b/i.test(question);
+  if (project && task) return true;
+  if (OTHER_WORK.test(question)) return false;
+  return project || task || (onlyTaskDrafted && question.includes('?'));
+}
 
 /**
  * A question about the new task itself is pointless while the asker has no
@@ -1248,10 +1256,12 @@ async function orNoProjectForTask(
   request: string,
   draft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null,
 ): Promise<string> {
-  const wantsTask = draft?.pendingActions?.length
-    ? draft.pendingActions.some((action) => action.action === 'create_task')
+  const drafted = draft?.pendingActions ?? [];
+  const wantsTask = drafted.length
+    ? drafted.some((action) => action.action === 'create_task')
     : hasExplicitCreateTaskIntent(request);
-  return (wantsTask && NEW_TASK_QUESTION.test(question) ? await noProjectForTask(orgId, userId) : null) ?? question;
+  const onlyTaskDrafted = drafted.length > 0 && drafted.every((action) => action.action === 'create_task');
+  return (wantsTask && asksAboutNewTask(question, onlyTaskDrafted) ? await noProjectForTask(orgId, userId) : null) ?? question;
 }
 
 function buildWriteIntentClarification(content: string, replyText: string): string {
@@ -2360,12 +2370,20 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     if (fallbackPostMessage) {
       console.warn('[agent-reply] Added deterministic post_message fallback for explicit message prompt');
     }
-    const targetClarificationMessage = buildTargetClarificationMessage(pendingActionTargetWarnings);
+    // Other notes on a request for nothing but tasks don't matter while there is no project.
+    const noProjectWarning = rawPendingActions.every((action: any) => action.action === 'create_task')
+      ? pendingActionTargetWarnings.find(isNoProjectAnswer) : undefined;
+    const targetClarificationMessage = buildTargetClarificationMessage(noProjectWarning ? [noProjectWarning] : pendingActionTargetWarnings);
     // M7 consult O-F3: a request whose edit already went in asks for no clarification.
-    const writeIntentClarificationMessage = !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !wantsDiscussionTask && !triggerEdits?.lines.length
-      ? await orNoProjectForTask(compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text),
-        orgId, userId, pendingDraft?.request_text ?? promptContent, compiledActionDraft)
-      : '';
+    let writeIntentClarificationMessage = '';
+    if (!providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !triggerEdits?.lines.length) {
+      const question = wantsDiscussionTask ? result.text
+        : compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text);
+      const answer = await orNoProjectForTask(question, orgId, userId,
+        wantsDiscussionTask ? cleanContent : pendingDraft?.request_text ?? promptContent, compiledActionDraft);
+      // A task from a discussion keeps its own reply, apart from this one answer, and always when it already did something.
+      if (!wantsDiscussionTask || (isNoProjectAnswer(answer) && !hasRunnerSettledWrite(result.executedActions))) writeIntentClarificationMessage = answer;
+    }
     const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
       ? normalizeApprovalSurfaceCopy([
         `I drafted ${fallbackReferentialStatusUpdates.length} task status update${fallbackReferentialStatusUpdates.length === 1 ? '' : 's'} for approval:`,
