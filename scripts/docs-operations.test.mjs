@@ -134,3 +134,55 @@ test('restore uses the chosen target, restores data, and checks services without
     assert(!log.includes('run --rm init'));
   } finally { f.cleanup(); }
 });
+
+const hasCompose = spawnSync('docker', ['compose', 'version']).status === 0;
+function publishedPorts(envText, environment = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'deft-docs-'));
+  try {
+    writeFileSync(join(dir, 'docker-compose.yml'), readFileSync('docker-compose.yml'));
+    writeFileSync(join(dir, '.env'), envText);
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(PATH|SystemRoot|ProgramFiles|ProgramData|APPDATA|LOCALAPPDATA|HOME|USERPROFILE|TEMP|TMP)$/i.test(name)));
+    const result = spawnSync('docker', ['compose', 'config', '--format', 'json'], { cwd: dir, encoding: 'utf8', env: { ...env, POSTGRES_PASSWORD: 'fixture', ...environment } });
+    assert.equal(result.status, 0, result.stderr);
+    const { services } = JSON.parse(result.stdout);
+    return [...services.deft.ports, ...services.postgres.ports].map((port) => `${port.host_ip ?? 'every address'}:${port.published}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('published ports: a new install answers on this machine only; an older .env keeps its addresses', { skip: !hasCompose && !process.env.CI }, () => {
+  const template = readFileSync('.env.example', 'utf8');
+  const older = template.replace(/^DEFT_APP_BIND_HOST=.*\r?\n/m, '');
+  assert.deepEqual(publishedPorts(template), ['127.0.0.1:3000', '127.0.0.1:3001', '127.0.0.1:5432']);
+  assert.deepEqual(publishedPorts(older), ['every address:3000', 'every address:3001', '127.0.0.1:5432']);
+  // An address inside the port setting was the earlier way to do this.
+  assert.deepEqual(publishedPorts(older, { DEFT_WEB_PORT: '127.0.0.1:3400' })[0], '127.0.0.1:3400');
+  assert.deepEqual(publishedPorts(template, { DEFT_APP_BIND_HOST: '' }).slice(0, 2), ['every address:3000', 'every address:3001']);
+});
+
+for (const guide of ['docs/self-hosting.md', 'docs/self-hosting-vps-domain-https.md']) {
+  test(`port upgrade examples in ${guide} bind each port to loopback once`, { skip: !hasCompose && !process.env.CI }, () => {
+    const text = readFileSync(guide, 'utf8').replaceAll('\r\n', '\n');
+    const examples = [...text.matchAll(/^```bash\n([\s\S]*?)^```/gm)]
+      .map(([, block]) => block.split('\n').filter(line => /^DEFT_(WEB_PORT|API_PORT|APP_BIND_HOST)=/.test(line)).join('\n'));
+    const legacy = examples.find(example => example.includes('DEFT_WEB_PORT=127.0.0.1:'));
+    const current = examples.findLast(example => example.includes('DEFT_APP_BIND_HOST=127.0.0.1'));
+    assert.ok(legacy && current, 'show the complete old and new port settings');
+    // Apply the older settings to a fresh template, then upgrade in place.
+    const settings = { DEFT_APP_BIND_HOST: '127.0.0.1' };
+    for (const example of [legacy, current]) {
+      assert.match(example, /^DEFT_WEB_PORT=.+$/m);
+      assert.match(example, /^DEFT_API_PORT=.+$/m);
+      Object.assign(settings, Object.fromEntries(example.split('\n').map(line => line.split('='))));
+      assert.deepEqual(publishedPorts('', settings).slice(0, 2), ['127.0.0.1:3000', '127.0.0.1:3001']);
+    }
+  });
+}
+
+test('the restore rehearsal publishes on this machine only, whatever the saved .env says', () => {
+  const script = readFileSync(restore, 'utf8');
+  const settings = Object.fromEntries([...script.matchAll(/^export (DEFT_[A-Z_]+)=(\S*)$/gm)].map((match) => [match[1], match[2]]));
+  assert.match(script, /^DEFT_APP_BIND_HOST=\$DEFT_APP_BIND_HOST$/m);
+  if (!hasCompose) return;
+  delete settings.DEFT_IMAGE;
+  assert.deepEqual(publishedPorts(readFileSync('.env.example', 'utf8'), settings), ['127.0.0.1:3400', '127.0.0.1:3401', '127.0.0.1:55432']);
+});

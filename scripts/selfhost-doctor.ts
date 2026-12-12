@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import pg from 'pg';
 import { assessDatabaseClock } from './selfhost-clock.js';
+import { assessSignInSecrets } from './selfhost-secrets.js';
 
 const { Client } = pg;
 
@@ -226,6 +227,11 @@ async function checkUrlAgreement(): Promise<Check> {
   };
 }
 
+function checkSignInSecrets(): Check {
+  const remote = Boolean(explicitApiUrl || explicitWebUrl) && process.env.DEFT_SELFHOST_INTERNAL_CHECK !== '1';
+  return assessSignInSecrets(process.env, !remote);
+}
+
 async function main() {
   console.log('Deft self-host doctor');
   console.log(`  web: ${WEB_URL}`);
@@ -237,6 +243,7 @@ async function main() {
   const checks = [
     await checkUrlAgreement(),
     checkWebPushConfig(),
+    checkSignInSecrets(),
     await checkApi(),
     await checkWeb(),
     await checkCors(),

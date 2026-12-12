@@ -13,3 +13,13 @@ test('public source release and schema metadata match product and supported upgr
   assert.equal(fallback, product.version, 'Source-built health and agent handshake must identify this product candidate');
   assert.equal(schemaHead, upgradeManifest.migrations.at(-1)?.version, 'Public schema head must identify the supported current upgrade manifest');
 });
+
+test('the Dockerfile carries no release version of its own', () => {
+  const root = resolve(import.meta.dirname, '../../..');
+  const dockerfile = readFileSync(resolve(root, 'Dockerfile'), 'utf8');
+  const defaults = [...dockerfile.matchAll(/^ARG DEFT_RELEASE_VERSION=(.*)$/gm)].map((match) => match[1].trim());
+  assert.ok(defaults.length > 0, 'the Dockerfile declares DEFT_RELEASE_VERSION');
+  for (const value of defaults) {
+    assert.equal(value, '', 'a plain local build must fall back to the source version, not a Dockerfile default');
+  }
+});

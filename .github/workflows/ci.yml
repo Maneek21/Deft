@@ -1366,6 +1366,9 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Make source files readable only by their owner
+        # A clone under umask 077 looks like this. The image must still run as node.
+        run: chmod -R go-rwx apps/api/src packages/shared/src scripts package.json
       - uses: docker/setup-buildx-action@v4
       - name: Build production image
         uses: docker/build-push-action@v7
@@ -1457,8 +1460,14 @@ jobs:
             -e DEFT_TEST_EMAIL=maneek@test.com \
             -e DEFT_APPROVAL_SMOKE_MARKER="CI approval smoke $GITHUB_RUN_ID" \
             --entrypoint sh deft:ci -c 'pnpm test:product-browser:seed'
+          # An uploads volume filled by a release that ran as root.
+          docker run --rm -v deft-browser-uploads:/app/uploads --entrypoint sh deft:ci -c '
+            mkdir -p uploads/clips && echo kept > uploads/clips/older-upload
+            chown -R root:root uploads && chmod -R go-rwx uploads
+          '
           docker run -d --name deft-browser-app --network deft-browser-smoke \
             -p 3000:3000 -p 3001:3001 \
+            -v deft-browser-uploads:/app/uploads -v deft-browser-uploads:/app/apps/api/uploads \
             -e DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@deft-browser-postgres:5432/deft" \
             -e JWT_SECRET="$JWT_SECRET" \
             -e JWT_REFRESH_SECRET="$JWT_REFRESH_SECRET" \
@@ -1475,6 +1484,48 @@ jobs:
             if [ "$attempt" = 45 ]; then docker logs deft-browser-app; exit 1; fi
             sleep 2
           done
+      - name: Verify the servers run without root and keep older uploads
+        run: |
+          set -euo pipefail
+          docker top deft-browser-app -eo pid,uid,args | tee processes.txt
+          grep -q 'src/server.ts' processes.txt
+          grep -q 'next' processes.txt
+          awk 'NR > 1 && $2 != 1000 { print "not running as node: " $0; failed = 1 } END { exit failed }' processes.txt
+          expected_release="$(node -p "require('./package.json').version")"
+          test "$(curl --fail --silent http://127.0.0.1:3001/health | jq -r .release)" = "$expected_release"
+          docker exec -u node deft-browser-app sh -c '
+            set -e
+            test "$(cat uploads/clips/older-upload)" = kept
+            echo new > uploads/clips/newer-upload
+            test "$(cat apps/api/uploads/clips/newer-upload)" = new
+            test -w apps/web/.next/cache
+            pnpm --version
+          '
+      - name: Verify a container that cannot hand over to node can still write uploads
+        run: |
+          set -euo pipefail
+          # Starts the entrypoint (no database: the servers stop at once), then
+          # writes as the user the servers were left with.
+          check='
+            (timeout 60 sh scripts/docker-entrypoint.sh || true) > /tmp/start.log 2>&1
+            grep -q "Deft is running as root" /tmp/start.log || { cat /tmp/start.log; exit 1; }
+            mkdir -p uploads/clips && echo new > uploads/clips/new
+            test "$(cat apps/api/uploads/clips/new)" = new
+          '
+          start() {
+            volume="$1"; shift
+            docker run --rm -v "$volume:/app/uploads" -v "$volume:/app/apps/api/uploads" \
+              -e NEXT_PUBLIC_APP_URL=http://localhost:3000 -e NEXT_PUBLIC_API_URL=http://localhost:3001 \
+              -e NEXT_PUBLIC_WS_URL=http://localhost:3001 "$@" deft:ci sh -c "$check"
+            docker volume rm "$volume"
+          }
+          # Every capability dropped, with a new and empty volume.
+          start deft-locked-uploads --cap-drop ALL
+          # Owners cannot change (as on some network shares), and only a folder
+          # inside uploads is closed to node.
+          docker run --rm -v deft-shared-uploads:/app/uploads --entrypoint sh deft:ci -c '
+            mkdir uploads/clips && chown -R root:root uploads && chmod 777 uploads && chmod 755 uploads/clips'
+          start deft-shared-uploads --cap-drop CHOWN
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Run self-host Agent Channel and MCP smoke
@@ -1489,6 +1540,10 @@ jobs:
           DEFT_TEST_PASSWORD: test1234
           DEFT_APPROVAL_SMOKE_MARKER: CI approval smoke ${{ github.run_id }}
         run: pnpm test:product-browser
+      - name: Verify a stop signal ends the servers cleanly
+        run: |
+          docker stop --time 30 deft-browser-app
+          test "$(docker inspect deft-browser-app --format '{{.State.ExitCode}}')" = 0
       - name: Block critical production-image vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -1504,4 +1559,5 @@ jobs:
         if: always()
         run: |
           docker rm -f deft-browser-app deft-browser-postgres 2>/dev/null || true
+          docker volume rm deft-browser-uploads 2>/dev/null || true
           docker network rm deft-browser-smoke 2>/dev/null || true
