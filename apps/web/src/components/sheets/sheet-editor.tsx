@@ -72,7 +72,7 @@ export function SheetEditor({
 }) {
   const model = useSheetModel({ documentId, ydoc, provider, canEdit, userId, userColor });
   const [csvBusy, setCsvBusy] = useState(false);
-  const [pendingCsv, setPendingCsv] = useState<{ documentId: string; file: File } | null>(null);
+  const [pendingCsv, setPendingCsv] = useState<{ documentId: string; file: File; hasHeader: boolean } | null>(null);
 
   const handleExportCsv = useCallback(async () => {
     if (csvBusy) return;
@@ -93,10 +93,10 @@ export function SheetEditor({
       model.showNotice('CSV file exceeds the 2 MiB import limit.');
       return;
     }
-    setPendingCsv({ documentId, file });
+    setPendingCsv({ documentId, file, hasHeader: true });
   }
 
-  async function replaceSheet(file: File) {
+  async function replaceSheet(file: File, hasHeader: boolean) {
     if (!canEdit || csvBusy) return;
     setPendingCsv(null);
     setCsvBusy(true);
@@ -105,7 +105,7 @@ export function SheetEditor({
       const response = await api.post(`/api/documents/${encodeURIComponent(documentId)}/sheet/import-csv`, {
         csv,
         mode: 'replace',
-        has_header: true,
+        has_header: hasHeader,
       });
       if (!response.ok) {
         let message = 'Could not import CSV right now.';
@@ -150,7 +150,7 @@ export function SheetEditor({
               <button
                 type="button"
                 className="deft-btn bg-[var(--danger-fill)] font-semibold text-white"
-                onClick={() => { void replaceSheet(pendingCsv.file); }}
+                onClick={() => { void replaceSheet(pendingCsv.file, pendingCsv.hasHeader); }}
               >
                 Replace sheet
               </button>
@@ -160,6 +160,14 @@ export function SheetEditor({
           <p className="break-words text-sm">
             Importing <strong>{pendingCsv.file.name}</strong> will replace all data in this sheet.
           </p>
+          <label className="mt-3 flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={pendingCsv.hasHeader}
+              onChange={(event) => setPendingCsv({ ...pendingCsv, hasHeader: event.target.checked })}
+            />
+            Use the first row as column names
+          </label>
         </AppDialog>
       )}
     </>

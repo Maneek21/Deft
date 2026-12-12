@@ -23,6 +23,8 @@ export type PickListOption = {
 };
 
 export type ColumnMeta = {
+  /** A CSV header supplied the same name as the generated column letter. */
+  csvHeader?: true;
   name: string;
   type: ColumnType;
   width: number;

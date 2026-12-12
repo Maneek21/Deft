@@ -274,6 +274,9 @@ test('CSV replacement waits for confirmation and cancel leaves the sheet untouch
     await choose();
     assert.equal(post.mock.callCount(), 0);
     assert.match(win.document.querySelector('[role=dialog]')!.textContent!, /items.csv/);
+    const header = win.document.querySelector<HTMLInputElement>('[role=dialog] input[type=checkbox]');
+    assert.ok(header?.checked, 'The first row defaults to column names');
+    await act(async () => header.click());
     await click('Cancel');
     assert.equal(win.document.querySelector('[role=dialog]'), null);
     assert.equal(post.mock.callCount(), 0);
@@ -283,6 +286,10 @@ test('CSV replacement waits for confirmation and cancel leaves the sheet untouch
     assert.deepEqual(post.mock.calls[0]!.arguments, [
       '/api/documents/example/sheet/import-csv', { csv: 'Item\nTea', mode: 'replace', has_header: true },
     ]);
+    await choose();
+    await act(async () => win.document.querySelector<HTMLInputElement>('[role=dialog] input[type=checkbox]')!.click());
+    await click('Replace sheet');
+    assert.deepEqual(post.mock.calls[1]!.arguments[1], { csv: 'Item\nTea', mode: 'replace', has_header: false });
   } finally {
     await act(async () => root.unmount());
     ydoc.destroy();
