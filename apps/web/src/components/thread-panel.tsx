@@ -212,7 +212,7 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
   return htmlParts.join('');
 }
 
-function renderContent(content: string, metadata?: Message['metadata']) {
+function renderContent(content: string, broadcasts: boolean, metadata?: Message['metadata']) {
   if (!content) return null;
 
   // Detect HTML content (from TipTap)
@@ -231,7 +231,7 @@ function renderContent(content: string, metadata?: Message['metadata']) {
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={content} chat
+  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts}
     linkifyTasks={shouldLinkifyTaskReferences(metadata)}
     resolveHref={metadata?.is_agent_reply ? href => resolveAgentCitationLink(href, metadata.citations) : undefined} />
   </div>;
@@ -241,9 +241,9 @@ export function shouldLinkifyTaskReferences(metadata?: Message['metadata']): boo
   return metadata?.is_agent_reply !== true;
 }
 
-export function ThreadMessageContent({ content, metadata }: Pick<Message, 'content' | 'metadata'>) {
+export function ThreadMessageContent({ content, metadata, broadcasts = true }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean }) {
   return <>
-    {renderContent(content, metadata)}
+    {renderContent(content, broadcasts, metadata)}
     <AgentMessageBlocks
       blocks={metadata?.agent_blocks}
       citations={metadata?.citations}
@@ -741,7 +741,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
                 className="text-[13px] break-words mt-0.5"
                 style={{ color: 'var(--text-primary)', lineHeight: '20px' }}
               >
-                <ThreadMessageContent content={displayContent} metadata={msg.metadata} />
+                <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && !isDm} />
                 {msg.edited_at && (
                   <span className="text-[10px] ml-1.5" style={{ color: 'var(--muted)' }}>
                     (edited)
@@ -937,7 +937,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
           uploading={uploading}
           uploadProgress={uploadProgress}
           spaceId={spaceId}
-          directMessage={isDm}
+          broadcasts={false}
           mentionReach={{ kind: 'space', id: spaceId, label: isDm ? null : spaceName }}
           onSlashCommand={(command, args) => {
             // `/note` posts its document's card as a reply here (CONN-A4); a failure is thrown and shown by the composer.
