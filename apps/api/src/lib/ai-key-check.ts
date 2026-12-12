@@ -12,7 +12,7 @@ import { isHostedMode } from './hosted-mode.js';
 import {
   decodeOrgAIConfig,
   KEYED_AI_PROVIDERS,
-  storedKeyFingerprint,
+  storedKeyId,
   type KeyedAiProvider,
   type OrgAIConfigStored,
 } from './org-ai-config.js';
@@ -125,7 +125,7 @@ export async function noteRefusedWorkspaceKey(orgId: string, provider: string, u
     const encrypted = stored.api_keys?.[keyed];
     if (!encrypted || decodeOrgAIConfig(stored).api_keys?.[keyed] !== usedKey) return false;
     await db.execute(sql`UPDATE ${orgs} SET ai_config = jsonb_set(ai_config, '{refused_keys}',
-        coalesce(ai_config->'refused_keys', '{}'::jsonb) || jsonb_build_object(${keyed}::text, ${storedKeyFingerprint(encrypted)}::text))
+        coalesce(ai_config->'refused_keys', '{}'::jsonb) || jsonb_build_object(${keyed}::text, ${storedKeyId(encrypted)}::text))
       WHERE id = ${orgId} AND ai_config->'api_keys'->>${keyed}::text = ${encrypted}`);
     return true;
   } catch {
