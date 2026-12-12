@@ -8,6 +8,7 @@ import { env } from './env.js';
 import { environmentAiAddress, transcriptionProviderAllowed } from './ai-provider-address.js';
 import { readFile } from 'node:fs/promises';
 import { assertNotPaused } from './paused-start.js';
+import { clipContentType, clipFormatOfFile } from './clip-format.js';
 
 export type TranscriptSegment = {
   start: number; // seconds
@@ -28,7 +29,7 @@ export type TranscriptionResult = {
 async function transcribeLocal(audioPath: string): Promise<TranscriptionResult> {
   const fileBuffer = await readFile(audioPath);
   const formData = new FormData();
-  formData.append('file', new Blob([fileBuffer]), 'audio.webm');
+  formData.append('file', new Blob([fileBuffer]), `audio.${clipFormatOfFile(audioPath)}`);
   formData.append('response_format', 'verbose_json');
 
   // Hosted mode never reaches here (see effectiveTranscriptionProvider); the
@@ -81,7 +82,7 @@ async function transcribeOpenAI(audioPath: string): Promise<TranscriptionResult>
 
   const fileBuffer = await readFile(audioPath);
   const formData = new FormData();
-  formData.append('file', new Blob([fileBuffer]), 'audio.webm');
+  formData.append('file', new Blob([fileBuffer]), `audio.${clipFormatOfFile(audioPath)}`);
   formData.append('model', model);
   formData.append('response_format', 'verbose_json');
   formData.append('timestamp_granularities[]', 'segment');
@@ -130,7 +131,7 @@ async function transcribeDeepgram(audioPath: string): Promise<TranscriptionResul
     method: 'POST',
     headers: {
       Authorization: `Token ${apiKey}`,
-      'Content-Type': 'audio/webm',
+      'Content-Type': clipContentType(clipFormatOfFile(audioPath)),
     },
     body: fileBuffer,
   });
