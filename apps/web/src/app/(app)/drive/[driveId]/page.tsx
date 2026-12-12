@@ -129,11 +129,12 @@ export default function DriveDetailPage() {
   const refreshDrive = useRefreshDrive(driveId, { role: user?.role, scope: sessionCacheScope });
   const drive = useSWR<{ drive: DriveDetail }>(driveKey(driveId), fetchJson);
   const drives = useDrives();
+  const listed = drives.data?.drives.find((d) => d.id === driveId);
   const role = drive.data?.drive.role ?? null;
   // A failed re-read after an access change means access is gone: never keep showing cached content.
   const noAccess = drive.error !== undefined && isNoAccess(drive.error);
-  // Owners and admins may manage the members of a private drive they can't open (the admin path).
-  const adminCanManage = user?.role === 'owner' || user?.role === 'admin';
+  // A refusal can also mean the drive belongs to another workspace.
+  const adminCanManage = listed?.admin_listed === true && (user?.role === 'owner' || user?.role === 'admin');
   const adminPath = noAccess && adminCanManage;
   const { canEdit, canManage } = drive.error ? { canEdit: false, canManage: false } : pageAccess(role);
   const requested = searchParams.get('tab');
@@ -298,8 +299,6 @@ export default function DriveDetailPage() {
     await refreshFiles();
     return outcome;
   });
-
-  const listed = drives.data?.drives.find((d) => d.id === driveId);
 
   if (drive.error && !adminPath) {
     return (

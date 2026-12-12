@@ -870,6 +870,8 @@ async function openShare(tab: any, line1: string) {
   await tab.getByRole('button', { name: 'Share', exact: true }).click();
   const dialog = tab.getByRole('dialog');
   await dialog.getByText(line1, { exact: true }).waitFor();
+  // AppDialog focuses the first control on the next frame. Let it finish before moving focus to a role picker.
+  await dialog.locator('[role="combobox"]:focus').waitFor();
   return dialog;
 }
 

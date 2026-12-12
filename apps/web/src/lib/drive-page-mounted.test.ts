@@ -250,6 +250,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
       return send(r.status, r.body);
     }
     if (url.pathname === '/api/drives' && method === 'GET') {
+      if (mode.gone()) return send(200, { drives: mode.extraDrives ?? [] });
       return send(200, { drives: [
         {
           id: 'd1', name: personal ? 'My drive' : mode.shared?.name ?? 'Plans', icon: null, kind: personal ? 'personal' : mode.shared ? 'workspace' : 'private', system_key: null,
@@ -984,6 +985,15 @@ test('Drive page (U9b a): only full access, or an admin on the admin path, sees 
     assert.equal(await admin.tab.getByRole('treegrid').count(), 0, 'no documents');
     assert.deepEqual(admin.requests.filter((p) => p === '/api/drives/d1/trash'), [], 'no trash request');
     await admin.tab.close();
+
+    const outside = await open(browser, {
+      ...still('view'), userRole: 'admin', gone: () => true,
+      extraDrives: [listed({ id: 'other', name: 'Local drive', kind: 'private', role: null, admin_listed: true })],
+    }, { search: '?tab=members', ready: (t) => t.getByText('Ask someone with full access to add you.').waitFor() });
+    assert.equal(await outside.tab.getByText(/As a workspace admin/).count(), 0);
+    assert.equal(await outside.tab.getByRole('tab', { name: /^Members/ }).count(), 0);
+    assert.ok(!outside.requests.includes('/api/drives/d1/members'), 'no members request for another workspace’s drive');
+    await outside.tab.close();
   } finally {
     await browser.close();
   }
