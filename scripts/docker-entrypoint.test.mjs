@@ -115,3 +115,81 @@ test('the web server keeps idle connections open longer than the proxy in front 
   const timeout = Number(/next start -p 3000 --keepAliveTimeout (\d+)\)/.exec(entrypoint)?.[1]);
   assert.ok(timeout > 120_000, `web keepAliveTimeout is ${timeout}`);
 });
+
+// The container starts as root and hands over to `node`. These stand-ins record
+// each step; the Docker job in ci.yml checks the same start in the real image.
+async function createRootFixture({ suWorks = true, nodeCanWrite = true, runningAs = 0 } = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), 'deft-entrypoint-root-'));
+  const bin = path.join(root, 'bin');
+  for (const dir of ['bin', 'uploads', 'apps/api/uploads', 'apps/web']) await mkdir(path.join(root, dir), { recursive: true });
+  const stub = (name, body) => writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  await stub('id', 'echo "${FAKE_UID:-$START_UID}"');
+  await stub('find', 'echo "find $1" >> "$STEPS"');
+  await stub('node', [
+    'user=$(id -u)',
+    'case "$*" in',
+    '  *inject-public-env.mjs*) echo "inject as $user" >> "$STEPS" ;;',
+    '  *src/server.ts*) echo "api as $user" >> "$STEPS"; sleep 0.3; exit 7 ;;',
+    '  *) echo "web as $user" >> "$STEPS"; trap "exit 0" TERM; while :; do sleep 0.1; done ;;',
+    'esac',
+  ].join('\n'));
+  // su <user> -c <command> [args] runs a check; su <user> <file> [args] runs the script.
+  await stub('su', [
+    '[ "$1" = node ] || exit 98',
+    'shift',
+    `${suWorks ? ':' : 'exit 1'}`,
+    `if [ "$1" = -c ]; then case "$2" in *test*) exit ${nodeCanWrite ? 0 : 1} ;; *) exit 0 ;; esac; fi`,
+    'echo "switch to node" >> "$STEPS"',
+    'FAKE_UID=1000 exec sh "$@"',
+  ].join('\n'));
+  const entrypointPath = path.join(root, 'docker-entrypoint.sh');
+  const entrypoint = (await readFile(path.join(repoRoot, 'scripts', 'docker-entrypoint.sh'), 'utf8')).replaceAll('/app/', `${toShellPath(root)}/`);
+  // Git for Windows puts its own tools ahead of PATH, so set it inside the script.
+  await writeFile(entrypointPath, entrypoint.replace('set -eu\n', () => `set -eu\nPATH="${toShellPath(bin)}:$PATH"\nexport PATH\n`), { mode: 0o755 });
+  const steps = path.join(root, 'steps');
+  return {
+    root,
+    async run() {
+      const child = spawn(shell, [toShellPath(entrypointPath)], {
+        env: { ...process.env, STEPS: toShellPath(steps), START_UID: String(runningAs) },
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      const exit = await waitForExit(child, 15_000);
+      const recorded = (await readFile(steps, 'utf8')).trim().split('\n').map((line) => line.replaceAll(toShellPath(root), ''));
+      return { exit, steps: recorded, stderr };
+    },
+  };
+}
+
+test('started as root, it prepares uploads and runs both servers as node', async (t) => {
+  const fixture = await createRootFixture();
+  t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+  const { exit, steps } = await fixture.run();
+  assert.deepEqual(exit, { code: 7, signal: null });
+  assert.deepEqual(steps.slice(0, 4), ['inject as 0', 'find /uploads/', 'find /apps/api/uploads/', 'switch to node']);
+  assert.deepEqual(steps.slice(4).sort(), ['api as 1000', 'web as 1000']);
+});
+
+for (const [name, options] of [
+  ['the container may not change user', { suWorks: false }],
+  ['node cannot write to the uploads folder', { nodeCanWrite: false }],
+]) {
+  test(`started as root, it keeps running as root and says why when ${name}`, async (t) => {
+    const fixture = await createRootFixture(options);
+    t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+    const { exit, steps, stderr } = await fixture.run();
+    assert.deepEqual(exit, { code: 7, signal: null });
+    assert.deepEqual(steps.filter((step) => / as /.test(step)).sort(), ['api as 0', 'inject as 0', 'web as 0']);
+    assert.match(stderr, /Deft is running as root/);
+  });
+}
+
+test('started as another user, it changes no owner and no user', async (t) => {
+  const fixture = await createRootFixture({ runningAs: 1234 });
+  t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+  const { steps, stderr } = await fixture.run();
+  assert.deepEqual(steps.sort(), ['api as 1234', 'inject as 1234', 'web as 1234']);
+  assert.equal(stderr, '');
+});

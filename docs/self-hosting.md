@@ -668,6 +668,26 @@ To resume, remove `DEFT_PAUSED_START` (or set it to exactly `false`) and restart
 API. Leave it unset in normal operation. The pause covers the API process only: if you
 run the separate Email helper, stop it yourself before you restore.
 
+### The user Deft runs as
+
+The container starts as root, prepares its files, then runs the web and API
+servers as the unprivileged `node` user (uid 1000). Releases up to
+`0.3.0-preview.168` ran both servers as root, so their uploads belong to root.
+You don't need to change anything when you upgrade: each start gives `node` any
+file in the uploads folders that belongs to another user. The first start after
+the upgrade takes longer if you have many files. Going back to an older image
+also works, because root can read and write the same files.
+
+- If you mount a folder from the host instead of the `uploads` volume, its files
+  will belong to uid 1000 on the host.
+- If you copy files into the uploads folder while Deft is running, restart the
+  `deft` container so that Deft can change or delete them.
+- If the container isn't allowed to change user, or the storage doesn't let
+  `node` write (some network shares), Deft keeps running as root as before and
+  says so in the first lines of its log.
+- Commands you run yourself with `docker compose run` or `docker compose exec`
+  still run as root.
+
 ### Apps feature flags
 
 **Core: set nothing.** Every Apps flag is off by default. A flag is on only when
