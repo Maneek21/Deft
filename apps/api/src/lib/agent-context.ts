@@ -4,6 +4,7 @@ import { executeModuleReadOperation, isModuleReadOperation } from './module-read
 import { executeRuntimeWorkflowTool, isRuntimeWorkflowTool } from './app-runtime-workflow-tools.js';
 import { loadAuthorizedAppDiscovery } from './app-discovery.js';
 import { db } from './db.js';
+import { latestPersonalMemoryIds, savePersonalMemory } from './personal-memory.js';
 import {
   messages,
   users,
@@ -1256,23 +1257,16 @@ async function executeToolCallFor(
       if (scope === 'conversation' && !conversationId) {
         return { result: { error: 'Conversation-scoped memory needs the current conversation.', code: 'CONVERSATION_REQUIRED' }, citations: [] };
       }
-      const convId = scope === 'conversation' ? conversationId! : null;
-
-      // Upsert: use ON CONFLICT on the unique index (user_id, conversation_id, key)
-      await db
-        .insert(agentMemory)
-        .values({
-          org_id: orgId,
-          user_id: _userId,
-          conversation_id: convId,
-          scope,
-          key,
-          value,
-        })
-        .onConflictDoUpdate({
-          target: [agentMemory.user_id, agentMemory.conversation_id, agentMemory.key],
-          set: { value, updated_at: new Date() },
-        });
+      if (scope === 'user') {
+        await savePersonalMemory(db, orgId, _userId, key, value);
+      } else {
+        await db.insert(agentMemory)
+          .values({ org_id: orgId, user_id: _userId, conversation_id: conversationId, scope, key, value })
+          .onConflictDoUpdate({
+            target: [agentMemory.user_id, agentMemory.conversation_id, agentMemory.key],
+            set: { value, updated_at: new Date() },
+          });
+      }
 
       return {
         result: { stored: true, key, scope },
@@ -1293,6 +1287,7 @@ async function executeToolCallFor(
           eq(agentMemory.org_id, orgId),
           eq(agentMemory.scope, scope),
           ...(scope === 'org' ? [] : [eq(agentMemory.user_id, _userId)]),
+          scope === 'user' ? inArray(agentMemory.id, latestPersonalMemoryIds(db, orgId, _userId, params.key || undefined)) : undefined,
           ...(scope === 'conversation' ? [eq(agentMemory.conversation_id, conversationId!)] : []),
           ...keyCondition,
         ));
