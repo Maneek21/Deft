@@ -1916,7 +1916,7 @@ async function createTaskForProject(
     const created = await createNativeTask(tx,{...data,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
     // A person tagged in the new task's description is told without a separate action.
     if (publishMentions && typeof created.description === 'string') {
-      await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description);
+      await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description, { previous: null });
     }
     return created;
   } });
@@ -2282,7 +2282,7 @@ taskRoutes.patch('/:id', async (c) => {
     const publishDescription = typeof updateData.description === 'string' && !isGuestRole(user.role);
     if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
-        const [lockedTask] = await tx.select({ updated_at: tasks.updated_at, metadata: tasks.metadata })
+        const [lockedTask] = await tx.select({ updated_at: tasks.updated_at, metadata: tasks.metadata, description: tasks.description })
           .from(tasks)
           .where(eq(tasks.id, taskId))
           .for('update');
@@ -2304,7 +2304,8 @@ taskRoutes.patch('/:id', async (c) => {
           .returning();
         if (updated && publishDescription && typeof updated.description === 'string') {
           await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-            { kind: 'task', id: taskId }, updated.description, { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS, revision: crypto.randomUUID() });
+            { kind: 'task', id: taskId }, updated.description,
+            { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS, revision: crypto.randomUUID(), previous: lockedTask.description });
         }
         if (labelsChanged && nextLabelIds) {
           await tx.delete(taskLabels).where(eq(taskLabels.task_id, taskId));

@@ -90,6 +90,12 @@ export type DocumentStoredEvent = {
    * live change the same store holds. Absent for a live store.
    */
   writeBlockIds?: string[];
+  /**
+   * Who put in each person's tag this store's editing session knows of, by the tagged person's id
+   * (collab/mention-credits.ts): a live transaction's person, or the write's credit for a tag only the write put in.
+   * It may name people whose tags an earlier store already held. Read it with Object.hasOwn.
+   */
+  mentionCredits?: Record<string, BlockCredit>;
   /** Agent users whose writes this store holds. */
   agentUserIds: string[];
   /** The agent actions whose writes this store holds. */

@@ -429,6 +429,8 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
     updates.updated_at = new Date();
 
     const updated = await db.transaction(async (tx) => {
+      const [before] = body.content === undefined ? [] : await tx.select({ content: wikiPages.content }).from(wikiPages)
+        .where(and(eq(wikiPages.id, entryId), eq(wikiPages.org_id, user.org_id))).for('update');
       const [row] = await tx.update(wikiPages)
         .set(updates)
         .where(and(
@@ -444,7 +446,7 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
       // A person tagged in the saved page is told, as on the Knowledge page. Guests cannot publish wiki mentions.
       if (row && body.content !== undefined && typeof row.content === 'string' && !isGuestRole(user.role)) {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-          { kind: 'wiki_page', id: row.id }, row.content, { revision: crypto.randomUUID() });
+          { kind: 'wiki_page', id: row.id }, row.content, { revision: crypto.randomUUID(), previous: before?.content ?? null });
       }
       return row;
     });

@@ -235,6 +235,8 @@ export const nativeReferenceStates = pgTable('native_reference_states', {
   current_refs: jsonb('current_refs').$type<Array<{
     schema_version: string; resource_type: string; resource_id: string;
     provider: { kind: string; provider_instance_id: string };
+    /** Who put a person's tag in, when known (a user id); their notice comes from them. */
+    added_by?: string;
   }>>().default([]).notNull(),
   published_person_ids: jsonb('published_person_ids').$type<string[]>().default([]).notNull(),
   publication_revision: integer('publication_revision').default(0).notNull(),

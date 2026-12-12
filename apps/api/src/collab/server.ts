@@ -168,6 +168,7 @@ import { verifyWebAccess, webSessionEvents } from '../lib/web-sessions.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
 import { authenticateCollab, canWrite, CollabRefusal, documentIdOf, type CollabContext } from './auth.js';
 import { relayedAwarenessState } from './awareness.js';
+import { resolveMentionCredits, trackTransactionMentions, type TrackedMentionCredits } from './mention-credits.js';
 import { liveBlockCredits, mergeBlockCreditsBack, resolveBlockCredits, trackTransactionBlocks, type LiveBlockCredit, type TrackedBlockCredits } from './block-credits.js';
 import {
   AWARENESS_CLIENTS_PER_CONNECTION, AWARENESS_FRAME_MAX_BYTES, AWARENESS_STATE_MAX_BYTES, COLLAB_CLOSE, COLLAB_LIMITS, encodedStateBytes, HEAP_FACTOR,
@@ -339,6 +340,8 @@ type DocSlot = {
    * ran, or when it failed and they were put back.
    */
   creditsInFlight: TrackedBlockCredits[];
+  /** Who put in each person's tag since the document was loaded (collab/mention-credits.ts). */
+  mentionCredits: TrackedMentionCredits;
   lastEdit: { userId: string; at: Date } | null;
   emptySince: number | null;
   unloadTimer: NodeJS.Timeout | null;
@@ -600,7 +603,7 @@ function createCollabServer(): CollabServer {
       documentId, name: `doc:${documentId}`, orgId: null, kind: 'document', loaded: false, loading: null, unloading: false,
       connections: 0, writers: 0, estimateBytes: provisionalEstimate(), scratchBytes: 0, size: new SizeAccount(0), revision: 0,
       changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null,
-      editors: new Map(), blockCredits: new Map(), creditsInFlight: [], lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
+      editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
       deriveTimer: null,
     };
   }
@@ -947,6 +950,19 @@ function createCollabServer(): CollabServer {
     const userId = key ? sockets.get(key)?.ctx?.userId : testEditOrigins.get(transaction.origin as object);
     if (!userId) return;
     trackTransactionBlocks(slot.blockCredits, transaction, transaction.doc.getXmlFragment(DOCUMENT_FRAGMENT), userId);
+    trackTransactionMentions(slot.mentionCredits, transaction, userId);
+  }
+
+  /** Who put in each person's tag in the live document, for a store's `mentionCredits`. */
+  function liveTagCredits(slot: DocSlot): Record<string, BlockCredit> {
+    return Object.fromEntries(Object.entries(resolveMentionCredits(slot.mentionCredits))
+      .map(([personId, userId]): [string, BlockCredit] => [personId, { userId, agentUserId: null }]));
+  }
+
+  /** The same for the tags a write put in itself: the write's own credit (writeCreditOf). */
+  function writeTagCredits(actor: CollabActor, tagged: string[]): Record<string, BlockCredit> {
+    const credit = writeCreditOf(actor);
+    return credit ? Object.fromEntries(tagged.map((personId): [string, BlockCredit] => [personId, credit])) : {};
   }
 
   /** Takes the tracked credits for a store; they stay readable (creditsInFlight) until releaseBlockCredits. */
@@ -1077,6 +1093,7 @@ function createCollabServer(): CollabServer {
     // Resolved now, right after the derive wrote block ids back and before anything is awaited.
     const blockCredits = derived && slot.kind !== 'spreadsheet' ? takeBlockCredits(slot) : null;
     const creditsById = blockCredits ? resolveBlockCredits(blockCredits, document.getXmlFragment(DOCUMENT_FRAGMENT)) : {};
+    const mentionCredits = derived ? liveTagCredits(slot) : {};
     const write = (withDerived: boolean) => writeStore(db, {
       documentId: slot.documentId, orgId: slot.orgId!, kind: slot.kind, state, derived: withDerived ? derived : null,
       editedBy: edit?.userId ?? null, editedAt: edit?.at ?? null,
@@ -1141,7 +1158,7 @@ function createCollabServer(): CollabServer {
         orgId: slot.orgId!, documentId: slot.documentId, kind: slot.kind,
         previousSheetSnapshot, sheetSnapshot: derived.sheet?.snapshot ?? null,
         editorIds: byCount(editors!), agentUserIds: [], actionIds: [], askerIds: [],
-        blockCredits: creditsById, writeCredit: null,
+        blockCredits: creditsById, writeCredit: null, mentionCredits,
         previousJson, json: derived.json, sizeBytes: state.byteLength, at: new Date(), revision,
       });
       // The credits stay readable until the authorship listener has recorded them (VID-Q2).
@@ -1349,7 +1366,7 @@ function createCollabServer(): CollabServer {
       }
       Object.assign(slot, {
         orgId, kind: 'document' as DocumentKind, unloading: false, size: new SizeAccount(0), changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
-        lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], lastEdit: null, estimateBytes: provisionalEstimate(),
+        lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null, estimateBytes: provisionalEstimate(),
         retryAttempt: 0,
       });
       let finish!: () => void;
@@ -1561,7 +1578,7 @@ function createCollabServer(): CollabServer {
    * state, plus the writer.
    */
   function storedEventOf(i: WriteInput, accumulated: Map<string, number>, accumulatedBlocks: DocumentStoredEvent['blockCredits'],
-    writeBlockIds: string[], previousJson: JSONContent, json: JSONContent, sizeBytes: number, revision: number,
+    writeBlockIds: string[], mentionCredits: Record<string, BlockCredit>, previousJson: JSONContent, json: JSONContent, sizeBytes: number, revision: number,
     sheet?: { kind: DocumentKind; previousSnapshot: SheetSnapshotV1 | null; snapshot: SheetSnapshotV1 | null }): DocumentStoredEvent {
     const editors = new Map(accumulated);
     if (i.actor.kind === 'user') editors.set(i.actor.userId, (editors.get(i.actor.userId) ?? 0) + 1);
@@ -1574,6 +1591,7 @@ function createCollabServer(): CollabServer {
       blockCredits: accumulatedBlocks ?? {},
       writeCredit: writeCreditOf(i.actor),
       writeBlockIds,
+      mentionCredits,
       agentUserIds: i.actor.kind === 'agent' ? [i.actor.userId] : [],
       actionIds: i.actor.actionId ? [i.actor.actionId] : [],
       // Only Defty's write gets this far naming someone else (writeDocument's check).
@@ -1624,7 +1642,11 @@ function createCollabServer(): CollabServer {
     // The blocks the write itself changes (S5): its transactions on the copy, while mutate runs.
     const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
     const writerBlocks: TrackedBlockCredits = new Map();
-    const trackWriter = (transaction: Y.Transaction) => trackTransactionBlocks(writerBlocks, transaction, fragment, i.actor.userId);
+    const writerMentions: TrackedMentionCredits = new Map();
+    const trackWriter = (transaction: Y.Transaction) => {
+      trackTransactionBlocks(writerBlocks, transaction, fragment, i.actor.userId);
+      trackTransactionMentions(writerMentions, transaction, i.actor.userId);
+    };
     if (row.kind !== 'spreadsheet') doc.on('afterTransaction', trackWriter);
     try {
       i.mutate(doc);
@@ -1662,7 +1684,7 @@ function createCollabServer(): CollabServer {
       ...(row.kind === 'spreadsheet' ? { beforeSheet, afterSheet: derived.sheet?.snapshot ?? null } : {}),
     });
     await i.beforeCommit(tx);
-    return { row, derived, state, revision, delta, bound, writeBlockIds };
+    return { row, derived, state, revision, delta, bound, writeBlockIds, writeMentions: Object.keys(resolveMentionCredits(writerMentions)) };
   }
 
   /**
@@ -1705,7 +1727,7 @@ function createCollabServer(): CollabServer {
         const reservation = { seq: 0, covered: 0 };
         // Who changed which block in the live copy, taken with the scratch copy (S5): the credits for exactly what
         // the write's store holds. Changes made after it stay for the next store; a failed write puts these back.
-        const snapshot: { credits: TrackedBlockCredits | null } = { credits: null };
+        const snapshot: { credits: TrackedBlockCredits | null; tags: Record<string, BlockCredit> } = { credits: null, tags: {} };
         // Set once the credits are handed to the write's listener run, which releases them (VID-Q2); else released here.
         let handedOff = false;
         try {
@@ -1714,6 +1736,7 @@ function createCollabServer(): CollabServer {
             written = await db.transaction((tx) => changeInTx(tx, i, () => {
               Y.applyUpdate(scratch, Y.encodeStateAsUpdate(document));
               snapshot.credits = takeBlockCredits(slot);
+              snapshot.tags = liveTagCredits(slot);
               return scratch;
             }, (delta) => {
               reservation.seq = account.admit(chargeFor(delta, document));
@@ -1750,6 +1773,8 @@ function createCollabServer(): CollabServer {
             accumulatedBlocks: slot.kind === 'spreadsheet'
               ? {}
               : resolveBlockCredits(snapshot.credits ?? new Map(), document.getXmlFragment(DOCUMENT_FRAGMENT)),
+            // A tag typed live stays its typist's, even where the write moved it.
+            mentionCredits: { ...writeTagCredits(i.actor, written.writeMentions), ...snapshot.tags },
             takenCredits: snapshot.credits,
           };
           handedOff = true;
@@ -1762,7 +1787,7 @@ function createCollabServer(): CollabServer {
       });
       const { written } = result;
       scheduleDerive(slot);
-      const listeners = queueListeners(i.documentId, storedEventOf(i, result.accumulated, result.accumulatedBlocks, written.writeBlockIds, result.previousJson,
+      const listeners = queueListeners(i.documentId, storedEventOf(i, result.accumulated, result.accumulatedBlocks, written.writeBlockIds, result.mentionCredits, result.previousJson,
         written.derived.json, written.state.byteLength, written.revision, {
           kind: written.row.kind,
           previousSnapshot: result.previousSheetSnapshot,
@@ -1794,7 +1819,8 @@ function createCollabServer(): CollabServer {
       }));
       return {
         result: { revision: written.revision, sizeBytes: written.state.byteLength },
-        listeners: queueListeners(i.documentId, storedEventOf(i, new Map(), {}, written.writeBlockIds, written.row.json, written.derived.json,
+        listeners: queueListeners(i.documentId, storedEventOf(i, new Map(), {}, written.writeBlockIds,
+          writeTagCredits(i.actor, written.writeMentions), written.row.json, written.derived.json,
           written.state.byteLength, written.revision, {
             kind: written.row.kind,
             previousSnapshot: written.row.sheetSnapshot,

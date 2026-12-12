@@ -180,17 +180,55 @@ export async function loadNativeSource(
   return visible.length && await employeeBoundary(ctx, row, executor) ? row : null;
 }
 
-async function reconcileWithin(executor: CoreDatabaseTransaction, orgId: string, source: NativeMentionSource) {
+/**
+ * A task description, a wiki page and a document have many editors and are published on each save, so each person's
+ * tag records who put it in (`added_by`, 169): its notice comes from them, whoever saves next. A message or a task
+ * comment has one author and records none.
+ */
+const manyEditors = (kind: NativeMentionSource['kind']) => kind === 'task' || kind === 'wiki_page' || kind === 'document';
+
+type StoredMentionRef = (typeof nativeReferenceStates.$inferSelect)['current_refs'][number];
+
+/** One save of a source with many editors: its content before, and who put in a tag the save brought (undefined: not known). */
+export type MentionSave = { previous: string; addedBy: (personId: string) => string | undefined };
+
+/** The people `content` tags; nobody when it holds more references than one publication carries. */
+function taggedPeople(content: string): Set<string> {
+  try { return new Set(extractNativeMentions(content).filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id)); }
+  catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; return new Set(); }
+}
+
+/**
+ * `refs` with who put in each person's tag: for a tag `save` brought, who the save says (nobody when it doesn't
+ * know); for one that was already there, who is recorded. A tag that appears with no save named (an import, an
+ * agent's write) has no author.
+ */
+function withAuthors(refs: NativeMentionRef[], recorded: StoredMentionRef[], save?: MentionSave): StoredMentionRef[] {
+  const before = save ? taggedPeople(save.previous) : null;
+  const known = new Map(recorded.filter(ref => ref.resource_type === 'person').map(ref => [ref.resource_id, ref.added_by]));
+  return refs.map(ref => {
+    if (ref.resource_type !== 'person') return ref;
+    const author = save && !before!.has(ref.resource_id) ? save.addedBy(ref.resource_id) : known.get(ref.resource_id);
+    return author ? { ...ref, added_by: author } : ref;
+  });
+}
+
+async function reconcileWithin(executor: CoreDatabaseTransaction, orgId: string, source: NativeMentionSource, save?: MentionSave) {
   const current = await loadNativeSource({ orgId }, source, executor, true);
   if (!current) {
     await executor.update(nativeReferenceStates).set({ current_refs: [], is_deleted: true, updated_at: new Date() })
       .where(and(eq(nativeReferenceStates.org_id, orgId), eq(nativeReferenceStates.source_kind, source.kind), eq(nativeReferenceStates.source_id, source.id)));
     return null;
   }
-  let refs: NativeMentionRef[];
+  let refs: StoredMentionRef[];
   let quarantined = false;
   try { refs = extractNativeMentions(current.content); }
   catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; refs = []; quarantined = true; }
+  if (manyEditors(source.kind) && refs.some(ref => ref.resource_type === 'person')) {
+    const [recorded] = await executor.select({ refs: nativeReferenceStates.current_refs }).from(nativeReferenceStates).where(and(
+      eq(nativeReferenceStates.org_id, orgId), eq(nativeReferenceStates.source_kind, source.kind), eq(nativeReferenceStates.source_id, source.id)));
+    refs = withAuthors(refs as NativeMentionRef[], recorded?.refs ?? [], save);
+  }
   const contentHash = nativeContentHash(current.content);
   const [state] = await executor.insert(nativeReferenceStates).values({
     org_id: orgId, source_kind: source.kind, source_id: source.id,
@@ -206,9 +244,9 @@ async function reconcileWithin(executor: CoreDatabaseTransaction, orgId: string,
   return { state: state!, current, refs, quarantined };
 }
 
-export async function reconcileNativeMentions(orgId: string, source: NativeMentionSource) {
+export async function reconcileNativeMentions(orgId: string, source: NativeMentionSource, save?: MentionSave) {
   NativeMentionSourceSchema.parse(source);
-  return db.transaction(tx => reconcileWithin(tx, orgId, source));
+  return db.transaction(tx => reconcileWithin(tx, orgId, source, save));
 }
 
 /**
@@ -226,9 +264,17 @@ export async function reconcileNativeMentions(orgId: string, source: NativeMenti
  * them (the people rule); anyone else is told nothing. The delivery checks
  * the people rule again (deliverNativeMentionLocked, fix round 1). A guest's
  * task, task comment and wiki page mentions stay refused.
+ *
+ * In a source with many editors each new tag is told in the name of the
+ * person who put it in (`added_by`), and by what they may tell: the people
+ * rule is read as them, not as whoever saved last. A tag whose author isn't
+ * known is told without a name (`fromSave`: a save published it); a person
+ * who publishes by hand stands behind every such tag, so it is told in their
+ * name. Someone who tags themselves is told nothing, now or on a later save.
  */
 export async function publishNativeMentions(
-  ctx: NativeMentionContext, source: NativeMentionSource, expectedHash: string, options: { employeeAuthor?: boolean } = {},
+  ctx: NativeMentionContext, source: NativeMentionSource, expectedHash: string,
+  options: { employeeAuthor?: boolean; fromSave?: boolean } = {},
 ) {
   if (!nativeMentionsEnabled()) throw new NativeMentionError('NATIVE_MENTIONS_DISABLED', 'Native mention publication is disabled', 403);
   const actor = await activeActor(ctx);
@@ -274,13 +320,18 @@ export async function publishNativeMentions(
     const mentionedIds = refs.filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id);
     const currentIds = mentionedIds.filter(id => id !== ctx.userId);
     const oldIds = state.published_person_ids;
-    const additions = currentIds.filter(id => !oldIds.includes(id));
+    const shared = manyEditors(source.kind);
+    const authors = new Map(shared ? state.current_refs.filter(ref => ref.resource_type === 'person' && ref.added_by)
+      .map(ref => [ref.resource_id, ref.added_by!]) : []);
+    if (shared && !options.fromSave) for (const id of mentionedIds) if (!oldIds.includes(id) && !authors.has(id)) authors.set(id, ctx.userId);
+    const speakerOf = (id: string) => authors.get(id) ?? ctx.userId;
+    // Someone who tagged themselves counts as told: the next person to save must not tell them.
+    const ownTags = mentionedIds.filter(id => !oldIds.includes(id) && authors.get(id) === id);
+    const additions = mentionedIds.filter(id => !oldIds.includes(id) && speakerOf(id) !== id);
     // A document, a task description and a wiki page have many editors and publish on each save
-    // (drives S3 fix round 1; tags notify on save): whoever publishes is not told, but someone already
-    // told stays told, so editors taking turns, the tagged person included, never tell each other
-    // again. A message or task comment has one author.
-    const recordedIds = source.kind === 'document' || source.kind === 'task' || source.kind === 'wiki_page'
-      ? mentionedIds : currentIds;
+    // (drives S3 fix round 1; tags notify on save): someone already told stays told, so editors taking
+    // turns, the tagged person included, never tell each other again. A message or task comment has one author.
+    const recordedIds = shared ? mentionedIds : currentIds;
     // A chat message tells the chat's members only, as the delivery does (notification-policy not_space_member; an
     // agent is told as before). Someone left out, such as a public chat's reader, is not recorded as told, so an edit
     // after they join tells them (M2).
@@ -292,22 +343,28 @@ export async function publishNativeMentions(
       : null;
     const eligible: string[] = [];
     let blocked = 0;
+    const speakers = new Map<string, Awaited<ReturnType<typeof mentionSpeaker>>>([[ctx.userId, { visible }]]);
     for (const id of additions) {
-      if (canSeePerson(visible, id) && (!chatMembers || chatMembers.has(id))
+      const speakerId = speakerOf(id);
+      if (!speakers.has(speakerId)) speakers.set(speakerId, await mentionSpeaker(ctx.orgId, speakerId, source, tx));
+      const speaker = speakers.get(speakerId);
+      if (speaker && canSeePerson(speaker.visible, id) && (!chatMembers || chatMembers.has(id))
         && await loadNativeSource({ orgId: ctx.orgId, userId: id }, source, tx)) eligible.push(id);
       else blocked++;
     }
-    const publishedIds = recordedIds.filter(id => oldIds.includes(id) || eligible.includes(id));
-    const changed = eligible.length > 0 || oldIds.some(id => !recordedIds.includes(id));
+    const publishedIds = recordedIds.filter(id => oldIds.includes(id) || eligible.includes(id) || ownTags.includes(id));
+    const changed = eligible.length > 0 || ownTags.length > 0 || oldIds.some(id => !recordedIds.includes(id));
     if (!changed) return { source, content_hash: expectedHash, status: 'unchanged' as const, queued_count: 0, blocked_count: blocked };
     const publicationRevision = state.publication_revision + 1;
     await tx.update(nativeReferenceStates).set({
       published_person_ids: publishedIds, publication_revision: publicationRevision, updated_at: new Date(),
+      ...(shared ? { current_refs: state.current_refs.map(ref => ref.resource_type === 'person' && authors.has(ref.resource_id)
+        ? { ...ref, added_by: authors.get(ref.resource_id)! } : ref) } : {}),
     }).where(and(eq(nativeReferenceStates.id, state.id), eq(nativeReferenceStates.org_id, ctx.orgId)));
     for (const recipient of eligible) {
       const [delivery] = await tx.insert(nativeMentionDeliveries).values({
         org_id: ctx.orgId, source_state_id: state.id, publication_revision: publicationRevision,
-        recipient_user_id: recipient, actor_user_id: ctx.userId,
+        recipient_user_id: recipient, actor_user_id: speakerOf(recipient),
       }).onConflictDoNothing().returning();
       if (delivery) await enqueue(QUEUE_NAMES.AGENT_JOBS, 'native-mention-deliver',
         { orgId: ctx.orgId, deliveryId: delivery.id },
@@ -315,6 +372,19 @@ export async function publishNativeMentions(
     }
     return { source, content_hash: expectedHash, status: 'queued' as const, queued_count: eligible.length, blocked_count: blocked };
   });
+}
+
+/**
+ * The recorded author of a tag someone else's save publishes, or null when nothing may be told in their name any
+ * more: they left, or (for a document) they can no longer edit it. A person, or an employee for its own writing in a
+ * document; never Defty's own user.
+ */
+async function mentionSpeaker(orgId: string, userId: string, source: NativeMentionSource, tx: CoreDatabaseTransaction) {
+  const author = await activeActor({ orgId, userId }, tx);
+  if (!author) return null;
+  if (author.kind !== 'human' && !(author.kind === 'agent' && source.kind === 'document' && author.employee_id && !author.is_defty_system)) return null;
+  if (source.kind === 'document' && !roleAtLeast(await documentRoleFor(userId, orgId, source.id, tx), 'edit')) return null;
+  return { visible: await visiblePersonIds(await peopleViewer(orgId, userId, tx), tx) };
 }
 
 /**
@@ -353,21 +423,28 @@ export async function handleNativeMentionReconciliation(data: { orgId: string; s
  * transaction. `delay` holds the publication back: a task description autosaves
  * as the person types, and a publication whose content a later save replaced
  * stops at its hash check, so only the save after a pause tells anyone.
+ * `previous` is what a task or wiki page said before this save (nothing for a
+ * new one): the tags the save added are this person's.
  */
 export async function enqueueNativeMentionPublication(
   executor: CoreDatabaseTransaction,
   ctx: NativeMentionContext, source: NativeMentionSource, content: string,
-  options: { delay?: number; revision?: string } = {},
+  options: { delay?: number; revision?: string; previous?: string | null } = {},
 ) {
   if (!nativeMentionsEnabled()) return;
   const actor = await activeActor(ctx, executor);
   if (actor?.kind !== 'human') return;
   const refs = extractNativeMentions(content);
   if (!refs.some(ref => ref.resource_type === 'person')) {
-    const [state] = await executor.select({ published: nativeReferenceStates.published_person_ids }).from(nativeReferenceStates).where(and(
-      eq(nativeReferenceStates.org_id, ctx.orgId), eq(nativeReferenceStates.source_kind, source.kind), eq(nativeReferenceStates.source_id, source.id),
-    ));
-    if (!state?.published.length) return;
+    const [state] = await executor.select({ published: nativeReferenceStates.published_person_ids, refs: nativeReferenceStates.current_refs })
+      .from(nativeReferenceStates).where(and(
+        eq(nativeReferenceStates.org_id, ctx.orgId), eq(nativeReferenceStates.source_kind, source.kind), eq(nativeReferenceStates.source_id, source.id),
+      ));
+    if (!state || !(state.published.length || state.refs.some(ref => ref.resource_type === 'person'))) return;
+  }
+  // Recorded with the save, in its transaction: the publication may run after someone else has saved.
+  if (manyEditors(source.kind)) {
+    await reconcileWithin(executor, ctx.orgId, source, { previous: options.previous ?? '', addedBy: () => ctx.userId });
   }
   const contentHash = nativeContentHash(content);
   // A chat message's every Send and edit is its own publication (168 M1 review): a key on the content alone stays
@@ -390,7 +467,7 @@ export async function enqueueNativeMentionPublication(
 export async function enqueueSavedNativeMentionPublication(
   executor: CoreDatabaseTransaction,
   ctx: NativeMentionContext, source: NativeMentionSource, content: string,
-  options: { delay?: number; revision?: string } = {},
+  options: { delay?: number; revision?: string; previous: string | null },
 ) {
   try {
     await enqueueNativeMentionPublication(executor, ctx, source, content, options);
@@ -409,7 +486,7 @@ export async function handleNativeMentionPublication(data: {
   const employee = typeof data.actorEmployeeId === 'string' && data.source.kind === 'document' ? data.actorEmployeeId : undefined;
   try {
     await publishNativeMentions({ orgId: data.orgId, userId: data.actorUserId, ...(employee ? { employeeId: employee } : {}) },
-      data.source, data.contentHash, { employeeAuthor: Boolean(employee) });
+      data.source, data.contentHash, { employeeAuthor: Boolean(employee), fromSave: true });
   }
   catch (error) {
     // Removed/revoked sources and superseded explicit edits are terminal, never replayed against newer content.
@@ -658,6 +735,10 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
       return null;
     }
     const [actor] = await tx.select({ name: users.name }).from(users).where(eq(users.id, pending.actor_user_id));
+    // A tag in a source with many editors names its author only when that is known (`added_by`, as publication read it).
+    const unnamed = manyEditors(source.kind) && !state.current_refs.some(ref => ref.resource_type === 'person'
+      && ref.resource_id === pending.recipient_user_id && ref.added_by === pending.actor_user_id);
+    const mentionedBy = (who: string) => unnamed ? 'You were mentioned' : `${who} mentioned you`;
     if (source.kind === 'document') {
       // A document body tells people only, never an agent (drives S3); the notification decides its own policy below.
       if (recipient.kind !== 'human') {
@@ -677,7 +758,7 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
       // as B4's share rows do; the notice carries no id of the author either. Decided here, at delivery.
       const named = canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.recipient_user_id, tx), tx), pending.actor_user_id);
       const who = named ? (actor?.name ?? 'Someone') : 'A collaborator';
-      return { pending, source, current, title: `${who} mentioned you in ${current.label || 'Untitled'}`, agent: false };
+      return { pending, source, current, title: `${mentionedBy(who)} in ${current.label || 'Untitled'}`, agent: false };
     }
     // The title says who and where (168 M1): "Jordan mentioned you in #Launch room", "… in a direct message",
     // "… in DEFT-42 Review release", "… in a comment on DEFT-42", "… in Launch checklist". The recipient can open
@@ -687,7 +768,7 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
     // "A collaborator".
     const named = canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.recipient_user_id, tx), tx), pending.actor_user_id);
     const who = named ? (actor?.name?.trim() || 'Someone') : 'A collaborator';
-    const title = `${who} mentioned you in ${await mentionPlace(tx, orgId, source)}`;
+    const title = `${mentionedBy(who)} in ${await mentionPlace(tx, orgId, source)}`;
     if (recipient.kind !== 'agent') {
       // A tag always arrives unless the person can't see it: Do Not Disturb holds only its browser alert
       // (do-not-disturb.ts), and a muted room or one set to "nothing" still tells them. Not being in the room still drops it.

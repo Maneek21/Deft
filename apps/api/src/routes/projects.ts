@@ -759,7 +759,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
       // A person tagged in the new task's description is told without a separate action. Guests cannot publish task mentions.
       if (!isGuestRole(user.role) && typeof task!.description === 'string') {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-          { kind: 'task', id: task!.id }, task!.description);
+          { kind: 'task', id: task!.id }, task!.description, { previous: null });
       }
 
         return task!;

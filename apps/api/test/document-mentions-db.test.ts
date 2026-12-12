@@ -378,10 +378,10 @@ test('editors taking turns saving the same mentions tell each other once, not on
     await store(shared, body, editor);
     await drain();
   }
-  // A's first save tells B; B's first save tells A; after that nobody is told and nothing is queued.
+  // A's first save tells B. A put their own tag in, so nobody tells A (169); after that nothing is queued.
   assert.equal((await toldIn(b)).length, 1);
-  assert.equal((await toldIn(a)).length, 1);
-  assert.equal((await publishJobs(shared)).length, 2);
+  assert.equal((await toldIn(a)).length, 0);
+  assert.equal((await publishJobs(shared)).length, 1);
   const { rows: [state] } = await fx.client.query(`SELECT published_person_ids FROM native_reference_states
     WHERE org_id = $1 AND source_kind = 'document' AND source_id = $2`, [fx.orgId, shared]);
   assert.deepEqual([...state.published_person_ids].sort(), [a, b].sort());

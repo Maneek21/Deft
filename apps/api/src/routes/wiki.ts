@@ -1100,7 +1100,7 @@ wikiRoutes.post('/', async (c) => {
       // A person tagged in the new page is told without a separate action.
       if (created && !isGuestRole(user.role)) {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-          { kind: 'wiki_page', id: created.id }, created.content);
+          { kind: 'wiki_page', id: created.id }, created.content, { previous: null });
       }
       return created;
     });
@@ -1220,7 +1220,7 @@ wikiRoutes.patch('/:slug', async (c) => {
       // Guests cannot publish wiki mentions.
       if (typeof updates.content === 'string' && !isGuestRole(user.role)) {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-          { kind: 'wiki_page', id: existing.id }, updates.content, { revision: String(updates.version) });
+          { kind: 'wiki_page', id: existing.id }, updates.content, { revision: String(updates.version), previous: existing.content });
       }
 
       // Update links if provided
