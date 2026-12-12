@@ -510,7 +510,7 @@ RULES:
 
       if (burnoutAlertsEnabled) {
         // Create notification for manager
-        await db.insert(notifications).values({
+        const [notice] = await db.insert(notifications).values({
           org_id: orgId,
           user_id: managerId,
           type: 'system',
@@ -521,10 +521,12 @@ RULES:
             subject_user_id: member.userId,
             confidence: burnoutScore,
           },
-        });
+        }).returning({ id: notifications.id });
 
         // Emit via socket
-        emitToUser(orgId, managerId, 'notification:new', {
+        if (notice) emitToUser(orgId, managerId, 'notification:new', {
+          id: notice.id,
+          user_id: managerId,
           type: 'system',
           title: `Signs of strain detected for ${member.name}`,
           body: alertMessage,

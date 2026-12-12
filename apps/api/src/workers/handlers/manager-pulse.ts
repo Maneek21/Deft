@@ -65,7 +65,7 @@ export async function handleManagerPulse(job: JobData): Promise<void> {
             notifTitle = `Team pulse: ${yellowCount} member(s) to watch`;
           }
 
-          await db.insert(notifications).values({
+          const [notice] = await db.insert(notifications).values({
             org_id: org.id,
             user_id: manager.userId,
             type: 'system',
@@ -79,10 +79,12 @@ export async function handleManagerPulse(job: JobData): Promise<void> {
               yellowCount,
               actionItems: result.actionItems.length,
             },
-          });
+          }).returning({ id: notifications.id });
 
           // Emit via socket
-          emitToUser(org.id, manager.userId, 'notification:new', {
+          if (notice) emitToUser(org.id, manager.userId, 'notification:new', {
+            id: notice.id,
+            user_id: manager.userId,
             type: 'system',
             title: notifTitle,
             body: result.summary,
