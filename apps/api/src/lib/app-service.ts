@@ -383,7 +383,7 @@ export async function stageAppPackage(
     if (options.attachmentComposition) assertAttachmentCompositionActionsEnabled(inspected.manifest);
   }
   if (inspected.manifest.schema_version === '6' && !isAppNativeCalendarEnabled()) {
-    throw new AppError('Native Calendar unavailable', 'APP_FEATURE_DISABLED', 503);
+    throw new AppError('Native Calendar unavailable', 'APP_FEATURE_DISABLED', 404);
   }
   assertAppProtocolOperationSupported(inspected.manifest.compatibility.app_protocol, 'stage');
   const identity = { type: actor.kind, id: actor.actor_id };

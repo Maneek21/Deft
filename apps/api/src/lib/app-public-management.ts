@@ -58,7 +58,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 function targetGate(native: boolean) {
   if (native ? !isAppNativeCalendarEnabled() : !appRuntimeChannelEnabled()) {
-    throw new AppError(native ? 'Native Calendar unavailable' : 'App Runtime unavailable', 'APP_FEATURE_DISABLED', 503);
+    throw new AppError(native ? 'Native Calendar unavailable' : 'App Runtime unavailable', 'APP_FEATURE_DISABLED', native ? 404 : 503);
   }
 }
 
