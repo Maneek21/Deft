@@ -134,22 +134,27 @@ export function refreshBackoffDelayMs(attempt: number, retryAfterMs: number, ran
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** A fresh timeout for one request, still cancelled by the caller's own signal. */
-function requestSignal(callerSignal: AbortSignal | null | undefined, timeoutMs: number): AbortSignal {
+function requestSignal(callerSignal: AbortSignal | null | undefined, timeoutMs: number): { signal: AbortSignal; cleanup?: () => void } {
   const timeout = AbortSignal.timeout(timeoutMs);
-  if (!callerSignal) return timeout;
-  if (typeof AbortSignal.any === 'function') return AbortSignal.any([callerSignal, timeout]);
-  // Older browsers: whichever of the two aborts first cancels the request,
-  // and nothing stays listening on the caller's signal after that.
+  if (!callerSignal) return { signal: timeout };
+  if (typeof AbortSignal.any === 'function') return { signal: AbortSignal.any([callerSignal, timeout]) };
+  // Older browsers need explicit cleanup even when neither signal aborts.
   const combined = new AbortController();
   if (callerSignal.aborted) {
     combined.abort(callerSignal.reason);
-    return combined.signal;
+    return { signal: combined.signal };
   }
-  const onCaller = () => { timeout.removeEventListener('abort', onTimeout); combined.abort(callerSignal.reason); };
-  const onTimeout = () => { callerSignal.removeEventListener('abort', onCaller); combined.abort(timeout.reason); };
+  const onCaller = () => combined.abort(callerSignal.reason);
+  const onTimeout = () => combined.abort(timeout.reason);
   callerSignal.addEventListener('abort', onCaller, { once: true });
   timeout.addEventListener('abort', onTimeout, { once: true });
-  return combined.signal;
+  return {
+    signal: combined.signal,
+    cleanup() {
+      callerSignal.removeEventListener('abort', onCaller);
+      timeout.removeEventListener('abort', onTimeout);
+    },
+  };
 }
 
 function webSessionIdentity(token: string | null): string | null {
@@ -307,7 +312,13 @@ class ApiClient {
 
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
-        return await fetch(url, timeoutMs ? { ...options, signal: requestSignal(options.signal, timeoutMs) } : options);
+        if (!timeoutMs) return await fetch(url, options);
+        const { signal, cleanup } = requestSignal(options.signal, timeoutMs);
+        try {
+          return await fetch(url, { ...options, signal });
+        } finally {
+          cleanup?.();
+        }
       } catch (err) {
         // Only retry safe reads after network errors, never ambiguous writes.
         if (attempt === retries || !(err instanceof TypeError)) throw err;
@@ -400,9 +411,10 @@ class ApiClient {
     });
   }
 
-  async patch(path: string, body?: unknown) {
+  async patch(path: string, body?: unknown, options?: { signal: AbortSignal }) {
     return this.fetch(path, {
       method: 'PATCH',
+      ...(options && { signal: options.signal }),
       body: body ? JSON.stringify(body) : undefined,
     });
   }

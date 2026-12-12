@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 
+import { NotificationLevels } from '@/lib/notification-levels';
 import { ChatContext } from '@/lib/chat-context';
 import { Sidebar } from '@/components/sidebar';
 import { CommandPalette } from '@/components/command-palette';
@@ -85,6 +86,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
+  const notificationLevels = useMemo(() => new NotificationLevels(), [sessionCacheScope, user?.id]);
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
   // A space this person lost while it was open; the chat page says so (W2-LIFE-003).
@@ -210,6 +212,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const loadSpaces = useCallback(async (): Promise<Space[] | null> => {
     if (!user) return null;
     const loadGeneration = ++spacesLoadGeneration.current;
+    const acceptLevels = notificationLevels.beginRead();
     const lossMark = lostSpaces.current.mark();
     const unreadVersionsAtStart = new Map(unreadMutationVersions.current);
     const pendingReadsAtStart = new Map(pendingReadRequests.current);
@@ -219,6 +222,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (loadGeneration !== spacesLoadGeneration.current) return null;
 
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
+    acceptLevels();
     setSpaces(loadedSpaces);
     setActiveSpaceId((prev) => {
       if (prev && loadedSpaceIds.has(prev)) return prev;
@@ -257,7 +261,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       });
     }
     return loadedSpaces;
-  }, [user]);
+  }, [user, notificationLevels]);
 
   // Load org members
   useEffect(() => {
@@ -306,7 +310,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   );
 
   const refreshSpaces = useCallback(() => {
-    loadSpaces();
+    return loadSpaces();
   }, [loadSpaces]);
 
   // Socket: presence, notifications, unread
@@ -744,6 +748,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     <ChatContext.Provider
       value={{
         spaces,
+        notificationLevels,
         activeSpaceId,
         setActiveSpaceId: handleSelectSpace,
         syncActiveSpaceIdFromUrl,
