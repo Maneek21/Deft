@@ -68,7 +68,7 @@ export function SpaceChatHeader({
   return (
     <>
       {/* Row 1: channel name + topic + tabs (desktop) + actions. On a phone the views are in More. */}
-      <div data-chat-header="" className="relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:h-[48px] md:flex-nowrap md:py-0">
+      <div data-chat-header="" className="@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:h-[48px] md:flex-nowrap md:py-0">
         {!isDm && <Hash size={15} strokeWidth={1.5} className="flex-shrink-0" style={{ color: 'var(--on-surface-variant)' }} />}
         {/* The name takes what is left of the first row on a phone, and its own width on a desktop. */}
         <div className="flex min-w-0 flex-1 basis-0 items-center md:flex-initial md:basis-auto">
@@ -105,7 +105,7 @@ export function SpaceChatHeader({
 
         {/* Topic (truncated) */}
         {topic && !isDm && (
-          <div className="hidden min-w-0 items-center md:flex">
+          <div className="hidden min-w-0 items-center md:@min-[640px]:flex">
             <span className="text-[11px] mx-1" style={{ color: 'var(--outline)' }}>|</span>
             <span className="text-[12px] truncate max-w-[200px] md:max-w-[300px]"
               style={{ color: 'var(--on-surface-variant)' }}
@@ -177,7 +177,9 @@ export function SpaceChatHeader({
           </label>
         </div>
 
-        <div className="flex flex-shrink-0 items-center gap-1.5">
+        {/* The Knowledge panel can leave a narrow chat even on desktop. Keep the
+            huddle and Catch Up icons and accessible names, as on a phone. */}
+        <div className="flex flex-shrink-0 items-center gap-1.5 @max-[640px]:[&>button>span]:hidden">
           {huddle}
 
           {/* Catch Up */}
