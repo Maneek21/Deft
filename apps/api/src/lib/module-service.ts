@@ -1398,7 +1398,7 @@ async function expirePendingModuleActions(
   executor: DbExecutor,
   orgId: string,
   installation: InstallationRow,
-  reason: string,
+  cause: 'app_disabled' | 'agent_writes_revoked',
 ): Promise<Array<{
   id: string;
   action: string;
@@ -1443,6 +1443,9 @@ async function expirePendingModuleActions(
     ));
   if (pending.length === 0) return [];
 
+  const reason = cause === 'app_disabled'
+    ? 'The app was turned off before this action was reviewed'
+    : 'Write access to this app was turned off before this action was reviewed';
   const targetRecordIds = pending
     .map((action) => {
       const params = action.params as Record<string, unknown>;
@@ -1480,6 +1483,9 @@ async function expirePendingModuleActions(
       ? params.module_id === installation.module_id
       : typeof params.record_id === 'string' && ownedRecordIds.has(params.record_id);
     if (!belongsToInstallation) continue;
+    const proposedByPerson = hasHumanMcpBulkProvenance(action);
+    if (cause === 'agent_writes_revoked' && proposedByPerson) continue;
+
     const terminalParams = action.action === 'module_record_bulk_create'
       ? {
         module_id: params.module_id,
@@ -1505,7 +1511,6 @@ async function expirePendingModuleActions(
       }
       : sanitizeModuleActionParamsForHistory(action.action, params);
     // A person's own import keeps naming that person (kind and client only).
-    const proposedByPerson = hasHumanMcpBulkProvenance(action);
     if (proposedByPerson) {
       const { client_id: clientId } = params.__deft_human_mcp_principal as { client_id: string };
       terminalParams.__deft_human_mcp_principal = { kind: 'human_mcp_v1', client_id: clientId };
@@ -2942,9 +2947,7 @@ export async function updateModuleInstallation(
         tx,
         actor.org_id,
         installation,
-        disabledNow
-          ? 'The app was turned off before this action was reviewed'
-          : 'Write access to this app was turned off before this action was reviewed',
+        disabledNow ? 'app_disabled' : 'agent_writes_revoked',
       )
       : [];
     const owners = await owningAppsByModuleInstallation(tx, actor.org_id, [installation.id]);

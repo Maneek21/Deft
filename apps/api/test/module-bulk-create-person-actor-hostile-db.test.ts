@@ -226,6 +226,27 @@ test('hostile: approving the reopened personal import retries its remaining row 
   });
 });
 
+test('revoking agent writes expires the employee import but keeps a personal import pending until app shutdown', { skip: !canRun }, async () => {
+  await withFixture(async (f) => {
+    await updateModuleInstallation(f.owner, f.moduleSlug, { agent_access: 'write' });
+    const { pending } = await propose(f);
+    assert.equal(pending.status, 'pending_approval');
+    const personal = await f.action(pending.action_id);
+    assert.equal(personal.approval_status, 'pending');
+    const employee = payload(await MODULE_MCP_WRITE_TOOLS.module_record_bulk_create!({
+      ...f.input('employee', ['ASSET']), caller_employee_slug: f.employeeSlug,
+    }, f.employeeCtx));
+    assert.equal(employee.status, 'queued_for_approval');
+
+    await updateModuleInstallation(f.owner, f.moduleSlug, { agent_access: 'read' });
+    assert.equal((await f.action(employee.approval_id)).approval_status, 'expired');
+    assert.deepEqual(await f.action(pending.action_id), personal);
+
+    await updateModuleInstallation(f.owner, f.moduleSlug, { enabled: false });
+    assert.equal((await f.action(pending.action_id)).approval_status, 'expired');
+  });
+});
+
 for (const revoked of ['guest', 'inactive', 'disabled-app'] as const) {
   test(`hostile: personal approval applies live permissions after ${revoked}`, { skip: !canRun }, async () => {
     await withFixture(async (f, client) => {
