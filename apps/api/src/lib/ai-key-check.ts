@@ -65,7 +65,9 @@ export async function checkAiKey(provider: KeyedAiProvider, key: string): Promis
       return res.ok ? 'accepted' : 'unchecked';
     }
     // A restricted key can be fine for Defty and still not be allowed to make this read.
-    return /missing scopes|insufficient permissions/i.test(await res.text()) ? 'unchecked' : 'refused';
+    // The 401 itself is the answer, so a body that cannot be read still refuses the key.
+    const body = await res.text().catch(() => '');
+    return /missing scopes|insufficient permissions/i.test(body) ? 'unchecked' : 'refused';
   } catch {
     return 'unchecked';
   }
