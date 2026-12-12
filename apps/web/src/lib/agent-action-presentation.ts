@@ -560,14 +560,24 @@ function actionKind(actionName: string): ApprovalCardPresentation['kind'] {
   return 'generic';
 }
 
-function getMessageTarget(params: Record<string, any>) {
-  const space = getNestedStringParam(params, ['space_name', 'target.space_name']);
-  if (space) return `#${space}`;
-  const spaceId = getNestedStringParam(params, ['space_id', 'resolved_space_id', 'target.space_id']);
-  if (spaceId) return 'selected space';
-  const user = getNestedStringParam(params, ['target.user_name', 'user_name']);
+type MessageDirectory = {
+  spaces: readonly { id: string; name: string; type: string }[];
+  orgMembers: readonly { id: string; name: string }[];
+};
+
+function getMessageTarget(params: Record<string, any>, directory?: MessageDirectory) {
+  const spaceId = getNestedStringParam(params, ['resolved_space_id', 'target.space_id', 'space_id']);
+  const space = spaceId ? directory?.spaces.find((item) => item.id === spaceId) : undefined;
+  const userId = getNestedStringParam(params, ['target.user_id', 'user_id']);
+  const member = userId ? directory?.orgMembers.find((item) => item.id === userId) : undefined;
+  const user = cleanText(member?.name) || getNestedStringParam(params, ['target.user_name', 'user_name']);
+  const name = cleanText(space?.name) || getNestedStringParam(params, ['space_name', 'target.space_name']);
+  const thread = getNestedStringParam(params, ['parent_message_id', 'parent_id', 'thread_id', 'target.thread_id']);
+  if (name) {
+    const destination = space?.type === 'dm' || space?.type === 'group_dm' ? user || name : `#${name}`;
+    return thread ? `a thread in ${destination}` : destination;
+  }
   if (user) return user;
-  const thread = getNestedStringParam(params, ['parent_message_id', 'thread_id', 'target.thread_id']);
   if (thread) return 'thread';
   return 'chat';
 }
@@ -588,7 +598,7 @@ export function getTaskReviewAssignment(params: Record<string, unknown>): { labe
     value: field.name && field.id ? `${field.name} (ID: ${field.id})` : field.name || `ID: ${field.id}` }));
 }
 
-export function getAgentActionPresentation(action: AgentActionForPresentation): ApprovalCardPresentation {
+export function getAgentActionPresentation(action: AgentActionForPresentation, directory?: MessageDirectory): ApprovalCardPresentation {
   const { params } = action;
   const kind = actionKind(action.action);
   const title = getStringParam(params, ['title', 'name', 'summary']);
@@ -723,7 +733,7 @@ export function getAgentActionPresentation(action: AgentActionForPresentation): 
   }
 
   if (kind === 'message') {
-    const target = getMessageTarget(params);
+    const target = getMessageTarget(params, directory);
     pushChip(chips, target, 'message');
     pushChip(chips, age, 'clock');
     return {

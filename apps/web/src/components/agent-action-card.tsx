@@ -37,6 +37,7 @@ import { suggestionReviewHref } from '@/lib/suggestion-review';
 import { acceptedSome, REVIEW_IN_DOCUMENT, SUGGESTED_EDIT, SUGGESTION_ACCEPTED, SUGGESTION_EXPIRED, SUGGESTION_REJECTED } from '@/lib/document-copy';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
 import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargetLabel, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
 import { formatDueDate } from '@/lib/due-date';
@@ -642,6 +643,7 @@ export function AgentActionCard({
   const [taskLinkReview, setTaskLinkReview] = useState<{ actionId: string; record: { label: string; href: string }; task: { identifier: string; title: string; project_name: string; href: string } } | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const { user, org, sessionCacheScope } = useAuth();
+  const chat = useChatContext();
   // Retired historical effects stay visible, but cannot be approved as a new action.
   const retiredEmailAction=action.action==='email_send'||(action.action==='app_run_invoke'&&action.params.capability_label==='send_email'&&action.params.safe_preview?.fields?.provider_kind!=='app_runtime');
   const [nativeReviewed, setNativeReviewed] = useState<(NativeReviewIdentity & { actionId: string }) | null>(null);
@@ -693,7 +695,7 @@ export function AgentActionCard({
 
   const humanized = humanizeToolName(action.action);
   const displayParams = isTaskReview ? taskReviewDisplayParams(action.params, currentTaskLabels) : action.params;
-  const presentation = getAgentActionPresentation({ ...action, params: displayParams });
+  const presentation = getAgentActionPresentation({ ...action, params: displayParams }, chat);
   const displayLabel = ACTION_LABELS[action.action] ?? humanized.full;
   const captureLabel = typeof action.params.capture_kind === 'string'
     ? CAPTURE_LABELS[action.params.capture_kind] ?? null
@@ -1473,7 +1475,7 @@ export function AgentActionCard({
 
       <div className="text-[12px] mt-2 space-y-1" style={{ color: 'var(--foreground-secondary)' }}>
         {!retiredEmailAction && !needsTaskLinkReview && !needsRuntimeReview && !needsNativeReview
-          && !(action.action in ACTION_LABELS) && <GenericParams params={action.params} />}
+          && presentation.kind !== 'message' && !(action.action in ACTION_LABELS) && <GenericParams params={action.params} />}
         {captureLabel && (
           <p style={{ color: 'var(--muted)' }}>
             {captureLabel}
