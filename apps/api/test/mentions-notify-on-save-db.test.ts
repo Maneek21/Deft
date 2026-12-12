@@ -291,14 +291,14 @@ test('the tagged person editing a wiki page is not told again when someone else 
   assert.equal(await toldOn(id, f.samId), 1, 'Sam is told once in all');
 });
 
-test('a person tagged in a wiki page saved from the chat Knowledge panel is told once', { skip: !enabled }, async () => {
+test('two saves from the chat Knowledge panel tell the tagged person once', { skip: !enabled }, async () => {
   const pageId = randomUUID();
   await db.insert(wikiPages).values({ id: pageId, org_id: f.orgId, title: 'Room notes', slug: `room-notes-${pageId}`,
     content: 'Room notes', type: 'procedure', scope: 'space', space_id: f.publicSpaceId });
-  const res = await app(f.ownerId).request(`/api/spaces/${f.publicSpaceId}/knowledge/${pageId}`, {
-    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: `Room notes, owner ${tag(f.samId)}` }),
-  });
-  assert.equal(res.status, 200, await res.text());
-  assert.equal((await runPublications(pageId)).length, 1);
-  assert.equal(await toldOn(pageId, f.samId), 1);
+  const path = `/api/spaces/${f.publicSpaceId}/knowledge/${pageId}`;
+  for (const day of ['Monday', 'Tuesday']) {
+    await bodyOf(await patch(f.ownerId, path, { content: `${day} notes, owner ${tag(f.samId)}` }), 200);
+    assert.equal((await runPublications(pageId)).length, 1);
+    assert.equal(await toldOn(pageId, f.samId), 1);
+  }
 });
