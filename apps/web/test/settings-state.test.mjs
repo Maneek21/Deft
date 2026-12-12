@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import test, { after } from 'node:test';
 import { compileFunction } from 'node:vm';
 import { transformSync } from 'esbuild';
-import { act, createElement } from 'react';
+import { act, createElement, Profiler } from 'react';
 
 const require = createRequire(import.meta.url);
 const { Window } = createRequire(new URL('../../../packages/doc-schema/package.json', import.meta.url))('happy-dom');
@@ -112,4 +112,32 @@ test('Remove selects the first remaining member when the selection stays put', a
   const finish = await pendingAction(t, 'Remove');
   assert.deepEqual(await finish(), ['Ari']);
   assert.equal(shown(), 'Ari');
+});
+
+test('Report a problem keeps typing but opens with no previous text on the first render', async (t) => {
+  const { ReportProblemDialog } = component('components/report-problem-dialog.tsx', {
+    './overlay-primitives': { AppDialog: ({ open = true, children }) => open ? children : null },
+    '@/lib/api': {}, '@/lib/error-telemetry': {},
+  });
+  const root = mount(t);
+  const field = () => document.querySelector('textarea');
+  const values = [];
+  // Observe each commit before passive effects can hide stale text.
+  const onRender = () => values.push(field()?.value);
+  const render = (open) => act(() => root.render(createElement(Profiler, { id: 'report', onRender },
+    createElement(ReportProblemDialog, { open, onClose() {} }))));
+  await render(true);
+  const input = field();
+  await act(() => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(input, 'The calendar is empty.');
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  await render(true);
+  assert.equal(field().value, 'The calendar is empty.');
+  await render(false);
+  assert.equal(field(), null);
+  values.length = 0;
+  await render(true);
+  assert.equal(values[0], '');
 });
