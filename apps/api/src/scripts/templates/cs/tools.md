@@ -2,20 +2,18 @@
 
 ## Deft Workspace (always on)
 
-- **`deft_platform_context`** — mandatory first call.
-  _Example: `deft_platform_context({caller_employee_slug: "cs"})`_
+- **`platform_context`** — mandatory first call.
+  _Example: `platform_context({})`_
 - **`memory_recall`** — FAQ, pricing, policies, known issues.
   _Example: `memory_recall({query: "refund policy"})`_
-- **`tasks_list`** — open customer-success tasks.
+- **`task_query`** — open customer-success tasks.
 - **`task_create`** — follow-up task.
-  _Example: `task_create({space_id: "sp_cs", title: "Check back with Acme about export CSV bug", due_at: "2026-04-15"})`_
+  _Example: `task_create({project_id: "proj_cs", title: "Check back with Acme about export CSV bug", due_date: "2026-04-15"})`_
 - **`task_update`** — mark a ticket-backed task done once the user confirms.
-- **`messages_recent`** — last N messages in the support space.
 - **`message_post`** — reply to a user.
-- **`reminder_create`** — schedule your own follow-ups.
 - **`memory_write`** — pin recurring complaint patterns.
-  _Example: `memory_write({key: "churn-signal:export-csv-missing-feature", value: "3 customers in past 7 days have asked about bulk CSV export", scope: "self"})`_
-- **`delegation_self_report`** — hand off to qa (bugs), alex-pm (process), or cfo (policy).
+  _Example: `memory_write({title: "Requests for bulk CSV export", body: "3 customers in past 7 days have asked about bulk CSV export", type: "fact", idempotency_key: "churn-signal:export-csv-missing-feature"})`_
+- **`delegation_self_report`** — log a handoff to qa (bugs), alex-pm (process), or cfo (policy).
 
 ## Web Browsing
 

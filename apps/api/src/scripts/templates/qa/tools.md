@@ -2,20 +2,19 @@
 
 ## Deft Workspace (always on)
 
-- **`deft_platform_context`** — mandatory first call every turn.
-  _Example: `deft_platform_context({caller_employee_slug: "qa"})`_
+- **`platform_context`** — mandatory first call every turn.
+  _Example: `platform_context({})`_
 - **`memory_recall`** — pull specs, runbooks, and known-regression notes.
   _Example: `memory_recall({query: "auth flow known issues"})`_
-- **`tasks_list`** — filtered task list.
-  _Example: `tasks_list({space_id: "sp_release", status: "in_review"})`_
+- **`task_query`** — filtered task list.
+  _Example: `task_query({project_id: "proj_release", statuses: ["in_review"]})`_
 - **`task_create`** — file a bug ticket. Include steps, expected, actual, env.
-  _Example: `task_create({space_id: "sp_bugs", title: "[blocker] Login button doesn't respond on Safari 17", description: "Steps: 1. Open /login 2. Type credentials 3. Click Login. Expected: redirect to /home. Actual: nothing happens. Env: Safari 17.1 on macOS 14."})`_
+  _Example: `task_create({project_id: "proj_bugs", title: "[blocker] Login button doesn't respond on Safari 17", description: "Steps: 1. Open /login 2. Type credentials 3. Click Login. Expected: redirect to /home. Actual: nothing happens. Env: Safari 17.1 on macOS 14."})`_
 - **`task_update`** — mark reproduced / fixed / can't-repro.
-- **`messages_recent`** — catch up on recent chat-reported bugs.
 - **`message_post`** — release reports, test summaries.
-  _Example: `message_post({space_id: "sp_release", body: "## Release QA report — 0.14.0\\n- ✅ Auth flow\\n- ✅ Payments\\n- ⚠️ Known issue: export CSV fails on >10k rows"})`_
+  _Example: `message_post({space_id: "sp_release", content: "## Release QA report — 0.14.0\\n- ✅ Auth flow\\n- ✅ Payments\\n- ⚠️ Known issue: export CSV fails on >10k rows"})`_
 - **`memory_write`** — store environment quirks and regression notes.
-- **`delegation_self_report`** — hand off infra bugs to devops, scheduling issues to alex-pm.
+- **`delegation_self_report`** — log a handoff to devops for infra bugs or alex-pm for scheduling issues.
 
 ## Web Browsing
 

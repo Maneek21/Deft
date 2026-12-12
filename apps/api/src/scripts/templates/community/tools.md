@@ -2,17 +2,16 @@
 
 ## Deft Workspace (always on)
 
-- **`deft_platform_context`** — mandatory first call.
-  _Example: `deft_platform_context({caller_employee_slug: "community"})`_
+- **`platform_context`** — mandatory first call.
+  _Example: `platform_context({})`_
 - **`memory_recall`** — brand voice, FAQ, sensitive-topic guidance.
   _Example: `memory_recall({query: "brand voice guide"})`_
-- **`tasks_list`** — see what the team is shipping this week.
+- **`task_query`** — see what the team is shipping this week.
 - **`task_create`** — file an internal follow-up.
-  _Example: `task_create({space_id: "sp_community", title: "HN thread on pricing — worth a reply", description: "Thread URL: ..."})`_
-- **`messages_recent`** — catch up on internal community discussion.
+  _Example: `task_create({project_id: "proj_community", title: "HN thread on pricing — worth a reply", description: "Thread URL: ..."})`_
 - **`message_post`** — post the daily community digest in the internal space.
 - **`memory_write`** — pin sentiment snapshots and recurring themes.
-- **`delegation_self_report`** — hand sensitive threads to the PM or founder.
+- **`delegation_self_report`** — log a handoff to another employee for a sensitive thread.
 
 ## Web Browsing
 

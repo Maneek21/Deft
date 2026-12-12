@@ -14,13 +14,14 @@
  *   7. alex-pm model == claude-sonnet-4-6
  *   8. on-call + cfo model == claude-opus-4-6
  *   9. community model == claude-haiku
- *  10. AGENTS.md contains `deft_platform_context` (platform_context rule)
+ *  10. AGENTS.md instructs the employee to call `platform_context`
  *  11. AGENTS.md contains `queued_for_approval` (approval rule)
  */
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { seedTemplates, TEMPLATE_META } from '../src/scripts/seed-templates.js';
+import { toolSchemas } from '../src/lib/mcp-tools/index.js';
 import { CAPABILITY_PACKS } from '../src/lib/capability-packs.js';
 
 const DATABASE_URL =
@@ -213,17 +214,29 @@ test('community uses claude-haiku', async () => {
   });
 });
 
-test('every AGENTS.md contains deft_platform_context instruction', async () => {
+test('first-party templates start with platform_context and use supported employee tools', async () => {
+  const supported = new Set(toolSchemas.map((tool) => tool.name));
   await withClient(async (c) => {
-    const res = await c.query<{ slug: string; agents_md: string }>(
-      `SELECT slug, agents_md FROM agent_employee_templates
+    const res = await c.query<{
+      slug: string;
+      default_tools: string[];
+      agents_md: string;
+      tools_md: string;
+      user_md_template: string;
+    }>(
+      `SELECT slug, default_tools, agents_md, tools_md, user_md_template FROM agent_employee_templates
        WHERE slug = ANY($1::text[])`,
       [EXPECTED_SLUGS],
     );
+    assert.equal(res.rows.length, EXPECTED_SLUGS.length);
     for (const row of res.rows) {
-      assert.ok(
-        row.agents_md.includes('deft_platform_context'),
-        `${row.slug}.agents_md must mention deft_platform_context`,
+      assert.match(row.agents_md, /call `platform_context\(/, row.slug);
+      assert.ok(row.default_tools.includes('platform_context'), row.slug);
+      assert.deepEqual(row.default_tools.filter((name) => !supported.has(name)), [], row.slug);
+      assert.doesNotMatch(
+        [row.agents_md, row.tools_md, row.user_md_template].join('\n'),
+        /\b(?:deft_platform_context|tasks_list|members_list|events_upcoming|calendar_list_events|wiki_write|messages_recent|reminder_create)\b/,
+        row.slug,
       );
     }
   });
