@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import createDOMPurify from 'dompurify';
 import { isExternalHttpHref, sanitizeHtml, sanitizeInlineStyle, type SanitizeWindowLike } from './sanitize';
-import { formatChatInline, linkifyChatTaskReferences } from './chat-links';
+import { decorateSpaceChatHtml, formatChatInline, linkifyChatTaskReferences } from './chat-links';
 import { escapeChatCode, splitChatMarkdownBlocks } from './chat-markdown-blocks';
 
 // ── A real DOM in Node ──────────────────────────────────────────────────
@@ -141,18 +141,17 @@ function renderChatMarkdown(text: string): string {
   return htmlParts.join('');
 }
 
-// Mirrors the HTML message branch of renderContent in components/space-chat.tsx.
-function decorateSpaceChatHtml(text: string): string {
-  return text
-    .replace(/&lt;@([^|]+)\|([^&]+)&gt;/g,
-      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>')
-    .replace(/<@([^|]+)\|([^>]+)>/g,
-      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>')
-    .replace(/#([A-Z]{2,6})-(\d+)/g,
-      '<a href="/tasks?task=$1-$2" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium" style="background:var(--accent-subtle);color:var(--accent);text-decoration:none">$1-$2</a>')
-    .replace(/@(here|all|channel)\b/g,
-      '<span style="background:rgba(234,179,8,0.2);color:var(--accent);font-weight:600;padding:1px 4px;border-radius:3px">@$1</span>');
-}
+test('chat preserves task IDs and broadcasts in links and code while decorating ordinary text', () => {
+  const html = '<p><a href="/docs/@here#OPS-1"><strong>@all #OPS-2</strong></a> '
+    + '<code>@here #OPS-3</code> @all #OPS-4</p><pre>@all #OPS-5</pre>';
+  const root = parse(sanitizeHtml(decorateSpaceChatHtml(html, win.document), win));
+  assert.equal(root.querySelector('a')?.getAttribute('href'), '/docs/@here#OPS-1');
+  assert.equal(root.querySelector('a')?.innerHTML, '<strong>@all #OPS-2</strong>');
+  assert.equal(root.querySelector('code')?.innerHTML, '@here #OPS-3');
+  assert.equal(root.querySelector('pre')?.innerHTML, '@all #OPS-5');
+  assert.equal(root.querySelector('p > span')?.textContent, '@all');
+  assert.equal(root.querySelector('a[href="/tasks?task=OPS-4"]')?.textContent, 'OPS-4');
+});
 
 // Mirrors the HTML message branch of renderContent in components/thread-panel.tsx.
 function decorateThreadHtml(text: string): string {
@@ -190,7 +189,7 @@ const unchangedCases: Array<[string, string]> = [
     '```\nconst ok = 1 < 2 && 3 > 2;\n```',
   ].join('\n\n'))],
   ['space chat mentions, task chips and broadcast mentions', decorateSpaceChatHtml(
-    '<p>Hi &lt;@u_1|Riley Chen&gt; and <@u_2|Sam>, see #ENG-42 and #OPS-7 before standup @here, @all and @channel.</p>',
+    '<p>Hi &lt;@u_1|Riley Chen&gt; and <@u_2|Sam>, see #ENG-42 and #OPS-7 before standup @here, @all and @channel.</p>', win.document,
   )],
   ['thread panel mentions', decorateThreadHtml('<p>Thanks &lt;@u_1|Riley Chen&gt; and <@u_2|Sam></p>')],
   ['inline chat formatting with task links', linkifyChatTaskReferences(formatChatInline(
@@ -244,7 +243,7 @@ test('in-app links keep same-tab navigation', () => {
     '<a target="_blank" rel="noopener">no href</a>',
     '<a href="/people/u_1" data-mention-id="u_1" data-type="mention" target="_blank">@Riley</a>',
   ];
-  const html = sanitizeHtml(cases.join('') + decorateSpaceChatHtml('<p>#ENG-42</p>'), win);
+  const html = sanitizeHtml(cases.join('') + decorateSpaceChatHtml('<p>#ENG-42</p>', win.document), win);
   const anchors = Array.from(parse(html).querySelectorAll('a')) as Element[];
   assert.equal(anchors.length, cases.length + 1);
   for (const anchor of anchors) {

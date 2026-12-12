@@ -27,3 +27,46 @@ export function linkifyChatTaskReferences(html: string): string {
   return html.split(/(<a\b[^>]*>[\s\S]*?<\/a>|<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>|<[^>]+>)/gi)
     .map((part) => part.startsWith('<') ? part : part.replace(/\b([A-Z]{2,6})-(\d+)\b/g, '<a href="/tasks?task=$1-$2" style="color:var(--primary);font-family:var(--font-mono)">$1-$2</a>')).join('');
 }
+
+export function decorateSpaceChatHtml(text: string, doc = typeof document === 'undefined' ? undefined : document): string {
+  if (!doc) return '';
+  // Process mentions within HTML: replace <@id|name> with styled spans
+  const processed = text.replace(
+    /&lt;@([^|]+)\|([^&]+)&gt;/g,
+    '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>'
+  ).replace(
+    /<@([^|]+)\|([^>]+)>/g,
+    '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>'
+  );
+  // Work in an inert document. The caller sanitizes the result before display.
+  const inert = doc.implementation.createHTMLDocument('');
+  inert.body.innerHTML = processed;
+  const walker = inert.createTreeWalker(inert.body, 4 /* SHOW_TEXT */);
+  const nodes: Node[] = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    if (node.parentElement?.closest('a, code, pre')) continue;
+    const value = node.nodeValue ?? '';
+    const parts = inert.createDocumentFragment();
+    let offset = 0;
+    for (const match of value.matchAll(/#([A-Z]{2,6}-\d+)|@(here|all|channel)\b/g)) {
+      parts.appendChild(inert.createTextNode(value.slice(offset, match.index)));
+      const task = match[1];
+      const chip = inert.createElement(task ? 'a' : 'span');
+      if (task) {
+        chip.setAttribute('href', '/tasks?task=' + task);
+        chip.className = 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium';
+        chip.setAttribute('style', 'background:var(--accent-subtle);color:var(--accent);text-decoration:none');
+      } else {
+        chip.setAttribute('style', 'background:rgba(234,179,8,0.2);color:var(--accent);font-weight:600;padding:1px 4px;border-radius:3px');
+      }
+      chip.textContent = task ?? match[0];
+      parts.appendChild(chip);
+      offset = match.index! + match[0].length;
+    }
+    if (!offset) continue;
+    parts.appendChild(inert.createTextNode(value.slice(offset)));
+    node.parentNode?.replaceChild(parts, node);
+  }
+  return inert.body.innerHTML;
+}
