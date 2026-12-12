@@ -6,7 +6,9 @@
 //                                                  the same answer whether or
 //                                                  not anything was stored;
 //                                                  403 CANNOT_HOLD_ACCESS,
-//                                                  409 ALREADY_HAS_ACCESS
+//                                                  409 ALREADY_HAS_ACCESS,
+//                                                  429 RATE_LIMITED after too
+//                                                  many tries in a minute
 //   GET                                            the pending requests (edit)
 //   POST   /:requestId/grant { role: 'view' | 'edit' }   200 { status: 'granted' };
 //                                                  400 ROLE_TOO_HIGH for full,
@@ -25,8 +27,15 @@ import {
 } from '../lib/document-access-requests.js';
 import { DocumentRefusal } from '../lib/documents.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
+import { accessRequestLimiter } from '../middleware/rate-limit.js';
 
 export const documentAccessRequestRoutes = new Hono();
+
+/**
+ * The least time a 202 takes. A document that exists costs a few more queries
+ * than one that doesn't; waiting out the rest keeps the two answers alike.
+ */
+export const ACCESS_REQUEST_ANSWER_MS = 250;
 
 const askSchema = z.object({ role: z.enum(['view', 'edit']).optional() }).strict();
 // `full` passes the schema so the library answers ROLE_TOO_HIGH after the access check.
@@ -46,7 +55,8 @@ function failed(c: Context, error: unknown, what: string) {
 /** The document id from the mount path. */
 const documentIdOf = (c: Context) => c.req.param('id') ?? '';
 
-documentAccessRequestRoutes.post('/', async (c) => {
+documentAccessRequestRoutes.post('/', accessRequestLimiter, async (c) => {
+  const answerAt = performance.now() + ACCESS_REQUEST_ANSWER_MS;
   try {
     const user = c.get('user');
     const parsed = askSchema.safeParse(await jsonBody(c));
@@ -54,6 +64,7 @@ documentAccessRequestRoutes.post('/', async (c) => {
     const answer = await requestDocumentAccess({
       orgId: user.org_id, userId: user.id, documentId: documentIdOf(c), role: parsed.data.role ?? 'view',
     });
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, answerAt - performance.now())));
     return c.json(answer, 202);
   } catch (error) {
     return failed(c, error, 'ask for access');
