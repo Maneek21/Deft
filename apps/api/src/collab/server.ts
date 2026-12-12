@@ -82,7 +82,8 @@
 // Stores (collab/persistence.ts). Hocuspocus stores 2 s after the last change
 // and at least every 10 s while changes keep coming: every store writes the
 // live state and bumps the revision; derived copies (content_json,
-// content_text, search_vector) are written at most once a minute, and when
+// content_text, search_vector) are written on the next save for a new person
+// mention, otherwise at most once a minute, and when
 // the minute ends with a change still underived (a derive timer is kept
 // armed for that moment, and follows it when a write moves it), on unload
 // and at shutdown. A document loaded with derived copies behind its live
@@ -179,6 +180,7 @@ import {
   WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DerivedContent, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
 import { withinSheetCellCap } from './format-adapter.js';
+import { deriveDue, markDerived, trackLiveChange, type DeriveSchedule } from './derive-schedule.js';
 import { boundFor, chargeFor, SizeAccount } from './size-account.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -300,7 +302,7 @@ type Admission = {
   heldBack: readonly [Uint8Array | null, Uint8Array | null];
 };
 
-type DocSlot = {
+type DocSlot = DeriveSchedule & {
   documentId: string;
   name: string;
   orgId: string | null;
@@ -322,12 +324,7 @@ type DocSlot = {
    */
   size: SizeAccount;
   revision: number;
-  changeCounter: number;
   stateDirty: boolean;
-  derivedDirty: boolean;
-  /** changeCounter at a derive that failed (content outside the schema): not retried until it moves, except by a final store. */
-  deriveFailedAt: number | null;
-  lastDerivedAt: number;
   lastDerivedJson: JSONContent | null;
   lastDerivedSnapshot: SheetSnapshotV1 | null;
   editors: Map<string, number>;
@@ -921,12 +918,12 @@ function createCollabServer(): CollabServer {
    * a change is charged when it is admitted (checkSize, a write's
    * reservation), because Yjs fires no event for structs it holds back.
    */
-  function trackUpdate(slot: DocSlot, origin: unknown): void {
+  function trackUpdate(slot: DocSlot, origin: unknown, transaction: Y.Transaction): void {
     // Server-made changes (block ids, the size warning, writes) are stored by whoever made them.
     if (isOwnOrigin(origin)) return;
-    slot.changeCounter += 1;
+    trackLiveChange(slot, transaction, slot.kind !== 'spreadsheet' && process.env.DEFT_NATIVE_MENTIONS_ENABLED === 'true'
+      ? transaction.doc.getXmlFragment(DOCUMENT_FRAGMENT) : null);
     slot.stateDirty = true;
-    slot.derivedDirty = true;
     const key = socketKeyOfOrigin(origin);
     const entry = key ? sockets.get(key) : undefined;
     if (entry?.ctx) {
@@ -1041,17 +1038,15 @@ function createCollabServer(): CollabServer {
    * retry. Never throws.
    */
   async function storeLocked(slot: DocSlot, document: Y.Doc, mode: StoreMode): Promise<StoreOutcome> {
-    const windowPassed = Date.now() - slot.lastDerivedAt >= collabTestSeams.derivedEveryMs;
-    // A derive that failed for this content isn't tried again until it changes.
-    const deriveDue = slot.derivedDirty && slot.deriveFailedAt !== slot.changeCounter && (mode !== 'auto' || windowPassed);
-    if (!slot.stateDirty && !deriveDue) {
+    const due = deriveDue(slot, mode === 'auto', collabTestSeams.derivedEveryMs);
+    if (!slot.stateDirty && !due) {
       if (mode !== 'final' || !slot.derivedDirty) return 'ok';
       testState.underivedFinals += 1;
       return 'underived';
     }
     const counter = slot.changeCounter;
     let derived: DerivedContent | null = null;
-    if (deriveDue) {
+    if (due) {
       try {
         derived = deriveContentForKind(document, slot.kind);
       } catch {
@@ -1135,8 +1130,7 @@ function createCollabServer(): CollabServer {
       const previousSheetSnapshot = slot.lastDerivedSnapshot ?? derived.sheet?.snapshot ?? null;
       slot.lastDerivedJson = derived.json;
       if (derived.sheet) slot.lastDerivedSnapshot = derived.sheet.snapshot;
-      slot.lastDerivedAt = Date.now();
-      if (slot.changeCounter === counter) slot.derivedDirty = false;
+      markDerived(slot, counter);
       const recorded = queueListeners(slot.documentId, {
         orgId: slot.orgId!, documentId: slot.documentId, kind: slot.kind,
         previousSheetSnapshot, sheetSnapshot: derived.sheet?.snapshot ?? null,
@@ -1350,7 +1344,7 @@ function createCollabServer(): CollabServer {
       Object.assign(slot, {
         orgId, kind: 'document' as DocumentKind, unloading: false, size: new SizeAccount(0), changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
         lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], lastEdit: null, estimateBytes: provisionalEstimate(),
-        retryAttempt: 0,
+        retryAttempt: 0, pendingMentionAt: undefined,
       });
       let finish!: () => void;
       slot.loading = new Promise<void>((resolve) => { finish = resolve; });
@@ -1376,7 +1370,7 @@ function createCollabServer(): CollabServer {
           lastDerivedJson: row.json, lastDerivedSnapshot: row.sheetSnapshot, derivedDirty,
           size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty, row.kind)),
         });
-        document.on('update', (_update: Uint8Array, origin: unknown) => trackUpdate(slot, origin));
+        document.on('update', (_update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => trackUpdate(slot, origin, transaction));
         document.on('afterTransaction', (transaction: Y.Transaction) => trackBlocks(slot, transaction));
         if (row.kind !== 'spreadsheet') document.on('afterTransaction', (transaction: Y.Transaction) => stripFileImageSourcesAfter(document, transaction));
       } catch {
@@ -1737,10 +1731,9 @@ function createCollabServer(): CollabServer {
           slot.revision = written.revision;
           slot.lastDerivedJson = written.derived.json;
           if (written.derived.sheet) slot.lastDerivedSnapshot = written.derived.sheet.snapshot;
-          slot.lastDerivedAt = Date.now();
+          markDerived(slot, counter);
           if (slot.changeCounter === counter) {
             slot.stateDirty = false;
-            slot.derivedDirty = false;
             slot.estimateBytes = written.state.byteLength * heapFactorFor(slot.kind);
           }
           const handed = {
@@ -2105,7 +2098,7 @@ export async function readCurrentDocument(documentId: string, orgId: string,
 /**
  * Who changed which block of a document loaded in this process and isn't
  * recorded yet, by block id, with when (VID-Q2): live edits are recorded in
- * document_block_authors only by a derived store's listeners (at most once a
+ * document_block_authors only by a derived store's listeners (normally once a
  * minute), so GET /:id/authors lays these over the recorded ones. A store's
  * credits count until its listeners have recorded them, so none is ever in
  * neither place, and each is newer than what is recorded. Null when the document
