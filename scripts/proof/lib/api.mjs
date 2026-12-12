@@ -48,7 +48,8 @@ export class Session {
       await new Promise((ok) => setTimeout(ok, Number.isFinite(after) && after > 0 ? Math.min(after, 30) * 1000 : 2000 * (i + 1)));
       r = await this.raw(method, path, { body, ...opts });
     }
-    if (r.status === 401 && this.refresh && !opts.token) {
+    // Only a call made with the session itself: a refused sign-in step is not mended by a refresh, which may be waiting for it.
+    if (r.status === 401 && this.refresh && opts.token === undefined) {
       await this.refreshSession();
       r = await this.raw(method, path, { body, ...opts });
     }
@@ -105,7 +106,14 @@ export class Session {
     const code = last && Date.now() - last < 31_000 ? await nextWindowCode(this.otp) : await freshCode(this.otp);
     this.lastCodeAt = Date.now();
     LAST_CODE_AT.set(this.person.email, this.lastCodeAt);
-    const verified = await this.req('POST', '/api/auth/two-step/verify', { challenge_token: twoStep.token, code }, { token: null });
+    const verify = (c) => this.req('POST', '/api/auth/two-step/verify', { challenge_token: twoStep.token, code: c }, { token: null });
+    // An earlier process may have used this window's code: try once more with the next one.
+    const verified = await verify(code).catch(async (e) => {
+      if (![400, 401, 403].includes(e.status)) throw e;
+      const next = await nextWindowCode(this.otp);
+      LAST_CODE_AT.set(this.person.email, Date.now());
+      return verify(next);
+    });
     if (verified.two_step) return this.answer(verified.two_step);
     if (!this.takeIssued(verified)) throw new Error(`two-step verify gave no session for ${this.person.email}`);
   }

@@ -185,7 +185,7 @@ export const scenes = {
       await jonah.post(`/api/messages/${state.ids.spaces.launch}`, { content: `<p>${said}</p>` });
       if (!JSON.stringify(await jonah.get(`/api/messages/${state.ids.spaces.launch}?limit=20`)).includes(said)) throw new Error('the message is not in the channel');
     });
-    const inbox = (who) => api(state, base, who).get('/api/inbox?limit=100').then((j) => JSON.stringify(j).split('File storage is full').length - 1);
+    const inbox = (who) => api(state, base, who).get('/api/inbox?kind=system&limit=100').then((j) => JSON.stringify(j).split('File storage is full').length - 1);
     await rec.prove(ids, 'the notice reaches the owner and the admin, not a member or a guest', async () => {
       await until(() => inbox('nadia'), (n) => n > 0, { tries: 10, waitMs: 3000, what: 'the notice' });
       const counts = {};
@@ -195,6 +195,7 @@ export const scenes = {
     });
     await everyLook({ rec, browser, base, state, who: 'nadia', name: 'owner-notice', ids, caption: 'The owner\'s notice' }, async (page) => {
       await page.goto('/inbox');
+      await page.getByRole('tab', { name: /Updates/ }).click();
       await shows(page, 'File storage is full');
     });
   },
