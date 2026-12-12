@@ -53,7 +53,7 @@ const create = (trust: TrustLevel, projectId?: string) => taskCreate(
 );
 
 /** What Defty posts in a new direct chat, with its AI answering as given. */
-async function deftyAnswer(content: string, ai: { text?: string; draft?: unknown; userId?: string } = {}): Promise<{ content: string; metadata: any }> {
+async function deftyAnswer(content: string, ai: { text?: string; draft?: unknown; userId?: string; executedActions?: unknown[] } = {}): Promise<{ content: string; metadata: any }> {
   const userId = ai.userId ?? ownerId;
   const dmId = randomUUID();
   const messageId = randomUUID();
@@ -69,7 +69,7 @@ async function deftyAnswer(content: string, ai: { text?: string; draft?: unknown
       io: null,
       compileDraft: async () => (ai.draft ?? null) as any,
       runQuery: async () => ({
-        text, pendingActions: [], executedActions: [], assistantBlocks: [{ type: 'text', text }],
+        text, pendingActions: [], executedActions: ai.executedActions ?? [], assistantBlocks: [{ type: 'text', text }],
         citations: [], model: 'test-model', tokensIn: 1, tokensOut: 1, withheld: false,
         metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 1 },
       }) as any,
@@ -91,9 +91,10 @@ const draft = (parts: { actions?: Drafted[]; pendingActions?: Drafted[]; clarifi
 async function approvedPlan(userId: string): Promise<string> {
   const planId = randomUUID();
   // One step that nothing depends on: it would run at once, without a card.
+  // Its conversation is not part of this test, so it is marked as made through the API.
   const steps = [{ id: 'order', tool: 'create_task', description: 'Order the new badges', status: 'pending', params: { title: 'Order the new badges', project_name: 'Operations' } }];
   await client.query(
-    `INSERT INTO agent_plans (id, org_id, user_id, title, steps, status, context) VALUES ($1,$2,$3,'Badges',$4::jsonb,'approved','{}'::jsonb)`,
+    `INSERT INTO agent_plans (id, org_id, user_id, title, steps, status, context) VALUES ($1,$2,$3,'Badges',$4::jsonb,'approved','{"created_via":"api"}'::jsonb)`,
     [planId, orgId, userId, JSON.stringify(steps)],
   );
   return planId;
@@ -184,6 +185,24 @@ test('"a task for this" gets the same answer as any other request for a task', s
   // "this" makes it a task from the discussion, which takes another way through the reply.
   const reply = await deftyAnswer('Create a task for this: order the new badges');
   assert.equal(reply.content, NO_PROJECT);
+});
+
+test('"for this task" keeps what Defty did or answered, when it asked nothing', skip, async () => {
+  const checklist = 'Checklist for the task: write the text, pick a picture, send it.';
+  assert.equal((await deftyAnswer('Make a checklist for this task: launch the newsletter', { text: checklist })).content, checklist);
+  const planned = 'I drafted a plan for this task. Shall I start?';
+  assert.equal((await deftyAnswer('Create a plan for this task: launch the newsletter', {
+    text: planned, executedActions: [{ actionId: null, action: 'create_plan', params: {}, success: true, result: {}, readOnly: true }],
+  })).content, planned);
+});
+
+test('a file import says what is wrong with the file', skip, async () => {
+  const problem = "Project 'Launch' has conflicting prefixes";
+  const imported = draft({ clarification: problem });
+  const reply = await deftyAnswer('Create the projects from the task spreadsheet', {
+    draft: { ...imported, metrics: { ...imported.metrics, model: 'deterministic:workspace-plan-import' } },
+  });
+  assert.equal(reply.content, problem);
 });
 
 test('a note from drafting does not turn the answer into a request for more detail', skip, async () => {
