@@ -10,7 +10,7 @@ import { emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
-import { peopleViewer } from '../lib/people-visibility.js';
+import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
@@ -778,7 +778,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
           org_id: user.org_id,
           user_id: task!.assignee_id,
           type: 'task_assigned',
-          title: `${creatorUser?.name || 'Someone'} assigned you ${taskId_str}`,
+          title: `${await noticeSenderName(user.org_id, { id: user.id, name: creatorUser?.name }, task!.assignee_id)} assigned you ${taskId_str}`,
           body: task!.title,
           link: `/tasks?task=${taskId_str}`,
           metadata: { task_id: task!.id },

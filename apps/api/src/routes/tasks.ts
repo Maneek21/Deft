@@ -19,7 +19,7 @@ import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '..
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
 import { taskKeyMatch } from '../lib/task-key.js';
-import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -290,7 +290,7 @@ async function dispatchMentionNotifications(params: {
         org_id: orgId,
         user_id: userId,
         type: 'mention',
-        title: `${authorName || 'Someone'} mentioned you ${surface === 'comment' ? 'in a comment on' : 'in'} ${taskRef}`,
+        title: `${await noticeSenderName(orgId, { id: authorId, name: authorName }, userId)} mentioned you ${surface === 'comment' ? 'in a comment on' : 'in'} ${taskRef}`,
         body: snippet,
         link,
         metadata: { task_id: taskId, surface },
@@ -1495,7 +1495,7 @@ taskRoutes.post('/:id/comments', async (c) => {
           org_id: user.org_id,
           user_id: commentedTask.assignee_id,
           type: 'task_updated',
-          title: `${userData?.name || 'Someone'} commented on ${taskId_str}`,
+          title: `${await noticeSenderName(user.org_id, { id: user.id, name: userData?.name }, commentedTask.assignee_id)} commented on ${taskId_str}`,
           body: parsed.data.content.slice(0, 200),
           link: `/tasks?task=${taskId_str}`,
           metadata: { task_id: taskId },
@@ -1900,7 +1900,7 @@ async function createTaskForProject(
         org_id: orgId,
         user_id: task!.assignee_id,
         type: 'task_assigned',
-        title: `${creatorUser?.name || 'Someone'} assigned you ${taskId_str}`,
+        title: `${await noticeSenderName(orgId, { id: userId, name: creatorUser?.name }, task!.assignee_id)} assigned you ${taskId_str}`,
         body: task!.title,
         link: `/tasks?task=${taskId_str}`,
         metadata: { task_id: task!.id },
@@ -2450,7 +2450,7 @@ taskRoutes.patch('/:id', async (c) => {
             org_id: user.org_id,
             user_id: newAssignee,
             type: 'task_assigned',
-            title: `${assignerUser?.name || 'Someone'} assigned you ${taskId_str}`,
+            title: `${await noticeSenderName(user.org_id, { id: user.id, name: assignerUser?.name }, newAssignee)} assigned you ${taskId_str}`,
             body: updatedTask!.title,
             link: `/tasks?task=${taskId_str}`,
             metadata: { task_id: updatedTask!.id },
@@ -2484,7 +2484,7 @@ taskRoutes.patch('/:id', async (c) => {
             org_id: user.org_id,
             user_id: assignee,
             type: 'task_updated',
-            title: `${changerUser?.name || 'Someone'} moved ${taskId_str} to ${statusLabel}`,
+            title: `${await noticeSenderName(user.org_id, { id: user.id, name: changerUser?.name }, assignee)} moved ${taskId_str} to ${statusLabel}`,
             body: updatedTask!.title,
             link: `/tasks?task=${taskId_str}`,
             metadata: { task_id: updatedTask!.id },

@@ -24,7 +24,7 @@ import { upsertAttentionItem } from './attention.js';
 import { markDeliveredMentionSeenIfRead } from './chat-mention-seen.js';
 import { storedMessagePreview } from './preview-cut.js';
 import { nativeSourceAccessSql, nativeTaskAccessSql, nativeDeliveryAccessSql } from './native-mention-visibility.js';
-import { canSeePerson, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
+import { canSeePerson, noticeSenderName, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
 
 const canonicalDeftySql = sql`(ae.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND ae.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} AND ae.is_byoa = false)`;
 
@@ -758,8 +758,7 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
       // Owner review (b): the author is named only to a recipient who can see them now (the people rule from the
       // recipient's side: a guest sees only the people they share a chat with). Anyone else reads "A collaborator",
       // as B4's share rows do; the notice carries no id of the author either. Decided here, at delivery.
-      const named = canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.recipient_user_id, tx), tx), pending.actor_user_id);
-      const who = named ? (actor?.name ?? 'Someone') : 'A collaborator';
+      const who = await noticeSenderName(orgId, { id: pending.actor_user_id, name: actor?.name }, pending.recipient_user_id, tx);
       return { pending, source, current, title: `${mentionedBy(who)} in ${current.label || 'Untitled'}`, agent: false };
     }
     // The title says who and where (168 M1): "Jordan mentioned you in #Launch room", "… in a direct message",
@@ -768,8 +767,7 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
     // checks that again on every read (nativeDeliveryAccessSql). The author is named only to a recipient who can
     // see them (the people rule from the recipient's side, as for a document above); anyone else reads
     // "A collaborator".
-    const named = canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.recipient_user_id, tx), tx), pending.actor_user_id);
-    const who = named ? (actor?.name?.trim() || 'Someone') : 'A collaborator';
+    const who = await noticeSenderName(orgId, { id: pending.actor_user_id, name: actor?.name }, pending.recipient_user_id, tx);
     const title = `${mentionedBy(who)} in ${await mentionPlace(tx, orgId, source)}`;
     if (recipient.kind !== 'agent') {
       // A tag always arrives unless the person can't see it: Do Not Disturb holds only its browser alert
