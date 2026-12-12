@@ -17,7 +17,9 @@ export function plainMentionMarkers(content: string): string {
  *
  * Each notice left an event naming its message on the item it belongs to
  * (attention.ts), so they are found from the room's people and the few keys
- * such an item can have, not by reading everyone's notifications.
+ * such an item can have, not by reading everyone's notifications. A notice
+ * whose item is still to be made (its job is queued) is found from that job,
+ * which reads the notice's words when it runs.
  */
 export async function refreshMessageNoticeText(tx: CoreDatabaseTransaction, message: {
   id: string; orgId: string; spaceId: string; parentId: string | null; content: string; mentionedUserIds: readonly string[];
@@ -34,7 +36,14 @@ export async function refreshMessageNoticeText(tx: CoreDatabaseTransaction, mess
       AND ae.source_event_id LIKE 'notification:%'
     JOIN notifications n ON n.id = substring(ae.source_event_id from 14) AND n.org_id = ai.org_id AND n.user_id = ai.user_id
       AND n.type IN ('mention', 'message')
-    WHERE sm.space_id = ${message.spaceId}`);
+    WHERE sm.space_id = ${message.spaceId}
+    UNION
+    SELECT n.id, n.user_id, n.metadata->>'message_id' AS message_id
+    FROM job_queue jq
+    CROSS JOIN LATERAL jsonb_array_elements_text(jq.data->'notificationIds') AS waiting(id)
+    JOIN notifications n ON n.id = waiting.id AND n.org_id = jq.org_id AND n.type IN ('mention', 'message')
+    WHERE jq.org_id = ${message.orgId} AND jq.name = 'notification-attention-sync' AND jq.status IN ('pending', 'running')
+      AND position(${`message=${message.id}`} in n.link) > 0`);
   const tagged = new Set(message.mentionedUserIds);
   // An ordinary mention names its message only in its link.
   const ids = ((told.rows ?? []) as Array<{ id: string; user_id: string; message_id: string | null }>)

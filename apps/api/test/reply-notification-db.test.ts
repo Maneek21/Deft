@@ -27,6 +27,8 @@ import { closeDb, db } from '../src/lib/db.js';
 import { syncNotificationToAttention, upsertAttentionItem, filterVisibleAttentionItems } from '../src/lib/attention.js';
 import { setupSocket } from '../src/socket.js';
 import { humanAttentionList, humanAttentionAcknowledge, humanAttentionSnooze, humanAttentionResolve, humanInboxList, humanInboxMarkRead, humanMessagePost, humanSendMessage, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { handleNotificationAttentionSync } from '../src/workers/handlers/notification-attention-sync.js';
+import { prepareDocumentSend } from '../src/lib/document-send.js';
 import { handleBlockedAlert } from '../src/workers/handlers/blocked-alert.js';
 import * as notificationDelivery from '../src/lib/notification-delivery.js';
 const { emitVisibleNotification } = notificationDelivery;
@@ -203,7 +205,23 @@ test('a reply to a reply, from the web or an assistant, is stored under the thre
   const thread = await call(ids.alice, 'GET', `/api/messages/${root}/thread`);
   assert.equal(thread.status, 200, thread.text);
   for (const id of [reply, ...Object.values(posted)]) assert.ok(thread.text.includes(id), thread.text);
+  // A document an assistant sends to a thread named by one of its replies, or in answer to one.
+  const draft = { filename: 'plan.md', mime_type: 'text/markdown', content: '# Plan', caption: 'The plan', source_message_id: reply };
+  for (const target of [{ target: { thread_id: reply } }, {}]) {
+    const prepared = await prepareDocumentSend({ input: { ...draft, ...target }, orgId, actorUserId: ids.bob });
+    assert.equal(prepared.parent_id, root);
+    assert.equal(prepared.thread_id, 'target' in target ? reply : undefined);
+  }
 });
+
+/** Room and thread notices reach the Inbox through a queued job; run those waiting, as the worker does. */
+async function runInboxJobs() {
+  const { rows } = await client!.query(`SELECT id, data FROM job_queue WHERE org_id=$1 AND name='notification-attention-sync' AND status='pending' ORDER BY run_at, id`, [orgId]);
+  for (const job of rows) {
+    await handleNotificationAttentionSync({ id: job.id, name: 'notification-attention-sync', attempts: 0, data: job.data } as any);
+    await client!.query(`UPDATE job_queue SET status='completed' WHERE id=$1`, [job.id]);
+  }
+}
 
 /** Every notice `message` made, by recipient, its body read the way the Inbox reads it (as HTML, once). */
 async function notices(message: string) {
@@ -233,6 +251,7 @@ test('every notice about a message shows what was typed, angle brackets included
       'a reply to your message': await post(ids.bob, S.room, html(text), alicesRoot),
       'a reply in a thread you are in': await post(ids.bob, S.room, html(text), root),
     };
+    await runInboxJobs();
     for (const [kind, message] of Object.entries(told)) {
       const seen = (await notices(message)).find((notice) => notice.to === ids.alice);
       const expected = kind !== 'a mention' ? shown : text === typed ? `@alice ${typed}` : `@alice ${'a'.repeat(192)}…`;
@@ -289,6 +308,12 @@ test('editing a message refreshes the notices made for it, and only those', asyn
   const root = await post(ids.alice, S.room, '<p>Where is lunch?</p>');
   const reply = await post(ids.bob, S.room, '<p>At the cafe</p>', root);
   const mention = await post(ids.bob, S.room, `<@${ids.alice}|alice> bring the old plan`);
+  await runInboxJobs();
+  // Edited at once, before its notice has reached the Inbox.
+  const quick = await post(ids.bob, S.room, '<p>Dinner at six</p>');
+  await edit(quick, '<p>Dinner at eight</p>');
+  await runInboxJobs();
+  assert.equal(await aliceSees(quick), 'Dinner at eight');
   const told = await count();
 
   await edit(room, '<p>Lunch at &lt;one&gt;</p>');
@@ -306,6 +331,7 @@ test('editing a message refreshes the notices made for it, and only those', asyn
 
   // The thread's one item has moved on to a later reply: editing the first leaves the item alone.
   const later = await post(ids.bob, S.room, '<p>Or the park</p>', root);
+  await runInboxJobs();
   await edit(reply, '<p>At the new bakery</p>');
   const item = await client!.query(`SELECT body FROM attention_items WHERE org_id=$1 AND user_id=$2 AND metadata->>'message_id'=$3`, [orgId, ids.alice, later]);
   assert.equal(htmlToText(item.rows[0]?.body ?? ''), 'Or the park');
