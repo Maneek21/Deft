@@ -312,6 +312,20 @@ test('a guest\'s plain "@name" tells only someone the guest can see', { skip }, 
 // ---------------------------------------------------------------------------
 // Who is named to a guest
 
+test('native task, comment and Knowledge tags hide a sender the guest cannot see', { skip }, async () => {
+  const taskId = await newTask();
+  const content = `Over to ${tag(galeId)}`;
+  await describe(f.ownerId, taskId, content);
+  const comment = await commentAs(f.ownerId, taskId, content);
+  const page = await send(f.ownerId, 'POST', '/api/wiki', { title: `Handover ${randomUUID()}`, type: 'procedure', content });
+  await settle();
+  for (const id of [taskId, comment.id, page.id]) {
+    const titles = await toldAbout(id, galeId);
+    assert.equal(titles.length, 1, id);
+    assert.match(titles[0]!, /^A collaborator mentioned you in /);
+  }
+});
+
 test("a task notice names its sender only to someone who can see them", { skip }, async () => {
   const taskId = await newTask({ assignee_id: galeId });
   // Jordan shares no chat with the guest; Sam does.
