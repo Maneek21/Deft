@@ -128,10 +128,26 @@ test('agent settings pages: an agent that is or was an admin is the owner’s to
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
     for (const viewer of ['admin', 'owner'] as const) {
-      // Fleet: Pause and Delete per agent.
-      const list = [employee('admin-agent', 'Admin Agent', true, viewer), employee('member-agent', 'Member Agent', false, viewer)];
+      // A safety stop has a recovery page. A degraded connection alone does not.
+      const list = [
+        { ...employee('admin-agent', 'Admin Agent', true, viewer), unhealthy: true },
+        { ...employee('member-agent', 'Member Agent', false, viewer), unhealthy: true },
+        { ...employee('degraded', 'Degraded Agent', false, viewer), channel_status: 'degraded' },
+      ];
       const fleetTab = await mount(browser, fleet, viewer, {}, (p) => (p === '/api/agent-employees' ? list : undefined));
       await fleetTab.getByText('Member Agent').first().waitFor();
+      for (const agent of list) {
+        const base = `/settings/agent-employees/${agent.id}`;
+        assert.equal(await fleetTab.locator(`a[href="${base}/developer"]`).count(), 1);
+        const recovery = fleetTab.getByRole('link', { name: `Recovery options for ${agent.name}` });
+        if (agent.unhealthy && agent.management.can_manage) {
+          assert.ok(await recovery.isVisible(), `${viewer}: recovery for ${agent.name}`);
+          assert.equal(await recovery.getAttribute('href'), `${base}/heartbeats`);
+        } else {
+          assert.equal(await fleetTab.locator(`a[href="${base}/heartbeats"]`).count(), 0);
+        }
+      }
+      assert.equal(await fleetTab.getByRole('button', { name: 'Mark healthy' }).count(), 0);
       const fleetControls = async (name: string) => ({
         pause: await fleetTab.getByRole('button', { name: `Pause ${name}` }).count() > 0,
         delete: await fleetTab.getByRole('button', { name: `Delete ${name}` }).count() > 0,
