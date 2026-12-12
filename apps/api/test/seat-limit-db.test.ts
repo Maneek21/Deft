@@ -357,7 +357,7 @@ test('frozen growth: no statement ever stored, and the control plane unreachable
   assert.equal((await getSeatStatus(orgId)).frozen_reason, 'not_fetched_since_start');
   const refused = await invite(`nostmt-${s}@test.local`);
   assert.equal(refused.body.code, 'SEAT_GROWTH_FROZEN');
-  assert.equal(fetchCalls, 1, 'the refusal tried one fetch');
+  assert.equal(fetchCalls, 2, 'the look tried one fetch, and so did the refusal');
   process.env.DEFT_CELL_ID = CELL;
 });
 
@@ -424,11 +424,14 @@ test('a look at the seats that cannot confirm the limit says so, and does not as
   assert.equal(fetchCalls, 2);
 });
 
-test('only a limit not confirmed since the start is fetched on a look; other causes answer as they are', async () => {
+test('an expired limit is fetched on a look too, spaced the same way; missing settings ask nobody', async () => {
   await hostedWithSeats(1000);
   fetchCalls = 0;
+  fetchFails = true;
   nowMs += 2 * 3600 * 1000; // past the statement's expiry
-  assert.equal((await getSeatStatus(orgId)).frozen_reason, 'expired');
+  for (let look = 0; look < 3; look += 1) assert.equal((await getSeatStatus(orgId)).frozen_reason, 'expired');
+  assert.equal(fetchCalls, 1);
+  fetchCalls = 0;
   process.env.DEFT_SEAT_STATEMENT_URL = '';
   _resetSeatProcessStateForTest();
   assert.equal((await getSeatStatus(orgId)).frozen_reason, 'not_configured');
