@@ -27,7 +27,7 @@ import {
 } from '../src/lib/seat-limit.js';
 
 const s = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-const CELL = `cell-blind-${s}`;
+const CELL = `cell-edges-${s}`;
 const orgId = crypto.randomUUID();
 const ownerId = crypto.randomUUID();
 const createdUserIds = new Set<string>([ownerId]);
@@ -112,7 +112,7 @@ before(async () => {
     await db.execute(sql.raw(readFileSync(resolve(import.meta.dirname, '../../../packages/db/upgrades/0.3.0-preview.144-seat-statements.sql'), 'utf8')));
   }
   await ensureTwoStepTables((process.env.DEFT_TEST_DATABASE_URL ?? process.env.DATABASE_URL)!);
-  await db.insert(orgs).values({ id: orgId, name: `Blind seats ${s}`, slug: `blind-seats-${s}` });
+  await db.insert(orgs).values({ id: orgId, name: `Edge seats ${s}`, slug: `edge-seats-${s}` });
   await db.insert(users).values({ id: ownerId, email: `owner-${s}@test.local`, name: 'Made-up owner' });
   await db.insert(orgMembers).values({ org_id: orgId, user_id: ownerId, role: 'owner' });
   const { memberRoutes } = await import('../src/routes/members.js');
@@ -145,6 +145,20 @@ after(async () => {
   await db.delete(orgMembers).where(eq(orgMembers.org_id, orgId));
   await db.delete(users).where(inArray(users.id, ids));
   await db.delete(orgs).where(eq(orgs.id, orgId));
+});
+
+test('back after a long stop: a stored statement that expired meanwhile is confirmed on the first look', async () => {
+  await restartedWithStored();
+  nowMs += 2 * 3600 * 1000; // past the stored statement's expiry; nothing fetched since the start
+  const status = await getSeatStatus(orgId);
+  assert.deepEqual([status.growth_frozen, status.frozen_reason, status.seat_limit, fetchCalls], [false, null, 1000, 1]);
+});
+
+test('back with another signing key: a stored statement that no longer verifies is replaced on the first look', async () => {
+  await restartedWithStored();
+  await db.update(seatStatements).set({ token: 'deft-seat-v1.signed-by-a-retired-key.x' }).where(eq(seatStatements.cell_id, CELL));
+  const status = await getSeatStatus(orgId);
+  assert.deepEqual([status.growth_frozen, status.frozen_reason, status.seat_limit, fetchCalls], [false, null, 1000, 1]);
 });
 
 test('a look during the fetch at start waits for that one and starts no other', async () => {
@@ -192,20 +206,34 @@ test('a statement that is refused, or no statement, leaves growth frozen and the
   }
 });
 
-test('a look and an invite share the spacing, and both work once the limit is confirmed', async () => {
+test('an invite gets its own try after a look that failed, and works when that one succeeds', async () => {
   controlPlane = unreachable;
   assert.equal((await getSeatStatus(orgId)).growth_frozen, true);
-  nowMs += 9_000;
-  assert.deepEqual(await invite('too-soon'), { status: 409, code: 'SEAT_GROWTH_FROZEN' });
-  assert.equal(fetchCalls, 1, 'the invite right after the look does not ask again');
   controlPlane = null;
   version += 1;
-  nowMs += 2_000;
-  const res = await app.request('/api/members/seats');
-  assert.equal(res.status, 200);
-  assert.equal((await res.json() as { growth_frozen: boolean }).growth_frozen, false);
-  assert.equal((await invite('in-time')).status, 201);
+  nowMs += 1_000;
+  assert.equal((await invite('right-after-a-look')).status, 201);
   assert.equal(fetchCalls, 2);
+});
+
+test('looks and invites that keep failing stay spaced: one try each, then nobody asks until the time is up', async () => {
+  controlPlane = unreachable;
+  assert.equal((await getSeatStatus(orgId)).growth_frozen, true);
+  nowMs += 1_000;
+  assert.deepEqual(await invite('first'), { status: 409, code: 'SEAT_GROWTH_FROZEN' });
+  assert.equal(fetchCalls, 2, 'the invite asked for itself');
+  nowMs += 1_000;
+  assert.deepEqual(await invite('second'), { status: 409, code: 'SEAT_GROWTH_FROZEN' });
+  assert.equal((await getSeatStatus(orgId)).growth_frozen, true);
+  assert.equal(fetchCalls, 2, 'another invite, or a look, right after does not');
+  nowMs += 8_500; // past the spacing for the look, not yet for the invite
+  assert.equal((await getSeatStatus(orgId)).growth_frozen, true);
+  assert.equal(fetchCalls, 2, 'a look also waits for the last invite');
+  controlPlane = null;
+  version += 1;
+  nowMs += 1_000;
+  assert.equal((await getSeatStatus(orgId)).growth_frozen, false);
+  assert.equal(fetchCalls, 3);
 });
 
 test('confirming on a look gives no seat away: a full workspace stays full', async () => {

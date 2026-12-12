@@ -7,8 +7,8 @@
  *
  * How the cell learns its limit: it fetches a signed `deft-seat-v1` statement
  * from the control plane with its own fetch token (at start, on a timer, when
- * adding a person is refused, and when someone looks at the seats before any
- * statement was accepted), checks it (lib/seat-statement.ts) and
+ * adding a person is refused, and when someone looks at the seats while the
+ * stored statement cannot be relied on), checks it (lib/seat-statement.ts) and
  * stores the newest in `seat_statements`. Nothing is pushed into the cell and
  * the cell reports nothing.
  *
@@ -51,7 +51,11 @@ const SEAT_LOCK_KEY = 'deft:seat-limit';
 const FETCH_TIMEOUT_MS = 5_000;
 const FETCH_MAX_BYTES = 8 * 1024;
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
-/** On-demand refreshes (after a refusal, or a first look) are coalesced and spaced at least this far apart. */
+/**
+ * On-demand refreshes are coalesced and spaced at least this far apart:
+ * invites from invites, and looks at the seats from both. A look that failed
+ * therefore never costs an invite its own try.
+ */
 const ON_DEMAND_MIN_INTERVAL_MS = 10_000;
 
 export type SeatFrozenReason =
@@ -99,14 +103,15 @@ export const seatTestHooks: { afterCount: (() => Promise<void>) | null } = { aft
 
 let acceptedSinceStart = false;
 let inFlight: Promise<SeatIntakeResult> | null = null;
-let lastOnDemandAt = 0;
+const lastOnDemandAt = { look: 0, invite: 0 };
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 /** Test-only: forget per-process state, as a restart would. */
 export function _resetSeatProcessStateForTest(): void {
   acceptedSinceStart = false;
   inFlight = null;
-  lastOnDemandAt = 0;
+  lastOnDemandAt.look = 0;
+  lastOnDemandAt.invite = 0;
 }
 
 /** Startup refuses a hosted cell without these (env.ts); checked again here, fail closed. */
@@ -170,6 +175,9 @@ export function buySeatsUrlFor(role: string | null | undefined): string | null {
   return parsed.ok ? parsed.url : null;
 }
 
+/** A fresh statement can end these. Missing settings cannot be fetched. */
+const REFRESHED_ON_A_LOOK: readonly (SeatFrozenReason | null)[] = ['not_fetched_since_start', 'expired', 'statement_invalid'];
+
 /** What the members page shows. */
 export async function getSeatStatus(orgId: string): Promise<SeatStatus> {
   const seatsInUse = await countSeatsInUse(db, orgId);
@@ -177,10 +185,11 @@ export async function getSeatStatus(orgId: string): Promise<SeatStatus> {
     return { hosted: false, seats_in_use: seatsInUse, seat_limit: null, growth_frozen: false, frozen_reason: null };
   }
   let policy = await readPolicy(db);
-  // The fetch at start may have failed or not finished yet. Ask now rather
-  // than tell a new owner that adding people is paused.
-  if (policy.frozen === 'not_fetched_since_start' && !isPausedStart()) {
-    await refreshOnDemand();
+  // The fetch at start may have failed or not finished yet, or the workspace
+  // was stopped for longer than its stored statement lasts. Ask now rather
+  // than tell the owner that adding people is paused.
+  if (REFRESHED_ON_A_LOOK.includes(policy.frozen) && !isPausedStart()) {
+    await refreshOnDemand('look');
     policy = await readPolicy(db);
   }
   return {
@@ -348,12 +357,13 @@ export function refreshSeatStatement(): Promise<SeatIntakeResult> {
   return inFlight;
 }
 
-/** After a refusal for lack of seats, or a look at unconfirmed seats: refresh, at most once per short interval. */
-async function refreshOnDemand(): Promise<boolean> {
+/** After a refusal for lack of seats, or a look at seats that cannot be confirmed: refresh, at most once per short interval each. */
+async function refreshOnDemand(by: 'look' | 'invite'): Promise<boolean> {
   if (inFlight) return (await inFlight).ok;
   const now = seatFetchDeps.now();
-  if (now - lastOnDemandAt < ON_DEMAND_MIN_INTERVAL_MS) return false;
-  lastOnDemandAt = now;
+  const last = by === 'invite' ? lastOnDemandAt.invite : Math.max(lastOnDemandAt.look, lastOnDemandAt.invite);
+  if (now - last < ON_DEMAND_MIN_INTERVAL_MS) return false;
+  lastOnDemandAt[by] = now;
   return (await refreshSeatStatement()).ok;
 }
 
@@ -368,7 +378,7 @@ export async function withSeatRetry<T>(
 ): Promise<T> {
   const first = await attempt();
   if (!isHostedMode() || !refusal(first)) return first;
-  if (!(await refreshOnDemand())) return first;
+  if (!(await refreshOnDemand('invite'))) return first;
   return attempt();
 }
 
