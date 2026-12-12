@@ -149,7 +149,7 @@ type Options = {
 };
 
 /** What each tab printed: logged when the viewer ends unexpectedly, so a CI failure says why. */
-const tabDiagnostics = new WeakMap<object, { console: string[]; pageErrors: string[] }>();
+const tabDiagnostics = new WeakMap<object, { console: string[]; pageErrors: string[]; timeline: string[] }>();
 
 /** Opens /f/file1 for a PDF and returns the tab and what it asked for. */
 async function openPdf(options: Options) {
@@ -158,6 +158,16 @@ async function openPdf(options: Options) {
   const csp = pagePolicy();
   const b = await browser();
   const context = await b.newContext({ viewport: options.viewport ?? { width: 1100, height: 900 } });
+  if (process.env.PDF_LOOP) await context.addInitScript(`(() => {
+    const log = window.__log = []; const start = Date.now(); window.__ticks = 0;
+    setInterval(() => { window.__ticks += 1; }, 100);
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function (m, ...rest) { try { log.push((Date.now() - start) + ' port>' + (m && m.t) + ' ' + (m && (m.id ?? m.n ?? m.code ?? '')) + (m && m.name ? ' ' + m.name : '')); } catch {} return post.call(this, m, ...rest); };
+    window.addEventListener('message', (e) => { log.push((Date.now() - start) + ' window<' + (e.data && e.data.t)); });
+    const f = window.fetch;
+    if (window.top === window) window.fetch = function (u, ...rest) { const n = String(u && u.url || u); log.push((Date.now() - start) + ' fetch ' + n); const p = f.call(this, u, ...rest);
+      p.then((r) => { log.push((Date.now() - start) + ' fetched ' + r.status + ' ' + n); r.clone().arrayBuffer().then((b) => log.push((Date.now() - start) + ' body ' + b.byteLength + ' ' + n), (e) => log.push('body failed ' + e + n)); }, (e) => log.push((Date.now() - start) + ' fetch failed ' + e + ' ' + n)); return p; };
+  })();`);
   if (options.initScript) await context.addInitScript(options.initScript);
   // The page counts each viewer frame it makes (a string: tsx would wrap named functions).
   await context.addInitScript(`if (window.top === window) { window.__pdfFrames = 0; new MutationObserver((records) => {
@@ -173,7 +183,13 @@ async function openPdf(options: Options) {
   tab.on('dialog', (dialog: any) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
   tab.on('popup', (popup: any) => { popups.push(popup.url()); });
   tab.on('console', (message: any) => { if (message.type() === 'error') consoleErrors.push(message.text()); });
-  const diagnostics = { console: [] as string[], pageErrors: [] as string[] };
+  const diagnostics = { console: [] as string[], pageErrors: [] as string[], timeline: [] as string[] };
+  const t0 = Date.now();
+  const mark = (what: string, url = '') => { diagnostics.timeline.push(`${Date.now() - t0} ${what} ${url.replace(ORIGIN, '').slice(0, 90)}`); };
+  context.on('request', (r: any) => mark('request', r.url()));
+  context.on('response', (r: any) => mark('response', r.url()));
+  context.on('requestfinished', (r: any) => mark('finished', r.url()));
+  context.on('requestfailed', (r: any) => mark(`failed(${r.failure()?.errorText})`, r.url()));
   tabDiagnostics.set(tab, diagnostics);
   tab.on('console', (message: any) => { diagnostics.console.push(`${message.type()}: ${message.text()}`.slice(0, 300)); });
   tab.on('pageerror', (error: any) => { diagnostics.pageErrors.push(String(error?.message ?? error).slice(0, 300)); });
@@ -197,6 +213,7 @@ async function openPdf(options: Options) {
   await context.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
+    mark('routed', request.url());
     const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     // WebKit routes the frame's own blob: URLs (its worker's code) through here; Chromium and
     // Firefox do not. A blob: URL is the frame's own memory, not the network: aborting it made
@@ -268,7 +285,7 @@ async function settle(tab: any): Promise<'shown' | 'notice' | 'ended'> {
   if (first === 'ended') await logEnded(tab);
   if (first !== 'shown') return first;
   // A signal can follow the first paint: give the raw re-open time to come and go.
-  await tab.waitForTimeout(2500);
+  await tab.waitForTimeout(process.env.PDF_LOOP ? 300 : 2500);
   if (await tab.locator('[data-pdf-ended]').count()) { await logEnded(tab); return 'ended'; }
   if (await tab.locator('[data-pdf-notice="part-missing"]').count()) return 'notice';
   await tab.locator('[data-preview="pdf"]:not(:has([aria-busy="true"]))').waitFor();
@@ -349,7 +366,39 @@ async function runCase(c: CorpusCase) {
   }
 }
 
-for (const c of CORPUS) {
+if (process.env.PDF_LOOP) {
+  const within = <T,>(p: Promise<T>, ms: number): Promise<T | string> => Promise.race([p.catch((e) => `threw ${String(e).slice(0, 200)}`), new Promise<string>((r) => setTimeout(() => r(`no answer in ${ms} ms`), ms))]);
+  test('loop', { timeout: 3_000_000 }, async () => {
+    const picked = CORPUS.filter((c) => ['an image mask with broken Flate data', 'a broken small inline image', 'a JPEG photo', 'an image with an unknown filter'].includes(c.name));
+    const until = Date.now() + Number(process.env.PDF_LOOP) * 60_000;
+    let runs = 0; let stalls = 0;
+    while (Date.now() < until && stalls < 8) {
+      for (const c of picked) {
+        runs += 1;
+        const opened = await openPdf({ pdf: c.pdf(), raw: c.expect.raw });
+        try {
+          await settle(opened.tab);
+        } catch (error) {
+          stalls += 1;
+          console.log(`STALL run ${runs} ${c.name}: ${String(error)}`);
+          const d = tabDiagnostics.get(opened.tab)!;
+          console.log(`timeline: ${JSON.stringify(d.timeline)}`);
+          console.log(`console: ${JSON.stringify(d.console)} page errors: ${JSON.stringify(d.pageErrors)}`);
+          for (const f of opened.tab.frames()) {
+            const look = () => within(f.evaluate(() => JSON.stringify({ log: (window as any).__log, ticks: (window as any).__ticks, frames: (window as any).__pdfFrames, visible: document.visibilityState, html: document.body?.innerHTML.slice(0, 1500) })), 5000);
+            console.log(`frame ${f.url()}: ${await look()}`);
+            await new Promise((r) => setTimeout(r, 1000));
+            console.log(`frame ${f.url()} ticks after 1 s: ${await within(f.evaluate(() => (window as any).__ticks), 5000)}`);
+          }
+          console.log(`shown now: ${await within(opened.tab.locator('[data-preview="pdf"]:not(:has([aria-busy="true"]))').count(), 5000)}; notice now: ${await within(opened.tab.locator('[data-pdf-notice="part-missing"]').count(), 5000)}; ended now: ${await within(opened.tab.locator('[data-pdf-ended]').count(), 5000)}`);
+        } finally {
+          await within(opened.context.close(), 10_000);
+        }
+      }
+    }
+    console.log(`LOOP ${BROWSER}: ${runs} runs, ${stalls} stalls`);
+  });
+} else for (const c of CORPUS) {
   test(`${BROWSER}: corpus: ${c.name}`, { timeout: 90_000 }, async () => { await runCase(c); });
 }
 

@@ -1,0 +1,31 @@
+name: PDF viewer loop (diagnostics, never merged)
+on:
+  push:
+    branches: ['evidence/169-pdf-webkit-loop']
+permissions:
+  contents: read
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/web pdf-viewer:build
+      - run: pnpm exec playwright install --with-deps webkit
+      - name: Loop the cases
+        env:
+          PDF_CORPUS_BROWSER: webkit
+          PDF_LOOP: '28'
+        run: pnpm --filter @deft/web exec tsx --test --test-concurrency=1 --test-name-pattern '^loop$' src/lib/pdf-viewer-corpus.test.ts
