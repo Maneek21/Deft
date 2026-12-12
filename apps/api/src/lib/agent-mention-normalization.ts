@@ -4,7 +4,7 @@ export type AgentMentionIdentity = {
   slug: string;
 };
 import { stripNativeMentionAtoms } from '@deft/shared';
-import { BROADCAST_HANDLES } from './mentions.js';
+import { BROADCAST_HANDLES, isLeadingSignLabel } from './mentions.js';
 
 export type PlainAgentMentionResolution = {
   content: string;
@@ -21,6 +21,54 @@ function aliasesForAgent(agent: AgentMentionIdentity) {
   return Array.from(new Set(
     [agent.slug, agent.name].map((value) => value.trim().toLowerCase()).filter((value) => TOKEN.test(value) && !BROADCAST_HANDLES.includes(value)),
   ));
+}
+
+function splitNativeMentionSegments(content: string): string[] {
+  const starts = /<span\b|\[\[deft:(?:person|task|wiki_page):/gi;
+  const kinds = /data-deft-ref-kind/gi;
+  const closes = /<\/span>/gi;
+  const segments: string[] = [];
+  let cursor = 0;
+  let bracket = -1;
+  let kind = -1;
+  let close = -1;
+  let tokenBracket = -1;
+  // Candidate offsets only advance, so delimiter searches can reuse the next
+  // match even when an incomplete atom leaves more candidates in the segment.
+  for (let match = starts.exec(content); match; match = starts.exec(content)) {
+    const start = starts.lastIndex;
+    let end: number;
+    if (match[0][0] === '<') {
+      if (bracket < start) {
+        const next = content.indexOf('>', start);
+        bracket = next === -1 ? content.length : next;
+      }
+      if (bracket === content.length) continue;
+      if (kind < start) {
+        kinds.lastIndex = start;
+        kind = kinds.exec(content)?.index ?? content.length;
+      }
+      if (kind >= bracket) continue;
+      if (close <= bracket) {
+        closes.lastIndex = bracket + 1;
+        close = closes.exec(content)?.index ?? content.length;
+      }
+      if (close === content.length) continue;
+      end = close + '</span>'.length;
+    } else {
+      if (tokenBracket < start) {
+        const next = content.indexOf(']', start);
+        tokenBracket = next === -1 ? content.length : next;
+      }
+      if (tokenBracket === start || !content.startsWith(']]', tokenBracket)) continue;
+      end = tokenBracket + 2;
+    }
+    segments.push(content.slice(cursor, match.index), content.slice(match.index, end));
+    starts.lastIndex = end;
+    cursor = end;
+  }
+  segments.push(content.slice(cursor));
+  return segments;
 }
 
 /**
@@ -52,12 +100,12 @@ export function normalizePlainAgentMentions(
   }
 
   // Odd segments are native identity atoms and are never rewritten.
-  const segments = content.split(/(<span\b[^>]*data-deft-ref-kind[^>]*>[\s\S]*?<\/span>|\[\[deft:(?:person|task|wiki_page):[^\]]+\]\])/gi);
+  const segments = splitNativeMentionSegments(content);
   const resolvedUserIds = new Set<string>();
   const ambiguousAliases = new Set<string>();
   const normalized = segments.map((segment, index) => {
     if (index % 2 === 1 || stripNativeMentionAtoms(segment) === '') return segment;
-    return segment.replace(/(?<![a-z0-9_])@([a-z0-9_-]+)/gi, (match, token: string) => {
+    return segment.replace(/(?<![a-z0-9_])@([a-z0-9_-]+)/gi, (match, token: string, offset: number) => {
       const owners = ownersByAlias.get(token.toLowerCase());
       if (!owners) return match;
       if (owners.size !== 1) {
@@ -66,7 +114,11 @@ export function normalizePlainAgentMentions(
       }
       const agent = agentByUserId.get(Array.from(owners)[0]!)!;
       resolvedUserIds.add(agent.userId);
-      return `<@${agent.userId}|${agent.name}>`;
+      // Keep the exact handle as the label if the display name would look
+      // like an empty marker. The recipient is already known here.
+      const label = agent.name.startsWith('>') && !isLeadingSignLabel(agent.name, segment, offset + match.length)
+        ? token : agent.name;
+      return `<@${agent.userId}|${label}>`;
     });
   }).join('');
 
