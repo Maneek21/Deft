@@ -1232,17 +1232,23 @@ function hasApprovalQueuedClaim(text: string): boolean {
   return /\b(?:queued|ready|prepared|drafted|set up).{0,80}\b(?:approval|approve|card)\b/i.test(toPlainText(text));
 }
 
-/** A question about a new task (which project, which title) is pointless while the asker has no project for it. */
-async function noProjectForAskedTask(
+/**
+ * A question about a new task (which project, which title) is pointless while
+ * the asker has no project for it: they are told that instead. Anything else
+ * Defty was about to say stays as it is.
+ */
+async function orNoProjectForTask(
+  question: string,
   orgId: string,
   userId: string,
   request: string,
   draft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null,
-): Promise<string | null> {
-  const asksForTask = draft?.pendingActions?.length
-    ? draft.pendingActions.some((action) => action.action === 'create_task')
-    : hasExplicitCreateTaskIntent(request) && !hasExplicitStatusUpdateIntent(request) && !hasExplicitPostMessageIntent(request);
-  return asksForTask ? noProjectForTask(orgId, userId) : null;
+): Promise<string> {
+  const namesProject = /\bproject\b/i.test(question);
+  const aboutNewTask = draft?.pendingActions?.length
+    ? draft.pendingActions.some((action) => action.action === 'create_task') && (namesProject || question.includes('?'))
+    : namesProject && hasExplicitCreateTaskIntent(request);
+  return (aboutNewTask ? await noProjectForTask(orgId, userId) : null) ?? question;
 }
 
 function buildWriteIntentClarification(content: string, replyText: string): string {
@@ -2354,8 +2360,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const targetClarificationMessage = buildTargetClarificationMessage(pendingActionTargetWarnings);
     // M7 consult O-F3: a request whose edit already went in asks for no clarification.
     const writeIntentClarificationMessage = !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !wantsDiscussionTask && !triggerEdits?.lines.length
-      ? await noProjectForAskedTask(orgId, userId, pendingDraft?.request_text ?? promptContent, compiledActionDraft)
-        || compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text)
+      ? await orNoProjectForTask(compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text),
+        orgId, userId, pendingDraft?.request_text ?? promptContent, compiledActionDraft)
       : '';
     const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
       ? normalizeApprovalSurfaceCopy([
