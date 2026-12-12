@@ -181,18 +181,18 @@ function getApprovedResult(value: unknown): Record<string, any> | null {
   return nested ?? record;
 }
 
-function getCaptureHeadline(actionName: string, captureKind: unknown, fallbackLabel: string) {
+function getCaptureAction(actionName: string, captureKind: unknown) {
   if (actionName === 'wiki_create') {
-    if (captureKind === 'decision_candidate') return 'Defty wants to save this decision';
-    if (captureKind === 'resource_candidate') return 'Defty wants to save this resource';
-    if (captureKind === 'note_candidate') return 'Defty wants to save this as team memory';
-    return 'Defty wants to save this knowledge';
+    if (captureKind === 'decision_candidate') return 'save this decision';
+    if (captureKind === 'resource_candidate') return 'save this resource';
+    if (captureKind === 'note_candidate') return 'save this as team memory';
+    return 'save this knowledge';
   }
   if (actionName === 'task_create' || actionName === 'create_task') {
-    if (captureKind === 'blocker_candidate') return 'Defty wants to create a blocker task';
-    return 'Defty wants to create a task';
+    if (captureKind === 'blocker_candidate') return 'create a blocker task';
+    return 'create a task';
   }
-  return `Defty wants to ${fallbackLabel.toLowerCase()}`;
+  return null;
 }
 
 function getApproveLabel(actionName: string, captureKind: unknown, fallbackLabel: string) {
@@ -701,8 +701,9 @@ export function AgentActionCard({
     ? CAPTURE_LABELS[action.params.capture_kind] ?? null
     : null;
   const isCapture = Boolean(captureLabel || action.params.proposed_by === 'defty' || action.params.source_message_id || action.source === 'defty_capture');
+  const captureAction = getCaptureAction(action.action, action.params.capture_kind);
   const captureHeadline = isCapture
-    ? getCaptureHeadline(action.action, action.params.capture_kind, displayLabel)
+    ? `Defty wants to ${captureAction ?? displayLabel.toLowerCase()}`
     : presentation.headline || displayLabel;
   const approveLabel = presentation.approveLabel || getApproveLabel(action.action, action.params.capture_kind, displayLabel);
   const doneLabel = presentation.doneLabel || getStateLabel(action.action, action.params.capture_kind, displayLabel);
@@ -921,7 +922,7 @@ export function AgentActionCard({
       >
         <InlineSpinner />
         <span className="font-medium break-words [overflow-wrap:anywhere]">
-          {verb} {isCapture ? captureHeadline.replace(/^Defty wants to /, '').toLowerCase() : displayLabel.toLowerCase()}...
+          {verb} {isCapture && captureAction ? captureAction : displayLabel.toLowerCase()}...
         </span>
       </div>
     );
@@ -995,6 +996,7 @@ export function AgentActionCard({
   }
 
   if (resolvedStatus === 'failed') {
+    const failedAction = captureAction ?? (action.action === 'task_update' ? 'update a task' : 'complete this action');
     return (
       <>
         <div
@@ -1008,14 +1010,14 @@ export function AgentActionCard({
                 {isAppRunAction
                   ? 'App action could not run.'
                   : isCapture
-                    ? `${captureHeadline} could not run.`
+                    ? `Defty could not ${failedAction}.`
                     : `Approved, but ${displayLabel.toLowerCase()} did not complete.`}
               </p>
               <p className="mt-0.5 break-words" style={{ color: 'var(--muted)' }}>
                 {(action.error ?? localError) ? truncate(stripHtml((action.error ?? localError)!), 160) : 'The proposal is preserved for review.'}
               </p>
-              {isAppRunAction ? appRunInspectorButton : isCapture ? <a href="/inbox?tab=captures" className="inline-flex items-center gap-1 mt-1.5 underline underline-offset-2" style={{ color: 'var(--primary)' }}>
-                Open Captures for retry
+              {isAppRunAction ? appRunInspectorButton : isCapture ? <a href="/inbox?lane=activity" className="inline-flex items-center gap-1 mt-1.5 underline underline-offset-2" style={{ color: 'var(--primary)' }}>
+                Open Inbox activity
                 <ExternalLink size={12} strokeWidth={1.7} />
               </a> : null}
             </div>
