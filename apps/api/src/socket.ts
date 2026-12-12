@@ -101,6 +101,10 @@ function updateLastSeen(userId: string) {
 let io: SocketIOServer | null = null;
 let realtimeAccessGeneration = 0;
 
+// Keep the last change for each workspace with live sockets. Packets use
+// the workspace they authenticated to, never a target supplied by the client.
+const lastPacketInvalidation = new Map<string, number>();
+
 export function captureRealtimeAccessGeneration(): number {
   return realtimeAccessGeneration;
 }
@@ -109,8 +113,10 @@ export function isRealtimeAccessGenerationCurrent(generation: number): boolean {
   return generation === realtimeAccessGeneration;
 }
 
-export function bumpRealtimeAccessGeneration(_scope: HuddleEvictionScope): number {
+export function bumpRealtimeAccessGeneration(scope: HuddleEvictionScope): number {
   realtimeAccessGeneration += 1;
+  // Until presence registration, initialization checks the global generation.
+  if (onlineUsers.has(scope.orgId)) lastPacketInvalidation.set(scope.orgId, realtimeAccessGeneration);
   return realtimeAccessGeneration;
 }
 
@@ -936,6 +942,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       };
     });
     socket.once('disconnect', () => settleInitialization(false));
+    const user = (socket as any).user as SocketUser;
     // Every packet has its own access check, and the checks run side by side,
     // so a later one can end first. Ordered requests then wait for the ones
     // sent before them, or an old "leave" could undo a newer "join".
@@ -972,7 +979,9 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         // Not in turn: a check that fails ends the connection at once.
         await verifyAccess(socket.handshake.auth.token);
         await earlier;
-        if (!socket.connected || !isRealtimeAccessGenerationCurrent(packetGeneration)) {
+        // A later change elsewhere must neither disconnect this call nor
+        // hide a revocation here while this packet waited its turn.
+        if (!socket.connected || (lastPacketInvalidation.get(user.org_id) ?? 0) > packetGeneration) {
           socket.disconnect(true);
           next(new Error('Workspace access changed; reconnect'));
           return;
@@ -986,7 +995,6 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         done();
       }
     });
-    const user = (socket as any).user as SocketUser;
     const expiryTimer = setTimeout(() => socket.disconnect(true), Math.max(0, (user.exp ?? 0) * 1000 - Date.now()));
     expiryTimer.unref();
     socket.once('disconnect', () => clearTimeout(expiryTimer));
@@ -1614,7 +1622,10 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         // Only mark offline when ALL of this user's sockets in this org are closed
         if (sockets.size === 0) {
           orgSockets.delete(user.id);
-          if (orgSockets.size === 0) onlineUsers.delete(user.org_id);
+          if (orgSockets.size === 0) {
+            onlineUsers.delete(user.org_id);
+            lastPacketInvalidation.delete(user.org_id);
+          }
           clearIdle(user.org_id, user.id);
           recordLastSeen(user.id);
           broadcastPresence(socket, user.org_id, user.id, 'offline');

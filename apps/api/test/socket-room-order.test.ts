@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as huddle from '../src/huddle-rooms.js';
-import { bumpRealtimeAccessGeneration, setupSocket, type SocketUser } from '../src/socket.js';
+import { bumpRealtimeAccessGeneration, evictActiveHuddleParticipants, setupSocket, type SocketUser } from '../src/socket.js';
 
 const { io: connect } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
 const user: SocketUser = {
@@ -37,14 +37,15 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
 /** A connected page whose packets each wait for `packets[n]`, and whose room lookups wait for `rooms[n]`, when given. Lookups numbered in `refused` find no access. */
 async function page({ packets = [], rooms = [], refused = [] }: { packets?: Held[]; rooms?: Held[]; refused?: number[] }) {
-  let connected = false;
+  const tabs = new Map<string, { orgId: string; ready: boolean }>();
   let packetChecks = 0;
   let roomChecks = 0;
   const server = createServer();
   const sockets = setupSocket(server, {
-    verifyAccess: async () => {
-      if (connected) await packets[packetChecks++]?.promise;
-      return user as any;
+    verifyAccess: async (token) => {
+      const tab = tabs.get(token)!;
+      if (tab.ready) await packets[packetChecks++]?.promise;
+      return { ...user, org_id: tab.orgId, sid: token } as any;
     },
     requireMembership: async () => ({ role: 'member' }) as any,
     getSpaceAccess: async (spaceId) => {
@@ -56,13 +57,21 @@ async function page({ packets = [], rooms = [], refused = [] }: { packets?: Held
     recordLastSeen: () => {},
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const client = connect(`http://127.0.0.1:${(server.address() as { port: number }).port}`, {
-    auth: { token: 'test-token' }, transports: ['websocket'], reconnection: false,
-  });
-  await new Promise<void>((resolve) => client.once('presence:init', () => resolve()));
-  connected = true;
+  async function openTab(orgId: string) {
+    const token = crypto.randomUUID();
+    const tab = { orgId, ready: false };
+    tabs.set(token, tab);
+    const client = connect(`http://127.0.0.1:${(server.address() as { port: number }).port}`, {
+      auth: { token }, transports: ['websocket'], reconnection: false, forceNew: true,
+    });
+    await new Promise<void>((resolve) => client.once('presence:init', () => resolve()));
+    tab.ready = true;
+    return client;
+  }
+  const client = await openTab(user.org_id);
   return {
     client,
+    openTab,
     packetChecks: () => packetChecks,
     roomChecks: () => roomChecks,
     inRoom: (room: string) => (sockets.sockets.adapter.rooms.get(`space:${room}`)?.size ?? 0) === 1,
@@ -275,6 +284,9 @@ test('a check that fails ends the connection at once, also for a request still w
       run.client.emit('space:join', 'one');
       run.client.emit('space:leave', 'one');
       await until('two packets arrive', () => run.packetChecks() === 2);
+      if (failing === 1) {
+        bumpRealtimeAccessGeneration({ orgId: 'another-org', userId: user.id, reason: 'org_role_changed' });
+      }
       packets[failing]!.fail();
       await until('the connection ends', () => !run.online());
       packets[1 - failing]!.pass();
@@ -439,6 +451,109 @@ test('a call: a connection that ends while the call room is joined leaves nobody
     await until('the connection ends', () => !run.online());
     await settle();
     assert.equal(room.inCall(), false);
+  } finally {
+    await run.close();
+    huddle.destroyRoom(room.id);
+  }
+});
+
+test('a change in another workspace during a packet check leaves the call and the chat join intact', async () => {
+  const packets = [held(), held()];
+  packets[0]!.pass();
+  const run = await page({ packets });
+  const room = await call(run);
+  try {
+    run.client.emit('huddle:join', { huddle_id: room.id });
+    await until('joined the call', room.inCall);
+    let reply: unknown[] | undefined;
+    run.client.emit('space:join', 'two', (...args: unknown[]) => { reply = args; });
+    await until('the chat packet is being checked', () => run.packetChecks() === 2);
+    bumpRealtimeAccessGeneration({ orgId: 'another-org', userId: 'someone-else', reason: 'org_role_changed' });
+    packets[1]!.pass();
+    await until('the join is answered or the connection ends', () => !!reply || !run.online());
+    assert.deepEqual([run.online(), room.inCall()], [true, true]);
+    assert.deepEqual(reply, []);
+    assert.equal(run.inRoom('two'), true);
+    assert.equal(run.packetChecks(), 2);
+    assert.equal(run.roomChecks(), 2);
+  } finally {
+    await run.close();
+    huddle.destroyRoom(room.id);
+  }
+});
+
+test('a verified join waiting behind a leave is discarded after a change here, even if another workspace changes next', async () => {
+  const orgId = user.org_id;
+  const userId = user.id;
+  for (const scope of [
+    { orgId, userId, reason: 'org_membership_revoked' },
+    { orgId, userId, reason: 'org_role_changed' },
+    { orgId, userId, spaceId: 'one', reason: 'space_membership_revoked' },
+    { orgId, spaceId: 'one', reason: 'space_archived' },
+  ] as const) {
+    const packets = [held(), held(), held()];
+    const run = await page({ packets });
+    try {
+      const second = await run.openTab(orgId);
+      const elsewhere = await run.openTab('another-org');
+      run.client.emit('space:leave', 'one');
+      run.client.emit('space:join', 'one');
+      await until('the ordered pair arrives', () => run.packetChecks() === 2);
+      packets[1]!.pass();
+      elsewhere.emit('space:join', 'two');
+      await until('the other workspace packet arrives', () => run.packetChecks() === 3);
+      assert.equal(run.roomChecks(), 0);
+
+      // Invalidate before actual room cleanup. Losing a tab must not clear
+      // the invalidation of another tab's packets.
+      bumpRealtimeAccessGeneration(scope);
+      second.close();
+      await until('the second tab is gone', () => run.serverSocket().nsp.sockets.size === 2);
+      bumpRealtimeAccessGeneration({ ...scope, orgId: 'third-org' });
+      packets[0]!.pass();
+      packets[2]!.pass();
+      await until('the stale connection ends and the other finishes', () => !run.client.connected && run.inRoom('two'));
+      assert.equal(run.roomChecks(), 1, scope.reason);
+      assert.equal(run.inRoom('one'), false);
+      assert.equal(elsewhere.connected, true);
+      elsewhere.close();
+    } finally {
+      await run.close();
+    }
+  }
+});
+
+test('call signalling survives access changes elsewhere but stops on loss of the call space', async () => {
+  const packets = [held(), held(), held()];
+  packets[0]!.pass();
+  const run = await page({ packets });
+  const room = await call(run);
+  try {
+    run.client.emit('huddle:join', { huddle_id: room.id });
+    await until('joined the call', room.inCall);
+    const signal = { huddle_id: room.id, target_user_id: user.id, signal_data: { type: 'offer' } };
+    let received = 0;
+    run.client.on('huddle:signal', () => { received += 1; });
+    run.client.emit('huddle:signal', signal);
+    await until('the signal is being checked', () => run.packetChecks() === 2);
+    for (let i = 0; i < 250; i++) {
+      bumpRealtimeAccessGeneration({ orgId: `other-${i}`, userId: user.id, reason: 'org_role_changed' });
+    }
+    packets[1]!.pass();
+    await until('the signal arrives', () => received === 1);
+    assert.equal(run.packetChecks(), 2);
+    assert.equal(room.inCall(), true);
+
+    run.client.emit('huddle:signal', signal);
+    await until('the next signal is being checked', () => run.packetChecks() === 3);
+    await evictActiveHuddleParticipants({
+      orgId: user.org_id, userId: user.id, spaceId: 'one', reason: 'space_membership_revoked',
+    });
+    assert.equal(room.inCall(), false);
+    packets[2]!.pass();
+    await until('the stale packet ends the connection', () => !run.client.connected);
+    assert.equal(received, 1);
+    assert.deepEqual(room.errors, []);
   } finally {
     await run.close();
     huddle.destroyRoom(room.id);
