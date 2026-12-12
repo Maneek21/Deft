@@ -38,6 +38,7 @@ type EmployeeSummary = {
 };
 
 const OUTCOME_LABELS: Record<string, { label: string; tone: string }> = {
+  queued: { label: 'Queued', tone: 'text-[var(--on-surface-variant)] bg-[var(--surface-container-low)] border-[var(--outline-variant)]' },
   dispatched: { label: 'Dispatched', tone: 'text-emerald-600 bg-emerald-50 border-emerald-200' },
   no_op: { label: 'No-op', tone: 'text-[var(--on-surface-variant)] bg-[var(--surface-container-low)] border-[var(--outline-variant)]' },
   skipped_budget: { label: 'Skipped (budget)', tone: 'text-amber-600 bg-amber-50 border-amber-200' },
@@ -149,12 +150,10 @@ export default function HeartbeatsPage() {
           className="border border-[var(--outline-variant)] bg-[var(--surface)] text-[var(--on-surface)] rounded-md px-3 py-1.5 text-sm"
         >
           <option value="all">All outcomes</option>
-          <option value="dispatched">Dispatched</option>
-          <option value="no_op">No-op</option>
+          <option value="queued">Queued</option>
           <option value="skipped_budget">Skipped (budget)</option>
           <option value="skipped_idempotent">Skipped (idempotent)</option>
           <option value="skipped_unhealthy">Skipped (unhealthy)</option>
-          <option value="skipped_disconnected">Skipped (disconnected)</option>
           <option value="error">Error</option>
         </select>
       </div>
