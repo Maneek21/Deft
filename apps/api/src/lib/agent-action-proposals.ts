@@ -71,10 +71,24 @@ export type ProposedAgentAction = {
   agent_employee_id?: string | null;
   mcp_connection_id?: string | null;
   existing_action_id?: string;
+  edit_request_message_id?: string;
   node_id?: string;
   depends_on?: string[];
   idempotency_key?: string;
 };
+
+// Attaching a suggestion replaces its request ID with the reply ID. Use the same
+// condition at resolution and in the update so only the first matching reply wins.
+export function pendingEditLinkCondition(requestId: string | null | undefined, documentId: string, employeeId: unknown) {
+  if (!requestId || !documentId) return sql`false`;
+  return and(
+    eq(agentActions.message_id, requestId),
+    sql`${agentActions.params}->>'document_id' = ${documentId}`,
+    typeof employeeId === 'string' && employeeId
+      ? eq(agentActions.agent_employee_id, employeeId)
+      : sql`${agentActions.agent_employee_id} IS NULL`,
+  );
+}
 
 type PersistReplyWithActionsParams = {
   orgId: string;
@@ -446,10 +460,11 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
           eq(agentActions.org_id, params.orgId),
           eq(agentActions.user_id, params.userId),
           eq(agentActions.approval_status, 'pending'),
-          // R guard, checked again where the link is written (the resolver checked it before): an action made in
-          // this conversation, of the proposal's kind. One that changed meanwhile is not linked.
           eq(agentActions.conversation_id, params.spaceId),
           eq(agentActions.action, proposal.action),
+          proposal.action === DOCUMENT_EDIT_ACTION
+            ? pendingEditLinkCondition(proposal.edit_request_message_id, proposal.params.document_id, proposal.agent_employee_id)
+            : undefined,
         ))
         .returning();
       if (linked) linkedActions.push(linked);
