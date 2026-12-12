@@ -112,11 +112,11 @@ for (const width of [1280,390]) {
       const alert = page.getByRole('alert').filter({hasText:TOO_LONG}); await alert.waitFor();
       assert.equal(await box.textContent(),long);
       assert.equal(await page.evaluate(() => window.__r2Bodies.at(-1).body.content.length),10001);
-      await replaceEdit(page,box,'??'.repeat(4996)+'x');
+      await replaceEdit(page,box,'\u{1f332}'.repeat(4996)+'x');
       await outcome(page,200);
       await page.getByRole('button',{name:'Save message',exact:true}).click();
       await box.waitFor({state:'detached'}); assert.equal(await alert.count(),0);
-      assert.equal(await page.evaluate(() => window.__r2Bodies.at(-1).body.content),'<p>'+'??'.repeat(4996)+'x</p>');
+      assert.equal(await page.evaluate(() => window.__r2Bodies.at(-1).body.content),'<p>'+'\u{1f332}'.repeat(4996)+'x</p>');
       await beginEdit(page); assert.equal(await page.getByRole('alert').count(),0);
       await page.getByRole('button',{name:'Cancel editing',exact:true}).click();
       assert.deepEqual(errors,[]);
@@ -177,7 +177,7 @@ for (const width of [1280,390]) {
       },TOO_LONG);
       if(thread) await page.getByRole('heading',{name:'Thread'}).waitFor();
       const box = thread ? page.locator('.deft-editor').last() : page.locator('.deft-editor').first();
-      await box.waitFor(); await box.click(); const draft = 'x'+'??'.repeat(5000); await page.keyboard.insertText(draft);
+      await box.waitFor(); await box.click(); const draft = 'x'+'\u{1f332}'.repeat(5000); await page.keyboard.insertText(draft);
       const input = thread ? page.locator('input[type=file]').last() : page.locator('input[type=file]').first();
       await input.setInputFiles({name:'cedar-r2.txt',mimeType:'text/plain',buffer:Buffer.from('note')});
       const attachment = page.getByRole('button',{name:'Remove cedar-r2.txt',exact:true}); await attachment.waitFor();
