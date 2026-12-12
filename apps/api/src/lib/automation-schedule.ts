@@ -37,13 +37,22 @@ export function standupRunKey(orgId: string, localDateKey: string): string {
   return `standup:${orgId}:${localDateKey}`;
 }
 
+/**
+ * A workspace created after today's standup time has none due today: its first
+ * is tomorrow's. A worker that runs late still catches up the same day.
+ */
 export function isStandupDue(
   now: Date,
   timezone: string,
+  createdAt?: Date | null,
   scheduledMinutes = 9 * 60,
 ): { due: boolean; dateKey?: string } {
   const local = localClockAt(now, timezone);
   if (!local) return { due: false };
+  const created = createdAt ? localClockAt(createdAt, timezone) : null;
+  if (created?.dateKey === local.dateKey && created.minutesSinceMidnight >= scheduledMinutes) {
+    return { due: false, dateKey: local.dateKey };
+  }
   return {
     due: local.minutesSinceMidnight >= scheduledMinutes,
     dateKey: local.dateKey,

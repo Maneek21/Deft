@@ -257,11 +257,19 @@ export async function generateDailyStandup(input: {
   now?: Date;
 }) {
   const now = input.now ?? new Date();
-  const [org] = await db.select({ name: orgs.name, timezone: orgs.timezone }).from(orgs)
+  const [org] = await db.select({ name: orgs.name, timezone: orgs.timezone, created_at: orgs.created_at }).from(orgs)
     .where(eq(orgs.id, input.orgId)).limit(1);
   if (!org) throw new Error('Org not found');
   const local = localClockAt(now, org.timezone || 'UTC');
   if (!local) throw new Error(`Invalid org timezone: ${org.timezone}`);
+
+  // On a workspace's first day a scheduled standup with nothing to report is
+  // not posted. Nothing is claimed, so a person can still ask for one.
+  if (!input.requestedByUserId
+    && localClockAt(org.created_at, org.timezone || 'UTC')?.dateKey === local.dateKey
+    && (await gatherStandupEvidence(input.orgId, now, local.dateKey)).length === 0) {
+    return { standup: null, run: null, alreadyExisted: false };
+  }
 
   const claim = await claimAutomationRun({
     orgId: input.orgId,
