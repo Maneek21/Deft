@@ -1241,15 +1241,24 @@ function asksAboutNewTask(question: string, onlyTaskDrafted: boolean, otherWorkD
   const task = /\btasks?\b/i.test(question);
   const otherWork = OTHER_WORK.test(question);
   // A question about the other part of the same request may still name the task.
-  if (project && task) return !(otherWorkDrafted && otherWork);
+  if (project && task) return !(otherWorkDrafted && otherWork) || asksForProjectFirst(question);
   if (otherWork) return false;
   return project || task || (onlyTaskDrafted && question.includes('?'));
 }
 
-/** The run looked things up at most, and its whole reply is a short question about a project. */
+/** What the question asks for ("which project", "which channel"), else what it names first. */
+function asksForProjectFirst(question: string): boolean {
+  const askedFor = [...question.matchAll(/\b(?:which|what)\s+(?:of\s+)?(?:(?:the|your|our)\s+)?(\w+)/gi)].map((match) => match[1]!);
+  if (askedFor.some((word) => /^projects?$/i.test(word))) return true;
+  if (askedFor.some((word) => OTHER_WORK.test(word))) return false;
+  return question.search(/\b(?:projects?|tasks?)\b/i) < question.search(OTHER_WORK);
+}
+
+/** The run looked things up at most, and its short reply ends by asking about a project (what it only said is not the question). */
 function onlyAskedForProject(result: { text: string; executedActions: Array<{ action?: unknown }> }): boolean {
   const text = toPlainText(result.text).trim();
-  return text.endsWith('?') && text.length <= 300 && /\bprojects?\b/i.test(text) && result.executedActions.every((action) =>
+  const question = text.split(/(?<=[.!?])\s+/).filter((sentence) => sentence.endsWith('?')).join(' ');
+  return text.endsWith('?') && text.length <= 300 && /\bprojects?\b/i.test(question) && result.executedActions.every((action) =>
     /^(?:(?:list|get|read|search|find)_\w+|recall|wiki_(?:read|search))$/.test(String(action.action)));
 }
 
