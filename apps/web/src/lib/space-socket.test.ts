@@ -365,6 +365,69 @@ test('a newer join handled quickly is read after, and the older read ending late
   close();
 });
 
+test('a timer left from a replaced reconnect does not read again after the newer catch-up', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, 'space-22');
+  harness.answers.shift()!();
+  const room = conversation();
+  const thread = conversation();
+  const watchRoom = watchCatchUp(harness.socket, 'space:space-22', room.catchUp, () => spaceJoined('space-22'));
+  const watchThread = watchCatchUp(harness.socket, 'thread:in-space-22', thread.catchUp, () => spaceJoined('space-22'));
+  harness.fire('disconnect');
+  harness.fire('connect');
+  await flush();
+  t.mock.timers.tick(2_000);
+  harness.fire('disconnect');
+  harness.fire('connect');
+  await flush();
+  const replaced = harness.answers.shift()!;
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads], [1, 1], 'read once the newer join is handled');
+  t.mock.timers.tick(3_000);
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads], [1, 1], 'the older wait ends without a read');
+  replaced();
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads], [1, 1]);
+  watchRoom.dispose();
+  watchThread.dispose();
+  unsubscribe();
+});
+
+test('a Retry during a delayed join that the server asks to resend reads once, then again after the join', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { harness, room, thread, watchRoom, joins, close } = await chatWithReadsInFlight('space-23', 'user-23');
+  harness.fire('space:member_joined', { space_id: 'space-23', user_id: 'user-23' });
+  harness.answers.shift()!({ retry: true });
+  room.release();
+  thread.release();
+  await flush();
+  const sent = joins();
+  t.mock.timers.tick(1_000);
+  assert.equal(joins(), sent + 1, 'the join is sent again');
+  let retried: CatchUpResult | undefined;
+  void watchRoom.retry().then((result) => { retried = result; });
+  await flush();
+  t.mock.timers.tick(4_000);
+  await flush();
+  assert.equal(room.state.reads, 1, 'the wait the Retry replaced does not read');
+  assert.equal(thread.state.reads, 2, 'the thread reads anyway after five seconds');
+  t.mock.timers.tick(1_000);
+  await flush();
+  assert.equal(room.state.reads, 2, 'the Retry reads anyway after five seconds');
+  assert.equal(retried, 'ok');
+  room.stored.push('missed');
+  thread.stored.push('missed');
+  harness.answers.shift()!();
+  await flush();
+  assert.ok(room.shown.has('missed') && thread.shown.has('missed'), 'both catch up once the join is handled');
+  assert.deepEqual([room.state.reads, thread.state.reads], [3, 3]);
+  close();
+});
+
 test('a chat closed or switched while a newer join is delayed does not read for it', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { harness, room, thread, close } = await chatWithReadsInFlight('space-24', 'user-24');

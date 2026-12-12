@@ -153,7 +153,14 @@ export function watchCatchUp(
 ) {
   if (!socket.connected) markNeedsCatchUp(key);
   let disposed = false;
-  const run = async (): Promise<CatchUpResult> => {
+  let runs = 0;
+  let latestRun: Promise<CatchUpResult> | undefined;
+  const run = (): Promise<CatchUpResult> => {
+    runs += 1;
+    latestRun = read(runs);
+    return latestRun;
+  };
+  const read = async (mine: number): Promise<CatchUpResult> => {
     // A disconnect, a delayed join or a Retry while this read is in flight
     // marks the conversation again; this read then leaves the mark in place.
     const markAtStart = needsCatchUp.get(key);
@@ -164,6 +171,8 @@ export function watchCatchUp(
       const joined = ready();
       const inTime = await settlesInTime(joined);
       if (disposed) return 'superseded';
+      // A newer run waits for the newest join and reads after it.
+      if (mine !== runs && latestRun) return latestRun;
       if (!inTime) {
         live = false;
         void joined.then(() => {
