@@ -504,8 +504,7 @@ export default function MembersPage() {
     : 0;
   // The person's personal drive (spec 5.2): when it holds documents the
   // remover chooses to hand it to the replacement or freeze it until the
-  // owner hands it on. The replacement picker shows for open work or for that
-  // drive, and a replacement is sent only for one of them.
+  // owner hands it on.
   const offboardingHasDrive = offboardingPreview?.personal_drive_with_documents === true;
   // Who can be handed the drive: everyone offered, less those the preview
   // says can't hold it. The picker narrows to them only when the remover
@@ -517,15 +516,22 @@ export default function MembersPage() {
     const cannotHold = new Set(offboardingPreview?.cannot_hold_drive_ids ?? []);
     return offboardingReplacementOptions.filter((member) => !cannotHold.has(member.id));
   }, [offboardingHasDrive, offboardingPreview, offboardingReplacementOptions]);
-  const offboardingPickerOptions = offboardingHasDrive && offboardingDriveChoice === 'hand_over'
+  const offboardingDriveTransfer = offboardingHasDrive && offboardingDriveChoice === 'hand_over';
+  // A channel-only handoff is optional. Never pick a manager by default.
+  const offboardingChannelOnly = offboardingHandoffCount === 0
+    && (!offboardingHasDrive || offboardingDriveChoice === 'freeze')
+    && (offboardingPreview?.counts.spaces ?? 0) > 0;
+  const offboardingPickerOptions = offboardingDriveTransfer
     ? offboardingDriveHolders
-    : offboardingReplacementOptions;
+    : offboardingChannelOnly
+      ? offboardingReplacementOptions.filter(member => member.kind === 'human' && member.role !== 'guest')
+      : offboardingReplacementOptions;
   const offboardingSelected = offboardingPickerOptions.find((member) => member.id === offboardingReplacementId)
-    ?? offboardingPickerOptions[0] ?? null;
+    ?? (offboardingChannelOnly ? null : offboardingPickerOptions[0] ?? null);
   // Who "Hand My drive to" names: the current choice if they can hold it, else the first who can.
   const offboardingDriveHeir = offboardingDriveHolders.find((member) => member.id === offboardingReplacementId)
     ?? offboardingDriveHolders[0] ?? null;
-  const offboardingSendsReplacement = offboardingHandoffCount > 0 || (offboardingHasDrive && offboardingDriveChoice === 'hand_over');
+  const offboardingSendsReplacement = offboardingHandoffCount > 0 || offboardingDriveTransfer || offboardingChannelOnly;
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -573,11 +579,7 @@ export default function MembersPage() {
   const openRemovePreview = async (memberId: string) => {
     setConfirmRemove(memberId);
     setOffboardingPreviewState(null);
-    const defaultReplacement = members.find((member) => (
-      member.id !== memberId &&
-      member.lifecycle_status === 'active'
-    ));
-    setOffboardingReplacementId(defaultReplacement?.id ?? '');
+    setOffboardingReplacementId('');
     setOffboardingDriveChoice(null);
     await loadOffboardingPreview(memberId);
   };
@@ -1150,21 +1152,29 @@ export default function MembersPage() {
                                 <div className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--muted)' }}>
                                   Also revokes {offboardingPreview.counts.active_mcp_tokens} MCP token(s), {offboardingPreview.counts.active_api_keys} API key(s), {offboardingPreview.counts.active_oauth_grants} app grant(s), and {offboardingPreview.counts.secondary_task_assignments} secondary task assignment(s).
                                 </div>
-                                {(offboardingHandoffCount > 0 || offboardingHasDrive) && (
+                                {(offboardingHandoffCount > 0 || offboardingHasDrive || offboardingChannelOnly) && (
                                   <div className="grid gap-2 rounded-md px-2 py-2 text-[11px]" style={{ background: 'rgba(234,179,8,0.12)', color: 'var(--warning)' }}>
                                     {offboardingHandoffCount > 0 && (
                                       <p>
                                         Transfer ownership for {offboardingPreview.counts.primary_open_tasks} open primary task(s), {offboardingPreview.counts.led_projects} led project(s), and {offboardingPreview.counts.led_teams} team lead role(s).
                                       </p>
                                     )}
+                                    {offboardingPreview.counts.spaces > 0 && (
+                                      <p>
+                                        {offboardingChannelOnly && 'Channel handoff is optional. '}
+                                        The replacement can manage this member’s public and private channels only where they already belong. Guests and agents can’t take over. Nobody is added.
+                                      </p>
+                                    )}
                                     <select
                                       data-testid="offboarding-replacement-select"
+                                      aria-label={offboardingChannelOnly ? 'Channel manager' : 'Replacement'}
                                       value={offboardingSelected?.id ?? ''}
                                       onChange={(e) => setOffboardingReplacementId(e.target.value)}
                                       className="h-8 rounded-md px-2 text-[12px] outline-none"
                                       style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
                                       disabled={offboardingPickerOptions.length === 0}
                                     >
+                                      {offboardingChannelOnly && offboardingPickerOptions.length > 0 && <option value="">No channel handoff</option>}
                                       {offboardingPickerOptions.length === 0 ? (
                                         <option value="">No active replacement available</option>
                                       ) : offboardingPickerOptions.map((member) => (
@@ -1195,7 +1205,10 @@ export default function MembersPage() {
                                             name="offboarding-personal-drive"
                                             data-testid="offboarding-drive-freeze"
                                             checked={offboardingDriveChoice === 'freeze'}
-                                            onChange={() => setOffboardingDriveChoice('freeze')}
+                                            onChange={() => {
+                                              setOffboardingDriveChoice('freeze');
+                                              if (offboardingHandoffCount === 0) setOffboardingReplacementId('');
+                                            }}
                                           />
                                           <span>Freeze it</span>
                                         </label>

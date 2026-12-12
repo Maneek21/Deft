@@ -52,6 +52,8 @@ function preview(openTasks: number, personalDriveWithDocuments: boolean) {
 }
 
 type Scenario = {
+  spaces?: number;
+  channelReplacement?: string;
   openTasks: number;
   personalDrive: boolean;
   /** 'hand_over' or 'freeze' clicks that radio; null clicks neither. */
@@ -125,7 +127,9 @@ async function removeLeaver(browser: any, scenario: Scenario): Promise<Seen> {
       if (scenario.failFirstPreview && previews === 1) {
         return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Failed to load offboarding preview', code: 'INTERNAL_ERROR' }) });
       }
-      return json(preview(scenario.openTasks, scenario.personalDrive));
+      const data = preview(scenario.openTasks, scenario.personalDrive);
+      data.counts.spaces = scenario.spaces ?? 0;
+      return json(data);
     }
     if (url.pathname === '/api/members/leaver' && request.method() === 'DELETE') {
       deletes += 1;
@@ -172,6 +176,11 @@ async function removeLeaver(browser: any, scenario: Scenario): Promise<Seen> {
   const disabledBeforeChoice = await confirm.isDisabled();
   if (scenario.choose === 'hand_over') await tab.getByTestId('offboarding-drive-hand-over').check();
   if (scenario.choose === 'freeze') await tab.getByTestId('offboarding-drive-freeze').check();
+  if (scenario.channelReplacement) {
+    const select = tab.getByTestId('offboarding-replacement-select');
+    assert.equal(await select.inputValue(), '');
+    await select.selectOption(scenario.channelReplacement);
+  }
   const lineLocator = tab.getByTestId('offboarding-personal-drive');
   const line = await lineLocator.count() > 0 ? (await lineLocator.textContent())?.trim() ?? null : null;
   await confirm.click();
@@ -212,6 +221,15 @@ test('Members page: the remove dialog hands My drive to the chosen replacement, 
     assert.equal(nothing.disabledBeforeChoice, false);
     assert.equal(nothing.line, null);
     assert.deepEqual(nothing.body, { replacement_user_id: null, personal_drive: 'freeze' });
+
+    const channels = { openTasks: 0, personalDrive: false, choose: null, spaces: 2 };
+    const noChoice = await removeLeaver(browser, channels);
+    assert.equal(noChoice.picker, true);
+    assert.equal(noChoice.body.replacement_user_id, null);
+    const chosen = await removeLeaver(browser, { ...channels, channelReplacement: 'other' });
+    assert.deepEqual(chosen.body, { replacement_user_id: 'other', personal_drive: 'freeze' });
+    const frozen = await removeLeaver(browser, { ...channels, personalDrive: true, choose: 'freeze' });
+    assert.deepEqual(frozen.body, { replacement_user_id: null, personal_drive: 'freeze' });
 
     // A failed preview: an error and a retry, Confirm disabled, no choice offered and nothing sent;
     // after the retry the explicit choice is required as usual.
