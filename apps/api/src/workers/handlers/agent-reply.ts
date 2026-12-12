@@ -1233,11 +1233,13 @@ function hasApprovalQueuedClaim(text: string): boolean {
   return /\b(?:queued|ready|prepared|drafted|set up).{0,80}\b(?:approval|approve|card)\b/i.test(toPlainText(text));
 }
 
+/** "Which project ...?", "What should this task accomplish?", "Please include the target project and ...". */
+const NEW_TASK_QUESTION = /\b(?:(?:which|what)\s+(?:\w+\s+)?projects?|target\s+project|what\s+should\s+(?:this|the)\s+task)\b/i;
+
 /**
- * A question about a new task (which project, which title) is pointless while
- * the asker has no project for it: they are told that instead. Anything else
- * Defty was about to say stays as it is, also a question about another part of
- * the same request.
+ * A question about the new task itself is pointless while the asker has no
+ * project for it: they are told that instead. Anything else Defty was about to
+ * say stays as it is, also a question about another part of the same request.
  */
 async function orNoProjectForTask(
   question: string,
@@ -1246,13 +1248,10 @@ async function orNoProjectForTask(
   request: string,
   draft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null,
 ): Promise<string> {
-  const namesProject = /\bproject\b/i.test(question);
-  const aboutNewTask = draft?.pendingActions?.length
-    ? namesProject
-      ? draft.pendingActions.some((action) => action.action === 'create_task')
-      : question.includes('?') && draft.pendingActions.every((action) => action.action === 'create_task')
-    : namesProject && hasExplicitCreateTaskIntent(request);
-  return (aboutNewTask ? await noProjectForTask(orgId, userId) : null) ?? question;
+  const wantsTask = draft?.pendingActions?.length
+    ? draft.pendingActions.some((action) => action.action === 'create_task')
+    : hasExplicitCreateTaskIntent(request);
+  return (wantsTask && NEW_TASK_QUESTION.test(question) ? await noProjectForTask(orgId, userId) : null) ?? question;
 }
 
 function buildWriteIntentClarification(content: string, replyText: string): string {
