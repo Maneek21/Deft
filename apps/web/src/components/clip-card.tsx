@@ -22,7 +22,6 @@ type ClipData = {
   created_by: string;
   mode: string;
   whisper_model: string | null;
-  error: string | null;
   created_at: string;
 };
 
@@ -216,7 +215,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
         <AlertTriangle size={16} style={{ color: 'var(--status-amber)' }} />
         <div>
           <p className="text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>Clip processing failed</p>
-          <p className="text-[11px]" style={{ color: 'var(--outline)' }}>{clip?.error || 'An error occurred'}</p>
+          <p className="text-[11px]" style={{ color: 'var(--outline)' }}>Please record and send the clip again.</p>
         </div>
       </div>
     );
