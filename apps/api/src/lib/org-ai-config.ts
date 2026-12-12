@@ -24,7 +24,6 @@
 // and falls back to env when missing — see `resolveApiKey` and `getModelConfig`
 // in llm.ts.
 
-import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db } from './db.js';
 import { orgs } from '@deft/db/schema';
@@ -47,7 +46,7 @@ export type OrgAIConfigStored = {
   api_keys?: Partial<Record<LLMProvider, string>>; // values are encrypted
   ai_models?: Partial<Record<LLMTask, ModelRoute>>;
   ollama_url?: string;
-  /** A fingerprint of the stored key a provider refused (lib/ai-key-check.ts). Any other key makes it void. */
+  /** Which stored key a provider refused, by its storedKeyId (lib/ai-key-check.ts). Any other key makes it void. */
   refused_keys?: Partial<Record<KeyedAiProvider, string>>;
 };
 
@@ -69,15 +68,19 @@ export type OrgAIConfigMasked = {
 
 const PROVIDERS: readonly LLMProvider[] = ['anthropic', 'openai', 'openrouter', 'ollama'];
 
-/** Names one stored (encrypted) key without revealing anything about it. */
-export function storedKeyFingerprint(encrypted: string): string {
-  return createHash('sha256').update(encrypted, 'utf8').digest('hex').slice(0, 16);
+/**
+ * Names one stored key without using the key: the random number that
+ * encryption.ts draws for each value it encrypts, which starts that value. A
+ * key saved again, even the same one, gets another.
+ */
+export function storedKeyId(encrypted: string): string {
+  return encrypted.split(':', 1)[0]!;
 }
 
 function refusedKeys(stored: OrgAIConfigStored): KeyedAiProvider[] {
   return KEYED_AI_PROVIDERS.filter((provider) => {
     const encrypted = stored.api_keys?.[provider];
-    return Boolean(encrypted) && stored.refused_keys?.[provider] === storedKeyFingerprint(encrypted!);
+    return Boolean(encrypted) && stored.refused_keys?.[provider] === storedKeyId(encrypted!);
   });
 }
 
