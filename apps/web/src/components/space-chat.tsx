@@ -19,7 +19,7 @@ import { getSocket } from '@/lib/socket';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
-import { subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
+import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
@@ -1132,7 +1132,7 @@ export function SpaceChat({
     setLoadingEarlier(false);
     setCatchUpError(false);
     historyReadsRef.current.dispose();
-    const reads = new ConversationReads<MessageEvent<Message>>();
+    const reads = new ConversationReads<MessageEvent<Message>>(positionInitialHistory);
     historyReadsRef.current = reads;
     replacingCountRef.current = 0;
     setReplacingBusy(false);
@@ -1160,6 +1160,9 @@ export function SpaceChat({
         : previous);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
+      reads.finishInitialLoad(ticket);
+    }
+    function positionInitialHistory() {
       if (highlightMessageId) {
         // Scroll to the highlighted message after render
         setTimeout(() => {
@@ -1209,6 +1212,7 @@ export function SpaceChat({
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
+      reads.finishInitialLoad(ticket);
     } catch {
       if (visit.isCurrent() && reads.isLatest(ticket)) setHistoryStatus('error');
     } finally {
@@ -1223,7 +1227,7 @@ export function SpaceChat({
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
-    const unsubscribeFromSpace = subscribeToSpace(socket, spaceId);
+    const unsubscribeFromSpace = subscribeToSpace(socket, spaceId, user?.id);
 
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
     const onNew = createChatMessageNewHandler<Message>({
@@ -1345,6 +1349,7 @@ export function SpaceChat({
           : read.nextCursor);
         setHistoryStatus('ready');
         setCatchUpError(false);
+        reads.finishInitialLoad(ticket);
         return 'ok';
       } catch {
         reads.settle(ticket);
@@ -1362,7 +1367,7 @@ export function SpaceChat({
     // The socket may have been down before this space opened, so the watcher
     // starts from its real connection state and remembers drops across
     // effect re-runs.
-    const catchUpWatch = watchCatchUp(socket, `space:${spaceId}`, catchUp);
+    const catchUpWatch = watchCatchUp(socket, `space:${spaceId}`, catchUp, () => spaceJoined(spaceId));
     catchUpRetryRef.current = catchUpWatch.retry;
 
     return () => {

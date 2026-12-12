@@ -114,6 +114,17 @@ export class ConversationReads<E = unknown> {
   private buffer: Array<{ seq: number; event: E }> = [];
   private disposed = false;
 
+  constructor(private onInitialLoad?: () => void) {}
+
+  /** The first applied history may be a catch-up that overtook the opening request. */
+  finishInitialLoad(ticket: ReadTicket): boolean {
+    if (!this.isLatest(ticket) || !this.onInitialLoad) return false;
+    const finish = this.onInitialLoad;
+    this.onInitialLoad = undefined;
+    finish();
+    return true;
+  }
+
   begin(options: { supersede?: boolean } = {}): ReadTicket {
     if (options.supersede !== false) this.generation += 1;
     this.nextId += 1;
@@ -168,6 +179,7 @@ export class ConversationReads<E = unknown> {
   /** The conversation was closed or changed: no read may apply any more. */
   dispose(): void {
     this.disposed = true;
+    this.onInitialLoad = undefined;
     this.inFlight.clear();
     this.superseding.clear();
     this.buffer = [];

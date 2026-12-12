@@ -5,7 +5,7 @@ import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
-import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
+import { beginSpaceMemberAddition, emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO, removedSpaceGrant } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
@@ -45,7 +45,7 @@ async function canSeeSpaceForCreatorRoute(space: { id: string; created_by: strin
  * worker while the worker waits on the membership row.
  */
 async function removeSpaceMember(orgId: string, spaceId: string, userId: string) {
-  const { removed, closedActions, documentLoss } = await db.transaction(async (tx) => {
+  const { removed, grant, closedActions, documentLoss } = await db.transaction(async (tx) => {
     // DFX2: the person's room-access lock first (lib/room-access-lock.ts).
     await lockRoomAccessChange(tx, orgId, userId);
     const removed = await tx.delete(spaceMembers)
@@ -59,8 +59,14 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     // memberships, links, shares) leaves with the person, in this transaction.
     const change = { orgId, spaceId, userIds: [userId] };
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
-    return { removed, closedActions, documentLoss };
+    const grant = removed[0] && removedSpaceGrant(removed[0].id);
+    return { removed, grant, closedActions, documentLoss };
   });
+  // Drop live access as soon as the transaction returns. A later rejoin
+  // must not be evicted when the receipts or document work finishes.
+  if (removed.length) {
+    await evictActiveHuddleParticipants({ orgId, spaceId, userId, reason: 'space_membership_revoked', removed: grant });
+  }
   // Receipts and attention items (never throws; the sweep repairs a failure).
   await finishLostRoomCancellations(orgId, closedActions);
   if (documentLoss) await finishAccessLoss(documentLoss.change, documentLoss.result);
@@ -428,16 +434,18 @@ spaceRoutes.post('/:id/join', async (c) => {
       if (existing) return { space, inserted: [] };
       const [locked] = await tx.select({ id: spaces.id }).from(spaces).where(joinableSpace).limit(1).for('update');
       if (!locked) return null;
+      const recordAddition = beginSpaceMemberAddition(user.org_id, user.id, space.id);
       const inserted = await tx.insert(spaceMembers)
         .values({ space_id: space.id, user_id: user.id })
         .onConflictDoNothing()
         .returning({ id: spaceMembers.id });
-      return { space, inserted };
+      return { space, inserted, recordAddition };
     });
     if (!result) return c.json(NOT_A_MEMBER, 403);
     const { space, inserted } = result;
 
-    if (inserted.length > 0) {
+    if (inserted[0]) {
+      result.recordAddition?.(inserted[0].id);
       const io = getIO();
       if (io) {
         io.to([`space:${space.id}`, `org-user:${user.org_id}:${user.id}`])
@@ -642,12 +650,14 @@ spaceRoutes.post('/:id/members', async (c) => {
       return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     }
 
+    const recordAddition = beginSpaceMemberAddition(user.org_id, user_id, spaceId);
     const [member] = await db.insert(spaceMembers).values({
       space_id: spaceId,
       user_id,
     }).returning();
 
     // W2-LIFE-003: the added person's open screens show the room at once.
+    if (member) recordAddition(member.id);
     emitSpaceMemberAdded(user.org_id, user_id, spaceId);
 
     return c.json(member, 201);
@@ -770,13 +780,6 @@ spaceRoutes.delete('/:id/members/me', async (c) => {
 
     if (deleted.length === 0) return c.json(NOT_A_MEMBER, 403);
 
-    await evictActiveHuddleParticipants({
-      orgId: user.org_id,
-      spaceId,
-      userId: user.id,
-      reason: 'space_membership_revoked',
-    });
-
     return c.json({ success: true });
   } catch (err) {
     console.error('Failed to leave space:');
@@ -809,13 +812,6 @@ spaceRoutes.delete('/:id/members/:userId', async (c) => {
     if (deleted.length === 0) {
       return c.json({ error: 'User is not a member of this space', code: 'NOT_FOUND' }, 404);
     }
-
-    await evictActiveHuddleParticipants({
-      orgId: user.org_id,
-      spaceId,
-      userId,
-      reason: 'space_membership_revoked',
-    });
 
     return c.json({ success: true });
   } catch (err) {
@@ -860,9 +856,6 @@ spaceRoutes.delete('/:id', async (c) => {
       const change = { orgId: user.org_id, spaceId };
       return { closedActions, documentLoss: { change, result: await applyAccessLossInTx(tx, change) } };
     });
-    await finishLostRoomCancellations(user.org_id, closedActions);
-    await finishAccessLoss(documentLoss.change, documentLoss.result);
-
     await evictActiveHuddleParticipants({
       orgId: user.org_id,
       spaceId,
@@ -874,6 +867,9 @@ spaceRoutes.delete('/:id', async (c) => {
       const io = getIO();
       if (io) io.to(`org:${user.org_id}`).emit('space:deleted', { id: spaceId });
     } catch {}
+
+    await finishLostRoomCancellations(user.org_id, closedActions);
+    await finishAccessLoss(documentLoss.change, documentLoss.result);
 
     return c.json({ success: true });
   } catch (err) {
