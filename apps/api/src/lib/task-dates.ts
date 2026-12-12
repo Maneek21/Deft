@@ -150,6 +150,36 @@ export function calendarDayInZone(tz: string, dayOffset = 0, now: Date = new Dat
   return new Date(Date.UTC(today.y, today.m - 1, today.day + dayOffset)).toISOString().slice(0, 10);
 }
 
+/** A bare date already names a viewer day. Only instants need conversion. */
+export function calendarRange(from: string, to: string, tz: string) {
+  const zone = safeTz(tz);
+  function endpoint(value: string) {
+    const instant = new Date(value);
+    if (!Number.isFinite(instant.getTime())) return null;
+    // Date.parse silently rolls e.g. February 29 into March in a non-leap year.
+    const date = /^\d{4}-\d{2}-\d{2}(?=$|[Tt ])/.exec(value)?.[0];
+    if (!date || date.startsWith('0000-') || new Date(date).toISOString().slice(0, 10) !== date) return null;
+    const literal = date === value;
+    const day = literal ? value : calendarDayInZone(zone, 0, instant);
+    return { day, instant, literal };
+  }
+  const first = endpoint(from);
+  const last = endpoint(to);
+  if (!first || !last) return 'INVALID_DATE';
+
+  // A date endpoint includes the whole day, even on a 23- or 25-hour day.
+  const diff = first.literal || last.literal
+    ? Date.parse(last.day) - Date.parse(first.day)
+    : last.instant.getTime() - first.instant.getTime();
+  if (diff < 0 || diff > 45 * 86_400_000) return 'RANGE_TOO_LARGE';
+
+  function midnight(day: string, offset: number) {
+    const d = new Date(day);
+    return utcInstantForLocalMidnight(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate() + offset, zone);
+  }
+  return { from: first.day, to: last.day, start: midnight(first.day, 0), end: midnight(last.day, 1) };
+}
+
 /**
  * Calendar events on the days `from` to `to` (calendarDayInZone), which start
  * and end at the instants `start` and `end` (getDayBoundaries). An all-day

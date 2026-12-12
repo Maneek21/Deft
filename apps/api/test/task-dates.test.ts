@@ -18,12 +18,48 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  calendarRange,
   isDueToday,
   isOverdue,
   isDueWithinDays,
   getDayBoundaries,
   isValidTimezone,
 } from '../src/lib/task-dates.ts';
+
+test('date-only calendar ranges use both local midnights, including clock changes and fractional offsets', () => {
+  for (const [tz, day, start, end] of [
+    ['America/Los_Angeles', '2027-03-14', '2027-03-14T08:00Z', '2027-03-15T07:00Z'],
+    ['America/New_York', '2027-11-07', '2027-11-07T04:00Z', '2027-11-08T05:00Z'],
+    ['Australia/Lord_Howe', '2027-10-03', '2027-10-02T13:30Z', '2027-10-03T13:00Z'],
+    ['Asia/Kathmandu', '2027-01-01', '2026-12-31T18:15Z', '2027-01-01T18:15Z'],
+    ['Pacific/Kiritimati', '2027-01-01', '2026-12-31T10:00Z', '2027-01-01T10:00Z'],
+  ] as const) {
+    assert.deepEqual(calendarRange(day, day, tz), { from: day, to: day, start: new Date(start), end: new Date(end) }, tz);
+  }
+});
+
+test('mixed calendar endpoints compare viewer dates while two timestamps still compare instants', () => {
+  const la = 'America/Los_Angeles';
+  const day = '2027-03-14';
+  const late = '2027-03-15T06:59:59Z';
+  const early = '2027-03-14T07:59:59Z';
+  assert.deepEqual(calendarRange(late, day, la), calendarRange(day, day, la));
+  assert.deepEqual(calendarRange(day, late, la), calendarRange(day, day, la));
+  assert.deepEqual(calendarRange(day, '2027-03-13T18:30Z', 'Asia/Kolkata'), calendarRange(day, day, 'Asia/Kolkata'));
+  assert.deepEqual(calendarRange(early, early, la), calendarRange('2027-03-13', '2027-03-13', la));
+  assert.equal(calendarRange(day, early, la), 'RANGE_TOO_LARGE');
+  assert.equal(calendarRange(late, '2027-03-14T12:00Z', la), 'RANGE_TOO_LARGE');
+});
+
+test('calendar ranges reject impossible dates and enforce the 45-day limit across fall-back', () => {
+  const tz = 'America/New_York';
+  for (const bad of ['invalid', '2027-02-29', '2027-04-31', '2027-13-01', '2027-02-29T12:00Z', '0000-01-01']) {
+    assert.equal(calendarRange(bad, bad, tz), 'INVALID_DATE');
+  }
+  assert.equal(typeof calendarRange('2027-11-01', '2027-12-16', tz), 'object');
+  assert.equal(calendarRange('2027-11-01', '2027-12-17', tz), 'RANGE_TOO_LARGE');
+  assert.equal(calendarRange('2027-11-01T04:00Z', '2027-12-16T05:00Z', tz), 'RANGE_TOO_LARGE');
+});
 
 test('isDueToday: task due at 23:00 UTC is due today in America/Los_Angeles (16:00 PDT)', () => {
   // 2025-07-15 is a PDT date (UTC-7). 23:00 UTC that day = 16:00 PDT same day.

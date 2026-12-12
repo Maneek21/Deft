@@ -78,6 +78,13 @@ const LA_10 = ['2037-12-10T08:00:00.000Z', '2037-12-11T07:59:59.999Z'] as const;
 const inIndia = { events: ['all day on the 10th', 'early on the 10th in India', 'noon UTC on the 10th'], tasks: ['due 10'] };
 const inLa = { events: ['all day on the 10th', 'noon UTC on the 10th', 'the 11th in India, the 10th in LA'], tasks: ['due 10'] };
 
+test('date-only and mixed endpoints keep the requested day in the viewer override', async () => {
+  const day = '2037-12-10';
+  assert.deepEqual(await calendar(india, day, day, 'America/Los_Angeles'), inLa);
+  assert.deepEqual(await calendar(india, LA_10[1], day, 'America/Los_Angeles'), inLa);
+  assert.deepEqual(await calendar(unset, day, INDIA_10[0], 'Asia/Kolkata'), inIndia);
+});
+
 test('a person in India sees their own 10 December in a Los Angeles workspace', async () => {
   assert.deepEqual(await calendar(india, ...INDIA_10), inIndia);
 });
