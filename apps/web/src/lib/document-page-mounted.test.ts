@@ -290,6 +290,8 @@ type Options = {
   path?: string;
   /** The signed-in person's workspace role (GET /api/auth/me). Default: member. */
   viewerRole?: 'member' | 'guest';
+  /** GET /api/documents/capabilities; not answered when not given. */
+  capabilities?: unknown;
 };
 
 /** A share row as GET /api/documents/:id/shares answers it. */
@@ -362,6 +364,7 @@ async function open(browser: any, width: number, options: Options = {}) {
       if (options.documentReply) return reply(options.documentReply());
       return send(200, { document });
     }
+    if (url.pathname === '/api/documents/capabilities' && method === 'GET' && options.capabilities) return send(200, options.capabilities);
     if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? MEMBERS);
     if (url.pathname === '/api/documents/doc1/comments' && method === 'GET' && options.comments) return send(200, options.comments);
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
@@ -2065,6 +2068,86 @@ test('168 M4: a block the document no longer has, or an id that is not a block i
       assert.deepEqual(errors, [], `${path}: no page errors`);
       await tab.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+// 169 L-115: "Print / Save as PDF". The page runs inside the app layout's boxes (src/app/(app)/layout.tsx: a shell one
+// screen high that hides what overflows, and the sidebar), in the dark theme, with the History panel open. On paper: the
+// whole document over as many pages as it needs, black on white, and none of the app around it.
+const PRINT_LINES = 160;
+const PRINT_JSON = {
+  type: 'doc',
+  content: [
+    { type: 'heading', attrs: { id: 'p0', level: 2 }, content: [{ type: 'text', text: 'Run of show' }] },
+    ...Array.from({ length: PRINT_LINES }, (_, i) => ({ type: 'paragraph', attrs: { id: `p${i + 1}` }, content: [{ type: 'text', text: `Step ${i + 1} of the run of show` }] })),
+  ],
+};
+
+test('169 L-115: Print / Save as PDF prints the whole document in black on white, without the app around it', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, {
+      document: { live: false, content_json: PRINT_JSON }, capabilities: { import_export_enabled: true }, ready: 'Step 1 of the run of show',
+    });
+    await tab.evaluate(() => {
+      const root = document.getElementById('root')!;
+      const box = (attribute: string, style: string): HTMLElement => {
+        const el = document.createElement('div');
+        el.setAttribute(attribute, '');
+        el.setAttribute('style', style);
+        return el;
+      };
+      const shell = box('data-print-shell', 'display:flex;height:100dvh;overflow:hidden;background:var(--background)');
+      const sidebar = box('data-print-hide', 'display:flex;width:240px;flex-shrink:0');
+      sidebar.textContent = 'Sidebar stand-in';
+      const main = box('data-print-shell-main', 'display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow:hidden');
+      const content = box('data-print-shell-content', 'flex:1;min-width:0;min-height:0;overflow:hidden');
+      document.body.append(shell);
+      shell.append(sidebar, main);
+      main.append(content);
+      content.append(root);
+      root.style.height = '100%';
+      (window as any).__prints = 0;
+      window.print = () => { (window as any).__prints += 1; };
+    });
+    await tab.getByRole('button', { name: 'History' }).click();
+    const panel = tab.getByRole('complementary', { name: 'Document panel' });
+    await panel.getByText('Sent to client, v2').waitFor();
+    await tab.getByRole('button', { name: 'More actions' }).click();
+    await tab.getByRole('menuitem', { name: 'Print / Save as PDF' }).click();
+    await tab.waitForFunction(() => (window as any).__prints === 1);
+
+    // On screen the page is one screen high, and the app is around the document.
+    const aroundIt = [
+      tab.getByText('Sidebar stand-in'), panel, tab.getByRole('button', { name: 'Share' }),
+      tab.getByText('Live editing is off. This is a read-only copy.'),
+    ];
+    for (const part of aroundIt) assert.equal(await part.isVisible(), true, 'on screen, the app is shown');
+
+    await tab.emulateMedia({ media: 'print' });
+    for (const part of aroundIt) assert.equal(await part.isVisible(), false, 'on paper, the app is left out');
+    assert.equal(await tab.getByText('Launch spec').first().isVisible(), true, 'the title is printed');
+    const paper = await tab.evaluate((last: string) => {
+      const line = [...document.querySelectorAll('.ProseMirror p')].find((el) => el.textContent === last)!;
+      const clipping: string[] = [];
+      for (let el = line.parentElement; el && el !== document.documentElement; el = el.parentElement) {
+        if (getComputedStyle(el).overflowY !== 'visible') clipping.push(el.tagName + (el.getAttributeNames().find((name) => name.startsWith('data-print')) ?? ''));
+      }
+      const tone = (css: string) => (css.match(/[0-9.]+/g) ?? []).slice(0, 3).map(Number);
+      return { clipping, text: tone(getComputedStyle(line).color), page: tone(getComputedStyle(document.body).backgroundColor) };
+    }, `Step ${PRINT_LINES} of the run of show`);
+    assert.deepEqual(paper.clipping, [], 'nothing around the last line cuts it off');
+    assert.deepEqual(paper.page, [255, 255, 255], 'the page is white in the dark theme');
+    assert.ok(paper.text.length === 3 && paper.text.every((channel: number) => channel < 80), `the text is dark (${paper.text.join(', ')})`);
+
+    // The PDF itself: a document this long needs several pages; a page cut at one screen would be a single one.
+    const pdf: Buffer = await tab.pdf({ format: 'A4', printBackground: true });
+    const pages = (pdf.toString('latin1').match(/[/]Type ?[/]Page(?![a-zA-Z])/g) ?? []).length;
+    assert.ok(pages >= 3, `the whole document is in the PDF (${pages} pages)`);
+    assert.deepEqual(errors, []);
+    await tab.close();
   } finally {
     await browser.close();
   }

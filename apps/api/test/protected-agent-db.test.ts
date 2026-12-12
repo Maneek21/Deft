@@ -258,6 +258,14 @@ test('agents that are or were owner or admin are managed only by the owner', { s
     assert.equal((await mcp(admin)('agent_employee_update_state', { employee_id: paused.employeeId, state: 'healthy' })).status, 403);
     assert.equal((await call(admin)('PATCH', `/api/agent-employees/${paused.employeeId}`, { mark_healthy: true })).status, 403);
     assert.equal((await snapshot(paused)).employee!.unhealthy, true);
+    // The owner clears it (the Mark healthy button), and an admin does for a member-level agent (169 L-115).
+    const tripped = await agent('member');
+    await db.update(agentEmployees).set({ unhealthy: true, unhealthy_reason: 'loop' }).where(eq(agentEmployees.id, tripped.employeeId));
+    for (const [as, target] of [[owner, paused], [admin, tripped]] as const) {
+      assert.equal((await call(as)('PATCH', `/api/agent-employees/${target.employeeId}`, { mark_healthy: true })).status, 200, `${as.role} clears it`);
+      const [cleared] = await db.select({ unhealthy: agentEmployees.unhealthy, reason: agentEmployees.unhealthy_reason }).from(agentEmployees).where(eq(agentEmployees.id, target.employeeId));
+      assert.deepEqual(cleared, { unhealthy: false, reason: null }, `${as.role}: the stop and its reason are gone`);
+    }
 
     // r9 Opus blocker: a peer admin mints an API key bound to an admin agent. Refused, no raw key.
     const keyed = await agent('admin');

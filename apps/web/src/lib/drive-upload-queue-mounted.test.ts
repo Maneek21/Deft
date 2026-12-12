@@ -16,13 +16,11 @@ const { build } = require('esbuild');
 const ORIGIN = 'http://127.0.0.1';
 const OFF = 'Files aren’t switched on in this workspace.';
 
+const upload = path.join(web, 'src/components/drive/drive-upload.tsx');
+
 let bundled: string | null = null;
 async function bundle(): Promise<string> {
-  if (bundled) return bundled;
-  const upload = path.join(web, 'src/components/drive/drive-upload.tsx');
-  const result = await build({
-    stdin: {
-      contents: `import { createElement, useState } from 'react';
+  bundled ??= await bundleOf(`import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { useDriveUploads } from ${JSON.stringify(upload)};
@@ -37,10 +35,13 @@ function Harness() {
   return createElement('ul', null, uploads.items.map((item) =>
     createElement('li', { key: item.key, 'data-name': item.name, 'data-status': item.status, 'data-message': item.message ?? '' }, item.name)));
 }
-createRoot(document.getElementById('root')).render(createElement(Harness));`,
-      resolveDir: web,
-      loader: 'tsx',
-    },
+createRoot(document.getElementById('root')).render(createElement(Harness));`);
+  return bundled;
+}
+
+async function bundleOf(contents: string): Promise<string> {
+  const result = await build({
+    stdin: { contents, resolveDir: web, loader: 'tsx' },
     bundle: true,
     write: false,
     platform: 'browser',
@@ -51,8 +52,7 @@ createRoot(document.getElementById('root')).render(createElement(Harness));`,
     loader: { '.css': 'empty' },
     define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
   });
-  bundled = result.outputFiles[0].text as string;
-  return bundled;
+  return result.outputFiles[0].text as string;
 }
 
 type Item = { name: string; status: string; message: string };
@@ -147,6 +147,59 @@ test('mounted: files off and straight back on: what was cancelled still says fil
     while (sent.length < 3 && Date.now() < again) await tab.waitForTimeout(50);
     assert.deepEqual(sorted(sent.slice(0, 2)), ['one.txt', 'two.txt']);
     assert.deepEqual(sent.slice(2), ['four.txt'], 'a new upload is sent once files are on again');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// 169 L-115: a workspace whose file storage is full. The server refuses each upload with its own words
+// (apps/api/test/workspace-limits.test.ts); Drive's upload list and the chat composer's upload line show them.
+test('mounted: file storage full, Drive and chat both show the server’s reason', async () => {
+  const FULL = 'This workspace has used its file storage (10 GB), so this file was not saved. Ask the workspace owner about more space. Everything else works as usual.';
+  const script = await bundleOf(`import { createElement, Fragment } from 'react';
+import { createRoot } from 'react-dom/client';
+import { DriveUploadList, useDriveUploads } from ${JSON.stringify(upload)};
+import { UploadProgress, useFileUpload } from ${JSON.stringify(path.join(web, 'src/components/file-upload.tsx'))};
+function Harness() {
+  const drive = useDriveUploads({ maxBytes: 1000000, enabled: true, onUploaded: () => { window.__saved = true; } });
+  const chat = useFileUpload();
+  const file = () => new File(['notes'], 'venue-plan.txt', { type: 'text/plain' });
+  window.__drive = () => drive.add([file()], { driveId: 'd1', folderId: null });
+  window.__chat = () => chat.uploadFile(file());
+  return createElement(Fragment, null,
+    createElement(DriveUploadList, { items: drive.items, onCancel: drive.cancel, onDismiss: drive.dismissFinished }),
+    createElement('div', { id: 'chat' }, createElement(UploadProgress, { progress: chat.progress, uploading: chat.uploading, error: chat.error, onDismissError: () => chat.setError(null) })));
+}
+createRoot(document.getElementById('root')).render(createElement(Harness));`);
+  const browser = await chromium.launch();
+  try {
+    const tab = await browser.newPage();
+    tab.setDefaultTimeout(15_000);
+    const refused: string[] = [];
+    await tab.route('**/*', (route: any) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== ORIGIN) return route.abort();
+      if (url.pathname === '/uploads') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="root"></div></body></html>' });
+      if (route.request().method() === 'POST' && (url.pathname === '/api/drive-files' || url.pathname === '/api/upload')) {
+        refused.push(url.pathname);
+        return route.fulfill({ status: 413, contentType: 'application/json', body: JSON.stringify({ error: FULL, code: 'WORKSPACE_STORAGE_FULL' }) });
+      }
+      return route.abort();
+    });
+    await tab.goto(`${ORIGIN}/uploads`);
+    await tab.addScriptTag({ content: script });
+    await tab.waitForFunction(() => typeof (window as any).__drive === 'function');
+
+    await tab.evaluate(() => (window as any).__drive());
+    const uploads = tab.getByRole('region', { name: 'Uploads' });
+    await uploads.getByText('1 upload failed').waitFor();
+    await uploads.getByText(FULL, { exact: true }).waitFor();
+
+    await tab.evaluate(() => (window as any).__chat());
+    await tab.locator('#chat').getByText(FULL, { exact: true }).waitFor();
+    assert.deepEqual(refused, ['/api/drive-files', '/api/upload'], 'each file is sent once: a full storage is not tried again');
+    assert.equal(await tab.evaluate(() => (window as any).__saved ?? false), false, 'nothing is shown as saved');
     await tab.close();
   } finally {
     await browser.close();
