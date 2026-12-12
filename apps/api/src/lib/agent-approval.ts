@@ -81,8 +81,9 @@ export const TOOL_APPROVAL_TIERS: Record<string, ApprovalTier> = {
   // task_create / task_update are entity-shape quick-approve writes.
   // message_post is full-review because it posts to a shared channel as
   // the employee's shadow user.
-  // memory_update defaults to quick (scope promotion path); own-scope
-  // content edits bypass the tier check in the handler.
+  // memory_update is quick for a workspace-wide page and for a promotion to
+  // one, as wiki_update is; edits to other pages the employee may change
+  // bypass the tier check in the handler.
   // space_memory_set and space_memory_get are always auto (space-scoped,
   // no side effects outside the bag).
   // delegation_self_report is an audit log entry, always auto.

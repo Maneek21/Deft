@@ -91,6 +91,10 @@ const UPLOAD_LIMIT_PER_MINUTE = positiveIntFromEnv(
   'DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE',
   isProduction ? 20 : 120,
 );
+const ACCESS_REQUEST_LIMIT_PER_MINUTE = positiveIntFromEnv(
+  'DEFT_ACCESS_REQUEST_RATE_LIMIT_PER_MINUTE',
+  isProduction ? 10 : 600,
+);
 const DEFAULT_LIMIT_PER_MINUTE = positiveIntFromEnv(
   'DEFT_DEFAULT_RATE_LIMIT_PER_MINUTE',
   // The web app is a chatty SPA: a normal dashboard/chat/task sweep can issue
@@ -247,6 +251,19 @@ export const uploadLimiter = withAuditBypass(rateLimiter({
   handler: (c) => c.json({
     error: 'Upload rate limit hit.',
     code: 'UPLOAD_RATE_LIMITED',
+  }, 429),
+}));
+
+// Per-user for asking for access to a document. The answer never says whether
+// the document exists, so nobody needs many tries in a minute.
+export const accessRequestLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: ACCESS_REQUEST_LIMIT_PER_MINUTE,
+  standardHeaders: 'draft-7',
+  keyGenerator: userOrIpKey,
+  handler: (c) => c.json({
+    error: 'You have asked for access too many times. Try again in a minute.',
+    code: 'RATE_LIMITED',
   }, 429),
 }));
 

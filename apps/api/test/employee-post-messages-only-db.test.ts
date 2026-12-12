@@ -708,6 +708,15 @@ test('H2-15: an admin\'s clone keeps only the listed channels that admin could l
   }
 });
 
+test('an ordinary clone joins the source\'s public channels and only the private ones the cloning admin is in', async () => {
+  // Build Bot is in #payroll (Nadia is too) and #ops-private (Omar alone).
+  for (const [admin, expected] of [[nadia, [deploys, general, payroll]], [priya, [deploys, general]]] as const) {
+    const { clone, rooms } = await cloneAs(admin, build);
+    assert.deepEqual(rooms, [...expected].sort());
+    assert.deepEqual([...(clone.space_ids ?? [])].sort(), [...expected].sort(), 'its channel list names the same channels');
+  }
+});
+
 // ─── wake producers (B6) ──────────────────────────────────────────────────
 
 async function triggerJobsFor(e: Employee, kind: string) {
