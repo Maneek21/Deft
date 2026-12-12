@@ -168,6 +168,36 @@ test('the page is told when its join has been handled, and is in the room by the
   }
 });
 
+test('a lookup that fails ends the connection, so that the page connects and joins again', async () => {
+  const rooms = [held()];
+  const run = await page({ rooms });
+  try {
+    let told = false;
+    run.client.emit('space:join', 'one', () => { told = true; });
+    await until('the lookup starts', () => run.roomChecks() === 1);
+    rooms[0]!.fail();
+    await until('the connection ends', () => !run.online());
+    await settle();
+    assert.equal(told, false, 'the page is not told that it joined');
+  } finally {
+    await run.close();
+  }
+});
+
+test('a leave without a room is ignored', async () => {
+  const run = await page({});
+  try {
+    run.client.emit('space:join', 'one');
+    await until('the page is in the room', () => run.inRoom('one'));
+    for (const target of [undefined, null, 7, '', {}, ['one'], 'x'.repeat(129)]) run.client.emit('space:leave', target);
+    await until('the packets arrive', () => run.packetChecks() === 8);
+    await settle();
+    assert.deepEqual([run.online(), run.inRoom('one')], [true, true]);
+  } finally {
+    await run.close();
+  }
+});
+
 test('a check that fails ends the connection at once, also for a request still waiting its turn', async () => {
   for (const failing of [0, 1]) {
     const packets = [held(), held()];
@@ -272,5 +302,27 @@ test('a call: join then leave ends out of the call when the lookup of the join e
   } finally {
     await run.close();
     huddle.destroyRoom(room.id);
+  }
+});
+
+test('a call: a connection that ends during the lookup leaves nobody behind in the call', async () => {
+  for (const request of ['huddle:join', 'huddle:create'] as const) {
+    const rooms = [held()];
+    const run = await page({ rooms });
+    const room = request === 'huddle:join' ? await call(run) : null;
+    const left = `left-${crypto.randomUUID()}`;
+    try {
+      run.client.emit(request, room ? { huddle_id: room.id } : { space_id: left });
+      await until('the lookup starts', () => run.roomChecks() === 1);
+      run.client.close();
+      await until('the connection ends', () => !run.online());
+      rooms[0]!.pass();
+      await settle();
+      if (room) assert.equal(room.inCall(), false, request);
+      else assert.equal(huddle.getRoomBySpace(left, user.org_id), undefined, request);
+    } finally {
+      await run.close();
+      if (room) huddle.destroyRoom(room.id);
+    }
   }
 });
