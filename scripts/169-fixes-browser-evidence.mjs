@@ -322,7 +322,7 @@ async function workspacesPart() {
     await page.goto(`${base}/tasks`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: 'Create project' }).last().click();
     await page.getByPlaceholder('e.g. Mobile App').fill('Operations');
-    await page.getByPlaceholder('e.g. MOB').fill('OPS');
+    await page.getByPlaceholder('e.g. MOB', { exact: true }).fill('OPS');
     await page.locator('form').getByRole('button', { name: 'Create project' }).click();
     await page.getByPlaceholder('e.g. Mobile App').waitFor({ state: 'detached' });
     const answer = await agentAsks();
@@ -362,8 +362,8 @@ async function seatsPart() {
     response.writeHead(200, { 'content-type': 'text/plain' });
     response.end(`${input}.${sign(null, Buffer.from(input, 'ascii'), signingKey).toString('base64url')}`);
   });
-  const line = `${fixture.seatsInUse} of ${fixture.seats} paid seats in use`;
-  const seatsShow = async (page, where) => {
+  const seatsShow = async (page, where, inUse) => {
+    const line = `${inUse} of ${fixture.seats} paid seats in use`;
     await page.goto(`${base}/settings/members`, { waitUntil: 'domcontentloaded' });
     await page.getByText(/seats in use/).first().waitFor();
     const text = await page.getByText(/seats in use/).first().innerText();
@@ -377,9 +377,9 @@ async function seatsPart() {
       await new Promise((resolve) => seatService.listen(4019, '127.0.0.1', resolve));
       check('Nothing has asked for the seats yet', reads === 0, String(reads));
       await caption(page, 'It does not know its number of seats yet. The People page asks at that moment');
-      await seatsShow(page, 'First look');
+      await seatsShow(page, 'First look', fixture.seatsInUse);
       check('The seats were asked for once, by this look', reads === 1, String(reads));
-      await caption(page, `The first look already shows it: ${line}`);
+      await caption(page, `The first look already shows it: ${fixture.seatsInUse} of ${fixture.seats} seats in use`);
       await shot(page, 'people-seats-desktop-light');
       await caption(page, 'Adding people works straight away');
       await page.getByRole('button', { name: 'Invite teammate' }).click();
@@ -392,7 +392,8 @@ async function seatsPart() {
     });
     for (const [name, viewport, theme] of STILLS) {
       await journey(`still-seats-${name}`, { video: false, viewport, theme, storageState }, async (page) => {
-        await seatsShow(page, name);
+        // The open invite from the video holds a seat.
+        await seatsShow(page, name, fixture.seatsInUse + 1);
         await page.getByText(/seats in use/).first().scrollIntoViewIfNeeded();
         if (viewport === PHONE) await noSidewaysScroll(page, name);
         await shot(page, `people-seats-${name}`);
