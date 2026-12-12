@@ -206,8 +206,13 @@ build because Next.js bakes them into the browser bundle:
 NEXT_PUBLIC_APP_URL=http://your-domain-or-ip:3000
 NEXT_PUBLIC_API_URL=http://your-domain-or-ip:3001
 NEXT_PUBLIC_WS_URL=http://your-domain-or-ip:3001
+DEFT_APP_BIND_HOST=
 DEFT_SOURCE_CODE_URL=https://example.com/your-fork/tree/EXACT_COMMIT
 ```
+
+The empty `DEFT_APP_BIND_HOST` lets other devices reach ports 3000 and 3001. Keep
+it at `127.0.0.1` if a reverse proxy on the same server handles visitors. See
+[Who can reach the web and API ports](#who-can-reach-the-web-and-api-ports).
 
 Official images default this source offer to the exact upstream release. If
 you expose a modified Deft server to users over a network, set
@@ -366,6 +371,7 @@ before building:
 ```bash
 DEFT_WEB_PORT=3000
 DEFT_API_PORT=3001
+DEFT_APP_BIND_HOST=127.0.0.1
 DEFT_BIND_HOST=127.0.0.1
 DEFT_POSTGRES_PORT=5432
 ```
@@ -604,6 +610,7 @@ can supply its own AI independently of Deft's provider configuration.
 | `API_PORT` | No | API port inside the app container | `3001` |
 | `DEFT_WEB_PORT` | No | Host port for web | `3000` |
 | `DEFT_API_PORT` | No | Host port for API | `3001` |
+| `DEFT_APP_BIND_HOST` | No | Host address the web and API ports answer on. `127.0.0.1` is this machine only; empty is every address | empty; `.env.example` sets `127.0.0.1` |
 | `DEFT_BIND_HOST` | No | Host address for local database publishing | `127.0.0.1` |
 | `DEFT_INVITE_TRUSTED_PROXIES` | Behind a reverse proxy | Comma-separated exact IPs or DNS names of the proxies in front of the API. When the API's socket peer is one of them, every IP rate limit keys on the last `X-Forwarded-For` entry instead of the peer: auth, login, invites, MCP, webhooks, OAuth, uploads and the default limiter, and the Apps limiters (App Runtime channel, public App routes, resource sync and the App connection, data and job routes). Despite the name it is not specific to invites. The proxy must append the real client address as the final `X-Forwarded-For` entry. Unset: the socket peer is used and forwarding headers are ignored. See [`docs/self-hosting-vps-domain-https.md`](./self-hosting-vps-domain-https.md) | none |
 | `DEFT_POSTGRES_PORT` | No | Host Postgres port in local compose | `5432` |
@@ -667,6 +674,28 @@ work. The setting is read once, when the API process starts. While paused:
 To resume, remove `DEFT_PAUSED_START` (or set it to exactly `false`) and restart the
 API. Leave it unset in normal operation. The pause covers the API process only: if you
 run the separate Email helper, stop it yourself before you restore.
+
+### Who can reach the web and API ports
+
+`DEFT_APP_BIND_HOST` in `.env` decides which address ports 3000 and 3001 answer on.
+
+- **New installs** copy `.env.example`, which sets `127.0.0.1`. Only this machine
+  can open Deft directly. A reverse proxy on the same machine, or one in the same
+  Compose network, works with this setting.
+- **To open Deft from other devices** without a proxy, leave the value empty
+  (`DEFT_APP_BIND_HOST=`) and set the three `NEXT_PUBLIC_*` addresses to ones those
+  devices can reach. The same applies if your reverse proxy runs on another machine.
+- **Upgraded installs** have an `.env` without this setting, so nothing changes:
+  the ports still answer on every address, and nobody loses access. If a reverse
+  proxy on the same machine handles your visitors, add `DEFT_APP_BIND_HOST=127.0.0.1`
+  to `.env`.
+
+After a change, run `up -d deft` with your usual Compose files. If your port
+settings already contain an address, such as `DEFT_WEB_PORT=127.0.0.1:3000`, leave
+`DEFT_APP_BIND_HOST` empty or out.
+
+Docker's published ports are not covered by host firewall tools such as `ufw`, so
+a firewall rule alone does not close them.
 
 ### The user Deft runs as
 

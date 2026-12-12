@@ -61,11 +61,15 @@ API_PORT=3001
 
 DEFT_WEB_PORT=3000
 DEFT_API_PORT=3001
+DEFT_APP_BIND_HOST=127.0.0.1
 DEFT_BIND_HOST=127.0.0.1
 ```
 
-The `DEFT_BIND_HOST=127.0.0.1` default keeps Deft's app ports local to the VPS.
-Only the reverse proxy should be public.
+`DEFT_APP_BIND_HOST=127.0.0.1` keeps Deft's web and API ports local to the VPS, and
+`DEFT_BIND_HOST=127.0.0.1` does the same for the database port. Only the reverse
+proxy should be public. If your `.env` is from `0.3.0-preview.168` or earlier, add
+the `DEFT_APP_BIND_HOST` line yourself: without it, ports 3000 and 3001 answer on
+every address.
 
 ## 3. Reverse Proxy
 

@@ -16,8 +16,10 @@ services:
         NEXT_PUBLIC_FEATURE_APP_ATTACHMENT_BROKER: ${NEXT_PUBLIC_FEATURE_APP_ATTACHMENT_BROKER:-false}
         NEXT_PUBLIC_DEFT_SELF_HOSTED: ${NEXT_PUBLIC_DEFT_SELF_HOSTED:-true}
     ports:
-      - '${DEFT_WEB_PORT:-3000}:3000'
-      - '${DEFT_API_PORT:-3001}:3001'
+      # .env.example sets DEFT_APP_BIND_HOST to 127.0.0.1 for new installs. An
+      # .env without it keeps publishing on every address, as earlier releases did.
+      - '${DEFT_APP_BIND_HOST:+${DEFT_APP_BIND_HOST}:}${DEFT_WEB_PORT:-3000}:3000'
+      - '${DEFT_APP_BIND_HOST:+${DEFT_APP_BIND_HOST}:}${DEFT_API_PORT:-3001}:3001'
     env_file: .env
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required — generate with `openssl rand -hex 32`}@postgres:5432/deft
