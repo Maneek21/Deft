@@ -40,7 +40,7 @@ import { CREATE_DOCUMENT_ACTION, DOCUMENT_EDIT_ACTION, WRITE_SHEET_CELLS_ACTION,
 import { COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, commentToolInputForStorage } from './document-comments.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction, type ApprovalTier, type TrustLevel } from './agent-approval.js';
 import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
-import { aiKeyRefusedReply, clearRefusedWorkspaceKey, noteRefusedWorkspaceKey } from './ai-key-check.js';
+import { aiKeyCheckDeps, aiKeyRefusedReply, noteRefusedWorkspaceKey } from './ai-key-check.js';
 import { isAiKeyRefusal } from './ai-provider-error.js';
 import { emitTaskAgentProgress } from '../socket.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
@@ -789,7 +789,7 @@ export async function runAgentQuery(params: {
     }
 
     // A key that answers again is no longer shown as refused in Settings, AI.
-    if (iterations === 1) void clearRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.apiKey).catch(() => undefined);
+    if (iterations === 1) void aiKeyCheckDeps.clearRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.apiKey).catch(() => undefined);
 
     if (response.usage) {
       const cacheRead = response.usage.cache_read ?? 0;

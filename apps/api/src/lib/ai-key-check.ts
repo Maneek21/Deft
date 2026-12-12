@@ -36,10 +36,15 @@ export type AiKeyCheck =
   /** It has a space or a character no key has, so it cannot be sent at all. */
   | 'malformed';
 
-/** Network seam; tests replace these. */
-export const aiKeyCheckDeps: { fetch: typeof fetch; timeoutMs: number } = {
+/** Tests substitute provider replies and observe when a background clear settles. */
+export const aiKeyCheckDeps: {
+  fetch: typeof fetch;
+  timeoutMs: number;
+  clearRefusedWorkspaceKey: typeof clearRefusedWorkspaceKey;
+} = {
   fetch: (input, init) => fetch(input, init),
   timeoutMs: 5_000,
+  clearRefusedWorkspaceKey,
 };
 
 const CHECKS: Record<KeyedAiProvider, (key: string) => { url: string; headers: Record<string, string> }> = {

@@ -2364,17 +2364,15 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (compiledActions && compiledActionDraft?.summary
       ? normalizeApprovalSurfaceCopy(compiledActionDraft.summary)
       : normalizeApprovalSurfaceCopy(result.text));
-    // A key refused after something was drafted: the reply keeps both, so the asker learns why the run stopped.
-    const keyRefusedAfterDraft = result.aiKeyRefused === true && !approvalReplyText.includes(result.text) ? result.text : null;
-    const replyText = targetClarificationMessage && pendingActions.length === 0
+    const primaryReply = targetClarificationMessage && pendingActions.length === 0
       ? targetClarificationMessage
       : pendingActions.length > 0
-        ? [
-          approvalReplyText,
-          targetClarificationMessage || null,
-          keyRefusedAfterDraft,
-        ].filter(Boolean).join('\n\n')
+        ? [approvalReplyText, targetClarificationMessage].filter(Boolean).join('\n\n')
         : writeIntentClarificationMessage || result.text;
+    // Keep the refusal even when the approval limit turns all drafts into a clarification.
+    const replyText = result.aiKeyRefused && !primaryReply.includes(result.text)
+      ? [primaryReply, result.text].join('\n\n')
+      : primaryReply;
     // M7 consult O-F3: what this request's edits already did, after the failure text (no document named).
     const replyWithEdits = triggerEdits?.lines.length ? [replyText, ...triggerEdits.lines].filter(Boolean).join('\n\n') : replyText;
     // When a read was held to the readers and left something out, the reply

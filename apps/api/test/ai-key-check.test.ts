@@ -114,6 +114,11 @@ test('a refused key is told apart from every other failure when Defty calls the 
     for (const [provider, model, status, body, refused] of [
       ['openai', 'gpt-4o', 401, 'Incorrect API key provided', true],
       ['openai', 'gpt-5.6-sol', 401, 'Incorrect API key provided', true],
+      ['openai', 'gpt-5.6-sol', 403, '{"error":{"message":"Missing scopes: api.responses.write"}}', false],
+      ['openai', 'gpt-4o', 403, 'You have insufficient permissions for this operation.', false],
+      ['openai', 'gpt-4o', 403, '{"error":{"code":"insufficient_scope"}}', false],
+      ['openai', 'gpt-4o', 403, '{"error":{"code":"invalid_api_key"}}', true],
+      ['openai', 'gpt-4o', 403, '{"error":{"code":"model_not_found"}}', false],
       ['openai', 'gpt-5.6-sol', 403, 'Project does not have access to model gpt-5.6-sol', false],
       ['openai', 'gpt-4o', 429, 'You exceeded your current quota', false],
       ['openai', 'gpt-4o', 500, 'down', false],
@@ -131,6 +136,9 @@ test('a refused key is told apart from every other failure when Defty calls the 
   }
   // The Anthropic SDK throws its own errors, which carry the status.
   assert.equal(isAiKeyRefusal('anthropic', Object.assign(new Error('401 invalid x-api-key'), { status: 401 })), true);
+  assert.equal(isAiKeyRefusal('anthropic', Object.assign(new Error('403 permission_error'), { status: 403 })), false);
+  assert.equal(isAiKeyRefusal('anthropic', Object.assign(new Error('Your API key does not have permission to use the specified resource.'), { status: 403 })), false);
+  assert.equal(isAiKeyRefusal('anthropic', Object.assign(new Error('403 invalid x-api-key'), { status: 403 })), true);
   assert.equal(isAiKeyRefusal('anthropic', Object.assign(new Error('529 overloaded'), { status: 529 })), false);
   assert.equal(isAiKeyRefusal('openai', new TypeError('fetch failed')), false);
   assert.equal(isAiKeyRefusal('ollama', Object.assign(new Error('no'), { status: 401 })), false);

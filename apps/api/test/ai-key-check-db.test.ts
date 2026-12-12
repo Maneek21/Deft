@@ -70,16 +70,19 @@ const stored = async () => (await client.query('SELECT ai_config FROM orgs WHERE
 const keys = async () => (await getOrgAIConfig(orgId)).api_keys;
 
 /** The whole path a message takes: the worker, the runner and the provider call, up to the stored reply. */
-async function askDefty(content: string): Promise<string> {
+async function askDeftyMessage(content: string) {
   const spaceId = randomUUID();
   const messageId = randomUUID();
   await client.query("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,'public',$4)", [spaceId, orgId, `room-${spaceId}`, ownerId]);
   await client.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), spaceId, ownerId]);
   await client.query('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [messageId, orgId, spaceId, ownerId, content]);
   await handleAgentReply({ id: randomUUID(), name: 'agent-reply', attempts: 1, data: { orgId, spaceId, messageId, userId: ownerId, orgName: 'Made-up studio', content } } as any, { io: null } as any);
-  const { rows } = await client.query('SELECT content FROM messages WHERE space_id=$1 AND user_id<>$2', [spaceId, ownerId]);
+  const { rows } = await client.query('SELECT id, content, metadata FROM messages WHERE org_id=$1 AND space_id=$2 AND user_id<>$3', [orgId, spaceId, ownerId]);
   assert.equal(rows.length, 1, 'Defty replied once');
-  return rows[0].content;
+  return rows[0];
+}
+async function askDefty(content: string): Promise<string> {
+  return (await askDeftyMessage(content)).content;
 }
 /** What the model provider answers when Defty calls it. */
 function modelSays(status: number, body: unknown) {
@@ -200,15 +203,45 @@ test('a saved key refused later: Defty names it, Settings shows it, and a new ke
   assert.deepEqual((await settings()).refused_keys, []);
 });
 
+test('a runtime 403 for permissions or model access does not ask for a replacement or mark the key', skip, async () => {
+  await put({ api_keys: { openai: KEY } });
+  let body: unknown;
+  modelAnswers(() => answerWith(403, body));
+  for (const message of ['Missing scopes: api.responses.write', 'You have insufficient permissions for this operation.', 'Project does not have access to model test']) {
+    body = { error: { message } };
+    const reply = await askDefty('@Defty hello');
+    assert.match(reply, /did not return a usable response/);
+    assert.doesNotMatch(reply, /refused|replace|Settings, AI/i);
+    assert.deepEqual((await settings()).refused_keys, []);
+    assert.deepEqual(await keys(), { openai: KEY });
+  }
+  body = REFUSAL;
+  assert.equal(await askDefty('@Defty hello'), REFUSED_REPLY);
+  assert.deepEqual((await settings()).refused_keys, ['openai']);
+});
+
+// Observe the real background clear, including its no-op path for a replaced key.
+function observeClear() {
+  const clear = mock.method(aiKeyCheckDeps, 'clearRefusedWorkspaceKey');
+  return async () => {
+    assert.equal(clear.mock.callCount(), 1);
+    const call = clear.mock.calls[0]!;
+    assert.ok(call.arguments[0] === orgId && call.arguments[1] === 'openai' && call.arguments[2] === KEY);
+    assert.ok(call.result instanceof Promise);
+    await within(call.result, 'the badge check settling');
+  };
+}
+
 test('a key that works again is no longer shown as refused', skip, async () => {
   await put({ api_keys: { openai: KEY } });
-  modelSays(401, REFUSAL);
-  await askDefty('@Defty hello');
+  let accepted = false;
+  modelAnswers(() => accepted ? answerWith(200, HELLO) : answerWith(401, REFUSAL));
+  assert.equal(await askDefty('@Defty hello'), REFUSED_REPLY);
   assert.deepEqual((await settings()).refused_keys, ['openai']);
-  mock.restoreAll();
-  modelSays(200, HELLO);
+  const settled = observeClear();
+  accepted = true;
   assert.match(await askDefty('@Defty hello'), /Hello\. How can I help\?/);
-  for (let tries = 0; tries < 40 && (await settings()).refused_keys.length > 0; tries += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  await settled();
   assert.deepEqual((await settings()).refused_keys, []);
 });
 
@@ -252,49 +285,79 @@ test('a late answer for a replaced key leaves the refusal of the key that replac
   modelAnswers(async (key, _request, address) => {
     if (key === OTHER_KEY) return answerWith(401, REFUSAL);
     // Only Defty's own call with the first key is held, so its run has already picked that key.
-    if (!address.endsWith('/responses')) return answerWith(200, HELLO);
+    if (key !== KEY || !address.endsWith('/responses')) return answerWith(200, HELLO);
     oldKeyAsked();
     await released;
     return answerWith(200, HELLO);
   });
+  const settled = observeClear();
   const late = askDefty('@Defty hello');
-  await within(oldKeyWaiting, 'the first reply asking the model');
-  assert.equal((await put({ api_keys: { openai: OTHER_KEY } })).status, 200);
-  assert.equal(await askDefty('@Defty hello'), REFUSED_REPLY);
-  assert.deepEqual((await settings()).refused_keys, ['openai']);
-  release();
+  try {
+    await within(oldKeyWaiting, 'the first reply asking the model');
+    assert.equal((await put({ api_keys: { openai: OTHER_KEY } })).status, 200);
+    assert.equal(await askDefty('@Defty hello'), REFUSED_REPLY);
+    assert.deepEqual((await settings()).refused_keys, ['openai']);
+  } finally {
+    release();
+  }
   assert.match(await within(late, 'the first reply'), /Hello\. How can I help\?/);
-  // The mark is taken off after the reply is stored, without waiting for it.
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await settled();
   assert.deepEqual((await settings()).refused_keys, ['openai'], 'the newer key is still shown as refused');
+  assert.deepEqual(await keys(), { openai: OTHER_KEY });
 });
 
-test('a refusal after a change was drafted keeps the draft and says what to do about the key', skip, async () => {
+async function proposeTasks(titles: string[], followUpStatus: 200 | 401) {
   await put({ api_keys: { openai: KEY } });
   const projectId = randomUUID();
   const projectName = `Made-up launch ${projectId.slice(0, 6)}`;
-  const title = 'Order the new badges';
-  await client.query('INSERT INTO projects(id,org_id,name,prefix,lead_id,task_counter) VALUES($1,$2,$3,$4,null,0)', [projectId, orgId, projectName, 'MKL']);
+  await client.query('INSERT INTO projects(id,org_id,name,prefix,lead_id,task_counter) VALUES($1,$2,$3,$4,null,0)', [projectId, orgId, projectName, 'MK' + titles.length + followUpStatus]);
+  let followUpCalls = 0;
   modelAnswers((_key, request) => {
     const items: any[] = Array.isArray(request.input) ? request.input : [];
-    if (items.some((item) => item?.type === 'function_call_output')) return answerWith(401, REFUSAL);
+    if (items.some((item) => item?.type === 'function_call_output')) {
+      followUpCalls++;
+      return answerWith(followUpStatus, followUpStatus === 401 ? REFUSAL : HELLO);
+    }
     if (Array.isArray(request.tools) && request.tools.some((tool: any) => tool?.name === 'create_task')) {
-      return answerWith(200, { status: 'completed', output: [{ type: 'function_call', name: 'create_task', call_id: `call-${projectId}`,
-        arguments: JSON.stringify({ title, project_name: projectName }) }], usage: { input_tokens: 1, output_tokens: 1 } });
+      const output = titles.map((title, i) => ({ type: 'function_call', name: 'create_task', call_id: `call-${projectId}-${i}`,
+        arguments: JSON.stringify({ title, project_name: projectName }) }));
+      return answerWith(200, { status: 'completed', output, usage: { input_tokens: 1, output_tokens: 1 } });
     }
     return answerWith(200, HELLO);
   });
-  const reply = await askDefty(`@Defty create a task "${title}" in ${projectName}`);
+  const request = titles.length === 1 ? `a task "${titles[0]}"` : `four tasks "${titles.join('", "')}"`;
+  const settled = observeClear();
+  const message = await askDeftyMessage(`@Defty create ${request} in ${projectName}`);
+  await settled();
+  assert.equal(followUpCalls, 1);
+  const drafted = await client.query("SELECT params->>'title' AS title FROM agent_actions WHERE org_id=$1 AND message_id=$2", [orgId, message.id]);
+  return { projectName, reply: message.content as string, metadata: message.metadata, drafted: drafted.rows.map((row) => row.title) };
+}
+
+test('a refusal after a change was drafted keeps the draft and says what to do about the key', skip, async () => {
+  const title = 'Order the new badges';
+  const { projectName, reply, metadata, drafted } = await proposeTasks([title], 401);
   assert.ok(reply.includes(`Drafted for approval: create "${title}" in ${projectName}.`), reply);
   assert.ok(reply.includes(REFUSED_REPLY), reply);
   assert.equal(reply.split(REFUSED_REPLY).length, 2, 'the refusal is said once');
   assert.equal(reply.split('Drafted for approval').length, 2, 'the draft is described once');
-  const { rows } = await client.query('SELECT id, metadata FROM messages WHERE org_id=$1 AND content=$2', [orgId, reply]);
-  assert.equal(rows.length, 1);
-  assert.deepEqual((rows[0].metadata.pending_actions ?? []).map((action: { action: string }) => action.action), ['create_task'], 'one card');
-  const drafted = await client.query("SELECT params->>'title' AS title FROM agent_actions WHERE org_id=$1 AND message_id=$2", [orgId, rows[0].id]);
-  assert.deepEqual(drafted.rows.map((row) => row.title), [title], 'one drafted task, not two');
+  assert.deepEqual((metadata.pending_actions ?? []).map((action: { action: string }) => action.action), ['create_task'], 'one card');
+  assert.deepEqual(drafted, [title], 'one drafted task, not two');
 });
+
+for (const status of [401, 200] as const) {
+  test(`four proposals still ask for a narrower request after a ${status}, with key guidance only for a refusal`, skip, async () => {
+    const { reply, metadata, drafted } = await proposeTasks(['Order badges', 'Print signs', 'Book a room', 'Set up chairs'], status);
+    assert.match(reply, /4 separate write actions\. Ask me for the top 3/);
+    assert.match(reply, /narrower request/);
+    assert.doesNotMatch(reply, /Drafted for approval/);
+    assert.equal(reply.split(REFUSED_REPLY).length - 1, status === 401 ? 1 : 0);
+    assert.equal(reply.split('Settings, AI').length - 1, status === 401 ? 1 : 0);
+    assert.deepEqual(metadata.pending_actions ?? [], []);
+    assert.deepEqual(drafted, []);
+    if (status === 401) assert.equal(metadata.defty_pending, undefined);
+  });
+}
 
 test('other failures, and a key that came with the install, keep the general reply', skip, async () => {
   await put({ api_keys: { openai: KEY } });
