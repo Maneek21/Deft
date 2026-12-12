@@ -26,6 +26,8 @@ const EVENTS: Record<string, string> = {
   'noon UTC on the 10th': '2037-12-10T12:00:00Z',
   'the 11th in India, the 10th in LA': '2037-12-10T19:00:00Z',
 };
+// All-day events are stored at midnight UTC of their date, whoever reads them.
+const ALL_DAY: Record<string, string> = { 'all day on the 9th': '2037-12-09', 'all day on the 10th': '2037-12-10', 'all day on the 11th': '2037-12-11' };
 
 before(async () => {
   await c.connect();
@@ -39,6 +41,10 @@ before(async () => {
     for (const [title, at] of Object.entries(EVENTS)) {
       await c.query(`INSERT INTO events(id,org_id,user_id,source,event_type,external_id,title,timestamp,metadata)
         VALUES($1,$2,$3,'native','calendar_event',$1,$4,$5,'{}'::jsonb)`, [randomUUID(), org, person, title, at.replace('Z', '')]);
+    }
+    for (const [title, day] of Object.entries(ALL_DAY)) {
+      await c.query(`INSERT INTO events(id,org_id,user_id,source,event_type,external_id,title,timestamp,metadata)
+        VALUES($1,$2,$3,'ics','calendar_event',$1,$4,$5,'{"all_day":true}'::jsonb)`, [randomUUID(), org, person, title, day]);
     }
     for (const day of [9, 10, 11]) {
       await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by,due_date)
@@ -69,8 +75,8 @@ async function calendar(user: string, from: string, to: string, tz?: string) {
 }
 const INDIA_10 = ['2037-12-09T18:30:00.000Z', '2037-12-10T18:29:59.999Z'] as const;
 const LA_10 = ['2037-12-10T08:00:00.000Z', '2037-12-11T07:59:59.999Z'] as const;
-const inIndia = { events: ['early on the 10th in India', 'noon UTC on the 10th'], tasks: ['due 10'] };
-const inLa = { events: ['noon UTC on the 10th', 'the 11th in India, the 10th in LA'], tasks: ['due 10'] };
+const inIndia = { events: ['all day on the 10th', 'early on the 10th in India', 'noon UTC on the 10th'], tasks: ['due 10'] };
+const inLa = { events: ['all day on the 10th', 'noon UTC on the 10th', 'the 11th in India, the 10th in LA'], tasks: ['due 10'] };
 
 test('a person in India sees their own 10 December in a Los Angeles workspace', async () => {
   assert.deepEqual(await calendar(india, ...INDIA_10), inIndia);

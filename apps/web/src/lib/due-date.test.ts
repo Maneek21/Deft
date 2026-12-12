@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { bucketByDay, type CalEvent } from './calendar';
+import { getUserTimezone, setUserTimezone } from './time';
 import { dueDateAsLocalDay, dueDateKey, dueDateMatches, dueDayOffset, formatDueDate } from './due-date';
 
 // The API sends a due date as midnight UTC of its calendar date.
@@ -85,4 +87,25 @@ test('every place that saves a due date sends the calendar date, never an instan
     .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file));
   const offenders = files.filter((file) => /due_date: [^,}]*toISOString\(\)/.test(fs.readFileSync(path.join(source, file), 'utf8')));
   assert.deepEqual(offenders, []);
+});
+
+test('an all-day event is on its own date in every time zone, and a timed one on the viewer\'s day', () => {
+  const event = (id: string, timestamp: string, metadata: Record<string, unknown>): CalEvent =>
+    ({ id, title: id, event_type: 'calendar_event', url: null, source: 'ics', timestamp, metadata });
+  const events = [
+    event('holiday', '2026-12-10T00:00:00.000Z', { all_day: true }),
+    event('native all-day', '2026-12-10T00:00:00.000Z', { allDay: true }),
+    event('call', '2026-12-10T01:00:00.000Z', { all_day: false }),
+  ];
+  const before = getUserTimezone();
+  try {
+    for (const [zone, callDay] of [['America/Los_Angeles', '2026-12-09'], ['UTC', '2026-12-10'], ['Asia/Kolkata', '2026-12-10']] as const) {
+      setUserTimezone(zone);
+      const buckets = bucketByDay({ tasks: [], events });
+      const dayOf = (id: string) => [...buckets].find(([, bucket]) => bucket.events.some((row) => row.id === id))?.[0];
+      assert.deepEqual([dayOf('holiday'), dayOf('native all-day'), dayOf('call')], ['2026-12-10', '2026-12-10', callDay], zone);
+    }
+  } finally {
+    setUserTimezone(before);
+  }
 });

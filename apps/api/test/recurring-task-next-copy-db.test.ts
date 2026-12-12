@@ -15,7 +15,6 @@ import { taskRoutes } from '../src/routes/tasks.js';
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
 const org = randomUUID(), owner = randomUUID(), project = randomUUID(), label = randomUUID();
-let number = 0;
 
 before(async () => {
   await c.connect();
@@ -38,9 +37,9 @@ after(async () => {
 
 async function repeating(due: string, recurrence = 'monthly'): Promise<string> {
   const id = randomUUID();
-  number += 1;
+  const { rows: [{ number }] } = await c.query('UPDATE projects SET task_counter=task_counter+1 WHERE id=$1 RETURNING task_counter AS number', [project]);
   await c.query(`INSERT INTO tasks(id,org_id,project_id,number,title,status,created_by,due_date,recurrence)
-    VALUES($1,$2,$3,$4,'Send the report','in_progress',$5,$6,$7)`, [id, org, project, 1000 + number, owner, due, recurrence]);
+    VALUES($1,$2,$3,$4,'Send the report','in_progress',$5,$6,$7)`, [id, org, project, number, owner, due, recurrence]);
   await c.query('INSERT INTO task_labels(task_id,label_id) VALUES($1,$2)', [id, label]);
   return id;
 }
@@ -107,7 +106,25 @@ test('closing, reopening and closing a task again makes one next copy', async ()
 
 test('closing a task twice at the same moment makes one next copy', async () => {
   const source = await repeating('2027-01-05', 'weekly');
-  await Promise.all(Array.from({ length: 6 }, () => patch(source, { status: 'done' })));
+  // Every request reads the task as open and then waits to write it.
+  await c.query('BEGIN');
+  await c.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE', [source]);
+  const closing = Promise.all(Array.from({ length: 3 }, () => patch(source, { status: 'done' })));
+  const watcher = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await watcher.connect();
+  try {
+    let waiting = 0;
+    for (let tries = 0; tries < 200 && waiting < 3; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      waiting = (await watcher.query(`SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE 'update "tasks"%'`)).rows[0].n;
+    }
+    assert.equal(waiting, 3, 'all three requests wait to close the open task');
+  } finally {
+    await c.query('COMMIT');
+    await watcher.end();
+  }
+  await closing;
   assert.deepEqual((await copies(source)).map((row) => row.due), ['2027-01-12']);
 });
 
