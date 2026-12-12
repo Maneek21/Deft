@@ -6,6 +6,7 @@ import { describeModuleManifest } from '@/lib/module-describe';
 
 export type ManifestSummaryProps = {
   manifest: DeftModuleManifest;
+  installedCollectionKeys?: string[];
   /** Whether the person said Defty may read these records. Default no. */
   agentRead?: boolean;
   /** Shows the "Let Defty read these records?" question when given. */
@@ -22,12 +23,12 @@ const muted = { color: 'var(--on-surface-variant)' } as const;
  * whether Defty may read them; the caller sends `agent_access: read` after
  * install when the answer is yes (see `agentAccessPatchFor`).
  */
-export function ManifestSummary({ manifest, agentRead = false, onAgentReadChange, headingLevel = 3 }: ManifestSummaryProps) {
+export function ManifestSummary({ manifest, installedCollectionKeys, agentRead = false, onAgentReadChange, headingLevel = 3 }: ManifestSummaryProps) {
   const Heading = `h${headingLevel}` as 'h2' | 'h3' | 'h4';
-  const description = describeModuleManifest(manifest);
+  const description = describeModuleManifest(manifest, installedCollectionKeys);
   const questionId = useId();
   return (
-    <section aria-label={`What ${description.name} adds`} className="space-y-4 text-sm">
+    <section aria-label={installedCollectionKeys ? `Record types in ${description.name}` : `What ${description.name} adds`} className="space-y-4 text-sm">
       <p className="leading-6">{description.summary}</p>
       <ul className="space-y-3">
         {description.collections.map((collection) => (

@@ -170,13 +170,29 @@ export function describeModuleCollection(collection: Collection, collections: Co
   };
 }
 
-export function describeModuleManifest(manifest: DeftModuleManifest): ModuleDescription {
+function describeUpdate(collections: Collection[], installedKeys: string[]): string {
+  const installed = new Set(installedKeys);
+  const added: string[] = [];
+  const existing: string[] = [];
+  for (const { key, name } of collections) {
+    if (installed.has(key)) existing.push(name);
+    else added.push(name);
+  }
+  if (!added.length) return 'This update adds no new record types.';
+  const additions = `This update adds ${plural(added.length, 'record type')} (${list(added)})`;
+  return existing.length
+    ? `${additions} and keeps ${plural(existing.length, 'existing record type')} (${list(existing)}).`
+    : `${additions}.`;
+}
+
+export function describeModuleManifest(manifest: DeftModuleManifest, installedCollectionKeys?: string[]): ModuleDescription {
   const collections = manifest.collections.map((collection) => describeModuleCollection(collection, manifest.collections));
-  const names = manifest.collections.map((collection) => collection.name);
   return {
     name: manifest.name,
     version: manifest.version,
-    summary: `${manifest.name} adds ${plural(names.length, 'record type')}: ${list(names)}.`,
+    summary: installedCollectionKeys
+      ? describeUpdate(manifest.collections, installedCollectionKeys)
+      : `${manifest.name} adds ${plural(collections.length, 'record type')}: ${list(collections.map(({ name }) => name))}.`,
     collections,
     access: MODULE_ACCESS_SENTENCE,
   };
