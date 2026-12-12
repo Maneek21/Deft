@@ -187,9 +187,11 @@ test('"a task for this" gets the same answer as any other request for a task', s
   assert.equal(reply.content, NO_PROJECT);
 });
 
-test('"for this task" keeps what Defty did or answered, when it asked nothing', skip, async () => {
+test('"for this task" keeps what Defty did or answered, when it did not ask for a project', skip, async () => {
   const checklist = 'Checklist for the task: write the text, pick a picture, send it.';
   assert.equal((await deftyAnswer('Make a checklist for this task: launch the newsletter', { text: checklist })).content, checklist);
+  const offer = `${checklist} Want me to add anything?`;
+  assert.equal((await deftyAnswer('Make a checklist for this task: launch the newsletter', { text: offer })).content, offer);
   const planned = 'I drafted a plan for this task. Shall I start?';
   assert.equal((await deftyAnswer('Create a plan for this task: launch the newsletter', {
     text: planned, executedActions: [{ actionId: null, action: 'create_plan', params: {}, success: true, result: {}, readOnly: true }],

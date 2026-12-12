@@ -1244,10 +1244,10 @@ function asksAboutNewTask(question: string, onlyTaskDrafted: boolean): boolean {
   return project || task || (onlyTaskDrafted && question.includes('?'));
 }
 
-/** The run looked things up at most, and its whole reply is one short question. */
-function onlyAsked(result: { text: string; executedActions: Array<{ action?: unknown }> }): boolean {
+/** The run looked things up at most, and its whole reply is a short question about a project. */
+function onlyAskedForProject(result: { text: string; executedActions: Array<{ action?: unknown }> }): boolean {
   const text = toPlainText(result.text).trim();
-  return text.endsWith('?') && text.length <= 300 && result.executedActions.every((action) =>
+  return text.endsWith('?') && text.length <= 300 && /\bprojects?\b/i.test(text) && result.executedActions.every((action) =>
     /^(?:(?:list|get|read|search|find)_\w+|recall|wiki_(?:read|search))$/.test(String(action.action)));
 }
 
@@ -2386,7 +2386,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // M7 consult O-F3: a request whose edit already went in asks for no clarification.
     let writeIntentClarificationMessage = '';
     if (!providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !triggerEdits?.lines.length
-      && (!wantsDiscussionTask || onlyAsked(result))) {
+      && (!wantsDiscussionTask || onlyAskedForProject(result))) {
       const question = wantsDiscussionTask ? result.text
         : compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text);
       const answer = await orNoProjectForTask(question, orgId, userId,
