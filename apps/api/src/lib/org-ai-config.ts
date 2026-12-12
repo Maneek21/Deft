@@ -46,7 +46,7 @@ export type OrgAIConfigStored = {
   api_keys?: Partial<Record<LLMProvider, string>>; // values are encrypted
   ai_models?: Partial<Record<LLMTask, ModelRoute>>;
   ollama_url?: string;
-  /** Which stored key a provider refused, by its storedKeyId (lib/ai-key-check.ts). Any other key makes it void. */
+  /** Stored key ID and refusal ID, separated by a colon. Older notices have only the key ID. */
   refused_keys?: Partial<Record<KeyedAiProvider, string>>;
 };
 
@@ -77,11 +77,14 @@ export function storedKeyId(encrypted: string): string {
   return encrypted.split(':', 1)[0]!;
 }
 
-function refusedKeys(stored: OrgAIConfigStored): KeyedAiProvider[] {
-  return KEYED_AI_PROVIDERS.filter((provider) => {
-    const encrypted = stored.api_keys?.[provider];
-    return Boolean(encrypted) && stored.refused_keys?.[provider] === storedKeyId(encrypted!);
-  });
+export type WorkspaceKeySnapshot = { id: string; refusal?: string };
+
+function workspaceKeySnapshot(stored: OrgAIConfigStored, provider: KeyedAiProvider): WorkspaceKeySnapshot | undefined {
+  const encrypted = stored.api_keys?.[provider];
+  if (!encrypted) return;
+  const id = storedKeyId(encrypted);
+  const refusal = stored.refused_keys?.[provider];
+  return { id, refusal: typeof refusal === 'string' && refusal.split(':', 1)[0] === id ? refusal : undefined };
 }
 
 function safeDecrypt(value: string | undefined | null): string | null {
@@ -184,6 +187,8 @@ const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 export type ResolvedReasonProvider = {
   provider: LLMProvider;
   model: string;
+  /** The save and notice seen when this run selected a workspace setting. */
+  workspaceKey?: WorkspaceKeySnapshot;
   /** Plain (decrypted) key. Empty string when none configured — callers must gate on truthiness. */
   apiKey: string;
   /** Set for openai/openrouter/ollama; undefined for anthropic (SDK default host). */
@@ -306,8 +311,14 @@ export function selectReasonProvider(input: ReasonProviderSelectionInput): Reaso
  * Used by the provider-agnostic agent loop (agent-llm.ts).
  */
 export async function resolveReasonProvider(orgId: string | null | undefined): Promise<ResolvedReasonProvider> {
-  const cfg = orgId ? await getOrgAIConfig(orgId).catch(() => null) : null;
-  return resolveReasonProviderFromConfig(cfg);
+  const stored = orgId ? await readStored(orgId).catch(() => null) : null;
+  const cfg = stored && decodeOrgAIConfig(stored);
+  const resolved = resolveReasonProviderFromConfig(cfg);
+  const { provider } = resolved;
+  if (stored && provider !== 'ollama' && cfg?.api_keys?.[provider]) {
+    resolved.workspaceKey = workspaceKeySnapshot(stored, provider);
+  }
+  return resolved;
 }
 
 /** No I/O: private destination admission supplies its locked configuration. */
@@ -442,7 +453,7 @@ export async function getOrgAIConfigMasked(orgId: string): Promise<OrgAIConfigMa
       ollama: aiProviderAddress('ollama').allowed
         && Boolean(stored.ollama_url?.trim() || process.env.OLLAMA_URL?.trim()),
     },
-    refused_keys: refusedKeys(stored),
+    refused_keys: KEYED_AI_PROVIDERS.filter((provider) => workspaceKeySnapshot(stored, provider)?.refusal),
   };
 }
 

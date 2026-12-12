@@ -4,17 +4,17 @@
 // The key is sent only to the provider it belongs to, in a header, by a read
 // that costs nothing. It is never logged, and no error from here carries it.
 
+import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { orgs } from '@deft/db/schema';
 import { isCustomAiProviderAddress, STANDARD_AI_PROVIDER_ADDRESSES } from './ai-provider-address.js';
 import { db } from './db.js';
 import { isHostedMode } from './hosted-mode.js';
 import {
-  decodeOrgAIConfig,
   KEYED_AI_PROVIDERS,
-  storedKeyId,
   type KeyedAiProvider,
   type OrgAIConfigStored,
+  type WorkspaceKeySnapshot,
 } from './org-ai-config.js';
 import { assertNotPaused } from './paused-start.js';
 
@@ -118,44 +118,27 @@ export function aiKeyRefusedReply(provider: KeyedAiProvider): string {
 // writes are single statements on that one field: they can never undo a change
 // an admin is saving at the same time.
 
-/**
- * Call when a provider refused `usedKey`. Returns true when that is this
- * workspace's own key (not one that came with the install), and marks it for
- * Settings, AI.
- */
-export async function noteRefusedWorkspaceKey(orgId: string, provider: string, usedKey: string): Promise<boolean> {
+/** Each refusal gets a distinct notice, even if the same setting was already marked. */
+export async function noteRefusedWorkspaceKey(orgId: string, provider: string, used: WorkspaceKeySnapshot | undefined): Promise<boolean> {
   const keyed = KEYED_AI_PROVIDERS.find((candidate) => candidate === provider);
-  if (!keyed) return false;
+  if (!keyed || !used) return false;
   try {
-    const { rows } = await db.execute(sql`SELECT ai_config FROM ${orgs} WHERE id = ${orgId}`);
-    const stored = (rows[0]?.ai_config ?? {}) as OrgAIConfigStored;
-    const encrypted = stored.api_keys?.[keyed];
-    if (!encrypted || decodeOrgAIConfig(stored).api_keys?.[keyed] !== usedKey) return false;
-    await db.execute(sql`UPDATE ${orgs} SET ai_config = jsonb_set(ai_config, '{refused_keys}',
-        coalesce(ai_config->'refused_keys', '{}'::jsonb) || jsonb_build_object(${keyed}::text, ${storedKeyId(encrypted)}::text))
-      WHERE id = ${orgId} AND ai_config->'api_keys'->>${keyed}::text = ${encrypted}`);
-    return true;
+    const notice = `${used.id}:${randomUUID()}`;
+    const result = await db.execute(sql`UPDATE ${orgs} SET ai_config = jsonb_set(ai_config, '{refused_keys}',
+        coalesce(ai_config->'refused_keys', '{}'::jsonb) || jsonb_build_object(${keyed}::text, ${notice}::text))
+      WHERE id = ${orgId} AND split_part(ai_config->'api_keys'->>${keyed}::text, ':', 1) = ${used.id}`);
+    return result.rowCount === 1;
   } catch {
     console.warn('[ai-key] A refused key could not be noted');
     return false;
   }
 }
 
-/**
- * The provider answered `usedKey` again: take the mark off, but only when that
- * is still the stored key the mark names. An answer for a key that has since
- * been replaced says nothing about the new one. Writes only when there is a mark.
- */
-export async function clearRefusedWorkspaceKey(orgId: string, provider: string, usedKey: string): Promise<void> {
+/** A success can clear only the notice the run saw before it asked the provider. */
+export async function clearRefusedWorkspaceKey(orgId: string, provider: string, used: WorkspaceKeySnapshot | undefined): Promise<void> {
   const keyed = KEYED_AI_PROVIDERS.find((candidate) => candidate === provider);
-  if (!keyed) return;
-  const { rows } = await db.execute(sql`SELECT ai_config FROM ${orgs}
-    WHERE id = ${orgId} AND ai_config->'refused_keys'->${keyed}::text IS NOT NULL`);
-  const stored = rows[0]?.ai_config as OrgAIConfigStored | undefined;
-  const encrypted = stored?.api_keys?.[keyed];
-  if (!stored || !encrypted || stored.refused_keys?.[keyed] !== storedKeyId(encrypted)
-    || decodeOrgAIConfig(stored).api_keys?.[keyed] !== usedKey) return;
+  if (!keyed || !used?.refusal) return;
   await db.execute(sql`UPDATE ${orgs} SET ai_config = ai_config #- ARRAY['refused_keys', ${keyed}::text]
-    WHERE id = ${orgId} AND ai_config->'api_keys'->>${keyed}::text = ${encrypted}
-      AND ai_config->'refused_keys'->>${keyed}::text = ${storedKeyId(encrypted)}`);
+    WHERE id = ${orgId} AND split_part(ai_config->'api_keys'->>${keyed}::text, ':', 1) = ${used.id}
+      AND ai_config->'refused_keys'->>${keyed}::text = ${used.refusal}`);
 }

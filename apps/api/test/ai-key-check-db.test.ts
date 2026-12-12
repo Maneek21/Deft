@@ -203,11 +203,19 @@ test('a saved key refused later: Defty names it, Settings shows it, and a new ke
   assert.deepEqual((await settings()).refused_keys, []);
 });
 
-test('a runtime 403 for permissions or model access does not ask for a replacement or mark the key', skip, async () => {
+test('runtime restrictions on permissions or model access do not ask for a replacement or mark the key', skip, async () => {
   await put({ api_keys: { openai: KEY } });
   let body: unknown;
-  modelAnswers(() => answerWith(403, body));
-  for (const message of ['Missing scopes: api.responses.write', 'You have insufficient permissions for this operation.', 'Project does not have access to model test']) {
+  let status = 403;
+  modelAnswers(() => answerWith(status, body));
+  for (const [code, message] of [
+    [401, 'Missing scopes: operation.a'],
+    [403, 'Missing scopes: api.responses.write'],
+    [403, 'You have insufficient permissions for this operation.'],
+    [403, 'Project does not have access to model test'],
+    [403, 'The selected model is not allowed for your project'],
+  ] as const) {
+    status = code;
     body = { error: { message } };
     const reply = await askDefty('@Defty hello');
     assert.match(reply, /did not return a usable response/);
@@ -226,7 +234,7 @@ function observeClear() {
   return async () => {
     assert.equal(clear.mock.callCount(), 1);
     const call = clear.mock.calls[0]!;
-    assert.ok(call.arguments[0] === orgId && call.arguments[1] === 'openai' && call.arguments[2] === KEY);
+    assert.ok(call.arguments[0] === orgId && call.arguments[1] === 'openai' && call.arguments[2]?.id);
     assert.ok(call.result instanceof Promise);
     await within(call.result, 'the badge check settling');
   };
@@ -276,25 +284,31 @@ function within<T>(promise: Promise<T>, what: string): Promise<T> {
     .finally(() => clearTimeout(timer));
 }
 
-test('a late answer for a replaced key leaves the refusal of the key that replaced it', skip, async () => {
+async function lateSuccess(change: 'unchanged' | 're-saved' | 'replaced') {
   await put({ api_keys: { openai: KEY } });
   let release!: () => void;
   const released = new Promise<void>((resolve) => { release = resolve; });
   let oldKeyAsked!: () => void;
   const oldKeyWaiting = new Promise<void>((resolve) => { oldKeyAsked = resolve; });
+  let holdNext = false;
   modelAnswers(async (key, _request, address) => {
     if (key === OTHER_KEY) return answerWith(401, REFUSAL);
-    // Only Defty's own call with the first key is held, so its run has already picked that key.
     if (key !== KEY || !address.endsWith('/responses')) return answerWith(200, HELLO);
+    if (!holdNext) return answerWith(401, REFUSAL);
+    holdNext = false;
     oldKeyAsked();
     await released;
     return answerWith(200, HELLO);
   });
+  // The earlier request may already have a warning it would normally clear.
+  if (change !== 'replaced') assert.equal(await askDefty('@Defty hello'), REFUSED_REPLY);
+  const current = change === 'replaced' ? OTHER_KEY : KEY;
   const settled = observeClear();
+  holdNext = true;
   const late = askDefty('@Defty hello');
   try {
     await within(oldKeyWaiting, 'the first reply asking the model');
-    assert.equal((await put({ api_keys: { openai: OTHER_KEY } })).status, 200);
+    if (change !== 'unchanged') assert.equal((await put({ api_keys: { openai: current } })).status, 200);
     assert.equal(await askDefty('@Defty hello'), REFUSED_REPLY);
     assert.deepEqual((await settings()).refused_keys, ['openai']);
   } finally {
@@ -302,9 +316,13 @@ test('a late answer for a replaced key leaves the refusal of the key that replac
   }
   assert.match(await within(late, 'the first reply'), /Hello\. How can I help\?/);
   await settled();
-  assert.deepEqual((await settings()).refused_keys, ['openai'], 'the newer key is still shown as refused');
-  assert.deepEqual(await keys(), { openai: OTHER_KEY });
-});
+  assert.deepEqual((await settings()).refused_keys, ['openai'], 'the newer refusal is still shown');
+  assert.deepEqual(await keys(), { openai: current });
+}
+
+for (const change of ['unchanged', 're-saved', 'replaced'] as const) {
+  test(`a late success leaves the newer refusal when the setting is ${change}`, skip, () => lateSuccess(change));
+}
 
 async function proposeTasks(titles: string[], followUpStatus: 200 | 401) {
   await put({ api_keys: { openai: KEY } });

@@ -180,6 +180,6 @@ test('only an error with a real 401 or 403 status is a refused key later; a prov
   }
   const lines: unknown[] = [];
   for (const level of ['log', 'info', 'warn', 'error'] as const) mock.method(console, level, (...args: unknown[]) => { lines.push(...args); });
-  for (const provider of ['ollama', 'toString', '']) assert.equal(await noteRefusedWorkspaceKey('no-such-workspace', provider, KEY), false);
+  for (const provider of ['ollama', 'toString', '']) assert.equal(await noteRefusedWorkspaceKey('no-such-workspace', provider, { id: 'a' }), false);
   assert.deepEqual(lines, []);
 });

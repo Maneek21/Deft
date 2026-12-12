@@ -783,13 +783,13 @@ export async function runAgentQuery(params: {
       if (noTools) throw err;
       providerFailed = true;
       aiKeyRefused = isAiKeyRefusal(reasonProvider.provider, err)
-        && await noteRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.apiKey);
+        && await noteRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.workspaceKey);
       finalText = aiKeyRefused ? aiKeyRefusedReply(reasonProvider.provider as KeyedAiProvider) : 'I could not complete this lookup because the AI provider did not return a usable response. Please retry. This failure does not mean the requested records are missing.';
       break;
     }
 
     // A key that answers again is no longer shown as refused in Settings, AI.
-    if (iterations === 1) void aiKeyCheckDeps.clearRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.apiKey).catch(() => undefined);
+    if (iterations === 1) void aiKeyCheckDeps.clearRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.workspaceKey).catch(() => undefined);
 
     if (response.usage) {
       const cacheRead = response.usage.cache_read ?? 0;
