@@ -85,7 +85,7 @@ jobs:
           export DATABASE_URL="$CHECKS_DB" DEFT_TEST_DATABASE_URL="$CHECKS_DB"
           pnpm db:push-full
           cd apps/api
-          for file in ai-key-check-edges seat-limit-edges-db seat-limit-db seat-statement-expiry-db task-create-no-project-edges-db task-create-no-project-db; do
+          for file in ai-key-check-edges seat-limit-edges-db seat-limit-db seat-statement-expiry-db socket-room-order task-create-no-project-edges-db task-create-no-project-db; do
             pnpm exec tsx --test --test-reporter=spec "test/$file.test.ts" 2>&1 | tee "$RUNNER_TEMP/$file.log"
             if grep -qE "^ℹ skipped [1-9]" "$RUNNER_TEMP/$file.log"; then echo "::error::$file skipped tests"; exit 1; fi
           done
