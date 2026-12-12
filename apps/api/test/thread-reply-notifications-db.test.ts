@@ -134,12 +134,12 @@ test('a thread reply tells earlier repliers, and only the people it should', asy
   }
   // Mira is @mentioned: one mention, no second notice.
   assert.deepEqual(byUser(ids.Mira).map((notice) => notice.type), ['mention']);
-  // Ada, the parent's author, keeps exactly the notice she had before.
+  // Ada, the parent's author, keeps the notice she had before; it opens the reply.
   const ada = byUser(ids.Ada);
   assert.equal(ada.length, 1, JSON.stringify(ada));
   assert.equal(ada[0]!.type, 'mention');
   assert.equal(ada[0]!.title, 'Cara replied to your message');
-  assert.ok(ada[0]!.link.includes(`message=${parent}`) && !ada[0]!.link.includes('thread='), ada[0]!.link);
+  assert.ok(ada[0]!.link.includes(`message=${reply}`) && ada[0]!.link.includes(`thread=${parent}`), ada[0]!.link);
   assert.equal(ada[0]!.metadata.attention_dedupe_key, `mention:${parent}`);
 });
 

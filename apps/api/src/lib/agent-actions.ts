@@ -35,6 +35,7 @@ import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from './env.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { detectBlocksCycle } from './task-dependency.js';
 import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
+import { threadRootId } from './thread-root.js';
 import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
 import { DEFTY_NAME } from './ensure-defty-membership.js';
 import { assertScheduleRoom } from './workspace-limits.js';
@@ -3294,8 +3295,11 @@ export async function executeAction(
           return { success: false, result: null, error: 'Parent message not found in this org' };
         }
 
+        // The reply goes in the thread that message is in.
+        const rootId = await threadRootId(parent.id, orgId);
+
         // Phase 6 — reply-storm guard.
-        const storm = await checkReplyStorm(userId, parent.id);
+        const storm = await checkReplyStorm(userId, rootId);
         if (storm.tripped) {
           return {
             success: false,
@@ -3311,15 +3315,15 @@ export async function executeAction(
             space_id: parent.space_id,
             user_id: userId,
             content,
-            parent_id: parent.id,
+            parent_id: rootId,
           })
           .returning();
 
         await db
           .update(agentActions)
           .set({
-            result: { message_id: msg!.id, parent_id: parent.id, space_id: parent.space_id } as any,
-            after_state: { message_id: msg!.id, parent_id: parent.id, content } as any,
+            result: { message_id: msg!.id, parent_id: rootId, space_id: parent.space_id } as any,
+            after_state: { message_id: msg!.id, parent_id: rootId, content } as any,
             executed_at: new Date(),
           })
           .where(eq(agentActions.id, actionId));
@@ -3341,11 +3345,11 @@ export async function executeAction(
           entityType: 'message',
           entityId: msg!.id,
           beforeState: null,
-          afterState: { message_id: msg!.id, parent_id: parent.id, space_id: parent.space_id } as any,
+          afterState: { message_id: msg!.id, parent_id: rootId, space_id: parent.space_id } as any,
           metadata: { action_id: actionId },
         });
 
-        return { success: true, result: { message_id: msg!.id, parent_id: parent.id } };
+        return { success: true, result: { message_id: msg!.id, parent_id: rootId } };
       }
 
       case 'search_notes': {

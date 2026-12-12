@@ -89,7 +89,7 @@ type AgentReplyDependencies = {
 function stripMentionSyntax(content: string): string {
   return toPlainText(content)
     .replace(/<@[a-zA-Z0-9_-]+(?:\|[^>]+)?>/g, '')
-    .replace(/@(agent|defty|deft)\b/gi, '')
+    .replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -1808,7 +1808,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
 
     // Strip the @agent/@deft mention from the content for a cleaner prompt
-    const cleanContent = content.replace(/<@[^|]*\|Defty?>/gi, '').replace(/@(agent|defty|deft)\b/gi, '').trim();
+    const cleanContent = content.replace(/<@[^|]*\|Defty?>/gi, '').replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1').trim();
     const roomContext = space.type === 'public' || space.type === 'private' || space.type === 'group_dm'
       ? await buildRoomContextPackWithSources({ orgId, spaceId, threadParentId: parentId ?? null, triggerMessageId: messageId, requesterId: userId, audience })
       : null;

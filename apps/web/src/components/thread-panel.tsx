@@ -10,6 +10,7 @@ import { formatChatInline } from '@/lib/chat-links';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { tryChatWrite } from '@/lib/chat-write';
 import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-actions';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
@@ -652,9 +653,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  const [reactionError, setReactionError] = useState<string | null>(null);
+  useEffect(() => { setReactionError(null); }, [messageId]);
   const handleReaction = async (msgId: string, emoji: string) => {
-    await api.post(`/api/messages/${msgId}/reactions`, { emoji });
     setEmojiPickerMsgId(null);
+    const { done } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
+    setReactionError(done ? null : "Couldn't add your reaction. Try again.");
   };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
@@ -662,9 +666,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
     if (!msg) return;
     const reaction = msg.reactions?.find((r) => r.emoji === emoji);
     if (reaction && user && reaction.users.includes(user.id)) {
-      await api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`);
+      const { done } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
+      setReactionError(done ? null : "Couldn't remove your reaction. Try again.");
     } else {
-      await api.post(`/api/messages/${msgId}/reactions`, { emoji });
+      await handleReaction(msgId, emoji);
     }
   };
 
@@ -925,6 +930,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
           onChange={handleFileSelect}
         />
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
+        {reactionError && <div role="alert" className="px-4 py-1.5 text-[12px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
         <RichComposer
           key={messageId}
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}

@@ -62,6 +62,7 @@ import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInp
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
 import { visibleTaskCondition } from '../task-visibility.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
+import { threadRootId } from '../thread-root.js';
 import { isPostMessagesOnly, postingOnlyWriteAllowedSql } from '../agent-posting-only.js';
 import { verifiedCitedMessage } from './cited-message.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
@@ -1012,12 +1013,14 @@ export async function executeMessagePost(
         );
       }
     }
+    const parentId = args.parent_id
+      ? await threadRootId(args.parent_id, ctx.org_id) : null;
 
     // A "Post messages only" employee's channel rule is checked again inside
     // the insert, on the live rows (lib/agent-posting-only.ts).
     const messageId = crypto.randomUUID();
     const inserted = await db.execute(sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
-      select ${messageId}, ${ctx.org_id}, ${args.space_id}, ${shadowUserId}, ${args.content}, ${args.parent_id ?? null}
+      select ${messageId}, ${ctx.org_id}, ${args.space_id}, ${shadowUserId}, ${args.content}, ${parentId}
       where ${postingOnlyWriteAllowedSql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
       returning id`);
     const insertedRows = Array.isArray(inserted) ? inserted : (inserted as { rows?: unknown[] }).rows ?? [];
@@ -1287,7 +1290,8 @@ export async function executeSendMessage(opts: {
   ctx: ToolContext;
   messageId?: string;
 }, execOpts?: { skipReceipt?: boolean }): Promise<ToolResult> {
-  const { orgId, spaceId, content, parentId, ctx } = opts;
+  const { orgId, spaceId, content, ctx } = opts;
+  let parentId = opts.parentId;
   const referenceError = await employeeMentionWriteError('send_message', { content }, ctx);
   if (referenceError) return errorResult(referenceError);
   try {
@@ -1299,6 +1303,7 @@ export async function executeSendMessage(opts: {
     if (parentId && !(await verifyParentMessageMatches(parentId, spaceId, orgId))) {
       return errorResult(`send_message: thread ${parentId} is not in space ${spaceId}`);
     }
+    if (parentId) parentId = await threadRootId(parentId, orgId);
 
     const shadowUserId = await getShadowUserId(ctx.employee_id);
     if (!shadowUserId) {

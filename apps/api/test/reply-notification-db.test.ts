@@ -2,7 +2,7 @@
  * Text that outlives its message, part two.
  *
  *   - "X replied to your message": the notification's body is the reply's
- *     text, but its link opens the parent. It now names the reply, so
+ *     text. It names the reply, so
  *     deleting the reply removes the text from the notification list, the
  *     inbox, the outside-agent inbox tool and the needs-you list. A row
  *     written before that names no reply and returns no reply text at all.
@@ -22,10 +22,13 @@ import { sql } from 'drizzle-orm';
 import { notifications } from '@deft/db/schema';
 import { Hono } from 'hono';
 import pg from 'pg';
+import { htmlToText } from '@deft/shared/rich-text';
 import { closeDb, db } from '../src/lib/db.js';
 import { syncNotificationToAttention, upsertAttentionItem, filterVisibleAttentionItems } from '../src/lib/attention.js';
 import { setupSocket } from '../src/socket.js';
 import { humanAttentionList, humanAttentionAcknowledge, humanAttentionSnooze, humanAttentionResolve, humanInboxList, humanInboxMarkRead, humanMessagePost, humanSendMessage, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { handleNotificationAttentionSync } from '../src/workers/handlers/notification-attention-sync.js';
+import { prepareDocumentSend } from '../src/lib/document-send.js';
 import { handleBlockedAlert } from '../src/workers/handlers/blocked-alert.js';
 import * as notificationDelivery from '../src/lib/notification-delivery.js';
 const { emitVisibleNotification } = notificationDelivery;
@@ -101,6 +104,7 @@ before(async () => {
   }
   app = new Hono()
     .route('/api/messages', (await import('../src/routes/messages.js')).messageRoutes)
+    .route('/api/tasks', (await import('../src/routes/tasks.js')).taskRoutes)
     .route('/api/notifications', (await import('../src/routes/notifications.js')).notificationRoutes)
     .route('/api/inbox', (await import('../src/routes/inbox.js')).inboxRoutes)
     .route('/api/attention', (await import('../src/routes/attention.js')).attentionRoutes);
@@ -110,7 +114,7 @@ before(async () => {
 after(async () => {
   if (seeded && client) {
     await client.query('DELETE FROM job_queue WHERE org_id=$1', [orgId]).catch(() => undefined);
-    for (const table of ['oauth_audit_events', 'attention_events', 'attention_items', 'notifications', 'agent_actions', 'agent_nudges', 'tasks', 'projects']) {
+    for (const table of ['oauth_audit_events', 'task_comments', 'task_activity', 'attention_events', 'attention_items', 'notifications', 'agent_actions', 'agent_nudges', 'tasks', 'projects']) {
       await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]).catch(() => undefined);
     }
     await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
@@ -130,12 +134,12 @@ test('Alice posts, Bob replies "secret", Bob deletes the reply: the text is gone
   const parent = await post(ids.alice, S.room, 'Where shall we meet?');
   const reply = await post(ids.bob, S.room, 'CANARY-SECRET at the usual place', parent);
 
-  // The notification names the reply, although its link opens the parent.
+  // The notification names the reply, and opens it in its thread.
   const stored = await client!.query(`SELECT body, link, metadata FROM notifications WHERE org_id=$1 AND user_id=$2`, [orgId, ids.alice]);
   assert.equal(stored.rows.length, 1, JSON.stringify(stored.rows));
   assert.equal(stored.rows[0].metadata.message_id, reply);
   assert.equal(stored.rows[0].metadata.space_id, S.room);
-  assert.ok(stored.rows[0].link.includes(`message=${parent}`));
+  assert.equal(stored.rows[0].link, `/chat?space=${S.room}&message=${reply}&thread=${parent}`);
 
   const before = await places(ids.alice);
   for (const [place, text] of Object.entries(before)) assert.ok(text.includes('CANARY-SECRET'), `${place} should show the reply while it exists: ${text}`);
@@ -184,6 +188,173 @@ test('a reply notification written before the reply was named returns no reply t
   assert.equal(withoutUnverifiableReplyText(row), row);
   assert.equal(withoutUnverifiableReplyText({ title: 'bob replied to your message', body: 'text', metadata: null }).body, null);
   assert.equal(withoutUnverifiableReplyText({ title: 'bob mentioned you', body: 'text', metadata: null }).body, 'text');
+});
+
+test('a reply to a reply, from the web or an assistant, is stored under the thread\'s first message', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const root = await post(ids.alice, S.room, 'Where do we start?');
+  const reply = await post(ids.bob, S.room, 'With the plan', root);
+  const posted = {
+    web: await post(ids.alice, S.room, 'web reply to a reply', reply),
+    message_post: JSON.parse(toolText(await humanMessagePost({ space_id: S.room, parent_id: reply, content: 'posted reply to a reply' }, ctx(ids.bob)) as any)).id,
+    send_message: JSON.parse(toolText(await humanSendMessage({ thread_id: reply, content: 'sent reply to a reply' }, ctx(ids.bob)) as any)).id,
+  };
+  const { rows } = await client!.query('SELECT id, parent_id FROM messages WHERE id=ANY($1::text[])', [Object.values(posted)]);
+  for (const [path, id] of Object.entries(posted)) assert.equal(rows.find((row) => row.id === id)?.parent_id, root, path);
+  // People see them: the thread shows every reply.
+  const thread = await call(ids.alice, 'GET', `/api/messages/${root}/thread`);
+  assert.equal(thread.status, 200, thread.text);
+  for (const id of [reply, ...Object.values(posted)]) assert.ok(thread.text.includes(id), thread.text);
+  // A document an assistant sends to a thread named by one of its replies, or in answer to one.
+  const draft = { filename: 'plan.md', mime_type: 'text/markdown', content: '# Plan', caption: 'The plan', source_message_id: reply };
+  for (const target of [{ target: { thread_id: reply } }, {}]) {
+    const prepared = await prepareDocumentSend({ input: { ...draft, ...target }, orgId, actorUserId: ids.bob });
+    assert.equal(prepared.parent_id, root);
+    assert.equal(prepared.thread_id, 'target' in target ? reply : undefined);
+  }
+});
+
+/** Room and thread notices reach the Inbox through a queued job; run those waiting, as the worker does. */
+async function runInboxJobs() {
+  const { rows } = await client!.query(`SELECT id, data FROM job_queue WHERE org_id=$1 AND name='notification-attention-sync' AND status='pending' ORDER BY run_at, id`, [orgId]);
+  for (const job of rows) {
+    await handleNotificationAttentionSync({ id: job.id, name: 'notification-attention-sync', attempts: 0, data: job.data } as any);
+    await client!.query(`UPDATE job_queue SET status='completed' WHERE id=$1`, [job.id]);
+  }
+}
+
+/** Every notice `message` made, by recipient, its body read the way the Inbox reads it (as HTML, once). */
+async function notices(message: string) {
+  const { rows } = await client!.query(`SELECT n.user_id, n.title, n.body, ai.body AS item FROM notifications n
+    LEFT JOIN attention_items ai ON ai.source_event_id = 'notification:' || n.id
+    WHERE n.org_id=$1 AND (n.metadata->>'message_id'=$2 OR n.link LIKE '%message=' || $2 || '%') ORDER BY n.title`, [orgId, message]);
+  return rows.map((row) => ({ to: row.user_id as string, title: row.title as string, body: htmlToText(row.body ?? ''), item: htmlToText(row.item ?? '') }));
+}
+
+async function withKeyword(user: string, keyword: string, run: () => Promise<void>) {
+  await client!.query(`UPDATE users SET notification_preferences=$2 WHERE id=$1`, [user, { keywords: [keyword] }]);
+  try { await run(); } finally { await client!.query(`UPDATE users SET notification_preferences='{}' WHERE id=$1`, [user]); }
+}
+
+test('every notice about a message shows what was typed, angle brackets included, and says when it was cut', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const typed = 'use <Button> & <br>, not a <div>';
+  const html = (text: string) => `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`;
+  const cut = `${'a'.repeat(199)}…`;
+  const root = await post(ids.bob, S.room, 'A thread of Bob\'s');
+  await post(ids.alice, S.room, 'Alice was here', root);
+  const alicesRoot = await post(ids.alice, S.room, 'A thread of Alice\'s');
+  for (const [text, shown] of [[typed, typed], ['a'.repeat(300), cut]] as const) {
+    const told = {
+      'a room notice': await post(ids.bob, S.room, html(text)),
+      'a mention': await post(ids.bob, S.room, `<@${ids.alice}|alice> ${text === typed ? html(text) : html(text).slice(3)}`),
+      'a reply to your message': await post(ids.bob, S.room, html(text), alicesRoot),
+      'a reply in a thread you are in': await post(ids.bob, S.room, html(text), root),
+    };
+    await runInboxJobs();
+    for (const [kind, message] of Object.entries(told)) {
+      const seen = (await notices(message)).find((notice) => notice.to === ids.alice);
+      const expected = kind !== 'a mention' ? shown : text === typed ? `@alice ${typed}` : `@alice ${'a'.repeat(192)}…`;
+      assert.equal(seen?.body, expected, kind);
+      assert.equal(seen?.item, expected, `${kind}: the needs-you item`);
+    }
+    await withKeyword(ids.alice, 'zebra', async () => {
+      const seen = (await notices(await post(ids.bob, S.room, html(`zebra ${text}`)))).find((notice) => notice.to === ids.alice);
+      assert.match(seen?.title ?? '', /said "zebra"/);
+      assert.equal(seen?.body, text === typed ? `zebra ${typed}` : `zebra ${'a'.repeat(193)}…`);
+    });
+  }
+});
+
+test('a notice about a task comment shows the comment as it reads, not its markup', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const project = randomUUID(), task = randomUUID();
+  await client!.query(`INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Comment notices','CMN',$3)`, [project, orgId, ids.alice]);
+  await client!.query(`INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by) VALUES($1,$2,$3,1,'A task','in_progress',$4,$4)`, [task, orgId, project, ids.alice]);
+  const comment = async (content: string) => {
+    const before = new Set((await client!.query(`SELECT id FROM notifications WHERE org_id=$1`, [orgId])).rows.map((row) => row.id));
+    const response = await call(ids.bob, 'POST', `/api/tasks/${task}/comments`, { content });
+    assert.equal(response.status, 201, response.text);
+    const { rows } = await client!.query(`SELECT id, title, body FROM notifications WHERE org_id=$1 AND user_id=$2 AND metadata->>'task_id'=$3`, [orgId, ids.alice, task]);
+    return rows.filter((row) => !before.has(row.id));
+  };
+  // 190 characters of formatting before the words: cut as markup, the notice used to say almost nothing.
+  const bold = '<strong></strong>'.repeat(11);
+  const [notice, ...more] = await comment(`<p>${bold}Try &lt;Button&gt; &amp; <em>tell me</em></p>`);
+  assert.equal(more.length, 0);
+  assert.equal(notice.title, 'bob commented on CMN-1');
+  assert.equal(htmlToText(notice.body), 'Try <Button> & tell me');
+  const [long] = await comment(`<p>${'b'.repeat(300)}</p>`);
+  assert.equal(htmlToText(long.body), `${'b'.repeat(199)}…`);
+  const mention = (await comment('<p>@alice see &lt;div&gt;</p>')).find((row) => row.title === 'bob mentioned you in a comment on CMN-1');
+  assert.equal(htmlToText(mention?.body ?? ''), '@alice see <div>');
+});
+
+test('editing a message refreshes the notices made for it, and only those', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const edit = async (message: string, content: string) => {
+    const response = await call(ids.bob, 'PATCH', `/api/messages/${message}`, { content });
+    assert.equal(response.status, 200, response.text);
+  };
+  const aliceSees = async (message: string) => {
+    const seen = (await notices(message)).find((notice) => notice.to === ids.alice);
+    assert.equal(seen?.item, seen?.body, 'the needs-you item and the notice agree');
+    return seen?.body;
+  };
+  const count = async () => Number((await client!.query('SELECT count(*) FROM notifications WHERE org_id=$1', [orgId])).rows[0].count);
+
+  const room = await post(ids.bob, S.room, '<p>Lunch at noon</p>');
+  const other = await post(ids.bob, S.room, '<p>Untouched words</p>');
+  const root = await post(ids.alice, S.room, '<p>Where is lunch?</p>');
+  const reply = await post(ids.bob, S.room, '<p>At the cafe</p>', root);
+  const mention = await post(ids.bob, S.room, `<@${ids.alice}|alice> bring the old plan`);
+  await runInboxJobs();
+  // Edited at once, before its notice has reached the Inbox.
+  const quick = await post(ids.bob, S.room, '<p>Dinner at six</p>');
+  await edit(quick, '<p>Dinner at eight</p>');
+  // Someone who leaves in that moment gets none of the new words.
+  await client!.query('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [S.room, ids.alice]);
+  try {
+    await edit(quick, '<p>CANARY-LEFT-EARLY</p>');
+  } finally {
+    await client!.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), S.room, ids.alice]);
+  }
+  await runInboxJobs();
+  assert.equal(await aliceSees(quick), 'Dinner at eight');
+  const told = await count();
+
+  await edit(room, '<p>Lunch at &lt;one&gt;</p>');
+  assert.equal(await aliceSees(room), 'Lunch at <one>');
+  await edit(reply, '<p>At the bakery</p>');
+  assert.equal(await aliceSees(reply), 'At the bakery');
+  // As the edit box saves an ordinary mention.
+  await edit(mention, `<p>&lt;@${ids.alice}|alice&gt; bring the new plan</p>`);
+  assert.equal(await aliceSees(mention), '@alice bring the new plan');
+  assert.equal(await aliceSees(other), 'Untouched words');
+
+  // Untagged by an edit: Alice keeps what she was sent, and never gets the new words.
+  await edit(mention, '<p>CANARY-UNTAGGED for someone else</p>');
+  assert.equal(await aliceSees(mention), '@alice bring the new plan');
+
+  // The thread's one item has moved on to a later reply: editing the first leaves the item alone.
+  const later = await post(ids.bob, S.room, '<p>Or the park</p>', root);
+  await runInboxJobs();
+  await edit(reply, '<p>At the new bakery</p>');
+  const item = await client!.query(`SELECT body FROM attention_items WHERE org_id=$1 AND user_id=$2 AND metadata->>'message_id'=$3`, [orgId, ids.alice, later]);
+  assert.equal(htmlToText(item.rows[0]?.body ?? ''), 'Or the park');
+  const first = await client!.query(`SELECT body FROM notifications WHERE org_id=$1 AND user_id=$2 AND metadata->>'message_id'=$3`, [orgId, ids.alice, reply]);
+  assert.equal(htmlToText(first.rows[0]?.body ?? ''), 'At the new bakery');
+  assert.equal(await count(), told + 1, 'an edit tells nobody again');
+
+  // Someone who has left the room gets none of the new words.
+  await client!.query('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [S.room, ids.alice]);
+  try {
+    await edit(room, '<p>CANARY-LEFT</p>');
+    const kept = await client!.query(`SELECT body FROM notifications WHERE org_id=$1 AND user_id=$2 AND metadata->>'message_id'=$3`, [orgId, ids.alice, room]);
+    assert.equal(htmlToText(kept.rows[0]?.body ?? ''), 'Lunch at <one>');
+  } finally {
+    await client!.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), S.room, ids.alice]);
+  }
 });
 
 test('link previews are not stored or announced for a message deleted while they were fetched', async (t) => {

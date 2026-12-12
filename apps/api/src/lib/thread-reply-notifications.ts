@@ -3,7 +3,7 @@ import { messages, orgMembers, spaceMembers, spaces, users } from '@deft/db/sche
 import { db } from './db.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationsIfAllowed } from './notification-policy.js';
-import { toPlainText } from './plain-text.js';
+import { storedMessagePreview } from './preview-cut.js';
 
 /** At most this many earlier repliers hear about a new reply. */
 export const THREAD_REPLY_NOTICE_LIMIT = 50;
@@ -53,7 +53,7 @@ export async function notifyThreadRepliers(input: {
   const isDm = space.type === 'dm' || space.type === 'group_dm';
   const name = input.senderName || 'Someone';
   const title = isDm ? `${name} replied in a thread in your direct message` : `${name} replied in a thread in #${space.name}`;
-  const body = toPlainText(input.content).slice(0, 200);
+  const body = storedMessagePreview(input.content) || null;
   const link = `/chat?space=${encodeURIComponent(input.spaceId)}&message=${encodeURIComponent(input.replyId)}&thread=${encodeURIComponent(input.parentId)}`;
   const created = await createNotificationsIfAllowed(repliers.map(({ user_id }) => ({
     org_id: input.orgId,

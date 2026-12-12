@@ -88,7 +88,8 @@ test('the stored Inbox text keeps mentions as tokens, to be named when read, and
   assert.equal(storedMessagePreview(`<p>Hi ${chip} the numbers are in.</p>`), `Hi ${token} the numbers are in.`, 'plain text, the chip as its token');
   assert.equal(storedMessagePreview(`<p>${'a'.repeat(196)} ${chip} rest</p>`), `${'a'.repeat(196)}…`, 'a chip at the cut leaves no markup and no half token');
   assert.equal(storedMessagePreview(`${'a'.repeat(180)} @${token} after`), `${'a'.repeat(180)}…`, 'nor a bare "@"');
-  assert.equal(storedMessagePreview('b'.repeat(250)), 'b'.repeat(200), 'plain text: the first 200 characters');
+  assert.equal(storedMessagePreview('b'.repeat(250)), `${'b'.repeat(199)}…`, 'a longer text ends in "…", 200 characters in all');
+  assert.equal(storedMessagePreview('b'.repeat(200)), 'b'.repeat(200), 'a text that fits is left as it is');
   assert.equal(storedMessagePreview(`${'c'.repeat(199)}🚀 tail`), `${'c'.repeat(199)}…`, 'never half of an emoji');
   assert.equal(storedMessagePreview(`${'c'.repeat(198)}🇺🇸 tail`), `${'c'.repeat(198)}…`, 'nor half of a flag');
   assert.equal(storedMessagePreview(`${'c'.repeat(198)}👩‍👩‍👧 tail`), `${'c'.repeat(198)}…`, 'nor half of a joined emoji');
@@ -104,7 +105,7 @@ test('the stored Inbox text is HTML, as a chat mention\'s is: read once it is wh
   const token = `[[deft:person:${id}]]`;
   assert.equal(htmlToText(storedMessagePreview(`<p>${TYPED_HTML}</p>`)), TYPED, 'the Inbox reads the body as HTML, once');
   const many = htmlToText(storedMessagePreview(`<p>${'&lt;'.repeat(250)}</p>`));
-  assert.equal(many, '<'.repeat(200), 'the cut counts characters as shown, not as stored');
+  assert.equal(many, `${'<'.repeat(199)}…`, 'the cut counts characters as shown, not as stored');
   assert.equal(storedMessagePreview(`${'a'.repeat(199)}@${token} after`), `${'a'.repeat(199)}…`, 'a cut just before a token leaves no bare "@"');
   assert.equal(storedMessagePreview(`<p>Hi <span data-deft-ref-kind="person" data-deft-ref-id="${id}">@Person</p>`), `Hi ${token}`,
     'a chip never closed is a mention too, as the mention itself was counted');

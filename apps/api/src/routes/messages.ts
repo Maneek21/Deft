@@ -1,6 +1,7 @@
 import { logId } from '../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
+import { threadRootId } from '../lib/thread-root.js';
 import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace } from '../lib/app-private-defty-message-guard.js';
 import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardError } from '../lib/native-chat-forward.js';
 import { z } from 'zod';
@@ -10,7 +11,7 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
 import { getIO } from '../socket.js';
 import { emitVisibleNotification, emitVisibleNotifications } from '../lib/notification-delivery.js';
-import { extractNativeMentions, isMessageTooLong, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
+import { extractNativeMentions, isMessageTooLong, MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
 import { nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { fetchLinkPreview, extractUrls, type LinkPreview } from '../lib/link-preview.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
@@ -20,7 +21,8 @@ import { createNotificationIfAllowed, createNotificationsIfAllowed } from '../li
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
-import { toPlainText } from '../lib/plain-text.js';
+import { storedMessagePreview } from '../lib/preview-cut.js';
+import { plainMentionMarkers, refreshMessageNoticeText } from '../lib/message-notice-edit.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
@@ -465,6 +467,7 @@ messageRoutes.post('/:spaceId', async (c) => {
       if (!parentMsg || parentMsg.space_id !== spaceId) {
         return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
       }
+      parsed.data.parent_id = await threadRootId(parentMsg.id, user.org_id);
     }
 
     // Normalize plain @defty / @deft / @agent and plain agent-employee aliases
@@ -640,6 +643,8 @@ messageRoutes.post('/:spaceId', async (c) => {
     // Create mention notifications (mentions were parsed before the insert).
     const nativeRecipients = new Set(nativeMentionsEnabled() ? extractNativeMentions(normalizedContent)
       .filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id) : []);
+    // What every notice about this message shows of it.
+    const noticeText = storedMessagePreview(normalizedContent) || null;
     const mentionNotifications: Parameters<typeof emitVisibleNotifications>[0] = [];
     for (const mentionedUserId of mentionedUserIds) {
       if (nativeRecipients.has(mentionedUserId)) continue; // The durable native publication owns this alert.
@@ -658,7 +663,7 @@ messageRoutes.post('/:spaceId', async (c) => {
           user_id: mentionedUserId,
           type: 'mention',
           title: `${userData?.name ?? 'Someone'} mentioned you`,
-          body: normalizedContent.slice(0, 200),
+          body: noticeText,
           link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(message!.id)}`,
         }, { channel: 'chat', spaceId, isMention: true });
 
@@ -705,11 +710,10 @@ messageRoutes.post('/:spaceId', async (c) => {
             user_id: parentMessage.user_id,
             type: 'mention',
             title: `${userData?.name ?? 'Someone'}${REPLY_NOTIFICATION_TITLE_SUFFIX}`,
-            body: normalizedContent.slice(0, 200),
-            link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(parsed.data.parent_id)}`,
-            // The body is the reply's text while the link opens the parent, so the
-            // reply is named here: the notification is hidden once the reply is
-            // deleted. The needs-you list keeps one entry per thread, as before.
+            body: noticeText,
+            link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(message!.id)}&thread=${encodeURIComponent(parsed.data.parent_id)}`,
+            // The notification is hidden once the reply it names is deleted. The
+            // needs-you list keeps one entry per thread.
             metadata: {
               message_id: message!.id,
               space_id: spaceId,
@@ -760,8 +764,6 @@ messageRoutes.post('/:spaceId', async (c) => {
             sql`${spaceMembers.user_id} != ${user.id}`,
           ));
 
-        const plainContent = toPlainText(normalizedContent).slice(0, 200);
-
         const isDm = space.type === 'dm' || space.type === 'group_dm';
         const title = isDm
           ? `${userData?.name ?? 'Someone'} sent you a message`
@@ -775,7 +777,7 @@ messageRoutes.post('/:spaceId', async (c) => {
             // A broadcast notice is a mention: it passes "Mentions only" and lands in Needs you.
             type: promoted.has(member.user_id) ? 'mention' as const : 'message' as const,
             title,
-            body: plainContent,
+            body: noticeText,
             link,
             metadata: {
               message_id: message!.id,
@@ -855,7 +857,8 @@ messageRoutes.patch('/:id', async (c) => {
   const user = c.get('user');
   const messageId = c.req.param('id');
   const body = await c.req.json();
-  const edit = z.object({ content: z.string().min(1).max(100_000) }).safeParse(body);
+  if (isMessageTooLong(body?.content)) return c.json(MESSAGE_TOO_LONG_RESPONSE, 400);
+  const edit = z.object({ content: z.string().min(1).max(MAX_MESSAGE_CONTENT_LENGTH) }).safeParse(body);
   if (!edit.success) return c.json({ error: 'Valid message content required', code: 'VALIDATION_ERROR' }, 400);
   const { content } = edit.data;
   if (nativeMentionsEnabled()) {
@@ -881,11 +884,15 @@ messageRoutes.patch('/:id', async (c) => {
     edited_at: existing.edited_at || existing.created_at,
   });
 
+  const mentionedUserIds = await resolveMentionedUserIds(plainMentionMarkers(content), user.org_id);
   const updated = await db.transaction(async tx => {
     const [row] = await tx.update(messages).set({ content, edited_at: new Date() })
       .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id))).returning();
     await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
       { kind: 'message', id: messageId }, content);
+    await refreshMessageNoticeText(tx, {
+      id: messageId, orgId: user.org_id, spaceId: existing.space_id, parentId: existing.parent_id, content, mentionedUserIds,
+    });
     return row;
   });
 

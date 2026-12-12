@@ -66,6 +66,7 @@ const CHAT_STUBS: Record<string, string> = {
   '@/components/documents/space-docs-tab': nullExports('SpaceDocsTab'),
   '@/components/slash-command-autocomplete': 'export const parseReminderTime = () => null;',
   '@/components/confirm-dialog': 'export default () => null;',
+  '@/lib/editor/native-mention-extension': 'export const NativeMention = { extend: () => ({}) };',
   '@tiptap/react': 'export const useEditor = () => null; export const EditorContent = () => null;',
   '@tiptap/starter-kit': 'export default {};',
   '@tiptap/extension-link': 'export default {};',

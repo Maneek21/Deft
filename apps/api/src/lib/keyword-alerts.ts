@@ -5,6 +5,7 @@ import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { INBOX_THROUGH_DO_NOT_DISTURB } from './do-not-disturb.js';
 import { toPlainText } from './plain-text.js';
+import { storedMessagePreview } from './preview-cut.js';
 
 /**
  * A keyword is matched as a whole word or phrase: not inside a longer word,
@@ -52,18 +53,6 @@ const PRESENTATION = /[\uFE0E\uFE0F]/g;
 export function keywordSearchText(content: string): string {
   const withoutMentions = content.replace(LEGACY_MENTION, ' ').replace(MENTION_SPAN, ' ');
   return toPlainText(withoutMentions).replace(NATIVE_TOKEN, ' ').replace(AT_TAG, '$1 ').normalize('NFC');
-}
-
-/**
- * The message's text as the alert's Inbox row stores it: plain text (as the
- * room notice it replaces stores it), at most 200 characters, never half an
- * emoji, written as HTML text since the Inbox reads a body as HTML once.
- */
-export function inboxText(content: string): string {
-  const plain = toPlainText(content);
-  let end = Math.min(plain.length, 200);
-  if (end < plain.length && /[\uD800-\uDBFF]/.test(plain[end - 1] ?? '')) end -= 1;
-  return plain.slice(0, end).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /** One message's keyword patterns: each distinct keyword is compiled once, however many people saved it. */
@@ -150,7 +139,7 @@ export async function notifyKeywordWatchers(input: {
     ));
   if (watchers.length === 0) return matched;
   const text = keywordSearchText(input.content);
-  const body = inboxText(input.content);
+  const body = storedMessagePreview(input.content) || null;
   const name = input.senderName || 'Someone';
   const link = input.parentId
     ? `/chat?space=${encodeURIComponent(input.spaceId)}&message=${encodeURIComponent(input.messageId)}&thread=${encodeURIComponent(input.parentId)}`
