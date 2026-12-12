@@ -158,7 +158,8 @@ async function openPdf(options: Options) {
   const csp = pagePolicy();
   const b = await browser();
   const context = await b.newContext({ viewport: options.viewport ?? { width: 1100, height: 900 } });
-  if (process.env.PDF_LOOP) await context.addInitScript(`(() => {
+  if (process.env.PDF_LOOP) await context.addInitScript(`window.__pdfVariant = ${JSON.stringify(process.env.PDF_VARIANT ?? 'base')};`);
+  if (process.env.PDF_LOOP === 'wrap') await context.addInitScript(`(() => {
     const log = window.__log = []; const start = Date.now(); window.__ticks = 0;
     setInterval(() => { window.__ticks += 1; }, 100);
     const post = MessagePort.prototype.postMessage;
@@ -369,22 +370,24 @@ async function runCase(c: CorpusCase) {
 if (process.env.PDF_LOOP) {
   const within = <T,>(p: Promise<T>, ms: number): Promise<T | string> => Promise.race([p.catch((e) => `threw ${String(e).slice(0, 200)}`), new Promise<string>((r) => setTimeout(() => r(`no answer in ${ms} ms`), ms))]);
   test('loop', { timeout: 3_000_000 }, async () => {
-    const picked = CORPUS.filter((c) => ['an image mask with broken Flate data', 'a broken small inline image', 'a JPEG photo', 'an image with an unknown filter'].includes(c.name));
+    const picked = CORPUS.filter((c) => ['an image mask with broken Flate data', 'an image with an unknown filter'].includes(c.name));
     const until = Date.now() + Number(process.env.PDF_LOOP) * 60_000;
     let runs = 0; let stalls = 0;
-    while (Date.now() < until && stalls < 8) {
+    while (Date.now() < until && stalls < 40) {
       for (const c of picked) {
         runs += 1;
         const opened = await openPdf({ pdf: c.pdf(), raw: c.expect.raw });
         try {
-          await settle(opened.tab);
+          const crashed = new Promise((_, reject) => opened.tab.on('crash', () => reject(new Error(`crashed ${Date.now() - began} ms after the page was ready`))));
+          const began = Date.now();
+          await Promise.race([settle(opened.tab), crashed]);
         } catch (error) {
           stalls += 1;
           console.log(`STALL run ${runs} ${c.name}: ${String(error)}`);
           const d = tabDiagnostics.get(opened.tab)!;
           console.log(`timeline: ${JSON.stringify(d.timeline)}`);
           console.log(`console: ${JSON.stringify(d.console)} page errors: ${JSON.stringify(d.pageErrors)}`);
-          for (const f of opened.tab.frames()) {
+          if (!String(error).includes('crashed')) for (const f of opened.tab.frames()) {
             const look = () => within(f.evaluate(() => JSON.stringify({ log: (window as any).__log, ticks: (window as any).__ticks, frames: (window as any).__pdfFrames, visible: document.visibilityState, html: document.body?.innerHTML.slice(0, 1500) })), 5000);
             console.log(`frame ${f.url()}: ${await look()}`);
             await new Promise((r) => setTimeout(r, 1000));

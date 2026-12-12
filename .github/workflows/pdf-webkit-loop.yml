@@ -6,12 +6,18 @@ permissions:
   contents: read
 jobs:
   loop:
+    name: ${{ matrix.variant }} ${{ matrix.n }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        include:
+          - { variant: base, n: 1 }
+          - { variant: later, n: 1 }
+          - { variant: keep, n: 1 }
+          - { variant: stop, n: 1 }
+          - { variant: stop, n: 2 }
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6.1.0
@@ -27,5 +33,19 @@ jobs:
       - name: Loop the cases
         env:
           PDF_CORPUS_BROWSER: webkit
-          PDF_LOOP: '28'
-        run: pnpm --filter @deft/web exec tsx --test --test-concurrency=1 --test-name-pattern '^loop$' src/lib/pdf-viewer-corpus.test.ts
+          PDF_LOOP: '32'
+          PDF_VARIANT: ${{ matrix.variant }}
+        run: |
+          mkdir -p /tmp/cores && sudo sysctl -w kernel.core_pattern='/tmp/cores/core.%e.%p' >/dev/null
+          ulimit -c unlimited
+          pnpm --filter @deft/web exec tsx --test --test-concurrency=1 --test-name-pattern '^loop$' src/lib/pdf-viewer-corpus.test.ts
+      - name: Where it crashed
+        if: ${{ !cancelled() && matrix.variant == 'base' }}
+        run: |
+          sudo dmesg | grep -i -E 'segfault|trap|web' | tail -20 || true
+          ls -la /tmp/cores | head
+          sudo apt-get install -y -qq gdb >/dev/null 2>&1 || true
+          for c in $(ls /tmp/cores/* 2>/dev/null | head -3); do
+            exe=$(file -b "$c" | sed -n "s/.*execfn: '\\([^']*\\)'.*/\\1/p"); echo "== $c $exe"
+            timeout 240 gdb -batch -ex 'info sharedlibrary WebKit' -ex 'bt 45' "$exe" "$c" 2>/dev/null | cut -c1-260 | tail -60
+          done

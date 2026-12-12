@@ -26,6 +26,7 @@
   const KEEP_RENDERED = 3;
 
   let port = null;
+  let viewerWorker = null;
   let doc = null;
   let raw = false;
   let missingSent = false;
@@ -72,6 +73,7 @@
     const code = await ask('worker', 'worker.js');
     const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
     const worker = new Worker(url);
+    viewerWorker = worker;
     const bitmaps = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => { URL.revokeObjectURL(url); reject(new Error('worker did not start')); }, PROBE_TIMEOUT_MS);
       worker.addEventListener('message', (event) => {
@@ -244,6 +246,7 @@
   function onPortMessage(event) {
     const message = event.data;
     if (!message || typeof message !== 'object') return;
+    if (message.t === 'close') { viewerWorker?.terminate(); send({ t: 'closed' }); return; }
     if (message.t === 'asset' && Number.isInteger(message.id)) {
       const waiting = pending.get(message.id);
       if (!waiting) return;

@@ -197,10 +197,25 @@ export class PdfViewerSession {
     this.done = true;
     this.disarm();
     window.removeEventListener('message', this.onWindowMessage);
-    if (this.port) { this.port.onmessage = null; this.port.close(); }
+    const variant = (window as unknown as { __pdfVariant?: string }).__pdfVariant ?? 'base';
+    const { port, iframe } = this;
     this.port = null;
-    this.iframe?.remove();
     this.iframe = null;
+    const gone = () => { console.log(`mark remove ${variant}`); iframe?.remove(); console.log('mark removed'); };
+    console.log(`mark teardown ${variant}`);
+    if (variant === 'stop' && port && iframe) {
+      iframe.style.display = 'none';
+      let once = false;
+      const finish = () => { if (once) return; once = true; port.onmessage = null; port.close(); gone(); };
+      port.onmessage = (message) => { if (isRecord(message.data) && message.data.t === 'closed') finish(); };
+      port.postMessage({ t: 'close' });
+      setTimeout(finish, 1000);
+    } else {
+      if (port) { port.onmessage = null; port.close(); }
+      if (variant === 'keep') { if (iframe) iframe.style.display = 'none'; }
+      else if (variant === 'later') setTimeout(gone, 0);
+      else gone();
+    }
     return true;
   }
 
