@@ -13,14 +13,57 @@ test('existing nomination caller still starts Private Note with destination choi
 
 test('focused Knowledge uses existing exact source settings and manual Knowledge destination',()=>{const f=fixture(false,'knowledge'),nodes=f.render();assert.ok(nodes.some(n=>n.type?.displayName==='Knowledge'));assert.ok(!nodes.some(n=>['Calendar','Access'].includes(n.type?.displayName)));assert.equal(nodes.find(n=>n.type==='select').props.value,'');});
 
-test('normal native Task form reviews all selected details without reserving or creating a Task',async()=>{
+test('normal native Task form reviews all selected details without reserving or creating a Task',async t=>{
  const file=ts.createSourceFile('task.tsx',readFileSync(new URL('../../task-quick-create.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),fn=file.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='TaskQuickCreate');
  const declarations=file.statements.filter(n=>ts.isVariableStatement(n)&&/^(?:const DEFAULT_STATUS_OPTIONS|const PRIORITY_OPTIONS)/u.test(n.getText(file))).map(n=>n.getText(file)).join('\n');
  const code=ts.transpileModule(declarations+'\n('+fn.getText(file).replace(/^export /u,'')+')',{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText;
- let posted=0,reserved=0,before=0,cancelled=0,reviewed;const Component=runInNewContext(code,{React:{createElement:(type,props,...children)=>({type,props:{...props,children:children.flat(Infinity)}})},useState:v=>[v,()=>{}],useRef:v=>({current:v}),useEffect:()=>{},useCallback:fn=>fn,statusLabel:v=>v,useProjectResolvedConfig:()=>({config:null}),createNativeCreateIntent:()=>({keyFor:()=>{reserved++;return 'intent';},cancel:()=>{cancelled++;}}),api:{post:()=>{posted++;throw Error('No create permitted');}},X:()=>null,ChevronDown:()=>null,PersonAvatar:()=>null,TemplatePickerModal:()=>null});
- const tree=Component({projectId:'project',initialTitle:'Follow up',initialDescription:'Details',defaultStatus:'todo',defaultPriority:'p1',defaultAssigneeId:'owner',defaultDueDate:'2026-10-20',onReview:v=>{reviewed=v;},beforeCreate:()=>{before++;},onCreated:()=>{},onClose:()=>{}}),nodes=[];
- const visit=n=>{if(!n||typeof n!=='object')return;nodes.push(n);n.props.children.forEach(visit);};visit(tree);await nodes.find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
- assert.deepEqual(JSON.parse(JSON.stringify(reviewed)),{title:'Follow up',description:'Details',status:'todo',priority:'p1',assignee_id:'owner',due_date:'2026-10-20'});assert.equal(posted,0);assert.equal(reserved,0);assert.equal(before,0);nodes.find(n=>n.type==='button'&&n.props.children.includes('Cancel')).props.onClick();assert.equal(cancelled,0);
+ for (const [name, mentionsEnabled, description, showHint] of [
+   ['ordinary description', false, 'Details', false],
+   ['typed name with mentions off', false, 'Ask @Rita', false],
+   ['typed name with mentions on', true, 'Ask @Rita', true],
+   ['email address with mentions on', true, 'Ask rita@example.test', false],
+ ]) {
+   await t.test(name, async () => {
+     let posted = 0, reserved = 0, before = 0, cancelled = 0, reviewed;
+     const Component = runInNewContext(code, {
+       React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } }) },
+       useState: v => [v, () => {}], useRef: v => ({ current: v }), useEffect: () => {}, useCallback: fn => fn,
+       statusLabel: v => v, useProjectResolvedConfig: () => ({ config: null }),
+       useNativeMentionsCapability: () => mentionsEnabled,
+       createNativeCreateIntent: () => ({ keyFor: () => { reserved++; return 'intent'; }, cancel: () => { cancelled++; } }),
+       api: { post: () => { posted++; throw Error('No create permitted'); } },
+       X: () => null, ChevronDown: () => null, PersonAvatar: () => null, TemplatePickerModal: () => null,
+     });
+     const tree = Component({
+       projectId: 'project', initialTitle: 'Follow up', initialDescription: description,
+       defaultStatus: 'todo', defaultPriority: 'p1', defaultAssigneeId: 'owner', defaultDueDate: '2026-10-20',
+       onReview: v => { reviewed = v; }, beforeCreate: () => { before++; }, onCreated: () => {}, onClose: () => {},
+     });
+     const nodes = [];
+     const visit = node => {
+       if (!node || typeof node !== 'object') return;
+       nodes.push(node);
+       node.props.children.forEach(visit);
+     };
+     visit(tree);
+     const hint = nodes.find(n => n.props.children.join('').includes('A typed name'));
+     assert.equal(Boolean(hint), showHint);
+     if (showHint) {
+       assert.equal(hint.props.role, 'status');
+       assert.match(hint.props.children.join(''), /type @ in its description and choose them from the list/);
+     }
+
+     await nodes.find(n => n.type === 'form').props.onSubmit({ preventDefault() {} });
+     assert.deepEqual(JSON.parse(JSON.stringify(reviewed)), {
+       title: 'Follow up', description, status: 'todo', priority: 'p1', assignee_id: 'owner', due_date: '2026-10-20',
+     });
+     assert.equal(posted, 0);
+     assert.equal(reserved, 0);
+     assert.equal(before, 0);
+     nodes.find(n => n.type === 'button' && n.props.children.includes('Cancel')).props.onClick();
+     assert.equal(cancelled, 0);
+   });
+ }
 });
 
 function sourceOpenFixture(replies){

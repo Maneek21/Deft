@@ -6,12 +6,13 @@
 // - `personVisibleSql(viewer, <person id column>)` in a query that lists or
 //   looks up people;
 // - `visiblePersonIds(viewer)` to filter rows already loaded (null: no filter);
+// - `noticeSenderName(...)` for the sender's name in a notice someone is sent;
 // - `emailFor(viewer, personId, email)` / `withoutHiddenEmails` on every email
 //   returned.
 import { and, eq, sql } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
-import { isGuestRole, sharedSpacePeopleSql, type PeopleViewer } from './people-visibility-sql.js';
+import { canSeePerson, isGuestRole, sharedSpacePeopleSql, type PeopleViewer } from './people-visibility-sql.js';
 
 export {
   canSeePerson,
@@ -53,4 +54,17 @@ export async function visiblePersonIds(viewer: PeopleViewer, executor: Pick<type
   const ids = new Set(((rows as unknown as { rows?: Array<{ user_id: string }> }).rows ?? []).map((row) => row.user_id));
   ids.add(viewer.userId);
   return ids;
+}
+
+/**
+ * The sender's name for a notice to `recipientId`: a guest reads the name of
+ * someone they share no space with as "A collaborator". A sender with no name
+ * is "Someone".
+ */
+export async function noticeSenderName(
+  orgId: string, sender: { id: string; name: string | null | undefined }, recipientId: string,
+  executor: Pick<typeof db, 'select' | 'execute'> = db,
+): Promise<string> {
+  const visible = await visiblePersonIds(await peopleViewer(orgId, recipientId, executor), executor);
+  return canSeePerson(visible, sender.id) ? sender.name?.trim() || 'Someone' : 'A collaborator';
 }

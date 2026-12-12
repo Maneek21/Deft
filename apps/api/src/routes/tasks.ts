@@ -3,7 +3,6 @@ import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
 import { stripNativeMentionAtoms, NativeMentionLimitError } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionsEnabled } from '../lib/native-mentions.js';
-import { isGuestRole } from '../lib/guest-org-memory.js';
 import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, or, isNull, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
@@ -20,7 +19,8 @@ import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '..
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
 import { taskKeyMatch } from '../lib/task-key.js';
-import { peopleViewer } from '../lib/people-visibility.js';
+import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
@@ -229,25 +229,17 @@ async function parentTaskUsable(parentId: string, orgId: string, userId: string)
 }
 
 /**
- * Task 6.4 — extract `@name` / `@user_id` tokens from a free-form HTML/text
- * payload and resolve them against the org's member roster. Case-insensitive
- * partial match against `name`/`email`, first exact match wins; direct
- * user_id matches short-circuit the name lookup so agents-as-users resolve
- * without ambiguity. Returns the matched user_ids, de-duplicated.
+ * Task 6.4 — the people the plain `@name` mentions in a free-form HTML/text
+ * payload mean, never the author. A name tells someone only when it can mean
+ * one person (lib/plain-mentions.ts), and a guest's only someone the guest
+ * can see (lib/people-visibility.ts): a person they can't is no candidate.
  */
 async function resolveMentions(content: string | null | undefined, orgId: string, authorId: string): Promise<string[]> {
   if (!content) return [];
-  content = stripNativeMentionAtoms(content);
-  // Strip HTML tags so `@name` mentions inside TipTap paragraph markup still
-  // match the raw regex. TipTap wraps content in <p> / <span> / etc.
-  const plain = toPlainText(content);
-  const tokens = Array.from(plain.matchAll(/@([a-zA-Z0-9_.\-]+)/g))
-    .map((m) => m[1])
-    .filter((t): t is string => typeof t === 'string' && t.length > 0);
-  if (tokens.length === 0) return [];
-
-  // Pull the org's active member user list once; small N, much faster than
-  // one query per token.
+  // Tags out first, then the markup TipTap wraps the text in.
+  const plain = toPlainText(stripNativeMentionAtoms(content));
+  if (!plain.includes('@')) return [];
+  const viewer = await peopleViewer(orgId, authorId);
   const members = await db.select({
     id: users.id,
     name: users.name,
@@ -258,35 +250,9 @@ async function resolveMentions(content: string | null | undefined, orgId: string
       eq(orgMembers.user_id, users.id),
       eq(orgMembers.org_id, orgId),
       eq(orgMembers.is_active, true),
-    ));
-
-  const resolved = new Set<string>();
-  for (const token of tokens) {
-    const lowerToken = token.toLowerCase();
-    // Direct id match first (handles @<uuid>-style references).
-    const byId = members.find((m) => m.id === token);
-    if (byId) {
-      if (byId.id !== authorId) resolved.add(byId.id);
-      continue;
-    }
-    // Exact name match (case-insensitive), prefer first exact hit.
-    const exact = members.find((m) => (m.name ?? '').toLowerCase() === lowerToken);
-    if (exact) {
-      if (exact.id !== authorId) resolved.add(exact.id);
-      continue;
-    }
-    // Exact email-local-part match.
-    const byEmail = members.find((m) => (m.email ?? '').toLowerCase().split('@')[0] === lowerToken);
-    if (byEmail) {
-      if (byEmail.id !== authorId) resolved.add(byEmail.id);
-      continue;
-    }
-    // Fall back to first case-insensitive partial match on name.
-    const partial = members.find((m) => (m.name ?? '').toLowerCase().includes(lowerToken));
-    if (partial && partial.id !== authorId) resolved.add(partial.id);
-  }
-
-  return Array.from(resolved);
+    ))
+    .where(personVisibleSql(viewer, users.id));
+  return plainMentionIds(plain, members).filter((id) => id !== authorId);
 }
 
 /**
@@ -324,7 +290,7 @@ async function dispatchMentionNotifications(params: {
         org_id: orgId,
         user_id: userId,
         type: 'mention',
-        title: `${authorName || 'Someone'} mentioned you ${surface === 'comment' ? 'in a comment on' : 'in'} ${taskRef}`,
+        title: `${await noticeSenderName(orgId, { id: authorId, name: authorName }, userId)} mentioned you ${surface === 'comment' ? 'in a comment on' : 'in'} ${taskRef}`,
         body: snippet,
         link,
         metadata: { task_id: taskId, surface },
@@ -1529,7 +1495,7 @@ taskRoutes.post('/:id/comments', async (c) => {
           org_id: user.org_id,
           user_id: commentedTask.assignee_id,
           type: 'task_updated',
-          title: `${userData?.name || 'Someone'} commented on ${taskId_str}`,
+          title: `${await noticeSenderName(user.org_id, { id: user.id, name: userData?.name }, commentedTask.assignee_id)} commented on ${taskId_str}`,
           body: parsed.data.content.slice(0, 200),
           link: `/tasks?task=${taskId_str}`,
           metadata: { task_id: taskId },
@@ -1876,7 +1842,6 @@ async function createTaskForProject(
   orgId: string,
   userId: string,
   requestKey?: string,
-  publishMentions = false,
 ): Promise<{ task: Record<string, any>; project: { prefix: string; name: string } }> {
   // Verify project belongs to org
   const [project] = await db.select()
@@ -1915,8 +1880,8 @@ async function createTaskForProject(
     create: async (tx) => {
     const created = await createNativeTask(tx,{...data,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
     // A person tagged in the new task's description is told without a separate action.
-    if (publishMentions && typeof created.description === 'string') {
-      await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description);
+    if (typeof created.description === 'string') {
+      await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description, { previous: null });
     }
     return created;
   } });
@@ -1935,7 +1900,7 @@ async function createTaskForProject(
         org_id: orgId,
         user_id: task!.assignee_id,
         type: 'task_assigned',
-        title: `${creatorUser?.name || 'Someone'} assigned you ${taskId_str}`,
+        title: `${await noticeSenderName(orgId, { id: userId, name: creatorUser?.name }, task!.assignee_id)} assigned you ${taskId_str}`,
         body: task!.title,
         link: `/tasks?task=${taskId_str}`,
         metadata: { task_id: task!.id },
@@ -2000,7 +1965,7 @@ taskRoutes.post('/', async (c) => {
     const { project_id: projectId, ...taskData } = parsed.data;
 
     try {
-      const { task, project } = await createTaskForProject(taskData, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')), !isGuestRole(user.role));
+      const { task, project } = await createTaskForProject(taskData, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
       return c.json({ ...task, project_prefix: project.prefix, project_name: project.name }, 201);
     } catch (err: any) {
       if (err?.code === 'NOT_FOUND') {
@@ -2038,7 +2003,7 @@ taskRoutes.post('/project/:projectId', async (c) => {
     }
 
     try {
-      const { task, project } = await createTaskForProject(parsed.data, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')), !isGuestRole(user.role));
+      const { task, project } = await createTaskForProject(parsed.data, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
       return c.json({ ...task, project_prefix: project.prefix, project_name: project.name }, 201);
     } catch (err: any) {
       if (err?.code === 'NOT_FOUND') {
@@ -2278,11 +2243,11 @@ taskRoutes.patch('/:id', async (c) => {
     // action. The description autosaves as the person types, so the
     // publication waits; a later save replaces the content and the earlier
     // publication stops at its content check, so only the save after a pause
-    // tells anyone. Guests cannot publish task mentions.
-    const publishDescription = typeof updateData.description === 'string' && !isGuestRole(user.role);
+    // tells anyone.
+    const publishDescription = typeof updateData.description === 'string';
     if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
-        const [lockedTask] = await tx.select({ updated_at: tasks.updated_at, metadata: tasks.metadata })
+        const [lockedTask] = await tx.select({ updated_at: tasks.updated_at, metadata: tasks.metadata, description: tasks.description })
           .from(tasks)
           .where(eq(tasks.id, taskId))
           .for('update');
@@ -2304,7 +2269,8 @@ taskRoutes.patch('/:id', async (c) => {
           .returning();
         if (updated && publishDescription && typeof updated.description === 'string') {
           await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-            { kind: 'task', id: taskId }, updated.description, { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS, revision: crypto.randomUUID() });
+            { kind: 'task', id: taskId }, updated.description,
+            { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS, revision: crypto.randomUUID(), previous: lockedTask.description });
         }
         if (labelsChanged && nextLabelIds) {
           await tx.delete(taskLabels).where(eq(taskLabels.task_id, taskId));
@@ -2484,7 +2450,7 @@ taskRoutes.patch('/:id', async (c) => {
             org_id: user.org_id,
             user_id: newAssignee,
             type: 'task_assigned',
-            title: `${assignerUser?.name || 'Someone'} assigned you ${taskId_str}`,
+            title: `${await noticeSenderName(user.org_id, { id: user.id, name: assignerUser?.name }, newAssignee)} assigned you ${taskId_str}`,
             body: updatedTask!.title,
             link: `/tasks?task=${taskId_str}`,
             metadata: { task_id: updatedTask!.id },
@@ -2518,7 +2484,7 @@ taskRoutes.patch('/:id', async (c) => {
             org_id: user.org_id,
             user_id: assignee,
             type: 'task_updated',
-            title: `${changerUser?.name || 'Someone'} moved ${taskId_str} to ${statusLabel}`,
+            title: `${await noticeSenderName(user.org_id, { id: user.id, name: changerUser?.name }, assignee)} moved ${taskId_str} to ${statusLabel}`,
             body: updatedTask!.title,
             link: `/tasks?task=${taskId_str}`,
             metadata: { task_id: updatedTask!.id },

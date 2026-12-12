@@ -216,27 +216,54 @@ function visibleNativeContent(content: string): string {
   return applyContentRanges(literals, ranges, true);
 }
 
-/** Parse identity-bearing atoms, never resolve names or client-supplied URLs. */
-export function extractNativeMentions(content: string): NativeMentionRef[] {
+/** Each identity-bearing atom in `content`, as written: never resolves names or client-supplied URLs. */
+function* nativeMentionAtoms(content: string): Generator<[kind: unknown, id: unknown]> {
   const visible = visibleNativeContent(content);
-  const refs = new Map<string, NativeMentionRef>();
-  const add = (kind: unknown, id: unknown) => {
-    const parsedKind = NativeMentionKindSchema.safeParse(kind);
-    const parsedId = ResourceOpaqueIdSchema.safeParse(id);
-    if (!parsedKind.success || !parsedId.success) return;
-    const ref = nativeMentionRef(parsedKind.data, parsedId.data);
-    refs.set(nativeMentionKey(ref), ref);
-    if (refs.size > NATIVE_MENTION_LIMIT) throw new NativeMentionLimitError();
-  };
   const parts = [...htmlParts(visible)];
   const text = applyContentRanges(visible, parts, true);
-  for (const match of text.matchAll(NATIVE_TOKEN_PATTERN)) add(match[1], match[2]);
+  for (const match of text.matchAll(NATIVE_TOKEN_PATTERN)) yield [match[1], match[2]];
   for (const part of parts) {
     if (part.name !== 'span' || part.closing || !part.complete) continue;
     const attrs = identityAttributes(visible, part);
-    add(attrs.get('data-deft-ref-kind'), attrs.get('data-deft-ref-id'));
+    yield [attrs.get('data-deft-ref-kind'), attrs.get('data-deft-ref-id')];
+  }
+}
+
+function parsedAtom(kind: unknown, id: unknown): NativeMentionRef | null {
+  const parsedKind = NativeMentionKindSchema.safeParse(kind);
+  const parsedId = ResourceOpaqueIdSchema.safeParse(id);
+  return parsedKind.success && parsedId.success ? nativeMentionRef(parsedKind.data, parsedId.data) : null;
+}
+
+/** The references in `content`, each once. Throws NativeMentionLimitError past the limit. */
+export function extractNativeMentions(content: string): NativeMentionRef[] {
+  const refs = new Map<string, NativeMentionRef>();
+  for (const [kind, id] of nativeMentionAtoms(content)) {
+    const ref = parsedAtom(kind, id);
+    if (!ref) continue;
+    refs.set(nativeMentionKey(ref), ref);
+    if (refs.size > NATIVE_MENTION_LIMIT) throw new NativeMentionLimitError();
   }
   return [...refs.values()];
+}
+
+/**
+ * The references in `content`, each once and never more than the limit, for a long page that is saved all the same:
+ * when there are more, the people come first, so someone tagged on a page full of links is still told.
+ */
+export function leadingNativeMentions(content: string): NativeMentionRef[] {
+  const people = new Map<string, NativeMentionRef>();
+  const others = new Map<string, NativeMentionRef>();
+  const seen = new Set<string>();
+  for (const [kind, id] of nativeMentionAtoms(content)) {
+    const kept = kind === 'person' ? people : others;
+    const key = `${String(kind)}:${String(id)}`;
+    if (kept.size >= NATIVE_MENTION_LIMIT || seen.has(key)) continue;
+    seen.add(key);
+    const ref = parsedAtom(kind, id);
+    if (ref) kept.set(key, ref);
+  }
+  return [...people.values(), ...others.values()].slice(0, NATIVE_MENTION_LIMIT);
 }
 
 /** Keep even malformed identity atoms out of legacy fuzzy name matching. */
