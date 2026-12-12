@@ -19,7 +19,8 @@ import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '..
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
 import { taskKeyMatch } from '../lib/task-key.js';
-import { peopleViewer } from '../lib/people-visibility.js';
+import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
@@ -228,25 +229,17 @@ async function parentTaskUsable(parentId: string, orgId: string, userId: string)
 }
 
 /**
- * Task 6.4 — extract `@name` / `@user_id` tokens from a free-form HTML/text
- * payload and resolve them against the org's member roster. Case-insensitive
- * partial match against `name`/`email`, first exact match wins; direct
- * user_id matches short-circuit the name lookup so agents-as-users resolve
- * without ambiguity. Returns the matched user_ids, de-duplicated.
+ * Task 6.4 — the people the plain `@name` mentions in a free-form HTML/text
+ * payload mean, never the author. A name tells someone only when it can mean
+ * one person (lib/plain-mentions.ts), and a guest's only someone the guest
+ * can see (lib/people-visibility.ts): a person they can't is no candidate.
  */
 async function resolveMentions(content: string | null | undefined, orgId: string, authorId: string): Promise<string[]> {
   if (!content) return [];
-  content = stripNativeMentionAtoms(content);
-  // Strip HTML tags so `@name` mentions inside TipTap paragraph markup still
-  // match the raw regex. TipTap wraps content in <p> / <span> / etc.
-  const plain = toPlainText(content);
-  const tokens = Array.from(plain.matchAll(/@([a-zA-Z0-9_.\-]+)/g))
-    .map((m) => m[1])
-    .filter((t): t is string => typeof t === 'string' && t.length > 0);
-  if (tokens.length === 0) return [];
-
-  // Pull the org's active member user list once; small N, much faster than
-  // one query per token.
+  // Tags out first, then the markup TipTap wraps the text in.
+  const plain = toPlainText(stripNativeMentionAtoms(content));
+  if (!plain.includes('@')) return [];
+  const viewer = await peopleViewer(orgId, authorId);
   const members = await db.select({
     id: users.id,
     name: users.name,
@@ -257,35 +250,9 @@ async function resolveMentions(content: string | null | undefined, orgId: string
       eq(orgMembers.user_id, users.id),
       eq(orgMembers.org_id, orgId),
       eq(orgMembers.is_active, true),
-    ));
-
-  const resolved = new Set<string>();
-  for (const token of tokens) {
-    const lowerToken = token.toLowerCase();
-    // Direct id match first (handles @<uuid>-style references).
-    const byId = members.find((m) => m.id === token);
-    if (byId) {
-      if (byId.id !== authorId) resolved.add(byId.id);
-      continue;
-    }
-    // Exact name match (case-insensitive), prefer first exact hit.
-    const exact = members.find((m) => (m.name ?? '').toLowerCase() === lowerToken);
-    if (exact) {
-      if (exact.id !== authorId) resolved.add(exact.id);
-      continue;
-    }
-    // Exact email-local-part match.
-    const byEmail = members.find((m) => (m.email ?? '').toLowerCase().split('@')[0] === lowerToken);
-    if (byEmail) {
-      if (byEmail.id !== authorId) resolved.add(byEmail.id);
-      continue;
-    }
-    // Fall back to first case-insensitive partial match on name.
-    const partial = members.find((m) => (m.name ?? '').toLowerCase().includes(lowerToken));
-    if (partial && partial.id !== authorId) resolved.add(partial.id);
-  }
-
-  return Array.from(resolved);
+    ))
+    .where(personVisibleSql(viewer, users.id));
+  return plainMentionIds(plain, members).filter((id) => id !== authorId);
 }
 
 /**
