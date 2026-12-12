@@ -4,7 +4,7 @@ import { spaceJoined, subscribeToSpace, watchCatchUp } from './space-socket';
 
 function socketHarness(connected: boolean) {
   const emitted: Array<[string, ...unknown[]]> = [];
-  const answers: Array<() => void> = [];
+  const answers: Array<(reply?: unknown) => void> = [];
   const listeners = new Map<string, Set<() => void>>();
   return {
     answers,
@@ -12,7 +12,7 @@ function socketHarness(connected: boolean) {
       connected,
       emit(event: string, ...args: unknown[]) {
         emitted.push([event, ...args.filter((arg) => typeof arg !== 'function')]);
-        answers.push(...args.filter((arg): arg is () => void => typeof arg === 'function'));
+        answers.push(...args.filter((arg): arg is (reply?: unknown) => void => typeof arg === 'function'));
       },
       on(event: string, listener: () => void) {
         const handlers = listeners.get(event) ?? new Set();
@@ -145,5 +145,60 @@ test('a join confirmed late: the page reads after five seconds, and once more wh
   await flush();
   assert.equal(runs, 2, 'nothing is left to read');
   watch.dispose();
+  unsubscribe();
+});
+
+test('a join the server could not finish is sent again, more slowly each time, and what was missed is read once it is joined', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, 'space-8');
+  const other = subscribeToSpace(harness.socket, 'space-9');
+  harness.answers.splice(1, 1)[0]!();
+  let runs = 0;
+  let otherRuns = 0;
+  const watch = watchCatchUp(harness.socket, 'space:space-8', async () => { runs += 1; return 'ok'; }, () => spaceJoined('space-8'));
+  const watchOther = watchCatchUp(harness.socket, 'space:space-9', async () => { otherRuns += 1; return 'ok'; }, () => spaceJoined('space-9'));
+  const joins = () => harness.emitted.filter(([event, id]) => event === 'space:join' && id === 'space-8').length;
+  harness.answers.shift()!({ retry: true });
+  await flush();
+  assert.equal(joins(), 1, 'not sent again at once');
+  t.mock.timers.tick(1_000);
+  assert.equal(joins(), 2);
+  harness.answers.shift()!({ retry: true });
+  t.mock.timers.tick(1_000);
+  assert.equal(joins(), 2, 'waits longer the second time');
+  t.mock.timers.tick(1_000);
+  assert.equal(joins(), 3);
+  await flush();
+  assert.equal(runs, 0, 'nothing is read before the join');
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual([runs, otherRuns], [1, 0], 'the conversation that was not joined is read, and only that one');
+  t.mock.timers.tick(60_000);
+  assert.equal(joins(), 3, 'nothing more is sent once joined');
+  watch.dispose();
+  watchOther.dispose();
+  other();
+  unsubscribe();
+});
+
+test('a join waiting to be sent again is dropped when the page moves on or connects again', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = socketHarness(true);
+  const joins = () => harness.emitted.filter(([event]) => event === 'space:join').length;
+  let unsubscribe = subscribeToSpace(harness.socket, 'space-10');
+  harness.answers.shift()!({ retry: true });
+  unsubscribe();
+  t.mock.timers.tick(60_000);
+  assert.equal(joins(), 1, 'the page moved on');
+
+  unsubscribe = subscribeToSpace(harness.socket, 'space-10');
+  harness.answers.shift()!({ retry: true });
+  harness.fire('disconnect');
+  harness.fire('connect');
+  assert.equal(joins(), 3, 'joined again on connect');
+  t.mock.timers.tick(60_000);
+  assert.equal(joins(), 3, 'and only then');
+  harness.answers.shift()!();
   unsubscribe();
 });

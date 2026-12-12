@@ -35,8 +35,8 @@ async function until(what: string, done: () => boolean) {
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
-/** A connected page whose packets each wait for `packets[n]`, and whose room lookups wait for `rooms[n]`, when given. */
-async function page({ packets = [], rooms = [] }: { packets?: Held[]; rooms?: Held[] }) {
+/** A connected page whose packets each wait for `packets[n]`, and whose room lookups wait for `rooms[n]`, when given. Lookups numbered in `refused` find no access. */
+async function page({ packets = [], rooms = [], refused = [] }: { packets?: Held[]; rooms?: Held[]; refused?: number[] }) {
   let connected = false;
   let packetChecks = 0;
   let roomChecks = 0;
@@ -48,7 +48,9 @@ async function page({ packets = [], rooms = [] }: { packets?: Held[]; rooms?: He
     },
     requireMembership: async () => ({ role: 'member' }) as any,
     getSpaceAccess: async (spaceId) => {
-      await rooms[roomChecks++]?.promise;
+      const lookup = roomChecks++;
+      await rooms[lookup]?.promise;
+      if (refused.includes(lookup)) return undefined;
       return { space_id: spaceId, space_name: 'Room', user_name: 'Person' };
     },
     recordLastSeen: () => {},
@@ -64,6 +66,7 @@ async function page({ packets = [], rooms = [] }: { packets?: Held[]; rooms?: He
     packetChecks: () => packetChecks,
     roomChecks: () => roomChecks,
     inRoom: (room: string) => (sockets.sockets.adapter.rooms.get(`space:${room}`)?.size ?? 0) === 1,
+    serverSocket: () => [...sockets.sockets.sockets.values()][0]!,
     online: () => sockets.sockets.sockets.size === 1,
     close: async () => {
       for (const one of [...packets, ...rooms]) one.pass();
@@ -151,22 +154,27 @@ test('access that changes for someone else during the lookup does not keep the p
   }
 });
 
-test('access that changes during every lookup ends the connection after a few lookups, as a failed lookup does', async () => {
+/** Lets every lookup end while access changes elsewhere, until the page is answered. */
+async function changeDuringEveryLookup(run: Awaited<ReturnType<typeof page>>, rooms: Held[], first: number, answered: () => boolean) {
+  for (let lookup = first + 1; lookup <= rooms.length && !answered(); lookup += 1) {
+    await until('a lookup starts', () => run.roomChecks() === lookup || answered());
+    if (answered()) break;
+    bumpRealtimeAccessGeneration({ orgId: 'another-org', userId: 'someone-else', reason: 'org_role_changed' });
+    rooms[lookup - 1]!.pass();
+    await settle();
+  }
+}
+
+test('access that changes during every lookup: after a few lookups the page is told to try again, and stays connected', async () => {
   const rooms = Array.from({ length: 12 }, () => held());
   const run = await page({ rooms });
   try {
-    let told = false;
-    run.client.emit('space:join', 'one', () => { told = true; });
-    for (let lookup = 1; lookup <= rooms.length && run.online(); lookup += 1) {
-      await until('a lookup starts', () => run.roomChecks() === lookup || !run.online());
-      if (!run.online()) break;
-      bumpRealtimeAccessGeneration({ orgId: 'another-org', userId: 'someone-else', reason: 'org_role_changed' });
-      rooms[lookup - 1]!.pass();
-      await settle();
-    }
-    assert.equal(run.online(), false, 'the connection ends');
+    let told: unknown[] | null = null;
+    run.client.emit('space:join', 'one', (...reply: unknown[]) => { told = reply; });
+    await changeDuringEveryLookup(run, rooms, 0, () => told !== null || !run.online());
+    assert.deepEqual(told, [{ retry: true }]);
     assert.equal(run.roomChecks(), 5);
-    assert.equal(told, false, 'the page is not told that it joined');
+    assert.deepEqual([run.online(), run.inRoom('one')], [true, false]);
   } finally {
     await run.close();
   }
@@ -189,17 +197,57 @@ test('the page is told when its join has been handled, and is in the room by the
   }
 });
 
-test('a lookup that fails ends the connection, so that the page connects and joins again', async () => {
+test('a lookup that fails tells the page to try again, and the connection stays', async () => {
   const rooms = [held()];
   const run = await page({ rooms });
   try {
-    let told = false;
-    run.client.emit('space:join', 'one', () => { told = true; });
+    let told: unknown[] | null = null;
+    run.client.emit('space:join', 'one', (...reply: unknown[]) => { told = reply; });
     await until('the lookup starts', () => run.roomChecks() === 1);
     rooms[0]!.fail();
+    await until('the page is told, or the connection ends', () => told !== null || !run.online());
+    assert.deepEqual(told, [{ retry: true }]);
+    assert.deepEqual([run.online(), run.inRoom('one')], [true, false]);
+    run.client.emit('space:join', 'one');
+    await until('the next try joins', () => run.inRoom('one'));
+  } finally {
+    await run.close();
+  }
+});
+
+test('access refused is answered without a retry, and the connection stays', async () => {
+  for (const changed of [false, true]) {
+    const rooms = [held(), held()];
+    const run = await page({ rooms, refused: [changed ? 1 : 0] });
+    try {
+      let told: unknown[] | null = null;
+      run.client.emit('space:join', 'one', (...reply: unknown[]) => { told = reply; });
+      await until('the lookup starts', () => run.roomChecks() === 1);
+      // Access taken away during the lookup: the lookup made after it decides.
+      if (changed) bumpRealtimeAccessGeneration({ orgId: user.org_id, spaceId: 'one', userId: user.id, reason: 'space_membership_revoked' });
+      rooms[0]!.pass();
+      rooms[1]!.pass();
+      await until('the page is told', () => told !== null);
+      assert.deepEqual(told, [], `changed: ${changed}`);
+      assert.deepEqual([run.online(), run.inRoom('one')], [true, false], `changed: ${changed}`);
+    } finally {
+      await run.close();
+    }
+  }
+});
+
+test('a connection that ends during a chat lookup leaves nothing behind in the room', async () => {
+  const rooms = [held()];
+  const run = await page({ rooms });
+  const left = run.serverSocket();
+  try {
+    run.client.emit('space:join', 'one');
+    await until('the lookup starts', () => run.roomChecks() === 1);
+    run.client.close();
     await until('the connection ends', () => !run.online());
+    rooms[0]!.pass();
     await settle();
-    assert.equal(told, false, 'the page is not told that it joined');
+    assert.equal(left.nsp.adapter.rooms.has('space:one'), false);
   } finally {
     await run.close();
   }
@@ -345,5 +393,54 @@ test('a call: a connection that ends during the lookup leaves nobody behind in t
       await run.close();
       if (room) huddle.destroyRoom(room.id);
     }
+  }
+});
+
+test('a call stays up when the join of another chat fails or its access keeps changing', async () => {
+  for (const failure of ['lookup fails', 'access keeps changing'] as const) {
+    const rooms = Array.from({ length: 12 }, () => held());
+    rooms[0]!.pass();
+    const run = await page({ rooms });
+    const room = await call(run);
+    let ended = false;
+    run.client.on('disconnect', () => { ended = true; });
+    try {
+      run.client.emit('huddle:join', { huddle_id: room.id });
+      await until('the person is in the call', room.inCall);
+      let told: unknown[] | null = null;
+      run.client.emit('space:join', 'two', (...reply: unknown[]) => { told = reply; });
+      await until('the chat lookup starts', () => run.roomChecks() === 2);
+      if (failure === 'lookup fails') rooms[1]!.fail();
+      else await changeDuringEveryLookup(run, rooms, 1, () => told !== null || ended);
+      await until('the page is told, or the connection ends', () => told !== null || ended);
+      await settle();
+      assert.deepEqual([ended, run.online(), room.inCall()], [false, true, true], failure);
+      assert.deepEqual(told, [{ retry: true }], failure);
+      assert.deepEqual(room.errors, [], failure);
+    } finally {
+      await run.close();
+      huddle.destroyRoom(room.id);
+    }
+  }
+});
+
+test('a call: a connection that ends while the call room is joined leaves nobody behind in the call', async () => {
+  const run = await page({});
+  const room = await call(run);
+  const socket = run.serverSocket();
+  const join = socket.join.bind(socket);
+  // The connection ends in the step between joining the call room and being added to the call.
+  socket.join = async (name: string | string[]) => {
+    await join(name);
+    if (String(name).startsWith('huddle:')) socket.disconnect(true);
+  };
+  try {
+    run.client.emit('huddle:join', { huddle_id: room.id });
+    await until('the connection ends', () => !run.online());
+    await settle();
+    assert.equal(room.inCall(), false);
+  } finally {
+    await run.close();
+    huddle.destroyRoom(room.id);
   }
 });
