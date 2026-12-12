@@ -424,7 +424,9 @@ jobs:
       - name: Test a voice message is sent and played with its recorded length
         run: node --test apps/web/test/clip-recorder-mounted.test.mjs apps/web/test/clip-card-playback-mounted.test.mjs
       - name: Test a message refused for length keeps the draft
-        run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
+        run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r3-mounted.test.mjs
+      - name: Test a chat change that was not saved says so
+        run: node --test apps/web/test/chat-write-failures-mounted.test.mjs
       - name: Test in-app links that open a thread
         run: node --test apps/web/test/chat-thread-deeplink-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-real-panel-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r3-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-race-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r5-mounted.test.mjs
       - name: Test the channel member count while it loads

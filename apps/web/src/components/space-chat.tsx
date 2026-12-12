@@ -12,6 +12,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
@@ -602,6 +603,11 @@ export function SpaceChat({
   // presence is provided by ChatContext — no local state needed
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  // Which save the open edit box is waiting for. Saving again, cancelling or
+  // opening another edit moves it on, so a late answer says nothing there.
+  const editAttempt = useRef(0);
+  useEffect(() => { editAttempt.current += 1; setEditError(null); }, [editingId]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
@@ -796,17 +802,12 @@ export function SpaceChat({
   };
 
   const togglePinForMessage = async (msg: Message) => {
-    if (msg.is_pinned) {
-      const res = await api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`);
-      if (res.ok) {
-        setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: false } : m));
-      }
-    } else {
-      const res = await api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id });
-      if (res.ok || res.status === 409) {
-        setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: true } : m));
-      }
-    }
+    const pin = !msg.is_pinned;
+    const { done } = pin
+      ? await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id }), [409])
+      : await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`));
+    if (done) setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
+    else setCmdToast(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
   const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
@@ -1270,6 +1271,7 @@ export function SpaceChat({
       live({ type: 'edited', id: msg.id, content: msg.content, edited_at: msg.edited_at, metadata: msg.metadata });
     };
     const onDeleted = (data: { id: string }) => {
+      deletedLive.current.add(data.id);
       live({ type: 'deleted', id: data.id });
     };
     const onTypingStart = (data: { user_id: string; user_name: string; space_id: string }) => {
@@ -1493,22 +1495,37 @@ export function SpaceChat({
 
   const handleEdit = async (id: string) => {
     if (!editContent.trim()) return;
-    await api.patch(`/api/messages/${id}`, { content: editContent });
+    const attempt = ++editAttempt.current;
+    setEditError(null);
+    const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content: editContent }));
+    if (attempt !== editAttempt.current) return;
+    // Not saved: the box stays open with the text, and says why.
+    if (!done) { setEditError(said ?? 'Your edit was not saved. Try again.'); return; }
     setEditingId(null);
     setMoreMenuId(null);
   };
 
+  // Messages the server has said are deleted. A delete whose answer was lost on
+  // the way can still have worked, and then the message is not brought back.
+  const deletedLive = useRef(new Set<string>());
   const handleDelete = async (id: string) => {
     setMessages((prev) => prev.map((message) => (
       message.id === id ? { ...message, is_deleted: true } : message
     )));
-    await api.delete(`/api/messages/${id}`);
     setMoreMenuId(null);
+    // 404: the message is already gone.
+    const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
+    if (done || deletedLive.current.has(id)) return;
+    setMessages((prev) => prev.map((message) => (
+      message.id === id ? { ...message, is_deleted: false } : message
+    )));
+    setCmdToast("Couldn't delete the message. Try again.");
   };
 
   const handleReaction = async (msgId: string, emoji: string) => {
-    await api.post(`/api/messages/${msgId}/reactions`, { emoji });
     setEmojiPickerMsgId(null);
+    const { done } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
+    if (!done) setCmdToast("Couldn't add your reaction. Try again.");
   };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
@@ -1516,9 +1533,10 @@ export function SpaceChat({
     if (!msg) return;
     const reaction = msg.reactions?.find((r) => r.emoji === emoji);
     if (reaction && user && reaction.users.includes(user.id)) {
-      await api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`);
+      const { done } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
+      if (!done) setCmdToast("Couldn't remove your reaction. Try again.");
     } else {
-      await api.post(`/api/messages/${msgId}/reactions`, { emoji });
+      await handleReaction(msgId, emoji);
     }
   };
 
@@ -1879,19 +1897,7 @@ export function SpaceChat({
                         className="p-1.5 rounded-full"
                         style={{ color: msg.is_pinned ? 'var(--primary)' : 'var(--outline)' }}
                         title={msg.is_pinned ? 'Unpin' : 'Pin'}
-                        onClick={async () => {
-                          if (msg.is_pinned) {
-                            const res = await api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`);
-                            if (res.ok) {
-                              setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: false } : m));
-                            }
-                          } else {
-                            const res = await api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id });
-                            if (res.ok || res.status === 409) {
-                              setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: true } : m));
-                            }
-                          }
-                        }}
+                        onClick={() => void togglePinForMessage(msg)}
                       >
                         <Pin size={16} strokeWidth={1.5} />
                       </button>
@@ -2092,16 +2098,7 @@ export function SpaceChat({
                       <button
                         className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
                         style={{ color: msg.is_pinned ? 'var(--primary)' : 'var(--on-surface-variant)' }}
-                        onClick={async () => {
-                          if (msg.is_pinned) {
-                            const res = await api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`);
-                            if (res.ok) setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: false } : m));
-                          } else {
-                            const res = await api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id });
-                            if (res.ok || res.status === 409) setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: true } : m));
-                          }
-                          setMoreMenuId(null);
-                        }}
+                        onClick={() => { void togglePinForMessage(msg); setMoreMenuId(null); }}
                       >
                         <Pin size={13} strokeWidth={1.5} /> {msg.is_pinned ? 'Unpin' : 'Pin'}
                       </button>
@@ -2143,7 +2140,7 @@ export function SpaceChat({
                         {msg.is_deleted ? (
                           <p className="text-[13px] italic" style={{ color: 'var(--muted)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
-                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} />
+                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
                         ) : (
                           <>
                             {(() => {
@@ -2325,7 +2322,7 @@ export function SpaceChat({
                         {msg.is_deleted ? (
                           <p className="text-[13px] italic mt-0.5" style={{ color: 'var(--muted)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
-                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} />
+                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
                         ) : (
                           <>
                             {(() => {
@@ -3110,7 +3107,7 @@ function MobileMessageAction({
 }
 
 /** Inline card shown when the agent suggests creating a task from a message */
-function EditBox({ content, onChange, onSave, onCancel }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void }) {
+function EditBox({ content, onChange, onSave, onCancel, error }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void; error?: string | null }) {
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -3144,6 +3141,7 @@ function EditBox({ content, onChange, onSave, onCancel }: { content: string; onC
         <button type="button" onClick={onSave} aria-label="Save message" className="p-1" style={{ color: 'var(--success)' }}><Check size={15} /></button>
         <button type="button" onClick={onCancel} aria-label="Cancel editing" className="p-1" style={{ color: 'var(--danger)' }}><X size={15} /></button>
       </div>
+      {error && <div role="alert" className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
       <div className="text-[10px] mt-0.5" style={{ color: 'var(--muted)' }}>Escape to cancel &middot; Enter to save</div>
     </div>
   );

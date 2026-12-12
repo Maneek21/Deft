@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { api } from '@/lib/api';
+import { tryChatWrite } from '@/lib/chat-write';
 import { getSocket } from '@/lib/socket';
 import { formatShortDate } from '@/lib/time';
 import { X, Pin, ChevronDown } from 'lucide-react';
@@ -21,6 +22,7 @@ export function PinnedBar({ spaceId }: Props) {
   const [pins, setPins] = useState<PinnedMessage[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [unpinFailed, setUnpinFailed] = useState(false);
   const [dropdownPos, setDropdownPos] = useState<{ top: number; left: number; width: number } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -34,6 +36,7 @@ export function PinnedBar({ spaceId }: Props) {
   };
 
   useEffect(() => { loadPins(); }, [spaceId]);
+  useEffect(() => { setUnpinFailed(false); }, [spaceId, expanded]);
 
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
@@ -64,7 +67,9 @@ export function PinnedBar({ spaceId }: Props) {
   }, [expanded]);
 
   const handleUnpin = async (messageId: string) => {
-    await api.delete(`/api/spaces/${spaceId}/pins/${messageId}`);
+    const { done } = await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${messageId}`));
+    setUnpinFailed(!done);
+    if (!done) return;
     setPins(prev => prev.filter(p => p.message_id !== messageId));
     if (pins.length <= 1) setExpanded(false);
   };
@@ -114,6 +119,11 @@ export function PinnedBar({ spaceId }: Props) {
             borderRadius: '0 0 0.375rem 0.375rem',
           }}
         >
+          {unpinFailed && (
+            <div role="alert" className="px-4 pt-3 text-[0.75rem]" style={{ color: 'var(--danger)' }}>
+              Couldn&apos;t unpin the message. Try again.
+            </div>
+          )}
           {pins.map((pin, i) => {
             const text = stripHtml(pin.content).replace(/\[\[file:[^\]]+\]\]/g, '').trim();
             return (
