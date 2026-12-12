@@ -5,7 +5,7 @@ import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
-import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
+import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO, removedSpaceGrant } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
@@ -45,7 +45,7 @@ async function canSeeSpaceForCreatorRoute(space: { id: string; created_by: strin
  * worker while the worker waits on the membership row.
  */
 async function removeSpaceMember(orgId: string, spaceId: string, userId: string) {
-  const { removed, closedActions, documentLoss } = await db.transaction(async (tx) => {
+  const { removed, grant, closedActions, documentLoss } = await db.transaction(async (tx) => {
     // DFX2: the person's room-access lock first (lib/room-access-lock.ts).
     await lockRoomAccessChange(tx, orgId, userId);
     const removed = await tx.delete(spaceMembers)
@@ -59,12 +59,13 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     // memberships, links, shares) leaves with the person, in this transaction.
     const change = { orgId, spaceId, userIds: [userId] };
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
-    return { removed, closedActions, documentLoss };
+    const grant = removed[0] && removedSpaceGrant(removed[0].id);
+    return { removed, grant, closedActions, documentLoss };
   });
   // Drop live access as soon as the transaction returns. A later rejoin
   // must not be evicted when the receipts or document work finishes.
   if (removed.length) {
-    await evictActiveHuddleParticipants({ orgId, spaceId, userId, reason: 'space_membership_revoked' });
+    await evictActiveHuddleParticipants({ orgId, spaceId, userId, reason: 'space_membership_revoked', removed: grant });
   }
   // Receipts and attention items (never throws; the sweep repairs a failure).
   await finishLostRoomCancellations(orgId, closedActions);
