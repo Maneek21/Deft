@@ -274,7 +274,7 @@ export const toolSchemas: ToolSchema[] = [
         space_id: {
           type: 'string',
           description:
-            'Optional channel/space id. When provided, recall is scoped to memory relevant to that space.',
+            'Optional channel/space id: pass the conversation you are answering in. Recall is scoped to memory relevant to that space, and also finds the Knowledge pages of other channels that everyone in that conversation can open.',
         },
         include_org: {
           type: 'boolean',
@@ -303,7 +303,7 @@ export const toolSchemas: ToolSchema[] = [
         space_id: {
           type: 'string',
           description:
-            'Optional channel/space id. When provided, recall is scoped to memory relevant to that space.',
+            'Optional channel/space id: pass the conversation you are answering in. Recall is scoped to memory relevant to that space, and also finds the Knowledge pages of other channels that everyone in that conversation can open.',
         },
         include_org: {
           type: 'boolean',
