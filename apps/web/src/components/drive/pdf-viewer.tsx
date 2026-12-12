@@ -20,6 +20,9 @@ import { DriveFileIcon } from './drive-file-icon';
 // Generic (ruling 7 Dec): a counted signal can be any stream pdf.js dropped, not only an image.
 export const PDF_PART_MISSING_NOTICE = 'Part of this file may not show here. Download it to see everything.';
 
+// The file itself is fetched before the viewer session and its deadlines exist.
+const PDF_FILE_TIMEOUT_MS = 60_000;
+
 /** Raw pixels for every document this page load opens (see above). */
 let sessionRaw = false;
 /** For tests: whether this page load opens documents with raw pixels from the start. */
@@ -49,11 +52,16 @@ export function PdfViewer({ file, onDownload }: { file: DriveFileDto; onDownload
 
   useEffect(() => {
     const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+      setEnded('timeout');
+    }, PDF_FILE_TIMEOUT_MS);
     void fetchDriveFileBlob(file.id, 'application/octet-stream', null, controller.signal, 'preview')
       .then((blob) => blob.arrayBuffer())
       .then((bytes) => { if (!controller.signal.aborted) setLoaded({ bytes, failed: false }); })
-      .catch(() => { if (!controller.signal.aborted) setLoaded({ bytes: null, failed: true }); });
-    return () => controller.abort();
+      .catch(() => { if (!controller.signal.aborted) setLoaded({ bytes: null, failed: true }); })
+      .finally(() => clearTimeout(timer));
+    return () => { clearTimeout(timer); controller.abort(); };
   }, [file.id]);
 
   const bytes = loaded?.bytes ?? null;
