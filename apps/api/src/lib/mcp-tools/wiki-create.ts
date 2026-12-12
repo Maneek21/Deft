@@ -862,10 +862,17 @@ export async function executeWikiUpdate(
           changedFields.push('scope');
         }
       }
-      if (patch.space_id !== undefined) {
-        const spaceId = patch.space_id || null;
-        if (spaceId && !(await canAccessSpace(spaceId))) {
-          refuse(`wiki_update: space ${spaceId} is not accessible to this employee`);
+      if (patch.scope !== undefined || patch.space_id !== undefined) {
+        if (patch.space_id && !(await canAccessSpace(patch.space_id))) {
+          refuse(`wiki_update: space ${patch.space_id} is not accessible to this employee`);
+        }
+        // Only a space page is in a room: a page made private or opened to the
+        // workspace leaves its room (origin_space_id keeps where it came from).
+        const scope = patch.scope ?? existingPage.scope;
+        const requested = patch.space_id !== undefined ? patch.space_id || null : existingPage.space_id ?? null;
+        const spaceId = scope === 'space' ? requested : null;
+        if (scope !== 'org' && !spaceId && !existingPage.user_id && !existingPage.agent_employee_id) {
+          refuse('wiki_update: this page has no author, so nobody could open it outside its room; keep it in a room or give it scope org');
         }
         if (spaceId !== (existingPage.space_id ?? null)) {
           update.space_id = spaceId;

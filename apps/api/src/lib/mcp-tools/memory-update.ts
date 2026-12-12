@@ -181,6 +181,9 @@ export async function executeMemoryUpdate(
       }
       if (isPromotion) {
         setFragments.push(sql`scope = 'org'`);
+        // An org page is in no room; where it came from is kept.
+        setFragments.push(sql`origin_space_id = COALESCE(origin_space_id, space_id)`);
+        setFragments.push(sql`space_id = NULL`);
         setFragments.push(sql`agent_employee_id = NULL`);
       }
       setFragments.push(sql`updated_at = now()`);

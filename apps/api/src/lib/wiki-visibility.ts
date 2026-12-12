@@ -11,6 +11,19 @@ export function wikiPageNotRoutedSql(createdVia: SQLWrapper): SQL {
   return sql`${createdVia} IS DISTINCT FROM 'email_knowledge_auto' AND ${createdVia} IS DISTINCT FROM 'app_integration_capture' AND ${createdVia} IS DISTINCT FROM 'app_integration_transfer'`;
 }
 
+/**
+ * A page read through its room: a space page, and a private page that names a
+ * room but no author (a person's or an employee's), which has nobody else to
+ * read it. Any other private or workspace page is not the room's to read, also
+ * when it still names the room it left.
+ */
+function readThroughRoom() {
+  return or(
+    eq(wikiPages.scope, 'space'),
+    and(eq(wikiPages.scope, 'user'), isNull(wikiPages.user_id), isNull(wikiPages.agent_employee_id)),
+  );
+}
+
 /** `userId` may be a column, for a check over several people (defty-audience.ts). */
 export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: string) {
   const ordinary = or(
@@ -19,7 +32,7 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
     // it as a member of that space, like anyone else, and not after leaving it.
     // A space page with no space has no members to go by, so it stays the author's.
     and(eq(wikiPages.user_id, userId), or(eq(wikiPages.scope, 'user'), and(eq(wikiPages.scope, 'space'), isNull(wikiPages.space_id)))),
-    orgId ? sql`exists (
+    and(readThroughRoom(), orgId ? sql`exists (
       select 1 from ${spaces}
       inner join ${spaceMembers} on ${spaceMembers.space_id} = ${spaces.id}
       where ${spaces.id} = ${wikiPages.space_id}
@@ -29,7 +42,7 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
       select 1 from ${spaceMembers}
       where ${spaceMembers.space_id} = ${wikiPages.space_id}
         and ${spaceMembers.user_id} = ${userId}
-    )`,
+    )`),
   );
   // Routed Email copies belong to their destination audience. Retaining the
   // capturing owner for attribution must not bypass later space removal.
