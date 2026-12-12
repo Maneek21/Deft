@@ -39,9 +39,9 @@ type EmployeeSummary = {
 
 const OUTCOME_LABELS: Record<string, { label: string; tone: string }> = {
   dispatched: { label: 'Dispatched', tone: 'text-emerald-600 bg-emerald-50 border-emerald-200' },
-  no_op: { label: 'No-op', tone: 'text-slate-600 bg-slate-50 border-slate-200' },
+  no_op: { label: 'No-op', tone: 'text-[var(--on-surface-variant)] bg-[var(--surface-container-low)] border-[var(--outline-variant)]' },
   skipped_budget: { label: 'Skipped (budget)', tone: 'text-amber-600 bg-amber-50 border-amber-200' },
-  skipped_idempotent: { label: 'Skipped (idempotent)', tone: 'text-slate-600 bg-slate-50 border-slate-200' },
+  skipped_idempotent: { label: 'Skipped (idempotent)', tone: 'text-[var(--on-surface-variant)] bg-[var(--surface-container-low)] border-[var(--outline-variant)]' },
   skipped_unhealthy: { label: 'Skipped (unhealthy)', tone: 'text-red-600 bg-red-50 border-red-200' },
   skipped_disconnected: { label: 'Skipped (disconnected)', tone: 'text-red-600 bg-red-50 border-red-200' },
   error: { label: 'Error', tone: 'text-red-700 bg-red-50 border-red-200' },
@@ -127,7 +127,7 @@ export default function HeartbeatsPage() {
     <div className="max-w-5xl mx-auto px-6 py-8">
       <Link
         href="/settings/agent-employees"
-        className="inline-flex items-center text-sm text-slate-600 hover:text-slate-900 mb-4"
+        className="inline-flex items-center text-sm text-[var(--on-surface-variant)] hover:text-[var(--on-surface)] mb-4"
       >
         <ArrowLeft size={14} className="mr-1" />
         All agent employees
@@ -135,18 +135,18 @@ export default function HeartbeatsPage() {
 
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h1 className="text-2xl font-semibold text-slate-900 flex items-center">
+          <h1 className="text-2xl font-semibold text-[var(--on-surface)] flex items-center">
             <Activity size={22} className="mr-2" />
             Heartbeats
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
+          <p className="text-sm text-[var(--on-surface-variant)] mt-1">
             Autonomous wake-ups — one row per scheduled heartbeat tick.
           </p>
         </div>
         <select
           value={filterOutcome}
           onChange={(e) => setFilterOutcome(e.target.value)}
-          className="border border-slate-300 rounded-md px-3 py-1.5 text-sm"
+          className="border border-[var(--outline-variant)] bg-[var(--surface)] text-[var(--on-surface)] rounded-md px-3 py-1.5 text-sm"
         >
           <option value="all">All outcomes</option>
           <option value="dispatched">Dispatched</option>
@@ -160,14 +160,14 @@ export default function HeartbeatsPage() {
       </div>
 
       {employee && (
-        <div className="border border-slate-200 rounded-lg p-4 bg-white mb-4">
+        <div className="border border-[var(--outline-variant)] rounded-lg p-4 bg-[var(--surface)] mb-4">
           <div className="flex items-center justify-between mb-3">
-            <div className="text-sm font-medium text-slate-900">
+            <div className="text-sm font-medium text-[var(--on-surface)]">
               Today&apos;s usage
             </div>
             <div className="flex items-center gap-2">
               {!canManageAgent(employee.management) && (
-                <span className="text-xs text-slate-500" title={OWNER_ONLY_AGENT_NOTE}>Owner only</span>
+                <span className="text-xs text-[var(--outline)]" title={OWNER_ONLY_AGENT_NOTE}>Owner only</span>
               )}
               {canManageAgent(employee.management) && employee.daily_action_count > 0 && (
                 <button
@@ -189,7 +189,7 @@ export default function HeartbeatsPage() {
                       setResettingBudget(false);
                     }
                   }}
-                  className="text-xs px-3 py-1 border border-slate-300 text-slate-700 bg-white rounded-md hover:bg-slate-50 disabled:opacity-50"
+                  className="text-xs px-3 py-1 border border-[var(--outline-variant)] text-[var(--on-surface)] bg-[var(--surface)] rounded-md hover:bg-[var(--surface-container-low)] disabled:opacity-50"
                 >
                   {resettingBudget ? 'Resetting...' : 'Reset action count'}
                 </button>
@@ -209,7 +209,7 @@ export default function HeartbeatsPage() {
                       setMarkHealing(false);
                     }
                   }}
-                  className="text-xs px-3 py-1 border border-red-300 text-red-700 bg-white rounded-md hover:bg-red-50 disabled:opacity-50"
+                  className="text-xs px-3 py-1 border border-[var(--error)] text-[var(--error)] bg-[var(--surface)] rounded-md hover:bg-[var(--danger-subtle)] disabled:opacity-50"
                 >
                   {markHealing ? 'Clearing...' : 'Mark healthy'}
                 </button>
@@ -224,7 +224,7 @@ export default function HeartbeatsPage() {
           )}
           <div className="grid grid-cols-1 gap-3">
             <div>
-              <div className="text-xs text-slate-500">Actions</div>
+              <div className="text-xs text-[var(--outline)]">Actions</div>
               <div className="text-lg font-semibold mt-0.5">
                 {employee.daily_action_count} / {employee.max_daily_actions}
               </div>
@@ -235,7 +235,7 @@ export default function HeartbeatsPage() {
 
       {summary && <HeartbeatSummaryTiles summary={summary} />}
 
-      {loading && <div className="text-sm text-slate-500">Loading heartbeats...</div>}
+      {loading && <div className="text-sm text-[var(--outline)]">Loading heartbeats...</div>}
       {error && (
         <div className="border border-red-200 bg-red-50 rounded-md p-3 text-sm text-red-800">
           {error}
@@ -243,66 +243,66 @@ export default function HeartbeatsPage() {
       )}
 
       {!loading && !error && turns.length === 0 && (
-        <div className="border border-dashed border-slate-300 rounded-lg p-12 text-center text-sm text-slate-500">
+        <div className="border border-dashed border-[var(--outline-variant)] rounded-lg p-12 text-center text-sm text-[var(--outline)]">
           No heartbeat turns yet. They will appear here after the next scheduled tick.
         </div>
       )}
 
       <div className="space-y-2">
         {turns.map((t) => {
-          const o = OUTCOME_LABELS[t.outcome] ?? { label: t.outcome, tone: 'text-slate-600 bg-slate-50 border-slate-200' };
+          const o = OUTCOME_LABELS[t.outcome] ?? { label: t.outcome, tone: 'text-[var(--on-surface-variant)] bg-[var(--surface-container-low)] border-[var(--outline-variant)]' };
           const isOpen = !!expanded[t.id];
           return (
             <div
               key={t.id}
-              className="border border-slate-200 rounded-md bg-white"
+              className="border border-[var(--outline-variant)] rounded-md bg-[var(--surface)]"
             >
               <button
-                className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-slate-50"
+                className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-[var(--surface-container-low)]"
                 onClick={() => setExpanded({ ...expanded, [t.id]: !isOpen })}
               >
                 <div className="flex items-center gap-3">
                   {isOpen ? (
-                    <ChevronDown size={14} className="text-slate-400" />
+                    <ChevronDown size={14} className="text-[var(--outline)]" />
                   ) : (
-                    <ChevronRight size={14} className="text-slate-400" />
+                    <ChevronRight size={14} className="text-[var(--outline)]" />
                   )}
                   <span
                     className={`inline-flex items-center border text-xs rounded px-2 py-0.5 ${o.tone}`}
                   >
                     {o.label}
                   </span>
-                  <span className="text-sm text-slate-700">
+                  <span className="text-sm text-[var(--on-surface)]">
                     {fmtWhen(t.fired_at)}
                   </span>
                 </div>
-                <div className="flex items-center gap-4 text-xs text-slate-500">
+                <div className="flex items-center gap-4 text-xs text-[var(--outline)]">
                   <span>cadence: {t.cadence_minutes}m</span>
                   <span>{fmtCost(t.cost_cents)}</span>
                 </div>
               </button>
               {isOpen && (
-                <div className="border-t border-slate-100 px-4 py-3 bg-slate-50 space-y-2">
-                  <div className="text-xs text-slate-500">
+                <div className="border-t border-[var(--outline-variant)] px-4 py-3 bg-[var(--surface-container-low)] space-y-2">
+                  <div className="text-xs text-[var(--outline)]">
                     prompt_sha: <span className="font-mono">{t.prompt_sha}</span>
                   </div>
                   {t.outcome_reason && (
-                    <div className="text-xs text-slate-600">
-                      <span className="text-slate-500">reason:</span> {t.outcome_reason}
+                    <div className="text-xs text-[var(--on-surface-variant)]">
+                      <span className="text-[var(--outline)]">reason:</span> {t.outcome_reason}
                     </div>
                   )}
                   {t.summary_hidden && !t.summary && (
-                    <div className="text-xs text-slate-500">{HIDDEN_DETAILS_TEXT}</div>
+                    <div className="text-xs text-[var(--outline)]">{HIDDEN_DETAILS_TEXT}</div>
                   )}
                   {t.summary && (
                     <div className="text-xs">
-                      <div className="text-slate-500 mb-1">summary:</div>
-                      <pre className="whitespace-pre-wrap text-slate-700 text-xs bg-white border border-slate-200 rounded p-2 overflow-x-auto">
+                      <div className="text-[var(--outline)] mb-1">summary:</div>
+                      <pre className="whitespace-pre-wrap text-[var(--on-surface)] text-xs bg-[var(--surface)] border border-[var(--outline-variant)] rounded p-2 overflow-x-auto">
                         {t.summary}
                       </pre>
                     </div>
                   )}
-                  <div className="grid grid-cols-3 gap-2 text-xs text-slate-500 pt-1">
+                  <div className="grid grid-cols-3 gap-2 text-xs text-[var(--outline)] pt-1">
                     <div>actions: {t.action_count}</div>
                     <div>tokens in: {t.tokens_in ?? '—'}</div>
                     <div>tokens out: {t.tokens_out ?? '—'}</div>
