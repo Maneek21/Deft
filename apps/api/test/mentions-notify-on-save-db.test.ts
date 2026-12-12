@@ -135,10 +135,12 @@ test('autosaves while typing tell the tagged person once', { skip: !enabled }, a
   assert.equal(await toldOn(taskId, f.samId), 1);
 });
 
-test('a guest saves a task description with a tag; nothing is queued and the save succeeds', { skip: !enabled }, async () => {
+// The guest here shares no chat with Sam (mention-senders-db covers a guest who does).
+test('a guest who cannot see the person saves a task description with their tag; the save succeeds and nobody is told', { skip: !enabled }, async () => {
   const res = await patch(guestId, `/api/tasks/${guestTaskId}`, { description: `<p>Done, ${tag(f.samId)}</p>` });
   assert.equal(res.status, 200, await res.text());
-  assert.equal((await publishJobs(guestTaskId)).length, 0);
+  await runPublications(guestTaskId);
+  assert.equal(await toldOn(guestTaskId, f.samId), 0);
   const [saved] = await db.select({ description: tasks.description }).from(tasks).where(eq(tasks.id, guestTaskId));
   assert.match(saved!.description ?? '', /Done/);
 });
@@ -176,10 +178,11 @@ test('a person tagged in a wiki page is told once, right after Save', { skip: !e
   assert.equal(await toldOn(f.wikiId, f.samId), 1);
 });
 
-test('a guest saves a wiki page with a tag; nothing is queued and the save succeeds', { skip: !enabled }, async () => {
+test('a guest saves their own wiki page with a tag; the save succeeds and nobody is told', { skip: !enabled }, async () => {
   const res = await patch(guestId, `/api/wiki/${guestWikiSlug}`, { content: `Notes for ${tag(f.samId)}` });
   assert.equal(res.status, 200, await res.text());
-  assert.equal((await publishJobs(guestWikiId)).length, 0);
+  await runPublications(guestWikiId);
+  assert.equal(await toldOn(guestWikiId, f.samId), 0);
 });
 
 test('someone who cannot open the wiki page is not told', { skip: !enabled }, async () => {
@@ -211,11 +214,12 @@ test('a person tagged when a wiki page is created is told once', { skip: !enable
   assert.equal(await toldOn(id, f.samId), 1);
 });
 
-test('a guest creates a wiki page with a tag; the page is saved and nothing is queued', { skip: !enabled }, async () => {
+test('a guest creates their own wiki page with a tag; the page is saved and nobody is told', { skip: !enabled }, async () => {
   const res = await post(guestId, '/api/wiki', { title: 'Gale draft ' + randomUUID().slice(0, 6), type: 'procedure',
     scope: 'user', content: `Draft for ${tag(f.samId)}` });
   const { id } = await bodyOf<{ id: string }>(res);
-  assert.equal((await publishJobs(id)).length, 0);
+  await runPublications(id);
+  assert.equal(await toldOn(id, f.samId), 0);
 });
 
 test('typing back to earlier text still tells the tagged person', { skip: !enabled }, async () => {

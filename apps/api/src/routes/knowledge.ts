@@ -443,8 +443,8 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
           ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
         ))
         .returning();
-      // A person tagged in the saved page is told, as on the Knowledge page. Guests cannot publish wiki mentions.
-      if (row && body.content !== undefined && typeof row.content === 'string' && !isGuestRole(user.role)) {
+      // A person tagged in the saved page is told, as on the Knowledge page.
+      if (row && body.content !== undefined && typeof row.content === 'string') {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'wiki_page', id: row.id }, row.content, { revision: crypto.randomUUID(), previous: before?.content ?? null });
       }

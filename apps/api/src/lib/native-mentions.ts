@@ -258,12 +258,12 @@ export async function reconcileNativeMentions(orgId: string, source: NativeMenti
  * recipient's access). Never for Defty's own user, and never for any other
  * source kind.
  *
- * A guest publishes from a chat message or a document body only (G1, the
- * owner's ruling of 4 Dec 2026). A guest's document mention tells a person
- * only when that person can open the document AND the guest can already see
- * them (the people rule); anyone else is told nothing. The delivery checks
- * the people rule again (deliverNativeMentionLocked, fix round 1). A guest's
- * task, task comment and wiki page mentions stay refused.
+ * A guest's mention, from any source they can write in (G1, the owner's
+ * ruling of 4 Dec 2026, for documents; 169 for tasks, task comments and wiki
+ * pages), tells a person only when that person can open the source AND the
+ * guest can already see them (the people rule); anyone else is told nothing.
+ * The delivery checks the people rule again (deliverNativeMentionLocked, fix
+ * round 1). Team-wide wiki pages stay refused: a guest doesn't write them.
  *
  * In a source with many editors each new tag is told in the name of the
  * person who put it in (`added_by`), and by what they may tell: the people
@@ -298,10 +298,10 @@ export async function publishNativeMentions(
     if (source.kind === 'document' && !roleAtLeast(await documentRoleFor(ctx.userId, ctx.orgId, source.id, tx), 'edit')) {
       throw new NativeMentionError('FORBIDDEN', 'Only an editor can publish the mentions in a document', 403);
     }
-    // A guest publishes from chat and from a document body only (G1, the owner's ruling of 4 Dec 2026); tasks, task
-    // comments and wiki pages stay refused. A document tells a person only when both checks below hold: the guest
-    // can see them (canSeePerson, the people rule) and they can open the document (loadNativeSource as them).
-    if (actor.role === 'guest' && source.kind !== 'message' && source.kind !== 'document') {
+    // A guest's mention tells a person only when both checks below hold: the guest can see them (canSeePerson, the
+    // people rule) and they can open the source (loadNativeSource as them). A guest never writes team-wide pages.
+    if (actor.role === 'guest' && source.kind === 'wiki_page' && rows(await tx.execute(sql`SELECT 1 FROM wiki_pages w
+      WHERE w.id = ${source.id} AND w.org_id = ${ctx.orgId} AND w.scope = 'org'`)).length > 0) {
       throw new NativeMentionError('FORBIDDEN', 'Mention publication is not available for this source', 403);
     }
     if (nativeContentHash(current.content) !== expectedHash) {
@@ -739,17 +739,19 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
     const unnamed = manyEditors(source.kind) && !state.current_refs.some(ref => ref.resource_type === 'person'
       && ref.resource_id === pending.recipient_user_id && ref.added_by === pending.actor_user_id);
     const mentionedBy = (who: string) => unnamed ? 'You were mentioned' : `${who} mentioned you`;
+    // The people rule again, as publication applied it (G1 fix round 1): a guest who can no longer see the
+    // person (they left the chat they shared) tells them nothing. Anyone else sees everyone, so this is a no-op.
+    // A chat message is told to its room's members only (below).
+    if (source.kind !== 'message'
+      && !canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.actor_user_id, tx), tx), pending.recipient_user_id)) {
+      await tx.update(nativeMentionDeliveries).set({ status: 'suppressed', reason: 'recipient_not_visible', updated_at: new Date() })
+        .where(eq(nativeMentionDeliveries.id, deliveryId));
+      return null;
+    }
     if (source.kind === 'document') {
       // A document body tells people only, never an agent (drives S3); the notification decides its own policy below.
       if (recipient.kind !== 'human') {
         await tx.update(nativeMentionDeliveries).set({ status: 'suppressed', reason: 'not_a_person', updated_at: new Date() })
-          .where(eq(nativeMentionDeliveries.id, deliveryId));
-        return null;
-      }
-      // The people rule again, as publication applied it (G1 fix round 1): a guest who can no longer see the
-      // person (they left the chat they shared) tells them nothing. Anyone else sees everyone, so this is a no-op.
-      if (!canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.actor_user_id, tx), tx), pending.recipient_user_id)) {
-        await tx.update(nativeMentionDeliveries).set({ status: 'suppressed', reason: 'recipient_not_visible', updated_at: new Date() })
           .where(eq(nativeMentionDeliveries.id, deliveryId));
         return null;
       }

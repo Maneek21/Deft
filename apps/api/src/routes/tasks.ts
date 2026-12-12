@@ -3,7 +3,6 @@ import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
 import { stripNativeMentionAtoms, NativeMentionLimitError } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionsEnabled } from '../lib/native-mentions.js';
-import { isGuestRole } from '../lib/guest-org-memory.js';
 import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, or, isNull, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
@@ -1876,7 +1875,6 @@ async function createTaskForProject(
   orgId: string,
   userId: string,
   requestKey?: string,
-  publishMentions = false,
 ): Promise<{ task: Record<string, any>; project: { prefix: string; name: string } }> {
   // Verify project belongs to org
   const [project] = await db.select()
@@ -1915,7 +1913,7 @@ async function createTaskForProject(
     create: async (tx) => {
     const created = await createNativeTask(tx,{...data,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
     // A person tagged in the new task's description is told without a separate action.
-    if (publishMentions && typeof created.description === 'string') {
+    if (typeof created.description === 'string') {
       await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description, { previous: null });
     }
     return created;
@@ -2000,7 +1998,7 @@ taskRoutes.post('/', async (c) => {
     const { project_id: projectId, ...taskData } = parsed.data;
 
     try {
-      const { task, project } = await createTaskForProject(taskData, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')), !isGuestRole(user.role));
+      const { task, project } = await createTaskForProject(taskData, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
       return c.json({ ...task, project_prefix: project.prefix, project_name: project.name }, 201);
     } catch (err: any) {
       if (err?.code === 'NOT_FOUND') {
@@ -2038,7 +2036,7 @@ taskRoutes.post('/project/:projectId', async (c) => {
     }
 
     try {
-      const { task, project } = await createTaskForProject(parsed.data, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')), !isGuestRole(user.role));
+      const { task, project } = await createTaskForProject(parsed.data, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
       return c.json({ ...task, project_prefix: project.prefix, project_name: project.name }, 201);
     } catch (err: any) {
       if (err?.code === 'NOT_FOUND') {
@@ -2278,8 +2276,8 @@ taskRoutes.patch('/:id', async (c) => {
     // action. The description autosaves as the person types, so the
     // publication waits; a later save replaces the content and the earlier
     // publication stops at its content check, so only the save after a pause
-    // tells anyone. Guests cannot publish task mentions.
-    const publishDescription = typeof updateData.description === 'string' && !isGuestRole(user.role);
+    // tells anyone.
+    const publishDescription = typeof updateData.description === 'string';
     if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
         const [lockedTask] = await tx.select({ updated_at: tasks.updated_at, metadata: tasks.metadata, description: tasks.description })

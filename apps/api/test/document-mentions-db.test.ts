@@ -20,7 +20,7 @@
  * - A guest's document mention (G1, the owner's ruling of 4 Dec 2026) tells
  *   the mentioned person only when they can open the document AND the guest
  *   can see them; anyone else is told nothing and doesn't resolve for the
- *   guest. A guest's mention in a task comment still tells nobody.
+ *   guest. A guest's mention in a task comment follows the same rule (169).
  *   Fix round 1: the delivery checks again that the guest can still see the
  *   person; a guest's mention in a document COMMENT (S1) tells only people
  *   the guest can see, and a hidden person in the thread still gets the
@@ -457,31 +457,21 @@ test("a guest's document mention of someone the guest can't see notifies no one,
   assert.equal(visible?.state, 'available');
 });
 
-test('the same guest mention in a task comment still notifies no one', { skip }, async () => {
-  const { guest, member } = fx.people;
-  const token = nativeMentionToken(nativeMentionRef('person', member));
-  // In a document, the guest's mention of member tells member (G1)...
-  const draft = await guestDocument(fx.workspaceDriveId, 'Guest draft beside a task');
-  await store(draft, doc(mention('person', member)), guest);
-  await drain();
-  assert.equal((await toldAbout(member, draft)).length, 1);
-  // ...but the same mention in a task comment the guest writes (the guest sees the task through the team chat) tells nobody.
+test("a guest's mention in a task comment tells the same people as one in a document (169)", { skip }, async () => {
+  const { guest, member, owner } = fx.people;
+  // The guest sees the task through the team chat, with member; the owner can open it but shares no chat with the guest.
   const commentId = randomUUID();
+  const token = (id: string) => nativeMentionToken(nativeMentionRef('person', id));
   await fx.client.query('INSERT INTO task_comments (id, org_id, task_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
-    [commentId, fx.orgId, taskId, guest, `Over to ${token}`]);
+    [commentId, fx.orgId, taskId, guest, `Over to ${token(member)} and ${token(owner)}`]);
   const source = { kind: 'task_comment' as const, id: commentId };
   const current = await loadNativeSource({ orgId: fx.orgId, userId: guest }, source);
   assert.ok(current, 'the guest can see the task comment');
-  const contentHash = nativeContentHash(current.content);
-  await assert.rejects(publishNativeMentions({ orgId: fx.orgId, userId: guest }, source, contentHash), /not available for this source/);
-  await handleNativeMentionPublication({ orgId: fx.orgId, actorUserId: guest, source, contentHash });
+  await handleNativeMentionPublication({ orgId: fx.orgId, actorUserId: guest, source, contentHash: nativeContentHash(current.content) });
   await drain();
-  const { rows: notified } = await fx.client.query(`SELECT id FROM notifications
-    WHERE org_id = $1 AND user_id = $2 AND metadata->'native_mention_source'->>'id' = $3`, [fx.orgId, member, commentId]);
-  assert.deepEqual(notified, []);
-  const { rows: deliveries } = await fx.client.query(`SELECT d.id FROM native_mention_deliveries d
+  const { rows: deliveries } = await fx.client.query(`SELECT d.recipient_user_id, d.status FROM native_mention_deliveries d
     JOIN native_reference_states s ON s.id = d.source_state_id WHERE s.org_id = $1 AND s.source_id = $2`, [fx.orgId, commentId]);
-  assert.deepEqual(deliveries, []);
+  assert.deepEqual(deliveries, [{ recipient_user_id: member, status: 'delivered' }]);
 });
 
 test("a guest's document mention is not delivered once the guest can no longer see the person", { skip }, async () => {
