@@ -67,9 +67,14 @@ DEFT_BIND_HOST=127.0.0.1
 
 `DEFT_APP_BIND_HOST=127.0.0.1` keeps Deft's web and API ports local to the VPS, and
 `DEFT_BIND_HOST=127.0.0.1` does the same for the database port. Only the reverse
-proxy should be public. If your `.env` is from `0.3.0-preview.168` or earlier, add
-the `DEFT_APP_BIND_HOST` line yourself: without it, ports 3000 and 3001 answer on
-every address.
+proxy should be public.
+
+`DEFT_APP_BIND_HOST` needs a `docker-compose.yml` from a release after
+`0.3.0-preview.168`; an older file ignores it and leaves ports 3000 and 3001 open
+on every address. With an older file, use `DEFT_WEB_PORT=127.0.0.1:3000` and
+`DEFT_API_PORT=127.0.0.1:3001` instead. After an upgrade, add the
+`DEFT_APP_BIND_HOST` line to your existing `.env` yourself. See
+[Who can reach the web and API ports](self-hosting.md#who-can-reach-the-web-and-api-ports).
 
 ## 3. Reverse Proxy
 

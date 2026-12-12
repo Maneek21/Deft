@@ -51,10 +51,11 @@ export async function injectPublicEnv(root, env = process.env) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
-        await visit(path);
+        // The web server writes its own files to the cache while it runs.
+        if (path !== join(root, 'cache')) await visit(path);
         continue;
       }
-      if (!TEXT_EXTENSIONS.has(extname(entry.name))) continue;
+      if (!entry.isFile() || !TEXT_EXTENSIONS.has(extname(entry.name))) continue;
 
       const original = await readFile(path, 'utf8');
       let next = original;

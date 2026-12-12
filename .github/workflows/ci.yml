@@ -1501,6 +1501,31 @@ jobs:
             test -w apps/web/.next/cache
             pnpm --version
           '
+      - name: Verify a container that cannot hand over to node can still write uploads
+        run: |
+          set -euo pipefail
+          # Starts the entrypoint (no database: the servers stop at once), then
+          # writes as the user the servers were left with.
+          check='
+            (timeout 60 sh scripts/docker-entrypoint.sh || true) > /tmp/start.log 2>&1
+            grep -q "Deft is running as root" /tmp/start.log || { cat /tmp/start.log; exit 1; }
+            mkdir -p uploads/clips && echo new > uploads/clips/new
+            test "$(cat apps/api/uploads/clips/new)" = new
+          '
+          start() {
+            volume="$1"; shift
+            docker run --rm -v "$volume:/app/uploads" -v "$volume:/app/apps/api/uploads" \
+              -e NEXT_PUBLIC_APP_URL=http://localhost:3000 -e NEXT_PUBLIC_API_URL=http://localhost:3001 \
+              -e NEXT_PUBLIC_WS_URL=http://localhost:3001 "$@" deft:ci sh -c "$check"
+            docker volume rm "$volume"
+          }
+          # Every capability dropped, with a new and empty volume.
+          start deft-locked-uploads --cap-drop ALL
+          # Owners cannot change (as on some network shares), and only a folder
+          # inside uploads is closed to node.
+          docker run --rm -v deft-shared-uploads:/app/uploads --entrypoint sh deft:ci -c '
+            mkdir uploads/clips && chown -R root:root uploads && chmod 777 uploads && chmod 755 uploads/clips'
+          start deft-shared-uploads --cap-drop CHOWN
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Run self-host Agent Channel and MCP smoke

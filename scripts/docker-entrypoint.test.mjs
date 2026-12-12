@@ -138,7 +138,7 @@ async function createRootFixture({ suWorks = true, nodeCanWrite = true, runningA
     '[ "$1" = node ] || exit 98',
     'shift',
     `${suWorks ? ':' : 'exit 1'}`,
-    `if [ "$1" = -c ]; then case "$2" in *test*) exit ${nodeCanWrite ? 0 : 1} ;; *) exit 0 ;; esac; fi`,
+    `if [ "$1" = -c ]; then case "$2" in *test*) ${nodeCanWrite ? ':' : 'echo "$3clips"'} ;; esac; exit 0; fi`,
     'echo "switch to node" >> "$STEPS"',
     'FAKE_UID=1000 exec sh "$@"',
   ].join('\n'));
@@ -174,7 +174,7 @@ test('started as root, it prepares uploads and runs both servers as node', async
 
 for (const [name, options] of [
   ['the container may not change user', { suWorks: false }],
-  ['node cannot write to the uploads folder', { nodeCanWrite: false }],
+  ['node cannot write to a folder inside uploads', { nodeCanWrite: false }],
 ]) {
   test(`started as root, it keeps running as root and says why when ${name}`, async (t) => {
     const fixture = await createRootFixture(options);
@@ -183,6 +183,7 @@ for (const [name, options] of [
     assert.deepEqual(exit, { code: 7, signal: null });
     assert.deepEqual(steps.filter((step) => / as /.test(step)).sort(), ['api as 0', 'inject as 0', 'web as 0']);
     assert.match(stderr, /Deft is running as root/);
+    if (options.suWorks === false) assert.ok(!steps.some((step) => step.startsWith('find')), 'owners stay as they are when the user cannot change');
   });
 }
 

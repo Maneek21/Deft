@@ -119,8 +119,11 @@ COPY --from=builder /app/THIRD-PARTY-LICENSES.md ./
 
 # The only folders the servers write to. docker-entrypoint.sh starts as root,
 # hands existing uploads to node, then runs the web and API servers as node.
+# The root group can write too: a container with every capability dropped stays
+# root but loses root's right to write anywhere.
 RUN mkdir -p uploads apps/api/uploads apps/web/.next/cache \
-    && chown node:node uploads apps/api/uploads apps/web/.next/cache
+    && chown node:root uploads apps/api/uploads apps/web/.next/cache \
+    && chmod 775 uploads apps/api/uploads apps/web/.next/cache
 
 EXPOSE 3000 3001
 

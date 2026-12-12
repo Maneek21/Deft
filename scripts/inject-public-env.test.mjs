@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -23,6 +23,24 @@ test('injects public URLs into nested Next.js output', async () => {
       await readFile(chunk, 'utf8'),
       '"https://deft.example"+"https://deft.example"+"https://deft.example"',
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('leaves the cache the web server writes to, and anything that is not a file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'deft-public-env-'));
+  try {
+    for (const directory of ['cache', 'server/cache', 'elsewhere']) await mkdir(join(root, directory), { recursive: true });
+    await writeFile(join(root, 'cache', 'entry.js'), '__DEFT_APP_URL__');
+    await writeFile(join(root, 'server', 'cache', 'page.js'), '__DEFT_APP_URL__');
+    // A link named like a script; a junction works without extra rights on Windows.
+    await symlink(join(root, 'elsewhere'), join(root, 'server', 'link.js'), 'junction');
+    const result = await injectPublicEnv(root, {
+      NEXT_PUBLIC_APP_URL: 'https://deft.example', NEXT_PUBLIC_API_URL: 'https://deft.example', NEXT_PUBLIC_WS_URL: 'https://deft.example',
+    });
+    assert.deepEqual(result, { filesChanged: 1, replacementsMade: 1 });
+    assert.equal(await readFile(join(root, 'cache', 'entry.js'), 'utf8'), '__DEFT_APP_URL__');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

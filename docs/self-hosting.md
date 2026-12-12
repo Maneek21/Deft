@@ -690,9 +690,19 @@ run the separate Email helper, stop it yourself before you restore.
   proxy on the same machine handles your visitors, add `DEFT_APP_BIND_HOST=127.0.0.1`
   to `.env`.
 
-After a change, run `up -d deft` with your usual Compose files. If your port
-settings already contain an address, such as `DEFT_WEB_PORT=127.0.0.1:3000`, leave
-`DEFT_APP_BIND_HOST` empty or out.
+The setting works only with a `docker-compose.yml` from a release after
+`0.3.0-preview.168`. An older file ignores it and keeps the ports open. With an
+older file, put the address in the port settings instead, and leave
+`DEFT_APP_BIND_HOST` out. This works with every release:
+
+```bash
+DEFT_WEB_PORT=127.0.0.1:3000
+DEFT_API_PORT=127.0.0.1:3001
+```
+
+After a change, run `up -d deft` with your usual Compose files. Then check the
+addresses with `docker compose ps`: `127.0.0.1:3000->3000/tcp` is closed to other
+devices, `0.0.0.0:3000->3000/tcp` is open.
 
 Docker's published ports are not covered by host firewall tools such as `ufw`, so
 a firewall rule alone does not close them.
@@ -709,11 +719,13 @@ also works, because root can read and write the same files.
 
 - If you mount a folder from the host instead of the `uploads` volume, its files
   will belong to uid 1000 on the host.
-- If you copy files into the uploads folder while Deft is running, restart the
-  `deft` container so that Deft can change or delete them.
+- The same happens with files that root writes later, for example when you
+  restore a backup or copy files in by hand: the next start gives them to `node`.
+  If you do it while Deft is running, restart the `deft` container so that Deft
+  can change or delete them.
 - If the container isn't allowed to change user, or the storage doesn't let
-  `node` write (some network shares), Deft keeps running as root as before and
-  says so in the first lines of its log.
+  `node` write to every uploads folder (some network shares), Deft keeps running
+  as root as before and says so in the first lines of its log.
 - Commands you run yourself with `docker compose run` or `docker compose exec`
   still run as root.
 

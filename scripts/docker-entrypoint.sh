@@ -26,12 +26,15 @@ shutdown() {
 
 trap shutdown TERM INT
 
-# True when the servers can run as node without losing anything root could do:
-# the container may change user, and node can write where root can.
-node_can_run() {
+# Give node the uploads that belong to another user, such as the files of a
+# release that ran as root. Fails when the servers would lose something as node:
+# the container may not change user, or node cannot write to a folder root can.
+hand_over_to_node() {
   su node -c true || return 1
   for uploads in /app/uploads/ /app/apps/api/uploads/; do
-    if [ -w "$uploads" ] && ! su node -c 'test -w "$0"' "$uploads"; then return 1; fi
+    [ -w "$uploads" ] || continue
+    find "$uploads" ! -user node -exec chown -h node {} + 2>/dev/null || true
+    [ -z "$(su node -c 'find "$0" -type d ! -exec test -w {} ; -print' "$uploads" 2>/dev/null)" ] || return 1
   done
 }
 
@@ -40,14 +43,10 @@ node_can_run() {
 if [ "${1:-}" != servers ]; then
   node /app/scripts/inject-public-env.mjs
   if [ "$(id -u)" = 0 ]; then
-    # Files written by a release that ran as root still belong to root.
-    for uploads in /app/uploads/ /app/apps/api/uploads/; do
-      if [ -w "$uploads" ]; then find "$uploads" ! -user node -exec chown -h node {} + || true; fi
-    done
-    if node_can_run; then
+    if hand_over_to_node; then
       exec su node "$0" servers
     fi
-    echo 'Deft is running as root: it could not switch to the node user, or node cannot write to the uploads folder. See "The user Deft runs as" in docs/self-hosting.md.' >&2
+    echo 'Deft is running as root: it could not switch to the node user, or node cannot write to every uploads folder. See "The user Deft runs as" in docs/self-hosting.md.' >&2
   fi
 fi
 
