@@ -1034,23 +1034,39 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
     let authenticatedUserName: string | null = null;
 
     // Space rooms
+    // The client is not told how a join went, and a join given up here left its
+    // channel silent until a reload. So a check that could not be read, or that
+    // an access change anywhere in the workspace overtook, is made again; only
+    // a refusal, or the client leaving or asking again meanwhile, ends it.
+    const joining = new Map<string, symbol>();
+    const joinSpace = async (spaceId: string): Promise<boolean> => {
+      const request = Symbol(spaceId);
+      joining.set(spaceId, request);
+      const wanted = () => socket.connected && joining.get(spaceId) === request;
+      try {
+        for (let attempt = 1; attempt <= 6 && wanted(); attempt += 1) {
+          const authorizationGeneration = captureRealtimeAccessGeneration();
+          try {
+            const access = await getSpaceAccess(spaceId, user);
+            if (!access || !wanted()) return false;
+            if (!isRealtimeAccessGenerationCurrent(authorizationGeneration)) continue;
+            authenticatedUserName = access.user_name;
+            await socket.join(`space:${spaceId}`);
+            if (isRealtimeAccessGenerationCurrent(authorizationGeneration)) return true;
+            await socket.leave(`space:${spaceId}`);
+          } catch {
+            await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** attempt));
+          }
+        }
+        return false;
+      } finally {
+        if (joining.get(spaceId) === request) joining.delete(spaceId);
+      }
+    };
+
     socket.on('space:join', async (spaceId: string) => {
       if (typeof spaceId !== 'string' || spaceId.length === 0 || spaceId.length > 128) return;
-      const authorizationGeneration = captureRealtimeAccessGeneration();
-      const access = await getSpaceAccess(spaceId, user).catch(() => undefined);
-      if (!access || !isRealtimeAccessGenerationCurrent(authorizationGeneration)) return;
-      authenticatedUserName = access.user_name;
-      try {
-        await socket.join(`space:${spaceId}`);
-      } catch {
-        return;
-      }
-      if (!isRealtimeAccessGenerationCurrent(authorizationGeneration)) {
-        try {
-          await socket.leave(`space:${spaceId}`);
-        } catch {}
-        return;
-      }
+      if (!await joinSpace(spaceId)) return;
       const room = huddle.getRoomBySpace(spaceId, user.org_id);
       if (!room) return;
       const participants = huddle.getParticipantList(room.id);
@@ -1064,6 +1080,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
     });
 
     socket.on('space:leave', (spaceId: string) => {
+      joining.delete(spaceId);
       socket.leave(`space:${spaceId}`);
     });
 

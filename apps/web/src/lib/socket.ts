@@ -49,6 +49,17 @@ export function stopIfPaused(target: Socket, message: string): boolean {
   return true;
 }
 
+/**
+ * Socket.IO retries a connection it lost, not one the server refused (for
+ * example because someone's access changed during the handshake): ask again.
+ */
+export function reconnectAfterRefusal(target: Socket, message: string, wanted: () => boolean, delayMs = 2000): void {
+  if (target.active || message === 'Authentication required') return;
+  setTimeout(() => {
+    if (wanted() && !target.active) target.connect();
+  }, delayMs);
+}
+
 export function getSocket(token: string): Socket {
   // Reuse a disconnected socket while Socket.IO performs its configured
   // reconnect cycle. Replacing it would strand listeners on the old instance.
@@ -57,8 +68,9 @@ export function getSocket(token: string): Socket {
   const createdSocket = io(WS_URL, {
     auth: { token },
     transports: ['websocket', 'polling'],
+    // For as long as the page is open: giving up left every open channel
+    // silent after a longer outage, until a reload.
     reconnection: true,
-    reconnectionAttempts: 10,
     reconnectionDelay: 1000,
     reconnectionDelayMax: 10000,
   });
@@ -121,8 +133,8 @@ export function getSocket(token: string): Socket {
       createdSocket.disconnect();
       return;
     }
-    // Non-auth errors fall through and use Socket.io's built-in reconnection backoff.
     console.warn('[socket] Connection error:', msg);
+    reconnectAfterRefusal(createdSocket, msg, () => socket === createdSocket && !refusedWhilePaused);
   });
 
   return createdSocket;

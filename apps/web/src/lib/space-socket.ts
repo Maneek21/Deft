@@ -5,16 +5,32 @@ type SpaceSocket = {
   off: (event: string, listener: () => void) => unknown;
 };
 
-/** Keep the active space subscription alive across Socket.IO reconnects. */
+// How many open screens want each space, per socket.
+const subscribers = new WeakMap<SpaceSocket, Map<string, number>>();
+
+/**
+ * Keep the active space subscription alive across Socket.IO reconnects. The
+ * space is left a moment after its last screen closes, and only if none has
+ * opened it again: the server checks every request on its own, so a leave sent
+ * just before a join could be handled after it and silence the open channel.
+ */
 export function subscribeToSpace(socket: SpaceSocket, spaceId: string) {
   const join = () => socket.emit('space:join', spaceId);
+  const open = subscribers.get(socket) ?? new Map<string, number>();
+  subscribers.set(socket, open);
+  open.set(spaceId, (open.get(spaceId) ?? 0) + 1);
 
   if (socket.connected) join();
   socket.on('connect', join);
 
   return () => {
     socket.off('connect', join);
-    if (socket.connected) socket.emit('space:leave', spaceId);
+    const left = (open.get(spaceId) ?? 1) - 1;
+    if (left > 0) open.set(spaceId, left);
+    else open.delete(spaceId);
+    setTimeout(() => {
+      if (socket.connected && !open.has(spaceId)) socket.emit('space:leave', spaceId);
+    }, 0);
   };
 }
 
