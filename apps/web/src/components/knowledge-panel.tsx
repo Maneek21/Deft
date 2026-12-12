@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '@/lib/api';
+import { trySave } from '@/lib/try-save';
 import { useAuth } from '@/lib/auth-context';
 import { getSocket } from '@/lib/socket';
 import {
@@ -227,6 +228,7 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
   const [content, setContent] = useState('');
   const [url, setUrl] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSave = async () => {
     if (!title.trim()) return;
@@ -236,11 +238,12 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
     if (type === 'decision') metadata.status = 'accepted';
     if (type === 'procedure') metadata.status = 'open';
 
-    await api.post(`/api/spaces/${spaceId}/knowledge`, {
+    const failed = await trySave(() => api.post(`/api/spaces/${spaceId}/knowledge`, {
       type, title: title.trim(), content: content.trim() || null, metadata,
-    });
+    }), 'This was not saved.');
     setSaving(false);
-    onDone();
+    setError(failed);
+    if (!failed) onDone();
   };
 
   const contentPlaceholder = type === 'decision' ? 'Context and reasoning...'
@@ -285,6 +288,7 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
         className="w-full text-[12px] bg-transparent outline-none resize-none mb-2 px-1"
         style={{ color: 'var(--foreground)', lineHeight: '1.5' }}
       />
+      {error && <p role="alert" className="text-[11px] mb-2" style={{ color: 'var(--error)' }}>{error}</p>}
       <div className="flex items-center justify-end gap-2">
         <button onClick={onCancel} className="text-[11px] px-2 py-1 rounded-md" style={{ color: 'var(--muted)' }}>Cancel</button>
         <button onClick={handleSave} disabled={!title.trim() || saving}
@@ -406,6 +410,7 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
   const [url, setUrl] = useState(entry.metadata?.url || '');
   const [status, setStatus] = useState(entry.metadata?.status || '');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSave = async () => {
     if (!title.trim()) return;
@@ -414,11 +419,12 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
     if (entry.type === 'resource') metadata.url = url;
     if (status) metadata.status = status;
 
-    await api.patch(`/api/spaces/${spaceId}/knowledge/${entry.id}`, {
+    const failed = await trySave(() => api.patch(`/api/spaces/${spaceId}/knowledge/${entry.id}`, {
       title: title.trim(), content: content.trim() || null, metadata,
-    });
+    }), 'This was not saved.');
     setSaving(false);
-    onDone();
+    setError(failed);
+    if (!failed) onDone();
   };
 
   return (
@@ -456,6 +462,7 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
           )}
         </div>
       )}
+      {error && <p role="alert" className="text-[11px] mb-2" style={{ color: 'var(--error)' }}>{error}</p>}
       <div className="flex items-center justify-end gap-2">
         <button onClick={onCancel} className="text-[11px] px-2 py-1 rounded-md" style={{ color: 'var(--muted)' }}>Cancel</button>
         <button onClick={handleSave} disabled={!title.trim() || saving}

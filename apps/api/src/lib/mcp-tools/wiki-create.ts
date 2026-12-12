@@ -1,4 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { db } from '../db.js';
 import { lockCaptureEvidence } from '../capture-evidence.js';
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
@@ -254,6 +255,7 @@ export async function executeWikiCreate(
   const content = String(args.content ?? '').trim();
   if (!title) return errorResult('wiki_create requires title');
   if (!content) return errorResult('wiki_create requires content');
+  if (isKnowledgePageTooLong(content)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
   const referenceError = await employeeMentionWriteError('wiki_create', args, ctx);
   if (referenceError) return errorResult(referenceError);
 
@@ -835,6 +837,7 @@ export async function executeWikiUpdate(
       if (typeof patch.content === 'string') {
         const content = patch.content.trim();
         if (!content) refuse('wiki_update: content cannot be empty');
+        if (isKnowledgePageTooLong(content, existingPage.content)) refuse(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
         if (content !== existingPage.content) {
           update.content = content;
           update.previous_content = existingPage.content;

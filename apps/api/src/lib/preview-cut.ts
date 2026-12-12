@@ -7,7 +7,8 @@
 import { escapeHtmlText, nativeMentionChipsToTokens, wholeCharacterEnd } from '@deft/shared';
 import { toPlainText } from './plain-text.js';
 
-const MENTION_TOKEN = /\[\[deft:[a-z_]+:[^\]]*\]\]/g;
+// Bounded (an id is at most 256 characters), so a long run of openings is read in linear time.
+const MENTION_TOKEN = /\[\[deft:[a-z_]{1,20}:[^\]]{0,300}\]\]/g;
 
 /**
  * `end`, or, when `end` falls inside a mention token of `text`, where that

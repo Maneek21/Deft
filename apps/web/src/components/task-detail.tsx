@@ -11,6 +11,7 @@ import { useAuth } from '@/lib/auth-context';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { htmlToText, stripHtml } from '@/lib/strip-html';
 import { api } from '@/lib/api';
+import { trySave } from '@/lib/try-save';
 import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
@@ -700,6 +701,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [newComment, setNewComment] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
   const commentEditor = useEditor({
     immediatelyRender: false,
     onUpdate: ({ editor }) => setNewComment(editor.getText()),
@@ -1033,6 +1035,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     commentDraftIdentityRef.current = commentIdentity;
     setNewComment('');
     setSubmittingComment(false);
+    setCommentError(null);
     commentEditor?.commands.clearContent();
   }, [commentIdentity, commentEditor]);
 
@@ -1237,9 +1240,11 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     if (!text.trim() || submittingComment) return;
     const submittedIdentity = commentIdentity;
     setSubmittingComment(true);
-    const res = await api.post(`/api/tasks/${taskId}/comments`, { content: html });
+    setCommentError(null);
+    const failed = await trySave(() => api.post(`/api/tasks/${taskId}/comments`, { content: html }), 'Your comment was not saved.');
     if (commentIdentityRef.current !== submittedIdentity) return;
-    if (res.ok) {
+    setCommentError(failed && `${failed} It is still here.`);
+    if (!failed) {
       commentEditor?.commands.clearContent();
       setNewComment('');
       loadComments();
@@ -2938,6 +2943,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                           <EditorContent editor={commentEditor} />
                         </div>
                       </div>
+                      {commentError && <p role="alert" className="text-[12px] mt-1.5" style={{ color: 'var(--error)' }}>{commentError}</p>}
                       <div className="flex justify-end mt-1.5">
                         <button
                           onClick={handleAddComment}

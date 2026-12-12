@@ -23,6 +23,54 @@ function aliasesForAgent(agent: AgentMentionIdentity) {
   ));
 }
 
+function splitNativeMentionSegments(content: string): string[] {
+  const starts = /<span\b|\[\[deft:(?:person|task|wiki_page):/gi;
+  const kinds = /data-deft-ref-kind/gi;
+  const closes = /<\/span>/gi;
+  const segments: string[] = [];
+  let cursor = 0;
+  let bracket = -1;
+  let kind = -1;
+  let close = -1;
+  let tokenBracket = -1;
+  // Candidate offsets only advance, so delimiter searches can reuse the next
+  // match even when an incomplete atom leaves more candidates in the segment.
+  for (let match = starts.exec(content); match; match = starts.exec(content)) {
+    const start = starts.lastIndex;
+    let end: number;
+    if (match[0][0] === '<') {
+      if (bracket < start) {
+        const next = content.indexOf('>', start);
+        bracket = next === -1 ? content.length : next;
+      }
+      if (bracket === content.length) continue;
+      if (kind < start) {
+        kinds.lastIndex = start;
+        kind = kinds.exec(content)?.index ?? content.length;
+      }
+      if (kind >= bracket) continue;
+      if (close <= bracket) {
+        closes.lastIndex = bracket + 1;
+        close = closes.exec(content)?.index ?? content.length;
+      }
+      if (close === content.length) continue;
+      end = close + '</span>'.length;
+    } else {
+      if (tokenBracket < start) {
+        const next = content.indexOf(']', start);
+        tokenBracket = next === -1 ? content.length : next;
+      }
+      if (tokenBracket === start || !content.startsWith(']]', tokenBracket)) continue;
+      end = tokenBracket + 2;
+    }
+    segments.push(content.slice(cursor, match.index), content.slice(match.index, end));
+    starts.lastIndex = end;
+    cursor = end;
+  }
+  segments.push(content.slice(cursor));
+  return segments;
+}
+
 /**
  * Turn exact, unambiguous plain-text agent handles into the canonical mention
  * marker used by chat. A token resolves only when, case-insensitively, it
@@ -52,7 +100,7 @@ export function normalizePlainAgentMentions(
   }
 
   // Odd segments are native identity atoms and are never rewritten.
-  const segments = content.split(/(<span\b[^>]*data-deft-ref-kind[^>]*>[\s\S]*?<\/span>|\[\[deft:(?:person|task|wiki_page):[^\]]+\]\])/gi);
+  const segments = splitNativeMentionSegments(content);
   const resolvedUserIds = new Set<string>();
   const ambiguousAliases = new Set<string>();
   const normalized = segments.map((segment, index) => {

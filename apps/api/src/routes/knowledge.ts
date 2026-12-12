@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { eq, and, desc, ilike, ne, or, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiCitations, messages, users, spaces } from '@deft/db/schema';
@@ -316,6 +317,7 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
     if (!type || !title) {
       return c.json({ error: 'type and title are required', code: 'VALIDATION_ERROR' }, 400);
     }
+    if (isKnowledgePageTooLong(content)) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
 
     // Accept both legacy 4-type names and wiki's 7 types
     const wikiType: WikiType | undefined =
@@ -416,6 +418,14 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) {
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+    }
+
+    if (isKnowledgePageTooLong(body.content)) {
+      const [stored] = await db.select({ content: wikiPages.content }).from(wikiPages)
+        .where(and(eq(wikiPages.id, entryId), eq(wikiPages.org_id, user.org_id), eq(wikiPages.space_id, spaceId))).limit(1);
+      if (isKnowledgePageTooLong(body.content, stored?.content)) {
+        return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
+      }
     }
 
     const updates: Record<string, unknown> = {};

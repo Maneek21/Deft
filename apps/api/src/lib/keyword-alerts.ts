@@ -41,7 +41,7 @@ export function savedKeywords(preferences: unknown, legacy: readonly string[] | 
 const LEGACY_MENTION = /<@[^|>\s]{1,80}\|[^>]{0,200}>|&lt;@[^|&\s]{1,80}\|[^\n]{0,200}?&gt;/g;
 // A mention span (older `data-mention-uuid`, or the chat composer's `data-deft-ref-kind` chip).
 const MENTION_SPAN = /<span\b[^>]{0,500}\bdata-(?:mention-uuid|deft-ref-kind)\b[^>]{0,500}>[^<]{0,200}<\/span>/gi;
-const NATIVE_TOKEN = /\[\[deft:[a-z_]+:[^\]]*\]\]/g;
+const NATIVE_TOKEN = /\[\[deft:[a-z_]{1,20}:[^\]]{0,300}\]\]/g;
 // A word written as `@word` is a tag (a group's handle, @here, a name), not a
 // keyword. An email address (letters before the "@") stays text.
 const AT_TAG = /(^|[^\p{L}\p{N}_.@])@[\p{L}\p{N}][\p{L}\p{N}_.-]*/gu;
