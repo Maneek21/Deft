@@ -13,6 +13,40 @@ type ClipRecorderProps = {
   onCancel?: () => void;
 };
 
+/** What to record in, best first. Chrome, Edge, Firefox and Safari 18.4 record webm; earlier Safari records mp4. */
+const RECORDING_FORMATS = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/ogg;codecs=opus'];
+
+/** The first format this browser records, or null when it can't record a voice message. */
+function recordingFormat(): string | null {
+  if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) return null;
+  return RECORDING_FORMATS.find((format) => MediaRecorder.isTypeSupported(format)) ?? null;
+}
+
+/** `clip.webm`, `clip.mp4` or `clip.ogg`: the file is named after what is in it. */
+function recordingFileName(type: string): string {
+  return `clip.${/^audio\/(mp4|ogg)/.exec(type)?.[1] ?? 'webm'}`;
+}
+
+function cannotRecord(): string {
+  // Browsers offer the microphone only to secure pages.
+  if (!window.isSecureContext) return 'Voice messages need a secure address. Open this workspace with https.';
+  return 'This browser can’t record voice messages. Update it, or use a recent Chrome, Edge, Firefox or Safari.';
+}
+
+function startFailure(err: unknown): string {
+  switch (err instanceof DOMException ? err.name : '') {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'Microphone access denied. Please allow microphone access in your browser settings.';
+    case 'NotFoundError':
+      return 'No microphone was found. Connect one and try again.';
+    case 'NotReadableError':
+      return 'Your microphone is in use by another app. Close that app and try again.';
+    default:
+      return 'Recording couldn’t start. Please try again.';
+  }
+}
+
 export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComplete, onCancel }: ClipRecorderProps) {
   const [state, setState] = useState<'starting' | 'recording' | 'uploading' | 'error' | 'idle'>('starting');
   const [duration, setDuration] = useState(0);
@@ -70,6 +104,15 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     startedRef.current = true;
     setError(null);
 
+    const mimeType = recordingFormat();
+    if (!mimeType) {
+      // Found out before the microphone is asked for: there is nothing to allow.
+      setError(cannotRecord());
+      setState('error');
+      startedRef.current = false;
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (closedRef.current) {
@@ -88,24 +131,22 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
       analyserRef.current = analyser;
 
       // Begin capturing immediately — no countdown.
-      beginCapture(stream);
+      beginCapture(stream, mimeType);
     } catch (err) {
-      setError('Microphone access denied. Please allow microphone access in your browser settings.');
+      // The microphone may already be on: turn it off.
+      cleanup();
+      setError(startFailure(err));
       setState('error');
       startedRef.current = false;
     }
-  }, []);
+  }, [cleanup]);
 
-  const beginCapture = useCallback((stream: MediaStream) => {
+  const beginCapture = useCallback((stream: MediaStream, mimeType: string) => {
     chunksRef.current = [];
     startedAtRef.current = Date.now();
     sendSecondsRef.current = null;
     setState('recording');
     setDuration(0);
-
-    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-      ? 'audio/webm;codecs=opus'
-      : 'audio/webm';
 
     const recorder = new MediaRecorder(stream, { mimeType });
     mediaRecorderRef.current = recorder;
@@ -173,7 +214,7 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
   const uploadClip = useCallback(async (blob: Blob, seconds: number) => {
     try {
       const formData = new FormData();
-      formData.append('file', blob, 'clip.webm');
+      formData.append('file', blob, recordingFileName(blob.type));
       const target = targetRef.current;
       formData.append('context_type', target.contextType);
       formData.append('context_id', target.contextId);
@@ -233,9 +274,9 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
   // Error state
   if (state === 'error' && error) {
     return (
-      <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12px]"
+      <div role="alert" className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12px]"
         style={{ background: 'rgba(220,50,50,0.1)', color: 'var(--status-red)' }}>
-        <span className="flex-1 truncate">{error}</span>
+        <span className="flex-1 min-w-0 [overflow-wrap:anywhere]">{error}</span>
         <button onClick={cancel} className="p-1.5" aria-label="Dismiss" style={{ color: 'var(--status-red)' }}>
           <X size={14} />
         </button>
