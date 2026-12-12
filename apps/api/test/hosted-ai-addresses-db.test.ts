@@ -7,6 +7,10 @@ import { orgRoutes } from '../src/routes/org.js';
 import { closeDb } from '../src/lib/db.js';
 import { getReasonProviderReadiness, hasAnyAIProvider, resolveReasonProvider } from '../src/lib/org-ai-config.js';
 import { embed, getEmbedConfigMasked } from '../src/lib/embed.js';
+import { aiKeyCheckDeps } from '../src/lib/ai-key-check.js';
+
+// Saving a key asks its provider first; here a stand-in accepts every key.
+aiKeyCheckDeps.fetch = async () => new Response('{}');
 
 // run-api-tests only sets DATABASE_URL from DEFT_TEST_DATABASE_URL (a disposable database).
 const databaseUrl = process.env.DEFT_TEST_DATABASE_URL;
