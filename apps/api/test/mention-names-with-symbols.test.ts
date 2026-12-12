@@ -27,7 +27,7 @@ test('an id that only appears inside another attribute, or in a tag never finish
   assert.deepEqual(parseMentions('Hi <@|nobody> there').userIds, []);
 });
 
-test('hostile markup is read in one pass', () => {
+test('long text is read in one pass', () => {
   const started = Date.now();
   for (const piece of ['<span "', '<span data-mention-uuid="', "<span '", '<@a|', '<span ']) parseMentions(piece.repeat(40_000));
   assert.ok(Date.now() - started < 5_000, `took ${Date.now() - started} ms`);
