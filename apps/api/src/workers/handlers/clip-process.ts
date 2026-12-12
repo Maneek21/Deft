@@ -165,14 +165,12 @@ export async function handleClipProcess(job: JobData): Promise<void> {
       .where(and(eq(clips.id, clip_id), eq(clips.org_id, org_id), eq(clips.is_deleted, false)));
 
     console.log(`[clip-process] Transcription done for ${logId(clip_id)}: ${logNumber(transcription.text.length)} chars`);
-  } catch (err) {
+  } catch {
     console.warn(`[clip-process] Transcription unavailable for ${logId(clip_id)}, shipping audio-only:`);
-    // Mark the failure cause but ALSO mark the clip as playable. Step 4 below
-    // sets status='ready' regardless, so the message becomes a normal clip
-    // card and the user can play it back.
+    // Viewers can read this field. Keep file and provider details out of it.
     await db.update(clips)
       .set({
-        error: `Transcription unavailable: ${(err as Error).message}`,
+        error: 'A transcript is unavailable for this voice clip.',
         status: 'summarizing', // skip ahead — Step 3 will detect null transcription and skip too
       })
       .where(and(eq(clips.id, clip_id), eq(clips.org_id, org_id), eq(clips.is_deleted, false)));
