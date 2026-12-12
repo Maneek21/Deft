@@ -141,3 +141,25 @@ test('four times the text takes at most eight times the scan work', () => withNa
     }
   }
 }));
+
+for (const enabled of [false, true]) {
+  test(`leading ">" labels keep their recipients (native mentions ${enabled})`, () => withNativeMentions(enabled, () => {
+    const rio = { userId: 'q2', name: '>Rio <3', slug: 'rio' };
+    const { content } = normalizePlainAgentMentions('Could @rio review?', [rio]);
+    assert.equal(content, 'Could <@q2|>Rio <3> review?');
+    assert.deepEqual(parseMentions(content).userIds, ['q2']);
+    assert.deepEqual(parseMentions('Hi <@p1|>Nia <3>!').userIds, ['p1']);
+    const adjacent = '<@empty|><@p1|> Pat><@q2|>><@p1|> Pat> [[deft:person:q2]]';
+    assert.deepEqual(parseMentions(adjacent).userIds.sort(), ['p1', 'q2']);
+  }));
+
+  test(`empty labels cannot use a ">" in nearby prose (native mentions ${enabled})`, () => withNativeMentions(enabled, () => {
+    for (const text of [
+      '<@p1|> total > 5 today', 'Hi <@p1|> A -> B', 'Hi <@p1|>\n> Please reply',
+      '<@q1|> count > 5', '<@p1|> total>5', '<@p1|> count> 5', '<@p1|> A=>B', '<@p1|> <em>later</em>',
+    ]) {
+      assert.deepEqual(parseMentions(text).userIds, [], text);
+      assert.deepEqual(parseMentions(text + '<@q2|>Rio <3>').userIds, ['q2'], text);
+    }
+  }));
+}

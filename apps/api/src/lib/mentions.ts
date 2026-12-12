@@ -16,17 +16,21 @@ export function parseMentions(content: string): { userIds: string[]; here: boole
   let all = false;
 
   const mentionRegex = /<@([^|<>]{1,256})\|/g;
-  const nextBracket = /[<>]/g;
+  // Legacy labels have no escaping. "<@p|> Pat>" could also be an empty
+  // marker followed by " Pat>". Match only a literal ">" or name words
+  // with an optional heart. Require a tight close and a text boundary,
+  // excluding numeric comparisons such as "count> 5".
+  const leadingSignTail = /(?: ?[\p{L}\p{M}\p{N}]+(?:[ ._'’-][\p{L}\p{M}\p{N}]+)*(?: <3)?)?>(?=$|[\s<\p{P}])(?![ \t]*[+-]?\p{N})/uy;
   let match;
   while ((match = mentionRegex.exec(content)) !== null) {
     const labelStart = mentionRegex.lastIndex;
     const end = content.indexOf('>', labelStart);
     if (end < 0) break;
     mentionRegex.lastIndex = end + 1;
-    // A leading ">" needs a separate terminator before the next marker or tag.
     if (end === labelStart) {
-      nextBracket.lastIndex = end + 1;
-      if (nextBracket.exec(content)?.[0] !== '>') continue;
+      leadingSignTail.lastIndex = end + 1;
+      if (!leadingSignTail.test(content)) continue;
+      mentionRegex.lastIndex = leadingSignTail.lastIndex;
     }
     userIds.add(match[1]!);
   }
