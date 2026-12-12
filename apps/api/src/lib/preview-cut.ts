@@ -25,14 +25,13 @@ export function mentionSafeEnd(text: string, end: number): number {
 }
 
 /**
- * The first `max` UTF-16 units of `text`, as `text.slice(0, max)` gives them
- * (a chat mention's stored body), except that a cut inside a mention token, or
- * inside a character as a person sees it, goes back before it and ends in "…".
+ * `text` in at most `max` UTF-16 units. A longer text is cut and ends in "…":
+ * never inside a mention token, nor inside a character as a person sees it.
  */
 export function cutStoredPreview(text: string, max: number): string {
   if (text.length <= max) return text;
-  const end = mentionSafeEnd(text, wholeCharacterEnd(text, max));
-  return end === max ? text.slice(0, max) : `${text.slice(0, end).trimEnd()}…`;
+  const end = mentionSafeEnd(text, wholeCharacterEnd(text, max - 1));
+  return `${text.slice(0, end).trimEnd()}…`;
 }
 
 /**
