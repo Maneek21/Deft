@@ -10,6 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { clearAllChatDrafts, keepOnlyChatDraftsFor } from './chat-drafts';
 import { signupRequestBody } from './setup-link';
+import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { oauthMarkerQuery } from './oauth-popup-marker';
 
@@ -421,11 +422,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.post('/api/auth/login', { email, password });
       if (!authGeneration.current.isCurrent(generation)) return;
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Login failed');
-      }
-      const data = await res.json();
+      const data = await readSignInResponse(res, 'Login failed');
       if (!authGeneration.current.isCurrent(generation)) return;
       // The password was right but the account needs its second step: there
       // is no session yet. A code is asked for on the sign-in page; an
@@ -505,11 +502,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Hosted workspaces: the one-time setup token goes in the body, never in a URL.
       const res = await api.post('/api/auth/signup', signupRequestBody(name, email, password, orgName, setupToken));
       if (!authGeneration.current.isCurrent(generation)) return;
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || 'Signup failed');
-      }
-      const data = await res.json();
+      const data = await readSignInResponse(res, 'Signup failed');
       if (!authGeneration.current.isCurrent(generation)) return;
       // Hosted: the first owner sets up two-step verification before anything else.
       const pending = readTwoStepPending(data);
