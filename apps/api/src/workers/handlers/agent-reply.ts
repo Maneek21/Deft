@@ -1253,7 +1253,7 @@ function asksAboutNewTask(question: string, onlyTaskDrafted: boolean): boolean {
   // intact so a missing posting destination still gets an answer.
   if (PROJECT_REQUEST.test(focus)) {
     const target = focus
-      .replace(/\btasks?\b(?!\s+(?:announcement|update|message|post)\b).*$/i, '')
+      .replace(/\btasks?\b(?!\s+(?:channel|space|announcement|update|message|post)\b).*$/i, '')
       .replace(/\bin (?:this|the|our|your) (?:space|channel)\b/i, '');
     return !OTHER_WORK.test(target);
   }
@@ -1268,6 +1268,9 @@ function onlyAskedForProject(result: { text: string; executedActions: Array<{ ac
   const asksForProject = sentences.some((sentence, index) => {
     if (!sentence.endsWith('?')) return false;
     if (PROJECT_REQUEST.test(sentence) || /\b(?:create|make|start|set up) a (?:new )?project\b/i.test(sentence)) return true;
+    // A request to choose the tasks' project can be phrased as a yes/no
+    // question. Keep questions about project details such as its timeline.
+    if (/\b(?:confirm|specify|choose|select|pick|provide)\s+(?:(?:a|the|your|our)\s+)?(?:target\s+)?project\s+for\s+(?:(?:this|these|those|the)\s+)?tasks?\b/i.test(sentence)) return true;
     // Resolve an implied destination or "create one" only when the preceding
     // sentence says a project is needed or missing, not in a project summary.
     const previous = sentences[index - 1] ?? '';

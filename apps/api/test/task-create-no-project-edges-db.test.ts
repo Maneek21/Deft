@@ -265,6 +265,7 @@ test('in a request for a task and a message, a question about the task\'s projec
 test('a posting destination stays open even when the project task is named first or the draft is incomplete', skip, async () => {
   for (const clarification of [
     'Which project channel should I post the task update in?',
+    "Which project's task channel should I post the announcement in?",
     'Which project should I post the task update to?',
     'Which project should receive the task announcement?',
     'Where should the project task announcement go?',
@@ -328,6 +329,20 @@ test('a summary of tasks from a discussion that mentions a project is kept, and 
   assert.deepEqual([asked.content, asked.metadata.defty_pending], [NO_PROJECT, undefined]);
   const destination = await deftyAnswer('Create a task from this discussion', { text: 'I need a project for this task. Where should it go?' });
   assert.deepEqual([destination.content, destination.metadata.defty_pending], [NO_PROJECT, undefined]);
+});
+
+test('after listing projects, a discussion gets guidance for a task destination but keeps a recap question', skip, async () => {
+  const request = 'Create tasks from this discussion';
+  const executedActions = [{ action: 'list_projects', actionId: null, params: {}, success: true, result: [], readOnly: true }];
+  for (const text of [
+    'Can you confirm the target project for these tasks?',
+    'I could not find a project. Can you specify a project for these tasks?',
+  ]) {
+    const reply = await deftyAnswer(request, { text, executedActions });
+    assert.deepEqual([reply.content, reply.metadata.defty_pending, reply.metadata.pending_actions], [NO_PROJECT, undefined, undefined], text);
+  }
+  const recap = 'The team agreed on new badges. Should I include the project timeline in the recap?';
+  assert.equal((await deftyAnswer(request, { text: recap, executedActions })).content, recap);
 });
 
 test('a discussion gets project guidance for an offer to create a missing project but keeps offers to draft tasks', skip, async () => {
