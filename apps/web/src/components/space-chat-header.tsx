@@ -35,7 +35,7 @@ export type SpaceChatHeaderProps = {
   name: string;
   /** The rename input, drawn by the chat, while renaming; the name otherwise. */
   renameInput?: ReactNode;
-  /** Starts a rename (a double-click on the name); absent for a DM. */
+  /** Only channel creators can start a rename by double-clicking the name. */
   onStartRename?: () => void;
   topic?: string | null;
   spaceDescription?: string | null;
@@ -76,7 +76,7 @@ export function SpaceChatHeader({
             // Polish2 r1 (review M3): a name too long for the row is cut short, so its tooltip carries the whole name, then
             // the rename hint.
             <h2
-              className="min-w-0 truncate text-[14px] font-semibold cursor-pointer"
+              className={`min-w-0 truncate text-[14px] font-semibold${onStartRename ? ' cursor-pointer' : ''}`}
               style={{ color: 'var(--on-surface)' }}
               onDoubleClick={onStartRename}
               title={onStartRename ? `${name}\nDouble-click to rename` : name}

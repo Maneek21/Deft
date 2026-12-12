@@ -916,6 +916,7 @@ export function SpaceChat({
     if (previousSpaceIdRef.current === spaceId) return;
     previousSpaceIdRef.current = spaceId;
 
+    setRenamingSpace(false);
     setThreadMessage(null);
     setRecapSummary(null);
     setRecapLoading(false);
@@ -1547,6 +1548,7 @@ export function SpaceChat({
 
   const typingText = Array.from(typingUsers.values());
   const isDm = spaceType === 'dm' || spaceType === 'group_dm';
+  const canRename = !isDm && spaces.some(s => s.id === spaceId && s.can_rename);
   const displayName = isDm
     ? (() => {
         const others = spaceName.split(',').map((n) => n.trim()).filter((n) => n !== user?.name);
@@ -1571,8 +1573,8 @@ export function SpaceChat({
           <SpaceChatHeader
             isDm={isDm}
             name={displayName}
-            onStartRename={isDm ? undefined : () => { setRenamingSpace(true); setRenameValue(displayName); }}
-            renameInput={renamingSpace ? (
+            onStartRename={canRename ? () => { setRenamingSpace(true); setRenameValue(displayName); } : undefined}
+            renameInput={canRename && renamingSpace ? (
               <input
                 autoFocus
                 aria-label="Channel name"
@@ -1581,10 +1583,13 @@ export function SpaceChat({
                 onKeyDown={async (e) => {
                   if (e.key === 'Enter' && renameValue.trim()) {
                     e.preventDefault();
-                    try {
-                      const res = await api.patch(`/api/spaces/${spaceId}`, { name: renameValue.trim() });
-                      if (res.ok) setRenamingSpace(false);
-                    } catch {}
+                    const res = await api.patch(`/api/spaces/${spaceId}`, { name: renameValue.trim() }).catch(() => null);
+                    if (res?.ok) {
+                      if (activeSpaceIdRef.current === spaceId) setRenamingSpace(false);
+                      refreshSpaces();
+                    } else if (activeSpaceIdRef.current === spaceId) {
+                      setCmdToast("Couldn't rename this channel. Try again.");
+                    }
                   }
                   if (e.key === 'Escape') { setRenamingSpace(false); setRenameValue(displayName); }
                 }}
