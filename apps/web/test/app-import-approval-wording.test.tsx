@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   formatAttentionTitle,
   hasWaitingApproval,
@@ -120,4 +122,29 @@ test('the home page does not call the inbox empty while an approval waits', () =
   assert.match(page, /heroLedeState\(core, coreError, pendingApprovals\)/);
   assert.match(page, /hasWaitingApproval\(core, pendingApprovals\) && \(/);
   assert.match(page, /href="\/inbox\?tab=approvals"/);
+});
+
+test('Home waits for the approval queue before calling the inbox empty', () => {
+  const hook = readFileSync(new URL('../src/hooks/use-pending-approvals.ts', import.meta.url), 'utf8');
+  const page = readFileSync(new URL('../src/app/(app)/dashboard/page.tsx', import.meta.url), 'utf8');
+  // Render the actual dashboard message and hook with a local SWR snapshot.
+  const queue = hook.slice(hook.indexOf('async function fetchPending')).replace('export function', 'function');
+  const counts = page.slice(page.indexOf('const totalUnread'), page.indexOf('const handleRetry'));
+  const lede = page.match(/<p\s+className="lede"[^]*?<\/p>/)?.[0];
+  assert.ok(lede);
+  const script = ts.transpileModule(`${queue}\n${counts}\n(${lede})`, {
+    compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  function message(isLoading: boolean, data: { id: string }[]) {
+    return renderToStaticMarkup(vm.runInNewContext(script, {
+      React, Link: 'a', Stat: () => null, core: core(), coreError: null,
+      heroLedeState, hasWaitingApproval, waitingApprovalCount,
+      useSWR: () => ({ data, isLoading }),
+    }));
+  }
+
+  assert.match(message(false, []), /your inbox is empty/);
+  assert.match(message(false, [{ id: 'waiting' }]), /An approval is waiting in your Inbox/);
+  const loading = message(true, []);
+  assert.doesNotMatch(loading, /your inbox is empty|approval is waiting/i);
 });
