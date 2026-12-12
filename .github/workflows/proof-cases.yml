@@ -213,7 +213,7 @@ jobs:
           cat > "$RUNNER_TEMP/start-app.sh" <<'START'
           set -euo pipefail
           docker rm -f deft > /dev/null 2>&1 || true
-          docker run -d --name deft --network host --env-file "$PRIVATE/app.env" "$@" -v deft-proof-uploads:/app/uploads -v "$PRIVATE/cert.pem:/certs/cert.pem:ro" "$IMAGE" > /dev/null
+          docker run -d --name deft --network host --env-file "$PRIVATE/app.env" "$@" -v deft-proof-uploads:/app/uploads -v deft-proof-uploads:/app/apps/api/uploads -v "$PRIVATE/cert.pem:/certs/cert.pem:ro" "$IMAGE" > /dev/null
           for attempt in $(seq 1 150); do
             if curl -ksf "$BASE/health/ready" >/dev/null && curl -ksf "$BASE/login" >/dev/null; then echo "up after ${attempt}x2s"; exit 0; fi
             sleep 2
