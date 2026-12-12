@@ -187,15 +187,22 @@ export function calendarRange(from: string, to: string, tz: string) {
  */
 export function eventOnDaysSql(days: { start: Date; end: Date; from: string; to: string }): SQL {
   const dateOnly = sql`(coalesce(${events.metadata}->>'all_day', ${events.metadata}->>'allDay') = 'true' and ${events.timestamp}::time = '00:00')`;
-  const dayMs = 86_400_000;
-  return and(
-    // A day either side, so the index on the time still narrows the read.
-    gte(events.timestamp, new Date(days.start.getTime() - dayMs)),
-    lt(events.timestamp, new Date(days.end.getTime() + dayMs)),
-    or(
-      and(sql`${dateOnly} is true`, sql`${events.timestamp}::date between ${days.from}::date and ${days.to}::date`),
-      and(sql`${dateOnly} is not true`, gte(events.timestamp, days.start), lt(events.timestamp, days.end)),
+  // ICS DTEND is exclusive. A span may start long before this window.
+  // Validate the ISO date and compare as text so malformed metadata cannot
+  // throw a cast error. Missing or invalid ends leave just the start day.
+  const end = sql`(${events.metadata}->>'end')`;
+  const overlaps = and(
+    eq(events.source, 'ics'),
+    sql`${end} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}(T00:00:00([.]0+)?Z)?$'`,
+    sql`pg_input_is_valid(left(${end}, 10), 'date')`,
+    sql`left(${end}, 10) > ${days.from}`,
+  );
+  return or(
+    and(sql`${dateOnly} is true`,
+      sql`${events.timestamp} < ${days.to}::date + 1`,
+      or(sql`${events.timestamp} >= ${days.from}::date`, overlaps),
     ),
+    and(sql`${dateOnly} is not true`, gte(events.timestamp, days.start), lt(events.timestamp, days.end)),
   )!;
 }
 

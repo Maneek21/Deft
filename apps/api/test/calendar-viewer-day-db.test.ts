@@ -85,6 +85,32 @@ test('date-only and mixed endpoints keep the requested day in the viewer overrid
   assert.deepEqual(await calendar(unset, day, INDIA_10[0], 'Asia/Kolkata'), inIndia);
 });
 
+test('an ICS span overlaps a later query exactly once and ends before its exclusive date', async () => {
+  const end = '2027-03-15T00:00:00.000Z';
+  for (const [title, start, source, metadata] of [
+    ['trip', '2027-03-13', 'ics', { all_day: true, end }],
+    ['long trip', '2026-12-10', 'ics', { all_day: true, end: '2027-03-15' }],
+    ['single', '2027-03-13', 'ics', { all_day: true, end: '2027-03-14T00:00:00Z' }],
+    ['no end', '2027-03-13', 'ics', { all_day: true, end: null }],
+    ['bad date', '2027-03-13', 'ics', { all_day: true, end: '2027-04-31T00:00:00.000Z' }],
+    ['bad end', '2027-03-13', 'ics', { all_day: true, end: 'unknown' }],
+    ['timed', '2027-03-13 16:00', 'ics', { all_day: false, end }],
+    ['native', '2027-03-13', 'native', { allDay: true, end }],
+  ] as const) {
+    await c.query(`INSERT INTO events(id,org_id,user_id,source,event_type,external_id,title,timestamp,metadata)
+      VALUES($1,$2,$3,$4,'calendar_event',$1,$5,$6,$7)`, [randomUUID(), org, india, source, title, start, metadata]);
+  }
+  const day = (from: string, to = from) => calendar(india, from, to, 'America/Los_Angeles');
+  const all = ['bad date', 'bad end', 'long trip', 'native', 'no end', 'single', 'timed', 'trip'];
+  assert.deepEqual((await day('2027-03-13')).events, all);
+  assert.deepEqual((await day('2027-03-13', '2027-03-14')).events, all);
+  assert.deepEqual((await day('2027-03-14')).events, ['long trip', 'trip']);
+  assert.deepEqual((await day('2027-03-15')).events, []);
+  assert.deepEqual((await calendar(unset, '2027-03-14', '2027-03-14')).events, []);
+  const { result } = await executeToolCall('check_calendar', { date: '2027-03-14' }, org, india);
+  assert.deepEqual((result as Array<{ title: string }>).map(row => row.title).sort(), ['long trip', 'trip']);
+});
+
 test('a person in India sees their own 10 December in a Los Angeles workspace', async () => {
   assert.deepEqual(await calendar(india, ...INDIA_10), inIndia);
 });

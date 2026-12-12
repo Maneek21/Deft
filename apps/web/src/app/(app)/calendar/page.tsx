@@ -163,7 +163,7 @@ export default function CalendarPage() {
 
   // ── Computed ──
 
-  const buckets = calData ? bucketByDay(calData) : new Map<string, DayBucket>();
+  const buckets = calData ? bucketByDay(calData, getDateRangeForView(view, anchor)) : new Map<string, DayBucket>();
   const selectedBucket = selectedDay ? buckets.get(selectedDay) || null : null;
 
   // ── Navigation ──

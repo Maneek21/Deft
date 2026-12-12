@@ -46,7 +46,7 @@ function CalendarWidget(_props: WidgetProps) {
     return () => { alive = false; };
   }, [gridFrom.getTime(), gridTo.getTime(), widgetContext.api]);
 
-  const dayBuckets = !calLoading && calData ? bucketByDay(calData) : new Map<string, DayBucket>();
+  const dayBuckets = !calLoading && calData ? bucketByDay(calData, { from: gridFrom, to: gridTo }) : new Map<string, DayBucket>();
   const goMonth = (o: number) => { const d = new Date(month); d.setMonth(d.getMonth() + o); setMonth(d); setSelectedDay(null); };
   const selectedBucket = selectedDay ? dayBuckets.get(selectedDay) : null;
 
