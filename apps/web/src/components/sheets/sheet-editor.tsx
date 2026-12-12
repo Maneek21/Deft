@@ -7,6 +7,7 @@ import { useCallback, useState } from 'react';
 import type * as Y from 'yjs';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
 import { SHEET_LIMITS, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
+import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
 import type { CommentDraft, CommentThread } from '@/lib/document-comments';
 import { SheetGrid } from './sheet-grid';
@@ -71,6 +72,7 @@ export function SheetEditor({
 }) {
   const model = useSheetModel({ documentId, ydoc, provider, canEdit, userId, userColor });
   const [csvBusy, setCsvBusy] = useState(false);
+  const [pendingCsv, setPendingCsv] = useState<{ documentId: string; file: File } | null>(null);
 
   const handleExportCsv = useCallback(async () => {
     if (csvBusy) return;
@@ -85,12 +87,18 @@ export function SheetEditor({
     }
   }, [csvBusy, documentId, model]);
 
-  const handleImportCsvFile = useCallback(async (file: File) => {
+  function chooseCsv(file: File) {
     if (!canEdit || csvBusy) return;
     if (file.size > SHEET_LIMITS.maxCsvImportBytes) {
       model.showNotice('CSV file exceeds the 2 MiB import limit.');
       return;
     }
+    setPendingCsv({ documentId, file });
+  }
+
+  async function replaceSheet(file: File) {
+    if (!canEdit || csvBusy) return;
+    setPendingCsv(null);
     setCsvBusy(true);
     try {
       const csv = await file.text();
@@ -114,22 +122,47 @@ export function SheetEditor({
     } finally {
       setCsvBusy(false);
     }
-  }, [canEdit, csvBusy, documentId, model, onCsvImported]);
+  }
 
   return (
-    <SheetGrid
-      model={model}
-      canEdit={canEdit}
-      canComment={canComment}
-      names={names}
-      comments={comments}
-      activeCommentId={activeCommentId}
-      onOpenComment={onOpenComment}
-      onComment={onComment}
-      onExportCsv={() => { void handleExportCsv(); }}
-      onImportCsvFile={canEdit ? (file) => { void handleImportCsvFile(file); } : undefined}
-      csvBusy={csvBusy}
-    />
+    <>
+      <SheetGrid
+        model={model}
+        canEdit={canEdit}
+        canComment={canComment}
+        names={names}
+        comments={comments}
+        activeCommentId={activeCommentId}
+        onOpenComment={onOpenComment}
+        onComment={onComment}
+        onExportCsv={() => { void handleExportCsv(); }}
+        onImportCsvFile={canEdit ? chooseCsv : undefined}
+        csvBusy={csvBusy}
+      />
+      {canEdit && pendingCsv?.documentId === documentId && (
+        <AppDialog
+          title="Replace this sheet?"
+          danger
+          onClose={() => setPendingCsv(null)}
+          footer={(
+            <div className="flex justify-end gap-2">
+              <button type="button" className="deft-btn deft-btn-ghost" onClick={() => setPendingCsv(null)}>Cancel</button>
+              <button
+                type="button"
+                className="deft-btn bg-[var(--danger-fill)] font-semibold text-white"
+                onClick={() => { void replaceSheet(pendingCsv.file); }}
+              >
+                Replace sheet
+              </button>
+            </div>
+          )}
+        >
+          <p className="break-words text-sm">
+            Importing <strong>{pendingCsv.file.name}</strong> will replace all data in this sheet.
+          </p>
+        </AppDialog>
+      )}
+    </>
   );
 }
 

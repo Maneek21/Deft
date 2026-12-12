@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createElement } from 'react';
+import { createRequire } from 'node:module';
+import { act, createElement, type ComponentProps } from 'react';
+import { createRoot } from 'react-dom/client';
+import { api } from '@/lib/api';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as Y from 'yjs';
 import {
@@ -15,7 +18,7 @@ import {
   type ColumnMeta,
 } from '@deft/sheet-schema';
 import { createSpreadsheetInDrive, NewDocumentMenu } from '../documents/new-document-menu';
-import { SheetReadOnly } from './sheet-editor';
+import { SheetEditor, SheetReadOnly } from './sheet-editor';
 import {
   applyCellBatchToYDoc,
   deleteColsInYDoc,
@@ -236,6 +239,59 @@ test('SheetReadOnly renders spreadsheet comment badges with tabindex=-1 and pres
   const gridHtml = html.slice(html.indexOf('role="grid"'));
   assert.equal((gridHtml.match(/tabindex="0"/gi) ?? []).length, 1);
   assert.doesNotMatch(gridHtml, /<(?:button|input)(?![^>]*tabindex="-1")/i);
+});
+
+test('CSV replacement waits for confirmation and cancel leaves the sheet untouched', async (t) => {
+  const docSchema = createRequire(new URL('../../../../../packages/doc-schema/package.json', import.meta.url));
+  const { Window } = docSchema('happy-dom') as { Window: new () => Window & typeof globalThis };
+  const win = new Window();
+  const globals = {
+    window: win, document: win.document, HTMLElement: win.HTMLElement,
+    requestAnimationFrame: win.requestAnimationFrame.bind(win),
+    cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  const ydoc = snapshotToYDoc(createEmptySnapshot(2, 2));
+  const post = t.mock.method(api, 'post', async () => new Response(null, { status: 204 }));
+  Object.assign(globalThis, globals);
+  const root = createRoot(win.document.body.appendChild(win.document.createElement('div')));
+  try {
+    await act(async () => root.render(createElement(SheetEditor, {
+      documentId: 'example', ydoc, canEdit: true, names: new Map(),
+      provider: {} as ComponentProps<typeof SheetEditor>['provider'],
+    })));
+    const input = win.document.querySelector<HTMLInputElement>('input[type=file]')!;
+    const file = new File(['Item\nTea'], 'items.csv');
+    const choose = () => act(async () => {
+      Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+      input.dispatchEvent(new win.Event('change', { bubbles: true }));
+    });
+    const click = (text: string) => act(async () => {
+      const buttons = win.document.querySelectorAll<HTMLButtonElement>('[role=dialog] button');
+      Array.from(buttons).find((button) => button.textContent === text)!.click();
+    });
+    await choose();
+    assert.equal(post.mock.callCount(), 0);
+    assert.match(win.document.querySelector('[role=dialog]')!.textContent!, /items.csv/);
+    await click('Cancel');
+    assert.equal(win.document.querySelector('[role=dialog]'), null);
+    assert.equal(post.mock.callCount(), 0);
+    await choose();
+    await click('Replace sheet');
+    assert.equal(post.mock.callCount(), 1);
+    assert.deepEqual(post.mock.calls[0]!.arguments, [
+      '/api/documents/example/sheet/import-csv', { csv: 'Item\nTea', mode: 'replace', has_header: true },
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    ydoc.destroy();
+    win.close();
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });
 
 test('SheetReadOnly renders Export CSV when documentId is provided, omits Import CSV when read-only, and preserves single roving tab stop', () => {
