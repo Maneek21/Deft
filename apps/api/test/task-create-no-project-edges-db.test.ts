@@ -52,22 +52,24 @@ const create = (trust: TrustLevel, projectId?: string) => taskCreate(
   { org_id: orgId, employee_id: employeeId, employee_slug: `edges-${s}`, trust_level: trust },
 );
 
-/** What Defty posts in a new direct chat, with its AI answering as given. */
-async function deftyAnswer(content: string, ai: { text?: string; draft?: unknown; userId?: string; executedActions?: unknown[] } = {}): Promise<{ content: string; metadata: any }> {
+/** What Defty posts in a direct chat (a new one unless given), with its AI answering as given. */
+async function deftyAnswer(content: string, ai: { text?: string; draft?: unknown; userId?: string; executedActions?: unknown[]; dmId?: string; compiled?: unknown[] } = {}): Promise<{ content: string; metadata: any; dmId: string }> {
   const userId = ai.userId ?? ownerId;
-  const dmId = randomUUID();
+  const dmId = ai.dmId ?? randomUUID();
   const messageId = randomUUID();
   const text = ai.text ?? 'Which project should I put it in?';
-  await client.query(`INSERT INTO spaces (id,org_id,name,type,created_by) VALUES ($1,$2,'Defty','dm',$3)`, [dmId, orgId, userId]);
-  for (const member of [userId, await ensureDeftyMembership(orgId)]) {
-    await client.query('INSERT INTO space_members (id,space_id,user_id) VALUES ($1,$2,$3)', [randomUUID(), dmId, member]);
+  if (!ai.dmId) {
+    await client.query(`INSERT INTO spaces (id,org_id,name,type,created_by) VALUES ($1,$2,'Defty','dm',$3)`, [dmId, orgId, userId]);
+    for (const member of [userId, await ensureDeftyMembership(orgId)]) {
+      await client.query('INSERT INTO space_members (id,space_id,user_id) VALUES ($1,$2,$3)', [randomUUID(), dmId, member]);
+    }
   }
   await client.query('INSERT INTO messages (id,org_id,space_id,user_id,content) VALUES ($1,$2,$3,$4,$5)', [messageId, orgId, dmId, userId, content]);
   await handleAgentReply(
     { id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId, spaceId: dmId, messageId, userId, content } },
     {
       io: null,
-      compileDraft: async () => (ai.draft ?? null) as any,
+      compileDraft: async (input: unknown) => { ai.compiled?.push(input); return (ai.draft ?? null) as any; },
       runQuery: async () => ({
         text, pendingActions: [], executedActions: ai.executedActions ?? [], assistantBlocks: [{ type: 'text', text }],
         citations: [], model: 'test-model', tokensIn: 1, tokensOut: 1, withheld: false,
@@ -77,7 +79,7 @@ async function deftyAnswer(content: string, ai: { text?: string; draft?: unknown
   );
   const { rows } = await client.query(`SELECT content, metadata FROM messages WHERE space_id = $1 AND metadata->>'reply_to_message_id' = $2`, [dmId, messageId]);
   assert.equal(rows.length, 1, 'Defty answered once');
-  return rows[0];
+  return { ...rows[0], dmId };
 }
 
 type Drafted = { action: string; params: unknown };
@@ -219,6 +221,44 @@ test('a question about something that is not a task is asked, also when the requ
   const question = 'Which project should the page describe?';
   const reply = await deftyAnswer('Create a wiki page about our ticket process', { draft: draft({ clarification: question }) });
   assert.equal(reply.content, question);
+});
+
+const MESSAGE = { action: 'post_message', params: { content: 'The badges are ordered' } };
+const TASK_AND_MESSAGE = 'Create a task to order the new badges and post a message about it';
+
+test('in a request for a task and a message, a question about the message is asked and its answer continues the request', skip, async () => {
+  const question = 'Which channel should I post the project task update in?';
+  const asked = await deftyAnswer(TASK_AND_MESSAGE, { draft: draft({ pendingActions: [TASK, MESSAGE], clarification: question }) });
+  assert.equal(asked.content, question);
+  assert.equal(asked.metadata.defty_pending?.request_text, TASK_AND_MESSAGE, 'the question stays open');
+  const compiled: any[] = [];
+  await deftyAnswer('In #general', { dmId: asked.dmId, compiled });
+  assert.equal(compiled[0]?.pendingDraft?.request_text, TASK_AND_MESSAGE, 'the answer goes on with the same request');
+
+  const destination = await deftyAnswer(TASK_AND_MESSAGE, { draft: draft({ pendingActions: [TASK, MESSAGE], clarification: 'Which project should the task go in?' }) });
+  assert.equal(destination.content, NO_PROJECT);
+});
+
+test('tasks from a discussion with nothing found or drafted get the same answer, one task or several', skip, async () => {
+  for (const request of ['Create tasks from this discussion', 'Create a task from this discussion']) {
+    const reply = await deftyAnswer(request, { text: 'Which project should these tasks go in?' });
+    assert.deepEqual([reply.content, reply.metadata.defty_pending], [NO_PROJECT, undefined], request);
+  }
+  const summary = 'The discussion settled on new badges and a launch date. Want me to draft them?';
+  assert.equal((await deftyAnswer('Create tasks from this discussion', { text: summary })).content, summary);
+});
+
+test('a note from drafting does not replace the answer when only a question was drafted', skip, async () => {
+  const warning = 'wiki_read read 0: whole fact omitted by compiler context budget; do not infer missing fields';
+  const clarification = 'Which project should this task belong to?';
+  for (const pendingActions of [[TASK], []]) {
+    const reply = await deftyAnswer(REQUEST, { draft: draft({ pendingActions, clarification, warnings: [warning] }) });
+    assert.deepEqual([reply.content, reply.metadata.defty_pending, reply.metadata.pending_actions], [NO_PROJECT, undefined, undefined]);
+  }
+  const page = await deftyAnswer('Create a wiki page about our ticket process', {
+    draft: draft({ clarification: 'Which project should the page describe?', warnings: [warning] }),
+  });
+  assert.match(page.content, /whole fact omitted/, 'a note on a request that is not a task stays');
 });
 
 test('a plan step that needs no approval stops too, and runs once there is a project', skip, async () => {
