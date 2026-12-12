@@ -248,13 +248,13 @@ export default function CalendarPage() {
   // ── Feature 6: Drag to reschedule tasks ──
 
   const handleTaskReschedule = useCallback(async (taskId: string, newDateKey: string) => {
-    const [y, m, d] = newDateKey.split('-').map(Number);
-    const newDate = new Date(y, m - 1, d);
-    const res = await api.patch(`/api/tasks/${taskId}`, { due_date: newDate.toISOString() });
+    // A due date is a calendar date (lib/due-date.ts). Local midnight as an
+    // instant is the day before in UTC anywhere east of it.
+    const res = await api.patch(`/api/tasks/${taskId}`, { due_date: newDateKey });
     if (res.ok) {
       setCalData((prev) => {
         if (!prev) return prev;
-        return { ...prev, tasks: prev.tasks.map((t) => t.id === taskId ? { ...t, due_date: newDate.toISOString() } : t) };
+        return { ...prev, tasks: prev.tasks.map((t) => t.id === taskId ? { ...t, due_date: newDateKey } : t) };
       });
       setToast('Task rescheduled');
     }

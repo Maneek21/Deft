@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { bucketByDay, type CalEvent } from './calendar';
+import { moduleTaskDueLabel } from './module-task-links';
 import { getUserTimezone, setUserTimezone } from './time';
 import { dueDateAsLocalDay, dueDateKey, dueDateMatches, dueDayOffset, formatDueDate } from './due-date';
 
@@ -12,8 +13,11 @@ const ZONES = ['America/New_York', 'America/Los_Angeles', 'UTC', 'Asia/Kolkata',
 
 function inZone<T>(zone: string, run: () => T): T {
   const before = process.env.TZ;
+  const viewer = getUserTimezone();
   process.env.TZ = zone;
+  setUserTimezone(zone);
   try { return run(); } finally {
+    setUserTimezone(viewer);
     if (before === undefined) delete process.env.TZ;
     else process.env.TZ = before;
   }
@@ -54,6 +58,26 @@ test('due today, tomorrow and overdue are counted from the viewer\'s local today
     assert.equal(dueDayOffset(STORED, new Date(2026, 11, 10, 1, 0)), 0, 'Kolkata, 1 am Dec 10: due today');
     assert.equal(dueDayOffset(STORED, new Date(2026, 11, 9, 23, 0)), 1, 'Kolkata, 11 pm Dec 9: due tomorrow');
   });
+});
+
+test('today is the day in the time zone the person chose, not the device\'s', () => {
+  // 04:00 UTC on 11 December is still the 10th in Los Angeles and the 11th in Kolkata.
+  const now = new Date('2026-12-11T04:00:00.000Z');
+  const viewer = getUserTimezone();
+  try {
+    for (const device of ZONES) {
+      inZone(device, () => {
+        setUserTimezone('America/Los_Angeles');
+        assert.equal(dueDayOffset(STORED, now), 0, device);
+        assert.equal(moduleTaskDueLabel({ status: 'todo', dueDate: STORED }, now), 'Due today', device);
+        setUserTimezone('Asia/Kolkata');
+        assert.equal(dueDateMatches(STORED, 'overdue', now), true, device);
+        assert.equal(moduleTaskDueLabel({ status: 'todo', dueDate: STORED }, now), 'Overdue · 2026-12-10', device);
+      });
+    }
+  } finally {
+    setUserTimezone(viewer);
+  }
 });
 
 test('a day with a clock change still counts as one day', () => {

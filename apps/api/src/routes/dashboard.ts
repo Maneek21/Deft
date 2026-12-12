@@ -11,7 +11,7 @@ import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { mentionPreviewStarts } from '../lib/mention-preview-text.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
-import { calendarDayInZone, getDayBoundaries, resolveViewerTimezone } from '../lib/task-dates.js';
+import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
@@ -45,7 +45,6 @@ dashboardRoutes.get('/', async (c) => {
     // A due date is a calendar date (the stored value's date part), compared
     // with the viewer's calendar days, as the task table does (routes/tasks.ts):
     // this week is today through the next 7 days; this list leaves today out.
-    const dueDay = sql`(${tasks.due_date})::date`;
     const today = calendarDayInZone(viewerTz, 0, now);
     const tomorrow = calendarDayInZone(viewerTz, 1, now);
     const weekLastDay = calendarDayInZone(viewerTz, 7, now);
@@ -64,7 +63,7 @@ dashboardRoutes.get('/', async (c) => {
         eq(tasks.org_id, user.org_id),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
-        sql`${dueDay} = ${today}::date`,
+        sql`${dueDaySql} = ${today}::date`,
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       ))
       .orderBy(tasks.priority);
@@ -83,7 +82,7 @@ dashboardRoutes.get('/', async (c) => {
         eq(tasks.org_id, user.org_id),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
-        sql`${dueDay} between ${tomorrow}::date and ${weekLastDay}::date`,
+        sql`${dueDaySql} between ${tomorrow}::date and ${weekLastDay}::date`,
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       ))
       .orderBy(tasks.due_date, tasks.priority);
@@ -102,7 +101,7 @@ dashboardRoutes.get('/', async (c) => {
         eq(tasks.org_id, user.org_id),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
-        sql`${dueDay} < ${today}::date`,
+        overdueSql(today),
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       ))
       .orderBy(tasks.priority);

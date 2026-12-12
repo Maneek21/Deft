@@ -18,7 +18,7 @@ import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibl
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
-import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
+import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
@@ -596,16 +596,13 @@ async function tableDays(requestedTz: string | undefined, user: { id: string; or
   };
 }
 
-/** A task's due date as a calendar date. */
-const dueDay = sql`(${tasks.due_date})::date`;
-
 function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
   if (key.group && key.field === 'due_date') {
     return sql`case
       when ${tasks.due_date} is null then 'No due date'
-      when ${dueDay} < ${days.today}::date then 'Overdue'
-      when ${dueDay} < ${days.tomorrow}::date then 'Today'
-      when ${dueDay} < ${days.weekEnd}::date then 'Next 7 days'
+      when ${overdueSql(days.today)} then 'Overdue'
+      when ${dueDaySql} < ${days.tomorrow}::date then 'Today'
+      when ${dueDaySql} < ${days.weekEnd}::date then 'Next 7 days'
       else 'Later'
     end`;
   }
@@ -735,9 +732,9 @@ taskRoutes.get('/table', async (c) => {
       where ${taskLabels.task_id} = ${tasks.id}
         and ${inArray(taskLabels.label_id, query.labelIds)}
     )`);
-    if (query.due === 'overdue') baseConditions.push(sql`${dueDay} < ${days.today}::date`);
-    if (query.due === 'today') baseConditions.push(sql`${dueDay} = ${days.today}::date`);
-    if (query.due === 'this_week') baseConditions.push(sql`${dueDay} >= ${days.today}::date and ${dueDay} < ${days.weekEnd}::date`);
+    if (query.due === 'overdue') baseConditions.push(overdueSql(days.today));
+    if (query.due === 'today') baseConditions.push(sql`${dueDaySql} = ${days.today}::date`);
+    if (query.due === 'this_week') baseConditions.push(sql`${dueDaySql} >= ${days.today}::date and ${dueDaySql} < ${days.weekEnd}::date`);
     if (query.dateFrom) baseConditions.push(sql`${tasks.due_date} >= ${query.dateFrom}::date`);
     if (query.dateTo) baseConditions.push(sql`${tasks.due_date} < (${query.dateTo}::date + interval '1 day')`);
 

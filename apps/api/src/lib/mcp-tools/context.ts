@@ -38,6 +38,7 @@ import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { visibleProjectSql } from '../project-visibility.js';
+import { calendarDayInZone, getOrgTimezone } from '../task-dates.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql, loadReadableSpaceIdSet } from '../wiki-provenance.js';
 import {
   employeeMcpWikiVisibilityCondition,
@@ -819,7 +820,7 @@ export async function platformContext(
     const now = new Date();
     const payload = {
       generated_at: now.toISOString(),
-      date: now.toISOString().slice(0, 10),
+      date: calendarDayInZone(await getOrgTimezone(ctx.org_id), 0, now),
       org: {
         id: org.id,
         name: org.name,

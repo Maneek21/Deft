@@ -79,6 +79,7 @@ import {
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
+import { calendarDayInZone, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { deftyMessageCitation } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
@@ -287,6 +288,9 @@ async function executeToolCallFor(
   // Native runners and the legacy /mcp endpoint both terminate here. Resolve
   // project scope from the live employee row inside each tool call so neither
   // surface can bypass a scope change by supplying (or caching) its own ids.
+  // Overdue counts from the asker's own day (lib/task-dates.ts).
+  const askersToday = async () => calendarDayInZone(await resolveViewerTimezone({ userId: _userId, orgId }));
+
   let employeeProjectAccessPromise: Promise<EmployeeProjectAccess> | null = null;
   const employeeProjectAccess = async (): Promise<EmployeeProjectAccess | null> => {
     if (!agentEmployeeId) return null;
@@ -639,7 +643,7 @@ async function executeToolCallFor(
         conditions.push(eq(tasks.priority, params.priority));
       }
       if (params.overdue) {
-        conditions.push(lt(tasks.due_date, new Date()));
+        conditions.push(overdueSql(await askersToday()));
         conditions.push(sql`${tasks.status} NOT IN ('done', 'cancelled')`);
       }
       if (params.assignee_name) {
@@ -1168,7 +1172,7 @@ async function executeToolCallFor(
             eq(tasks.project_id, project.id),
             eq(tasks.is_deleted, false),
             ...(await taskReadConditions()),
-            sql`${tasks.due_date} < now()`,
+            overdueSql(await askersToday()),
             sql`${tasks.status} NOT IN ('done', 'cancelled')`,
           ),
         );
@@ -1983,6 +1987,7 @@ async function executeToolCallFor(
         : members.filter((m) => m.userId === _userId);
 
       const now = new Date();
+      const today = await askersToday();
       const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
       const healthCards: any[] = [];
 
@@ -2012,7 +2017,7 @@ async function executeToolCallFor(
             eq(tasks.is_deleted, false),
             ...(await taskReadConditions()),
             sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-            lt(tasks.due_date, now),
+            overdueSql(today),
           ));
         const overdueTasks = Number(overdueRow?.count ?? 0);
 

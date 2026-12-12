@@ -1,5 +1,5 @@
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
-import { and, desc, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import {
   automationRuns,
   messages,
@@ -25,6 +25,7 @@ import { runAgentQuery } from './agent-runner.js';
 import { ensureDeftyMembership, DEFTY_NAME } from './ensure-defty-membership.js';
 import { resolveReasonProvider } from './org-ai-config.js';
 import { getIO } from '../socket.js';
+import { overdueSql } from './task-dates.js';
 import { unrestrictedTaskCondition } from './task-visibility.js';
 
 /**
@@ -81,7 +82,7 @@ function fallbackDraft(evidence: StandupEvidence[]): StandupDraft {
   };
 }
 
-async function gatherStandupEvidence(orgId: string, now: Date) {
+async function gatherStandupEvidence(orgId: string, now: Date, today: string) {
   const since = new Date(now.getTime() - 24 * 60 * 60_000);
   // The standup is an org-wide artifact: it is posted to the default channel
   // and shown on every member's dashboard. Only tasks every member may see
@@ -150,7 +151,7 @@ async function gatherStandupEvidence(orgId: string, now: Date) {
     .where(and(
       eq(tasks.org_id, orgId),
       eq(tasks.is_deleted, false),
-      lt(tasks.due_date, now),
+      overdueSql(today),
       sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       orgVisibleTask,
     ))
@@ -278,7 +279,7 @@ export async function generateDailyStandup(input: {
 
   try {
     await updateAutomationRun(claim.run.id, { status: 'gathering_context', startedAt: now });
-    const evidence = await gatherStandupEvidence(input.orgId, now);
+    const evidence = await gatherStandupEvidence(input.orgId, now, local.dateKey);
     const deftyUserId = await ensureDeftyMembership(input.orgId);
     const synthesis = await synthesizeStandup(input.orgId, org.name, deftyUserId, evidence);
     const summary = renderStandupDraft(synthesis.draft);

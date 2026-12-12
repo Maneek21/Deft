@@ -1,21 +1,29 @@
 // Timezone-aware date helpers for "due today" / "overdue" / "due within N days"
-// comparisons. Postgres stores due_date as a UTC timestamp, but whether a task
-// is "due today" is a calendar-day question that depends on the org's timezone.
+// comparisons. A task's due date is a calendar day, not an instant: every
+// writer stores it at midnight UTC, so the day is the date part of the stored
+// value in UTC. It is compared with today's date where the reader is, and a
+// task is overdue only once that day has ended there. Comparing the stored
+// instant with the clock is wrong: it calls a task overdue on its due day.
 //
-// Two complementary APIs:
+// One rule, in two forms:
 //   1. Predicates — isDueToday / isOverdue / isDueWithinDays operate on a
 //      single Date + tz and are suitable for filtering an already-narrow set
 //      of rows in memory.
-//   2. getDayBoundaries returns UTC instants for a day window in the given
-//      tz, which can be passed to SQL (`WHERE due_date >= :start AND
-//      due_date < :end`) for high-volume worker/service paths.
+//   2. dueDaySql / overdueSql for queries, with a day from calendarDayInZone.
+//
+// Which time zone: the person's own (resolveViewerTimezone) for what one
+// person reads, the workspace's (getOrgTimezone) for what is written for
+// everyone in it.
+//
+// getDayBoundaries gives a day's UTC instants for things that do happen at an
+// instant (messages, events, reminders). Never compare a due date with them.
 //
 // All helpers default to 'UTC' on invalid tz strings rather than throwing —
 // timezone data is user-editable and a bad value should never crash a
 // background job.
 import { db } from './db.js';
-import { orgs, users } from '@deft/db/schema';
-import { eq } from 'drizzle-orm';
+import { orgs, tasks, users } from '@deft/db/schema';
+import { eq, sql, type SQL } from 'drizzle-orm';
 
 const DEFAULT_TZ = 'UTC';
 
@@ -142,29 +150,45 @@ export function calendarDayInZone(tz: string, dayOffset = 0, now: Date = new Dat
   return new Date(Date.UTC(today.y, today.m - 1, today.day + dayOffset)).toISOString().slice(0, 10);
 }
 
+/** The calendar date `YYYY-MM-DD` a stored due date stands for. */
+export function dueDay(due: Date): string {
+  return due.toISOString().slice(0, 10);
+}
+
+/** The calendar date a task is due, in SQL. Null when it has no due date. */
+export const dueDaySql: SQL = sql`(${tasks.due_date})::date`;
+
+/** isOverdue in SQL: the due day is before `today` (calendarDayInZone). */
+export function overdueSql(today: string): SQL {
+  return sql`${dueDaySql} < ${today}::date`;
+}
+
 /**
- * True when `due` falls on today's calendar day in the org's tz.
+ * Whole days from today in `tz` to the due day: 0 is due today, 1 tomorrow,
+ * -1 was due yesterday.
+ */
+export function daysUntilDue(due: Date, tz: string, now: Date = new Date()): number {
+  return Math.round((Date.parse(dueDay(due)) - Date.parse(calendarDayInZone(tz, 0, now))) / 86_400_000);
+}
+
+/**
+ * True when today in `tz` is the due day.
  */
 export function isDueToday(due: Date | null | undefined, tz: string, now: Date = new Date()): boolean {
-  if (!due) return false;
-  const { start, end } = getDayBoundaries(tz, 0, now);
-  return due.getTime() >= start.getTime() && due.getTime() < end.getTime();
+  return Boolean(due) && daysUntilDue(due!, tz, now) === 0;
 }
 
 /**
- * True when `due` is strictly before the start of today in the org's tz.
- * A task due at 23:59 yesterday-local is overdue; a task due later today is not.
+ * True when the due day has ended in `tz`. A task due today is not overdue,
+ * whatever the time.
  */
 export function isOverdue(due: Date | null | undefined, tz: string, now: Date = new Date()): boolean {
-  if (!due) return false;
-  const { start } = getDayBoundaries(tz, 0, now);
-  return due.getTime() < start.getTime();
+  return Boolean(due) && daysUntilDue(due!, tz, now) < 0;
 }
 
 /**
- * True when `due` falls in the next `n` calendar days in the org's tz,
- * inclusive of today. n=0 is equivalent to isDueToday; n=1 means today or
- * tomorrow; etc.
+ * True when `due` falls in the next `n` calendar days in `tz`, inclusive of
+ * today. n=0 is equivalent to isDueToday; n=1 means today or tomorrow; etc.
  */
 export function isDueWithinDays(
   due: Date | null | undefined,
@@ -173,10 +197,8 @@ export function isDueWithinDays(
   now: Date = new Date(),
 ): boolean {
   if (!due) return false;
-  if (n < 0) return false;
-  const { start } = getDayBoundaries(tz, 0, now);
-  const { end } = getDayBoundaries(tz, n, now);
-  return due.getTime() >= start.getTime() && due.getTime() < end.getTime();
+  const days = daysUntilDue(due, tz, now);
+  return days >= 0 && days <= n;
 }
 
 /**
@@ -202,7 +224,9 @@ export async function getOrgTimezone(orgId: string): Promise<string> {
  * Order of precedence:
  *   1. `requestedTz` — an explicit, client-supplied `?tz=` (validated, so
  *      untrusted input can never break bucketing)
- *   2. the user's saved profile timezone (`users.timezone`)
+ *   2. the user's saved profile timezone (`users.timezone`). 'UTC' is the
+ *      column's default and means "never chosen", as it does for the web app,
+ *      which replaces it with the browser's zone on the next visit
  *   3. the org timezone
  *   4. UTC
  *
@@ -225,7 +249,7 @@ export async function resolveViewerTimezone(opts: {
         .where(eq(users.id, opts.userId))
         .limit(1);
       const userTz = row?.tz;
-      if (isValidTimezone(userTz)) return userTz;
+      if (userTz !== DEFAULT_TZ && isValidTimezone(userTz)) return userTz;
     } catch {
       // fall through to the org timezone
     }
