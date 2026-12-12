@@ -286,6 +286,35 @@ test('the Inbox item carries the message\'s text, not its markup', async (t) => 
   assert.match(alert.body ?? '', /The launch is Friday/);
 });
 
+test('keyword previews escape literal < and & after cutting the text at 200 without splitting an emoji', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const prefix = 'launch if 2 < 3 & ready ';
+  for (const length of [199, 200]) {
+    const text = prefix.padEnd(length, 'x');
+    const id = await post(ana, launchRoom, `${text}🚀 later`);
+    const [alert] = await keywordAlerts(id, ben);
+    assert.equal(alert?.body, 'launch if 2 &lt; 3 &amp; ready ' + 'x'.repeat(length - prefix.length));
+  }
+});
+
+test('@here and @all do not match saved keywords, but the same words in prose do', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const lee = await person('Lee Example', ['here', 'all']);
+  const space = await room('announcements', [ana, lee]);
+  for (const word of ['here', 'all']) {
+    assert.equal((await keywordAlerts(await post(ana, space, `@${word} please read`), lee)).length, 0);
+    assert.equal((await keywordAlerts(await post(ana, space, `please read ${word}`), lee)).length, 1);
+  }
+});
+
+test('a text presentation selector (U+FE0E) still matches a saved emoji keyword', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const kai = await person('Kai Example', ['❤']);
+  const space = await room('feedback', [ana, kai]);
+  const id = await post(ana, space, 'love ❤\uFE0E it');
+  assert.equal((await keywordAlerts(id, kai)).length, 1);
+});
+
 test('emoji presentation does not hide a keyword, and a long run of broken mentions is searched quickly', async () => {
   const { matchedKeyword, keywordSearchText } = await import('../src/lib/keyword-alerts.js');
   assert.equal(matchedKeyword('love ❤️ it', ['❤']), '❤');

@@ -493,6 +493,32 @@ test('a delivery whose status is not delivered is not rewritten by the edit\'s p
   assert.equal(afterEdit.item?.updated_at.getTime(), before.item?.updated_at.getTime());
 });
 
+test('an edit published during delivery updates both copies of the mention text', { skip: !enabled }, async (t) => {
+  const first = `${tag(fixture.samId)} rehearsal at noon`;
+  const next = `${tag(fixture.samId)} rehearsal at three`;
+  const id = await post(first, { deliver: false });
+  const [pending] = await deliveriesFor(fixture.orgId, id, { status: 'pending' });
+  assert.ok(pending);
+
+  // Commit the edit after delivery has read the old text and released its locks,
+  // before it writes either notice. Run only the publication, not a second delivery.
+  const transaction = db.transaction.bind(db);
+  t.mock.method(db, 'transaction', async (...args: Parameters<typeof db.transaction>) => {
+    const snapshot = await transaction(...args);
+    assert.equal((snapshot as { current: { content: string } }).current.content, first);
+    assert.ok(await saveEdit(jordan(), id, next));
+    const jobs = await pendingJobs(fixture.orgId, id);
+    assert.equal(jobs.length, 1);
+    await runJob(jobs[0]!);
+    return snapshot;
+  }, { times: 1 });
+  await deliverNativeMention(fixture.orgId, pending.id);
+  const sam = await told(fixture.samId, id);
+  assert.equal(sam.deliveryId, pending.id);
+  assert.equal(sam.item, storedMessagePreview(next));
+  assert.equal(sam.notice, storedMessagePreview(next));
+});
+
 test('a delivery left pending across the edit is not rewritten by the publication, and stores the words current at delivery time', { skip: !enabled }, async () => {
   const first = `${tag(fixture.samId)} ${tag(rileyId)} choir practice notes v1.`;
   const id = await post(first, { deliver: false });
