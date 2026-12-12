@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spaceJoined, subscribeToSpace, watchCatchUp } from './space-socket';
+import type { MemberJoinedEvent } from './public-spaces';
+import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from './space-socket';
+
+type Listener = (event?: MemberJoinedEvent) => void;
 
 function socketHarness(connected: boolean) {
   const emitted: Array<[string, ...unknown[]]> = [];
   const answers: Array<(reply?: unknown) => void> = [];
-  const listeners = new Map<string, Set<() => void>>();
+  const listeners = new Map<string, Set<Listener>>();
   return {
     answers,
     socket: {
@@ -14,20 +17,20 @@ function socketHarness(connected: boolean) {
         emitted.push([event, ...args.filter((arg) => typeof arg !== 'function')]);
         answers.push(...args.filter((arg): arg is (reply?: unknown) => void => typeof arg === 'function'));
       },
-      on(event: string, listener: () => void) {
+      on(event: string, listener: Listener) {
         const handlers = listeners.get(event) ?? new Set();
         handlers.add(listener);
         listeners.set(event, handlers);
       },
-      off(event: string, listener: () => void) {
+      off(event: string, listener: Listener) {
         listeners.get(event)?.delete(listener);
       },
     },
     emitted,
-    fire(event: string) {
+    fire(event: string, payload?: MemberJoinedEvent) {
       // As Socket.IO does: `connected` changes before the listeners run.
       if (event === 'connect' || event === 'disconnect') this.socket.connected = event === 'connect';
-      for (const listener of listeners.get(event) ?? []) listener();
+      for (const listener of [...(listeners.get(event) ?? [])]) listener(payload);
     },
   };
 }
@@ -266,4 +269,120 @@ test('a join waiting to be sent again is dropped when the page moves on or conne
   assert.equal(joins(), 3, 'and only then');
   harness.answers.shift()!();
   unsubscribe();
+});
+
+// A conversation on the server and what the page shows of it. A read sees what
+// was stored when it started; while `holding`, reads stay open until released.
+function conversation() {
+  const stored: string[] = [];
+  const shown = new Set<string>();
+  const held: Array<() => void> = [];
+  const state = { reads: 0, holding: false };
+  const catchUp = async (): Promise<CatchUpResult> => {
+    state.reads += 1;
+    const seen = [...stored];
+    if (state.holding) await new Promise<void>((resolve) => held.push(resolve));
+    for (const id of seen) shown.add(id);
+    return 'ok';
+  };
+  return { stored, shown, held, state, catchUp, release: () => held.splice(0).forEach((resolve) => resolve()) };
+}
+
+// The chat and an open thread, with an older read of each still in flight.
+async function chatWithReadsInFlight(spaceId: string, userId: string) {
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, spaceId, userId);
+  harness.answers.shift()!();
+  const room = conversation();
+  const thread = conversation();
+  const watchRoom = watchCatchUp(harness.socket, `space:${spaceId}`, room.catchUp, () => spaceJoined(spaceId));
+  const watchThread = watchCatchUp(harness.socket, `thread:in-${spaceId}`, thread.catchUp, () => spaceJoined(spaceId));
+  room.state.holding = true;
+  thread.state.holding = true;
+  harness.fire('disconnect');
+  harness.fire('connect');
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads], [1, 1], 'the older reads are in flight');
+  room.state.holding = false;
+  thread.state.holding = false;
+  const joins = () => harness.emitted.filter(([event, id]) => event === 'space:join' && id === spaceId).length;
+  const close = () => {
+    watchRoom.dispose();
+    watchThread.dispose();
+    unsubscribe();
+  };
+  return { harness, room, thread, watchRoom, watchThread, joins, close };
+}
+
+test('an older read ending while a newer join is delayed does not cancel the read after that join', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { harness, room, thread, joins, close } = await chatWithReadsInFlight('space-20', 'user-20');
+  const joinsBefore = joins();
+  harness.fire('space:member_joined', { space_id: 'space-20', user_id: 'user-20' });
+  assert.equal(joins(), joinsBefore + 1, 'added back: a new checked join, without a disconnect');
+  room.release();
+  thread.release();
+  await flush();
+  t.mock.timers.tick(5_000);
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads], [2, 2], 'read anyway after five seconds');
+  // Sent after that read and before the join is handled: no live event reaches the page.
+  room.stored.push('missed');
+  thread.stored.push('missed');
+  harness.answers.shift()!();
+  await flush();
+  assert.ok(room.shown.has('missed'), 'the chat catches up once the join is handled');
+  assert.ok(thread.shown.has('missed'), 'the open thread catches up once the join is handled');
+  assert.deepEqual([room.state.reads, thread.state.reads], [3, 3]);
+  harness.fire('connect');
+  harness.answers.shift()!();
+  await flush();
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads], [3, 3], 'nothing is left to read');
+  close();
+});
+
+test('a newer join handled quickly is read after, and the older read ending later changes nothing', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { harness, room, thread, close } = await chatWithReadsInFlight('space-21', 'user-21');
+  harness.fire('space:member_joined', { space_id: 'space-21', user_id: 'user-21' });
+  room.stored.push('before-join');
+  thread.stored.push('before-join');
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads], [2, 2]);
+  assert.ok(room.shown.has('before-join') && thread.shown.has('before-join'));
+  room.release();
+  thread.release();
+  await flush();
+  t.mock.timers.tick(60_000);
+  harness.fire('connect');
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads], [2, 2], 'no fallback or extra read');
+  close();
+});
+
+test('a chat closed or switched while a newer join is delayed does not read for it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { harness, room, thread, close } = await chatWithReadsInFlight('space-24', 'user-24');
+  harness.fire('space:member_joined', { space_id: 'space-24', user_id: 'user-24' });
+  close();
+  const unsubscribeNext = subscribeToSpace(harness.socket, 'space-25', 'user-24');
+  const next = conversation();
+  const watchNext = watchCatchUp(harness.socket, 'space:space-25', next.catchUp, () => spaceJoined('space-25'));
+  room.release();
+  thread.release();
+  await flush();
+  t.mock.timers.tick(5_000);
+  harness.answers.shift()!();
+  harness.answers.shift()!();
+  await flush();
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads, next.state.reads], [1, 1, 0]);
+  watchNext.dispose();
+  unsubscribeNext();
 });

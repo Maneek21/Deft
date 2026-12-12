@@ -107,18 +107,21 @@ function settlesInTime(joined: Promise<void>): Promise<boolean> {
 export type CatchUpResult = 'ok' | 'failed' | 'superseded';
 
 // Conversations that may have missed socket events and still need a
-// successful catch-up read. Module-level so the knowledge survives an effect
-// being recreated, or a conversation opened while the socket is down.
-const needsCatchUp = new Set<string>();
+// successful catch-up read, each with the number of its latest mark. Only a
+// read started after that mark may clear it. Module-level so the knowledge
+// survives an effect being recreated, or a conversation opened while the
+// socket is down.
+const needsCatchUp = new Map<string, number>();
+let marks = 0;
 // Oldest entries are evicted past this size. A conversation opened again
 // later does a fresh history read anyway.
 const MAX_PENDING_CATCH_UPS = 50;
 
 function markNeedsCatchUp(key: string) {
   needsCatchUp.delete(key);
-  needsCatchUp.add(key);
+  needsCatchUp.set(key, ++marks);
   while (needsCatchUp.size > MAX_PENDING_CATCH_UPS) {
-    const oldest = needsCatchUp.values().next().value;
+    const oldest = needsCatchUp.keys().next().value;
     if (oldest === undefined) break;
     needsCatchUp.delete(oldest);
   }
@@ -132,8 +135,9 @@ export function pendingCatchUpCount(): number {
 /**
  * Run `catchUp` on the next connect whenever `key` may have missed events:
  * the socket was down when this started watching, or dropped since. The
- * flag clears only after a catch-up succeeds while connected throughout;
- * a failed one keeps it, and `retry()` runs another. A watcher created while
+ * flag clears only after a catch-up succeeds while connected throughout and
+ * nothing marked `key` again since it started; a failed one keeps it, and
+ * `retry()` runs another. A watcher created while
  * connected runs any catch-up still pending for `key` at once.
  *
  * `ready` is waited for first. New messages only arrive once the conversation
@@ -148,10 +152,11 @@ export function watchCatchUp(
   ready?: () => Promise<void>,
 ) {
   if (!socket.connected) markNeedsCatchUp(key);
-  let drops = 0;
   let disposed = false;
   const run = async (): Promise<CatchUpResult> => {
-    const dropsAtStart = drops;
+    // A disconnect, a delayed join or a Retry while this read is in flight
+    // marks the conversation again; this read then leaves the mark in place.
+    const markAtStart = needsCatchUp.get(key);
     let live = socket.connected;
     if (ready) {
       // Every listener of this connect runs first, the one that joins included.
@@ -167,13 +172,10 @@ export function watchCatchUp(
       }
     }
     const result = await catchUp();
-    if (!disposed && result === 'ok' && live && drops === dropsAtStart) needsCatchUp.delete(key);
+    if (!disposed && result === 'ok' && live && needsCatchUp.get(key) === markAtStart) needsCatchUp.delete(key);
     return result;
   };
-  const onDisconnect = () => {
-    drops += 1;
-    markNeedsCatchUp(key);
-  };
+  const onDisconnect = () => markNeedsCatchUp(key);
   const onConnect = () => {
     if (needsCatchUp.has(key)) void run();
   };
