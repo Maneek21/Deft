@@ -651,8 +651,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   }
 
   let sent = 0;
-  let accessRevoked = false;
-  let readMeanwhile = false;
+  let suppressedReason: 'source_access_revoked' | 'read_in_chat' | 'shown_in_app' | undefined;
   const failures: string[] = [];
   for (const subscription of subscriptions) {
     try {
@@ -661,11 +660,12 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       // resolves to an internal address is never contacted.
       const agent = await pushAgentFor(revealed.endpoint);
       if (!(await appIntegrationNotificationDeliveryCurrent(row.item, options.job))) return { skipped: true, reason: 'app_authority_revoked' };
-      if (!(await attentionItemStillVisible(row.item))) { accessRevoked = true; break; }
+      if (!(await attentionItemStillVisible(row.item))) { suppressedReason = 'source_access_revoked'; break; }
       // Read on the computer while this device's address was being checked: nothing more leaves.
-      if (await readInChat(row.item)) { readMeanwhile = true; break; }
+      if (await readInChat(row.item)) { suppressedReason = 'read_in_chat'; break; }
       // Built for each device right before it leaves; the text setting is read with the message itself.
       const payload = await attentionPushPayload(row.item);
+      if (await shownInApp(row.item)) { suppressedReason = 'shown_in_app'; break; }
       await webpush.sendNotification({
         endpoint: revealed.endpoint,
         keys: { p256dh: revealed.p256dh, auth: revealed.auth },
@@ -683,13 +683,9 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
     }
   }
 
-  if (accessRevoked && sent === 0) {
+  if (suppressedReason && sent === 0) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
-    return { skipped: true, reason: 'source_access_revoked' };
-  }
-  if (readMeanwhile && sent === 0) {
-    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
-    return { skipped: true, reason: 'read_in_chat' };
+    return { skipped: true, reason: suppressedReason };
   }
   const now = new Date();
   const failedWithoutDelivery = sent === 0 && failures.length > 0;
