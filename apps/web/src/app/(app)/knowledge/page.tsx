@@ -6,6 +6,7 @@ import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
+import { trySave } from '@/lib/try-save';
 import { useAuth } from '@/lib/auth-context';
 import { createWikiExportDownload } from '@/lib/wiki-export-download';
 import { loadWikiDetail, type WikiDetailSnapshot } from '@/lib/wiki-detail-loader';
@@ -208,13 +209,15 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [confidence, setConfidence] = useState(1.0);
   const [tags, setTags] = useState('');
   const [saving, setSaving] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const handleSubmit = async () => {
     if (!title.trim() || !content.trim()) return;
     setSaving(true);
     const parsedTags = tags.split(',').map(t => t.trim()).filter(Boolean).filter((t, i, arr) => arr.indexOf(t) === i);
+    setCreateError(null);
     try {
-      const res = await api.post('/api/wiki', {
+      const failed = await trySave(() => api.post('/api/wiki', {
         title: title.trim(),
         content: content.trim(),
         type,
@@ -222,12 +225,13 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         summary: summary.trim() || null,
         confidence,
         tags: parsedTags,
-      });
-      if (res.ok) {
+      }), 'This page was not saved.');
+      if (failed) {
+        setCreateError(failed);
+      } else {
         onCreated();
         onClose();
       }
-    } catch {
     } finally {
       setSaving(false);
     }
@@ -327,6 +331,8 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
             onChange={e => setConfidence(parseInt(e.target.value) / 100)}
             className="w-full" />
         </div>
+
+        {createError && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{createError}</p>}
 
         {/* Actions */}
         <div className="flex justify-end gap-2 pt-2">
@@ -638,7 +644,12 @@ export default function KnowledgePage() {
           }
         }
         fetchPages();
-      } else if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
+      } else if (activeSlug.current === savedSlug) {
+        const refused = await res.json().catch(() => null) as { error?: string; code?: string } | null;
+        if (activeSlug.current === savedSlug) {
+          setSaveError(`${refused?.code === 'TEXT_TOO_LONG' && refused.error ? refused.error : 'Wiki could not be saved.'} Your edit is still open.`);
+        }
+      }
     } catch {
       if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
     } finally {

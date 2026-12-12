@@ -1,3 +1,4 @@
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
 import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { executeModuleReadOperation, isModuleReadOperation } from './module-read-operations.js';
@@ -1906,6 +1907,7 @@ async function executeToolCallFor(
     }
 
     case 'add_knowledge': {
+      if (isKnowledgePageTooLong(params.content)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
       const spaceName = params.space_name as string;
       const [space] = await db.select({ id: spaces.id })
         .from(spaces)
@@ -2420,6 +2422,8 @@ async function executeToolCallFor(
           return { result: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, citations: [] };
         }
 
+        if (isKnowledgePageTooLong(content, existing.content)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations: [] };
+
         const updates: Record<string, any> = {};
         if (title) updates.title = title;
         if (summary) updates.summary = summary;
@@ -2450,6 +2454,7 @@ async function executeToolCallFor(
         if (!title || !content || !pageType) {
           return { result: { error: 'title, content, and type are required to create a wiki page' }, citations: [] };
         }
+        if (isKnowledgePageTooLong(content)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations: [] };
         if (relatedSlugs.length > 0 && !reader) return notFound(relatedSlugs[0]!);
         const precheck = await resolveVisibleWikiSlugs(db, orgId, writable, relatedSlugs);
         if ('notFoundSlug' in precheck) return notFound(precheck.notFoundSlug);

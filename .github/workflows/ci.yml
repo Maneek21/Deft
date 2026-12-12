@@ -263,6 +263,7 @@ jobs:
       - name: Test focused web contracts
         run: >-
           pnpm --filter @deft/web exec tsx --test
+          src/lib/try-save.test.ts
           src/lib/huddle-state.test.ts
           src/lib/huddle-ice.test.ts
           src/lib/huddle-ice-blind.test.ts

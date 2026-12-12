@@ -1,5 +1,6 @@
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
+import { isKnowledgePageTooLong, isTaskCommentTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { z } from 'zod';
 import { db, withDbAdvisoryLock } from './db.js';
 import {
@@ -2520,6 +2521,7 @@ export async function executeAction(
       }
 
       case 'add_knowledge': {
+        if (isKnowledgePageTooLong(params.content)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
         const [space] = await db
           .select()
           .from(spaces)
@@ -2604,6 +2606,7 @@ export async function executeAction(
         if (!content) {
           return { success: false, result: null, error: 'Comment content is required' };
         }
+        if (isTaskCommentTooLong(content)) return { success: false, result: null, error: TASK_COMMENT_TOO_LONG_ERROR };
 
         const [comment] = await db
           .insert(taskComments)
@@ -3474,6 +3477,8 @@ export async function executeAction(
         if (!(await noteToWikiApprovedBy(orgId, userId, options?.approvedByUserId, note.id))) {
           return { success: false, result: null, error: NOTE_TO_WIKI_REFUSAL };
         }
+
+        if (isKnowledgePageTooLong(note.markdown)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
 
         // Build a unique slug from the title.
         const baseSlug = note.title.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 60) || 'untitled-note';

@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { eq, and, desc, sql, or, ilike, inArray, getTableColumns } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, notifications, orgMembers, messages } from '@deft/db/schema';
@@ -1047,6 +1048,7 @@ wikiRoutes.post('/', async (c) => {
     }
 
     const { title, content, type, scope, space_id, summary, confidence, tags, metadata, related_slugs } = parsed.data;
+    if (isKnowledgePageTooLong(content)) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
 
     // W2-AI-001: a guest never writes team-wide (org) memory.
     if (scope === 'org' && isGuestRole(user.role)) {
@@ -1178,6 +1180,10 @@ wikiRoutes.patch('/:slug', async (c) => {
     }
     if (existing.scope === 'org' && isGuestRole(user.role)) {
       return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
+    }
+
+    if (isKnowledgePageTooLong(parsed.data.content, existing.content)) {
+      return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
     }
 
     // Snapshot current state before any update

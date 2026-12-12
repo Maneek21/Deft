@@ -17,6 +17,7 @@
  */
 import { createHash } from 'node:crypto';
 import { and, asc, eq } from 'drizzle-orm';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import {
   agentActions,
   wikiLinks,
@@ -287,6 +288,8 @@ export async function executeWikiWriteAction(input: {
         }
         if (revisionCheckedHook) await revisionCheckedHook(tx);
 
+        if (isKnowledgePageTooLong(content, locked.content)) throw new WikiLinkRefusal(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+
         const updates: Record<string, any> = {};
         if (title) updates.title = title;
         if (summary) updates.summary = summary;
@@ -363,6 +366,7 @@ export async function executeWikiWriteAction(input: {
   if (!title || !content || !pageType) {
     return { success: false, result: null, error: 'title, content, and type are required for new wiki pages' };
   }
+  if (isKnowledgePageTooLong(content)) return refused(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
 
   const slug = slugFromTitle(title);
   if (slug !== target.slug) return refusedWith('WIKI_PROPOSAL_UNVERIFIABLE');
