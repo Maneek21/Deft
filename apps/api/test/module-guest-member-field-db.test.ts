@@ -72,8 +72,11 @@ async function refusal(promise: Promise<unknown>): Promise<ModuleError> {
 test('a new record naming a guest is refused, names the guest and says why; an AI employee is accepted', { skip: !canRun }, async () => {
   const s = await seed();
   const one = s.createInput({ title: 'Harbour visit', owner: s.ids.guest });
-  for (const attempt of [preflightModuleMutation(s.actor, 'module_record_create', one), createModuleRecord(s.actor, one)]) {
-    const error = await refusal(attempt);
+  for (const attempt of [
+    () => preflightModuleMutation(s.actor, 'module_record_create', one),
+    () => createModuleRecord(s.actor, one),
+  ]) {
+    const error = await refusal(attempt());
     assert.equal(error.message, 'The "Owner" field names Gita Rao, who is a guest. Guests can\'t be chosen here. Clear or replace them to save.');
     assert.deepEqual(error.details?.invalid_member_ids, [s.ids.guest]);
     assert.deepEqual(error.details?.invalid_member_fields, ['owner']);
