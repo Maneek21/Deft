@@ -77,6 +77,23 @@ describe('curated 66 spreadsheet functions', () => {
     assertErr(evalFormula('=1/0'), '#DIV/0!');
   });
 
+  it('keeps deleted ranges as #REF! in conditional aggregation', () => {
+    const data = { A1: 1, A2: 2, B1: '=#REF!' };
+    for (const formula of [
+      '=COUNTIF(#REF!, 1)',
+      '=SUMIF(#REF!, 1)',
+      '=SUMIF(A1:A2, 9, #REF!)',
+      '=AVERAGEIF(#REF!, 1)',
+      '=AVERAGEIF(A1:A2, 9, #REF!)',
+      '=COUNTIFS(A1:A2, 1, #REF!, 2)',
+      '=SUMIFS(#REF!, A1:A2, 9)',
+      '=SUMIFS(A1:A2, #REF!, 1)',
+    ]) assertErr(evalFormula(formula, data), '#REF!');
+    // A real range can still contain an error in an unselected row.
+    assertNum(evalFormula('=COUNTIF(B1:B2, 1)', data), 0);
+    assertNum(evalFormula('=SUMIF(A1:A2, 2, B1:B2)', data), 0);
+  });
+
   it('evaluates conditional aggregation & stats functions (6)', () => {
     const data = {
       A1: 'East', B1: 100, C1: 'Open',

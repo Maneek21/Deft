@@ -243,6 +243,11 @@ function collectNumbers(args: EvalValue[], rt: EvalRuntime, strictDirect = true)
   return out;
 }
 
+// A deleted range is a scalar #REF!, distinct from an error inside a valid range.
+function isDeletedRange(value: EvalValue | undefined): boolean {
+  return value?.t === 'error' && value.e === '#REF!';
+}
+
 function asRange(v: EvalValue): EvalRange {
   if (v.t === 'range') return v;
   return { t: 'range', rows: 1, cols: 1, cells: [v], startRow: 0, startCol: 0 };
@@ -495,6 +500,7 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
   // ---- Conditional Aggregation (6) ----
   COUNTIF(args, rt) {
     if (args.length !== 2) return errVal('#VALUE!');
+    if (isDeletedRange(args[0])) return errVal('#REF!');
     const range = asRange(args[0]!);
     const crit = toScalar(args[1]!);
     const match = makeCriteriaMatcher(crit);
@@ -505,6 +511,7 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
   },
   SUMIF(args, rt) {
     if (args.length < 2 || args.length > 3) return errVal('#VALUE!');
+    if (isDeletedRange(args[0]) || isDeletedRange(args[2])) return errVal('#REF!');
     const critRange = asRange(args[0]!);
     const sumRange = args[2] ? asRange(args[2]) : critRange;
     const match = makeCriteriaMatcher(toScalar(args[1]!));
@@ -522,6 +529,7 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
   },
   AVERAGEIF(args, rt) {
     if (args.length < 2 || args.length > 3) return errVal('#VALUE!');
+    if (isDeletedRange(args[0]) || isDeletedRange(args[2])) return errVal('#REF!');
     const critRange = asRange(args[0]!);
     const avgRange = args[2] ? asRange(args[2]) : critRange;
     const match = makeCriteriaMatcher(toScalar(args[1]!));
@@ -543,6 +551,7 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     const pairs: Array<{ range: EvalRange; match: (c: EvalScalar) => boolean }> = [];
     const first = asRange(args[0]!);
     for (let i = 0; i < args.length; i += 2) {
+      if (isDeletedRange(args[i])) return errVal('#REF!');
       const r = asRange(args[i]!);
       if (r.rows !== first.rows || r.cols !== first.cols) return errVal('#VALUE!');
       pairs.push({ range: r, match: makeCriteriaMatcher(toScalar(args[i + 1]!)) });
@@ -557,9 +566,11 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
   },
   SUMIFS(args, rt) {
     if (args.length < 3 || args.length % 2 !== 1) return errVal('#VALUE!');
+    if (isDeletedRange(args[0])) return errVal('#REF!');
     const sumRange = asRange(args[0]!);
     const pairs: Array<{ range: EvalRange; match: (c: EvalScalar) => boolean }> = [];
     for (let i = 1; i < args.length; i += 2) {
+      if (isDeletedRange(args[i])) return errVal('#REF!');
       const r = asRange(args[i]!);
       if (r.rows !== sumRange.rows || r.cols !== sumRange.cols) return errVal('#VALUE!');
       pairs.push({ range: r, match: makeCriteriaMatcher(toScalar(args[i + 1]!)) });
