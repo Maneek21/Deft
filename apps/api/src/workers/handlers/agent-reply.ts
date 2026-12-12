@@ -26,13 +26,14 @@ import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
-import { resolveProjectTarget } from '../../lib/resolve-project-target.js';
+import { isNoProjectAnswer, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
   ensureModuleWriteIdempotencyKeys,
   formatDeftyApprovalReply,
   hasUnrequestedWikiPlaceholder,
   persistAgentReplyWithActions,
+  reconcileProposalTextBlocks,
   sanitizeAgentReplyActionMetadata,
   validateRegisteredProposalAction,
 } from '../../lib/agent-action-proposals.js';
@@ -771,6 +772,8 @@ export async function resolvePendingActionTargets(
 function buildTargetClarificationMessage(warnings: string[]) {
   const uniqueWarnings = [...new Set(warnings)].filter(Boolean);
   if (uniqueWarnings.length === 0) return '';
+  // No detail they could reply with would help.
+  if (uniqueWarnings.length === 1 && isNoProjectAnswer(uniqueWarnings[0]!)) return uniqueWarnings[0]!;
   return [
     'I need one clarification before I can create the approval card.',
     ...uniqueWarnings.map((warning) => `- ${warning}`),
@@ -1228,6 +1231,46 @@ export function extractPostMessageAction(content: string, sourceMessageId: strin
 
 function hasApprovalQueuedClaim(text: string): boolean {
   return /\b(?:queued|ready|prepared|drafted|set up).{0,80}\b(?:approval|approve|card)\b/i.test(toPlainText(text));
+}
+
+const OTHER_WORK = /\b(?:channel|message|post|remind\w*|wiki|page|note|document|sheet|record|contact|event|meeting|calendar|status|which\s+(?:task|review))\b/i;
+
+/** Defty's AI words its own questions, so this goes by what they are about, not by set phrases. */
+function asksAboutNewTask(question: string, onlyTaskDrafted: boolean): boolean {
+  const project = /\bprojects?\b/i.test(question);
+  const task = /\btasks?\b/i.test(question);
+  if (project && task) return true;
+  if (OTHER_WORK.test(question)) return false;
+  return project || task || (onlyTaskDrafted && question.includes('?'));
+}
+
+/** The run looked things up at most, and its whole reply is a short question about a project. */
+function onlyAskedForProject(result: { text: string; executedActions: Array<{ action?: unknown }> }): boolean {
+  const text = toPlainText(result.text).trim();
+  return text.endsWith('?') && text.length <= 300 && /\bprojects?\b/i.test(text) && result.executedActions.every((action) =>
+    /^(?:(?:list|get|read|search|find)_\w+|recall|wiki_(?:read|search))$/.test(String(action.action)));
+}
+
+/**
+ * A question about the new task itself is pointless while the asker has no
+ * project for it: they are told that instead. Anything else Defty was about to
+ * say stays as it is, also a question about another part of the same request.
+ */
+async function orNoProjectForTask(
+  question: string,
+  orgId: string,
+  userId: string,
+  request: string,
+  draft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null,
+): Promise<string> {
+  // A file import makes its own projects, and says what is wrong with the file.
+  if (draft?.metrics?.model?.startsWith('deterministic:')) return question;
+  const drafted = draft?.pendingActions ?? [];
+  const wantsTask = drafted.length
+    ? drafted.some((action) => action.action === 'create_task')
+    : hasExplicitCreateTaskIntent(request);
+  const onlyTaskDrafted = drafted.length > 0 && drafted.every((action) => action.action === 'create_task');
+  return (wantsTask && asksAboutNewTask(question, onlyTaskDrafted) ? await noProjectForTask(orgId, userId) : null) ?? question;
 }
 
 function buildWriteIntentClarification(content: string, replyText: string): string {
@@ -2336,11 +2379,21 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     if (fallbackPostMessage) {
       console.warn('[agent-reply] Added deterministic post_message fallback for explicit message prompt');
     }
-    const targetClarificationMessage = buildTargetClarificationMessage(pendingActionTargetWarnings);
+    // Other notes on a request for nothing but tasks don't matter while there is no project.
+    const noProjectWarning = rawPendingActions.every((action: any) => action.action === 'create_task')
+      ? pendingActionTargetWarnings.find(isNoProjectAnswer) : undefined;
+    const targetClarificationMessage = buildTargetClarificationMessage(noProjectWarning ? [noProjectWarning] : pendingActionTargetWarnings);
     // M7 consult O-F3: a request whose edit already went in asks for no clarification.
-    const writeIntentClarificationMessage = !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !wantsDiscussionTask && !triggerEdits?.lines.length
-      ? (compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text))
-      : '';
+    let writeIntentClarificationMessage = '';
+    if (!providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !triggerEdits?.lines.length
+      && (!wantsDiscussionTask || onlyAskedForProject(result))) {
+      const question = wantsDiscussionTask ? result.text
+        : compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text);
+      const answer = await orNoProjectForTask(question, orgId, userId,
+        wantsDiscussionTask ? cleanContent : pendingDraft?.request_text ?? promptContent, compiledActionDraft);
+      // A task from a discussion keeps its own reply, apart from this one answer.
+      if (!wantsDiscussionTask || isNoProjectAnswer(answer)) writeIntentClarificationMessage = answer;
+    }
     const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
       ? normalizeApprovalSurfaceCopy([
         `I drafted ${fallbackReferentialStatusUpdates.length} task status update${fallbackReferentialStatusUpdates.length === 1 ? '' : 's'} for approval:`,
@@ -2372,6 +2425,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           targetClarificationMessage || null,
         ].filter(Boolean).join('\n\n')
         : writeIntentClarificationMessage || result.text;
+    const noProjectAnswer = pendingActions.length === 0 && isNoProjectAnswer(replyText);
     // M7 consult O-F3: what this request's edits already did, after the failure text (no document named).
     const replyWithEdits = triggerEdits?.lines.length ? [replyText, ...triggerEdits.lines].filter(Boolean).join('\n\n') : replyText;
     // When a read was held to the readers and left something out, the reply
@@ -2389,7 +2443,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const replyMetadata = {
       is_agent_reply: true,
       reply_to_message_id: messageId,
-      defty_pending: !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
+      // The no-project answer asks nothing, so the next message is not an answer to it.
+      defty_pending: !noProjectAnswer && !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
         ? {
           kind: 'action_draft' as const, request_message_id: requestMessageId,
           request_text: pendingDraft?.request_text ?? cleanContent,
@@ -2398,7 +2453,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             room_context: (pendingDraft?.draft as any)?.room_context ?? roomContextPack },
           question: agentReplyContent, created_at: new Date().toISOString(),
         } : undefined,
-      agent_blocks: result.assistantBlocks ?? undefined,
+      agent_blocks: (noProjectAnswer
+        ? reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks
+        : result.assistantBlocks) ?? undefined,
       model: result.model,
       tokens_in: result.tokensIn,
       tokens_out: result.tokensOut,

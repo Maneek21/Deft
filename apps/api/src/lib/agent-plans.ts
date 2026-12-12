@@ -31,6 +31,7 @@ import { runAgentQuery } from './agent-runner.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
 import { WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { documentToolCallForStorage, editDocumentInputForStorage, omittedText, storableRef, type OmittedText } from './document-audience.js';
+import { noProjectForNewTask } from './mcp-tools/employee-project-access.js';
 import { isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
 import type { TrustLevel } from './agent-approval.js';
@@ -1264,6 +1265,16 @@ async function executePlanUnlocked(
         // resolved as the creator now (I2, fix round 2), else the step can't run.
         if (!priorDecision && documentStepTextUnavailable(step.tool, step.params, resolvedParams, planStepIds)) {
           throw new PlanApprovalBoundaryError(PLAN_DOCUMENT_TEXT_ERROR);
+        }
+        // Nobody is asked to approve a task that has no project to go to, and
+        // trying the step again cannot help. A step with an action row of its
+        // own was already reviewed or run: its outcome stands.
+        if (step.tool === 'create_task') {
+          const [ownAction] = await db.select({ id: agentActions.id }).from(agentActions)
+            .where(and(eq(agentActions.org_id, orgId), eq(agentActions.plan_id, planId), eq(agentActions.plan_step_id, step.id)))
+            .limit(1);
+          const noProject = ownAction ? null : await noProjectForNewTask(orgId, userId, plan.agent_employee_id);
+          if (noProject) throw new PlanApprovalBoundaryError(noProject);
         }
         const execResult = priorDecision && priorDecision.key === null
           // Still pending (checked above): keep waiting on that row.

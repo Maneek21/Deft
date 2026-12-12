@@ -239,9 +239,9 @@ for (const [when, seconds] of AFTER_EXPIRY) {
     // The statement expires, and the control plane cannot be reached.
     serve = null;
     nowMs = (baseline.expires_at + seconds) * 1000;
-    fetchCalls = 0;
     const status = await getSeatStatus(orgId);
     assert.deepEqual([status.growth_frozen, status.frozen_reason], [true, 'expired'], `${when}: growth is frozen`);
+    fetchCalls = 0; // the look asked too; count only what the refusals ask
     assert.equal(await wouldAdmitOneMore(), false, `${when}: the eleventh person would not be admitted`);
 
     const attempts = await threeAttempts(when);

@@ -6,7 +6,7 @@ import { getApprovalTier, mandatoryApprovalTier } from './agent-approval.js';
 import { isDatabaseError } from './defty-reply-guard.js';
 import { db } from './db.js';
 import { getOrgAIConfig } from './org-ai-config.js';
-import { resolveProjectTarget } from './resolve-project-target.js';
+import { isNoProjectAnswer, resolveProjectTarget } from './resolve-project-target.js';
 import { buildUntrustedWorkspaceContext } from './agent-untrusted-context.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { projectVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
@@ -179,6 +179,8 @@ export function reconcilePersistedProposalContent(content: string, actionNames: 
     if (index >= 0) remaining.splice(index, 1);
     else if (!omitted.includes(node.tool)) omitted.push(node.tool);
   }
+  // That answer already says why the task was not prepared, and no other target would help.
+  if (actionNames.length === 0 && existingActionNames.length === 0 && omitted.every(action => action === 'create_task') && isNoProjectAnswer(content)) return content;
   const warnings = Array.isArray(metadata.proposal_preparation_warnings)
     ? metadata.proposal_preparation_warnings.filter((value: unknown): value is string => typeof value === 'string') : [];
   if (omitted.length === 0 && warnings.length === 0 && existingActionNames.length === 0 && (!graph || (remaining.length === 0 && graph.length === actionNames.length && graph.every((node: unknown) => isRecord(node) && typeof node.tool === 'string')))) return content;

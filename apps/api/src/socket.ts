@@ -847,6 +847,25 @@ export function getUserStatus(orgId: string, userId: string): 'online' | 'idle' 
   return idleUsers.get(orgId)?.has(userId) ? 'idle' : 'online';
 }
 
+/**
+ * Requests that must be handled in the order a page sent them: the joins and
+ * leaves of one room, and starting, joining and leaving calls. Everything
+ * else, call signalling included, waits only for its own access check.
+ */
+function orderedRequests(event: unknown[]): string | null {
+  const [name, target] = event;
+  if (name === 'huddle:create' || name === 'huddle:join' || name === 'huddle:leave') return 'huddle';
+  if ((name === 'space:join' || name === 'space:leave') && validRoomId(target)) return `space:${target}`;
+  return null;
+}
+
+function validRoomId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128;
+}
+
+/** More ordered requests than this waiting on one connection is not a page at work. */
+const MAX_WAITING_ORDERED_REQUESTS = 200;
+
 type SocketSetupDependencies = {
   verifyAccess?: typeof verifyWebAccess;
   requireMembership?: typeof requireActiveOrgMembership;
@@ -914,15 +933,42 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       };
     });
     socket.once('disconnect', () => settleInitialization(false));
+    // Every packet has its own access check, and the checks run side by side,
+    // so a later one can end first. Ordered requests then wait for the ones
+    // sent before them, or an old "leave" could undo a newer "join".
+    const lastOrdered = new Map<string, Promise<void>>();
+    let waitingOrdered = 0;
+    // Joins whose access is still being looked up, by room. A leave takes them
+    // back, so a page that has moved on does not end up in the room.
+    const joining = new Set<{ room: string }>();
     socket.use(async (event, next) => {
       dependencies.onPacketIngress?.(String(event[0] ?? ''));
       const packetGeneration = captureRealtimeAccessGeneration();
+      const order = orderedRequests(event);
+      const earlier = order ? lastOrdered.get(order) : undefined;
+      let done = () => {};
+      if (order) {
+        if (waitingOrdered + joining.size >= MAX_WAITING_ORDERED_REQUESTS) {
+          socket.disconnect(true);
+          next(new Error('Too many requests; reconnect'));
+          return;
+        }
+        waitingOrdered += 1;
+        const handled = new Promise<void>((resolve) => { done = resolve; });
+        lastOrdered.set(order, handled);
+        void handled.then(() => {
+          waitingOrdered -= 1;
+          if (lastOrdered.get(order) === handled) lastOrdered.delete(order);
+        });
+      }
       try {
         if (!await initializationReady || !socket.connected) {
           next(new Error('Socket initialization failed'));
           return;
         }
+        // Not in turn: a check that fails ends the connection at once.
         await verifyAccess(socket.handshake.auth.token);
+        await earlier;
         if (!socket.connected || !isRealtimeAccessGenerationCurrent(packetGeneration)) {
           socket.disconnect(true);
           next(new Error('Workspace access changed; reconnect'));
@@ -933,6 +979,8 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         settleInitialization(false);
         socket.disconnect(true);
         next(new Error('Session unavailable; reconnect'));
+      } finally {
+        done();
       }
     });
     const user = (socket as any).user as SocketUser;
@@ -1033,19 +1081,41 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
     // (users.name); typing events use it instead of a client-supplied name.
     let authenticatedUserName: string | null = null;
 
-    // Space rooms
-    socket.on('space:join', async (spaceId: string) => {
-      if (typeof spaceId !== 'string' || spaceId.length === 0 || spaceId.length > 128) return;
-      const authorizationGeneration = captureRealtimeAccessGeneration();
-      const access = await getSpaceAccess(spaceId, user).catch(() => undefined);
-      if (!access || !isRealtimeAccessGenerationCurrent(authorizationGeneration)) return;
+    const takeBackJoins = (room: string) => {
+      let found = false;
+      for (const request of joining) if (request.room === room) found = joining.delete(request);
+      return found;
+    };
+
+    // Space rooms. `answer` tells the page that its join has been handled, so
+    // it can read what it missed without leaving a gap.
+    const joinSpace = async (spaceId: string) => {
+      const request = { room: `space:${spaceId}` };
+      joining.add(request);
+      let access: Awaited<ReturnType<typeof getSpaceAccess>> | undefined;
+      let authorizationGeneration: number;
+      do {
+        // Access changed somewhere during the lookup: look again.
+        authorizationGeneration = captureRealtimeAccessGeneration();
+        try {
+          access = await getSpaceAccess(spaceId, user);
+        } catch {
+          // As with a failed packet check: the page connects and joins again,
+          // rather than staying outside the room without knowing it.
+          if (joining.delete(request)) socket.disconnect(true);
+          return;
+        }
+      } while (access && joining.has(request) && !isRealtimeAccessGenerationCurrent(authorizationGeneration));
+      if (!access) joining.delete(request);
+      if (!access || !joining.has(request)) return;
       authenticatedUserName = access.user_name;
       try {
         await socket.join(`space:${spaceId}`);
       } catch {
+        joining.delete(request);
         return;
       }
-      if (!isRealtimeAccessGenerationCurrent(authorizationGeneration)) {
+      if (!joining.delete(request) || !isRealtimeAccessGenerationCurrent(authorizationGeneration)) {
         try {
           await socket.leave(`space:${spaceId}`);
         } catch {}
@@ -1061,9 +1131,15 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         created_by: room.created_by,
         participants,
       });
+    };
+    socket.on('space:join', async (spaceId: unknown, answer?: unknown) => {
+      if (validRoomId(spaceId)) await joinSpace(spaceId);
+      if (typeof answer === 'function') answer();
     });
 
-    socket.on('space:leave', (spaceId: string) => {
+    socket.on('space:leave', (spaceId: unknown) => {
+      if (!validRoomId(spaceId)) return;
+      takeBackJoins(`space:${spaceId}`);
       socket.leave(`space:${spaceId}`);
     });
 
@@ -1153,6 +1229,8 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         emitHuddleError('huddle:create', 'INTERNAL_ERROR', 'Unable to start huddle');
         return;
       }
+      // Gone meanwhile: the disconnect below has already run, so nothing would take them out of the call.
+      if (!socket.connected) return;
       if (!isRealtimeAccessGenerationCurrent(authorizationGeneration)) {
         emitHuddleError('huddle:create', 'FORBIDDEN', 'Workspace access changed; retry the request');
         return;
@@ -1293,10 +1371,15 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         return;
       }
       const authorizationGeneration = captureRealtimeAccessGeneration();
+      const request = { room: `huddle:${data.huddle_id}` };
+      joining.add(request);
       let access: Awaited<ReturnType<typeof getHuddleSpaceAccess>>;
       try {
         access = await getSpaceAccess(room.space_id, user);
+        // Left again or gone meanwhile. From here to the end of the join nothing else can come in between.
+        if (!joining.delete(request) || !socket.connected) return;
       } catch (error) {
+        if (!joining.delete(request)) return;
         console.error('Failed to authorize huddle join:');
         emitHuddleError('huddle:join', 'INTERNAL_ERROR', 'Unable to join huddle');
         return;
@@ -1397,12 +1480,14 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         return;
       }
       const data = parsed.data;
+      const takenBack = takeBackJoins(`huddle:${data.huddle_id}`);
       const existingRoom = huddle.getRoom(data.huddle_id);
       if (!existingRoom || existingRoom.org_id !== user.org_id) {
         emitHuddleError('huddle:leave', 'ROOM_NOT_FOUND', 'Huddle not found');
         return;
       }
       if (!huddle.isParticipant(data.huddle_id, user.id, socket.id)) {
+        if (takenBack) return;
         emitHuddleError('huddle:leave', 'NOT_PARTICIPANT', 'You are not an active participant in this huddle');
         return;
       }
