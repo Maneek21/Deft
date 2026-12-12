@@ -271,6 +271,59 @@ test('a notice about a task comment shows the comment as it reads, not its marku
   assert.equal(htmlToText(mention?.body ?? ''), '@alice see <div>');
 });
 
+test('editing a message refreshes the notices made for it, and only those', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const edit = async (message: string, content: string) => {
+    const response = await call(ids.bob, 'PATCH', `/api/messages/${message}`, { content });
+    assert.equal(response.status, 200, response.text);
+  };
+  const aliceSees = async (message: string) => {
+    const seen = (await notices(message)).find((notice) => notice.to === ids.alice);
+    assert.equal(seen?.item, seen?.body, 'the needs-you item and the notice agree');
+    return seen?.body;
+  };
+  const count = async () => Number((await client!.query('SELECT count(*) FROM notifications WHERE org_id=$1', [orgId])).rows[0].count);
+
+  const room = await post(ids.bob, S.room, '<p>Lunch at noon</p>');
+  const other = await post(ids.bob, S.room, '<p>Untouched words</p>');
+  const root = await post(ids.alice, S.room, '<p>Where is lunch?</p>');
+  const reply = await post(ids.bob, S.room, '<p>At the cafe</p>', root);
+  const mention = await post(ids.bob, S.room, `<@${ids.alice}|alice> bring the old plan`);
+  const told = await count();
+
+  await edit(room, '<p>Lunch at &lt;one&gt;</p>');
+  assert.equal(await aliceSees(room), 'Lunch at <one>');
+  await edit(reply, '<p>At the bakery</p>');
+  assert.equal(await aliceSees(reply), 'At the bakery');
+  // As the edit box saves an ordinary mention.
+  await edit(mention, `<p>&lt;@${ids.alice}|alice&gt; bring the new plan</p>`);
+  assert.equal(await aliceSees(mention), '@alice bring the new plan');
+  assert.equal(await aliceSees(other), 'Untouched words');
+
+  // Untagged by an edit: Alice keeps what she was sent, and never gets the new words.
+  await edit(mention, '<p>CANARY-UNTAGGED for someone else</p>');
+  assert.equal(await aliceSees(mention), '@alice bring the new plan');
+
+  // The thread's one item has moved on to a later reply: editing the first leaves the item alone.
+  const later = await post(ids.bob, S.room, '<p>Or the park</p>', root);
+  await edit(reply, '<p>At the new bakery</p>');
+  const item = await client!.query(`SELECT body FROM attention_items WHERE org_id=$1 AND user_id=$2 AND metadata->>'message_id'=$3`, [orgId, ids.alice, later]);
+  assert.equal(htmlToText(item.rows[0]?.body ?? ''), 'Or the park');
+  const first = await client!.query(`SELECT body FROM notifications WHERE org_id=$1 AND user_id=$2 AND metadata->>'message_id'=$3`, [orgId, ids.alice, reply]);
+  assert.equal(htmlToText(first.rows[0]?.body ?? ''), 'At the new bakery');
+  assert.equal(await count(), told + 1, 'an edit tells nobody again');
+
+  // Someone who has left the room gets none of the new words.
+  await client!.query('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [S.room, ids.alice]);
+  try {
+    await edit(room, '<p>CANARY-LEFT</p>');
+    const kept = await client!.query(`SELECT body FROM notifications WHERE org_id=$1 AND user_id=$2 AND metadata->>'message_id'=$3`, [orgId, ids.alice, room]);
+    assert.equal(htmlToText(kept.rows[0]?.body ?? ''), 'Lunch at <one>');
+  } finally {
+    await client!.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), S.room, ids.alice]);
+  }
+});
+
 test('link previews are not stored or announced for a message deleted while they were fetched', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const sent: Array<[string, string]> = [];

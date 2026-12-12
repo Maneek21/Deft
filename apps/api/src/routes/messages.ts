@@ -22,6 +22,7 @@ import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } f
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
 import { storedMessagePreview } from '../lib/preview-cut.js';
+import { plainMentionMarkers, refreshMessageNoticeText } from '../lib/message-notice-edit.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
@@ -883,11 +884,15 @@ messageRoutes.patch('/:id', async (c) => {
     edited_at: existing.edited_at || existing.created_at,
   });
 
+  const mentionedUserIds = await resolveMentionedUserIds(plainMentionMarkers(content), user.org_id);
   const updated = await db.transaction(async tx => {
     const [row] = await tx.update(messages).set({ content, edited_at: new Date() })
       .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id))).returning();
     await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
       { kind: 'message', id: messageId }, content);
+    await refreshMessageNoticeText(tx, {
+      id: messageId, orgId: user.org_id, spaceId: existing.space_id, parentId: existing.parent_id, content, mentionedUserIds,
+    });
     return row;
   });
 
