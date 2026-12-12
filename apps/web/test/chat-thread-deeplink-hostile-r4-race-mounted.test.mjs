@@ -10,7 +10,7 @@ const { build } = require('esbuild');
 const { chromium } = require('playwright');
 
 // The real chat page with the REAL ThreadPanel. The panel owns the address:
-// opening writes `&thread=` (router.replace) and closing removes it. Only the
+// opening writes `&thread=` and closing removes it. Only the
 // channel is a stand-in, with a reply button that opens a thread the way the
 // channel does (setThreadMessage, no navigation of its own). Made-up people.
 const CHANNEL = `import React from 'react';
@@ -120,14 +120,9 @@ async function closed(page) {
 
 let bundlePromise, browserPromise;
 after(async()=>{if(browserPromise) await (await browserPromise).close();});
-// Skipped in #772 (same-tick-success cases only): a thread read that succeeds in the same tick as a move to an
-// address with no thread opens that thread, and the thread panel's open effect then writes its thread over the
-// newer address. Master does the same (the panel always writes `/chat?space=S&thread=M` on open). Fixing it means
-// changing how the panel writes the address, which is a separate follow-up; thread-panel.tsx is not changed here.
-const SAME_TICK_RACE = /same-tick(-| \w+ )success/;
 function mounted(name, run) {
   for (const [width, height] of [[1280, 800], [390, 844]]) {
-    (SAME_TICK_RACE.test(name) ? test.skip : test)(`${name} (${width}x${height})`, async () => {
+    test(`${name} (${width}x${height})`, async () => {
       bundlePromise ??= bundle();
       const js = await bundlePromise;
       browserPromise ??= chromium.launch({headless:true,

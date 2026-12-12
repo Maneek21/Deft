@@ -478,6 +478,7 @@ jobs:
           src/lib/document-suggestion-preview-mounted.test.ts
           src/lib/docs-ui-polish2-mounted.test.ts
           src/lib/space-chat-header-hostile-mounted.test.ts
+          src/lib/chat-header-narrow-pane-mounted.test.ts
           src/lib/chat-levels-blind-mounted.test.ts
           src/lib/docs-ui-polish3-mounted.test.ts
           src/lib/inbox-chat-names-mounted.test.ts

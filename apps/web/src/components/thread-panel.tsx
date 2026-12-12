@@ -1,6 +1,6 @@
 'use client';
 import { NativeMentionMarkdown } from './native-mention-markdown';
-import { isThreadlessChannelMessageDestination, navigateMessageLink } from './message-link-navigation';
+import { isThreadlessChannelMessageDestination, navigateMessageLink, threadParamId } from './message-link-navigation';
 import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './defty-working-indicator';
 import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blocks';
 import { NativeMentionContent } from '@/components/native-mention-content';
@@ -341,8 +341,19 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
   // can strip a valid deep link before the thread has hydrated.
   useEffect(() => {
     const nextUrl = `/chat?space=${spaceId}&thread=${messageId}`;
-    if (typeof window !== 'undefined' && `${window.location.pathname}${window.location.search}` === nextUrl) return;
-    router.replace(nextUrl);
+    const { pathname, search, href } = window.location;
+    if (pathname !== '/chat' || pathname + search === nextUrl) return;
+
+    // Let a simultaneous navigation commit before syncing the panel. For a
+    // link already naming this thread, tidy the current entry in place so a
+    // queued router navigation can never land after the user has left.
+    const linkedThread = threadParamId(new URLSearchParams(search).get('thread'));
+    const frame = window.requestAnimationFrame(() => {
+      if (window.location.href !== href) return;
+      if (linkedThread === messageId) window.history.replaceState(null, '', nextUrl);
+      else router.replace(nextUrl);
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [messageId, router, spaceId]);
 
   const scrollToBottom = useCallback(() => {
