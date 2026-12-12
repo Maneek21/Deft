@@ -1491,6 +1491,8 @@ jobs:
           grep -q 'src/server.ts' processes.txt
           grep -q 'next' processes.txt
           awk 'NR > 1 && $2 != 1000 { print "not running as node: " $0; failed = 1 } END { exit failed }' processes.txt
+          expected_release="$(node -p "require('./package.json').version")"
+          test "$(curl --fail --silent http://127.0.0.1:3001/health | jq -r .release)" = "$expected_release"
           docker exec -u node deft-browser-app sh -c '
             set -e
             test "$(cat uploads/clips/older-upload)" = kept
