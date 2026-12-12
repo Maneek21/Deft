@@ -568,7 +568,13 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   assertNotPaused('web push');
   if (!webPushConfigured()) throw new Error('Web Push is not configured');
   const [row] = await db
-    .select({ delivery: attentionDeliveries, item: attentionItems, preferences: users.notification_preferences, statusText: users.status_text })
+    .select({
+      delivery: attentionDeliveries,
+      item: attentionItems,
+      preferences: users.notification_preferences,
+      statusText: users.status_text,
+      statusExpiresAt: users.status_expires_at,
+    })
     .from(attentionDeliveries)
     .innerJoin(attentionItems, eq(attentionItems.id, attentionDeliveries.attention_item_id))
     .innerJoin(users, eq(users.id, attentionDeliveries.user_id))
@@ -590,7 +596,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
     return { skipped: true, reason: 'preference' };
   }
   // Do Not Disturb when the alert would leave holds it; the Inbox item stays (do-not-disturb.ts).
-  if (row.item.priority !== 'critical' && isDoNotDisturb(row.statusText)) {
+  if (row.item.priority !== 'critical' && isDoNotDisturb(row.statusText, row.statusExpiresAt)) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'do_not_disturb' };
   }

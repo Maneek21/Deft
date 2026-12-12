@@ -122,6 +122,7 @@ export async function explainNotificationPolicy(
     .select({
       notification_preferences: users.notification_preferences,
       status_text: users.status_text,
+      status_expires_at: users.status_expires_at,
     })
     .from(users)
     .where(eq(users.id, values.user_id))
@@ -131,7 +132,7 @@ export async function explainNotificationPolicy(
     return { allowed: false, reason: 'recipient_not_found', channel: inferredChannel ?? null };
   }
 
-  if (options.respectDnd && isDoNotDisturb(recipient.status_text)) {
+  if (options.respectDnd && isDoNotDisturb(recipient.status_text, recipient.status_expires_at)) {
     return { allowed: false, reason: 'do_not_disturb', channel: inferredChannel ?? null };
   }
 
@@ -245,6 +246,7 @@ export async function createNotificationsIfAllowed(
       id: users.id,
       notification_preferences: users.notification_preferences,
       status_text: users.status_text,
+      status_expires_at: users.status_expires_at,
       is_muted: spaceMembers.is_muted,
       notification_level: spaceMembers.notification_level,
     })
@@ -270,7 +272,7 @@ export async function createNotificationsIfAllowed(
     if (hidesTask.has(value)) return [];
     const recipient = recipientById.get(value.user_id);
     if (!recipient) return [];
-    if (options.respectDnd && isDoNotDisturb(recipient.status_text)) return [];
+    if (options.respectDnd && isDoNotDisturb(recipient.status_text, recipient.status_expires_at)) return [];
     if (inferredChannel && !options.bypassUserPreferences) {
       const preferences = normalizePreferences(recipient.notification_preferences);
       if (preferences.channels[inferredChannel] === false) return [];
