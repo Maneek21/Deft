@@ -212,6 +212,90 @@ test('a key that works again is no longer shown as refused', skip, async () => {
   assert.deepEqual((await settings()).refused_keys, []);
 });
 
+test('a refusal whose body breaks off still keeps everything saved before it', skip, async () => {
+  await put({ api_keys: { openai: KEY } });
+  const before = await stored();
+  aiKeyCheckDeps.fetch = (async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"error":'));
+      controller.error(new TypeError('terminated'));
+    },
+  }), { status: 401 })) as typeof fetch;
+  const res = await put({ api_keys: { openai: OTHER_KEY }, ai_models: { reason: { provider: 'openai', model: 'gpt-5.6-sol' } } });
+  assert.deepEqual([res.status, res.body.error, res.body.code], [400, OPENAI_REFUSED, 'AI_KEY_REFUSED']);
+  assert.deepEqual(await stored(), before);
+});
+
+/** Each Defty call to the model, answered by what `answer` returns for the key it carries and the request it sends. */
+function modelAnswers(answer: (key: string, request: any, address: string) => Response | Promise<Response>) {
+  mock.method(globalThis, 'fetch', async (address: unknown, init?: RequestInit) => {
+    if (String(address).includes('/embeddings')) return Response.json({ data: [{ embedding: Array(1536).fill(0) }] });
+    const key = String((init?.headers as Record<string, string> | undefined)?.Authorization ?? '').replace(/^Bearer /, '');
+    let request: any = {};
+    try { request = JSON.parse(typeof init?.body === 'string' ? init.body : '{}'); } catch { request = {}; }
+    return answer(key, request, String(address));
+  });
+}
+const answerWith = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+function within<T>(promise: Promise<T>, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([promise, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`${what} did not happen`)), 15_000); })])
+    .finally(() => clearTimeout(timer));
+}
+
+test('a late answer for a replaced key leaves the refusal of the key that replaced it', skip, async () => {
+  await put({ api_keys: { openai: KEY } });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let oldKeyAsked!: () => void;
+  const oldKeyWaiting = new Promise<void>((resolve) => { oldKeyAsked = resolve; });
+  modelAnswers(async (key, _request, address) => {
+    if (key === OTHER_KEY) return answerWith(401, REFUSAL);
+    // Only Defty's own call with the first key is held, so its run has already picked that key.
+    if (!address.endsWith('/responses')) return answerWith(200, HELLO);
+    oldKeyAsked();
+    await released;
+    return answerWith(200, HELLO);
+  });
+  const late = askDefty('@Defty hello');
+  await within(oldKeyWaiting, 'the first reply asking the model');
+  assert.equal((await put({ api_keys: { openai: OTHER_KEY } })).status, 200);
+  assert.equal(await askDefty('@Defty hello'), REFUSED_REPLY);
+  assert.deepEqual((await settings()).refused_keys, ['openai']);
+  release();
+  assert.match(await within(late, 'the first reply'), /Hello\. How can I help\?/);
+  // The mark is taken off after the reply is stored, without waiting for it.
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  assert.deepEqual((await settings()).refused_keys, ['openai'], 'the newer key is still shown as refused');
+});
+
+test('a refusal after a change was drafted keeps the draft and says what to do about the key', skip, async () => {
+  await put({ api_keys: { openai: KEY } });
+  const projectId = randomUUID();
+  const projectName = `Made-up launch ${projectId.slice(0, 6)}`;
+  const title = 'Order the new badges';
+  await client.query('INSERT INTO projects(id,org_id,name,prefix,lead_id,task_counter) VALUES($1,$2,$3,$4,null,0)', [projectId, orgId, projectName, 'MKL']);
+  modelAnswers((_key, request) => {
+    const items: any[] = Array.isArray(request.input) ? request.input : [];
+    if (items.some((item) => item?.type === 'function_call_output')) return answerWith(401, REFUSAL);
+    if (Array.isArray(request.tools) && request.tools.some((tool: any) => tool?.name === 'create_task')) {
+      return answerWith(200, { status: 'completed', output: [{ type: 'function_call', name: 'create_task', call_id: `call-${projectId}`,
+        arguments: JSON.stringify({ title, project_name: projectName }) }], usage: { input_tokens: 1, output_tokens: 1 } });
+    }
+    return answerWith(200, HELLO);
+  });
+  const reply = await askDefty(`@Defty create a task "${title}" in ${projectName}`);
+  assert.ok(reply.includes(`Drafted for approval: create "${title}" in ${projectName}.`), reply);
+  assert.ok(reply.includes(REFUSED_REPLY), reply);
+  assert.equal(reply.split(REFUSED_REPLY).length, 2, 'the refusal is said once');
+  assert.equal(reply.split('Drafted for approval').length, 2, 'the draft is described once');
+  const { rows } = await client.query('SELECT id, metadata FROM messages WHERE org_id=$1 AND content=$2', [orgId, reply]);
+  assert.equal(rows.length, 1);
+  assert.deepEqual((rows[0].metadata.pending_actions ?? []).map((action: { action: string }) => action.action), ['create_task'], 'one card');
+  const drafted = await client.query("SELECT params->>'title' AS title FROM agent_actions WHERE org_id=$1 AND message_id=$2", [orgId, rows[0].id]);
+  assert.deepEqual(drafted.rows.map((row) => row.title), [title], 'one drafted task, not two');
+});
+
 test('other failures, and a key that came with the install, keep the general reply', skip, async () => {
   await put({ api_keys: { openai: KEY } });
   for (const status of [429, 500]) {
