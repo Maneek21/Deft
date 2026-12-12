@@ -371,6 +371,8 @@ for (const status of [401, 200] as const) {
     assert.doesNotMatch(reply, /Drafted for approval/);
     assert.equal(reply.split(REFUSED_REPLY).length - 1, status === 401 ? 1 : 0);
     assert.equal(reply.split('Settings, AI').length - 1, status === 401 ? 1 : 0);
+    const textBlocks = (metadata.agent_blocks ?? []).filter((block: { type: string }) => block.type === 'text');
+    if (textBlocks.length) assert.equal(textBlocks.map((block: { text: string }) => block.text).join(''), reply);
     assert.deepEqual(metadata.pending_actions ?? [], []);
     assert.deepEqual(drafted, []);
     if (status === 401) assert.equal(metadata.defty_pending, undefined);

@@ -2316,7 +2316,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
     let pendingActions = validatedPendingActions.map(normalizePendingApprovalTier);
     const pendingActionTargetWarnings = [...proposalValidationWarnings, ...resolvedPendingActions.warnings];
-    if (pendingActions.length > MAX_INLINE_APPROVAL_ACTIONS) {
+    const inlineLimitExceeded = pendingActions.length > MAX_INLINE_APPROVAL_ACTIONS;
+    if (inlineLimitExceeded) {
       pendingActionTargetWarnings.push(
         `That request produced ${pendingActions.length} separate write actions. Ask me for the top ${MAX_INLINE_APPROVAL_ACTIONS}, or ask for a plan first so we can review it safely.`,
       );
@@ -2437,6 +2438,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         parentId: threadParentId,
         metadata: replyMetadata,
         pendingActions,
+        inlineLimitExceeded,
         resolvePendingMessageId: pendingClarification?.messageId,
         replyGuard,
         beforeCommit: async (tx) => {
