@@ -4,7 +4,7 @@ export type AgentMentionIdentity = {
   slug: string;
 };
 import { stripNativeMentionAtoms } from '@deft/shared';
-import { BROADCAST_HANDLES } from './mentions.js';
+import { BROADCAST_HANDLES, isLeadingSignLabel } from './mentions.js';
 
 export type PlainAgentMentionResolution = {
   content: string;
@@ -105,7 +105,7 @@ export function normalizePlainAgentMentions(
   const ambiguousAliases = new Set<string>();
   const normalized = segments.map((segment, index) => {
     if (index % 2 === 1 || stripNativeMentionAtoms(segment) === '') return segment;
-    return segment.replace(/(?<![a-z0-9_])@([a-z0-9_-]+)/gi, (match, token: string) => {
+    return segment.replace(/(?<![a-z0-9_])@([a-z0-9_-]+)/gi, (match, token: string, offset: number) => {
       const owners = ownersByAlias.get(token.toLowerCase());
       if (!owners) return match;
       if (owners.size !== 1) {
@@ -114,7 +114,11 @@ export function normalizePlainAgentMentions(
       }
       const agent = agentByUserId.get(Array.from(owners)[0]!)!;
       resolvedUserIds.add(agent.userId);
-      return `<@${agent.userId}|${agent.name}>`;
+      // Keep the exact handle as the label if the display name would look
+      // like an empty marker. The recipient is already known here.
+      const label = agent.name.startsWith('>') && !isLeadingSignLabel(agent.name, segment, offset + match.length)
+        ? token : agent.name;
+      return `<@${agent.userId}|${label}>`;
     });
   }).join('');
 

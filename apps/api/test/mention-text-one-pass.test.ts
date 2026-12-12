@@ -120,7 +120,8 @@ function scanWork(read: (text: string) => unknown, text: string) {
 }
 
 test('four times the text takes at most eight times the scan work', () => withNativeMentions(false, () => {
-  const pieces = ['Hello @Sam, see <@sam-1|Sam Lee> ', '<@sam-1|', '<@', '<', '<span ', '<span "', '<span>', '<span data-mention-uuid="', "<span data-mention-uuid='a' ",
+  const pieces = ['Hello @Sam, see <@sam-1|Sam Lee> ', '<@sam-1|', '<@sam-1|>', '<@p|> count> 5 ', '<@q|>Wen (QA)> 2pm ',
+    '<@', '<', '<span ', '<span "', '<span>', '<span data-mention-uuid="', "<span data-mention-uuid='a' ",
     '<span data-mention-uuid=x>', '<span data-deft-ref-kind ', '<span data-deft-ref-kind>', '</span>', '[[deft:person:', '[[deft:person:a]', '@casey ', '@'];
   for (const piece of pieces) {
     for (const read of [parseMentions, mentionChipIds, normalize]) {
@@ -143,6 +144,31 @@ test('four times the text takes at most eight times the scan work', () => withNa
 }));
 
 for (const enabled of [false, true]) {
+  for (const [name, suffix] of [
+    ['>Tala', ' 2pm'], ['>Tala', '👋'], ['>Wen (QA)', ' please review'], ['> Pat', ' 2pm'],
+  ] as const) {
+    test(`direct and typed mentions of ${name} before "${suffix}" (native mentions ${enabled})`, () => withNativeMentions(enabled, () => {
+      const agent = { userId: 'q2', name, slug: 'reviewer' };
+      const result = normalizePlainAgentMentions(`Ask @reviewer${suffix}`, [agent]);
+      assert.deepEqual(result.resolvedUserIds, ['q2']);
+      assert.equal(result.content, `Ask <@q2|${name}>${suffix}`);
+      assert.deepEqual({
+        direct: parseMentions(`Ask <@q2|${name}>${suffix}`).userIds,
+        alias: parseMentions(result.content).userIds,
+      }, { direct: ['q2'], alias: ['q2'] });
+    }));
+  }
+
+  test(`an exact alias keeps its recipient even when the label looks like a comparison or tag (native mentions ${enabled})`, () => withNativeMentions(enabled, () => {
+    for (const name of ['> count', '>Tala', '> A -', '>Lee <QA>']) {
+      const agent = { userId: 'q2', name, slug: 'reviewer' };
+      const result = normalizePlainAgentMentions('Ask @reviewer 5 questions', [agent]);
+      assert.deepEqual(result.resolvedUserIds, ['q2']);
+      assert.equal(result.content, 'Ask <@q2|reviewer> 5 questions', name);
+      assert.deepEqual(parseMentions(result.content).userIds, ['q2'], name);
+    }
+  }));
+
   test(`leading ">" labels keep their recipients (native mentions ${enabled})`, () => withNativeMentions(enabled, () => {
     const rio = { userId: 'q2', name: '>Rio <3', slug: 'rio' };
     const { content } = normalizePlainAgentMentions('Could @rio review?', [rio]);
@@ -157,6 +183,7 @@ for (const enabled of [false, true]) {
     for (const text of [
       '<@p1|> total > 5 today', 'Hi <@p1|> A -> B', 'Hi <@p1|>\n> Please reply',
       '<@q1|> count > 5', '<@p1|> total>5', '<@p1|> count> 5', '<@p1|> A=>B', '<@p1|> <em>later</em>',
+      '<@p1|>total>5', '<@p1|>count> 5', '<@p1|> A>B',
     ]) {
       assert.deepEqual(parseMentions(text).userIds, [], text);
       assert.deepEqual(parseMentions(text + '<@q2|>Rio <3>').userIds, ['q2'], text);

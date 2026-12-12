@@ -5,6 +5,20 @@
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
 import { BROADCAST_HANDLES, mentionChipIds, parseBroadcast } from './broadcast-text.js';
 
+/**
+ * Legacy labels have no escaping. "<@p|> Pat>" can mean a name or an empty
+ * marker followed by " Pat>". Prefer the name when it has a tight close on
+ * the same line, without crossing a tag, another marker, or an arrow.
+ * Treat "A>B" and "count> 5" as comparisons. A time like "2pm" and emoji
+ * can follow a name. An exact typed alias can avoid this ambiguity entirely.
+ */
+export function isLeadingSignLabel(label: string, text: string, after: number): boolean {
+  if (/<(?!3)|[>\r\n]/.test(label.slice(1)) || /[\s=-]$/.test(label)) return false;
+  const comparison = /[\p{L}\p{M}]|[ \t]*[+-]?\p{N}+(?![\p{L}\p{M}\p{N}])/uy;
+  comparison.lastIndex = after;
+  return !comparison.test(text);
+}
+
 export function parseMentions(content: string): { userIds: string[]; here: boolean; all: boolean } {
   const userIds = new Set<string>();
   try {
@@ -16,11 +30,6 @@ export function parseMentions(content: string): { userIds: string[]; here: boole
   let all = false;
 
   const mentionRegex = /<@([^|<>]{1,256})\|/g;
-  // Legacy labels have no escaping. "<@p|> Pat>" could also be an empty
-  // marker followed by " Pat>". Match only a literal ">" or name words
-  // with an optional heart. Require a tight close and a text boundary,
-  // excluding numeric comparisons such as "count> 5".
-  const leadingSignTail = /(?: ?[\p{L}\p{M}\p{N}]+(?:[ ._'’-][\p{L}\p{M}\p{N}]+)*(?: <3)?)?>(?=$|[\s<\p{P}])(?![ \t]*[+-]?\p{N})/uy;
   let match;
   while ((match = mentionRegex.exec(content)) !== null) {
     const labelStart = mentionRegex.lastIndex;
@@ -28,9 +37,10 @@ export function parseMentions(content: string): { userIds: string[]; here: boole
     if (end < 0) break;
     mentionRegex.lastIndex = end + 1;
     if (end === labelStart) {
-      leadingSignTail.lastIndex = end + 1;
-      if (!leadingSignTail.test(content)) continue;
-      mentionRegex.lastIndex = leadingSignTail.lastIndex;
+      const close = content.indexOf('>', end + 1);
+      if (close < 0) break;
+      if (!isLeadingSignLabel(content.slice(labelStart, close), content, close + 1)) continue;
+      mentionRegex.lastIndex = close + 1;
     }
     userIds.add(match[1]!);
   }
