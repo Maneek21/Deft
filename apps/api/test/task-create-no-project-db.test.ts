@@ -142,10 +142,13 @@ async function deftyChat(): Promise<string> {
   return dmId;
 }
 
+let lastReply: any;
+
 /** What Defty posts in a direct chat with the owner, with its AI answering as given. */
 async function deftyAnswer(content: string, ai: { text?: string; pendingActions?: unknown[]; draft?: unknown }, dmId?: string): Promise<string> {
   dmId ??= await deftyChat();
   const messageId = randomUUID();
+  const text = ai.text ?? 'Which project should I put it in?';
   await client.query(`INSERT INTO messages (id,org_id,space_id,user_id,content) VALUES ($1,$2,$3,$4,$5)`, [messageId, orgId, dmId, ownerId, content]);
   await handleAgentReply(
     { id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId, spaceId: dmId, messageId, userId: ownerId, content } },
@@ -153,26 +156,30 @@ async function deftyAnswer(content: string, ai: { text?: string; pendingActions?
       io: null,
       compileDraft: async () => (ai.draft ?? null) as any,
       runQuery: async () => ({
-        text: ai.text ?? 'Which project should I put it in?', pendingActions: ai.pendingActions ?? [], executedActions: [], assistantBlocks: [],
+        text, pendingActions: ai.pendingActions ?? [], executedActions: [], assistantBlocks: [{ type: 'text', text }],
         citations: [], model: 'test-model', tokensIn: 1, tokensOut: 1, withheld: false,
         metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 1 },
       }) as any,
     },
   );
-  const { rows } = await client.query(`SELECT content FROM messages WHERE space_id = $1 AND metadata->>'reply_to_message_id' = $2`, [dmId, messageId]);
+  const { rows } = await client.query(`SELECT content, metadata FROM messages WHERE space_id = $1 AND metadata->>'reply_to_message_id' = $2`, [dmId, messageId]);
   assert.equal(rows.length, 1);
+  lastReply = rows[0].metadata;
   return String(rows[0].content);
 }
 
-const draft = (parts: { pendingActions?: Array<{ action: string; params: unknown }>; clarification?: string }) => ({
+/** As the real one drafts: a question leaves `actions` and the graph empty, and keeps what it has so far in `pendingActions`. */
+const draft = (parts: { actions?: Array<{ action: string; params: unknown }>; pendingActions?: Array<{ action: string; params: unknown }>; clarification?: string }) => ({
   actions: [], ...parts,
-  graph: { summary: '', actions: (parts.pendingActions ?? []).map(({ action, params }) => ({ tool: action, params })) }, metrics: { duration_ms: 0, tokens_in: 0, tokens_out: 0, model: 'test-model' },
+  graph: { summary: '', actions: (parts.actions ?? []).map(({ action, params }) => ({ tool: action, params })) }, metrics: { duration_ms: 0, tokens_in: 0, tokens_out: 0, model: 'test-model' },
 });
 
 test('asked for a task, Defty answers with that message and does not ask which project', skip, async () => {
   const request = 'Create a task to order the new badges';
   const task = { action: 'create_task', params: { title: 'Order the new badges' } };
-  assert.equal(await deftyAnswer(request, { pendingActions: [task] }), NO_PROJECT, 'a drafted task');
+  assert.equal(await deftyAnswer(request, { pendingActions: [task], text: 'I drafted the task for approval.' }), NO_PROJECT, 'a drafted task');
+  assert.deepEqual(lastReply.agent_blocks.map((block: any) => block.text), [NO_PROJECT], 'the stored reply says the same throughout');
+  assert.equal(await deftyAnswer(request, { draft: draft({ actions: [task] }) }), NO_PROJECT, 'a task its AI drafted in full');
   assert.equal(await deftyAnswer(request, {}), NO_PROJECT, 'no draft at all');
   assert.equal(await deftyAnswer(request, {
     draft: draft({ pendingActions: [task], clarification: 'Which project should this task belong to?' }),
@@ -180,15 +187,24 @@ test('asked for a task, Defty answers with that message and does not ask which p
   assert.equal(await count('agent_actions'), 0);
 });
 
-test('after that answer, Defty still answers other messages in the chat', skip, async () => {
+test('after that answer no question is open: the next message is answered on its own', skip, async () => {
   const dmId = await deftyChat();
   const task = { action: 'create_task', params: { title: 'Order the new badges' } };
   assert.equal(await deftyAnswer('Create a task to order the new badges', { pendingActions: [task] }, dmId), NO_PROJECT);
-  assert.equal(await deftyAnswer('Who is in this workspace?', { text: 'Two people and one agent.', draft: draft({}) }, dmId), 'Two people and one agent.');
+  assert.equal(lastReply.defty_pending, undefined);
+  const people = 'Two people and one agent.';
+  assert.equal(await deftyAnswer('Who is in this workspace?', { text: people, draft: draft({ actions: [task] }) }, dmId), people);
+});
 
-  assert.equal(await deftyAnswer('Create a task to order the new badges', { pendingActions: [task] }, dmId), NO_PROJECT);
+test('a request for more than the task still gets its other question, and can be dropped', skip, async () => {
+  const dmId = await deftyChat();
+  const task = { action: 'create_task', params: { title: 'Order the new badges' } };
+  const post = { action: 'post_message', params: { content: 'New badges are coming' } };
+  const which = 'Which channel, #team-ops or #team-web?';
+  assert.equal(await deftyAnswer('Create a task to order the new badges and post an update to the team channel',
+    { draft: draft({ pendingActions: [task, post], clarification: which }) }, dmId), which);
   const understood = 'Understood. I will not queue or execute that change.';
-  assert.equal(await deftyAnswer('Never mind, do not create any tasks', { draft: draft({ pendingActions: [task], clarification: understood }) }, dmId), understood);
+  assert.equal(await deftyAnswer('Never mind, do not create any tasks', { draft: draft({ pendingActions: [task, post], clarification: understood }) }, dmId), understood);
 });
 
 test('a question that is not about the task is asked as it is', skip, async () => {

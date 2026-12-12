@@ -33,6 +33,7 @@ import {
   formatDeftyApprovalReply,
   hasUnrequestedWikiPlaceholder,
   persistAgentReplyWithActions,
+  reconcileProposalTextBlocks,
   sanitizeAgentReplyActionMetadata,
   validateRegisteredProposalAction,
 } from '../../lib/agent-action-proposals.js';
@@ -1235,7 +1236,8 @@ function hasApprovalQueuedClaim(text: string): boolean {
 /**
  * A question about a new task (which project, which title) is pointless while
  * the asker has no project for it: they are told that instead. Anything else
- * Defty was about to say stays as it is.
+ * Defty was about to say stays as it is, also a question about another part of
+ * the same request.
  */
 async function orNoProjectForTask(
   question: string,
@@ -1246,7 +1248,9 @@ async function orNoProjectForTask(
 ): Promise<string> {
   const namesProject = /\bproject\b/i.test(question);
   const aboutNewTask = draft?.pendingActions?.length
-    ? draft.pendingActions.some((action) => action.action === 'create_task') && (namesProject || question.includes('?'))
+    ? namesProject
+      ? draft.pendingActions.some((action) => action.action === 'create_task')
+      : question.includes('?') && draft.pendingActions.every((action) => action.action === 'create_task')
     : namesProject && hasExplicitCreateTaskIntent(request);
   return (aboutNewTask ? await noProjectForTask(orgId, userId) : null) ?? question;
 }
@@ -2394,6 +2398,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           targetClarificationMessage || null,
         ].filter(Boolean).join('\n\n')
         : writeIntentClarificationMessage || result.text;
+    const noProjectAnswer = pendingActions.length === 0 && isNoProjectAnswer(replyText);
     // M7 consult O-F3: what this request's edits already did, after the failure text (no document named).
     const replyWithEdits = triggerEdits?.lines.length ? [replyText, ...triggerEdits.lines].filter(Boolean).join('\n\n') : replyText;
     // When a read was held to the readers and left something out, the reply
@@ -2411,7 +2416,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const replyMetadata = {
       is_agent_reply: true,
       reply_to_message_id: messageId,
-      defty_pending: !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
+      // The no-project answer asks nothing, so the next message is not an answer to it.
+      defty_pending: !noProjectAnswer && !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
         ? {
           kind: 'action_draft' as const, request_message_id: requestMessageId,
           request_text: pendingDraft?.request_text ?? cleanContent,
@@ -2420,7 +2426,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             room_context: (pendingDraft?.draft as any)?.room_context ?? roomContextPack },
           question: agentReplyContent, created_at: new Date().toISOString(),
         } : undefined,
-      agent_blocks: result.assistantBlocks ?? undefined,
+      agent_blocks: (noProjectAnswer
+        ? reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks
+        : result.assistantBlocks) ?? undefined,
       model: result.model,
       tokens_in: result.tokensIn,
       tokens_out: result.tokensOut,
