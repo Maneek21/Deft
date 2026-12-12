@@ -24,6 +24,7 @@ import type { ResolvedReasonProvider } from './org-ai-config.js';
 import { anthropicClientAddress, requireAiProviderAddress } from './ai-provider-address.js';
 import { anthropicCallFields, modelForCall } from './anthropic-model.js';
 import { assertNotPaused } from './paused-start.js';
+import { AiProviderError } from './ai-provider-error.js';
 
 export type AgentMessageResult = {
   content: Anthropic.ContentBlock[];
@@ -225,7 +226,7 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<ProviderAge
 
   if (!res.ok) {
     const t = await res.text().catch(() => '');
-    throw new Error(`${p.resolved.provider} API error (${res.status}): ${t.slice(0, 500)}`);
+    throw new AiProviderError(p.resolved.provider, res.status, `${p.resolved.provider} API error (${res.status}): ${t.slice(0, 500)}`);
   }
 
   const data = await res.json();
@@ -273,7 +274,7 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
 
   if (!res.ok) {
     const t = await res.text().catch(() => '');
-    throw new Error(`openai responses API error (${res.status}): ${t.slice(0, 500)}`);
+    throw new AiProviderError('openai', res.status, `openai responses API error (${res.status}): ${t.slice(0, 500)}`);
   }
 
   const data = await res.json();

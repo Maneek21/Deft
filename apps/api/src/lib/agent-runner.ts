@@ -13,7 +13,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { db } from './db.js';
 import { orgs, agentMemory, users, wikiPages } from '@deft/db/schema';
 import { eq, and, or, desc, sql } from 'drizzle-orm';
-import { resolveReasonProvider, getOrgAIConfig } from './org-ai-config.js';
+import { resolveReasonProvider, getOrgAIConfig, type KeyedAiProvider } from './org-ai-config.js';
 import { createAgentMessage } from './agent-llm.js';
 import { modelForCall } from './anthropic-model.js';
 import { llm } from './llm.js';
@@ -40,6 +40,8 @@ import { CREATE_DOCUMENT_ACTION, DOCUMENT_EDIT_ACTION, WRITE_SHEET_CELLS_ACTION,
 import { COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, commentToolInputForStorage } from './document-comments.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction, type ApprovalTier, type TrustLevel } from './agent-approval.js';
 import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
+import { aiKeyCheckDeps, aiKeyRefusedReply, noteRefusedWorkspaceKey } from './ai-key-check.js';
+import { isAiKeyRefusal } from './ai-provider-error.js';
 import { emitTaskAgentProgress } from '../socket.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
 import {
@@ -400,6 +402,8 @@ export async function runAgentQuery(params: {
   documents?: { shown: DocumentRef[]; withheld: WithheldRef[] };
   /** M7 consult O-F3: the provider failed mid-run, so the text is the failure notice, not the model's account of what it did. */
   providerFailed?: boolean;
+  /** The provider refused the workspace's own key: nothing can work until someone replaces it, and the text says so. */
+  aiKeyRefused?: true;
   /**
    * #642: the text is a fixed shared-conversation refusal, not the model's
    * account of what it did. Review C1 (#642 merge): the batch's other calls
@@ -713,6 +717,7 @@ export async function runAgentQuery(params: {
   });
   let finalText = '';
   let providerFailed = false;
+  let aiKeyRefused = false;
   let intermediateText = ''; // Text from iterations with tool calls (preamble — usually discarded)
   // Phase 2 — capture metadata from the final API response so agent-reply
   // can populate metadata.agent_blocks / model / tokens_* parity with
@@ -777,9 +782,14 @@ export async function runAgentQuery(params: {
       // A no-tools caller owns its fallback, so the failure reaches it.
       if (noTools) throw err;
       providerFailed = true;
-      finalText = 'I could not complete this lookup because the AI provider did not return a usable response. Please retry. This failure does not mean the requested records are missing.';
+      aiKeyRefused = isAiKeyRefusal(reasonProvider.provider, err)
+        && await noteRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.workspaceKey);
+      finalText = aiKeyRefused ? aiKeyRefusedReply(reasonProvider.provider as KeyedAiProvider) : 'I could not complete this lookup because the AI provider did not return a usable response. Please retry. This failure does not mean the requested records are missing.';
       break;
     }
+
+    // A key that answers again is no longer shown as refused in Settings, AI.
+    if (iterations === 1) void aiKeyCheckDeps.clearRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.workspaceKey).catch(() => undefined);
 
     if (response.usage) {
       const cacheRead = response.usage.cache_read ?? 0;
@@ -1251,6 +1261,7 @@ export async function runAgentQuery(params: {
     ...(shownDocuments.size > 0 || withheldDocuments.length > 0
       ? { documents: { shown: [...shownDocuments.values()], withheld: withheldDocuments } } : {}),
     ...(providerFailed ? { providerFailed: true } : {}),
+    ...(aiKeyRefused ? { aiKeyRefused: true as const } : {}),
     ...(sharedRefusalReply ? { sharedConversationRefused: true as const } : {}),
     pendingActions,
     executedActions,

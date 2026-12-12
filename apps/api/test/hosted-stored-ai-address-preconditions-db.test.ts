@@ -39,6 +39,10 @@ import { getOrgAIConfig, resolveReasonProvider } from '../src/lib/org-ai-config.
 import { STANDARD_AI_PROVIDER_ADDRESSES } from '../src/lib/ai-provider-address.js';
 import { handleEmbedContent } from '../src/workers/handlers/embed-content.js';
 import { orgRoutes } from '../src/routes/org.js';
+import { aiKeyCheckDeps } from '../src/lib/ai-key-check.js';
+
+// Saving a key asks its provider first; here a stand-in accepts every key.
+aiKeyCheckDeps.fetch = async () => new Response('{}');
 
 const orgId = `stored-ai-${randomUUID()}`;
 const ownerId = randomUUID();

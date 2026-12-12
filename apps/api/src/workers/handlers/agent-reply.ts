@@ -2032,7 +2032,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
               else abort.signal.addEventListener('abort', rejectAborted, { once: true });
             }),
           ]),
-          (queryResult) => !(followed && queryResult.text.trim() === 'NO_REPLY') && shouldAttemptActionCompiler({
+          (queryResult) => !queryResult.aiKeyRefused && !(followed && queryResult.text.trim() === 'NO_REPLY') && shouldAttemptActionCompiler({
             attempted: actionCompilerRecoveryAttempted,
             readOnlyRequest,
             wantsDiscussionTask,
@@ -2170,7 +2170,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       ...result.executedActions,
       ...(triggerEdits?.pending ?? []),
     ]);
-    const providerUnavailable = result.model === 'agent-unconfigured';
+    const providerUnavailable = result.model === 'agent-unconfigured' || result.aiKeyRefused === true;
     const allowDeterministicFallbacks = !providerUnavailable && result.pendingActions.length === 0 && !runnerSettledWrite;
     if (fallbackProjectName === null && allowDeterministicFallbacks && !wantsDiscussionTask) {
       fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId, audience);
@@ -2316,7 +2316,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
     let pendingActions = validatedPendingActions.map(normalizePendingApprovalTier);
     const pendingActionTargetWarnings = [...proposalValidationWarnings, ...resolvedPendingActions.warnings];
-    if (pendingActions.length > MAX_INLINE_APPROVAL_ACTIONS) {
+    const inlineLimitExceeded = pendingActions.length > MAX_INLINE_APPROVAL_ACTIONS;
+    if (inlineLimitExceeded) {
       pendingActionTargetWarnings.push(
         `That request produced ${pendingActions.length} separate write actions. Ask me for the top ${MAX_INLINE_APPROVAL_ACTIONS}, or ask for a plan first so we can review it safely.`,
       );
@@ -2364,14 +2365,15 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (compiledActions && compiledActionDraft?.summary
       ? normalizeApprovalSurfaceCopy(compiledActionDraft.summary)
       : normalizeApprovalSurfaceCopy(result.text));
-    const replyText = targetClarificationMessage && pendingActions.length === 0
+    const primaryReply = targetClarificationMessage && pendingActions.length === 0
       ? targetClarificationMessage
       : pendingActions.length > 0
-        ? [
-          approvalReplyText,
-          targetClarificationMessage || null,
-        ].filter(Boolean).join('\n\n')
+        ? [approvalReplyText, targetClarificationMessage].filter(Boolean).join('\n\n')
         : writeIntentClarificationMessage || result.text;
+    // Keep the refusal even when the approval limit turns all drafts into a clarification.
+    const replyText = result.aiKeyRefused && !primaryReply.includes(result.text)
+      ? [primaryReply, result.text].join('\n\n')
+      : primaryReply;
     // M7 consult O-F3: what this request's edits already did, after the failure text (no document named).
     const replyWithEdits = triggerEdits?.lines.length ? [replyText, ...triggerEdits.lines].filter(Boolean).join('\n\n') : replyText;
     // When a read was held to the readers and left something out, the reply
@@ -2436,6 +2438,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         parentId: threadParentId,
         metadata: replyMetadata,
         pendingActions,
+        inlineLimitExceeded,
         resolvePendingMessageId: pendingClarification?.messageId,
         replyGuard,
         beforeCommit: async (tx) => {

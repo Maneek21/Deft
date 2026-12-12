@@ -86,6 +86,7 @@ type PersistReplyWithActionsParams = {
   resolvePendingMessageId?: string;
   metadata: Record<string, any>;
   pendingActions: ProposedAgentAction[];
+  inlineLimitExceeded?: boolean;
   /** Runs first inside the reply transaction. Returning a row means this
    * reply already exists: nothing is inserted and that row is returned. */
   replyGuard?: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<typeof messages.$inferSelect | null>;
@@ -191,7 +192,7 @@ export function reconcilePersistedProposalContent(content: string, actionNames: 
 }
 
 /** Keep the generated message's rendered text surfaces in agreement. */
-export function reconcileProposalTextBlocks(metadata: Record<string, any>, content: string, previousContent: string): Record<string, any> {
+export function reconcileProposalTextBlocks(metadata: Record<string, any>, content: string, previousContent?: string): Record<string, any> {
   if (content === previousContent || !Array.isArray(metadata.agent_blocks)) return metadata;
   let replaced = false;
   return { ...metadata, agent_blocks: metadata.agent_blocks.map((block: unknown) => {
@@ -466,8 +467,11 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
         ...messageMetadata,
         pending_actions: inlineActions.length > 0 ? inlineActions : undefined,
       };
-      const finalContent = duplicateOnly ? messageContent : reconcilePersistedProposalContent(messageContent, linkedActions.map(action => action.action), [...rejectedModuleActions, ...rejectedOtherActions], messageMetadata, duplicateActions.map(action => action.action));
-      const coherentMetadata = reconcileProposalTextBlocks(finalMetadata, finalContent, params.content);
+      // The handler already replaced the model reply with a clarification and any
+      // refusal guidance. There are no proposal outcomes to summarize in this case.
+      const limitClarification = params.inlineLimitExceeded && params.pendingActions.length === 0;
+      const finalContent = duplicateOnly || limitClarification ? messageContent : reconcilePersistedProposalContent(messageContent, linkedActions.map(action => action.action), [...rejectedModuleActions, ...rejectedOtherActions], messageMetadata, duplicateActions.map(action => action.action));
+      const coherentMetadata = reconcileProposalTextBlocks(finalMetadata, finalContent, limitClarification ? undefined : params.content);
       await tx.update(messages).set({ content: finalContent, metadata: coherentMetadata as never }).where(eq(messages.id, agentMessage.id));
       await resolvePendingClarifications(agentMessage.id);
       await params.beforeCommit?.(tx);

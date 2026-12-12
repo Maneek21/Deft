@@ -36,12 +36,18 @@ import { DEFAULT_ANTHROPIC_REASON_MODEL } from './anthropic-model.js';
 export type LLMProvider = 'anthropic' | 'openai' | 'openrouter' | 'ollama';
 export type LLMTask = 'classify' | 'summarize' | 'reason' | 'extract';
 
+/** The providers that take a key. */
+export type KeyedAiProvider = Exclude<LLMProvider, 'ollama'>;
+export const KEYED_AI_PROVIDERS: readonly KeyedAiProvider[] = ['anthropic', 'openai', 'openrouter'];
+
 export type { ModelRoute } from '@deft/shared';
 
 export type OrgAIConfigStored = {
   api_keys?: Partial<Record<LLMProvider, string>>; // values are encrypted
   ai_models?: Partial<Record<LLMTask, ModelRoute>>;
   ollama_url?: string;
+  /** Stored key ID and refusal ID, separated by a colon. Older notices have only the key ID. */
+  refused_keys?: Partial<Record<KeyedAiProvider, string>>;
 };
 
 export type OrgAIConfigRuntime = {
@@ -56,9 +62,30 @@ export type OrgAIConfigMasked = {
   ollama_url: string | null;
   /** True when the env has a usable fallback for that provider. */
   env_fallback: Record<LLMProvider, boolean>;
+  /** Providers that refused the stored key when Defty last used it. */
+  refused_keys: KeyedAiProvider[];
 };
 
 const PROVIDERS: readonly LLMProvider[] = ['anthropic', 'openai', 'openrouter', 'ollama'];
+
+/**
+ * Names one stored key without using the key: the random number that
+ * encryption.ts draws for each value it encrypts, which starts that value. A
+ * key saved again, even the same one, gets another.
+ */
+export function storedKeyId(encrypted: string): string {
+  return encrypted.split(':', 1)[0]!;
+}
+
+export type WorkspaceKeySnapshot = { id: string; refusal?: string };
+
+function workspaceKeySnapshot(stored: OrgAIConfigStored, provider: KeyedAiProvider): WorkspaceKeySnapshot | undefined {
+  const encrypted = stored.api_keys?.[provider];
+  if (!encrypted) return;
+  const id = storedKeyId(encrypted);
+  const refusal = stored.refused_keys?.[provider];
+  return { id, refusal: typeof refusal === 'string' && refusal.split(':', 1)[0] === id ? refusal : undefined };
+}
 
 function safeDecrypt(value: string | undefined | null): string | null {
   if (!value) return null;
@@ -160,6 +187,8 @@ const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 export type ResolvedReasonProvider = {
   provider: LLMProvider;
   model: string;
+  /** The save and notice seen when this run selected a workspace setting. */
+  workspaceKey?: WorkspaceKeySnapshot;
   /** Plain (decrypted) key. Empty string when none configured — callers must gate on truthiness. */
   apiKey: string;
   /** Set for openai/openrouter/ollama; undefined for anthropic (SDK default host). */
@@ -282,8 +311,14 @@ export function selectReasonProvider(input: ReasonProviderSelectionInput): Reaso
  * Used by the provider-agnostic agent loop (agent-llm.ts).
  */
 export async function resolveReasonProvider(orgId: string | null | undefined): Promise<ResolvedReasonProvider> {
-  const cfg = orgId ? await getOrgAIConfig(orgId).catch(() => null) : null;
-  return resolveReasonProviderFromConfig(cfg);
+  const stored = orgId ? await readStored(orgId).catch(() => null) : null;
+  const cfg = stored && decodeOrgAIConfig(stored);
+  const resolved = resolveReasonProviderFromConfig(cfg);
+  const { provider } = resolved;
+  if (stored && provider !== 'ollama' && cfg?.api_keys?.[provider]) {
+    resolved.workspaceKey = workspaceKeySnapshot(stored, provider);
+  }
+  return resolved;
 }
 
 /** No I/O: private destination admission supplies its locked configuration. */
@@ -418,6 +453,7 @@ export async function getOrgAIConfigMasked(orgId: string): Promise<OrgAIConfigMa
       ollama: aiProviderAddress('ollama').allowed
         && Boolean(stored.ollama_url?.trim() || process.env.OLLAMA_URL?.trim()),
     },
+    refused_keys: KEYED_AI_PROVIDERS.filter((provider) => workspaceKeySnapshot(stored, provider)?.refusal),
   };
 }
 

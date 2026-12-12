@@ -25,6 +25,8 @@ export default function SetupAIPage() {
   const [reveal, setReveal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  // The key was saved, but its provider could not be asked about it yet.
+  const [savedNotice, setSavedNotice] = useState('');
   const [bootstrapped, setBootstrapped] = useState(false);
   const [hasEnvFallback, setHasEnvFallback] = useState(false);
   // Hosted Deft refuses Ollama (a server address), so it is not offered there.
@@ -72,9 +74,12 @@ export default function SetupAIPage() {
     try {
       const body = active.isUrl ? { ollama_url: value.trim() } : { api_keys: { [tab]: value.trim() } };
       const r = await api.put('/api/org/ai-config', body);
-      if (!r.ok) {
-        const j = await r.json().catch(() => ({}));
-        throw new Error(j.error || 'Save failed');
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'Save failed');
+      if (typeof j.key_notice === 'string' && j.key_notice) {
+        setValue('');
+        setSavedNotice(j.key_notice);
+        return;
       }
       router.push('/dashboard');
     } catch (e: any) {
@@ -118,10 +123,10 @@ export default function SetupAIPage() {
             </div>
             <div className="flex flex-col gap-1.5">
               <h1 className="text-[1.25rem] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>
-                {hasEnvFallback ? 'AI is already on' : 'Choose your AI provider'}
+                {savedNotice ? 'Key saved' : hasEnvFallback ? 'AI is already on' : 'Choose your AI provider'}
               </h1>
-              <p className="text-[0.875rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-                {hasEnvFallback
+              <p role={savedNotice ? 'status' : undefined} className="text-[0.875rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
+                {savedNotice ? savedNotice : hasEnvFallback
                   ? 'This Deft instance has a shared AI key configured at the server level, so the agent and AI features will work out of the box. You can still add a per-workspace key from Settings to override it.'
                   : hosted
                     ? 'Add a workspace-owned Anthropic, OpenAI or OpenRouter key. The core workspace keeps working without one.'
@@ -130,7 +135,7 @@ export default function SetupAIPage() {
             </div>
           </div>
 
-          {hasEnvFallback ? (
+          {hasEnvFallback || savedNotice ? (
             <div className="flex justify-end mt-2">
               <button
                 onClick={() => router.push('/dashboard')}
@@ -172,6 +177,7 @@ export default function SetupAIPage() {
 
               {err && (
                 <div
+                  role="alert"
                   className="px-3 py-2 text-[0.8125rem] rounded-md"
                   style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}
                 >
@@ -232,7 +238,7 @@ export default function SetupAIPage() {
                   className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold disabled:opacity-50"
                   style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}
                 >
-                  {saving ? 'Saving…' : <>Save and continue <ArrowRight size={14} /></>}
+                  {saving ? (active.isUrl ? 'Saving…' : 'Checking the key…') : <>Save and continue <ArrowRight size={14} /></>}
                 </button>
               </div>
 
