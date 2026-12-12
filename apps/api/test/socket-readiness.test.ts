@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { setupSocket, type SocketUser } from '../src/socket.js';
+import { bumpRealtimeAccessGeneration, setupSocket, type SocketUser } from '../src/socket.js';
 
 const { io: connect } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
 const user: SocketUser = {
@@ -202,4 +202,88 @@ test('disconnect during per-packet verification prevents space join dispatch', a
     packetVerification.resolve();
     await run.close();
   }
+});
+
+/** A connected client whose channel checks are answered by `check`, in order. */
+async function joiningClient(check: (attempt: number) => Promise<unknown>) {
+  const server = createServer();
+  let checks = 0;
+  const sockets = setupSocket(server, {
+    verifyAccess: async () => user as any,
+    requireMembership: async () => ({ role: 'member' }) as any,
+    getSpaceAccess: async () => check(++checks) as any,
+    recordLastSeen: () => {},
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const client = connect(`http://127.0.0.1:${(server.address() as { port: number }).port}`, {
+    auth: { token: 'test-token' }, transports: ['websocket'], reconnection: false,
+  });
+  await once(client, 'connect');
+  const inRoom = () => (sockets.sockets.adapter.rooms.get('space:room')?.size ?? 0) === 1;
+  return {
+    client, inRoom, checks: () => checks,
+    joined: async (ms = 5_000) => {
+      const deadline = Date.now() + ms;
+      while (!inRoom() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+      return inRoom();
+    },
+    close: async () => {
+      client.close();
+      await new Promise<void>((resolve) => sockets.close(() => resolve()));
+    },
+  };
+}
+const roomAccess = { space_id: 'room', space_name: 'Room', user_name: 'Ready user' };
+const someoneElseLeaves = () => bumpRealtimeAccessGeneration({
+  orgId: 'another-org', spaceId: 'another-room', userId: 'someone-else', reason: 'space_membership_revoked',
+});
+
+test('opening a channel while someone else loses access somewhere still joins it', async () => {
+  const run = await joiningClient(async (attempt) => {
+    if (attempt === 1) someoneElseLeaves();
+    return roomAccess;
+  });
+  try {
+    run.client.emit('space:join', 'room');
+    assert.equal(await run.joined(), true);
+    assert.equal(run.checks(), 2, 'access is checked again after the change, never assumed');
+  } finally { await run.close(); }
+});
+
+test('a channel check that fails once is tried again', async () => {
+  const run = await joiningClient(async (attempt) => {
+    if (attempt === 1) throw new Error('database unavailable');
+    return roomAccess;
+  });
+  try {
+    run.client.emit('space:join', 'room');
+    assert.equal(await run.joined(), true);
+  } finally { await run.close(); }
+});
+
+test('a refused channel is not joined or asked again, also when access ends during the check', async () => {
+  for (const check of [
+    async () => undefined,
+    async (attempt: number) => { if (attempt > 1) return undefined; someoneElseLeaves(); return roomAccess; },
+  ]) {
+    const run = await joiningClient(check);
+    try {
+      run.client.emit('space:join', 'room');
+      assert.equal(await run.joined(700), false);
+      assert.ok(run.checks() <= 2);
+    } finally { await run.close(); }
+  }
+});
+
+test('a channel left while its check is being tried again is not joined', async () => {
+  const run = await joiningClient(async (attempt) => {
+    if (attempt === 1) throw new Error('database unavailable');
+    return roomAccess;
+  });
+  try {
+    run.client.emit('space:join', 'room');
+    while (run.checks() === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    run.client.emit('space:leave', 'room');
+    assert.equal(await run.joined(1_000), false);
+  } finally { await run.close(); }
 });
