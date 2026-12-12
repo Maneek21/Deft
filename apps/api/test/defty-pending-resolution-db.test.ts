@@ -53,6 +53,14 @@ test('proposal creation resolves every clarification for its original request an
       created_at: new Date(time).toISOString(), draft: { actions: [{ action: 'create_task', params: { title: 'Write rollback script' } }] } } };
     await client!.query('INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id,created_at,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8)', [id, orgId, spaceId, agentId, question, originalId, new Date(time), metadata]);
   }
+  // The answer follows the second question within the very same millisecond.
+  const answerId = randomUUID();
+  await client!.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id,created_at)
+    SELECT $1,org_id,space_id,$2,'Sam',parent_id,created_at + interval '800 microseconds'
+    FROM messages WHERE org_id=$3 AND id=$4`, [answerId, ownerId, orgId, secondQuestionId]);
+  const answer = { orgId, spaceId, threadParentId: requestId, triggerMessageId: answerId,
+    requesterId: ownerId, agentUserId: agentId };
+  assert.equal((await loadPendingDeftyDraft(answer))?.messageId, secondQuestionId);
   const saved = await persistAgentReplyWithActions({
     orgId, spaceId, userId: ownerId, agentUserId: agentId, parentId: requestId,
     content: 'Drafted for approval.', metadata: {}, resolvePendingMessageId: secondQuestionId,
@@ -65,7 +73,7 @@ test('proposal creation resolves every clarification for its original request an
   }
   assert.equal(rows.find(row => row.id === unrelatedQuestionId)?.metadata.defty_pending_resolved_at, undefined);
   const loaded = await loadPendingDeftyDraft({ orgId, spaceId, threadParentId: requestId,
-    triggerMessageId: randomUUID(), requesterId: ownerId, agentUserId: agentId, triggerCreatedAt: new Date(now + 1000) });
+    triggerMessageId: saved.message.id, requesterId: ownerId, agentUserId: agentId });
   assert.equal(loaded, null, 'a subsequent thanks must not reload the older clarification');
 });
 
@@ -89,7 +97,7 @@ test('a reply that produces no proposal retires every clarification for its requ
     assert.ok(rows.find(row => row.id === id)?.metadata.defty_pending_resolved_at, `${id} remains active after the request was cancelled`);
   }
   const loaded = await loadPendingDeftyDraft({ orgId, spaceId, threadParentId: requestId,
-    triggerMessageId: randomUUID(), requesterId: ownerId, agentUserId: agentId, triggerCreatedAt: new Date(now + 1000) });
+    triggerMessageId: saved.message.id, requesterId: ownerId, agentUserId: agentId });
   assert.equal(loaded, null);
 });
 

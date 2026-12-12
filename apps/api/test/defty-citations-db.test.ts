@@ -34,6 +34,8 @@ describe('clickable message source regressions', { skip: !canRun }, () => {
     const response = await executeToolCall('search_messages', { space_id: spaceId, query: 'rollback' }, orgId, userId);
     const url = `/chat?space=${spaceId}&message=${messageId}`;
     assert.equal(response.citations.length, 1);
+    assert.match(response.result[0].source_label, /^Mehta, Rahul, (just now|\d+[mhd] ago)$/);
+    assert.doesNotMatch(JSON.stringify(response.result), /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
     assert.equal(normalizeAgentCitations(response.citations).length, 1);
     assert.equal(resolveAgentCitationLink(url, response.citations), url);
   });

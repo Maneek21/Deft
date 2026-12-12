@@ -79,7 +79,7 @@ import {
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
-import { deftyMessageCitation } from './defty-message-source.js';
+import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
   AUDIENCE_HELD_READS, DOCUMENT_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
@@ -168,7 +168,9 @@ export async function executeToolCall(
   if (!SHARED_CONVERSATION_TOOLS.has(toolName)) {
     return { result: { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE }, citations: [], sharedConversationRefused: true };
   }
-  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held);
+  // Compare both reads at the same instant so a minute boundary cannot look like a withheld message.
+  const searchTime = new Date();
+  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime);
   // A document read is held by the documents rule (lib/document-audience.ts:
   // shown only when every reader can open the document), which reports what
   // it held back. That is the signal: the asker's own read is not run again.
@@ -180,7 +182,7 @@ export async function executeToolCall(
   // only to compare: its result never leaves this function.
   let withheld = false;
   try {
-    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience);
+    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime);
     withheld = JSON.stringify(asker.result) !== JSON.stringify(response.result);
   } catch {
     withheld = false;
@@ -212,6 +214,7 @@ async function executeToolCallFor(
    * are still held, to the readers worked out by deftyConversationAudience.
    */
   documentAudience: DeftyAudience | null,
+  searchTime = new Date(),
 ): Promise<ToolCallResponse> {
   const policyError = await agentToolPolicyError(orgId, agentEmployeeId, toolName);
   if (policyError) return { result: { error: policyError }, citations: [] };
@@ -571,16 +574,16 @@ async function executeToolCallFor(
         spaceRows.forEach((s) => spaceMap.set(s.id, s.name));
       }
 
-      const formatted = results.map((r) => ({
-        ...r,
-        space_name: spaceMap.get(r.space_id) || 'unknown',
-        source_url: `/chat?space=${encodeURIComponent(r.space_id)}&message=${encodeURIComponent(r.id)}`,
-        source_label: `${r.user_name}, ${r.created_at.toISOString()}`,
-      }));
-
-      formatted.forEach((m) => {
-        citations.push(deftyMessageCitation({ id: m.id, spaceId: m.space_id,
-          author: m.user_name, createdAt: m.created_at }));
+      const formatted = results.map(({ created_at, ...r }) => {
+        const citation = deftyMessageCitation({ id: r.id, spaceId: r.space_id,
+          author: r.user_name, createdAt: created_at });
+        citations.push(citation);
+        return {
+          ...r,
+          space_name: spaceMap.get(r.space_id) || 'unknown',
+          source_url: citation.url,
+          source_label: deftyMessageSourceLabel(r.user_name, created_at, searchTime),
+        };
       });
 
       return { result: formatted, citations };
