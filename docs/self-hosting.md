@@ -685,19 +685,28 @@ run the separate Email helper, stop it yourself before you restore.
 - **To open Deft from other devices** without a proxy, leave the value empty
   (`DEFT_APP_BIND_HOST=`) and set the three `NEXT_PUBLIC_*` addresses to ones those
   devices can reach. The same applies if your reverse proxy runs on another machine.
-- **Upgraded installs** have an `.env` without this setting, so nothing changes:
-  the ports still answer on every address, and nobody loses access. If a reverse
-  proxy on the same machine handles your visitors, add `DEFT_APP_BIND_HOST=127.0.0.1`
-  to `.env`.
+- **Upgraded installs** keep their existing bindings if you leave `.env` unchanged.
+  Without a host in either setting, the ports answer on every address.
 
-The setting works only with a `docker-compose.yml` from a release after
-`0.3.0-preview.168`. An older file ignores it and keeps the ports open. With an
-older file, put the address in the port settings instead, and leave
-`DEFT_APP_BIND_HOST` out. This works with every release:
+For a reverse proxy on the same machine, specify the host only once. A
+`docker-compose.yml` from `0.3.0-preview.168` or earlier ignores
+`DEFT_APP_BIND_HOST`. Keep the address in each port and clear the separate host
+setting. This also works after upgrading.
 
 ```bash
+DEFT_APP_BIND_HOST=
 DEFT_WEB_PORT=127.0.0.1:3000
 DEFT_API_PORT=127.0.0.1:3001
+```
+
+To use the separate host setting with a newer Compose file, replace all three
+lines together. Remove the address from **both** ports and keep your own port
+numbers. Combining the two formats gives Compose an invalid address.
+
+```bash
+DEFT_APP_BIND_HOST=127.0.0.1
+DEFT_WEB_PORT=3000
+DEFT_API_PORT=3001
 ```
 
 After a change, run `up -d deft` with your usual Compose files. Then check the
