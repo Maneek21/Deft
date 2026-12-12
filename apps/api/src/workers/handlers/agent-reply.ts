@@ -1244,6 +1244,13 @@ function asksAboutNewTask(question: string, onlyTaskDrafted: boolean): boolean {
   return project || task || (onlyTaskDrafted && question.includes('?'));
 }
 
+/** The run looked things up at most, and its whole reply is one short question. */
+function onlyAsked(result: { text: string; executedActions: Array<{ action?: unknown }> }): boolean {
+  const text = toPlainText(result.text).trim();
+  return text.endsWith('?') && text.length <= 300 && result.executedActions.every((action) =>
+    /^(?:(?:list|get|read|search|find)_\w+|recall|wiki_(?:read|search))$/.test(String(action.action)));
+}
+
 /**
  * A question about the new task itself is pointless while the asker has no
  * project for it: they are told that instead. Anything else Defty was about to
@@ -1256,6 +1263,8 @@ async function orNoProjectForTask(
   request: string,
   draft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null,
 ): Promise<string> {
+  // A file import makes its own projects, and says what is wrong with the file.
+  if (draft?.metrics?.model?.startsWith('deterministic:')) return question;
   const drafted = draft?.pendingActions ?? [];
   const wantsTask = drafted.length
     ? drafted.some((action) => action.action === 'create_task')
@@ -2376,13 +2385,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const targetClarificationMessage = buildTargetClarificationMessage(noProjectWarning ? [noProjectWarning] : pendingActionTargetWarnings);
     // M7 consult O-F3: a request whose edit already went in asks for no clarification.
     let writeIntentClarificationMessage = '';
-    if (!providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !triggerEdits?.lines.length) {
+    if (!providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !triggerEdits?.lines.length
+      && (!wantsDiscussionTask || onlyAsked(result))) {
       const question = wantsDiscussionTask ? result.text
         : compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text);
       const answer = await orNoProjectForTask(question, orgId, userId,
         wantsDiscussionTask ? cleanContent : pendingDraft?.request_text ?? promptContent, compiledActionDraft);
-      // A task from a discussion keeps its own reply, apart from this one answer, and always when it already did something.
-      if (!wantsDiscussionTask || (isNoProjectAnswer(answer) && !hasRunnerSettledWrite(result.executedActions))) writeIntentClarificationMessage = answer;
+      // A task from a discussion keeps its own reply, apart from this one answer.
+      if (!wantsDiscussionTask || isNoProjectAnswer(answer)) writeIntentClarificationMessage = answer;
     }
     const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
       ? normalizeApprovalSurfaceCopy([
