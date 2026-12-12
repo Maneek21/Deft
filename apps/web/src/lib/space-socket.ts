@@ -17,6 +17,9 @@ export function spaceJoined(spaceId: string): Promise<void> {
 // Told the pending join of a conversation when the server could not finish
 // it yet: events may be missed until it is sent again and handled.
 const joinDelayed = new Set<(joined: Promise<void>) => void>();
+// Joins the server could not finish yet and that are still waiting to be sent
+// again, so a watcher that starts meanwhile knows it may miss events too.
+const delayedJoins = new WeakSet<Promise<void>>();
 
 // Pause before sending a join the server could not finish yet, doubling each time.
 const JOIN_RETRY_FIRST_MS = 1_000;
@@ -44,10 +47,14 @@ export function subscribeToSpace(socket: SpaceSocket, spaceId: string) {
       const send = () => socket.emit('space:join', spaceId, (reply?: unknown) => {
         if (generation !== mine) return;
         if (!asksToRetry(reply)) {
+          delayedJoins.delete(joined);
           resolve();
           return;
         }
-        if (tries === 0) for (const listener of joinDelayed) listener(joined);
+        if (tries === 0) {
+          delayedJoins.add(joined);
+          for (const listener of joinDelayed) listener(joined);
+        }
         const wait = Math.min(JOIN_RETRY_MAX_MS, JOIN_RETRY_FIRST_MS * 2 ** tries);
         tries += 1;
         retryTimer = setTimeout(() => {
@@ -167,6 +174,8 @@ export function watchCatchUp(
   socket.on('disconnect', onDisconnect);
   socket.on('connect', onConnect);
   joinDelayed.add(onJoinDelayed);
+  // Started after the server asked for its join to be sent again: read once it is.
+  if (socket.connected && ready && delayedJoins.has(ready())) markNeedsCatchUp(key);
   // Created while already connected with work left over (for example a
   // failed catch-up before the effect re-ran): do it now, not on the next connect.
   if (socket.connected && needsCatchUp.has(key)) void run();

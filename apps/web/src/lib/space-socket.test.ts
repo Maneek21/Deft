@@ -182,6 +182,71 @@ test('a join the server could not finish is sent again, more slowly each time, a
   unsubscribe();
 });
 
+test('a thread opened while a join waits to be sent again is read once it is joined', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, 'space-11');
+  const other = subscribeToSpace(harness.socket, 'space-12');
+  harness.answers.splice(1, 1)[0]!();
+  let room = 0;
+  let thread = 0;
+  let otherThread = 0;
+  const watchRoom = watchCatchUp(harness.socket, 'space:space-11', async () => { room += 1; return 'ok'; }, () => spaceJoined('space-11'));
+  harness.answers.shift()!({ retry: true });
+  await flush();
+  const watchThread = watchCatchUp(harness.socket, 'thread:in-space-11', async () => { thread += 1; return 'ok'; }, () => spaceJoined('space-11'));
+  const watchOther = watchCatchUp(harness.socket, 'thread:in-space-12', async () => { otherThread += 1; return 'ok'; }, () => spaceJoined('space-12'));
+  await flush();
+  assert.deepEqual([room, thread], [0, 0], 'nothing is read before the join');
+  t.mock.timers.tick(1_000);
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual([room, thread, otherThread], [1, 1, 0], 'the thread is read too, and the thread in the other conversation is not');
+  const watchLater = watchCatchUp(harness.socket, 'thread:later-in-space-11', async () => { thread += 1; return 'ok'; }, () => spaceJoined('space-11'));
+  await flush();
+  assert.equal(thread, 1, 'a thread opened after the join has nothing to catch up');
+  watchLater.dispose();
+  watchRoom.dispose();
+  watchThread.dispose();
+  watchOther.dispose();
+  other();
+  unsubscribe();
+});
+
+test('a thread closed while its join waits to be sent again does not read', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, 'space-13');
+  harness.answers.shift()!({ retry: true });
+  let thread = 0;
+  const watchThread = watchCatchUp(harness.socket, 'thread:closed-in-space-13', async () => { thread += 1; return 'ok'; }, () => spaceJoined('space-13'));
+  await flush();
+  watchThread.dispose();
+  t.mock.timers.tick(1_000);
+  harness.answers.shift()!();
+  await flush();
+  assert.equal(thread, 0);
+  unsubscribe();
+});
+
+test('a thread opened after the delayed join was replaced does not wait for the old one', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, 'space-14');
+  harness.answers.shift()!({ retry: true });
+  harness.fire('disconnect');
+  harness.fire('connect');
+  let thread = 0;
+  const watchThread = watchCatchUp(harness.socket, 'thread:in-space-14', async () => { thread += 1; return 'ok'; }, () => spaceJoined('space-14'));
+  harness.answers.shift()!();
+  await flush();
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.equal(thread, 0, 'the join sent on connect was not delayed');
+  watchThread.dispose();
+  unsubscribe();
+});
+
 test('a join waiting to be sent again is dropped when the page moves on or connects again', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const harness = socketHarness(true);
