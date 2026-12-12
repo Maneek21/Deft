@@ -20,7 +20,6 @@ export function shortcutGroupsForPlatform(isMac: boolean): ShortcutGroup[] {
       shortcuts: [
         { keys: [mod, 'K'], description: 'Command palette / Quick find' },
         { keys: [mod, 'P'], description: 'Quick find' },
-        { keys: [mod, 'Shift', 'P'], description: 'Print / Save as PDF' },
         { keys: [mod, '\\'], description: 'Toggle sidebar' },
         { keys: ['Shift', 'Esc'], description: 'Mark all as read' },
         { keys: ['Shift', '?'], description: 'Keyboard shortcuts' },
@@ -29,6 +28,7 @@ export function shortcutGroupsForPlatform(isMac: boolean): ShortcutGroup[] {
     {
       title: 'Documents',
       shortcuts: [
+        { keys: [mod, 'Shift', 'P'], description: 'Print / Save as PDF' },
         { keys: ['[['], description: 'Link document or create sub-page' },
         { keys: [mod, 'K'], description: 'Insert or edit link (text selected)' },
         { keys: headingKeys, description: 'Heading 1 / 2 / 3' },

@@ -33,7 +33,7 @@ import {
 import { DocumentHistoryStack, normalizeDocumentPath } from './document-history-nav';
 import { MentionedInPill, mentionedInLabel } from '@/components/documents/mentioned-in-pill';
 import { WikiLinkPopup } from '@/components/editor/wiki-link-popup';
-import { KeyboardShortcutList } from '@/components/keyboard-shortcuts';
+import { KeyboardShortcutList, shortcutGroupsForPlatform } from '@/components/keyboard-shortcuts';
 
 test('wiki-link helpers build deduped doc options and sub-page creation item', () => {
   const recent = parseRecentDocuments({
@@ -273,7 +273,19 @@ test('MentionedInPill hides at 0 and renders singular/plural print-hidden pill f
   assert.match(multi, /aria-pressed="true"/);
 });
 
+test('the print shortcut only claims keys on a printable document, excluding sheets on the same route', () => {
+  const layout = readFileSync(path.resolve(process.cwd(), 'src/app/(app)/layout.tsx'), 'utf8');
+  const page = readFileSync(path.resolve(process.cwd(), 'src/components/documents/document-page.tsx'), 'utf8');
+  const branch = layout.match(/if \(!isNativeFormFieldTarget\(e.target\) && isPrintShortcut\(e\)\) \{[\s\S]*?\n      \}/)?.[0] ?? '';
+  assert.match(branch, /if \(!document\.querySelector\('\[data-print-main\]'\)\) return;\s*e\.preventDefault\(\);\s*void printCurrentDocument\(\);/);
+  assert.doesNotMatch(layout, /window\.print\(/);
+  assert.match(page, /isSpreadsheet \? \(\s*<main className=[\s\S]*?<\/main>\s*\) : \(\s*<main data-print-main=/);
+});
+
 test('KeyboardShortcutList renders platform-aware Documents and Global shortcuts', () => {
+  const printGroups = shortcutGroupsForPlatform(true).filter(group =>
+    group.shortcuts.some(shortcut => shortcut.description === 'Print / Save as PDF'));
+  assert.deepEqual(printGroups.map(group => group.title), ['Documents']);
   const macHtml = renderToStaticMarkup(createElement(KeyboardShortcutList, { mac: true }));
   assert.match(macHtml, /Command palette/);
   assert.match(macHtml, /Print \/ Save as PDF/);
