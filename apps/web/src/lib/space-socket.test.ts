@@ -25,6 +25,8 @@ function socketHarness(connected: boolean) {
     },
     emitted,
     fire(event: string) {
+      // As Socket.IO does: `connected` changes before the listeners run.
+      if (event === 'connect' || event === 'disconnect') this.socket.connected = event === 'connect';
       for (const listener of listeners.get(event) ?? []) listener();
     },
   };
@@ -104,4 +106,44 @@ test('a page that has moved on does not read for the conversation it left', asyn
   harness.answers.shift()!();
   await flush();
   assert.equal(runs, 0);
+});
+
+test('a Retry while the connection is down does not replace the read after the reconnect', async () => {
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, 'space-6');
+  harness.answers.shift()!();
+  let runs = 0;
+  const watch = watchCatchUp(harness.socket, 'space:space-6', async () => { runs += 1; return 'ok'; }, () => spaceJoined('space-6'));
+  harness.fire('disconnect');
+  assert.equal(await watch.retry(), 'ok');
+  assert.equal(runs, 1);
+  harness.fire('connect');
+  harness.answers.shift()!();
+  await flush();
+  assert.equal(runs, 2, 'what was sent between the Retry and the reconnect is read');
+  watch.dispose();
+  unsubscribe();
+});
+
+test('a join confirmed late: the page reads after five seconds, and once more when it is confirmed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = socketHarness(false);
+  let runs = 0;
+  const unsubscribe = subscribeToSpace(harness.socket, 'space-7');
+  const watch = watchCatchUp(harness.socket, 'space:space-7', async () => { runs += 1; return 'ok'; }, () => spaceJoined('space-7'));
+  harness.fire('connect');
+  await flush();
+  assert.equal(runs, 0);
+  t.mock.timers.tick(5_000);
+  await flush();
+  assert.equal(runs, 1, 'the page does not wait any longer');
+  harness.answers.shift()!();
+  await flush();
+  assert.equal(runs, 2);
+  harness.fire('connect');
+  harness.answers.shift()!();
+  await flush();
+  assert.equal(runs, 2, 'nothing is left to read');
+  watch.dispose();
+  unsubscribe();
 });
