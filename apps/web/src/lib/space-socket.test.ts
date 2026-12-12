@@ -277,13 +277,14 @@ function conversation() {
   const stored: string[] = [];
   const shown = new Set<string>();
   const held: Array<() => void> = [];
-  const state = { reads: 0, holding: false };
+  const state = { reads: 0, holding: false, results: [] as CatchUpResult[] };
   const catchUp = async (): Promise<CatchUpResult> => {
     state.reads += 1;
     const seen = [...stored];
+    const result = state.results.shift() ?? 'ok';
     if (state.holding) await new Promise<void>((resolve) => held.push(resolve));
-    for (const id of seen) shown.add(id);
-    return 'ok';
+    if (result === 'ok') for (const id of seen) shown.add(id);
+    return result;
   };
   return { stored, shown, held, state, catchUp, release: () => held.splice(0).forEach((resolve) => resolve()) };
 }
@@ -413,12 +414,11 @@ test('a Retry during a delayed join that the server asks to resend reads once, t
   await flush();
   t.mock.timers.tick(4_000);
   await flush();
-  assert.equal(room.state.reads, 1, 'the wait the Retry replaced does not read');
-  assert.equal(thread.state.reads, 2, 'the thread reads anyway after five seconds');
+  assert.deepEqual([room.state.reads, thread.state.reads], [2, 2], 'both read once, five seconds after the join was sent');
+  assert.equal(retried, 'ok', 'the Retry keeps the deadline of the same join');
   t.mock.timers.tick(1_000);
   await flush();
-  assert.equal(room.state.reads, 2, 'the Retry reads anyway after five seconds');
-  assert.equal(retried, 'ok');
+  assert.equal(room.state.reads, 2, 'and does not read again later');
   room.stored.push('missed');
   thread.stored.push('missed');
   harness.answers.shift()!();
@@ -448,4 +448,161 @@ test('a chat closed or switched while a newer join is delayed does not read for 
   assert.deepEqual([room.state.reads, thread.state.reads, next.state.reads], [1, 1, 0]);
   watchNext.dispose();
   unsubscribeNext();
+});
+
+// The chat and an open thread right after a reconnect whose join is not answered yet.
+async function reconnectedWithoutAnswer(spaceId: string) {
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, spaceId);
+  harness.answers.shift()!();
+  const room = conversation();
+  const thread = conversation();
+  const watchRoom = watchCatchUp(harness.socket, `space:${spaceId}`, room.catchUp, () => spaceJoined(spaceId));
+  const watchThread = watchCatchUp(harness.socket, `thread:in-${spaceId}`, thread.catchUp, () => spaceJoined(spaceId));
+  harness.fire('disconnect');
+  harness.fire('connect');
+  await flush();
+  const reads = () => [room.state.reads, thread.state.reads];
+  const joins = () => harness.emitted.filter(([event, id]) => event === 'space:join' && id === spaceId).length;
+  const close = () => {
+    watchRoom.dispose();
+    watchThread.dispose();
+    unsubscribe();
+  };
+  return { harness, room, thread, watchRoom, watchThread, reads, joins, close };
+}
+
+async function nothingLeftToRead(
+  t: { mock: { timers: { tick: (ms: number) => void } } },
+  harness: ReturnType<typeof socketHarness>,
+  reads: () => number[],
+  expected: number[],
+) {
+  t.mock.timers.tick(60_000);
+  await flush();
+  harness.fire('connect');
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual(reads(), expected, 'nothing is left to read');
+}
+
+test('a Retry just before the five seconds end does not push back the read on the same join', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { harness, room, thread, watchRoom, watchThread, reads, close } = await reconnectedWithoutAnswer('space-30');
+  t.mock.timers.tick(4_900);
+  await flush();
+  const settled: CatchUpResult[] = [];
+  void watchRoom.retry().then((result) => { settled.push(result); });
+  void watchThread.retry().then((result) => { settled.push(result); });
+  await flush();
+  assert.deepEqual(reads(), [0, 0]);
+  t.mock.timers.tick(100);
+  await flush();
+  assert.deepEqual(reads(), [1, 1], 'read five seconds after the reconnect, as without the Retry');
+  assert.deepEqual(settled, ['ok', 'ok']);
+  room.stored.push('missed');
+  thread.stored.push('missed');
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual(reads(), [2, 2]);
+  assert.ok(room.shown.has('missed') && thread.shown.has('missed'), 'both catch up once the join is handled');
+  await nothingLeftToRead(t, harness, reads, [2, 2]);
+  close();
+});
+
+test('a resend asked for just before the five seconds end does not push back the read', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { harness, room, thread, reads, joins, close } = await reconnectedWithoutAnswer('space-31');
+  t.mock.timers.tick(4_900);
+  harness.answers.shift()!({ retry: true });
+  await flush();
+  assert.deepEqual(reads(), [0, 0]);
+  t.mock.timers.tick(100);
+  await flush();
+  assert.deepEqual(reads(), [1, 1], 'read five seconds after the reconnect');
+  const sent = joins();
+  t.mock.timers.tick(900);
+  assert.equal(joins(), sent + 1, 'the join is sent again');
+  room.stored.push('missed');
+  thread.stored.push('missed');
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual(reads(), [2, 2], 'and read once more after it is handled');
+  assert.ok(room.shown.has('missed') && thread.shown.has('missed'));
+  await nothingLeftToRead(t, harness, reads, [2, 2]);
+  close();
+});
+
+test('Retry clicked again and again on a join that is never answered still reads, and every Retry settles', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { harness, watchRoom, watchThread, reads, close } = await reconnectedWithoutAnswer('space-32');
+  let settled = 0;
+  for (let click = 1; click <= 6; click += 1) {
+    t.mock.timers.tick(4_900);
+    await flush();
+    for (const watch of [watchRoom, watchThread]) void watch.retry().then(() => { settled += 1; });
+    await flush();
+    if (click === 1) assert.deepEqual(reads(), [0, 0]);
+  }
+  t.mock.timers.tick(100);
+  await flush();
+  assert.equal(settled, 12, 'no Retry is left waiting');
+  assert.deepEqual(reads(), [6, 6], 'read at five seconds, then on each later Retry without a new wait');
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual(reads(), [7, 7], 'one read each once the join is handled');
+  await nothingLeftToRead(t, harness, reads, [7, 7]);
+  close();
+});
+
+test('a new join after another reconnect gets its own five seconds, and the old wait does not read', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { harness, reads, close } = await reconnectedWithoutAnswer('space-33');
+  t.mock.timers.tick(4_900);
+  harness.fire('disconnect');
+  harness.fire('connect');
+  await flush();
+  t.mock.timers.tick(4_999);
+  await flush();
+  assert.deepEqual(reads(), [0, 0], 'the replaced wait ends without a read');
+  t.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual(reads(), [1, 1], 'read five seconds after the new join');
+  harness.answers.shift()!(); // the replaced join, answered late
+  await flush();
+  assert.deepEqual(reads(), [1, 1]);
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual(reads(), [2, 2]);
+  await nothingLeftToRead(t, harness, reads, [2, 2]);
+  close();
+});
+
+test('a Retry replaced by a newer read that fails gets that failure, without a read of its own', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { harness, room, thread, watchRoom, reads, close } = await reconnectedWithoutAnswer('space-34');
+  room.state.results.push('failed');
+  thread.state.results.push('failed');
+  t.mock.timers.tick(4_800);
+  let retried: CatchUpResult | undefined;
+  void watchRoom.retry().then((result) => { retried = result; });
+  await flush();
+  t.mock.timers.tick(100);
+  harness.answers.shift()!({ retry: true }); // starts a newer read of the same join
+  await flush();
+  t.mock.timers.tick(100);
+  await flush();
+  assert.deepEqual(reads(), [1, 1], 'one read each at five seconds');
+  assert.equal(retried, 'failed');
+  t.mock.timers.tick(10_000);
+  await flush();
+  assert.deepEqual(reads(), [1, 1], 'no later read for the replaced Retry');
+  room.stored.push('missed');
+  thread.stored.push('missed');
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual(reads(), [2, 2], 'the failure is read again once the join is handled');
+  assert.ok(room.shown.has('missed') && thread.shown.has('missed'));
+  await nothingLeftToRead(t, harness, reads, [2, 2]);
+  close();
 });

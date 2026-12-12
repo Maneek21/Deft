@@ -155,6 +155,16 @@ export function watchCatchUp(
   let disposed = false;
   let runs = 0;
   let latestRun: Promise<CatchUpResult> | undefined;
+  // The wait for the newest join seen. Runs on the same join share its
+  // deadline, so a Retry or a resend request cannot put the read off.
+  let wait: { joined: Promise<void>; inTime: Promise<boolean>; settled: boolean; followUp: boolean } | undefined;
+  const waitFor = (joined: Promise<void>) => {
+    if (wait?.joined === joined) return wait;
+    const next = { joined, inTime: settlesInTime(joined), settled: false, followUp: false };
+    void joined.then(() => { next.settled = true; });
+    wait = next;
+    return next;
+  };
   const run = (): Promise<CatchUpResult> => {
     runs += 1;
     latestRun = read(runs);
@@ -168,16 +178,19 @@ export function watchCatchUp(
     if (ready) {
       // Every listener of this connect runs first, the one that joins included.
       await Promise.resolve();
-      const joined = ready();
-      const inTime = await settlesInTime(joined);
+      const current = waitFor(ready());
+      const inTime = (await current.inTime) || current.settled;
       if (disposed) return 'superseded';
       // A newer run waits for the newest join and reads after it.
       if (mine !== runs && latestRun) return latestRun;
       if (!inTime) {
         live = false;
-        void joined.then(() => {
-          if (!disposed && needsCatchUp.has(key)) void run();
-        });
+        if (!current.followUp) {
+          current.followUp = true;
+          void current.joined.then(() => {
+            if (!disposed && needsCatchUp.has(key)) void run();
+          });
+        }
       }
     }
     const result = await catchUp();
