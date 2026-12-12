@@ -7,6 +7,7 @@ import {
   asc,
   desc,
   eq,
+  gt,
   inArray,
   or,
   sql,
@@ -66,6 +67,8 @@ import {
   parseModuleRecordData,
   projectModuleRecordDisplayTitle,
   projectModuleRecordSearch,
+  projectModuleRecordSearchWithoutManifest,
+  moduleCollectionTitleFieldKey,
   validateModuleFieldValue,
   type DeftModuleManifest as DeftModuleManifestV1,
   type ModuleActor,
@@ -100,10 +103,11 @@ import { getIO } from '../socket.js';
 import { getBundledModule, listBundledModules } from './bundled-modules.js';
 import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
 import { ModuleError } from './module-errors.js';
-import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, isAdmin } from './module-access-policy.js';
+import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, assertNotGuestLookup, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
+import { logId } from './log-metadata.js';
 import {
   markWorkIntentConvertedForAction,
   markWorkIntentsExpiredForActions,
@@ -321,13 +325,92 @@ async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1
   return manifest;
 }
 
+/** Installations already reported as having an unreadable stored app file. */
+const unreadableAppFilesReported = new Set<string>();
+
+/** Says once per installation, never with the file itself, that its stored
+ * app file could not be used: its records are named from their data and are
+ * left out of search results until the app is updated. */
+function reportUnreadableAppFile(installationId: string): void {
+  if (unreadableAppFilesReported.has(installationId)) return;
+  unreadableAppFilesReported.add(installationId);
+  console.warn(`[modules] the stored app file of installation ${logId(installationId)} could not be used; `
+    + 'its records are named from their data and left out of search until the app is updated');
+}
+
+/** Gives records saved with an empty search title their default title once
+ * (moduleCollectionTitleFieldKey), keeping revision and last edit; skips one
+ * an edit or App update saved meanwhile. A record whose app's stored file
+ * cannot be read is named from its data (projectModuleRecordSearchWithoutManifest).
+ * Returns how many it updated. */
+export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promise<number> {
+  const manifests = new Map<string, DeftModuleManifestV1 | null>();
+  let afterId = '';
+  let updated = 0;
+  for (;;) {
+    const rows = await db.select({ record: moduleRecords, version: moduleVersions })
+      .from(moduleRecords)
+      .innerJoin(moduleInstallations, and(
+        eq(moduleInstallations.org_id, moduleRecords.org_id),
+        eq(moduleInstallations.id, moduleRecords.installation_id),
+      ))
+      .innerJoin(moduleVersions, installationJoinCondition())
+      .where(and(eq(moduleRecords.search_title, ''), gt(moduleRecords.id, afterId)))
+      .orderBy(asc(moduleRecords.id))
+      .limit(batchSize);
+    if (rows.length === 0) return updated;
+    for (const { record, version } of rows) {
+      // A record not yet checked against the active version is left to the App update that does.
+      if (record.validated_version_id !== version.id) continue;
+      if (!manifests.has(version.id)) manifests.set(version.id, await verifyManifest(version).catch(() => null));
+      const manifest = manifests.get(version.id);
+      let projection: ReturnType<typeof projectModuleRecordSearch> = null;
+      try {
+        if (manifest) {
+          projection = projectModuleRecordSearch(manifest, record.collection_key, record.data);
+        } else {
+          reportUnreadableAppFile(version.installation_id);
+          projection = projectModuleRecordSearchWithoutManifest(record.data);
+        }
+      } catch {
+        // A record the active version no longer fits keeps its empty title until it is edited.
+      }
+      if (!projection?.title) continue;
+      const saved = await db.update(moduleRecords).set({
+        search_title: projection.title,
+        search_subtitle: projection.subtitle,
+        search_text: projection.text,
+        updated_at: record.updated_at,
+      }).where(and(
+        eq(moduleRecords.org_id, record.org_id),
+        eq(moduleRecords.id, record.id),
+        eq(moduleRecords.revision, record.revision),
+        eq(moduleRecords.validated_version_id, version.id),
+        eq(moduleRecords.search_title, ''),
+      )).returning({ id: moduleRecords.id });
+      updated += saved.length;
+    }
+    afterId = rows[rows.length - 1]!.record.id;
+  }
+}
+
 async function findInstallation(
   executor: DbExecutor,
   actor: ModuleActor,
   identifier: { slug?: string; moduleId?: string; installationId?: string },
   mode: AccessMode,
-  options?: { allowDisabledForAdmin?: boolean; lock?: boolean },
+  options?: { allowDisabledForAdmin?: boolean; lock?: boolean; allowUnusableStoredFile?: boolean },
 ): Promise<InstallationVersionRow> {
+  assertNotGuestLookup(actor);
+  // An app update replaces the stored file, so it is the way to repair one that can no longer be used: the update
+  // path asks to go on past it (and treats it as declaring nothing). Every other caller still refuses it.
+  const checkStoredFile = async (version: VersionRow, installationId: string) => {
+    if (!options?.allowUnusableStoredFile) {
+      await verifyManifest(version);
+      return;
+    }
+    if (await verifyManifest(version).then(() => false, () => true)) reportUnreadableAppFile(installationId);
+  };
   const identityConditions: SQL[] = [];
   if (identifier.slug) identityConditions.push(eq(moduleInstallations.slug, identifier.slug));
   if (identifier.moduleId) identityConditions.push(eq(moduleInstallations.module_id, identifier.moduleId));
@@ -367,7 +450,7 @@ async function findInstallation(
       ))
       .limit(1);
     if (!version) throw new ModuleError('App has no active version', 'MODULE_NOT_FOUND', 404);
-    await verifyManifest(version);
+    await checkStoredFile(version, installation.id);
     return { installation, version };
   }
 
@@ -385,7 +468,7 @@ async function findInstallation(
   const [row] = await query;
   if (!row) throw new ModuleError('App not found', 'MODULE_NOT_FOUND', 404);
   assertInstallationAccess(actor, row.installation, mode, options);
-  await verifyManifest(row.version);
+  await checkStoredFile(row.version, row.installation.id);
   return row;
 }
 
@@ -766,7 +849,7 @@ function misfitTitle(
   data: unknown,
   recordId: string,
 ): string {
-  const key = collection?.search?.title_field ?? collection?.fields[0]?.key;
+  const key = collection ? moduleCollectionTitleFieldKey(collection) : undefined;
   const value = key && data && typeof data === 'object' ? (data as Record<string, unknown>)[key] : undefined;
   const text = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
   return cleanIssueLabel(text, 60) ?? `Record ${recordId.slice(0, 8)}`;
@@ -814,6 +897,7 @@ async function findMutationReplay(
   inputDigest: string,
   expectedInstallationId?: string,
 ): Promise<ModuleMutationResult | null> {
+  assertNotGuestLookup(actor);
   const [receipt] = await executor
     .select()
     .from(moduleMutationReceipts)
@@ -878,6 +962,7 @@ async function assertMutationIdempotencyAvailable(
   operation: ModuleMutationOperation,
   input: { idempotency_key?: string },
 ): Promise<void> {
+  assertNotGuestLookup(actor);
   if (!input.idempotency_key) return;
   const [receipt] = await executor
     .select({ input_digest: moduleMutationReceipts.input_digest })
@@ -1014,35 +1099,103 @@ async function assertMemberFieldsValid(
   manifest: DeftModuleManifestV1,
   collectionKey: string,
   data: ModuleRecordData,
+  /**
+   * For a record already stored (an App update re-checks them all; an edit
+   * checks the one record): the people each member field already named, by
+   * field key. A person who has left keeps their inactive membership row and
+   * may stay named in that same field, as history. A new or moved reference
+   * still needs an active member, and anyone never a member of this workspace
+   * is still refused. `appUpdate` words the refusal for an App update.
+   */
+  options: { keptMemberIdsByField?: ReadonlyMap<string, ReadonlySet<string>>; appUpdate?: boolean } = {},
 ): Promise<void> {
-  const memberIds = new Set<string>();
+  const references: Array<{ id: string; fieldKey: string }> = [];
   for (const field of collectionFor(manifest, collectionKey).fields) {
     if (field.type !== 'member') continue;
     const value = data[field.key];
-    if (typeof value === 'string') memberIds.add(value);
-    if (Array.isArray(value)) value.forEach((id) => memberIds.add(id));
+    if (typeof value === 'string') references.push({ id: value, fieldKey: field.key });
+    if (Array.isArray(value)) value.forEach((id) => references.push({ id, fieldKey: field.key }));
   }
-  if (memberIds.size === 0) return;
+  if (references.length === 0) return;
 
-  const requested = [...memberIds];
+  const requested = [...new Set(references.map((reference) => reference.id))];
   const members = await executor
-    .select({ user_id: orgMembers.user_id })
+    .select({ user_id: orgMembers.user_id, is_active: orgMembers.is_active })
     .from(orgMembers)
     .where(and(
       eq(orgMembers.org_id, orgId),
-      eq(orgMembers.is_active, true),
       inArray(orgMembers.user_id, requested),
     ));
-  const activeIds = new Set(members.map((member) => member.user_id));
-  const missing = requested.filter((id) => !activeIds.has(id));
-  if (missing.length > 0) {
-    throw new ModuleError(
-      'Member fields must reference active workspace members',
-      'MODULE_VALIDATION_ERROR',
-      400,
-      { invalid_member_ids: missing.sort() },
-    );
+  const activeIds = new Set(members.filter((member) => member.is_active).map((member) => member.user_id));
+  const memberIds = new Set(members.map((member) => member.user_id));
+  const problems = references.filter(({ id, fieldKey }) => !activeIds.has(id)
+    && !(memberIds.has(id) && options.keptMemberIdsByField?.get(fieldKey)?.has(id)));
+  if (problems.length === 0) return;
+
+  // Name a person only when they are, or were, a member of THIS workspace; any
+  // other id is "someone who isn't in this workspace", never a name.
+  const departedIds = [...new Set(problems.map(({ id }) => id).filter((id) => memberIds.has(id)))];
+  const nameRows = departedIds.length > 0
+    ? await executor.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, departedIds))
+    : [];
+  const names = new Map(nameRows.map((row) => [row.id, cleanIssueLabel(row.name) ?? 'a former member']));
+  const sentences: string[] = [];
+  for (const field of collectionFor(manifest, collectionKey).fields) {
+    const ids = [...new Set(problems.filter(({ fieldKey }) => fieldKey === field.key).map(({ id }) => id))];
+    if (ids.length === 0) continue;
+    const label = cleanIssueLabel(field.label);
+    const subject = label ? `The "${label}" field` : 'A person field';
+    const departed = ids.filter((id) => memberIds.has(id)).map((id) => names.get(id) ?? 'a former member');
+    const outside = ids.filter((id) => !memberIds.has(id)).length;
+    if (departed.length > 0) {
+      sentences.push(`${subject} names ${joinNames(departed)}, who ${departed.length === 1 ? 'is no longer an active member' : 'are no longer active members'}.`);
+    }
+    if (outside > 0) {
+      sentences.push(`${subject} names ${outside === 1 ? 'someone who isn\'t' : `${outside} people who aren't`} in this workspace.`);
+    }
   }
+  sentences.push(options.appUpdate
+    ? 'Clear or replace them in those records, then update the App again.'
+    : 'Clear or replace them to save.');
+  throw new ModuleError(
+    sentences.join(' '),
+    'MODULE_VALIDATION_ERROR',
+    400,
+    {
+      invalid_member_ids: [...new Set(problems.map(({ id }) => id))].sort(),
+      invalid_member_fields: [...new Set(problems.map(({ fieldKey }) => fieldKey))].sort(),
+    },
+  );
+}
+
+/** "A", "A and B", "A, B and C". */
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * The people each member field of a stored record named under `manifest`, by
+ * field key. With no readable previous version, nothing counts as kept.
+ */
+function storedMemberIdsByField(
+  manifest: DeftModuleManifestV1 | null,
+  collectionKey: string,
+  storedData: unknown,
+): Map<string, Set<string>> {
+  const kept = new Map<string, Set<string>>();
+  if (!manifest) return kept;
+  const data = storedData && typeof storedData === 'object' && !Array.isArray(storedData)
+    ? storedData as Record<string, unknown>
+    : {};
+  const collection = manifest.collections.find((candidate) => candidate.key === collectionKey);
+  for (const field of collection?.fields ?? []) {
+    if (field.type !== 'member') continue;
+    const value = data[field.key];
+    const ids = (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === 'string');
+    if (ids.length > 0) kept.set(field.key, new Set(ids));
+  }
+  return kept;
 }
 
 type PreparedRelationReplacements = {
@@ -1256,6 +1409,8 @@ async function expirePendingModuleActions(
   decision: 'approved' | 'auto_executed' | 'expired';
   result: ModuleMutationResult | null;
   reason: string;
+  /** A person's own bulk import, proposed with their personal MCP access. */
+  proposedByPerson: boolean;
 }>> {
   const pending = await executor
     .select({
@@ -1264,6 +1419,7 @@ async function expirePendingModuleActions(
       params: agentActions.params,
       user_id: agentActions.user_id,
       agent_employee_id: agentActions.agent_employee_id,
+      source: agentActions.source,
       approval_status: agentActions.approval_status,
       approved_by_user_id: agentActions.approved_by_user_id,
     })
@@ -1314,7 +1470,9 @@ async function expirePendingModuleActions(
     decision: 'approved' | 'auto_executed' | 'expired';
     result: ModuleMutationResult | null;
     reason: string;
+    proposedByPerson: boolean;
   }> = [];
+  const { hasHumanMcpBulkProvenance } = await import('./module-record-bulk-create.js');
   for (const action of pending) {
     const params = action.params as Record<string, unknown>;
     const belongsToInstallation = action.action === 'module_record_create'
@@ -1346,6 +1504,12 @@ async function expirePendingModuleActions(
         }))).digest('hex')}`,
       }
       : sanitizeModuleActionParamsForHistory(action.action, params);
+    // A person's own import keeps naming that person (kind and client only).
+    const proposedByPerson = hasHumanMcpBulkProvenance(action);
+    if (proposedByPerson) {
+      const { client_id: clientId } = params.__deft_human_mcp_principal as { client_id: string };
+      terminalParams.__deft_human_mcp_principal = { kind: 'human_mcp_v1', client_id: clientId };
+    }
     if (action.action !== 'module_record_bulk_create' && typeof params.idempotency_key === 'string') {
       const digestActor = action.agent_employee_id
         ? employeeModuleActor({
@@ -1416,6 +1580,7 @@ async function expirePendingModuleActions(
             decision: action.approved_by_user_id ? 'approved' : 'auto_executed',
             result: committed.mutation,
             reason: 'Recovered an app record change that was already saved when access was turned off',
+            proposedByPerson,
           });
         }
         continue;
@@ -1457,6 +1622,7 @@ async function expirePendingModuleActions(
         decision: 'expired',
         result: null,
         reason,
+        proposedByPerson,
       });
     }
   }
@@ -1679,6 +1845,7 @@ export async function assertModuleAuditReadAccess(
   entityId: string,
 ): Promise<void> {
   const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
   if (entityType === 'module_installation') {
     await findInstallation(
       db,
@@ -2010,10 +2177,87 @@ async function assertModuleLifecycleNotOwnedByApp(
   }
 }
 
+/** Without a search block, records are named and found by a title field
+ * (moduleCollectionTitleFieldKey). The collections, in an update that still
+ * has no search block, whose title would move to another field: a new "Name"
+ * field, or a new first field. */
+function movedDefaultTitleFields(current: DeftModuleManifestV1, next: DeftModuleManifestV1) {
+  return next.collections.flatMap((nextCollection) => {
+    const currentCollection = current.collections.find((item) => item.key === nextCollection.key);
+    if (!currentCollection || currentCollection.search || nextCollection.search) return [];
+    const from = moduleCollectionTitleFieldKey(currentCollection);
+    const to = moduleCollectionTitleFieldKey(nextCollection);
+    return from === to ? [] : [{ key: nextCollection.key, from, to,
+      hint: `Keep ${from} as their title: add new fields after it, under a key and label other than "title" or "name".` }];
+  });
+}
+
+/** An App-owned update keeps stored titles, so it may not move the title. */
+function assertDefaultTitleFieldsKept(current: DeftModuleManifestV1, next: DeftModuleManifestV1): void {
+  const [moved] = movedDefaultTitleFields(current, next);
+  if (moved) {
+    throw new ModuleError(
+      `An App update cannot change the field that names ${moved.key} records (${moved.from} to ${moved.to}). ${moved.hint}`,
+      'MODULE_VALIDATION_ERROR',
+      409,
+    );
+  }
+}
+
+/** An uploaded App's update gives every record its title again, so it may
+ * move the title, but not leave a record that had a name without one. With
+ * the current file unreadable (null), every record that has a name (stored,
+ * or from its data) must keep one. */
+function assertRecordsKeepDefaultTitles(
+  current: DeftModuleManifestV1 | null,
+  next: DeftModuleManifestV1,
+  records: ReadonlyArray<{ row: RecordRow; projection: ReturnType<typeof projectModuleRecordSearch> }>,
+): void {
+  if (!current) {
+    const unnamed = new Map<string, number>();
+    for (const { row, projection } of records) {
+      if (projection?.title) continue;
+      if (!row.search_title && !projectModuleRecordSearchWithoutManifest(row.data)?.title) continue;
+      unnamed.set(row.collection_key, (unnamed.get(row.collection_key) ?? 0) + 1);
+    }
+    const [first] = unnamed;
+    if (first) {
+      throw new ModuleError(
+        `This update would leave ${first[1]} ${first[0]} record(s) without a name: the field that names them in this `
+          + 'version is empty for them. Name them by a field they fill in.',
+        'MODULE_VALIDATION_ERROR',
+        409,
+      );
+    }
+    return;
+  }
+  // Named under the current file (its stored title may await the backfill).
+  const named = (row: RecordRow) => {
+    try {
+      return Boolean(projectModuleRecordSearch(current, row.collection_key, row.data)?.title);
+    } catch {
+      return Boolean(row.search_title);
+    }
+  };
+  for (const moved of movedDefaultTitleFields(current, next)) {
+    const unnamed = records.filter((record) => record.row.collection_key === moved.key
+      && !record.projection?.title && named(record.row)).length;
+    if (unnamed > 0) {
+      throw new ModuleError(
+        `This update would leave ${unnamed} ${moved.key} record(s) without a name: their title would move from ${moved.from} `
+          + `to ${moved.to}, which they leave empty. ${moved.hint}`,
+        'MODULE_VALIDATION_ERROR',
+        409,
+      );
+    }
+  }
+}
+
 function assertStrictlyAdditiveAppModuleUpgrade(
   current: DeftModuleManifestV1,
   next: DeftModuleManifestV1,
 ): void {
+  assertDefaultTitleFieldsKept(current, next);
   const equal = (left: unknown, right: unknown) => (
     JSON.stringify(stableValue(left)) === JSON.stringify(stableValue(right))
   );
@@ -2245,6 +2489,7 @@ export async function installBundledModule(
   actorValue: ModuleActor,
   slug: string,
 ): Promise<ModuleInstallationView> {
+  assertNotGuestLookup(actorValue);
   const manifest = getBundledModule(slug);
   if (!manifest) throw new ModuleError('Bundled app not found', 'MODULE_NOT_FOUND', 404);
   return installModuleFromManifest(actorValue, manifest, { source: 'bundled' });
@@ -2290,9 +2535,12 @@ export async function upgradeModuleInstallationToManifest(
       actor,
       { slug: routeSlug },
       'read',
-      { allowDisabledForAdmin: true, lock: true },
+      { allowDisabledForAdmin: true, lock: true, allowUnusableStoredFile: true },
     );
     await assertModuleLifecycleNotOwnedByApp(tx, actor.org_id, current.installation.id);
+    // The version being replaced, checked against its digest. Unusable, it declares nothing: it keeps no one in
+    // member fields and no search block, so the checks below stay strict.
+    const previousManifest = await verifyManifest(current.version).catch(() => null);
     if (
       current.installation.source !== options.source
       || current.installation.module_id !== manifest.id
@@ -2364,7 +2612,7 @@ export async function upgradeModuleInstallationToManifest(
     // Pass 1 checks every record's data against the new version and collects
     // the ones that do not fit. Pass 2, only when all fit, checks member
     // fields, so a member problem never hides the list of misfits.
-    const misfits = new RecordMisfits(current.version.manifest, manifest);
+    const misfits = new RecordMisfits(previousManifest, manifest);
     const parsedRecords: Array<{ row: RecordRow; data: ModuleRecordData }> = [];
     for (const record of records) {
       try {
@@ -2376,13 +2624,19 @@ export async function upgradeModuleInstallationToManifest(
     }
     if (misfits.count > 0) throw misfits.error();
     for (const { row, data } of parsedRecords) {
-      await assertMemberFieldsValid(tx, actor.org_id, manifest, row.collection_key, data);
+      // Stored records may still name people who have left, in the member
+      // field that already named them (AUDIT 014).
+      await assertMemberFieldsValid(tx, actor.org_id, manifest, row.collection_key, data, {
+        keptMemberIdsByField: storedMemberIdsByField(previousManifest, row.collection_key, row.data),
+        appUpdate: true,
+      });
       validatedRecords.push({
         row,
         data,
         projection: projectModuleRecordSearch(manifest, row.collection_key, data),
       });
     }
+    assertRecordsKeepDefaultTitles(previousManifest, manifest, validatedRecords);
 
     const activeRelations = await tx
       .select()
@@ -2617,6 +2871,7 @@ export async function updateBundledModule(
   actorValue: ModuleActor,
   slug: string,
 ): Promise<ModuleInstallationView> {
+  assertNotGuestLookup(actorValue);
   const manifest = getBundledModule(slug);
   if (!manifest) throw new ModuleError('Bundled app not found', 'MODULE_NOT_FOUND', 404);
   return upgradeModuleInstallationToManifest(actorValue, slug, manifest, { source: 'bundled' });
@@ -2628,6 +2883,7 @@ export async function updateModuleInstallation(
   changes: { enabled?: boolean; agent_access?: 'none' | 'read' | 'write' },
 ): Promise<ModuleInstallationView> {
   const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
   assertLifecycleAccess(actor);
   if (changes.enabled === undefined && changes.agent_access === undefined) {
     throw new ModuleError('No app setting was provided', 'MODULE_VALIDATION_ERROR', 400);
@@ -2728,7 +2984,7 @@ export async function updateModuleInstallation(
         actionId: expired.id,
         orgId: actor.org_id,
         employeeId: expired.employeeId,
-        proposer: expired.employeeId ? 'employee' : 'defty',
+        proposer: expired.proposedByPerson ? 'user' : expired.employeeId ? 'employee' : 'defty',
         proposerId: expired.employeeId ?? expired.userId,
         approverId: expired.decision === 'approved'
           ? expired.approverId
@@ -2808,6 +3064,7 @@ export async function preflightModuleMutationWithExecutor(
   }
 
   const recordInput = input as ModuleRecordUpdateRequest | ModuleRecordArchiveRequest;
+  assertNotGuestLookup(actor);
   const [current] = await executor
     .select()
     .from(moduleRecords)
@@ -2846,7 +3103,10 @@ export async function preflightModuleMutationWithExecutor(
     for (const field of updateInput.unset_fields ?? []) delete merged[field];
     const manifest = await verifyManifest(installation.version);
     const data = parseRecordData(manifest, current.collection_key, merged);
-    await assertMemberFieldsValid(executor, actor.org_id, manifest, current.collection_key, data);
+    // An edit keeps a person who has left in the field that already named them.
+    await assertMemberFieldsValid(executor, actor.org_id, manifest, current.collection_key, data, {
+      keptMemberIdsByField: storedMemberIdsByField(manifest, current.collection_key, current.data),
+    });
     await prepareRelationReplacements(executor, actor, current, manifest, relations);
   }
   await assertMutationIdempotencyAvailable(
@@ -3002,6 +3262,7 @@ async function locateModuleRecordInstallation(
   recordId: string,
   expectedInstallationId?: string,
 ): Promise<string> {
+  assertNotGuestLookup(actor);
   const [locator] = await executor
     .select({ installation_id: moduleRecords.installation_id })
     .from(moduleRecords)
@@ -3084,7 +3345,10 @@ export async function updateModuleRecord(
     for (const field of unsetFields) delete merged[field];
     const manifest = await verifyManifest(installation.version);
     const data = parseRecordData(manifest, current.collection_key, merged);
-    await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, data);
+    // An edit keeps a person who has left in the field that already named them.
+    await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, data, {
+      keptMemberIdsByField: storedMemberIdsByField(manifest, current.collection_key, current.data),
+    });
     const preparedRelations = await prepareRelationReplacements(
       tx,
       actor,
@@ -3316,6 +3580,7 @@ export async function getModuleRecord(
   recordId: string,
 ): Promise<ModuleRecord> {
   const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
   const [row] = await db
     .select()
     .from(moduleRecords)
@@ -4015,6 +4280,7 @@ export async function listModuleRecords(
 }
 
 function assertPersonalViewActor(actor: ModuleActor, mode: AccessMode): asserts actor is Extract<ModuleActor, { kind: 'human' }> {
+  assertNotGuestLookup(actor);
   if (mode === 'write') assertBaseWriteAccess(actor);
   else assertBaseReadAccess(actor);
   if (actor.kind !== 'human') {
@@ -4227,6 +4493,7 @@ async function moduleRecordForRelation(
   recordId: string,
   expectedInstallationId?: string,
 ): Promise<RecordRow> {
+  assertNotGuestLookup(actor);
   const [record] = await executor
     .select()
     .from(moduleRecords)
@@ -4615,16 +4882,22 @@ export async function searchModuleRecords(
 
   const hasMore = rows.length > limit;
   const selected = rows.slice(0, limit);
-  const manifests = new Map<string, DeftModuleManifestV1>();
+  // An app whose stored file cannot be used leaves its records out: they cannot be opened until the app is updated,
+  // and one app's file never fails the search for the others.
+  const manifests = new Map<string, DeftModuleManifestV1 | null>();
   for (const row of selected) {
-    if (!manifests.has(row.version.id)) manifests.set(row.version.id, await verifyManifest(row.version));
+    if (manifests.has(row.version.id)) continue;
+    const manifest = await verifyManifest(row.version).catch(() => null);
+    if (!manifest) reportUnreadableAppFile(row.installation.id);
+    manifests.set(row.version.id, manifest);
   }
 
   const items: ModuleSearchHit[] = [];
   for (const row of selected) {
-    const manifest = manifests.get(row.version.id)!;
+    const manifest = manifests.get(row.version.id);
+    if (!manifest) continue;
     const collection = manifest.collections.find((candidate) => candidate.key === row.record.collection_key);
-    if (!collection?.search) continue;
+    if (!collection) continue;
     const snippet = row.record.search_text
       ? row.record.search_text.slice(0, 280)
       : row.record.search_subtitle;

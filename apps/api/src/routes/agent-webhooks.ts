@@ -25,11 +25,13 @@
  * signature dispatches it.
  */
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { boundedTextIdSchema } from '../lib/input-text.js';
 import crypto from 'node:crypto';
 import { eq, and, desc } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
 import { agentWebhooks, agentEmployees } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { encrypt, decrypt } from '../lib/encryption.js';
@@ -189,8 +191,15 @@ agentWebhookRoutes.delete('/:id', async (c) => {
 // Mounted OUTSIDE the auth middleware in index.ts so external systems
 // can POST without a Deft user session.
 export const publicAgentWebhookRoutes = new Hono();
+export const AGENT_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
 
-publicAgentWebhookRoutes.post('/:slug', async (c) => {
+publicAgentWebhookRoutes.post(
+  '/:slug',
+  bodyLimit({
+    maxSize: AGENT_WEBHOOK_MAX_BODY_BYTES,
+    onError: (c) => c.json({ error: 'Webhook payload too large (max 1MB)', code: 'PAYLOAD_TOO_LARGE' }, 413),
+  }),
+  async (c) => {
   try {
     const slug = c.req.param('slug');
 
@@ -272,7 +281,18 @@ publicAgentWebhookRoutes.post('/:slug', async (c) => {
         })()
       : {};
 
-    await enqueue(QUEUE_NAMES.AGENT_JOBS, 'employee-trigger', {
+    // A "Post messages only" employee is never woken (lib/agent-posting-only.ts);
+    // the webhook still answers as before, so its sender sees no difference.
+    const [wakeable] = await db
+      .select({ id: agentEmployees.id })
+      .from(agentEmployees)
+      .where(and(
+        eq(agentEmployees.id, hook.agent_employee_id),
+        eq(agentEmployees.org_id, hook.org_id),
+        employeeNotPostingOnlyCondition(),
+      ))
+      .limit(1);
+    if (wakeable) await enqueue(QUEUE_NAMES.AGENT_JOBS, 'employee-trigger', {
       employee_id: hook.agent_employee_id,
       org_id: hook.org_id,
       trigger_kind: 'webhook',

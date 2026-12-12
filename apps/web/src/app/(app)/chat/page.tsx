@@ -22,9 +22,23 @@ export default function ChatPage() {
   const urlMessageId = searchParams.get('message');
   // An empty or whitespace `thread` is the same as no thread at all.
   const urlThreadId = threadParamId(searchParams.get('thread'));
-  const previousUrlThreadId = useRef(urlThreadId);
+  // Undefined until the first run, so a mount counts as arriving at the URL.
+  const previousUrlThreadId = useRef<string | null | undefined>(undefined);
   const previousUrlSpaceId = useRef(urlSpaceId);
   const resolvedThreadId = useRef<string | null>(null);
+  // The address whose thread link failed; it is not read again until the address changes.
+  const failedSearch = useRef<string | null>(null);
+  const searchKey = searchParams.toString();
+  const openThread = useRef(threadMessage);
+  openThread.current = threadMessage;
+  // Which URL thread was named when the open thread was set. A thread opened
+  // under another link, or under none, is hidden while the URL names a
+  // different thread, from the first render of the new link onwards. Once
+  // the URL names the open thread (the panel writes it), it counts as opened there.
+  const [openedUnder, setOpenedUnder] = useState(() => ({ message: threadMessage, urlThreadId: threadMessage?.id ?? null }));
+  if (openedUnder.message !== threadMessage || (threadMessage && urlThreadId === threadMessage.id && openedUnder.urlThreadId !== urlThreadId)) {
+    setOpenedUnder({ message: threadMessage, urlThreadId });
+  }
   const [messageLinkUnavailable, setMessageLinkUnavailable] = useState(false);
 
   // Bound both unavailable space discovery and a stalled message lookup.
@@ -78,10 +92,14 @@ export default function ChatPage() {
     previousUrlThreadId.current = urlThreadId;
     if (urlThreadId) return;
     resolvedThreadId.current = null;
-    if (previous) setThreadMessage(null);
+    // Arriving without a thread (a mount, or a link away from one) closes a
+    // thread the layout still holds.
+    if (previous !== null) setThreadMessage(null);
   }, [urlThreadId, setThreadMessage]);
 
   useEffect(() => {
+    // Any other address, even the same link followed again later, may retry.
+    if (failedSearch.current !== searchKey) failedSearch.current = null;
     if (!urlThreadId || (urlSpaceId && !spaces.some((space) => space.id === urlSpaceId))) return;
     if (threadMessage?.id === urlThreadId) {
       resolvedThreadId.current = urlThreadId;
@@ -91,28 +109,46 @@ export default function ChatPage() {
     // thread for one navigation tick. Never resurrect a resolved thread; a new
     // deep link resets the marker in the effect above.
     if (resolvedThreadId.current === urlThreadId) return;
+    if (failedSearch.current === searchKey) return;
 
     let cancelled = false;
+    let settled = false;
     resolvedThreadId.current = urlThreadId;
+    // A link that cannot open its thread (404, 500, network error, or a parent
+    // from another space) closes whatever thread was open before it.
+    const fail = () => {
+      resolvedThreadId.current = null;
+      failedSearch.current = searchKey;
+      if (openThread.current && openThread.current.id !== urlThreadId) setThreadMessage(null);
+    };
     async function loadThreadParent() {
-      const res = await api.get(`/api/messages/${urlThreadId}/thread`);
-      if (!res.ok) {
-        resolvedThreadId.current = null;
-        return;
+      try {
+        const res = await api.get(`/api/messages/${urlThreadId}/thread`);
+        // A read cut off by a newer link must not touch the newer link's state.
+        if (cancelled) return;
+        if (!res.ok) return fail();
+        const data = await res.json();
+        if (cancelled) return;
+        const parent = data.parent;
+        // A link whose space is not the parent's own space never opens the thread.
+        if (!parent || (urlSpaceId && parent.space_id && parent.space_id !== urlSpaceId)) return fail();
+        if (parent.space_id && parent.space_id !== activeSpaceId && spaces.some(s => s.id === parent.space_id)) {
+          syncActiveSpaceIdFromUrl(parent.space_id);
+        }
+        setThreadMessage(parent);
+        settled = true;
+      } catch {
+        if (!cancelled) fail();
       }
-      const data = await res.json();
-      const parent = data.parent;
-      if (!parent || cancelled) return;
-      if (parent.space_id && parent.space_id !== activeSpaceId && spaces.some(s => s.id === parent.space_id)) {
-        syncActiveSpaceIdFromUrl(parent.space_id);
-      }
-      setThreadMessage(parent);
     }
-    loadThreadParent();
+    void loadThreadParent();
     return () => {
       cancelled = true;
+      // A read cut off by a re-run (an in-app link syncing the active space)
+      // has not opened the thread yet, so the next run must read it again.
+      if (!settled && resolvedThreadId.current === urlThreadId) resolvedThreadId.current = null;
     };
-  }, [urlThreadId, urlSpaceId, threadMessage?.id, activeSpaceId, spaces, syncActiveSpaceIdFromUrl, setThreadMessage]);
+  }, [urlThreadId, urlSpaceId, searchKey, threadMessage?.id, activeSpaceId, spaces, syncActiveSpaceIdFromUrl, setThreadMessage]);
 
   const effectiveSpaceId = urlSpaceId || threadMessage?.space_id || activeSpaceId;
   const activeSpace = spaces.find((s) => s.id === effectiveSpaceId);
@@ -125,6 +161,12 @@ export default function ChatPage() {
     return () => clearTimeout(timer);
   }, []);
   const view = chatViewFor(urlSpaceId, spaces.map((space) => space.id), effectiveSpaceId ?? null);
+  // Never show a thread under another space's reply box, nor a thread opened
+  // under a different URL thread while the URL does not name it, even when
+  // the URL names no thread: the panel would write that thread back into it.
+  const openedUnderUrl = openedUnder.message === threadMessage ? openedUnder.urlThreadId : urlThreadId;
+  const showThread = (!threadMessage?.space_id || threadMessage.space_id === effectiveSpaceId)
+    && !(threadMessage && threadMessage.id !== urlThreadId && openedUnderUrl !== urlThreadId);
 
   // A space lost while open: never its old messages, composer or a preview.
   if (showsNoAccessNotice(urlSpaceId, accessLostSpaceId)) return <div className="flex h-full items-center justify-center px-4 text-center" role="status" data-testid="space-access-lost" style={{ color: 'var(--muted)' }}>
@@ -160,10 +202,12 @@ export default function ChatPage() {
         )}
       </div>
       {/* The thread panel has a reply box, so it is only for a space the viewer has joined. */}
-      {threadMessage && effectiveSpaceId && view === 'chat' && (
+      {threadMessage && effectiveSpaceId && activeSpace && view === 'chat' && showThread && (
         <ThreadPanel
           parentMessage={threadMessage}
           spaceId={effectiveSpaceId}
+          spaceName={activeSpace.name}
+          isDm={activeSpace.type === 'dm' || activeSpace.type === 'group_dm'}
           onClose={() => setThreadMessage(null)}
         />
       )}

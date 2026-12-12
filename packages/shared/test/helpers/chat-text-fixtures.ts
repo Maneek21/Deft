@@ -50,6 +50,12 @@ export function* generatedChatText(): Generator<string> {
   }
 }
 
+/** Markup that is opened again and again and never finished: the slowest text to read. */
+export function repeatedOpenings(size: number): string[] {
+  return ['<', '<@', '<@rory|', '<span ', '<span data-deft-ref-kind', '<span data-mention-uuid="casey">', '</span>', '[[deft:', '[[deft:person:', '<!--', '&lt;@rory|']
+    .map((opening) => opening.repeat(Math.ceil(size / opening.length)).slice(0, size));
+}
+
 export function longChatText(size: number): string {
   const line = '<p>Hello @rory <em>team</em> &amp; <@rory|Rory>! <span data-mention-uuid="casey">@Casey</span> &#x1F642;</p>\r\n';
   return line.repeat(Math.floor(size / line.length)).padEnd(size, '!');

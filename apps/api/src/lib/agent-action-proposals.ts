@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {collectCompilerReadFacts,validateCompilerGrounding} from './agent-compiler-read-facts.js';
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
-import { agentActions, messages, orgs, projects, tasks } from '@deft/db/schema';
+import { agentActions, agentEmployees, messages, orgs, projects, tasks } from '@deft/db/schema';
 import { getApprovalTier, mandatoryApprovalTier } from './agent-approval.js';
 import { isDatabaseError } from './defty-reply-guard.js';
 import { db } from './db.js';
@@ -49,6 +49,16 @@ import {
   validateDocumentSendDraft,
 } from './document-send.js';
 import { isTaskPriority } from './task-priority.js';
+import { DOCUMENT_EDIT_ACTION, documentEditActionParams, WRITE_SHEET_CELLS_ACTION } from './agent-document-write-tools.js';
+import { draftTextOmittedFromMetadata, draftToolInputForStorage, editParamsWithSummarySize, isDraftTextAction } from './document-draft-params.js';
+import { DocumentEditRefused } from './document-edit.js';
+import { proposeDocumentEdit, proposeSheetEdit } from './document-suggestions.js';
+import { SheetEditRefused } from './sheet-edit.js';
+import {
+  agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, preparePendingComment, storePendingCommentInTx,
+} from './document-comments.js';
+import { DocumentRefusal } from './documents.js';
+import { DocumentWriteRefused } from './document-writer.js';
 
 type ApprovalTier = 'auto' | 'quick' | 'full';
 
@@ -100,6 +110,12 @@ function safeActionParamsForMessage(action: string, actionParams: unknown): unkn
   if (action === DOCUMENT_SEND_ACTION) {
     return sanitizeDocumentSendParams(actionParams);
   }
+  // M7 (rule C4): an edit's operations and a new document's title and Markdown
+  // never reach a message; nor, since fix round 5, a note's or canvas's title
+  // and content (draft text: the card reads the action, for its requester).
+  // Consult O-F4: an edit's summary as its size (its text is on the action, for its asker).
+  if (action === DOCUMENT_EDIT_ACTION) return editParamsWithSummarySize(actionParams);
+  if (isDraftTextAction(action)) return draftToolInputForStorage(action, actionParams);
   if(action==='email_send')return {account_id:actionParams.account_id,draft_id:actionParams.draft_id,draft_revision:actionParams.draft_revision,content_digest:actionParams.content_digest,review_url:actionParams.review_url};
   return actionParams;
 }
@@ -121,7 +137,9 @@ function safePendingDraftForMessage(pending: unknown): unknown {
 
 export function sanitizeAgentReplyActionMetadata(metadata: Record<string, any>): Record<string, any> {
   const { pending_actions: _pendingActions, action_graph: graph, ...safe } = metadata;
-  const safeMetadata = sanitizeAgentMetadataForStorage(safe);
+  // M7 fix round 5: the run's record of a draft tool's call (its tool_use
+  // input, its result, tool_calls) keeps each text as its size.
+  const safeMetadata = draftTextOmittedFromMetadata(sanitizeAgentMetadataForStorage(safe));
   if (Object.hasOwn(safeMetadata, 'defty_pending')) {
     safeMetadata.defty_pending = safePendingDraftForMessage(safeMetadata.defty_pending);
   }
@@ -428,6 +446,10 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
           eq(agentActions.org_id, params.orgId),
           eq(agentActions.user_id, params.userId),
           eq(agentActions.approval_status, 'pending'),
+          // R guard, checked again where the link is written (the resolver checked it before): an action made in
+          // this conversation, of the proposal's kind. One that changed meanwhile is not linked.
+          eq(agentActions.conversation_id, params.spaceId),
+          eq(agentActions.action, proposal.action),
         ))
         .returning();
       if (linked) linkedActions.push(linked);
@@ -471,7 +493,10 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
           conversation_id: params.spaceId,
           message_id: agentMessage.id,
           action: p.action,
-          params: p.params,
+          // M7 (rule C4): an edit's params are { document_id, summary }; its operations become the suggestion below.
+          // S1 (rule C4): a comment's params are its document and block; its text becomes the hidden thread below.
+          params: p.action === DOCUMENT_EDIT_ACTION ? documentEditActionParams(p.params)
+            : p.action === COMMENT_ON_DOCUMENT_ACTION ? commentProposalRefs(p.params) : p.params,
           approval_tier: normalizeApprovalTier(p),
           approval_status: 'pending' as const,
           source: p.source ?? 'mention',
@@ -481,8 +506,12 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
         })),
       )
       .returning();
+    const proposedEdits = await proposeDocumentEditsInTx(tx, params, novelActions, actions);
+    rejectedOtherActions.push(...proposedEdits.refused);
+    const proposedComments = await proposeDocumentCommentsInTx(tx, params, novelActions, actions, proposedEdits.kept);
+    rejectedOtherActions.push(...proposedComments.refused);
 
-    const persistedActions = [...linkedActions, ...actions];
+    const persistedActions = [...linkedActions, ...proposedComments.kept];
     // Message metadata reaches every space member; it anchors each action by
     // id only. Params stay on the audience-checked agent_actions row.
     const inlineActions = persistedActions.map((action) => ({
@@ -515,6 +544,113 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
     })
   ));
   return persisted;
+}
+
+type ProposalTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type ActionRow = typeof agentActions.$inferSelect;
+
+/**
+ * M7: makes each inserted edit_document action's suggestion (M6's
+ * proposeDocumentEdit) from its proposal's operations, in the transaction
+ * that stores the action, each in its own savepoint. An edit that can't be
+ * suggested (the asker can no longer edit, a block is gone, the document
+ * moved) is removed with its row and reported as not prepared; the rest of
+ * the reply stands. `rows` are `proposals` inserted, in order.
+ */
+async function proposeDocumentEditsInTx(tx: ProposalTx, params: PersistReplyWithActionsParams,
+  proposals: ProposedAgentAction[], rows: ActionRow[]): Promise<{ kept: ActionRow[]; refused: string[] }> {
+  const kept: ActionRow[] = [];
+  const refused: string[] = [];
+  for (const [index, row] of rows.entries()) {
+    if (row.action !== DOCUMENT_EDIT_ACTION) {
+      kept.push(row);
+      continue;
+    }
+    const proposal = proposals[index];
+    const stored = documentEditActionParams(row.params);
+    try {
+      // Fail closed when the row isn't the proposal it should be.
+      if (!proposal || proposal.action !== DOCUMENT_EDIT_ACTION || documentEditActionParams(proposal.params).document_id !== stored.document_id) {
+        throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit does not match its proposal');
+      }
+      const agentUserId = proposal.agent_employee_id
+        ? (await tx.select({ user_id: agentEmployees.user_id }).from(agentEmployees)
+          .where(and(eq(agentEmployees.id, proposal.agent_employee_id), eq(agentEmployees.org_id, params.orgId))).limit(1))[0]?.user_id
+        : params.agentUserId;
+      if (!agentUserId) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit has no agent');
+      const { suggestionId } = await tx.transaction((savepoint) => (
+        Array.isArray(proposal.params.sheetOps)
+          ? proposeSheetEdit(savepoint, {
+            orgId: params.orgId, documentId: stored.document_id, actionId: row.id, askerId: params.userId, agentUserId,
+            ops: proposal.params.sheetOps,
+          })
+          : proposeDocumentEdit(savepoint, {
+            orgId: params.orgId, documentId: stored.document_id, actionId: row.id, askerId: params.userId, agentUserId,
+            ops: proposal.params.ops,
+          })
+      ));
+      kept.push({ ...row, params: { ...stored, suggestion_id: suggestionId } });
+    } catch (error) {
+      if (!(error instanceof DocumentRefusal || error instanceof DocumentEditRefused || error instanceof SheetEditRefused || error instanceof DocumentWriteRefused)) throw error;
+      await tx.delete(agentActions).where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, params.orgId)));
+      refused.push(DOCUMENT_EDIT_ACTION);
+      console.warn('[agent-action-proposals] An edit suggestion could not be prepared; its action was not stored');
+    }
+  }
+  return { kept, refused };
+}
+
+/** A comment proposal's references, kept on its row until its thread is stored (S1, rule C4). */
+function commentProposalRefs(proposal: Record<string, unknown>): Record<string, string> {
+  return typeof proposal.document_id === 'string' ? { document_id: proposal.document_id } : {};
+}
+
+/**
+ * S1: stores each inserted comment_on_document action's thread, hidden until
+ * the action runs (lib/document-comments.ts), from its proposal, in the
+ * transaction that stores the action, each in its own savepoint, and keeps
+ * only references on the row. A comment that can't be prepared (the author
+ * can't comment, the block is gone) is removed with its row and reported as
+ * not prepared. `rows` are `proposals` inserted, in order; `kept` are the
+ * rows still stored.
+ */
+async function proposeDocumentCommentsInTx(tx: ProposalTx, params: PersistReplyWithActionsParams,
+  proposals: ProposedAgentAction[], rows: ActionRow[], kept: ActionRow[]): Promise<{ kept: ActionRow[]; refused: string[] }> {
+  const out: ActionRow[] = [];
+  const refused: string[] = [];
+  const keptIds = new Set(kept.map((row) => row.id));
+  for (const [index, row] of rows.entries()) {
+    if (!keptIds.has(row.id)) continue;
+    const current = kept.find((candidate) => candidate.id === row.id)!;
+    if (row.action !== COMMENT_ON_DOCUMENT_ACTION) {
+      out.push(current);
+      continue;
+    }
+    const proposal = proposals[index];
+    try {
+      if (!proposal || proposal.action !== COMMENT_ON_DOCUMENT_ACTION || proposal.params.document_id !== (row.params as Record<string, unknown>).document_id) {
+        throw new CommentRefusal(400, 'VALIDATION_ERROR', 'The comment does not match its proposal');
+      }
+      const stored = await tx.transaction(async (savepoint) => {
+        const pending = await preparePendingComment({
+          orgId: params.orgId, askerId: params.userId, agentEmployeeId: proposal.agent_employee_id ?? null,
+          params: proposal.params, executor: savepoint,
+        });
+        await storePendingCommentInTx(savepoint, params.orgId, row.id, pending);
+        const refs = agentCommentActionParams(pending);
+        await savepoint.update(agentActions).set({ params: refs })
+          .where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, params.orgId)));
+        return refs;
+      });
+      out.push({ ...current, params: stored });
+    } catch (error) {
+      if (!(error instanceof CommentRefusal)) throw error;
+      await tx.delete(agentActions).where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, params.orgId)));
+      refused.push(COMMENT_ON_DOCUMENT_ACTION);
+      console.warn('[agent-action-proposals] A comment could not be prepared; its action was not stored');
+    }
+  }
+  return { kept: out, refused };
 }
 
 function normalizeApprovalTier(action: ProposedAgentAction): ApprovalTier {
@@ -722,11 +858,11 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
       params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(params.audience)))
     .limit(50)
     .catch(() => []);
-  // When an agent reader of a shared conversation is limited to some
-  // projects, a project hint (worked out with the asker's access) and the
-  // room's default project count only inside every such scope. Each is
-  // checked by its own lookup, never against the capped list above.
-  const scopedAudience = (sharedAudience(params.audience)?.agentProjectScopes.length ?? 0) > 0 ? params.audience : null;
+  // In a shared conversation, a project hint (worked out with the asker's
+  // access) and the room's default project count only when every reader can see
+  // them (guests and scoped agents alike). Each is checked by its own lookup,
+  // never against the capped list above.
+  const scopedAudience = sharedAudience(params.audience);
   const projectInScope = async (target: SQL): Promise<boolean> => {
     const [row] = await db.select({ id: projects.id }).from(projects)
       .where(and(eq(projects.org_id, params.orgId), eq(projects.is_deleted, false), target, params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(scopedAudience)))
@@ -969,7 +1105,8 @@ export function formatDeftyApprovalReply(actions: ProposedAgentAction[], tasks: 
     const p = action.params;
     if (action.action === 'create_task') {
       if (typeof p.title !== 'string') return null;
-      const details = [typeof p.project_name === 'string' ? `in ${p.project_name}` : '', typeof p.assignee_name === 'string' ? `assigned to ${p.assignee_name}` : '', typeof p.due_date === 'string' ? `due ${p.due_date}` : ''].filter(Boolean);
+      const details = [typeof p.project_name === 'string' ? `in ${p.project_name}` : '', typeof p.assignee_name === 'string' ? `assigned to ${p.assignee_name}` : '', typeof p.due_date === 'string' ? `due ${p.due_date}` : '',
+        typeof p.link_record === 'string' && p.link_record ? 'linked to the App record' : ''].filter(Boolean);
       changes.set(`create:${changes.size}`, { target: `create "${p.title}"`, details });
       continue;
     }
@@ -1266,6 +1403,17 @@ export function validateRegisteredProposalAction(action: {
   if (!isRecord(action.params)) {
     return { ok: false, message: `The ${humanizeAction(name)} draft is missing its parameters.` };
   }
+  // R (8 Dec): a sheet edit is stored as an edit_document proposal whose operations are `sheetOps`
+  // (agent-document-write-tools.ts queue). It is checked against the sheet tool's contract, with its
+  // operations as that tool's `ops`; an edit carries one kind of operation, never both.
+  if (name === DOCUMENT_EDIT_ACTION && action.params.sheetOps !== undefined) {
+    if (action.params.ops !== undefined) {
+      return { ok: false, message: 'The edit document draft has both document and spreadsheet operations.' };
+    }
+    const { sheetOps, ...rest } = action.params;
+    const asSheet = validateRegisteredProposalAction({ ...action, action: WRITE_SHEET_CELLS_ACTION, params: { ...rest, ops: sheetOps } });
+    return asSheet.ok ? asSheet : { ok: false, message: asSheet.message.replace(humanizeAction(WRITE_SHEET_CELLS_ACTION), humanizeAction(DOCUMENT_EDIT_ACTION)) };
+  }
 
   const tool = AGENT_TOOLS.find((candidate) => candidate.name === name);
   if (!tool) {
@@ -1342,6 +1490,7 @@ function normalizeCompiledAction(raw: unknown, params: CompileDeftyActionDraftPa
         due_date: normalizeDueDate(raw.due_date),
         description: normalizeCompiledTaskDescription(raw.description, params.promptContent, title, subtasks),
         subtasks,
+        link_record: stringValue(raw.link_record) || undefined,
         source_message_id: stringValue(raw.source_message_id) || params.pendingDraft?.request_message_id || params.sourceMessageId,
       }),
       approval_tier: getApprovalTier('create_task'),

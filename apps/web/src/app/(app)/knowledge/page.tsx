@@ -1,15 +1,16 @@
 'use client';
 import { NativeMentionTextarea } from '@/components/native-mention-textarea';
 import { NativeMentionMarkdown } from '@/components/native-mention-markdown';
-import { NativeMentionPublish } from '@/components/native-mention-publish';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, lazy, Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { createWikiExportDownload } from '@/lib/wiki-export-download';
+import { loadWikiDetail, type WikiDetailSnapshot } from '@/lib/wiki-detail-loader';
 import { loadWikiHistory, type WikiHistorySnapshot } from '@/lib/wiki-history-loader';
+import { WikiDetailStateCard } from '@/components/wiki-detail-state-card';
 import { formatRelative } from '@/lib/time';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -346,6 +347,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
 }
 
 export default function KnowledgePage() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const [pages, setPages] = useState<WikiPage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -378,8 +380,11 @@ export default function KnowledgePage() {
   const activeSlug = useRef(selectedSlug);
   useEffect(() => { activeSlug.current = selectedSlug; }, [selectedSlug]);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [detail, setDetail] = useState<WikiPageDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailSnapshot, setDetailSnapshot] = useState<WikiDetailSnapshot<WikiPageDetail> | null>(null);
+  const [detailReloadToken, setDetailReloadToken] = useState(0);
+  const detailCurrent = selectedSlug !== null && detailSnapshot?.slug === selectedSlug;
+  const detailStatus = !selectedSlug ? null : detailCurrent ? detailSnapshot.status : 'loading';
+  const detail = detailCurrent && detailSnapshot.status === 'ready' ? detailSnapshot.detail : null;
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [pagesError, setPagesError] = useState<string | null>(null);
@@ -556,21 +561,38 @@ export default function KnowledgePage() {
     return () => { cancelled = true; };
   }, []);
 
+  const handleBackToKnowledge = useCallback(() => {
+    setSelectedSlug(null);
+    setDetailSnapshot(null);
+    setEditing(false);
+    setShowDeleteConfirm(false);
+    setShowHistory(false);
+    setSaveError(null);
+    if (searchParams.get('slug')) {
+      const next = new URLSearchParams(searchParams.toString());
+      next.delete('slug');
+      const qs = next.toString();
+      router.replace(qs ? `/knowledge?${qs}` : '/knowledge');
+    }
+  }, [router, searchParams]);
+
   // Fetch page detail when selected
   useEffect(() => {
-    let current = true;
     setEditing(false);
+    setShowDeleteConfirm(false);
+    setShowHistory(false);
+    setSaveError(null);
     if (!selectedSlug) {
-      setDetail(null);
-      setEditing(false);
+      setDetailSnapshot(null);
       return;
     }
-    setDetailLoading(true);
-    api.get(`/api/wiki/${selectedSlug}`).then(async res => {
-      if (res.ok) { const payload = await res.json(); if (current) setDetail(payload); }
-    }).catch(() => {}).finally(() => { if (current) setDetailLoading(false); });
-    return () => { current = false; };
-  }, [selectedSlug]);
+    const request = loadWikiDetail<WikiPageDetail>({
+      slug: selectedSlug,
+      request: (slug, signal) => api.fetch(`/api/wiki/${encodeURIComponent(slug)}`, { method: 'GET', signal }),
+      publish: setDetailSnapshot,
+    });
+    return request.dispose;
+  }, [selectedSlug, detailReloadToken]);
 
   const startEditing = () => {
     if (!detail) return;
@@ -608,8 +630,13 @@ export default function KnowledgePage() {
         if (activeSlug.current !== savedSlug) return;
         setEditing(false);
         // Refetch detail
-        const detailRes = await api.get(`/api/wiki/${detail.slug}`);
-        if (detailRes.ok) { const payload = await detailRes.json(); if (activeSlug.current === savedSlug) setDetail(payload); }
+        const detailRes = await api.get(`/api/wiki/${encodeURIComponent(detail.slug)}`);
+        if (detailRes.ok) {
+          const payload = await detailRes.json();
+          if (activeSlug.current === savedSlug) {
+            setDetailSnapshot({ slug: savedSlug, status: 'ready', detail: payload });
+          }
+        }
         fetchPages();
       } else if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
     } catch {
@@ -729,10 +756,9 @@ export default function KnowledgePage() {
     if (!detail) return;
     setDeleting(true);
     try {
-      const res = await api.delete(`/api/wiki/${detail.slug}`);
+      const res = await api.delete(`/api/wiki/${encodeURIComponent(detail.slug)}`);
       if (res.ok) {
-        setSelectedSlug(null);
-        setShowDeleteConfirm(false);
+        handleBackToKnowledge();
         fetchPages();
       }
     } catch {
@@ -830,7 +856,8 @@ export default function KnowledgePage() {
         {/* Back button + actions */}
         <div className="flex items-center justify-between mb-4 flex-shrink-0">
           <button
-            onClick={() => setSelectedSlug(null)}
+            type="button"
+            onClick={handleBackToKnowledge}
             className="flex items-center gap-1.5 text-[13px] font-medium"
             style={{ color: 'var(--accent)' }}
           >
@@ -868,7 +895,7 @@ export default function KnowledgePage() {
         </div>
 
         {/* Delete confirmation */}
-        {showDeleteConfirm && (
+        {showDeleteConfirm && detail && (
           <div className="mb-4 p-3 rounded-lg flex items-center justify-between"
             style={{ background: '#EF444415', border: '1px solid #EF444440' }}>
             <span className="text-[12px]" style={{ color: '#EF4444' }}>
@@ -889,7 +916,15 @@ export default function KnowledgePage() {
           </div>
         )}
 
-        {detailLoading || !detail ? (
+        {detailStatus === 'not_found' ? (
+          <WikiDetailStateCard status="not_found" onBack={handleBackToKnowledge} />
+        ) : detailStatus === 'error' ? (
+          <WikiDetailStateCard
+            status="error"
+            onBack={handleBackToKnowledge}
+            onRetry={() => setDetailReloadToken((n) => n + 1)}
+          />
+        ) : detailStatus === 'loading' || !detail ? (
           <div className="flex items-center justify-center py-12">
             <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
           </div>
@@ -1012,7 +1047,6 @@ export default function KnowledgePage() {
             </div>
 
             {/* Linked Pages */}
-            {!editing && <NativeMentionPublish source={{ kind: 'wiki_page', id: detail.id }} content={detail.content} />}
             {!editing && <NativeMentionBacklinks kind="wiki_page" id={detail.id} />}
             {!editing && detail.linked_pages.length > 0 && (
               <div>

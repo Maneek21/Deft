@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { fetchProtectedFile } from '@/lib/protected-file';
 
 export type ProtectedFileDescriptor = {
@@ -14,6 +14,8 @@ type ProtectedImageProps = {
   className?: string;
   buttonClassName?: string;
   onOpen?: (objectUrl: string) => void;
+  /** Called just before the picture's address is revoked, or when it turns out not to be a picture, so a preview showing it can close. */
+  onRevoke?: (objectUrl: string) => void;
 };
 
 export function ProtectedImage({
@@ -22,8 +24,11 @@ export function ProtectedImage({
   className,
   buttonClassName,
   onOpen,
+  onRevoke,
 }: ProtectedImageProps) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const revoked = useRef(onRevoke);
+  revoked.current = onRevoke;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -45,7 +50,10 @@ export function ProtectedImage({
 
     return () => {
       controller.abort();
-      if (nextObjectUrl) URL.revokeObjectURL(nextObjectUrl);
+      if (nextObjectUrl) {
+        revoked.current?.(nextObjectUrl);
+        URL.revokeObjectURL(nextObjectUrl);
+      }
     };
   }, [file.id]);
 
@@ -72,7 +80,12 @@ export function ProtectedImage({
     );
   }
 
-  const image = <img src={objectUrl} alt={alt} className={className} />;
+  // A picture the browser cannot decode is no use anywhere: a preview opened from it
+  // before the error landed closes too.
+  const image = <img src={objectUrl} alt={alt} className={className} onError={() => {
+    setError('Unable to show this picture');
+    revoked.current?.(objectUrl);
+  }} />;
   if (!onOpen) return image;
 
   return (

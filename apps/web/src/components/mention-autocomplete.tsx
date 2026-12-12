@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react';
 import { api, isSameWebSession } from '@/lib/api';
-import { matchingMentionGroups, type MentionGroup, type MentionSelection } from '@/lib/mention-suggestions';
+import { broadcastMentionOptions, matchingMentionGroups, type MentionGroup, type MentionSelection } from '@/lib/mention-suggestions';
 import { AtSign, Users } from 'lucide-react';
 import { PersonAvatar } from './person-avatar';
 
@@ -21,7 +21,67 @@ type Props = {
   onClose: () => void;
   /** Reports how many options are listed, so the composer knows whether Enter/Tab belong to the popup. */
   onOptionCountChange?: (count: number) => void;
+  /**
+   * People only (a document comment, 6b final review I2): no groups and no @here or @all, which mean
+   * nothing there. The people are the same list either way.
+   */
+  peopleOnly?: boolean;
+  /** A direct message or group DM (M2): no @here or @all; people and groups as usual. */
+  noBroadcast?: boolean;
+  /**
+   * Where the list opens: above the composer (chat, the default), below it, or `auto` (a document comment's
+   * composer, browser re-check F5): below when the list fits there, above when it doesn't, else the side with more
+   * room, always inside the visible part of the composer's scrolling sheet (see mentionListPlacement).
+   */
+  placement?: 'above' | 'below' | 'auto';
 };
+
+/** The gap between the composer and the list (mt-1 or mb-1), and the list's tallest (max-h-[240px]). */
+const LIST_GAP = 4;
+const LIST_MAX = 240;
+/** The least a list squeezed into a small room is given: about one option. */
+const LIST_MIN = 44;
+
+export type MentionListPlacement = { side: 'above' | 'below'; maxHeight: number | null };
+
+/**
+ * Where an `auto` list opens, from the composer's top and bottom, the visible area's top and bottom (all in
+ * viewport pixels) and the list's natural height: below when it fits there, else above when it fits there, else
+ * the side with more room, the list then shortened to that room (it scrolls).
+ */
+export function mentionListPlacement(anchor: { top: number; bottom: number }, visible: { top: number; bottom: number }, natural: number): MentionListPlacement {
+  const below = visible.bottom - anchor.bottom - LIST_GAP;
+  const above = anchor.top - visible.top - LIST_GAP;
+  if (below >= natural) return { side: 'below', maxHeight: null };
+  if (above >= natural) return { side: 'above', maxHeight: null };
+  const side = above > below ? 'above' : 'below';
+  return { side, maxHeight: Math.max(LIST_MIN, Math.floor(Math.max(above, below))) };
+}
+
+/** The nearest ancestor of `el` that scrolls vertically (the Comments sheet or panel), or null. */
+function scrollingAncestor(el: HTMLElement | null): HTMLElement | null {
+  for (let node = el?.parentElement ?? null; node; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY;
+    if (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay') return node;
+  }
+  return null;
+}
+
+/**
+ * What of the page the list may use: the composer's scrolling ancestor intersected with the visual viewport
+ * (`window.visualViewport`, so an on-screen keyboard counts; otherwise the window's height).
+ */
+function visibleArea(anchor: HTMLElement): { top: number; bottom: number } {
+  const viewport = window.visualViewport;
+  const top = viewport ? viewport.offsetTop : 0;
+  const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+  const scroller = scrollingAncestor(anchor);
+  if (!scroller) return { top, bottom };
+  const rect = scroller.getBoundingClientRect();
+  return { top: Math.max(top, rect.top), bottom: Math.min(bottom, rect.bottom) };
+}
+
+const useBrowserLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 function normalizeMembers(list: ApiMember[]): Member[] {
   return list.map((member) => ({
@@ -32,12 +92,14 @@ function normalizeMembers(list: ApiMember[]): Member[] {
   }));
 }
 
-export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange }: Props) {
+export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange, peopleOnly = false, noBroadcast = false, placement = 'above' }: Props) {
   const [members, setMembers] = useState<Member[]>([]);
   const [groups, setGroups] = useState<MentionGroup[]>([]);
   const sessionRef = useRef(api.getAccessToken());
   const [selectedIndex, setSelectedIndex] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
+  // `auto` placement's measured side (F5); below until measured, before the first paint.
+  const [measured, setMeasured] = useState<MentionListPlacement>({ side: 'below', maxHeight: null });
 
   useEffect(() => {
     let active = true;
@@ -69,9 +131,9 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
       }
     }
     void load();
-    void loadGroups();
+    if (!peopleOnly) void loadGroups();
     return () => { active = false; };
-  }, []);
+  }, [peopleOnly]);
 
   const lowerQuery = query.toLowerCase();
   const filtered = members.filter((m) =>
@@ -81,12 +143,10 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
   // Partition by kind: humans first, agents second (incl. Defty + BYOA), special last.
   const humans = filtered.filter((m) => m.kind !== 'agent');
   const agents = filtered.filter((m) => m.kind === 'agent');
-  const matchingGroups = matchingMentionGroups(groups, query);
+  const matchingGroups = peopleOnly ? [] : matchingMentionGroups(groups, query);
 
-  const specialOptions = [
-    { id: 'here', name: 'here' },
-    { id: 'all', name: 'all' },
-  ].filter((o) => o.name.includes(lowerQuery));
+  const specialOptions = peopleOnly ? [] : broadcastMentionOptions(query, { directMessage: noBroadcast })
+    .map((name) => ({ id: name, name }));
 
   const allOptions: MentionSelection[] = [
     ...[...humans, ...agents].map((member) => ({ type: 'person' as const, id: member.id, name: member.name })),
@@ -137,6 +197,38 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
   }, [optionCount, onOptionCountChange]);
   useEffect(() => () => onOptionCountChange?.(0), [onOptionCountChange]);
 
+  // `auto`: measured when the list opens and when its options change, and again when the visual viewport (an
+  // on-screen keyboard), the window or the sheet moves.
+  const measure = useCallback(() => {
+    const list = ref.current;
+    const anchor = list?.parentElement;
+    if (!list || !anchor) return;
+    const box = anchor.getBoundingClientRect();
+    const natural = Math.min(LIST_MAX, list.scrollHeight + (list.offsetHeight - list.clientHeight));
+    const next = mentionListPlacement(box, visibleArea(anchor), natural);
+    setMeasured((current) => (current.side === next.side && current.maxHeight === next.maxHeight ? current : next));
+  }, []);
+  useBrowserLayoutEffect(() => {
+    if (placement === 'auto') measure();
+  }, [placement, optionCount, measure]);
+  useEffect(() => {
+    if (placement !== 'auto' || optionCount === 0) return;
+    const viewport = window.visualViewport;
+    const scroller = scrollingAncestor(ref.current?.parentElement ?? null);
+    viewport?.addEventListener('resize', measure);
+    viewport?.addEventListener('scroll', measure);
+    window.addEventListener('resize', measure);
+    scroller?.addEventListener('scroll', measure, { passive: true });
+    return () => {
+      viewport?.removeEventListener('resize', measure);
+      viewport?.removeEventListener('scroll', measure);
+      window.removeEventListener('resize', measure);
+      scroller?.removeEventListener('scroll', measure);
+    };
+  }, [placement, optionCount, measure]);
+  const side = placement === 'auto' ? measured.side : placement;
+  const maxHeight = placement === 'auto' && measured.maxHeight !== null ? measured.maxHeight : undefined;
+
   useEffect(() => {
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
@@ -157,8 +249,10 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
   return (
     <div
       ref={ref}
-      className="absolute bottom-full mb-1 left-0 w-[260px] max-h-[240px] overflow-y-auto rounded-xl py-1 z-30"
+      data-placement={side}
+      className={`absolute ${side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 w-[260px] max-w-full max-h-[240px] overflow-y-auto rounded-xl py-1 z-30`}
       style={{
+        ...(maxHeight !== undefined ? { maxHeight } : {}),
         background: 'var(--card-bg)',
         border: '1px solid var(--border)',
         boxShadow: 'var(--shadow-md)',

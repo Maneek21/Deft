@@ -11,6 +11,7 @@ import { db } from './db.js';
 import { syncNotificationToAttention, syncNotificationsToAttention } from './attention.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { noticeHidesTaskFrom, noticeMayNameTask } from './native-mention-visibility.js';
+import { isDoNotDisturb } from './do-not-disturb.js';
 
 type NotificationChannel = keyof UserNotificationPreferences['channels'];
 type NotificationInsert = typeof notifications.$inferInsert;
@@ -20,6 +21,11 @@ export type NotificationPolicyOptions = {
   spaceId?: string | null;
   isMention?: boolean;
   respectDnd?: boolean;
+  /**
+   * The person is named directly (a native @mention): a muted room, or one set
+   * to "nothing", still tells them. They must still be in the room.
+   */
+  directTag?: boolean;
   bypassUserPreferences?: boolean;
   /**
    * Use for delivery paths backed by a database uniqueness invariant. A
@@ -125,7 +131,7 @@ export async function explainNotificationPolicy(
     return { allowed: false, reason: 'recipient_not_found', channel: inferredChannel ?? null };
   }
 
-  if (options.respectDnd && recipient.status_text === 'Do Not Disturb') {
+  if (options.respectDnd && isDoNotDisturb(recipient.status_text)) {
     return { allowed: false, reason: 'do_not_disturb', channel: inferredChannel ?? null };
   }
 
@@ -154,10 +160,10 @@ export async function explainNotificationPolicy(
     if (!membership) {
       return { allowed: false, reason: 'not_space_member', channel: inferredChannel ?? null };
     }
-    if (membership.is_muted) {
+    if (membership.is_muted && !options.directTag) {
       return { allowed: false, reason: 'space_muted', channel: inferredChannel ?? null };
     }
-    if (!spaceLevelAllowsNotification(membership.notification_level, !!options.isMention)) {
+    if (!options.directTag && !spaceLevelAllowsNotification(membership.notification_level, !!options.isMention)) {
       return { allowed: false, reason: 'space_mentions_only', channel: inferredChannel ?? null };
     }
   }
@@ -173,20 +179,28 @@ export async function shouldCreateNotification(
   return decision.allowed;
 }
 
+/**
+ * Creates the notification when the recipient's policy allows it, and
+ * projects it to attention. With `executor` (the caller's transaction), the
+ * policy reads and the insert run on it, on one connection, and nothing is
+ * projected: the projection opens a transaction of its own, so the caller
+ * runs syncNotificationToAttention after its commit.
+ */
 export async function createNotificationIfAllowed(
   values: NotificationInsert,
   options: NotificationPolicyOptions = {},
+  executor?: Pick<typeof db, 'select' | 'insert'>,
 ): Promise<typeof notifications.$inferSelect | null> {
-  const decision = await explainNotificationPolicy(values, options);
+  const decision = await explainNotificationPolicy(values, options, executor ?? db);
   if (!decision.allowed) return null;
   // A guest is never told about a task they may not see (task-visibility.ts).
-  if (await noticeHidesTaskFrom(values)) return null;
+  if (await noticeHidesTaskFrom(values, executor ?? db)) return null;
 
   const existingMetadata =
     values.metadata && typeof values.metadata === 'object' && !Array.isArray(values.metadata)
       ? values.metadata as Record<string, unknown>
       : {};
-  const insert = db.insert(notifications).values({
+  const insert = (executor ?? db).insert(notifications).values({
     ...values,
     metadata: {
       ...existingMetadata,
@@ -201,7 +215,7 @@ export async function createNotificationIfAllowed(
   const [notification] = options.onConflictDoNothing
     ? await insert.onConflictDoNothing().returning()
     : await insert.returning();
-  if (notification) {
+  if (notification && !executor) {
     await syncNotificationToAttention(notification).catch((error) => {
       console.warn('[notification-policy] Attention dual-write failed');
     });
@@ -256,15 +270,15 @@ export async function createNotificationsIfAllowed(
     if (hidesTask.has(value)) return [];
     const recipient = recipientById.get(value.user_id);
     if (!recipient) return [];
-    if (options.respectDnd && recipient.status_text === 'Do Not Disturb') return [];
+    if (options.respectDnd && isDoNotDisturb(recipient.status_text)) return [];
     if (inferredChannel && !options.bypassUserPreferences) {
       const preferences = normalizePreferences(recipient.notification_preferences);
       if (preferences.channels[inferredChannel] === false) return [];
     }
     if (options.spaceId) {
       if (recipient.is_muted === null || recipient.is_muted === undefined) return [];
-      if (recipient.is_muted) return [];
-      if (!spaceLevelAllowsNotification(recipient.notification_level, !!options.isMention)) return [];
+      if (recipient.is_muted && !options.directTag) return [];
+      if (!options.directTag && !spaceLevelAllowsNotification(recipient.notification_level, !!options.isMention)) return [];
     }
     const existingMetadata = value.metadata && typeof value.metadata === 'object' && !Array.isArray(value.metadata)
       ? value.metadata as Record<string, unknown>

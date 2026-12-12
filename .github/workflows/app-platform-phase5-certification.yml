@@ -19,7 +19,7 @@ env:
 jobs:
   certify:
     name: Immutable non-publishing release-host gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - name: Checkout certification orchestration
@@ -57,7 +57,7 @@ jobs:
             echo "DEFT_APP_PLATFORM_EVIDENCE_DIR=$RUNNER_TEMP/deft-phase5-evidence"
           } >> "$GITHUB_ENV"
 
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         with:
           version: 11.10.0
 

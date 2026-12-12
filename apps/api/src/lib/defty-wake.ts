@@ -15,12 +15,13 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { agentEmployees, messages, orgMembers, orgs, spaceMembers, spaces, userGroupMembers, userGroups, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL, ensureDeftyMembership } from './ensure-defty-membership.js';
-import { parseMentions } from './mentions.js';
+import { BROADCAST_HANDLES, parseMentions } from './mentions.js';
 import { hasCanonicalDeftyMention, removeLegacyMentionTokens } from './legacy-mention-tokens.js';
 import { resolveReasonProvider, type ResolvedReasonProvider } from './org-ai-config.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
 import { isPrivateDeftySpace } from './app-private-defty-message-guard.js';
+import { isAgentSilentNotice } from './message-notice.js';
 import { claimDeftyReplySlot } from './defty-reply-guard.js';
 import { getIO } from '../socket.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
@@ -54,7 +55,7 @@ async function resolveGroupMentionUserIds(content: string, orgId: string): Promi
     new Set(
       Array.from(content.matchAll(/(^|[\s(>])@([a-z0-9][a-z0-9-]*[a-z0-9]|[a-z0-9])\b/g))
         .map((match) => match[2]?.toLowerCase())
-        .filter((handle): handle is string => !!handle),
+        .filter((handle): handle is string => !!handle && !BROADCAST_HANDLES.includes(handle)),
     ),
   );
   if (handles.length === 0) return [];
@@ -194,6 +195,8 @@ export type DeftyWakeInput = {
   content: string;
   mentionedUserIds: string[];
   parentId?: string | null;
+  /** A notice the post records (message-notice.ts): Defty never wakes for one. */
+  notice?: string | null;
 };
 
 export type DeftyWakePlan = {
@@ -224,6 +227,8 @@ async function resolveDeftyProvider(orgId: string) {
  */
 export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePlan> {
   const none: DeftyWakePlan = { explicit: false, followSpaceType: null, providerReason: null, providerReady: false, orgName: 'Unknown' };
+  // A notice (`/note`'s card) records what someone did; it asks Defty nothing, in a DM, by mention or in a thread.
+  if (isAgentSilentNotice(input.notice)) return none;
   if (await isPrivateDeftySpace(input.orgId, input.spaceId)) return none;
   const explicit = await resolveExplicitDeftyWake(input);
   if (!explicit) {
@@ -297,7 +302,7 @@ export async function enqueueDeftyWake(
       const followed = await shouldFollowThread({
         orgId: input.orgId, spaceId: input.spaceId, triggerMessageId: input.messageId,
         spaceType, parentId,
-        authorId: input.userId, content: input.content, mentionsHuman: humanMentions.length > 0,
+        authorId: input.userId, content: input.content, mentionsHuman: humanMentions.length > 0, notice: input.notice ?? null,
       }, {
         loadContext: (value) => loadThreadFollowContext(value, savepoint),
       });

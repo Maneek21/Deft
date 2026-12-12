@@ -1,6 +1,7 @@
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 // Clip routes — upload, process, retrieve, play async voice/video clips
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { eq, and, desc, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { clips, messages, projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
@@ -14,8 +15,11 @@ import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { WorkspaceLimitError, isDiskFullError, limitResponse, reserveStorage, storageFullError, storageLimitApplies } from '../lib/workspace-limits.js';
+import { parseRecordedSeconds } from '../lib/clip-summary.js';
 
 export const clipRoutes = new Hono();
+export const MAX_CLIP_BYTES = 50 * 1024 * 1024;
+export const CLIP_MAX_BODY_BYTES = MAX_CLIP_BYTES + 1024 * 1024;
 
 const CLIP_DIR = join(process.cwd(), '..', '..', 'uploads', 'clips');
 
@@ -164,7 +168,20 @@ async function serializeClipForViewer(
 }
 
 // POST /api/clips — upload a clip recording
-clipRoutes.post('/', async (c) => {
+clipRoutes.post(
+  '/',
+  async (c, next) => {
+    const user = c.get('user');
+    if (!user?.id || !user.org_id) {
+      return c.json({ error: 'Authentication required', code: 'NO_TOKEN' }, 401);
+    }
+    return next();
+  },
+  bodyLimit({
+    maxSize: CLIP_MAX_BODY_BYTES,
+    onError: (c) => c.json({ error: 'Clip too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413),
+  }),
+  async (c) => {
   try {
     const user = c.get('user');
     const body = await c.req.parseBody();
@@ -184,7 +201,7 @@ clipRoutes.post('/', async (c) => {
     }
 
     // Max 50MB (5 min audio is typically 2-5MB, video up to 30MB)
-    if (file.size > 50 * 1024 * 1024) {
+    if (file.size > MAX_CLIP_BYTES) {
       return c.json({ error: 'Clip too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 400);
     }
 
@@ -253,7 +270,7 @@ clipRoutes.post('/', async (c) => {
       context_id: contextId,
       mode: 'async',
       created_by: user.id,
-      duration_s: durationStr ? parseInt(durationStr, 10) : null,
+      duration_s: parseRecordedSeconds(durationStr),
       file_key: fileKey,
       file_size: file.size,
       mime_type: file.type || 'audio/webm',

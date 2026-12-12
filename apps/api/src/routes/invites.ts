@@ -12,6 +12,7 @@ import { ensureDeftyMembership, ensureDeftyDm } from '../lib/ensure-defty-member
 import { WebCredentialsChangedError } from '../lib/web-sessions.js';
 import { issueSession, issuedSessionBody } from '../lib/session-issuance.js';
 import { isProtectedMembership, linkMakerStillCounts } from '../lib/membership-guard.js';
+import { canSignIn } from '../lib/account-sign-in.js';
 import { sendInstallPing } from '../lib/telemetry/install-ping.js';
 
 export const inviteRoutes = new Hono();
@@ -87,12 +88,13 @@ async function previewInvite(c: Context, token: string) {
   }
 
   const [user] = await db
-    .select({ id: users.id, email: users.email, name: users.name, password_hash: users.password_hash })
+    .select({ id: users.id, email: users.email, name: users.name, password_hash: users.password_hash, kind: users.kind })
     .from(users)
     .where(eq(users.id, payload.user_id))
     .limit(1);
 
-  if (!user) {
+  // An agent or system account is never invited: the answer a link that is no good gets.
+  if (!user || !canSignIn(user.kind)) {
     return c.json({ error: 'invalid', code: 'INVITE_INVALID' }, 400);
   }
 
@@ -168,7 +170,8 @@ inviteRoutes.post('/accept', async (c) => {
     if (invite.accepted_at) return { failure: 'INVITE_ALREADY_ACCEPTED' as AcceptanceFailure };
     if (invite.expires_at && invite.expires_at < new Date()) return { failure: 'INVITE_EXPIRED' as AcceptanceFailure };
 
-    if (!user) return { failure: 'INVITE_INVALID' as AcceptanceFailure };
+    // An agent or system account never takes a password (lib/account-sign-in.ts).
+    if (!user || !canSignIn(user.kind)) return { failure: 'INVITE_INVALID' as AcceptanceFailure };
     // An invite-created account has no password until its one accepted invite
     // establishes credentials. Never let a stale pending invite replace
     // credentials established by another invite or an admin recovery.

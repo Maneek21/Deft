@@ -1,12 +1,14 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api } from './api';
+import { api, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
+import { useSWRConfig } from 'swr';
 import { disconnectSocket } from './socket';
-import { createSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
+import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
+import { clearAllChatDrafts, keepOnlyChatDraftsFor } from './chat-drafts';
 import { signupRequestBody } from './setup-link';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { oauthMarkerQuery } from './oauth-popup-marker';
@@ -29,6 +31,7 @@ type NotificationPreferences = {
     calendar: boolean;
     agents: boolean;
     quiet_hours: { enabled: boolean; start: string; end: string };
+    message_previews?: boolean;
   };
 };
 
@@ -54,6 +57,8 @@ type Org = {
   id: string;
   name: string;
   slug: string;
+  /** Defty's user id (GET /api/auth/me, M9): the web names it "Defty" for every viewer (lib/collab-people.ts). */
+  defty_user_id?: string | null;
 };
 
 type AuthContextType = {
@@ -147,6 +152,17 @@ export function adoptSessionIfCurrent(generation: AuthRequestGeneration, ticket:
   return true;
 }
 
+/**
+ * What a failed identity check means for the page. A rate-limited refresh is
+ * the sign-in service asking for a pause, not a lost connection: retry quietly
+ * after the wait it asked for and keep what is already on screen. Anything
+ * else may be a lost connection and shows the reconnect screen.
+ */
+export function identityCheckFailure(error: unknown): { kind: 'retry-quietly'; afterMs: number } | { kind: 'interrupted' } {
+  if (error instanceof SessionRefreshRateLimitedError) return { kind: 'retry-quietly', afterMs: error.retryAfterMs };
+  return { kind: 'interrupted' };
+}
+
 export function isCurrentRefreshStorageEvent(eventValue: string | null, storedValue: string | null): boolean {
   return eventValue === storedValue;
 }
@@ -173,7 +189,8 @@ export async function revokeWebSessionBestEffort(
   }
 }
 
-const AuthContext = createContext<AuthContextType | null>(null);
+/** Exported so a render test can give a component a signed-in session; the app uses AuthProvider. */
+export const AuthContext = createContext<AuthContextType | null>(null);
 const AUTH_PAGE_PATHS = new Set([
   '/login',
   '/two-step-setup',
@@ -212,6 +229,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [paused, setPaused] = useState<PausedNotice | null>(null);
   const [loading, setLoading] = useState(true);
   const [connectionInterrupted, setConnectionInterrupted] = useState(false);
+  /** Set while a rate-limited identity check waits to retry: the delay before it does. */
+  const [quietRetryMs, setQuietRetryMs] = useState<number | null>(null);
+  /** True while a session refresh waits out a 429 (any request may be held behind it). */
+  const [refreshWaiting, setRefreshWaiting] = useState(false);
+  const signedIn = useRef(false);
+  signedIn.current = user !== null;
   const [sessionCacheScope, setSessionCacheScope] = useState<string | null>(null);
   const router = useRouter();
   const pathname = usePathname();
@@ -222,17 +245,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const sessionCacheEpoch = useRef(0);
   const identityRequest = useRef<number | null>(null);
 
+  const { mutate: mutateCache } = useSWRConfig();
+  /** True once a signed-in session's cache was dropped, until the next session is established (see fetchMe). */
+  const cacheDropped = useRef(false);
+  // Every end or change of the signed-in session (sign-out, sign-in, a refused identity check, another tab's switch)
+  // passes through here. When a session was signed in, it drops every cached answer too, without fetching again: the
+  // keys that aren't session-scoped (the Drive screens' /api/drives…, among others) would otherwise show the person
+  // who signs in next, in the same tab, what was cached for the one before (DOCS-UI final review I6, rule C4).
   const clearSessionCacheScope = useCallback(() => {
+    const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
+    // A 401/403 from /me (removed from the workspace) ends the session without clearTokens.
+    clearAllChatDrafts();
     setSessionCacheScope(null);
-  }, []);
+    if (!hadSession) return;
+    cacheDropped.current = true;
+    void mutateCache(() => true, undefined, { revalidate: false });
+  }, [mutateCache]);
 
   const fetchMe = useCallback(async () => {
     const generation = authGeneration.current.capture();
     if (identityRequest.current === generation) return;
     identityRequest.current = generation;
+    let retryingQuietly = false;
     try {
-      const res = await api.fetch('/api/auth/me', { signal: AbortSignal.timeout(10_000) });
+      // Each request times out on its own: a refresh that waits out a 429 must not use up /me's time.
+      const res = await api.fetch('/api/auth/me', { requestTimeoutMs: 10_000 });
       if (!authGeneration.current.isCurrent(generation)) return;
       if (res.ok) {
         const data = await res.json();
@@ -244,17 +282,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           authEpoch: sessionCacheEpoch.current,
         });
         setActiveSessionCacheScope(cacheScope);
+        // Every way into a session ends here (an invitation's direct session too).
+        keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
         setSessionCacheScope(cacheScope);
+        if (cacheDropped.current) {
+          // The first session after a dropped one: forget the request dedupe the previous session's reads left behind
+          // (I6), so what mounts next asks again as this person instead of reusing an answer fetched for the last one.
+          cacheDropped.current = false;
+          void mutateCache(() => true);
+        }
         setUser(data.user);
         setOrg(data.org);
         setPaused(parsePausedNotice(data.paused));
         setConnectionInterrupted(false);
+        setQuietRetryMs(null);
         // Use browser timezone if DB has default 'UTC' (means not yet auto-detected)
         const storedTz = data.user.timezone;
         const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
         setUserTimezone(storedTz && storedTz !== 'UTC' ? storedTz : browserTz);
       } else if (res.status === 401 || res.status === 403) {
         setConnectionInterrupted(false);
+        setQuietRetryMs(null);
         clearSessionCacheScope();
         setUser(null);
         setOrg(null);
@@ -262,16 +310,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         setConnectionInterrupted(true);
       }
-    } catch {
+    } catch (error) {
       if (!authGeneration.current.isCurrent(generation)) return;
+      const failure = identityCheckFailure(error);
+      if (failure.kind === 'retry-quietly') {
+        // Keep what is on screen (or the loading screen on a first load, so
+        // the page never looks signed out) and try again after the wait.
+        retryingQuietly = true;
+        // The server answered, so this is not a lost connection.
+        setConnectionInterrupted(false);
+        // Nobody signed in yet: show the loading screen, never a signed-out page.
+        if (!signedIn.current) setLoading(true);
+        setQuietRetryMs(Math.max(1000, failure.afterMs));
+        return;
+      }
       // Unavailable identity checks cannot establish either access or logout.
       // Hide workspace content while retrying, retaining credentials and drafts.
       setConnectionInterrupted(true);
     } finally {
       if (identityRequest.current === generation) identityRequest.current = null;
-      if (authGeneration.current.isCurrent(generation)) setLoading(false);
+      if (authGeneration.current.isCurrent(generation) && !retryingQuietly) setLoading(false);
     }
-  }, [clearSessionCacheScope]);
+  }, [clearSessionCacheScope, mutateCache]);
 
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token') ?? localStorage.getItem('deft-refresh-token');
@@ -282,6 +342,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
     }
   }, [clearSessionCacheScope, fetchMe]);
+
+  useEffect(() => subscribeRefreshWaiting(setRefreshWaiting), []);
+
+  useEffect(() => {
+    if (quietRetryMs === null) return;
+    const timer = setTimeout(() => {
+      setQuietRetryMs(null);
+      void fetchMe();
+    }, quietRetryMs);
+    return () => clearTimeout(timer);
+  }, [quietRetryMs, fetchMe]);
 
   useEffect(() => {
     if (!connectionInterrupted) return;
@@ -467,6 +538,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async (options: LogoutOptions = {}) => {
     setConnectionInterrupted(false);
+    setQuietRetryMs(null);
     clearEnrolToken();
     const refreshToken = localStorage.getItem('deft-refresh-token');
     authGeneration.current.advance();
@@ -499,6 +571,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           <button type="button" onClick={() => { void fetchMe(); }} className="min-h-11 rounded-full border border-[var(--outline-variant)] px-5 text-sm">Try again</button>
         </div>
       </main> : children}
+      {(quietRetryMs !== null || refreshWaiting) && user && !connectionInterrupted ? (
+        <div role="status" className="pointer-events-none fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[var(--outline-variant)] bg-[var(--surface-container)] px-4 py-2 text-xs text-[var(--on-surface-variant)] shadow-sm">
+          Reconnecting…
+        </div>
+      ) : null}
     </AuthContext.Provider>
   );
 }

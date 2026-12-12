@@ -21,6 +21,7 @@
  * timestamp so two identical ticks hash identically.
  */
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { messageAuthorForAgents } from './message-author-for-agents.js';
 import crypto from 'node:crypto';
 import { db } from './db.js';
 import {
@@ -32,7 +33,7 @@ import {
   tasks,
   users,
 } from '@deft/db/schema';
-import type { SkillAgentConfig } from './skill-config.js';
+import { sanitizeSkillChecklistItems } from './skill-sanitizer.js';
 import { currentEmployeeSpaceAuthoritySql } from './agent-channel-authority.js';
 
 export type HeartbeatContext = {
@@ -146,13 +147,12 @@ export async function buildHeartbeatPrompt(
     .where(eq(agentEmployeeSkills.agent_employee_id, employee.id))
     .orderBy(asc(skills.created_at), asc(skills.slug));
 
+  // Skill rows saved before the skill text rules ran on save are cleaned
+  // here, before their checklist items reach the prompt.
   const skillChecklist: string[] = [];
   for (const row of installed) {
-    const cfg = (row.agent_config ?? {}) as SkillAgentConfig;
-    if (Array.isArray(cfg.heartbeat_checklist)) {
-      for (const item of cfg.heartbeat_checklist) {
-        if (typeof item === 'string') skillChecklist.push(item);
-      }
+    for (const item of sanitizeSkillChecklistItems(row.agent_config)) {
+      skillChecklist.push(item);
     }
   }
 
@@ -187,7 +187,7 @@ export async function buildHeartbeatPrompt(
         .select({
           id: messages.id,
           space_id: messages.space_id,
-          user_name: users.name,
+          user_name: messageAuthorForAgents,
           content: messages.content,
           created_at: messages.created_at,
         })

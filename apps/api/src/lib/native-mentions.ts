@@ -1,19 +1,28 @@
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
-import { createHash } from 'node:crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { createHash, randomUUID } from 'node:crypto';
+import { and, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import {
-  NativeMentionRefsSchema, NativeMentionSourceSchema, extractNativeMentions,
-  nativeMentionKey, nativeMentionRef,
+  NativeMentionKindSchema, NativeMentionRefsSchema, NativeMentionSourceSchema, ResourceOpaqueIdSchema, extractNativeMentions,
+  nativeMentionKey, nativeMentionRef, nativeMentionToken,
   NativeMentionLimitError,
   type NativeMentionRef, type NativeMentionSource,
 } from '@deft/shared';
 import { nativeReferenceStates, nativeMentionDeliveries, notifications, users, orgMembers, agentEmployees, attentionItems } from '@deft/db/schema';
+import { documents } from '@deft/db/documents';
+import { BLOCK_ID_TYPES } from '@deft/doc-schema/block-id-types';
 import { db, withDbAdvisoryLock } from './db.js';
 import { enqueue, QUEUE_NAMES, RetryLaterJobError } from './queues.js';
-import { explainNotificationPolicy } from './notification-policy.js';
+import { createNotificationIfAllowed, explainNotificationPolicy } from './notification-policy.js';
+import { INBOX_THROUGH_DO_NOT_DISTURB } from './do-not-disturb.js';
+import { asStoredNotificationType } from './notification-types.js';
+import { emitVisibleNotifications } from './notification-delivery.js';
+import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './document-access.js';
+import { documentLinkedIn } from './document-links.js';
+import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { upsertAttentionItem } from './attention.js';
-import { emitToUser } from '../socket.js';
+import { markDeliveredMentionSeenIfRead } from './chat-mention-seen.js';
+import { storedMessagePreview } from './preview-cut.js';
 import { nativeSourceAccessSql, nativeTaskAccessSql, nativeDeliveryAccessSql } from './native-mention-visibility.js';
 import { canSeePerson, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
 
@@ -28,7 +37,7 @@ type NativeSourceRow = Record<string, unknown> & {
 };
 export type NativeMentionProjection = {
   ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string;
-  href?: string; group?: 'People' | 'Agents' | 'Tasks' | 'Wikis';
+  href?: string; group?: 'People' | 'Agents' | 'Tasks' | 'Wikis' | 'Documents';
   avatar_url?: string | null; description?: string | null;
 };
 export class NativeMentionError extends Error {
@@ -37,6 +46,57 @@ export class NativeMentionError extends Error {
 export const nativeContentHash = (content: string) => createHash('sha256').update(content).digest('hex');
 const rows = <T extends Record<string, unknown>>(result: unknown): T[] =>
   ((result as { rows?: T[] }).rows ?? []) as T[];
+
+/**
+ * A document's native mentions (drives S3): its `nativeMention` nodes, in
+ * document order, as `[[deft:kind:id]]` tokens one per line. This is the
+ * document's "content" for the mention machinery (its hash, the references
+ * it holds), so text that merely looks like a token never counts and nothing
+ * the document says is read. Nodes with a kind or id that isn't valid are
+ * left out, as the editor and the schema leave them out.
+ */
+export function documentMentionContent(json: unknown): string {
+  const tokens: string[] = [];
+  const stack: unknown[] = [json];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
+    const { type, attrs, content } = node as { type?: unknown; attrs?: { kind?: unknown; id?: unknown }; content?: unknown };
+    if (type === 'nativeMention') {
+      const kind = NativeMentionKindSchema.safeParse(attrs?.kind);
+      const id = ResourceOpaqueIdSchema.safeParse(attrs?.id);
+      if (kind.success && id.success) tokens.push(nativeMentionToken(nativeMentionRef(kind.data, id.data)));
+    }
+    if (Array.isArray(content)) for (let i = content.length - 1; i >= 0; i--) stack.push(content[i]);
+  }
+  return tokens.join('\n');
+}
+
+const BLOCK_ID_TYPE_SET = new Set<string>(BLOCK_ID_TYPES);
+/** A block id as ensureBlockIds keeps it (packages/doc-schema/src/blocks.ts, BLOCK_ID); safe in a URL as it is. */
+const BLOCK_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * The block a document mention link opens at (168 M4): the nearest block, with a valid id, around the first tag of
+ * `personId` in reading order. A paragraph inside a list item is nearer than the list. Null when the tag isn't
+ * there or no block around it has a usable id: the link then opens the document at the top, as before.
+ */
+export function documentMentionBlockId(json: unknown, personId: string): string | null {
+  const visit = (node: unknown, nearest: string | null): string | null | undefined => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return undefined;
+    const { type, attrs, content } = node as { type?: unknown; attrs?: { kind?: unknown; id?: unknown }; content?: unknown };
+    if (type === 'nativeMention') return attrs?.kind === 'person' && attrs.id === personId ? nearest : undefined;
+    const own = typeof type === 'string' && BLOCK_ID_TYPE_SET.has(type) && typeof attrs?.id === 'string' && BLOCK_ID.test(attrs.id)
+      ? attrs.id : nearest;
+    if (!Array.isArray(content)) return undefined;
+    for (const child of content) {
+      const found = visit(child, own);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  return visit(json, null) ?? null;
+}
 
 async function activeActor(ctx: NativeMentionContext, executor: Executor = db) {
   return rows<{ role: string; kind: string; employee_id: string | null; allowed_space_ids: string[] | null; project_ids: string[] | null; is_defty_system: boolean }>(
@@ -95,8 +155,25 @@ export async function loadNativeSource(
         w.space_id, NULL::text AS project_id, '/knowledge?slug=' || w.slug AS href
         FROM wiki_pages w WHERE w.org_id = ${ctx.orgId} AND w.id = ${src.id} AND w.is_deleted = false
         ${lock ? sql`FOR UPDATE OF w` : sql``}`; break;
+    case 'document':
+      // The content is the document's mention nodes as tokens (documentMentionContent), never its text.
+      query = sql`SELECT d.id, d.content_json, coalesce(nullif(btrim(d.title), ''), 'Untitled') AS label,
+        d.created_by AS owner_user_id, NULL::text AS space_id, NULL::text AS project_id, '/d/' || d.id AS href
+        FROM documents d WHERE d.org_id = ${ctx.orgId} AND d.id = ${src.id} AND d.is_deleted = false
+        ${lock ? sql`FOR UPDATE OF d` : sql``}`; break;
+    case 'document_comment':
+      // Never a recorded source: comment mentions are told by lib/document-comments.ts (drives S1).
+      return null;
+    default: {
+      const unhandled: never = src.kind;
+      return unhandled;
+    }
   }
-  const row = rows<NativeSourceRow>(await executor.execute(query))[0] ?? null;
+  let row = rows<NativeSourceRow>(await executor.execute(query))[0] ?? null;
+  if (row && src.kind === 'document') {
+    const { content_json: json, ...rest } = row;
+    row = { ...rest, content: documentMentionContent(json) };
+  }
   if (!row || !('userId' in ctx)) return row;
   const visible = rows(await executor.execute(sql`SELECT 1 WHERE
     ${nativeSourceAccessSql(ctx.userId, sql`${src.kind}`, sql`${src.id}`, sql`${ctx.orgId}`)}`));
@@ -134,11 +211,31 @@ export async function reconcileNativeMentions(orgId: string, source: NativeMenti
   return db.transaction(tx => reconcileWithin(tx, orgId, source));
 }
 
-export async function publishNativeMentions(ctx: NativeMentionContext, source: NativeMentionSource, expectedHash: string) {
+/**
+ * `employeeAuthor` (drives S3 fix round 1): only the document store listener
+ * sets it (lib/document-mentions.ts), for a store holding an employee's edits
+ * and no person's. A document's mentions are then published as that
+ * employee's own user, bound to `ctx.employeeId`, with its own grants: every
+ * check below still applies (edit on the document, the people rule, each
+ * recipient's access). Never for Defty's own user, and never for any other
+ * source kind.
+ *
+ * A guest publishes from a chat message or a document body only (G1, the
+ * owner's ruling of 4 Dec 2026). A guest's document mention tells a person
+ * only when that person can open the document AND the guest can already see
+ * them (the people rule); anyone else is told nothing. The delivery checks
+ * the people rule again (deliverNativeMentionLocked, fix round 1). A guest's
+ * task, task comment and wiki page mentions stay refused.
+ */
+export async function publishNativeMentions(
+  ctx: NativeMentionContext, source: NativeMentionSource, expectedHash: string, options: { employeeAuthor?: boolean } = {},
+) {
   if (!nativeMentionsEnabled()) throw new NativeMentionError('NATIVE_MENTIONS_DISABLED', 'Native mention publication is disabled', 403);
   const actor = await activeActor(ctx);
   if (!actor) throw new NativeMentionError('NOT_FOUND', 'Source not found', 404);
-  if (actor.kind !== 'human') throw new NativeMentionError('FORBIDDEN', 'Human publication intent is required', 403);
+  const employeeAuthor = options.employeeAuthor === true && source.kind === 'document' && actor.kind === 'agent'
+    && Boolean(ctx.employeeId) && actor.employee_id === ctx.employeeId && !actor.is_defty_system;
+  if (actor.kind !== 'human' && !employeeAuthor) throw new NativeMentionError('FORBIDDEN', 'Human publication intent is required', 403);
   // A guest's mention of someone they share no space with is blocked, the
   // same as an unknown id (lib/people-visibility.ts). Read before the
   // transaction: it uses the shared pool and must not hold a second
@@ -151,7 +248,14 @@ export async function publishNativeMentions(ctx: NativeMentionContext, source: N
       && current.owner_user_id !== ctx.userId) {
       throw new NativeMentionError('FORBIDDEN', 'Only the content author can publish mentions', 403);
     }
-    if (actor.role === 'guest' && source.kind !== 'message') {
+    // A document's mentions are published by someone who can edit it (drives S3), never by a reader.
+    if (source.kind === 'document' && !roleAtLeast(await documentRoleFor(ctx.userId, ctx.orgId, source.id, tx), 'edit')) {
+      throw new NativeMentionError('FORBIDDEN', 'Only an editor can publish the mentions in a document', 403);
+    }
+    // A guest publishes from chat and from a document body only (G1, the owner's ruling of 4 Dec 2026); tasks, task
+    // comments and wiki pages stay refused. A document tells a person only when both checks below hold: the guest
+    // can see them (canSeePerson, the people rule) and they can open the document (loadNativeSource as them).
+    if (actor.role === 'guest' && source.kind !== 'message' && source.kind !== 'document') {
       throw new NativeMentionError('FORBIDDEN', 'Mention publication is not available for this source', 403);
     }
     if (nativeContentHash(current.content) !== expectedHash) {
@@ -165,17 +269,36 @@ export async function publishNativeMentions(ctx: NativeMentionContext, source: N
     const reconciled = await reconcileWithin(tx, ctx.orgId, source);
     if (!reconciled) throw new NativeMentionError('NOT_FOUND', 'Source not found', 404);
     const { state, refs } = reconciled;
-    const currentIds = refs.filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id).filter(id => id !== ctx.userId);
+    // 168 M1: an edit that keeps a person's tag refreshes the text their notice shows (before "unchanged" returns).
+    if (source.kind === 'message') await refreshMessageMentionText(tx, ctx.orgId, state.id, current.content);
+    const mentionedIds = refs.filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id);
+    const currentIds = mentionedIds.filter(id => id !== ctx.userId);
     const oldIds = state.published_person_ids;
     const additions = currentIds.filter(id => !oldIds.includes(id));
+    // A document, a task description and a wiki page have many editors and publish on each save
+    // (drives S3 fix round 1; tags notify on save): whoever publishes is not told, but someone already
+    // told stays told, so editors taking turns, the tagged person included, never tell each other
+    // again. A message or task comment has one author.
+    const recordedIds = source.kind === 'document' || source.kind === 'task' || source.kind === 'wiki_page'
+      ? mentionedIds : currentIds;
+    // A chat message tells the chat's members only, as the delivery does (notification-policy not_space_member; an
+    // agent is told as before). Someone left out, such as a public chat's reader, is not recorded as told, so an edit
+    // after they join tells them (M2).
+    const chatMembers = source.kind === 'message' && current.space_id && additions.length > 0
+      ? new Set((await tx.select({ id: users.id }).from(users)
+        .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, ctx.orgId), eq(orgMembers.is_active, true)))
+        .where(and(inArray(users.id, additions), or(eq(users.kind, 'agent'),
+          sql`EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = ${current.space_id} AND sm.user_id = ${users.id})`)))).map(row => row.id))
+      : null;
     const eligible: string[] = [];
     let blocked = 0;
     for (const id of additions) {
-      if (canSeePerson(visible, id) && await loadNativeSource({ orgId: ctx.orgId, userId: id }, source, tx)) eligible.push(id);
+      if (canSeePerson(visible, id) && (!chatMembers || chatMembers.has(id))
+        && await loadNativeSource({ orgId: ctx.orgId, userId: id }, source, tx)) eligible.push(id);
       else blocked++;
     }
-    const publishedIds = currentIds.filter(id => oldIds.includes(id) || eligible.includes(id));
-    const changed = eligible.length > 0 || oldIds.some(id => !currentIds.includes(id));
+    const publishedIds = recordedIds.filter(id => oldIds.includes(id) || eligible.includes(id));
+    const changed = eligible.length > 0 || oldIds.some(id => !recordedIds.includes(id));
     if (!changed) return { source, content_hash: expectedHash, status: 'unchanged' as const, queued_count: 0, blocked_count: blocked };
     const publicationRevision = state.publication_revision + 1;
     await tx.update(nativeReferenceStates).set({
@@ -194,15 +317,47 @@ export async function publishNativeMentions(ctx: NativeMentionContext, source: N
   });
 }
 
+/**
+ * A chat mention stores the message's text with the notice (storedMessagePreview, at delivery). When the author
+ * edits the message, each person still tagged in it (current_refs, just reconciled in this transaction) has the
+ * stored text of their delivered notices rewritten to the edited message: their attention item and their
+ * notification. Someone the edit untagged keeps what they were sent and never gets the new text; an agent's passive
+ * feed (no notification, no text) is left alone; an unchanged text writes nothing. Called from publication, which
+ * runs only for the content's current version (a superseded job ends on its revision conflict first).
+ */
+async function refreshMessageMentionText(tx: CoreDatabaseTransaction, orgId: string, stateId: string, content: string) {
+  const body = storedMessagePreview(content) || null;
+  const stillTagged = sql`nd.org_id = ${orgId} AND nd.source_state_id = ${stateId} AND nd.status = 'delivered'
+    AND nr.id = nd.source_state_id AND nr.org_id = nd.org_id
+    AND nr.current_refs @> jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', nd.recipient_user_id::text))`;
+  await tx.execute(sql`UPDATE notifications n SET body = ${body}
+    FROM native_mention_deliveries nd, native_reference_states nr
+    WHERE n.id = nd.id AND n.org_id = nd.org_id AND n.user_id = nd.recipient_user_id AND ${stillTagged}
+      AND n.body IS DISTINCT FROM ${body}`);
+  // A person's notice only: an agent's delivery has no notification, and its attention item keeps no text.
+  await tx.execute(sql`UPDATE attention_items ai SET body = ${body}, updated_at = now()
+    FROM native_mention_deliveries nd, native_reference_states nr
+    WHERE ai.org_id = nd.org_id AND ai.user_id = nd.recipient_user_id AND ai.source_type = 'native_mention' AND ai.source_id = nd.id
+      AND ${stillTagged}
+      AND EXISTS (SELECT 1 FROM notifications n WHERE n.id = nd.id AND n.org_id = nd.org_id)
+      AND ai.body IS DISTINCT FROM ${body}`);
+}
+
 export async function handleNativeMentionReconciliation(data: { orgId: string; source: NativeMentionSource; publishOnCreate?: boolean }) {
   const parsed = NativeMentionSourceSchema.parse(data.source);
   await reconcileNativeMentions(data.orgId, parsed);
 }
 
-/** Called only at authenticated human Send/Post boundaries, in the content transaction. */
+/**
+ * Called only at authenticated human Send/Post/Save boundaries, in the content
+ * transaction. `delay` holds the publication back: a task description autosaves
+ * as the person types, and a publication whose content a later save replaced
+ * stops at its hash check, so only the save after a pause tells anyone.
+ */
 export async function enqueueNativeMentionPublication(
   executor: CoreDatabaseTransaction,
   ctx: NativeMentionContext, source: NativeMentionSource, content: string,
+  options: { delay?: number; revision?: string } = {},
 ) {
   if (!nativeMentionsEnabled()) return;
   const actor = await activeActor(ctx, executor);
@@ -215,16 +370,47 @@ export async function enqueueNativeMentionPublication(
     if (!state?.published.length) return;
   }
   const contentHash = nativeContentHash(content);
+  // A chat message's every Send and edit is its own publication (168 M1 review): a key on the content alone stays
+  // reserved after its job, so an edit back to earlier words (A, B, then A) would queue nothing, and the notices
+  // would keep B's text. A job for words no longer current ends on its revision conflict and writes nothing.
+  const edition = source.kind === 'message' ? `:${randomUUID()}` : '';
   await enqueue(QUEUE_NAMES.AGENT_JOBS, 'native-mention-publish',
     { orgId: ctx.orgId, actorUserId: ctx.userId, source, contentHash },
-    { orgId: ctx.orgId, dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}`, executor, maxAttempts: 5 });
+    { orgId: ctx.orgId, executor, maxAttempts: 5, ...(options.delay ? { delay: options.delay } : {}),
+      // A dedupe key stays taken until its finished row is pruned. A save that
+      // returns to earlier content must still queue, so saves add their revision.
+      dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}${options.revision ? ':' + options.revision : ''}${edition}` });
+}
+
+/**
+ * The publication for a person's save of a task or wiki page. A save with more
+ * references than one publication carries still saves; it tells nobody, as
+ * before saves published, instead of failing the save.
+ */
+export async function enqueueSavedNativeMentionPublication(
+  executor: CoreDatabaseTransaction,
+  ctx: NativeMentionContext, source: NativeMentionSource, content: string,
+  options: { delay?: number; revision?: string } = {},
+) {
+  try {
+    await enqueueNativeMentionPublication(executor, ctx, source, content, options);
+  } catch (error) {
+    if (error instanceof NativeMentionLimitError) return;
+    throw error;
+  }
 }
 
 export async function handleNativeMentionPublication(data: {
   orgId: string; actorUserId: string; source: NativeMentionSource; contentHash: string;
+  /** A document store written by this employee alone (lib/document-mentions.ts): published as its own user. */
+  actorEmployeeId?: string;
 }) {
   if (!nativeMentionsEnabled()) throw new RetryLaterJobError('Native mention publication paused', 60_000);
-  try { await publishNativeMentions({ orgId: data.orgId, userId: data.actorUserId }, data.source, data.contentHash); }
+  const employee = typeof data.actorEmployeeId === 'string' && data.source.kind === 'document' ? data.actorEmployeeId : undefined;
+  try {
+    await publishNativeMentions({ orgId: data.orgId, userId: data.actorUserId, ...(employee ? { employeeId: employee } : {}) },
+      data.source, data.contentHash, { employeeAuthor: Boolean(employee) });
+  }
   catch (error) {
     // Removed/revoked sources and superseded explicit edits are terminal, never replayed against newer content.
     if (error instanceof NativeMentionError && ['NOT_FOUND', 'FORBIDDEN', 'NATIVE_MENTION_REVISION_CONFLICT'].includes(error.code)) return;
@@ -254,6 +440,12 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
         WHERE t.org_id = ${ctx.orgId} AND t.id = ${ref.resource_id} AND t.is_deleted = false
           AND p.is_deleted = false AND ${nativeTaskAccessSql(ctx.userId)} LIMIT 1`))[0];
       if (row && !(await employeeBoundary(ctx, { project_id: row.project_id as string, space_id: null }))) row = undefined;
+    } else if (ref.resource_type === 'document') {
+      // Only someone who can open the document gets its title (F3); behind the flag, like the rest of S3.
+      if (nativeMentionsEnabled()) {
+        [row] = await db.select({ label: sql<string>`coalesce(nullif(btrim(${documents.title}), ''), 'Untitled')`, href: sql<string>`'/d/' || ${documents.id}` })
+          .from(documents).where(and(eq(documents.id, ref.resource_id), visibleDocumentCondition(ctx.userId, ctx.orgId))).limit(1);
+      }
     } else {
       const source = await loadNativeSource(ctx, { kind: 'wiki_page', id: ref.resource_id });
       if (source) row = { label: source.label, href: source.href };
@@ -263,6 +455,7 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
       ref, state: 'available' as const, label: String(row.label),
       href: typeof row.href === 'string' ? row.href : undefined,
       group: ref.resource_type === 'task' ? 'Tasks' as const : ref.resource_type === 'wiki_page' ? 'Wikis' as const :
+        ref.resource_type === 'document' ? 'Documents' as const :
         row.kind === 'agent' ? 'Agents' as const : 'People' as const,
       avatar_url: typeof row.avatar_url === 'string' ? row.avatar_url : null,
       description: typeof row.description === 'string' ? row.description : null,
@@ -295,11 +488,85 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
     WHERE w.org_id = ${ctx.orgId} AND w.is_deleted = false AND w.title ILIKE ${pattern}
       AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`w.id`, sql`w.org_id`)}
     ORDER BY w.updated_at DESC LIMIT 8`));
+  const docs = nativeMentionsEnabled() ? await documentMentionSearchQuery(ctx.userId, ctx.orgId, pattern) : [];
   return (await resolveNativeMentions(ctx, [
     ...people.map(row => nativeMentionRef('person', row.id)),
     ...tasks.map(row => nativeMentionRef('task', row.id)),
     ...wiki.map(row => nativeMentionRef('wiki_page', row.id)),
+    ...docs.map(row => nativeMentionRef('document', row.id)),
   ])).filter(item => item.state === 'available');
+}
+
+/** The documents `userId` can open whose title matches `pattern` (an ILIKE pattern), newest first (drives S3). */
+export function documentMentionSearchQuery(userId: string, orgId: string, pattern: string) {
+  return db.select({ id: documents.id }).from(documents)
+    .where(and(visibleDocumentCondition(userId, orgId), ilike(documents.title, pattern)))
+    .orderBy(desc(documents.updated_at)).limit(8);
+}
+
+/**
+ * GET /api/documents/:id/mentioned-in's list (drives S3): the sources whose
+ * current references name the document, each only where `userId` can see it
+ * (nativeSourceAccessSql: a task or task comment by task visibility, a
+ * document by F3, a wiki page by its rule), with two narrowings the panel
+ * asks for: a message only for a member of its chat (not a public chat's
+ * reader), and a wiki page also by visibleWikiPageCondition. The document's
+ * own references to itself are left out. Newest first, at most 100.
+ */
+export function mentionedInQuery(userId: string, orgId: string, documentId: string): SQL {
+  const target = JSON.stringify([{ resource_type: 'document', resource_id: documentId }]);
+  return sql`SELECT nr.source_kind, nr.source_id, nr.updated_at FROM native_reference_states nr
+    WHERE nr.org_id = ${orgId} AND nr.is_deleted = false
+      AND nr.current_refs @> ${target}::jsonb
+      AND NOT (nr.source_kind = 'document' AND nr.source_id = ${documentId})
+      AND ${nativeSourceAccessSql(userId, sql`nr.source_kind`, sql`nr.source_id`, sql`nr.org_id`)}
+      AND (nr.source_kind <> 'message' OR EXISTS (SELECT 1 FROM messages mentioned_message
+        JOIN space_members mentioned_member ON mentioned_member.space_id = mentioned_message.space_id AND mentioned_member.user_id = ${userId}
+        WHERE mentioned_message.id = nr.source_id AND mentioned_message.org_id = nr.org_id))
+      AND (nr.source_kind <> 'wiki_page' OR EXISTS (SELECT 1 FROM wiki_pages
+        WHERE wiki_pages.id = nr.source_id AND wiki_pages.org_id = nr.org_id AND ${visibleWikiPageCondition(userId, orgId)}))
+    ORDER BY nr.updated_at DESC, nr.id LIMIT 100`;
+}
+
+export type MentionedIn = { source_kind: NativeMentionSource['kind']; source_id: string; title: string; link: string; at: string };
+
+/**
+ * The places that mention the document, for someone who can open it (the
+ * route checks view first). Each is read again as the viewer and must still
+ * name the document. Titles only: a message is "Chat message", a task
+ * comment its task's title; no source's text is ever returned.
+ */
+export async function documentMentionedIn(ctx: NativeMentionContext, documentId: string): Promise<MentionedIn[]> {
+  if (!(await employeeBoundary(ctx, { project_id: null, space_id: null }))) return [];
+  const merged = new Map<string, MentionedIn>();
+  const add = (item: MentionedIn) => {
+    const key = `${item.source_kind}:${item.source_id}`;
+    const existing = merged.get(key);
+    if (!existing || Date.parse(item.at) > Date.parse(existing.at)) merged.set(key, item);
+  };
+
+  if (nativeMentionsEnabled()) {
+    const listed = rows<{ source_kind: string; source_id: string; updated_at: Date | string }>(
+      await db.execute(mentionedInQuery(ctx.userId, ctx.orgId, documentId)));
+    for (const row of listed) {
+      const source = NativeMentionSourceSchema.safeParse({ kind: row.source_kind, id: row.source_id });
+      if (!source.success) continue;
+      const current = await loadNativeSource(ctx, source.data);
+      let named = false;
+      try {
+        named = Boolean(current && extractNativeMentions(current.content).some(ref => ref.resource_type === 'document' && ref.resource_id === documentId));
+      } catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
+      if (!current || !named) continue;
+      add({ source_kind: source.data.kind, source_id: source.data.id, title: current.label || 'Untitled', link: current.href,
+        at: new Date(row.updated_at).toISOString() });
+    }
+  }
+
+  for (const linked of await documentLinkedIn(ctx, documentId)) add(linked);
+
+  return [...merged.values()]
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+    .slice(0, 100);
 }
 
 export async function nativeMentionBacklinks(ctx: NativeMentionContext, target: NativeMentionRef) {
@@ -321,6 +588,47 @@ export async function nativeMentionBacklinks(ctx: NativeMentionContext, target: 
     }
   }
   return { backlinks, count: backlinks.length, limited: backlinks.length === 200 };
+}
+
+/**
+ * Where a mention was made, for its notice title (168 M1): "#<room>" for a
+ * channel, "a direct message" for a direct, group or agent conversation, the
+ * task's key and title ("DEFT-42 Review release"), "a comment on DEFT-42", or
+ * a wiki page's title. Only for a recipient who can open the source (checked
+ * by the caller); a place that cannot be named falls back to the plain word.
+ */
+async function mentionPlace(executor: Executor, orgId: string, source: NativeMentionSource): Promise<string> {
+  const plain = source.kind.replaceAll('_', ' ');
+  switch (source.kind) {
+    case 'message': {
+      const [room] = rows<{ type: string; name: string | null }>(await executor.execute(sql`SELECT s.type::text AS type, s.name
+        FROM messages m JOIN spaces s ON s.id = m.space_id AND s.org_id = m.org_id
+        WHERE m.id = ${source.id} AND m.org_id = ${orgId}`));
+      if (!room) return plain;
+      if (room.type === 'dm' || room.type === 'group_dm' || room.type === 'agent_conversation') return 'a direct message';
+      return room.name?.trim() ? `#${room.name.trim()}` : plain;
+    }
+    case 'task':
+    case 'task_comment': {
+      const [task] = rows<{ key: string | null; title: string | null }>(await executor.execute(source.kind === 'task'
+        ? sql`SELECT p.prefix || '-' || t.number AS key, t.title FROM tasks t
+            JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id WHERE t.id = ${source.id} AND t.org_id = ${orgId}`
+        : sql`SELECT p.prefix || '-' || t.number AS key, t.title FROM task_comments tc
+            JOIN tasks t ON t.id = tc.task_id AND t.org_id = tc.org_id
+            JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id WHERE tc.id = ${source.id} AND tc.org_id = ${orgId}`));
+      const key = task?.key?.trim() || null;
+      const title = task?.title?.trim() || null;
+      if (source.kind === 'task_comment') return key ? `a comment on ${key}` : title ? `a comment on ${title}` : plain;
+      return key && title ? `${key} ${title}` : key ?? title ?? plain;
+    }
+    case 'wiki_page': {
+      const [page] = rows<{ title: string | null }>(await executor.execute(sql`SELECT w.title FROM wiki_pages w
+        WHERE w.id = ${source.id} AND w.org_id = ${orgId}`));
+      return page?.title?.trim() || plain;
+    }
+    default:
+      return plain;
+  }
 }
 
 export async function deliverNativeMention(orgId: string, deliveryId: string) {
@@ -350,11 +658,43 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
       return null;
     }
     const [actor] = await tx.select({ name: users.name }).from(users).where(eq(users.id, pending.actor_user_id));
-    const title = `${actor?.name ?? 'Someone'} mentioned you in ${source.kind.replaceAll('_', ' ')}`;
+    if (source.kind === 'document') {
+      // A document body tells people only, never an agent (drives S3); the notification decides its own policy below.
+      if (recipient.kind !== 'human') {
+        await tx.update(nativeMentionDeliveries).set({ status: 'suppressed', reason: 'not_a_person', updated_at: new Date() })
+          .where(eq(nativeMentionDeliveries.id, deliveryId));
+        return null;
+      }
+      // The people rule again, as publication applied it (G1 fix round 1): a guest who can no longer see the
+      // person (they left the chat they shared) tells them nothing. Anyone else sees everyone, so this is a no-op.
+      if (!canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.actor_user_id, tx), tx), pending.recipient_user_id)) {
+        await tx.update(nativeMentionDeliveries).set({ status: 'suppressed', reason: 'recipient_not_visible', updated_at: new Date() })
+          .where(eq(nativeMentionDeliveries.id, deliveryId));
+        return null;
+      }
+      // Owner review (b): the author is named only to a recipient who can see them now (the people rule from the
+      // recipient's side: a guest sees only the people they share a chat with). Anyone else reads "A collaborator",
+      // as B4's share rows do; the notice carries no id of the author either. Decided here, at delivery.
+      const named = canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.recipient_user_id, tx), tx), pending.actor_user_id);
+      const who = named ? (actor?.name ?? 'Someone') : 'A collaborator';
+      return { pending, source, current, title: `${who} mentioned you in ${current.label || 'Untitled'}`, agent: false };
+    }
+    // The title says who and where (168 M1): "Jordan mentioned you in #Launch room", "… in a direct message",
+    // "… in DEFT-42 Review release", "… in a comment on DEFT-42", "… in Launch checklist". The recipient can open
+    // the source (loadNativeSource above, as the recipient), so the place's name is theirs to see; the Inbox
+    // checks that again on every read (nativeDeliveryAccessSql). The author is named only to a recipient who can
+    // see them (the people rule from the recipient's side, as for a document above); anyone else reads
+    // "A collaborator".
+    const named = canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.recipient_user_id, tx), tx), pending.actor_user_id);
+    const who = named ? (actor?.name?.trim() || 'Someone') : 'A collaborator';
+    const title = `${who} mentioned you in ${await mentionPlace(tx, orgId, source)}`;
     if (recipient.kind !== 'agent') {
+      // A tag always arrives unless the person can't see it: Do Not Disturb holds only its browser alert
+      // (do-not-disturb.ts), and a muted room or one set to "nothing" still tells them. Not being in the room still drops it.
       const decision = await explainNotificationPolicy({ user_id: pending.recipient_user_id, type: 'mention' }, {
         channel: source.kind === 'task' || source.kind === 'task_comment' ? 'tasks' : 'chat',
-        spaceId: source.kind === 'message' ? current.space_id : null, isMention: true, respectDnd: true,
+        spaceId: source.kind === 'message' ? current.space_id : null, isMention: true, directTag: true,
+        ...INBOX_THROUGH_DO_NOT_DISTURB,
       }, tx);
       if (!decision.allowed) {
         await tx.update(nativeMentionDeliveries).set({ status: 'suppressed', reason: decision.reason, updated_at: new Date() }).where(eq(nativeMentionDeliveries.id, deliveryId));
@@ -364,19 +704,44 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
     return { pending, source, current, title, agent: recipient.kind === 'agent' };
   });
   if (!delivery) return;
+  if (delivery.source.kind === 'document') return deliverDocumentMention(orgId, deliveryId, delivery);
+  // A mention in a chat message shows the message, as an ordinary chat mention does (routes/messages.ts): the
+  // same 200 characters, stored with the notice and shown only while the reader may still read that message
+  // (nativeDeliveryAccessSql, checked on every read). It is stored as plain text with each mention (a chip
+  // included) kept as its token (storedMessagePreview), which every reader names for themselves when they read it.
+  // A task, comment or wiki mention keeps its title alone, and an agent's passive feed is unchanged.
+  const body = delivery.source.kind === 'message' && !delivery.agent
+    ? storedMessagePreview(delivery.current.content) || null
+    : null;
   // Stable sourceEventId makes attention repair idempotent after an uncertain response.
   const attention = await upsertAttentionItem({
     orgId, userId: delivery.pending.recipient_user_id, kind: 'mention', lane: 'needs_you', priority: 'normal',
     dedupeKey: `native-mention:${deliveryId}`, sourceType: 'native_mention', sourceId: deliveryId,
-    sourceEventId: `native-mention:${deliveryId}`, title: delivery.title, link: delivery.current.href,
+    sourceEventId: `native-mention:${deliveryId}`, title: delivery.title, body, link: delivery.current.href,
     metadata: { native_mention_delivery_id: deliveryId, native_mention_source: delivery.source, passive: true },
   }, { deliver: !delivery.agent });
   // Publish the legacy notification after attention has its durable source event.
   // Its normal backfill can then observe the same event without racing a second projection.
   await db.transaction(async tx => {
+    // 168 M1 review: an edit saved while this delivery ran is read here, under a share lock on the message (an edit's
+    // publication holds it for update), so the notice is stored with the words as they are now, and an edit's
+    // refresh, which skips a delivery not yet delivered, can't leave the older words behind. Only while the
+    // person is still tagged: someone the edit untagged keeps the words they were tagged in.
+    let stored = body;
+    if (body !== null && delivery.source.kind === 'message') {
+      const [now] = rows<{ content: string }>(await tx.execute(sql`SELECT content FROM messages
+        WHERE org_id = ${orgId} AND id = ${delivery.source.id} AND is_deleted = false FOR SHARE`));
+      let stillTagged = false;
+      try { stillTagged = Boolean(now && extractNativeMentions(now.content).some(ref =>
+        ref.resource_type === 'person' && ref.resource_id === delivery.pending.recipient_user_id)); }
+      catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
+      if (now && stillTagged) stored = storedMessagePreview(now.content) || null;
+      if (stored !== body && attention) await tx.update(attentionItems).set({ body: stored, updated_at: new Date() })
+        .where(and(eq(attentionItems.id, attention.id), eq(attentionItems.org_id, orgId)));
+    }
     if (!delivery.agent) await tx.insert(notifications).values({
       id: deliveryId, org_id: orgId, user_id: delivery.pending.recipient_user_id,
-      type: 'mention', title: delivery.title, body: null, link: delivery.current.href,
+      type: 'mention', title: delivery.title, body: stored, link: delivery.current.href,
       metadata: { native_mention_delivery_id: deliveryId, native_mention_source: delivery.source },
     }).onConflictDoNothing();
     await tx.update(nativeMentionDeliveries).set({
@@ -384,8 +749,53 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
     }).where(and(eq(nativeMentionDeliveries.id, deliveryId), eq(nativeMentionDeliveries.org_id, orgId)));
   });
   if (!delivery.agent && delivery.pending.status !== 'delivered') {
-    const [notification] = await db.select().from(notifications).where(eq(notifications.id, deliveryId));
-    if (notification) emitToUser(notification.org_id, delivery.pending.recipient_user_id, 'notification:new', notification);
+    // Reloaded under the reader's access rule right before it leaves: it may carry the message's text now.
+    await emitVisibleNotifications([{ id: deliveryId, org_id: orgId, user_id: delivery.pending.recipient_user_id }])
+      .catch(() => console.error('[native-mentions] a mention notification could not be sent'));
+  }
+  // A mention the person already read in chat before this notice was made (the room was open as it arrived) is seen
+  // from the start (168 M1); reading later marks it seen from the read routes (chat-mention-seen.ts).
+  if (!delivery.agent && attention && delivery.source.kind === 'message') {
+    await markDeliveredMentionSeenIfRead({ orgId, userId: delivery.pending.recipient_user_id, itemId: attention.id });
+  }
+}
+
+/**
+ * A person mentioned in a document body (drives S3): one `document_mention`
+ * notification, as a comment mention is (lib/document-comments.ts), through
+ * createNotificationIfAllowed, whose attention item S2 keys on the document
+ * (`document_mention:<document_id>:<user_id>`, no comment). It names the
+ * document by title, links to /d/<id> (at the tag's block, `?block=<id>`, when it has one), and carries `document_id` and no
+ * delivery id, so the Inbox shows it only while the reader can open the
+ * document (nativeNotificationAccessSql's document branch). The delivery's id
+ * is the notification's, so a retry after an uncertain write sends nothing
+ * twice.
+ */
+async function deliverDocumentMention(
+  orgId: string, deliveryId: string,
+  delivery: { pending: typeof nativeMentionDeliveries.$inferSelect; source: NativeMentionSource; title: string },
+) {
+  const recipient = delivery.pending.recipient_user_id;
+  const [existing] = await db.select({ id: notifications.id }).from(notifications)
+    .where(and(eq(notifications.id, deliveryId), eq(notifications.org_id, orgId)));
+  // The link opens at the block that holds the tag (168 M4), read from the stored copy publication read.
+  const [stored] = existing ? [] : await db.select({ json: documents.content_json }).from(documents)
+    .where(and(eq(documents.id, delivery.source.id), eq(documents.org_id, orgId)));
+  const blockId = stored ? documentMentionBlockId(stored.json, recipient) : null;
+  const created = existing ? null : await createNotificationIfAllowed({
+    id: deliveryId, org_id: orgId, user_id: recipient, type: asStoredNotificationType('document_mention'),
+    title: delivery.title, body: 'Open the document to read it.',
+    link: `/d/${delivery.source.id}${blockId ? `?block=${blockId}` : ''}`,
+    metadata: { document_id: delivery.source.id },
+  }, { onConflictDoNothing: true });
+  const delivered = Boolean(existing || created);
+  await db.update(nativeMentionDeliveries).set(delivered
+    ? { status: 'delivered', updated_at: new Date() }
+    : { status: 'suppressed', reason: 'notification_policy', updated_at: new Date() })
+    .where(and(eq(nativeMentionDeliveries.id, deliveryId), eq(nativeMentionDeliveries.org_id, orgId)));
+  if (created) {
+    try { await emitVisibleNotifications([created]); }
+    catch { console.error('[native-mentions] a document mention notification could not be sent'); }
   }
 }
 

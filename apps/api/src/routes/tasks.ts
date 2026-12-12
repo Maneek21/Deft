@@ -2,7 +2,8 @@ import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-detai
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
 import { stripNativeMentionAtoms, NativeMentionLimitError } from '@deft/shared';
-import { enqueueNativeMentionPublication } from '../lib/native-mentions.js';
+import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionsEnabled } from '../lib/native-mentions.js';
+import { isGuestRole } from '../lib/guest-org-memory.js';
 import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, or, isNull, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
@@ -12,12 +13,12 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users, projectSpaces, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, workflowRules, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
 import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
-import { canDeleteTask } from '../lib/task-permissions.js';
+import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
-import { getDayBoundaries, resolveViewerTimezone } from '../lib/task-dates.js';
+import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
@@ -40,6 +41,7 @@ import {
 } from '../lib/task-table-query.js';
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
+import { computeNextRecurrenceDate } from '../lib/task-recurrence.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 
@@ -574,29 +576,36 @@ taskRoutes.post('/bulk-delete', async (c) => {
 type TableOrderKey = Omit<TaskTableSort, 'field'> & { field: TaskTableSortField | 'id'; group?: boolean };
 
 /**
- * The viewer's day, as UTC instants (`tasks.due_date` holds UTC wall-clock
- * time): the start of today, of tomorrow and of the eighth day, in the
- * viewer's timezone (`?tz=`, then their profile, then the workspace's).
+ * The viewer's calendar days (`YYYY-MM-DD`): today, tomorrow and the eighth
+ * day, in the viewer's timezone (`?tz=`, then their profile, then the
+ * workspace's). A task's due date is a calendar date, the date part of the
+ * stored value in UTC (every writer sends YYYY-MM-DD), so it is compared with
+ * these as a date: a task due 10 Dec is due 10 Dec in every timezone.
  */
-type TableDays = { today: string; tomorrow: string; weekEnd: string };
+type TableDays = { today: string; tomorrow: string; weekEnd: string; tz: string };
 
 async function tableDays(requestedTz: string | undefined, user: { id: string; org_id: string }): Promise<TableDays> {
   const tz = await resolveViewerTimezone({ requestedTz, userId: user.id, orgId: user.org_id });
-  const today = getDayBoundaries(tz, 0);
   return {
-    today: today.start.toISOString(),
-    tomorrow: today.end.toISOString(),
-    weekEnd: getDayBoundaries(tz, 7).end.toISOString(),
+    // The zone is part of a due-date cursor's signature, so a cursor from
+    // another timezone is refused even on the same calendar date.
+    tz,
+    today: calendarDayInZone(tz, 0),
+    tomorrow: calendarDayInZone(tz, 1),
+    weekEnd: calendarDayInZone(tz, 8),
   };
 }
+
+/** A task's due date as a calendar date. */
+const dueDay = sql`(${tasks.due_date})::date`;
 
 function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
   if (key.group && key.field === 'due_date') {
     return sql`case
       when ${tasks.due_date} is null then 'No due date'
-      when ${tasks.due_date} < ${days.today}::timestamp then 'Overdue'
-      when ${tasks.due_date} < ${days.tomorrow}::timestamp then 'Today'
-      when ${tasks.due_date} < ${days.weekEnd}::timestamp then 'Next 7 days'
+      when ${dueDay} < ${days.today}::date then 'Overdue'
+      when ${dueDay} < ${days.tomorrow}::date then 'Today'
+      when ${dueDay} < ${days.weekEnd}::date then 'Next 7 days'
       else 'Later'
     end`;
   }
@@ -726,9 +735,9 @@ taskRoutes.get('/table', async (c) => {
       where ${taskLabels.task_id} = ${tasks.id}
         and ${inArray(taskLabels.label_id, query.labelIds)}
     )`);
-    if (query.due === 'overdue') baseConditions.push(sql`${tasks.due_date} < ${days.today}::timestamp`);
-    if (query.due === 'today') baseConditions.push(sql`${tasks.due_date} >= ${days.today}::timestamp and ${tasks.due_date} < ${days.tomorrow}::timestamp`);
-    if (query.due === 'this_week') baseConditions.push(sql`${tasks.due_date} >= ${days.today}::timestamp and ${tasks.due_date} < ${days.weekEnd}::timestamp`);
+    if (query.due === 'overdue') baseConditions.push(sql`${dueDay} < ${days.today}::date`);
+    if (query.due === 'today') baseConditions.push(sql`${dueDay} = ${days.today}::date`);
+    if (query.due === 'this_week') baseConditions.push(sql`${dueDay} >= ${days.today}::date and ${dueDay} < ${days.weekEnd}::date`);
     if (query.dateFrom) baseConditions.push(sql`${tasks.due_date} >= ${query.dateFrom}::date`);
     if (query.dateTo) baseConditions.push(sql`${tasks.due_date} < (${query.dateTo}::date + interval '1 day')`);
 
@@ -1867,6 +1876,7 @@ async function createTaskForProject(
   orgId: string,
   userId: string,
   requestKey?: string,
+  publishMentions = false,
 ): Promise<{ task: Record<string, any>; project: { prefix: string; name: string } }> {
   // Verify project belongs to org
   const [project] = await db.select()
@@ -1903,7 +1913,12 @@ async function createTaskForProject(
     orgId, userId, operation: `task:${projectId}`, key: requestKey, payload: data,
     replay: async (tx, id) => (await tx.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.org_id, orgId), eq(tasks.project_id, projectId), eq(tasks.created_by, userId), eq(tasks.is_deleted, false))).limit(1))[0],
     create: async (tx) => {
-    return createNativeTask(tx,{...data,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
+    const created = await createNativeTask(tx,{...data,org_id:orgId,project_id:projectId,user_id:userId,assignee_id:assigneeId});
+    // A person tagged in the new task's description is told without a separate action.
+    if (publishMentions && typeof created.description === 'string') {
+      await enqueueSavedNativeMentionPublication(tx, { orgId, userId }, { kind: 'task', id: created.id }, created.description);
+    }
+    return created;
   } });
   if (replayed) return { task: await withoutHiddenParent(task, orgId, userId), project };
   const taskNumber = task.number;
@@ -1985,7 +2000,7 @@ taskRoutes.post('/', async (c) => {
     const { project_id: projectId, ...taskData } = parsed.data;
 
     try {
-      const { task, project } = await createTaskForProject(taskData, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
+      const { task, project } = await createTaskForProject(taskData, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')), !isGuestRole(user.role));
       return c.json({ ...task, project_prefix: project.prefix, project_name: project.name }, 201);
     } catch (err: any) {
       if (err?.code === 'NOT_FOUND') {
@@ -2023,7 +2038,7 @@ taskRoutes.post('/project/:projectId', async (c) => {
     }
 
     try {
-      const { task, project } = await createTaskForProject(parsed.data, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')));
+      const { task, project } = await createTaskForProject(parsed.data, projectId, user.org_id, user.id, nativeCreateKey(c.req.header('Idempotency-Key')), !isGuestRole(user.role));
       return c.json({ ...task, project_prefix: project.prefix, project_name: project.name }, 201);
     } catch (err: any) {
       if (err?.code === 'NOT_FOUND') {
@@ -2045,6 +2060,9 @@ taskRoutes.post('/project/:projectId', async (c) => {
 });
 
 // PATCH /api/tasks/:id — update task
+/** How long a saved description waits before the people tagged in it are told. */
+export const TASK_DESCRIPTION_PUBLISH_DELAY_MS = 8_000;
+
 taskRoutes.patch('/:id', async (c) => {
   try {
     const user = c.get('user');
@@ -2211,15 +2229,37 @@ taskRoutes.patch('/:id', async (c) => {
       updateData.recurrence = parsed.data.recurrence;
     }
 
-    if (parsed.data.metadata !== undefined) {
-      // Task 4.11 — shallow-merge custom field updates into existing metadata
-      // so the UI can PATCH a single field without clobbering the others.
-      // Pass null explicitly to clear all custom fields.
-      if (parsed.data.metadata === null) {
-        updateData.metadata = null;
-      } else {
-        const existing = (existingTask as any).metadata ?? {};
-        updateData.metadata = { ...existing, ...parsed.data.metadata };
+    // Task 4.11 — shallow-merge custom field updates into existing metadata
+    // so the UI can PATCH a single field without clobbering the others.
+    // Pass null explicitly to clear all custom fields.
+    const metadataPatch = parsed.data.metadata;
+    const mergeMetadata = (current: unknown) => (metadataPatch === null
+      ? null
+      : { ...((current as Record<string, unknown> | null) ?? {}), ...metadataPatch });
+    // Seeing a task is not deciding who else does: changing its audience
+    // (taskAudienceChanged) needs its creator, its project's lead, or an owner
+    // or admin. Checked here, and again against the row as locked for the
+    // write (below), so an edit made while someone else changes the audience
+    // can neither undo that change nor make one of its own unchecked.
+    let audienceAllowed: boolean | undefined;
+    // Inside the write's transaction, `executor` is that transaction, so the
+    // lookups use the connection that already holds the row lock.
+    const mayChangeAudience = async (executor: Pick<typeof db, 'select'> = db) => {
+      if (audienceAllowed === undefined) {
+        const [lead] = await executor.select({ lead_id: projects.lead_id }).from(projects)
+          .where(eq(projects.id, existingTask.project_id)).limit(1);
+        const [member] = await executor.select({ role: orgMembers.role }).from(orgMembers)
+          .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
+          .limit(1);
+        audienceAllowed = canChangeTaskAudience(user, existingTask, lead?.lead_id, member?.role ?? null);
+      }
+      return audienceAllowed;
+    };
+    const audienceRefusal = () => c.json({ error: 'Only the task\'s creator, its project\'s lead, or an owner or admin can change who sees it', code: 'FORBIDDEN' }, 403);
+    if (metadataPatch !== undefined) {
+      updateData.metadata = mergeMetadata(existingTask.metadata);
+      if (taskAudienceChanged(existingTask.metadata, updateData.metadata) && !await mayChangeAudience()) {
+        return audienceRefusal();
       }
     }
 
@@ -2233,19 +2273,39 @@ taskRoutes.patch('/:id', async (c) => {
     }
 
     let updatedTask: typeof tasks.$inferSelect | null = null;
-    if (expectedUpdatedAt || labelsChanged) {
+    let audienceRefused = false;
+    // A person tagged in a saved description is told without a separate
+    // action. The description autosaves as the person types, so the
+    // publication waits; a later save replaces the content and the earlier
+    // publication stops at its content check, so only the save after a pause
+    // tells anyone. Guests cannot publish task mentions.
+    const publishDescription = typeof updateData.description === 'string' && !isGuestRole(user.role);
+    if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
-        const [lockedTask] = await tx.select({ updated_at: tasks.updated_at })
+        const [lockedTask] = await tx.select({ updated_at: tasks.updated_at, metadata: tasks.metadata })
           .from(tasks)
           .where(eq(tasks.id, taskId))
           .for('update');
         if (!lockedTask || (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime())) {
           return null;
         }
+        if (metadataPatch !== undefined) {
+          // The merge and the audience check again, on the metadata as it is now.
+          const merged = mergeMetadata(lockedTask.metadata);
+          if (taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
+            audienceRefused = true;
+            return null;
+          }
+          updateData.metadata = merged;
+        }
         const [updated] = await tx.update(tasks)
           .set(updateData)
           .where(eq(tasks.id, taskId))
           .returning();
+        if (updated && publishDescription && typeof updated.description === 'string') {
+          await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+            { kind: 'task', id: taskId }, updated.description, { delay: TASK_DESCRIPTION_PUBLISH_DELAY_MS, revision: crypto.randomUUID() });
+        }
         if (labelsChanged && nextLabelIds) {
           await tx.delete(taskLabels).where(eq(taskLabels.task_id, taskId));
           if (nextLabelIds.length) {
@@ -2264,6 +2324,7 @@ taskRoutes.patch('/:id', async (c) => {
 
     // The row lock makes the version check and update one atomic operation.
     // A concurrent writer cannot slip between them and be overwritten.
+    if (audienceRefused) return audienceRefusal();
     if (!updatedTask) {
       const currentTask = await getVisibleTaskForOrg(taskId, user.org_id, user.id);
       return c.json({
@@ -2320,8 +2381,13 @@ taskRoutes.patch('/:id', async (c) => {
       ).returning({ id: taskActivity.id, action: taskActivity.action, field: taskActivity.field });
     }
 
-    // Task 6.4 — dispatch mention notifications on description edits.
-    if (parsed.data.description !== undefined && parsed.data.description !== existingTask.description) {
+    // Task 6.4 — dispatch mention notifications on description edits. With
+    // native mentions on, a description tags people with the picker and the
+    // save tells them (above); the plain-text "@name" alert is off there: it
+    // filed a mention the Inbox cannot show, alerted on every autosave and
+    // matched partial names.
+    if (!nativeMentionsEnabled()
+      && parsed.data.description !== undefined && parsed.data.description !== existingTask.description) {
       try {
         const [author] = await db.select({ name: users.name })
           .from(users).where(eq(users.id, user.id)).limit(1);
@@ -2349,13 +2415,7 @@ taskRoutes.patch('/:id', async (c) => {
       if (recurringTask?.recurrence) {
         // Calculate next due date
         const baseDue = recurringTask.due_date || new Date();
-        const nextDue = new Date(baseDue);
-        switch (recurringTask.recurrence) {
-          case 'daily': nextDue.setDate(nextDue.getDate() + 1); break;
-          case 'weekly': nextDue.setDate(nextDue.getDate() + 7); break;
-          case 'biweekly': nextDue.setDate(nextDue.getDate() + 14); break;
-          case 'monthly': nextDue.setMonth(nextDue.getMonth() + 1); break;
-        }
+        const nextDue = computeNextRecurrenceDate(new Date(baseDue), recurringTask.recurrence);
 
         const nextNumber = await reserveNextTaskNumber({
           projectId: recurringTask.project_id,

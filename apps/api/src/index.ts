@@ -5,7 +5,7 @@ import {createNativeAdoptionSourceRoutes} from './routes/email-native-adoption-s
 import {appIntegrationToolRoutes} from './routes/app-integration-tools.js';
 import {appLocalJobRoutes} from './routes/app-local-jobs.js';
 import 'dotenv/config';
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
 import { requestLogger } from './lib/request-logger.js';
 import { contentFreeErrorHandler } from './lib/content-free-error-handler.js';
@@ -26,6 +26,7 @@ import { notificationRoutes } from './routes/notifications.js';
 import { inboxRoutes } from './routes/inbox.js';
 import { attentionRoutes } from './routes/attention.js';
 import { pushRoutes } from './routes/push.js';
+import { huddleRoutes } from './routes/huddles.js';
 import { orgRoutes } from './routes/org.js';
 import { icsRoutes, icsPublicRoutes } from './routes/ics.js';
 import { inviteRoutes } from './routes/invites.js';
@@ -57,6 +58,15 @@ import { decisionRoutes } from './routes/decisions.js';
 import { managerRoutes } from './routes/manager.js';
 import { clipRoutes } from './routes/clips.js';
 import { dailyNoteRoutes } from './routes/daily-notes.js';
+import { driveRoutes } from './routes/drives.js';
+import { driveFileRoutes } from './routes/drive-files.js';
+import { docFolderRoutes } from './routes/doc-folders.js';
+import { linkedDocumentRoutes } from './routes/linked-documents.js';
+import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
+import { taskViewRoutes } from './routes/task-views.js';
+import { documentCommentRoutes } from './routes/document-comments.js';
+import { documentAccessRequestRoutes } from './routes/document-access-requests.js';
+import { hideDisabledSpreadsheetsMiddleware } from './lib/sheets-flag.js';
 import { tagRoutes } from './routes/tags.js';
 import { calendarRoutes } from './routes/calendar.js';
 import { eventRoutes } from './routes/events.js';
@@ -127,6 +137,7 @@ import { PAUSED_ERROR, isPausedStart, isRefusedWhilePaused } from './lib/paused-
 import { getSchemaApplied } from './lib/schema-applied.js';
 import {
   authLimiter,
+  authRefreshLimiter,
   inviteLimiter,
   appRuntimeLimiter,
   loginIpLimiter,
@@ -136,6 +147,7 @@ import {
   uploadLimiter,
   defaultLimiter,
   webhookLimiter,
+  channelHookIpLimiter,
 } from './middleware/rate-limit.js';
 import { githubWebhookRoutes } from './routes/webhooks/github.js';
 import { telemetryRoutes } from './routes/telemetry.js';
@@ -157,6 +169,8 @@ const corsPolicy = cors({
   credentials: true,
   allowHeaders: [
     'X-Email-Filename',
+    // A drive file's name on upload (routes/drive-files.ts), percent-encoded.
+    'X-Deft-File-Name',
     'X-Email-Draft-Revision',
     'Idempotency-Key',
     'Content-Type',
@@ -167,7 +181,8 @@ const corsPolicy = cors({
     'Mcp-Name',
   ],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  exposeHeaders: ['Content-Disposition', 'X-Content-Type-Options', 'X-Deft-Error-Reference'],
+  // Retry-After: the web app waits as a 429 asks (lib/api.ts refresh back-off).
+  exposeHeaders: ['Content-Disposition', 'X-Content-Type-Options', 'X-Deft-Error-Reference', 'Retry-After'],
 });
 
 // Task 4 (private-alpha): security headers. Browsers loading API responses
@@ -195,7 +210,9 @@ app.route('/oauth', oauthPublicRoutes);
 // attempts makes a valid session look expired after a short local demo sweep.
 app.use('/api/auth/login', loginIpLimiter);
 app.use('/api/auth/signup', authLimiter);
-app.use('/api/auth/refresh', authLimiter);
+// Refresh is limited per session with a broad address ceiling, so a whole
+// office behind one address can refresh at once (middleware/rate-limit.ts).
+app.use('/api/auth/refresh', authRefreshLimiter);
 app.use('/api/auth/logout', authLimiter);
 app.use('/api/auth/forgot-password', authLimiter);
 app.use('/api/auth/reset-password', authLimiter);
@@ -237,9 +254,18 @@ const { publicAgentWebhookRoutes, agentWebhookRoutes } = await import('./routes/
 app.use('/api/agent-webhooks/*', webhookLimiter);
 app.route('/api/agent-webhooks', publicAgentWebhookRoutes);
 
+// Incoming channel webhooks: POST /api/hooks/:id/:token, the token in the
+// path is the credential (request-gate.ts exempts only this POST). The
+// owner and admin routes under /api/spaces/:spaceId/hooks are mounted after
+// authMiddleware below.
+const { publicChannelHookRoutes, channelHookAdminRoutes } = await import('./routes/channel-hooks.js');
+app.use('/api/hooks/*', channelHookIpLimiter);
+app.route('/api/hooks', publicChannelHookRoutes);
+
 // Public ICS calendar feed. The publish token in the URL is the only
 // credential; mounted before authMiddleware so calendar clients can
-// subscribe without a JWT.
+// subscribe without a JWT. Carries its own failed-lookup per-IP and
+// per-token rate limits (routes/ics.ts).
 app.route('/api/ics', icsPublicRoutes);
 
 // Public invite preview/accept. The token travels in the POST body (the link
@@ -299,13 +325,21 @@ app.use('/api/*', authMiddleware);
 app.use('/api/*', defaultLimiter);
 app.use('/api/agent/*', agentLimiter);
 app.use('/api/upload/*', uploadLimiter);
+app.use('/api/documents/import', uploadLimiter);
+app.use('/api/documents/:id/export', uploadLimiter);
+// Files in drives: uploads (POST) count against the upload limit too.
+const driveFileUploadLimit: MiddlewareHandler = (c, next) => (c.req.method === 'POST' ? uploadLimiter(c, next) : next());
+app.use('/api/drive-files', driveFileUploadLimit);
+app.use('/api/drive-files/*', driveFileUploadLimit);
 app.route('/api/agent-webhooks', agentWebhookRoutes);
+app.route('/api/spaces', channelHookAdminRoutes);
 app.route('/api/spaces', spaceRoutes);
 app.route('/api/messages', messageRoutes);
 app.route('/api/notifications', notificationRoutes);
 app.route('/api/inbox', inboxRoutes);
 app.route('/api/attention', attentionRoutes);
 app.route('/api/push', pushRoutes);
+app.route('/api/huddles', huddleRoutes);
 app.route('/api/org', orgRoutes);
 app.route('/api/ics', icsRoutes);
 app.route('/api/upload', uploadRoutes);
@@ -342,6 +376,23 @@ app.route('/api/decisions', decisionRoutes);
 app.route('/api/manager', managerRoutes);
 app.route('/api/clips', clipRoutes);
 app.route('/api/daily-notes', dailyNoteRoutes);
+app.route('/api/drives', driveRoutes);
+app.route('/api/drive-files', driveFileRoutes);
+app.route('/api/doc-folders', docFolderRoutes);
+// Sheets off switch: fail-closed 404 on any spreadsheet ID across all /api/documents/:id* routes when disabled.
+app.use('/api/documents/:id', hideDisabledSpreadsheetsMiddleware);
+app.use('/api/documents/:id/*', hideDisabledSpreadsheetsMiddleware);
+// A project's Docs tab and a task's linked docs: /api/projects/:id/documents, /api/tasks/:id/documents.
+app.route('/api', linkedDocumentRoutes);
+// S1: a document's comments, before the document routes so /:id/comments is theirs.
+app.route('/api/documents/:id/comments', documentCommentRoutes);
+// B3: requests for access to a document, before the document routes too.
+app.route('/api/documents/:id/access-requests', documentAccessRequestRoutes);
+app.route('/api/documents', documentRoutes);
+// Drives S4: a document's live task view, its rows read for each viewer.
+app.route('/api/task-views', taskViewRoutes);
+app.route('/api/document-templates', documentTemplateRoutes);
+app.route('/api/document-settings', documentSettingsRoutes);
 app.route('/api/tags', tagRoutes);
 app.route('/api/calendar', calendarRoutes);
 app.route('/api/events', eventRoutes);

@@ -52,6 +52,8 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   // The built-in assistant's own row.
   'lib/ensure-defty-membership.ts|function ensureDeftyEmployee|update agent_employees': { n: 1, why: "Defty's own system row" },
   'lib/ensure-defty-membership.ts|function ensureDeftyEmployee|insert agent_employees': { n: 1, why: "Defty's own system row" },
+  'lib/ensure-defty-membership.ts|function ensureDeftyEmployeeRow|insert agent_employees': { n: 1, why: "Defty's own system row, made at sign-up; insert only" },
+  'lib/ensure-defty-membership.ts|function backfillDeftyEmployeeRows|insert agent_employees': { n: 1, why: "Defty's own system row for a workspace without one; insert only" },
   // Creating a new agent: a new agent is never owner or admin.
   'routes/agent-employees.ts|POST /|insert agent_employees': { n: 1, why: 'creates a new member-level agent' },
   // Removing a member through Members: the membership locked path decides first.
@@ -71,6 +73,7 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'routes/agent-employees.ts|function cancelPendingCertification|update agent_certification_challenges': { n: 1, why: 'helper; both callers (certification start and reset) run it inside the choke point on its transaction' },
   'routes/agent-employees.ts|function cancelPendingCertification|update agent_channel_events': { n: 1, why: 'helper; both callers (certification start and reset) run it inside the choke point on its transaction' },
   'routes/agent-employees.ts|function installRequiredWorkspaceSkill|insert agent_employee_skills': { n: 1, why: 'only called by POST / for the new, member-level agent' },
+  'lib/agent-document-access.ts|function setDocumentAccessInTx|update mcp_tokens': { n: 1, why: 'helper; its one caller (PATCH /:id/document-access) runs it inside the choke point on its transaction' },
 };
 
 const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');

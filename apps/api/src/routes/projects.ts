@@ -8,6 +8,8 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { orgMembers, projects, tasks, taskLabels, labels, users, taskActivity } from '@deft/db/schema';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
+import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
+import { isGuestRole } from '../lib/guest-org-memory.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
@@ -753,6 +755,12 @@ projectRoutes.post('/:id/tasks', async (c) => {
         user_id: user.id,
         action: 'created',
       });
+
+      // A person tagged in the new task's description is told without a separate action. Guests cannot publish task mentions.
+      if (!isGuestRole(user.role) && typeof task!.description === 'string') {
+        await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+          { kind: 'task', id: task!.id }, task!.description);
+      }
 
         return task!;
     } });

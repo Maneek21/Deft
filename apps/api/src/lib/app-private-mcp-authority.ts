@@ -47,7 +47,7 @@ export async function finalPrivateMcpCredential(
       || employee.user_id !== stamp.user_id || subject.kind !== 'agent'
       || employee.app_run_authorization_version !== stamp.employee_authorization_version
       || !employee.is_active || employee.is_deleted || employee.unhealthy
-      || isAgentToolDisabled(employee.disabled_tools, tool)) throw accessUnavailable();
+      || isAgentToolDisabled(employee.disabled_tools, tool, undefined, { source: 'external' })) throw accessUnavailable();
   }
   // Recheck after every awaited row/query, including gate withdrawal and abort.
   requirePrivateMcpInvocation(invocation);

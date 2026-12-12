@@ -2,7 +2,7 @@
 import { env } from './env.js';
 import { DEFAULT_DEFTY_OPENAI_MODEL } from '@deft/shared';
 import { createAgentMessage, isOpenAIReasoningModel } from './agent-llm.js';
-import { aiProviderAddress, anthropicClientAddress, environmentAiAddress, requireAiProviderAddress } from './ai-provider-address.js';
+import { aiProviderAddress, anthropicClientAddress, environmentAiAddress, isCustomAiProviderAddress, requireAiProviderAddress } from './ai-provider-address.js';
 import { assertNotPaused } from './paused-start.js';
 import { anthropicCallFields, DEFAULT_ANTHROPIC_REASON_MODEL, openRouterModelForCall } from './anthropic-model.js';
 
@@ -119,13 +119,18 @@ function convertToolsToOpenAIFormat(tools: any[]): any[] {
 
 /**
  * Resolve the API key for a given provider, checking orgConfig first, then env vars.
+ * A custom `baseUrl` (anything other than the provider's standard address)
+ * only ever receives the workspace's own key: the environment key is used
+ * for standard addresses only.
  */
-function resolveApiKey(provider: LLMProvider, orgConfig?: Record<string, any>): string {
+function resolveApiKey(provider: LLMProvider, orgConfig?: Record<string, any>, baseUrl?: string | null): string {
   // Check org-level API keys first
   if (orgConfig?.api_keys) {
     const orgKey = configuredValue(orgConfig.api_keys[provider]);
     if (orgKey) return orgKey;
   }
+
+  if (isCustomAiProviderAddress(provider, baseUrl)) return '';
 
   // Fall back to environment variables
   switch (provider) {
@@ -164,11 +169,15 @@ export async function llm(params: {
 }> {
   assertNotPaused('the language model provider');
   const routed = getModelConfig(params.task, params.orgConfig);
+  if (routed.baseUrl !== undefined && routed.baseUrl !== null && typeof routed.baseUrl !== 'string') {
+    throw new Error('Invalid AI provider base URL');
+  }
+  const normalizedBaseUrl = configuredValue(routed.baseUrl) || undefined;
   // Hosted mode: refuses Ollama and custom addresses, pins standard ones.
-  // Self-hosted: returns routed.baseUrl unchanged.
-  const baseUrl = requireAiProviderAddress(routed.provider, routed.baseUrl);
+  // Self-hosted: returns normalizedBaseUrl unchanged.
+  const baseUrl = requireAiProviderAddress(routed.provider, normalizedBaseUrl);
   const config = baseUrl === routed.baseUrl ? routed : { ...routed, baseUrl };
-  const apiKey = resolveApiKey(config.provider, params.orgConfig);
+  const apiKey = resolveApiKey(config.provider, params.orgConfig, config.baseUrl);
   if (config.provider !== 'ollama' && !apiKey) {
     throw new Error(`${config.provider} API key is not configured`);
   }
@@ -208,7 +217,7 @@ async function callAnthropic(
   },
 ): Promise<{ text: string; toolCalls?: any[]; usage?: { input: number; output: number }; model: string }> {
   const Anthropic = (await import('@anthropic-ai/sdk')).default;
-  const client = new Anthropic({ apiKey, timeout: 60_000, maxRetries: 1, ...anthropicClientAddress(), logLevel: 'off' });
+  const client = new Anthropic({ apiKey, timeout: 60_000, maxRetries: 1, ...anthropicClientAddress(config.baseUrl), logLevel: 'off' });
 
   // Filter out system messages — Anthropic uses the system parameter instead
   const nonSystemMessages = params.messages.filter((m) => m.role !== 'system');
@@ -277,10 +286,12 @@ async function callOpenAI(
       toolCalls: toolCalls.length ? toolCalls : undefined,
       usage: { input: result.usage.input_tokens, output: result.usage.output_tokens }, model: config.model };
   }
-  const baseURL =
-    config.provider === 'openrouter'
-      ? 'https://openrouter.ai/api/v1'
-      : config.baseUrl || 'https://api.openai.com/v1';
+  // Same address handling as the agent loop (agent-llm.ts): a route's
+  // baseUrl is honored for both OpenAI and OpenRouter.
+  const baseURL = (
+    configuredValue(config.baseUrl)
+    || (config.provider === 'openrouter' ? 'https://openrouter.ai/api/v1' : 'https://api.openai.com/v1')
+  ).replace(/\/+$/, '');
 
   // Build messages array — OpenAI uses system role in the messages array
   const apiMessages: { role: string; content: string }[] = [];
@@ -346,7 +357,7 @@ async function callOllama(
     maxTokens?: number;
   },
 ): Promise<{ text: string; toolCalls?: any[]; usage?: { input: number; output: number }; model: string }> {
-  const baseURL = config.baseUrl || environmentAiAddress(env.OLLAMA_URL);
+  const baseURL = (config.baseUrl || environmentAiAddress(env.OLLAMA_URL)).replace(/\/+$/u, '');
   if (!baseURL) {
     throw new Error('Ollama URL is not configured');
   }

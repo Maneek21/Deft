@@ -3,6 +3,8 @@ export type AgentCitation = {
   id: string;
   title: string;
   url?: string;
+  /** When the cited item was written (message sources); shown as a date in the reader's locale. */
+  created_at?: string;
 };
 
 export type AgentCitationSource = {
@@ -35,8 +37,49 @@ export function resolveAgentCitationLink(href: string, citations: readonly Agent
   return /^(https?:\/\/)/iu.test(href) ? href : null;
 }
 
+export type CitationDateOptions = { locale?: string; timeZone?: string; now?: Date };
+
+// An offset written without a colon must not run into more digits or a dash: in "…T10:00:00-2026-11-18…"
+// the "-2026" starts a second date, not an offset.
+const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}(?::\d{2}(?!\d)|\d{2}(?![\d-])))?/gu;
+
+function citationDate(value: string, options: CitationDateOptions): string | null {
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return null;
+  const { locale, timeZone, now = new Date() } = options;
+  try {
+    const year = (date: Date) => new Intl.DateTimeFormat('en', { year: 'numeric', timeZone }).format(date);
+    const sameYear = !Number.isNaN(now.getTime()) && year(at) === year(now);
+    return new Intl.DateTimeFormat(locale, {
+      day: 'numeric', month: 'short', timeZone,
+      ...(sameYear ? {} : { year: 'numeric' as const }),
+    }).format(at);
+  } catch {
+    // An unusable locale or time zone costs the date, never the chip.
+    return null;
+  }
+}
+
+/** Chips read as words: a stored raw timestamp becomes a short date, and a message gains its date. */
+function readableCitationTitle(citation: AgentCitation, options: CitationDateOptions): string {
+  let dated = false;
+  const title = citation.title.replace(ISO_TIMESTAMP, (stamp) => {
+    const date = citationDate(stamp, options);
+    if (date) dated = true;
+    return date ?? '';
+  }).replace(/\s+/gu, ' ').replace(/(?:\s*·\s*){2,}/gu, ' · ').replace(/^[\s·]+|[\s·]+$/gu, '');
+  const date = !dated && citation.type === 'message' && typeof citation.created_at === 'string'
+    ? citationDate(citation.created_at, options)
+    : null;
+  if (!title) return date ?? 'Source';
+  return date ? `${title} · ${date}` : title;
+}
+
 /** Render only the authority-filtered citation projection; model-authored links are never consulted. */
-export function normalizeAgentCitations(citations: readonly AgentCitation[] | null | undefined): AgentCitationSource[] {
+export function normalizeAgentCitations(
+  citations: readonly AgentCitation[] | null | undefined,
+  dateOptions: CitationDateOptions = {},
+): AgentCitationSource[] {
   const seen = new Set<string>();
   const sources: AgentCitationSource[] = [];
   for (const citation of citations ?? []) {
@@ -52,7 +95,7 @@ export function normalizeAgentCitations(citations: readonly AgentCitation[] | nu
     const key = href ?? `${citation.type}:${citation.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    sources.push({ id: citation.id, title: citation.title, href });
+    sources.push({ id: citation.id, title: readableCitationTitle(citation, dateOptions), href });
   }
   return sources;
 }

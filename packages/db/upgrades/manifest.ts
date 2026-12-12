@@ -334,6 +334,15 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.148',file:'0.3.0-preview.148-restore-safe-check-helpers.sql',description:'Give every function a CHECK constraint calls its own search_path so a dump with stored rows restores'},
     {version:'0.3.0-preview.149',file:'0.3.0-preview.149-two-step-verification.sql',description:'Add two-step verification secrets, single-use recovery code hashes and sign-in challenges'},
     {version:'0.3.0-preview.154',file:'0.3.0-preview.154-note-files.sql',description:'Record which uploaded files each note shows, so everyone who can read a note can load its images'},
+    {version:'0.3.0-preview.155',file:'0.3.0-preview.155-drives-and-documents.sql',description:'Add drives, folders, documents, shares, versions, attachments, favorites, the notes move map and its run record, with org-qualified keys, a principal check and document search'},
+    {version:'0.3.0-preview.156',file:'0.3.0-preview.156-drives-suggestions.sql',description:'Link meeting-notes documents to calendar events, with an org-qualified document key and an event workspace check, keep the agent edit setting of each person, and keep agent edit suggestions for the person who asked to review'},
+    {version:'0.3.0-preview.157',file:'0.3.0-preview.157-drives-comments.sql',description:'Add document comment threads and replies, and who wrote each block, with org-qualified keys and a workspace check on every person and action they name, and the document comment and mention notification labels'},
+    {version:'0.3.0-preview.158',file:'0.3.0-preview.158-docs-access-requests.sql',description:'Add requests for access to a document, one pending per person and document, with an org-qualified document key and a workspace check on the requester and the decider, and the document suggestion, access request and suggestion expired notification labels'},
+    {version:'0.3.0-preview.159',file:'0.3.0-preview.159-drive-spreadsheets.sql',description:'Add documents.kind enum (document, spreadsheet) and the org-qualified document_spreadsheets one-to-one payload table with a spreadsheet-kind trigger'},
+    {version:'0.3.0-preview.160',file:'0.3.0-preview.160-drive-files.sql',description:'Add files in drives and their versions, with org-qualified drive, folder and file keys'},
+    {version:'0.3.0-preview.162',file:'0.3.0-preview.162-project-docs.sql',description:'Add the drives and documents linked to a project and the documents linked to a task, as pointers that grant no access, with org-qualified keys, a workspace check on the project and on the person who linked, and removal with the project, task, drive or document'},
+    {version:'0.3.0-preview.163',file:'0.3.0-preview.163-drive-file-favorites.sql',description:'Add stars on files in drives, with an org-qualified file key and a workspace check on the person'},
+    {version:'0.3.0-preview.168',file:'0.3.0-preview.168-channel-hooks.sql',description:'Add incoming channel webhooks, with an org-qualified channel key, a hashed token, a workspace check on who made or revoked each one and a system sender outside every workspace'},
   ] satisfies UpgradeMigration[],
 } as const;
 

@@ -5,6 +5,7 @@ export type AgentMentionIdentity = {
   slug: string;
 };
 import { stripNativeMentionAtoms } from '@deft/shared';
+import { BROADCAST_HANDLES } from '../../src/lib/broadcast-text.js';
 
 export type PlainAgentMentionResolution = {
   content: string;
@@ -19,7 +20,7 @@ const TOKEN = /^[a-z0-9_-]+$/;
  * when the whole name is one token. */
 function aliasesForAgent(agent: AgentMentionIdentity) {
   return Array.from(new Set(
-    [agent.slug, agent.name].map((value) => value.trim().toLowerCase()).filter((value) => TOKEN.test(value)),
+    [agent.slug, agent.name].map((value) => value.trim().toLowerCase()).filter((value) => TOKEN.test(value) && !BROADCAST_HANDLES.includes(value)),
   ));
 }
 

@@ -4,14 +4,59 @@ import { rateLimiter } from 'hono-rate-limiter';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Context, MiddlewareHandler } from 'hono';
 import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
+import { channelHookLimits, isChannelHookIpStrike } from '../lib/channel-hook-core.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
 
-function positiveIntFromEnv(name: string, fallback: number): number {
-  const raw = process.env[name];
+function positiveIntFrom(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback: number,
+): number {
+  const raw = env[name];
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function positiveIntFromEnv(name: string, fallback: number): number {
+  return positiveIntFrom(process.env, name, fallback);
+}
+
+export interface OAuthPublicRateLimits {
+  registerIp: number;
+  registerGlobal: number;
+  tokenIp: number;
+  tokenGlobal: number;
+}
+
+export function resolveOAuthPublicRateLimits(
+  env: Record<string, string | undefined> = process.env,
+  prod: boolean = isProduction,
+): OAuthPublicRateLimits {
+  const legacyBase = positiveIntFrom(env, 'DEFT_OAUTH_PUBLIC_RATE_LIMIT_PER_MINUTE', 0);
+  return {
+    registerIp: positiveIntFrom(
+      env,
+      'DEFT_OAUTH_REGISTER_IP_RATE_LIMIT_PER_MINUTE',
+      legacyBase > 0 ? legacyBase : (prod ? 10 : 120),
+    ),
+    registerGlobal: positiveIntFrom(
+      env,
+      'DEFT_OAUTH_REGISTER_GLOBAL_RATE_LIMIT_PER_MINUTE',
+      legacyBase > 0 ? legacyBase : (prod ? 300 : 1200),
+    ),
+    tokenIp: positiveIntFrom(
+      env,
+      'DEFT_OAUTH_TOKEN_IP_RATE_LIMIT_PER_MINUTE',
+      legacyBase > 0 ? legacyBase : (prod ? 120 : 1200),
+    ),
+    tokenGlobal: positiveIntFrom(
+      env,
+      'DEFT_OAUTH_TOKEN_GLOBAL_RATE_LIMIT_PER_MINUTE',
+      legacyBase > 0 ? legacyBase : (prod ? 1200 : 3000),
+    ),
+  };
 }
 
 const AUTH_LIMIT_PER_MINUTE = positiveIntFromEnv(
@@ -58,10 +103,7 @@ const WEBHOOK_LIMIT_PER_MINUTE = positiveIntFromEnv(
   'DEFT_WEBHOOK_RATE_LIMIT_PER_MINUTE',
   isProduction ? 60 : 600,
 );
-const OAUTH_PUBLIC_LIMIT_PER_MINUTE = positiveIntFromEnv(
-  'DEFT_OAUTH_PUBLIC_RATE_LIMIT_PER_MINUTE',
-  isProduction ? 120 : 1200,
-);
+const OAUTH_PUBLIC_LIMITS = resolveOAuthPublicRateLimits();
 
 // General limiters use the same trusted-peer policy as invites.
 const ipKey = createRateLimitClientKey();
@@ -105,7 +147,8 @@ function withAuditBypass(limiter: MiddlewareHandler): MiddlewareHandler {
   };
 }
 
-// Per-IP for unauthenticated routes (login, signup, forgot-password).
+// Per-IP for unauthenticated routes (signup, logout, forgot-password,
+// reset-password, app-developer). Refresh has its own per-session limiter.
 // 10 requests / minute is enough for a human and brutal on a brute-forcer.
 export const authLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,
@@ -234,26 +277,311 @@ export const webhookLimiter = withAuditBypass(rateLimiter({
   }, 429),
 }));
 
+// Incoming channel webhooks (routes/channel-hooks.ts), per IP and separate
+// from webhookLimiter. Only failed lookups and raw bodies over the size
+// limit count (the route marks them; see markChannelHookIpStrike), so a
+// sender shared by many workspaces (an alerting service) never uses up one
+// workspace's posts with another's; their volume is limited per hook and
+// per workspace after the token check.
+export const channelHookIpLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: () => channelHookLimits().ipPerMinute,
+  standardHeaders: 'draft-7',
+  keyGenerator: ipKey,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (c) => !isChannelHookIpStrike(c.req.raw),
+  handler: (c) => {
+    const retryAfter = Number(c.res.headers.get('Retry-After'));
+    if (!c.res.headers.get('Retry-After')) c.header('Retry-After', '60');
+    else if (!(retryAfter >= 1)) c.header('Retry-After', '1');
+    return c.json({ error: 'Webhook rate limit hit.', code: 'RATE_LIMITED' }, 429);
+  },
+}));
+
+type FixedWindowBucket = { windowStart: number; count: number };
+
+export interface IcsFeedRateLimiterOptions {
+  failedIpLimit?: number;
+  tokenLimit?: number;
+  windowMs?: number;
+  maxBuckets?: number;
+  now?: () => number;
+  resolveIp?: (c: Context) => string | Promise<string>;
+}
+
+export interface IcsFeedRateLimiter {
+  middleware: MiddlewareHandler;
+  consumeValidToken: (c: Context, token: string) => Response | null;
+}
+
+function resolvePositiveOption(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function icsRateLimitResponse(c: Context, remainingMs: number): Response {
+  c.header('Retry-After', String(Math.max(1, Math.ceil(remainingMs / 1000))));
+  return c.json({
+    error: 'Calendar feed rate limit hit. Retry shortly.',
+    code: 'ICS_RATE_LIMITED',
+  }, 429);
+}
+
+function incrementFixedWindowBucket(
+  store: Map<string, FixedWindowBucket>,
+  key: string,
+  nowMs: number,
+  windowMs: number,
+  maxBuckets: number,
+): FixedWindowBucket {
+  const existing = store.get(key);
+  if (existing && nowMs >= existing.windowStart && nowMs - existing.windowStart < windowMs) {
+    existing.count += 1;
+    return existing;
+  }
+  if (existing) store.delete(key);
+  if (store.size >= maxBuckets) {
+    for (const [entryKey, bucket] of store) {
+      if (nowMs < bucket.windowStart || nowMs - bucket.windowStart >= windowMs) {
+        store.delete(entryKey);
+      }
+    }
+    if (store.size >= maxBuckets) {
+      const oldestKey = store.keys().next().value;
+      if (oldestKey !== undefined) store.delete(oldestKey);
+    }
+  }
+  const fresh: FixedWindowBucket = { windowStart: nowMs, count: 1 };
+  store.set(key, fresh);
+  return fresh;
+}
+
+// Public ICS calendar feeds are often polled by shared calendar fetchers
+// across many users from a handful of egress IPs.
+// Count only failed lookups (404) per client IP so valid multi-user fetches
+// from one shared IP are never throttled, and cap valid fetches per hashed
+// feed token so one hot feed cannot flood database queries.
+export function createIcsFeedRateLimiter(options: IcsFeedRateLimiterOptions = {}): IcsFeedRateLimiter {
+  const prod = process.env.NODE_ENV === 'production';
+  const failedIpLimit = resolvePositiveOption(
+    options.failedIpLimit,
+    positiveIntFromEnv('DEFT_ICS_FAILED_IP_RATE_LIMIT_PER_MINUTE', prod ? 60 : 600),
+  );
+  const tokenLimit = resolvePositiveOption(
+    options.tokenLimit,
+    positiveIntFromEnv('DEFT_ICS_TOKEN_RATE_LIMIT_PER_MINUTE', prod ? 30 : 300),
+  );
+  const windowMs = resolvePositiveOption(options.windowMs, 60 * 1000);
+  const maxBuckets = resolvePositiveOption(options.maxBuckets, 4096);
+  const now = options.now ?? Date.now;
+  const resolveIp = options.resolveIp ?? createRateLimitClientKey();
+  const failedByIp = new Map<string, FixedWindowBucket>();
+  const byToken = new Map<string, FixedWindowBucket>();
+
+  const middleware: MiddlewareHandler = async (c, next) => {
+    if (shouldBypassRateLimitForAudit(c)) {
+      await next();
+      return;
+    }
+    const clientKey = await resolveIp(c);
+    const currentNow = now();
+    const existing = failedByIp.get(clientKey);
+    if (existing) {
+      if (currentNow < existing.windowStart || currentNow - existing.windowStart >= windowMs) {
+        failedByIp.delete(clientKey);
+      } else if (existing.count >= failedIpLimit) {
+        return icsRateLimitResponse(c, existing.windowStart + windowMs - currentNow);
+      }
+    }
+    await next();
+    if (c.res.status === 404) {
+      incrementFixedWindowBucket(failedByIp, clientKey, now(), windowMs, maxBuckets);
+    }
+  };
+
+  const consumeValidToken = (c: Context, token: string): Response | null => {
+    if (shouldBypassRateLimitForAudit(c)) return null;
+    const tokenKey = createHash('sha256').update(token).digest('hex');
+    const currentNow = now();
+    const bucket = incrementFixedWindowBucket(byToken, tokenKey, currentNow, windowMs, maxBuckets);
+    if (bucket.count > tokenLimit) {
+      return icsRateLimitResponse(c, bucket.windowStart + windowMs - currentNow);
+    }
+    return null;
+  };
+
+  return { middleware, consumeValidToken };
+}
+
+export const icsFeedLimiter = createIcsFeedRateLimiter();
+
+export interface AuthRefreshRateLimits {
+  sessionPerMinute: number;
+  ipPerMinute: number;
+}
+
+// POST /api/auth/refresh is limited per signed-in session, not per address:
+// a whole office behind one address opens Deft at the same time after its
+// access tokens expire, and every browser refreshes once (the web client
+// keeps one refresh in flight per browser). 10 a minute per session is far
+// above that. The address ceiling only stops abuse: 300 a minute (5 a second)
+// lets about 300 people behind one address all refresh in the same minute,
+// while each refresh with a token that does not verify costs only a signature
+// check, and a valid token is still held to its own session's budget.
+// Requests a session's own limit refuses do not count towards the ceiling.
+export function resolveAuthRefreshRateLimits(
+  source: Record<string, string | undefined> = process.env,
+): AuthRefreshRateLimits {
+  const prod = source.NODE_ENV === 'production';
+  return {
+    sessionPerMinute: positiveIntFrom(source, 'DEFT_AUTH_REFRESH_SESSION_RATE_LIMIT_PER_MINUTE', prod ? 10 : 100),
+    ipPerMinute: positiveIntFrom(source, 'DEFT_AUTH_REFRESH_IP_RATE_LIMIT_PER_MINUTE', prod ? 300 : 3000),
+  };
+}
+
+export interface AuthRefreshRateLimiterOptions {
+  sessionLimit?: number;
+  ipLimit?: number;
+  windowMs?: number;
+  maxBuckets?: number;
+  now?: () => number;
+  resolveIp?: (c: Context) => string | Promise<string>;
+  /** The bucket maps; keys are hashed session ids and client-address keys. */
+  stores?: { session: Map<string, FixedWindowBucket>; ip: Map<string, FixedWindowBucket> };
+}
+
+// A refresh body is a JSON object holding a token of at most 8192 characters,
+// so a larger body is refused: otherwise padding would hide the token from
+// the session limit while the route (64 KB body limit) still refreshed.
+const REFRESH_BODY_PEEK_MAX_BYTES = 16 * 1024;
+const REFRESH_BODY_TOO_LARGE = Symbol('refresh body too large');
+
+/**
+ * The refresh token from a copy of the request body, reading at most
+ * REFRESH_BODY_PEEK_MAX_BYTES. The request's own body stream is left
+ * untouched for body limits and the route that run after this.
+ */
+async function peekRefreshToken(c: Context): Promise<unknown> {
+  const declared = Number(c.req.header('content-length'));
+  if (Number.isFinite(declared) && declared > REFRESH_BODY_PEEK_MAX_BYTES) return REFRESH_BODY_TOO_LARGE;
+  try {
+    const copy = c.req.raw.clone().body;
+    if (!copy) return null;
+    const reader = copy.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > REFRESH_BODY_PEEK_MAX_BYTES) return REFRESH_BODY_TOO_LARGE;
+        chunks.push(value);
+      }
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    const body = JSON.parse(new TextDecoder().decode(bytes)) as { refreshToken?: unknown } | null;
+    return body?.refreshToken;
+  } catch {
+    return null;
+  }
+}
+
+function authRefreshLimitResponse(c: Context, remainingMs: number): Response {
+  c.header('Retry-After', String(Math.max(1, Math.ceil(remainingMs / 1000))));
+  return c.json({ error: 'Too many requests. Try again shortly.', code: 'RATE_LIMITED' }, 429);
+}
+
+export function createAuthRefreshRateLimiter(options: AuthRefreshRateLimiterOptions = {}): MiddlewareHandler {
+  const defaults = resolveAuthRefreshRateLimits();
+  const sessionLimit = resolvePositiveOption(options.sessionLimit, defaults.sessionPerMinute);
+  const ipLimit = resolvePositiveOption(options.ipLimit, defaults.ipPerMinute);
+  const windowMs = resolvePositiveOption(options.windowMs, 60 * 1000);
+  const maxBuckets = resolvePositiveOption(options.maxBuckets, 10_000);
+  const now = options.now ?? Date.now;
+  const resolveIp = options.resolveIp ?? createRateLimitClientKey();
+  const bySession = options.stores?.session ?? new Map<string, FixedWindowBucket>();
+  const byIp = options.stores?.ip ?? new Map<string, FixedWindowBucket>();
+
+  return async (c, next) => {
+    if (shouldBypassRateLimitForAudit(c)) {
+      await next();
+      return;
+    }
+    const currentNow = now();
+    const ipKey = `ip:${await resolveIp(c)}`;
+    // Once the address is at its ceiling, refuse before reading the token.
+    const ipSoFar = byIp.get(ipKey);
+    if (ipSoFar && currentNow >= ipSoFar.windowStart && currentNow - ipSoFar.windowStart < windowMs && ipSoFar.count >= ipLimit) {
+      return authRefreshLimitResponse(c, ipSoFar.windowStart + windowMs - currentNow);
+    }
+    const token = await peekRefreshToken(c);
+    if (token === REFRESH_BODY_TOO_LARGE) {
+      incrementFixedWindowBucket(byIp, ipKey, currentNow, windowMs, maxBuckets);
+      return c.json({ error: 'Request body is too large', code: 'VALIDATION_ERROR' }, 413);
+    }
+    // Loaded on first use: it reads the signing secret (lib/env.ts), which
+    // importing this module must not require.
+    const { refreshSessionRateLimitKey } = await import('../lib/refresh-session-key.js');
+    const sessionKey = refreshSessionRateLimitKey(token);
+    if (sessionKey) {
+      const sessionBucket = incrementFixedWindowBucket(bySession, sessionKey, currentNow, windowMs, maxBuckets);
+      if (sessionBucket.count > sessionLimit) {
+        return authRefreshLimitResponse(c, sessionBucket.windowStart + windowMs - currentNow);
+      }
+    }
+    // Counted only now, so one session hammering refresh (already refused
+    // above) cannot use up the address ceiling for everyone behind it.
+    const ipBucket = incrementFixedWindowBucket(byIp, ipKey, currentNow, windowMs, maxBuckets);
+    if (ipBucket.count > ipLimit) {
+      return authRefreshLimitResponse(c, ipBucket.windowStart + windowMs - currentNow);
+    }
+    await next();
+  };
+}
+
+export const authRefreshLimiter = createAuthRefreshRateLimiter();
+
 const oauthLimitResponse = (c: Context) => c.json({
   error: 'temporarily_unavailable',
   error_description: 'OAuth request rate limit exceeded. Retry shortly.',
 }, 429);
 
-// DCR and token endpoints are intentionally public. Keep both a per-source
-// budget and a process-wide ceiling: forwarded IP headers are deployment input
-// and must not let an attacker create an unbounded number of limiter buckets.
-export const oauthPublicGlobalLimiter = withAuditBypass(rateLimiter({
+// DCR (/register) and token lifecycle (/token, /revoke) are intentionally
+// public, so each endpoint group keeps its own per-IP and process-wide buckets.
+// Isolating /register prevents noisy registration traffic from throttling
+// /token refreshes or /revoke calls.
+export const oauthRegisterIpLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,
-  limit: OAUTH_PUBLIC_LIMIT_PER_MINUTE,
+  limit: OAUTH_PUBLIC_LIMITS.registerIp,
   standardHeaders: 'draft-7',
-  keyGenerator: () => 'oauth-public-global',
+  keyGenerator: ipKey,
   handler: oauthLimitResponse,
 }));
 
-export const oauthPublicIpLimiter = withAuditBypass(rateLimiter({
+export const oauthRegisterGlobalLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,
-  limit: OAUTH_PUBLIC_LIMIT_PER_MINUTE,
+  limit: OAUTH_PUBLIC_LIMITS.registerGlobal,
+  standardHeaders: 'draft-7',
+  keyGenerator: () => 'oauth-register-global',
+  handler: oauthLimitResponse,
+}));
+
+export const oauthTokenIpLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: OAUTH_PUBLIC_LIMITS.tokenIp,
   standardHeaders: 'draft-7',
   keyGenerator: ipKey,
+  handler: oauthLimitResponse,
+}));
+
+export const oauthTokenGlobalLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: OAUTH_PUBLIC_LIMITS.tokenGlobal,
+  standardHeaders: 'draft-7',
+  keyGenerator: () => 'oauth-token-global',
   handler: oauthLimitResponse,
 }));

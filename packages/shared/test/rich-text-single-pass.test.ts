@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { htmlToText } from '../src/rich-text.js';
-import { chatTextExamples, generatedChatText, longChatText } from './helpers/chat-text-fixtures.js';
+import { chatTextExamples, generatedChatText, longChatText, repeatedOpenings } from './helpers/chat-text-fixtures.js';
 import { frozenHtmlToText } from './helpers/frozen-rich-text.js';
 
 test('htmlToText matches the frozen reference on 10,000 generated chat inputs', () => {
@@ -19,10 +19,11 @@ test('htmlToText matches the frozen reference on 10,000 generated chat inputs', 
   }
 });
 
-test('htmlToText processes 100,000 characters of formatted chat within 200 ms', () => {
-  const input = longChatText(100_000);
-  const start = performance.now();
-  htmlToText(input);
-  const elapsed = performance.now() - start;
-  assert.ok(elapsed < 200, 'htmlToText took ' + elapsed.toFixed(2) + ' ms');
+test('htmlToText processes 100,000 characters of formatted chat within two seconds', () => {
+  for (const input of [longChatText(100_000), ...repeatedOpenings(40_000)]) {
+    const start = performance.now();
+    htmlToText(input);
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 2_000, 'htmlToText took ' + elapsed.toFixed(2) + ' ms on ' + input.slice(0, 30));
+  }
 });

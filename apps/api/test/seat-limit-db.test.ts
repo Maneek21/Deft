@@ -18,6 +18,7 @@ import { seatStatements } from '@deft/db/seat-statements';
 import { userTwoStep } from '@deft/db/two-step';
 import { ensureTwoStepTables } from './fixtures/two-step-tables.js';
 import { db } from '../src/lib/db.js';
+import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 import {
   _resetSeatProcessStateForTest,
   acceptSeatStatementToken,
@@ -391,6 +392,60 @@ test('restart with a stale stored statement: frozen until a fetch succeeds', asy
   fetchFails = false;
   nowMs += 11_000; // past the on-demand spacing
   assert.equal((await invite(`restart-${s}@test.local`)).status, 201, 'after a successful fetch, growth resumes');
+});
+
+test('the first look at the seats after a start confirms the limit before it answers', async () => {
+  hostedEnv();
+  _resetSeatProcessStateForTest();
+  statementSeats = 1000;
+  version += 1;
+  // Two people open the page together: one fetch answers both.
+  const [first, second] = await Promise.all([getSeatStatus(orgId), getSeatStatus(orgId)]);
+  assert.deepEqual([first.growth_frozen, first.frozen_reason, first.seat_limit], [false, null, 1000]);
+  assert.deepEqual(second, first);
+  assert.equal(fetchCalls, 1);
+  const page = await app.request('/api/members/seats');
+  assert.equal((await page.json() as { growth_frozen: boolean }).growth_frozen, false);
+  assert.equal(fetchCalls, 1, 'a confirmed limit is not fetched again');
+});
+
+test('a look at the seats that cannot confirm the limit says so, and does not ask again at once', async () => {
+  hostedEnv();
+  _resetSeatProcessStateForTest();
+  fetchFails = true;
+  for (let look = 0; look < 3; look += 1) {
+    const status = await getSeatStatus(orgId);
+    assert.deepEqual([status.growth_frozen, status.frozen_reason], [true, 'not_fetched_since_start']);
+  }
+  assert.equal(fetchCalls, 1, 'looks close together share one fetch');
+  fetchFails = false;
+  nowMs += 11_000; // past the on-demand spacing
+  assert.equal((await getSeatStatus(orgId)).growth_frozen, false);
+  assert.equal(fetchCalls, 2);
+});
+
+test('only a limit not confirmed since the start is fetched on a look; other causes answer as they are', async () => {
+  await hostedWithSeats(1000);
+  fetchCalls = 0;
+  nowMs += 2 * 3600 * 1000; // past the statement's expiry
+  assert.equal((await getSeatStatus(orgId)).frozen_reason, 'expired');
+  process.env.DEFT_SEAT_STATEMENT_URL = '';
+  _resetSeatProcessStateForTest();
+  assert.equal((await getSeatStatus(orgId)).frozen_reason, 'not_configured');
+  assert.equal(fetchCalls, 0);
+});
+
+test('a paused start never fetches on a look at the seats', async () => {
+  hostedEnv();
+  _resetSeatProcessStateForTest();
+  _setPausedStartForTest(true);
+  try {
+    const status = await getSeatStatus(orgId);
+    assert.deepEqual([status.growth_frozen, status.frozen_reason], [true, 'not_fetched_since_start']);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    _setPausedStartForTest(false);
+  }
 });
 
 test('intake refuses lower versions, other cells and bad tokens, keeping the stored one', async () => {

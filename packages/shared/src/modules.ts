@@ -1332,6 +1332,20 @@ function fieldProjectionText(field: ModuleFieldV2, value: ModuleRecordFieldValue
   return String(value);
 }
 
+/** The field a record of this collection is named by: the search block's
+ * title field; without a search block, a text field keyed or labelled "title"
+ * or "name", else the first field. Record links, search and refusals all use
+ * it, so a record has one name everywhere. */
+export function moduleCollectionTitleFieldKey(collection: {
+  search?: { title_field: string } | undefined;
+  fields: ReadonlyArray<{ key: string; label: string; type: string }>;
+}): string | null {
+  if (collection.search) return collection.search.title_field;
+  const named = collection.fields.find((field) => field.type === 'text'
+    && ['title', 'name'].some((word) => field.key.toLowerCase() === word || field.label.trim().toLowerCase() === word));
+  return (named ?? collection.fields[0])?.key ?? null;
+}
+
 export function projectModuleRecordSearch(
   manifestValue: unknown,
   collectionKey: string,
@@ -1342,7 +1356,6 @@ export function projectModuleRecordSearch(
   if (!collection) throw new ModuleRecordValidationError([
     validationIssue(null, 'invalid_collection', `Unknown record type: ${collectionKey}`),
   ]);
-  if (!collection.search) return null;
 
   const data = parseModuleRecordData(manifest, collectionKey, dataValue);
   const fieldByKey = new Map(collection.fields.map((field) => [field.key, field]));
@@ -1350,6 +1363,14 @@ export function projectModuleRecordSearch(
     const field = fieldByKey.get(fieldKey);
     return field ? collapseProjectionWhitespace(fieldProjectionText(field, data[fieldKey])) : '';
   };
+
+  // Without a search block, a record is still found by its title (the name
+  // every link already shows), and by nothing else.
+  if (!collection.search) {
+    const titleKey = moduleCollectionTitleFieldKey(collection);
+    const title = titleKey ? sliceUnicode(display(titleKey), MODULE_LIMITS.search_title_chars) : '';
+    return title ? { title, subtitle: null, text: title } : null;
+  }
 
   const title = sliceUnicode(display(collection.search.title_field), MODULE_LIMITS.search_title_chars);
   const subtitleValue = collection.search.subtitle_fields
@@ -1366,6 +1387,27 @@ export function projectModuleRecordSearch(
   return { title, subtitle, text };
 }
 
+const ID_SHAPED_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** A record's search entry when its app's stored file cannot be read: the
+ * app is treated as declaring no search block. Without the file the fields
+ * are unknown, so the record is named by its data alone: a text value under
+ * "title", else under "name" (any case), else the first text value as stored.
+ * Ids (member and record links), numbers, lists and blanks never name it. */
+export function projectModuleRecordSearchWithoutManifest(dataValue: unknown): ModuleRecordSearchProjection | null {
+  if (!dataValue || typeof dataValue !== 'object' || Array.isArray(dataValue)) return null;
+  const texts: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(dataValue as Record<string, unknown>)) {
+    if (typeof value !== 'string') continue;
+    const text = collapseProjectionWhitespace(value);
+    if (text && !ID_SHAPED_TEXT.test(text)) texts.push([key.toLowerCase(), text]);
+  }
+  const chosen = texts.find(([key]) => key === 'title') ?? texts.find(([key]) => key === 'name') ?? texts[0];
+  if (!chosen) return null;
+  const title = sliceUnicode(chosen[1], MODULE_LIMITS.search_title_chars);
+  return { title, subtitle: null, text: title };
+}
+
 /** Resolve the generic host display title even when a Module intentionally
  * omits search indexing. Host-rendered links must follow the same declared
  * title/first-field fallback as the record workspace. */
@@ -1379,7 +1421,7 @@ export function projectModuleRecordDisplayTitle(
   if (!collection) throw new ModuleRecordValidationError([
     validationIssue(null, 'invalid_collection', `Unknown record type: ${collectionKey}`),
   ]);
-  const titleFieldKey = collection.search?.title_field ?? collection.fields[0]?.key;
+  const titleFieldKey = moduleCollectionTitleFieldKey(collection);
   if (!titleFieldKey) return null;
   const field = collection.fields.find((candidate) => candidate.key === titleFieldKey);
   if (!field) return null;

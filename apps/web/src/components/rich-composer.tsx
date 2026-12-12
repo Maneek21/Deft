@@ -3,11 +3,14 @@
 import { useRef, useEffect, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Node, mergeAttributes } from '@tiptap/core';
+import { Extension, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
+import { Plugin } from '@tiptap/pm/state';
+import { readChatDraft, writeChatDraft } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerChatCommands } from '@/lib/editor/chat-commands';
+import { forwardMenuCommand, interceptsBare, interceptsWithArgs, offersCommand } from '@/lib/slash-command-gate';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
 
 registerChatCommands();
@@ -85,6 +88,8 @@ import {
   mentionQueryAtCursor, mentionSelectionContent, suggestionTextBefore, taskQueryAtCursor, taskSelectionContent, type MentionSelection,
 } from '@/lib/mention-suggestions';
 import { nativeMentionsAvailable } from '@/lib/native-mentions';
+import type { MentionReachContext } from '@/lib/mention-reach';
+import { MentionReachNotes, useMentionReach } from './mention-reach-notes';
 import { MobileActionSheet } from './mobile-action-sheet';
 
 type TaskResult = {
@@ -105,6 +110,10 @@ type Props = {
   pendingFiles: PendingFile[];
   onRemovePendingFile: (id: string) => void;
   onFileSelect: () => void;
+  /** "Attach document" in the + menu (F13): opens the chat's document picker. */
+  onAttachDocument?: () => void;
+  /** Documents waiting to be posted: like pending files, they let a message send without text. */
+  pendingDocumentCount?: number;
   onPaste: (e: React.ClipboardEvent) => void;
   uploading: boolean;
   uploadProgress: number;
@@ -113,9 +122,20 @@ type Props = {
   onViewScheduled?: () => void;
   onClipRecord?: () => void;
   onSlashCommand?: (command: string, args: string) => void | Promise<void>;
+  /** Act on only these slash commands (a thread composer: `note`); the rest behave as if there were no handler. */
+  slashCommandsOnly?: readonly string[];
   onAskDefty?: () => void;
   spaceId?: string;
+  /** A direct message or group DM (M2): the @ list offers no @here or @all. */
+  directMessage?: boolean;
+  /** The chat, for the note under the box when someone tagged won't be told (M2). */
+  mentionReach?: MentionReachContext | null;
+  /** Keeps the half-written text in this tab under this key (lib/chat-drafts.ts); null keeps nothing. */
+  draftKey?: string | null;
 };
+
+/** Why scheduling is off while documents are attached: scheduled messages don't carry them yet. */
+export const SCHEDULE_WITH_DOCUMENTS = 'Scheduling doesn’t support attached documents yet';
 
 function formatFileSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -134,6 +154,8 @@ export function RichComposer({
   pendingFiles,
   onRemovePendingFile,
   onFileSelect,
+  onAttachDocument,
+  pendingDocumentCount = 0,
   onPaste,
   uploading,
   uploadProgress,
@@ -142,9 +164,29 @@ export function RichComposer({
   onViewScheduled,
   onClipRecord,
   onSlashCommand,
+  slashCommandsOnly,
   onAskDefty,
   spaceId,
+  directMessage = false,
+  mentionReach = null,
+  draftKey = null,
 }: Props) {
+  // Kept draft: saved 400 ms after typing stops, and at once on unmount
+  // (switching channel or thread), pagehide and a send that clears the box.
+  // Each pending save carries the key it was typed under; chat-drafts refuses it
+  // once that person is signed out or someone else's session is confirmed.
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
+  const pendingDraftRef = useRef<{ key: string; doc: JSONContent | null } | null>(null);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sendInFlightRef = useRef(false);
+  const flushDraft = useCallback(() => {
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = null;
+    const pending = pendingDraftRef.current;
+    pendingDraftRef.current = null;
+    if (pending) writeChatDraft(pending.key, pending.doc);
+  }, []);
   const [focused, setFocused] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -190,6 +232,8 @@ export function RichComposer({
   const [showMentions, setShowMentions] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
+  const sendErrorRef = useRef<(message: string) => void>(() => {});
+  sendErrorRef.current = setSendError;
   const [, setContentVersion] = useState(0);
   // Anchor (start of @) + end (current cursor) at the moment the mention
   // autocomplete opened. Captured in onUpdate so handleMentionSelect can
@@ -204,6 +248,8 @@ export function RichComposer({
   // into the editor at mount) always sees the latest handler from props.
   const onSlashCommandRef = useRef(onSlashCommand);
   onSlashCommandRef.current = onSlashCommand;
+  const slashOnlyRef = useRef(slashCommandsOnly);
+  slashOnlyRef.current = slashCommandsOnly;
   // True while the BlockSlashMenu popup is open — `editorProps.handleKeyDown`
   // checks this to let Enter fall through to the Suggestion plugin so the
   // user's selected command actually fires.
@@ -229,6 +275,8 @@ export function RichComposer({
   const reportMentionOptionCount = useCallback((count: number) => { mentionOptionCountRef.current = count; }, []);
   const reportTaskResultCount = useCallback((count: number) => { taskOptionCountRef.current = count; }, []);
 
+  // The @ list tells the note who it inserted; set once the editor exists (below).
+  const personTaggedRef = useRef<(id: string) => void>(() => {});
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -236,8 +284,10 @@ export function RichComposer({
         surface: 'chat',
         placeholder: placeholder ?? 'Message #channel… Type / for commands.',
         disable: ['link', 'codeBlock', 'heading'],
-        onChatCommand: (name, args) => onSlashCommandRef.current?.(name, args),
+        onChatCommand: (name, args) => forwardMenuCommand(onSlashCommandRef.current, slashOnlyRef.current, name, args, (message) => sendErrorRef.current(message)),
         onMenuStateChange: (open) => { slashMenuOpenRef.current = open; },
+        nativeMentionBroadcasts: !directMessage,
+        onPersonTagged: (id) => personTaggedRef.current(id),
       }),
       Link.configure({
         openOnClick: false,
@@ -245,10 +295,17 @@ export function RichComposer({
       }),
       MentionNode,
       CodeBlock,
+      // While a send is in flight nothing changes the box (emoji, mentions,
+      // format toggles), so what is cleared or kept is exactly what was sent.
+      Extension.create({
+        name: 'chatSendLock',
+        addProseMirrorPlugins: () => [new Plugin({ filterTransaction: (tr) => !(tr.docChanged && sendInFlightRef.current) })],
+      }),
     ],
     editorProps: {
       attributes: {
-        class: 'deft-editor',
+        // Polish3 P14: deft-composer-editor keeps the placeholder on one line (globals.css).
+        class: 'deft-editor deft-composer-editor',
         'aria-label': placeholder || 'Message',
         'aria-multiline': 'true',
       },
@@ -318,6 +375,12 @@ export function RichComposer({
     onBlur: () => setFocused(false),
     onUpdate: ({ editor }) => {
       setContentVersion((v) => v + 1);
+      // In flight: nothing is saved (locking the box for the send fires an update too).
+      if (draftKeyRef.current && !sendInFlightRef.current) {
+        pendingDraftRef.current = { key: draftKeyRef.current, doc: editor.isEmpty ? null : editor.getJSON() };
+        if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = setTimeout(flushDraft, 400);
+      }
       const { from } = editor.state.selection;
       // A line break ends a query, so Shift+Enter closes an open popup.
       const textBefore = suggestionTextBefore(editor.state.doc, from, Math.max(0, from - 20));
@@ -354,31 +417,78 @@ export function RichComposer({
       // (Slash command discovery is handled by the unified BlockSlashMenu now.)
     },
   });
+  const mentionReachState = useMentionReach(editor, mentionReach);
+  personTaggedRef.current = mentionReachState.tagged;
 
   useEffect(() => {
     if (!editor) return;
     editor.setEditable(!disabled && !sending);
   }, [disabled, editor, sending]);
 
+  // Restore only the draft kept under exactly this key, then save on the way out.
+  useEffect(() => {
+    if (!editor || !draftKey) return;
+    const kept = readChatDraft(draftKey);
+    if (editor.isEmpty) {
+      if (kept) editor.commands.setContent(kept, { emitUpdate: false });
+      // The empty update the editor fires at mount must not erase a kept draft
+      // later, including one a failed send puts back while this box is open.
+      if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+      pendingDraftRef.current = null;
+    }
+    window.addEventListener('pagehide', flushDraft);
+    return () => {
+      window.removeEventListener('pagehide', flushDraft);
+      flushDraft();
+    };
+  }, [draftKey, editor, flushDraft]);
+
+  // A send takes the kept draft out of storage while it is in flight, so a
+  // switch back or a reload never offers it to send twice. Accepted: the box is
+  // cleared. Failed: the text is kept again, unless newer text is kept by then.
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const takeDraftForSend = useCallback((sent: { key: string | null }) => {
+    sendInFlightRef.current = true;
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    pendingDraftRef.current = null;
+    writeChatDraft(sent.key, null);
+  }, []);
+  const settleSend = useCallback((html: string, sent: { key: string | null; doc: JSONContent }, accepted: boolean) => {
+    sendInFlightRef.current = false;
+    if (!editor) return;
+    const here = mountedRef.current && !editor.isDestroyed;
+    if (accepted && here && editor.getHTML() === html) {
+      editor.commands.clearContent();
+      flushDraft();
+    } else if (!accepted && here && sent.key) {
+      pendingDraftRef.current = { key: sent.key, doc: editor.isEmpty ? null : editor.getJSON() };
+      flushDraft();
+    } else if (!accepted && !readChatDraft(sent.key)) writeChatDraft(sent.key, sent.doc);
+  }, [editor, flushDraft]);
+
   const handleSend = useCallback(async () => {
     if (!editor || sending || disabled) return;
     const html = editor.getHTML();
     const text = editor.getText();
-    if (!text.trim() && pendingFiles.length === 0) return;
+    if (!text.trim() && pendingFiles.length === 0 && pendingDocumentCount === 0) return;
+    const sent = { key: draftKeyRef.current, doc: editor.getJSON() };
 
     // Intercept slash commands with args: "/command args..."
     const cmdMatch = text.trim().match(/^\/(\w+)\s+(.+)$/s);
     if (cmdMatch && onSlashCommand) {
       const cmdName = cmdMatch[1]!.toLowerCase();
       const args = cmdMatch[2]!.trim();
-      const known = ['remind', 'task', 'status', 'note', 'mute', 'unmute', 'dnd', 'search'];
-      if (known.includes(cmdName)) {
+      const known = interceptsWithArgs(cmdName, slashCommandsOnly);
+      if (known) {
         setSending(true);
         setSendError('');
+        takeDraftForSend(sent);
         try {
           await onSlashCommand(cmdName, args);
-          if (!editor.isDestroyed && editor.getHTML() === html) editor.commands.clearContent();
+          settleSend(html, sent, true);
         } catch (error) {
+          settleSend(html, sent, false);
           setSendError(error instanceof Error ? error.message : 'Failed to run command');
         } finally {
           setSending(false);
@@ -391,14 +501,16 @@ export function RichComposer({
     const bareCmd = text.trim().match(/^\/(\w+)$/);
     if (bareCmd && onSlashCommand) {
       const cmdName = bareCmd[1]!.toLowerCase();
-      const noArgCmds = ['mute', 'unmute', 'dnd', 'search'];
-      if (noArgCmds.includes(cmdName)) {
+      const noArg = interceptsBare(cmdName, slashCommandsOnly);
+      if (noArg) {
         setSending(true);
         setSendError('');
+        takeDraftForSend(sent);
         try {
           await onSlashCommand(cmdName, '');
-          if (!editor.isDestroyed && editor.getHTML() === html) editor.commands.clearContent();
+          settleSend(html, sent, true);
         } catch (error) {
+          settleSend(html, sent, false);
           setSendError(error instanceof Error ? error.message : 'Failed to run command');
         } finally {
           setSending(false);
@@ -409,39 +521,44 @@ export function RichComposer({
 
     setSending(true);
     setSendError('');
+    takeDraftForSend(sent);
     try {
       await onSend(html, text);
-      if (!editor.isDestroyed && editor.getHTML() === html) {
-        editor.commands.clearContent();
-      }
+      settleSend(html, sent, true);
     } catch (error) {
+      settleSend(html, sent, false);
       setSendError(error instanceof Error ? error.message : 'Failed to send message');
     } finally {
       setSending(false);
     }
-  }, [disabled, editor, onSend, onSlashCommand, pendingFiles.length, sending]);
+  }, [disabled, editor, onSend, onSlashCommand, slashCommandsOnly, pendingDocumentCount, pendingFiles.length, sending, settleSend, takeDraftForSend]);
 
   const handleScheduleSend = useCallback(async (isoTime: string) => {
     if (!editor || !onScheduleSend || sending || disabled) return;
+    if (pendingDocumentCount > 0) {
+      setSendError(`${SCHEDULE_WITH_DOCUMENTS}.`);
+      return;
+    }
     const html = editor.getHTML();
     const text = editor.getText();
     if (!text.trim() && pendingFiles.length === 0) return;
+    const sent = { key: draftKeyRef.current, doc: editor.getJSON() };
 
     setSending(true);
     setSendError('');
+    takeDraftForSend(sent);
     try {
       await onScheduleSend(isoTime, html, text);
-      if (!editor.isDestroyed && editor.getHTML() === html) {
-        editor.commands.clearContent();
-      }
+      settleSend(html, sent, true);
       setCustomScheduleTime('');
       setScheduleOpen(false);
     } catch (error) {
+      settleSend(html, sent, false);
       setSendError(error instanceof Error ? error.message : 'Failed to schedule message');
     } finally {
       setSending(false);
     }
-  }, [disabled, editor, onScheduleSend, pendingFiles.length, sending]);
+  }, [disabled, editor, onScheduleSend, pendingDocumentCount, pendingFiles.length, sending, settleSend, takeDraftForSend]);
 
   // Cmd+K for link
   useEffect(() => {
@@ -485,6 +602,7 @@ export function RichComposer({
         .deleteRange(range)
         .insertContent(mentionSelectionContent(selected))
         .run();
+      if (selected.type === 'person') mentionReachState.tagged(selected.id);
     }
     mentionRangeRef.current = null;
     setMentionsOpen(false);
@@ -506,7 +624,7 @@ export function RichComposer({
 
   if (!editor) return null;
 
-  const hasContent = editor.getText().trim().length > 0 || pendingFiles.length > 0;
+  const hasContent = editor.getText().trim().length > 0 || pendingFiles.length > 0 || pendingDocumentCount > 0;
   const runSheetAction = (action: () => void | Promise<void>) => {
     setFormatSheetOpen(false);
     void Promise.resolve().then(action).catch((error) => {
@@ -528,6 +646,7 @@ export function RichComposer({
           onSelect={handleMentionSelect}
           onClose={() => setMentionsOpen(false)}
           onOptionCountChange={reportMentionOptionCount}
+          noBroadcast={directMessage}
         />
       )}
       {showTaskAutocomplete && (
@@ -636,7 +755,7 @@ export function RichComposer({
           onClose={() => setFormatSheetOpen(false)}
           title="Compose actions"
         >
-          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider opacity-50">Work</div>
+          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--outline)' }}>Work</div>
           <div className="grid grid-cols-1 gap-2 mb-4">
             {onAskDefty && (
               <SheetActionButton
@@ -648,24 +767,28 @@ export function RichComposer({
             )}
             {onSlashCommand && (
               <>
-                <SheetActionButton
-                  icon={<CheckSquare size={18} strokeWidth={1.6} />}
-                  label="Create task draft"
-                  description="Turn the current discussion into assigned work"
-                  onClick={() => runSheetAction(() => onSlashCommand('task', 'New task'))}
-                />
-                <SheetActionButton
-                  icon={<FileText size={18} strokeWidth={1.6} />}
-                  label="New note"
-                  description="Save a structured note from this conversation"
-                  onClick={() => runSheetAction(() => onSlashCommand('note', 'Chat note'))}
-                />
+                {offersCommand('task', slashCommandsOnly) && (
+                  <SheetActionButton
+                    icon={<CheckSquare size={18} strokeWidth={1.6} />}
+                    label="Create task draft"
+                    description="Turn the current discussion into assigned work"
+                    onClick={() => runSheetAction(() => onSlashCommand('task', 'New task'))}
+                  />
+                )}
+                {offersCommand('note', slashCommandsOnly) && (
+                  <SheetActionButton
+                    icon={<FileText size={18} strokeWidth={1.6} />}
+                    label="New document"
+                    description="Start a document from this conversation"
+                    onClick={() => runSheetAction(() => onSlashCommand('note', 'Chat note'))}
+                  />
+                )}
               </>
             )}
           </div>
 
           {/* Insert section */}
-          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider opacity-50">Insert</div>
+          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--outline)' }}>Insert</div>
           <div className="grid grid-cols-4 gap-2 mb-3">
             <button
               type="button"
@@ -677,6 +800,18 @@ export function RichComposer({
               <Paperclip size={18} strokeWidth={1.5} />
               <span className="text-[0.6875rem]">Attach</span>
             </button>
+            {onAttachDocument && (
+              <button
+                type="button"
+                onClick={() => { setFormatSheetOpen(false); onAttachDocument(); }}
+                aria-label="Attach document"
+                className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+                style={{ color: 'var(--on-surface-variant)' }}
+              >
+                <FileText size={18} strokeWidth={1.5} />
+                <span className="text-[0.6875rem]">Document</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => { setFormatSheetOpen(false); setEmojiOpen(true); }}
@@ -702,7 +837,7 @@ export function RichComposer({
           </div>
 
           {/* Format section */}
-          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider opacity-50">Format</div>
+          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--outline)' }}>Format</div>
           <div className="grid grid-cols-4 gap-2">
             <button
               type="button"
@@ -710,8 +845,8 @@ export function RichComposer({
               aria-label="Bold"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('bold') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('bold') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('bold') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('bold') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <Bold size={18} strokeWidth={1.5} />
@@ -723,8 +858,8 @@ export function RichComposer({
               aria-label="Italic"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('italic') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('italic') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('italic') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('italic') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <Italic size={18} strokeWidth={1.5} />
@@ -736,8 +871,8 @@ export function RichComposer({
               aria-label="Strikethrough"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('strike') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('strike') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('strike') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('strike') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <Strikethrough size={18} strokeWidth={1.5} />
@@ -749,8 +884,8 @@ export function RichComposer({
               aria-label="Inline code"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('code') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('code') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('code') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('code') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <Code size={18} strokeWidth={1.5} />
@@ -762,8 +897,8 @@ export function RichComposer({
               aria-label="Code block"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('codeBlock') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('codeBlock') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('codeBlock') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('codeBlock') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <CodeSquare size={18} strokeWidth={1.5} />
@@ -775,8 +910,8 @@ export function RichComposer({
               aria-label="Bullet list"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('bulletList') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('bulletList') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('bulletList') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('bulletList') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <List size={18} strokeWidth={1.5} />
@@ -788,8 +923,8 @@ export function RichComposer({
               aria-label="Numbered list"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('orderedList') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('orderedList') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('orderedList') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('orderedList') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <ListOrdered size={18} strokeWidth={1.5} />
@@ -801,8 +936,8 @@ export function RichComposer({
               aria-label="Blockquote"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('blockquote') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('blockquote') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('blockquote') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('blockquote') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <Quote size={18} strokeWidth={1.5} />
@@ -819,8 +954,8 @@ export function RichComposer({
               aria-label="Link"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('link') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('link') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('link') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('link') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <LinkIcon size={18} strokeWidth={1.5} />
@@ -853,7 +988,7 @@ export function RichComposer({
             type="button"
             onClick={() => setFormatSheetOpen(true)}
             aria-label="Open composer actions"
-            className="md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full transition-colors active:scale-95 self-center"
+            className="deft-control md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full transition-colors active:scale-95 self-center"
             style={{
               color: 'var(--on-surface-variant)',
               background: 'var(--surface-container-high)',
@@ -879,7 +1014,7 @@ export function RichComposer({
             onClick={hasContent ? handleSend : onClipRecord}
             disabled={sending || disabled || (!hasContent && !onClipRecord)}
             aria-label={hasContent ? 'Send message' : 'Record voice memo'}
-            className="md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full text-white disabled:opacity-40 transition-transform active:scale-95 self-center"
+            className="deft-control md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full text-white disabled:opacity-40 transition-transform active:scale-95 self-center"
             style={{
               background: hasContent ? 'var(--accent-fill)' : 'var(--surface-container-high)',
               color: hasContent ? 'white' : 'var(--on-surface-variant)',
@@ -890,6 +1025,7 @@ export function RichComposer({
           </button>
         </div>
 
+        <MentionReachNotes notes={mentionReachState.notes} className="px-4 pt-1" />
         {sendError && (
           <div className="px-4 pt-1 text-[11px]" role="alert" style={{ color: 'var(--error, #ef4444)' }}>
             {sendError} Your draft and attachments are still here.
@@ -974,18 +1110,22 @@ export function RichComposer({
                     )}
                     {onSlashCommand && (
                       <>
-                        <DesktopActionButton
-                          icon={<CheckSquare size={16} strokeWidth={1.6} />}
-                          label="Create task draft"
-                          description="Turn this discussion into work"
-                          onClick={() => runDesktopAction(() => onSlashCommand('task', 'New task'))}
-                        />
-                        <DesktopActionButton
-                          icon={<FileText size={16} strokeWidth={1.6} />}
-                          label="New note"
-                          description="Capture a structured note"
-                          onClick={() => runDesktopAction(() => onSlashCommand('note', 'Chat note'))}
-                        />
+                        {offersCommand('task', slashCommandsOnly) && (
+                          <DesktopActionButton
+                            icon={<CheckSquare size={16} strokeWidth={1.6} />}
+                            label="Create task draft"
+                            description="Turn this discussion into work"
+                            onClick={() => runDesktopAction(() => onSlashCommand('task', 'New task'))}
+                          />
+                        )}
+                        {offersCommand('note', slashCommandsOnly) && (
+                          <DesktopActionButton
+                            icon={<FileText size={16} strokeWidth={1.6} />}
+                            label="New document"
+                            description="Start a document from this chat"
+                            onClick={() => runDesktopAction(() => onSlashCommand('note', 'Chat note'))}
+                          />
+                        )}
                       </>
                     )}
                     <DesktopActionButton
@@ -994,6 +1134,14 @@ export function RichComposer({
                       description="Add an image, document, or context file"
                       onClick={() => runDesktopAction(onFileSelect)}
                     />
+                    {onAttachDocument && (
+                      <DesktopActionButton
+                        icon={<FileText size={16} strokeWidth={1.6} />}
+                        label="Attach document"
+                        description="Post a document from one of your drives"
+                        onClick={() => runDesktopAction(onAttachDocument)}
+                      />
+                    )}
                   </div>
                 </div>
               )}
@@ -1101,8 +1249,9 @@ export function RichComposer({
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {onScheduleSend && hasContent && (
               <div className="relative">
-                <button ref={scheduleBtnRef} onClick={() => setScheduleOpen(!scheduleOpen)} disabled={sending || disabled}
-                  className="flex h-8 w-8 items-center justify-center rounded-full" style={{ color: 'var(--outline)', background: 'var(--surface-container-high)' }} title="Schedule send">
+                <button ref={scheduleBtnRef} onClick={() => setScheduleOpen(!scheduleOpen)} disabled={sending || disabled || pendingDocumentCount > 0}
+                  className="flex h-8 w-8 items-center justify-center rounded-full disabled:opacity-50" style={{ color: 'var(--outline)', background: 'var(--surface-container-high)' }}
+                  title={pendingDocumentCount > 0 ? SCHEDULE_WITH_DOCUMENTS : 'Schedule send'}>
                   <Clock size={14} strokeWidth={1.5} />
                 </button>
                 {scheduleOpen && schedulePos && createPortal(
@@ -1261,8 +1410,8 @@ function ToolbarBtn({ active, onClick, title, children }: { active: boolean; onC
       title={title}
       className="p-1 rounded-md"
       style={{
-        color: active ? 'var(--primary-container)' : 'var(--outline)',
-        background: active ? 'rgba(144, 128, 250, 0.15)' : 'transparent',
+        color: active ? 'var(--primary)' : 'var(--outline)',
+        background: active ? 'var(--accent-subtle)' : 'transparent',
         transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
       }}
     >

@@ -731,3 +731,53 @@ test('C07-p: maintenance leaves automatic executions and fully settled resolver 
     "SELECT decision FROM agent_action_approvers WHERE action_id = $1", [automatic]);
   assert.deepEqual(pending.rows, [{ decision: 'pending' }]);
 });
+
+test('C07-q: an interrupted personal bulk import keeps the person it belongs to; an agent one names nobody', { skip: !canRun }, async () => {
+  const bulkParams = (key: string) => ({
+    module_id: 'com.example.site-inspections',
+    collection_key: 'inspections',
+    expected_manifest_digest: `sha256:${'c'.repeat(64)}`,
+    idempotency_key: key,
+    rows: [{ data: { site: 'C07Q-NORTH-YARD' } }],
+    __deft_human_mcp_principal: { kind: 'human_mcp_v1', client_id: 'c07q-client' },
+  });
+  const settle = async (source: string) => {
+    const actionId = await f.insertAction({
+      action: 'module_record_bulk_create',
+      params: bulkParams(`c07q-${randomUUID()}`),
+      status: 'pending',
+      executed: false,
+    });
+    await f.client.query('UPDATE agent_actions SET source = $2 WHERE id = $1', [actionId, source]);
+    const pending = (await f.client.query('SELECT * FROM agent_actions WHERE id = $1', [actionId])).rows[0];
+    const token = await claimPendingApproval(pending, f.requesterId);
+    assert.ok(token);
+    const claimed = (await f.client.query('SELECT * FROM agent_actions WHERE id = $1', [actionId])).rows[0];
+    assert.equal(await settleInterruptedApproval(claimed, token!), true);
+    // Maintenance signs the outcome next, as recoverInterruptedApproval does.
+    assert.equal(await finalizeApprovalOutcome({ actionId, orgId: f.orgId, receipt: 'legacy' }), true);
+    const row = (await f.client.query('SELECT params, error FROM agent_actions WHERE id = $1', [actionId])).rows[0];
+    const receipts = (await f.client.query(
+      'SELECT proposer, proposer_id, action_params_json FROM action_receipts WHERE action_id = $1', [actionId])).rows;
+    return { ...row, receipts };
+  };
+
+  // Proposed by a person with their own MCP token: settled without its rows, still theirs.
+  const personal = await settle('mcp');
+  assert.match(personal.error ?? '', /interrupted/i);
+  assert.deepEqual(personal.params.__deft_human_mcp_principal, { kind: 'human_mcp_v1', client_id: 'c07q-client' });
+  assert.doesNotMatch(JSON.stringify(personal.params), /C07Q-NORTH-YARD|idempotency_key/);
+  // Its signed receipt names the person, and carries neither the rows nor the client.
+  assert.equal(personal.receipts.length, 1);
+  assert.deepEqual([personal.receipts[0].proposer, personal.receipts[0].proposer_id], ['user', f.requesterId]);
+  assert.doesNotMatch(JSON.stringify(personal.receipts[0].action_params_json), /C07Q-NORTH-YARD|c07q-client|client_id/);
+
+  // The same marker on a row that did not come from a person's MCP token names nobody.
+  const other = await settle('mention');
+  assert.equal('__deft_human_mcp_principal' in other.params, false);
+  assert.doesNotMatch(JSON.stringify(other.params), /C07Q-NORTH-YARD/);
+  // And it is still signed as Defty's.
+  assert.equal(other.receipts.length, 1);
+  assert.deepEqual([other.receipts[0].proposer, other.receipts[0].proposer_id], ['defty', f.requesterId]);
+  assert.doesNotMatch(JSON.stringify(other.receipts[0].action_params_json), /C07Q-NORTH-YARD|c07q-client|client_id/);
+});

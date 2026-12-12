@@ -1,12 +1,14 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { notifications, users, wikiPages } from '@deft/db/schema';
-import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { visibleWikiPageCondition, wikiPageNotRoutedSql } from './wiki-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
 import { guestVisibleProjectSql, projectAliasColumns } from './project-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
+import { visibleDocumentIdSql, visibleDocumentIdViewOrEditSql, visibleDriveIdSql } from './document-access.js';
+import type { NativeMentionSource } from '@deft/shared';
 
 // Watchers are subscriptions, not sufficient authority for new mention
 // surfaces on a restricted task.
@@ -24,34 +26,72 @@ export function nativeTaskAccessSql(userId: string | SQL): SQL {
   return sql`COALESCE((${nativeRestrictedTaskAccessSql(userId)} AND ${guestTaskScopeSql(userId, taskAliasColumns('t'))}), false)`;
 }
 
+// A wiki page source follows visibleWikiPageCondition (wiki-visibility.ts),
+// written out here for the page `w` in one lookup: that rule's own form costs
+// the Inbox's attention rule about 2 MB more to plan. The reader is already an
+// active member of the workspace (checked once, below). A page routed into the
+// workspace (email and app captures) is read only by its owner (a memory page)
+// or by its space's members while the space is not archived; any other page
+// by everyone (org), its writer (a memory page, or a space page with no space)
+// or its space's members. wiki-space-page-access-db holds both helpers to the
+// same answers.
+const WIKI_NOT_ROUTED = sql`(${wikiPageNotRoutedSql(sql`w.created_via`)})`;
+
 // A task or task comment source follows the restricted rule in its branch,
 // and the guest rule (nativeTaskAccessSql) once for both kinds at the end.
+// A document source (drives S3) follows the document access check
+// (visibleDocumentIdSql, F3). Every source kind is listed in `branches`, so a
+// new kind can't be added without deciding its rule: `document_comment` has
+// none (null) and is never visible, since comment mentions are told by
+// lib/document-comments.ts and never recorded as sources.
+//
+// `documents: false` leaves the document branch out (a document source is
+// then never visible): for the mention-delivery rule, which every Inbox and
+// notification read plans. A document mention is delivered as a
+// `document_mention` notification that names the document (its own branch in
+// nativeNotificationAccessSql), never as a delivery-linked row, so that rule
+// never needs it.
+//
+// `planOnce` ends each branch's EXISTS in OFFSET 0 (see planOnceSql), for the
+// mention-delivery rule inside the Inbox and notification rules: it changes no
+// result, only how many times PostgreSQL plans the branches.
 export function nativeSourceAccessSql(
-  userId: string | SQL, kind: SQL, sourceId: SQL, orgId: SQL,
+  userId: string | SQL, kind: SQL, sourceId: SQL, orgId: SQL, options: { documents?: boolean; planOnce?: boolean } = {},
 ): SQL {
-  return sql`(
-    EXISTS (SELECT 1 FROM org_members nm WHERE nm.org_id = ${orgId}
-      AND nm.user_id = ${userId} AND nm.is_active = true)
-    AND (
-      (${kind} = 'message' AND EXISTS (
+  const once = options.planOnce ? sql` OFFSET 0` : sql``;
+  const branches: Record<NativeMentionSource['kind'], SQL | null> = {
+    message: sql`EXISTS (
         SELECT 1 FROM messages m JOIN spaces s ON s.id = m.space_id AND s.org_id = m.org_id
         WHERE m.id = ${sourceId} AND m.org_id = ${orgId} AND m.is_deleted = false
         AND ((s.is_archived = false AND ${publicSpaceVisibleSql(sql`s.type`, sql`s.org_id`, userId)})
-          OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userId}))))
-      OR (${kind} = 'task' AND EXISTS (
+          OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userId}))${once})`,
+    task: sql`EXISTS (
         SELECT 1 FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
         WHERE t.id = ${sourceId} AND t.org_id = ${orgId} AND t.is_deleted = false AND p.is_deleted = false
-        AND ${nativeRestrictedTaskAccessSql(userId)}))
-      OR (${kind} = 'task_comment' AND EXISTS (
+        AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
+    task_comment: sql`EXISTS (
         SELECT 1 FROM task_comments tc JOIN tasks t ON t.id = tc.task_id AND t.org_id = tc.org_id
         JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
         WHERE tc.id = ${sourceId} AND tc.org_id = ${orgId} AND tc.is_deleted = false
-        AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)}))
-      OR (${kind} = 'wiki_page' AND EXISTS (
+        AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
+    wiki_page: sql`EXISTS (
         SELECT 1 FROM wiki_pages w WHERE w.id = ${sourceId} AND w.org_id = ${orgId} AND w.is_deleted = false
-        AND (w.scope = 'org' OR w.user_id = ${userId}
-          OR (w.scope = 'space' AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = w.space_id AND sm.user_id = ${userId})))))
-    )
+        AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED})
+          OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL AND ${WIKI_NOT_ROUTED})))
+          OR (w.scope = 'space' AND EXISTS (
+            SELECT 1 FROM space_members sm JOIN spaces ws ON ws.id = sm.space_id
+            WHERE sm.space_id = w.space_id AND sm.user_id = ${userId}
+              AND (${WIKI_NOT_ROUTED} OR (ws.is_archived = false AND ws.org_id = w.org_id)))))${once})`,
+    document: options.documents === false ? null : visibleDocumentIdSql(userId, orgId, sourceId),
+    document_comment: null,
+  };
+  // The names are the keys above, written as literals as before; a kind with no rule matches nothing.
+  const ruled = Object.entries(branches).flatMap(([name, rule]) => rule ? [sql`(${kind} = ${sql.raw(`'${name}'`)} AND ${rule})`] : []);
+  return sql`(
+    EXISTS (SELECT 1 FROM org_members nm WHERE nm.org_id = ${orgId}
+      AND nm.user_id = ${userId} AND nm.is_active = true)
+    AND (${sql.join(ruled, sql`
+      OR `)})
     AND NOT (${kind} IN ('task', 'task_comment') AND ${taskHiddenFromGuestSql(
       userId,
       sql`CASE WHEN ${kind} = 'task' THEN ${sourceId} ELSE (SELECT guest_comment.task_id FROM task_comments guest_comment
@@ -61,14 +101,58 @@ export function nativeSourceAccessSql(
   )`;
 }
 
-export function nativeDeliveryAccessSql(userId: string | SQL, deliveryId: SQL, orgId: SQL): SQL {
+/**
+ * True when the mention delivery `deliveryId` of `orgId` is to `userId`, its
+ * source still mentions them (its current references name them: a tag taken
+ * out takes the notice with it, in every state, and one put back brings it
+ * back; 168 M1), no newer delivered notice to them for the same source has
+ * replaced it (a tag taken out and put back in separate publications tells
+ * them again, by design; they then see the new notice only), and its source
+ * is one they may see (nativeSourceAccessSql).
+ * The references are refreshed by each publication: a chat message's edit
+ * queues one; a task description or wiki page is refreshed only when its
+ * mentions are published again ("Notify mentions"), so a tag taken out of
+ * one stays listed until then. Task comments are not edited.
+ *
+ * `planOnce`, for the Inbox and notification rules, where the check sits in
+ * an OR or a CASE and is never joined: the EXISTS and its source branches end
+ * in OFFSET 0 (planOnceSql). Without it PostgreSQL plans the check twice, and
+ * each source branch inside each copy twice again. The result is the same.
+ * Leave it off where the check is a plain filter of a statement
+ * (listNativeMentionAttention), which PostgreSQL turns into a join.
+ */
+export function nativeDeliveryAccessSql(
+  userId: string | SQL, deliveryId: SQL, orgId: SQL, options: { planOnce?: boolean } = {},
+): SQL {
+  const planOnce = options.planOnce === true;
   return sql`EXISTS (
     SELECT 1 FROM native_mention_deliveries nd
     JOIN native_reference_states nr ON nr.id = nd.source_state_id AND nr.org_id = nd.org_id
     WHERE nd.id = ${deliveryId} AND nd.org_id = ${orgId}
       AND nd.recipient_user_id = ${userId} AND nr.is_deleted = false
-      AND ${nativeSourceAccessSql(userId, sql`nr.source_kind`, sql`nr.source_id`, sql`nr.org_id`)}
+      AND nr.current_refs @> jsonb_build_array(jsonb_build_object('resource_type', 'person', 'resource_id', nd.recipient_user_id::text))
+      AND NOT EXISTS (SELECT 1 FROM native_mention_deliveries newer
+        WHERE newer.org_id = nd.org_id AND newer.source_state_id = nd.source_state_id
+          AND newer.recipient_user_id = nd.recipient_user_id AND newer.publication_revision > nd.publication_revision
+          AND newer.status = 'delivered')
+      AND ${nativeSourceAccessSql(userId, sql`nr.source_kind`, sql`nr.source_id`, sql`nr.org_id`, { documents: false, planOnce })}${planOnce ? sql`
+    OFFSET 0` : sql``}
   )`;
+}
+
+/**
+ * `condition`, planned once. PostgreSQL plans a correlated EXISTS that sits
+ * in an expression (an OR, a CASE) twice: as a subplan run per row, and as a
+ * hashed alternative over the whole table, and keeps both plans' memory
+ * until the connection closes (document-attachment-access.ts). Wrapped in a
+ * subquery with no FROM that ends in OFFSET 0, nothing in `condition` refers
+ * to that subquery, so no hashed alternative can be built for it.
+ *
+ * The same result for a condition that is never null (an EXISTS); a null
+ * condition reads as false.
+ */
+export function planOnceSql(condition: SQL): SQL {
+  return sql`EXISTS (SELECT 1 WHERE ${condition} OFFSET 0)`;
 }
 
 /**
@@ -82,8 +166,23 @@ export function nativeDeliveryAccessSql(userId: string | SQL, deliveryId: SQL, o
  * Wiki updates follow the current wiki GET/list rule, by stable page id or
  * the exact legacy knowledge link; absent and deleted pages fail closed.
  * A notification that names a task is hidden from a guest who may not see
- * that task (noticeNamesGuestHiddenTaskSql). A notification that names none
- * of these (reminders without a source, system notices) is unaffected.
+ * that task (noticeNamesGuestHiddenTaskSql). A notification that names a
+ * document (`metadata.document_id`) is shown only while the reader can open
+ * that document (visibleDocumentIdSql), whether or not it also names a drive:
+ * a document shared with someone outside its drive is theirs to see without
+ * the drive. One that names a drive (`metadata.drive_id`) and no document is
+ * shown only while the reader can view that drive (visibleDriveIdSql): a
+ * drive shared with them, or an admin's change to a private drive's members.
+ * A reviewer's notice of a request for access (`document_access_request`,
+ * subtype `access_request`; owner review (c)) is shown only while the reader
+ * can edit that document and the request (`metadata.access_request_id`, looked
+ * up by primary key) is still pending: the rule its attention item follows
+ * (lib/attention.ts). The edit check is the same document check, asked once
+ * at a role that depends on the row (visibleDocumentIdViewOrEditSql).
+ * These checks stand outside the mention/source CASE, so they hold whichever
+ * branch the notification takes, a mention delivery included. A notification
+ * that names none of these (reminders without a source, system notices) is
+ * unaffected.
  */
 export function nativeNotificationAccessSql(
   userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL = sql`${notifications.link}`,
@@ -94,6 +193,12 @@ export function nativeNotificationAccessSql(
     substring(${link} from '^/spaces/([^/?#]+)$'))`;
   const messageId = sql`coalesce(${metadata}->>'message_id',
     substring(${link} from '^/chat\\?(?:[^#]*&)?message=([^&#]+)'))`;
+  const driveId = sql`(${metadata}->>'drive_id')`;
+  const documentId = sql`(${metadata}->>'document_id')`;
+  // A reviewer's notice of a request for access (owner review (c)); never null.
+  const accessRequest = sql`COALESCE(${type}::text = 'document_access_request' AND ${metadata}->>'subtype' = 'access_request', false)`;
+  const requestPending = sql`COALESCE((SELECT notice_request.status = 'pending' FROM document_access_requests notice_request
+      WHERE notice_request.id = ${metadata}->>'access_request_id' AND notice_request.org_id = ${orgId}), false)`;
   // Old wiki notices hold only the route-generated ASCII slug. Accept that
   // exact local link shape; malformed/missing targets fail closed. A stable id
   // takes precedence, so a deleted page can never fall through to a new slug.
@@ -107,12 +212,17 @@ export function nativeNotificationAccessSql(
       AND EXISTS (SELECT 1 FROM org_members wiki_member WHERE wiki_member.org_id = ${orgId}
         AND wiki_member.user_id = ${userId} AND wiki_member.is_active = true))`;
   return sql`((${type} IS DISTINCT FROM 'wiki_update' OR ${wikiAccess}) AND (CASE WHEN ${metadata}->>'native_mention_delivery_id' IS NOT NULL
-    THEN ${nativeDeliveryAccessSql(userId, sql`${metadata}->>'native_mention_delivery_id'`, orgId)}
-    ELSE (${spaceId} IS NULL OR ${readableSpaceSql(userId, spaceId, orgId)})
+    THEN ${nativeDeliveryAccessSql(userId, sql`${metadata}->>'native_mention_delivery_id'`, orgId, { planOnce: true })}
+    ELSE (${spaceId} IS NULL OR ${planOnceSql(readableSpaceSql(userId, spaceId, orgId))})
       AND (${messageId} IS NULL OR EXISTS (
         SELECT 1 FROM messages nlm WHERE nlm.id = ${messageId} AND nlm.org_id = ${orgId}
-          AND nlm.is_deleted = false AND ${readableSpaceSql(userId, sql`nlm.space_id`, orgId)}))
-    END) AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)})`;
+          AND nlm.is_deleted = false AND ${planOnceSql(readableSpaceSql(userId, sql`nlm.space_id`, orgId))}))
+    END)
+    AND (CASE WHEN ${documentId} IS NOT NULL THEN (NOT ${accessRequest} OR ${requestPending})
+        AND ${visibleDocumentIdViewOrEditSql(userId, orgId, documentId, sql`NOT ${accessRequest}`)}
+      WHEN ${driveId} IS NOT NULL THEN ${visibleDriveIdSql(userId, orgId, driveId)}
+      ELSE true END)
+    AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)})`;
 }
 
 /**
@@ -187,16 +297,18 @@ export function noticeMayNameTask(metadata: unknown, link: string | null | undef
 /**
  * True when a notification about to be created for `userId` in `orgId` names
  * a task that they, as a guest, may not see: such a notification is not
- * created, so neither its row nor its live event reaches them.
+ * created, so neither its row nor its live event reaches them. `executor`:
+ * the caller's transaction, when it creates the notification in one.
  */
 export async function noticeHidesTaskFrom(
   values: { user_id: string; org_id: string; metadata?: unknown; link?: string | null },
+  executor: Pick<typeof db, 'select'> = db,
 ): Promise<boolean> {
   if (!noticeMayNameTask(values.metadata, values.link)) return false;
   const metadata = values.metadata && typeof values.metadata === 'object' ? JSON.stringify(values.metadata) : '{}';
   // Read as a value on the recipient's user row: a recipient that does not
   // exist gets no notification anyway (notification-policy.ts).
-  const [row] = await db.select({
+  const [row] = await executor.select({
     hidden: sql<boolean>`${noticeNamesGuestHiddenTaskSql(
       values.user_id, sql`${metadata}::jsonb`, sql`${values.org_id}::text`, sql`${values.link ?? null}::text`,
     )}`,

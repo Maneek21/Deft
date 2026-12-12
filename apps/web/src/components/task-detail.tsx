@@ -1,11 +1,12 @@
 'use client';
 import { NativeMentionContent } from '@/components/native-mention-content';
-import { NativeMentionPublish } from '@/components/native-mention-publish';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
 import { useRouter } from 'next/navigation';
+import type { TaskReference } from '@/lib/task-references';
+import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { htmlToText, stripHtml } from '@/lib/strip-html';
@@ -26,6 +27,9 @@ import { TagPicker } from './tag-picker';
 import { LabelPicker } from './label-picker';
 import { TaskReactionBar } from './task-card-unified';
 import { TaskModuleRecordLinks } from './task-module-record-links';
+import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
+import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
+import { useEditorNames } from './documents/space-docs-tab';
 import { ProtectedDownload } from './protected-file';
 import {
   X,
@@ -55,6 +59,7 @@ import { statusLabel } from '@/lib/task-status-labels';
 import { createCoalescedRefresh, createSnapshotGuard, progressAfterRead, progressFromEvent, TERMINAL_AGENT_PROGRESS_STATUSES, type TaskAgentProgressEvent } from '@/lib/task-agent-progress';
 import { useProjectResolvedConfig, priorityLabel, priorityFullLabel, type CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
+import { dueDateKey, formatDueDate } from '@/lib/due-date';
 
 // Register built-in slash menu commands (idempotent).
 registerBuiltInCommands();
@@ -635,7 +640,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   // other tabs host sections that used to stack in the flat layout. Top of
   // modal (title + status + priority + assignee + due date) stays visible
   // above the tab strip.
-  type TabKey = 'description' | 'subtasks' | 'dependencies' | 'comments' | 'activity' | 'attachments' | 'references';
+  type TabKey = 'description' | 'subtasks' | 'dependencies' | 'comments' | 'activity' | 'attachments' | 'docs' | 'references';
   const VALID_TABS: readonly TabKey[] = [
     'description',
     'subtasks',
@@ -643,6 +648,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     'comments',
     'activity',
     'attachments',
+    'docs',
     'references',
   ] as const;
   const initialTab = ((): TabKey => {
@@ -651,7 +657,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     const hash = window.location.hash.replace(/^#/, '') as TabKey;
     return (VALID_TABS as readonly string[]).includes(hash) ? hash : 'description';
   })();
-  const [activeTab, setActiveTab] = useState<TabKey>(initialTab);
+  const [requestedTab, setActiveTab] = useState<TabKey>(initialTab);
+  // Linked docs: behind the server's switch, and only the documents this viewer can open (documents/linked-docs.tsx).
+  const linkedDocsEnabled = useProjectDocsEnabled(sessionCacheScope);
+  // "#docs" while the switch is off, or not yet known, shows Description.
+  const activeTab: TabKey = shownTaskTab(requestedTab, linkedDocsEnabled);
+  const linkedDocs = useLinkedDocuments(linkedDocsEnabled ? sessionCacheScope : null, 'task', taskId);
+  const linkedDocNames = useEditorNames(linkedDocsEnabled ? sessionCacheScope : null);
   const activeTabRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -766,11 +778,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const uploadXhrRef = useRef<XMLHttpRequest | null>(null);
 
   // References state (backlinks)
-  const [references, setReferences] = useState<{
-    id: string; source_type: string; source_id: string; context: string | null;
-    message_preview: string | null; message_space_id: string | null; space_name: string | null;
-    author_name: string | null; author_avatar: string | null; created_at: string;
-  }[]>([]);
+  const [references, setReferences] = useState<TaskReference[]>([]);
   const [moduleReferenceCount, setModuleReferenceCount] = useState(0);
   const sourceMessage = task?.source_message ?? null;
   const appSourceHref = appIntegrationTaskSourceHref(task?.metadata);
@@ -1402,6 +1410,9 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             )}
           </div>
           <div className="flex items-center gap-2">
+            {branchNameKey(task.project_prefix, projectPrefix) && (
+              <CopyBranchNameButton prefix={branchNameKey(task.project_prefix, projectPrefix)} number={task.number} title={task.title} />
+            )}
             {task.source_message_id && (
               <button
                 onClick={() => {
@@ -1718,7 +1729,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             <div className="flex items-center gap-1 relative">
               <button
                 type="button"
-                aria-label={task.due_date ? `Due date: ${new Date(task.due_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : 'Set due date'}
+                aria-label={task.due_date ? `Due date: ${formatDueDate(task.due_date)}` : 'Set due date'}
                 className="text-[13px] px-2 py-1 cursor-pointer rounded-md"
                 style={{
                   color: task.due_date ? 'var(--foreground)' : 'var(--muted)',
@@ -1730,13 +1741,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 }}
               >
                 {task.due_date
-                  ? new Date(task.due_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                  ? formatDueDate(task.due_date)
                   : 'Set due date'}
               </button>
               <input
                 ref={dueDateInputRef}
                 type="date"
-                value={task.due_date ? new Date(task.due_date).toISOString().split('T')[0] : ''}
+                value={dueDateKey(task.due_date) ?? ''}
                 onChange={(e) => handleFieldUpdate('due_date', e.target.value || null)}
                 className="w-0 h-0 opacity-0 absolute"
                 tabIndex={-1}
@@ -2117,6 +2128,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               { key: 'comments', label: 'Comments', badge: comments.length || undefined },
               { key: 'activity', label: 'Activity' },
               { key: 'attachments', label: 'Attachments', badge: attachments.length || undefined },
+              ...(linkedDocsEnabled ? [{ key: 'docs' as const, label: 'Linked docs', badge: linkedDocs.hasMore ? undefined : linkedDocs.docs.length || undefined }] : []),
               { key: 'references', label: 'References', badge: visibleReferenceCount || undefined },
             ] as { key: TabKey; label: string; badge?: number }[]).map((t) => (
               <button
@@ -2175,12 +2187,6 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               }}
             />
             {['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice) && <button onClick={() => void flushDescription()}>Save description</button>}
-            <NativeMentionPublish source={{ kind: 'task', id: taskId }} content={descValue}
-              prepare={async () => {
-                clearTimeout(descriptionDebounce.current);
-                pendingDescriptionSave.current = null;
-                await saveDescription(descValue);
-              }} />
             {/* Fix 4: quick comment entry point always visible on description tab */}
             <div
               className="mt-4 pt-3"
@@ -2200,6 +2206,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               </button>
             </div>
           </div>
+          )}
+
+          {/* Linked docs tab */}
+          {activeTab === 'docs' && linkedDocsEnabled && (
+            <div className="px-5 pb-4" style={{ paddingTop: '16px' }}>
+              <LinkedDocuments sessionScope={sessionCacheScope} kind="task" id={taskId} state={linkedDocs} names={linkedDocNames} />
+            </div>
           )}
 
           {/* Attachments tab */}
@@ -2867,34 +2880,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     </div>
                   )}
                   {references.map(ref => (
-                    <div key={ref.id}
-                      onClick={() => {
-                        if (ref.message_space_id) {
-                          router.push(`/chat?space=${ref.message_space_id}&message=${ref.source_id}`);
-                        }
-                      }}
-                      className="flex items-start gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
-                      style={{ background: 'var(--surface-container)' }}>
-                      <PersonAvatar name={ref.author_name} avatarUrl={ref.author_avatar} size={24} fontSize={9} className="mt-0.5" />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 mb-0.5">
-                          <span className="text-[12px] font-medium" style={{ color: 'var(--foreground)' }}>
-                            {ref.author_name || 'Unknown'}
-                          </span>
-                          {ref.space_name && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded"
-                              style={{ background: 'var(--surface-container-high)', color: 'var(--muted)' }}>
-                              #{ref.space_name}
-                            </span>
-                          )}
-                        </div>
-                        {ref.message_preview && (
-                          <p className="text-[11px] truncate" style={{ color: 'var(--muted)', lineHeight: '1.4' }}>
-                            {ref.message_preview}
-                          </p>
-                        )}
-                      </div>
-                    </div>
+                    <TaskReferenceItem key={ref.id} reference={ref} onOpen={(href) => router.push(href)} />
                   ))}
                 </div>
               )}

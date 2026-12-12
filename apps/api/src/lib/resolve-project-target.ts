@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, type SQL } from 'drizzle-orm';
 import { projectSpaces, projects, spaceMembers, spaces } from '@deft/db/schema';
 import { db } from './db.js';
 import { visibleProjectSql } from './project-visibility.js';
@@ -195,6 +195,8 @@ export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
 export async function resolveProjectTarget(
   orgId: string,
   args: { projectId?: unknown; projectName?: unknown; sourceSpaceId?: unknown; requesterId?: string },
+  /** An extra condition on the candidate `projects` rows (who may see them). */
+  where?: SQL,
 ): Promise<ProjectTargetResolution> {
   const rows = await db
     .select({
@@ -207,7 +209,8 @@ export async function resolveProjectTarget(
     .from(projects)
     .where(and(eq(projects.org_id, orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false),
       // A guest requester resolves only connected projects (project-visibility.ts).
-      args.requesterId ? visibleProjectSql(args.requesterId) : undefined));
+      args.requesterId ? visibleProjectSql(args.requesterId) : undefined,
+      where));
 
   const sourceSpaceId = typeof args.sourceSpaceId === 'string' ? args.sourceSpaceId.trim() : '';
   const linkedProjectIds = new Set<string>();

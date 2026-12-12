@@ -1,0 +1,2071 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import * as Y from 'yjs';
+import { yDocToJson } from '@deft/doc-schema';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
+
+// The real /d/[documentId] page inside the real AuthProvider, mounted in
+// Chromium with the API mocked and the app's Tailwind utilities, at a phone
+// width (390 px) and a desktop width (1280 px) (plan Task F12). Where live
+// editing is on, the test plays F7's /collab server over Playwright's
+// WebSocket routing: it authenticates the provider, sends the document's Yjs
+// state, awareness states and later updates, or closes with F7's codes.
+// - With live editing off (`live: false`), the page renders content_json
+//   read-only, with no editor toolbar and nothing past the viewport.
+// - The history panel lists F8's versions (a side panel on a desktop, a
+//   bottom sheet on a phone); a restore answered 503 says "Busy, try again".
+// - A guest, even with edit, has no History and never asks for the version
+//   list (G2, the owner's ruling of 4 Dec 2026).
+// - Presence and carets name people by user id through the members list (the
+//   people rule): a guest sees "A collaborator" for someone they share no
+//   chat with, and never their id.
+// - A 403 or 404 on the read-only copy's own request ends the page: nothing
+//   cached stays on screen (rule C4).
+// - An editor uploads images through POST /api/upload?document_id= (toolbar
+//   and paste); a viewer has no upload control.
+// - A new image a viewer gets 404 for shows "Image is loading" and appears
+//   once the document updates and the file answers; changes every 300 ms
+//   never make it fetch more often than its backoff steps allow.
+// - While the workspace is paused the title can't be edited; the share
+//   dialog says which later pages need a fresh share, behind "How this works".
+// - The Share dialog (plan U8, design 3.3): the general-access row, the role
+//   pickers by keyboard, Remove access, Copy link and Done; a private drive's
+//   member names are read (GET /api/drives/:id/members) only by someone with
+//   full access on the drive, and only once "Show members" is opened (C4);
+//   at 390 px with touch every target is at least 44×44.
+// The page loads the app styles (U1's appStyles: globals.css with its tokens
+// and component classes, plus the Tailwind utilities for the files under test)
+// in appHtml({ theme: 'dark' }).
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+const ORIGIN = 'http://127.0.0.1';
+
+const NEXT_STUBS: Record<string, string> = {
+  'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
+  // next/dynamic is React.lazy with Suspense (Next's own description); the stub is that.
+  'next/dynamic': "import { createElement, lazy, Suspense } from 'react'; export default function dynamic(load, options = {}) { const Lazy = lazy(() => load().then((m) => ({ default: m && m.default ? m.default : m }))); return function Dynamic(props) { return createElement(Suspense, { fallback: options.loading ? createElement(options.loading) : null }, createElement(Lazy, props)); }; }",
+};
+
+function token(claims: Record<string, string>): string {
+  return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+}
+
+let bundled: { js: string; css: string } | null = null;
+async function bundle(): Promise<{ js: string; css: string }> {
+  if (bundled) return bundled;
+  const page = path.join(web, 'src/app/(app)/d/[documentId]/page.tsx');
+  const auth = path.join(web, 'src/lib/auth-context.tsx');
+  const result = await build({
+    stdin: {
+      contents: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import DocumentRoute from ${JSON.stringify(page)};
+import { AuthProvider } from ${JSON.stringify(auth)};
+window.__deftTestParams = { documentId: 'doc1' };
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(DocumentRoute)));`,
+      resolveDir: web,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    format: 'iife',
+    banner: { js: 'var process = { env: {} };' },
+    jsx: 'automatic',
+    alias: { '@': path.join(web, 'src') },
+    define: {
+      'process.env.NODE_ENV': '"test"',
+      'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN),
+      'process.env.NEXT_PUBLIC_WS_URL': JSON.stringify(ORIGIN),
+    },
+    plugins: [{
+      name: 'next-stubs',
+      setup(b: any) {
+        // The page harness (DOCS-UI U13): the navigable next/navigation stub, route params through window.__deftTestParams.
+        b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: path.join(web, 'test/mounted/next-navigation.tsx') }));
+        b.onResolve({ filter: /^next\/(navigation|link|dynamic)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
+      },
+    }],
+  });
+  // The app styles (U1): globals.css (tokens, .deft-btn, .deft-control, .sr-only) and the
+  // Tailwind utilities for the document page's own files, the controls and the overlay primitives.
+  // U13: the presence avatars (person-avatar.tsx) and the page's states (empty-state.tsx) too.
+  const css = await appStyles(['src/components/documents', 'src/app/(app)/d', 'src/lib/editor', 'src/components/person-avatar.tsx', 'src/components/empty-state.tsx']);
+  bundled = { js: result.outputFiles[0].text as string, css };
+  return bundled;
+}
+
+// --- Hocuspocus frames (lib0 encoding), for playing the /collab server ---
+
+function varUint(n: number): number[] {
+  const out: number[] = [];
+  while (n > 0x7f) { out.push((n & 0x7f) | 0x80); n = Math.floor(n / 128); }
+  out.push(n);
+  return out;
+}
+function concat(...parts: Array<number[] | Uint8Array>): Buffer {
+  return Buffer.concat(parts.map((part) => Buffer.from(part)));
+}
+const varBytes = (bytes: Uint8Array) => concat(varUint(bytes.length), bytes);
+const varString = (s: string) => varBytes(new TextEncoder().encode(s));
+function readVarUint(bytes: Uint8Array, at: { pos: number }): number {
+  let value = 0;
+  let shift = 0;
+  for (;;) {
+    const byte = bytes[at.pos++]!;
+    value += (byte & 0x7f) * 2 ** shift;
+    if (byte < 0x80) return value;
+    shift += 7;
+  }
+}
+function readVarString(bytes: Uint8Array, at: { pos: number }): string {
+  const length = readVarUint(bytes, at);
+  const text = new TextDecoder().decode(bytes.subarray(at.pos, at.pos + length));
+  at.pos += length;
+  return text;
+}
+const frames = {
+  authenticated: (name: string, scope: 'read-write' | 'readonly') => concat(varString(name), [2], [2], varString(scope)),
+  syncStep2: (name: string, update: Uint8Array) => concat(varString(name), [0], [1], varBytes(update)),
+  update: (name: string, update: Uint8Array) => concat(varString(name), [0], [2], varBytes(update)),
+  awareness: (name: string, states: Array<{ clientId: number; clock: number; state: unknown }>) => concat(varString(name), [1],
+    varBytes(concat(varUint(states.length), ...states.flatMap((s) => [Buffer.from(varUint(s.clientId)), Buffer.from(varUint(s.clock)), varString(JSON.stringify(s.state))])))),
+};
+
+/** The server's copy of the document: a paragraph per text, then an image when `imageFileId` is set. */
+function serverDoc(texts: string | string[], imageFileId?: string) {
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment('default');
+  const yTexts = (Array.isArray(texts) ? texts : [texts]).map((text) => {
+    const paragraph = new Y.XmlElement('paragraph');
+    const yText = new Y.XmlText();
+    yText.insert(0, text);
+    paragraph.insert(0, [yText]);
+    fragment.insert(fragment.length, [paragraph]);
+    return yText;
+  });
+  if (imageFileId) {
+    const image = new Y.XmlElement('image');
+    image.setAttribute('fileId', imageFileId);
+    image.setAttribute('alt', 'Chart');
+    fragment.insert(fragment.length, [image]);
+  }
+  return { doc, fragment, yTexts };
+}
+
+type Collab =
+  | { mode: 'close'; code: number; reason: string }
+  | { mode: 'sync'; doc: Y.Doc; scope?: 'read-write' | 'readonly'; awareness?: () => Array<{ clientId: number; clock: number; state: unknown }> };
+
+/**
+ * Plays /collab for one tab: closes with a code, or authenticates, sends the
+ * document on the first sync step, then the awareness states (again a little
+ * later, after the editor is up), and every later change to `doc`.
+ */
+async function playCollab(tab: any, collab: Collab) {
+  const sockets: any[] = [];
+  await tab.routeWebSocket(/\/collab$/, (ws: any) => {
+    sockets.push(ws);
+    const name = 'doc:doc1';
+    if (collab.mode === 'close') {
+      ws.close({ code: collab.code, reason: collab.reason });
+      return;
+    }
+    const onUpdate = (update: Uint8Array, origin: unknown) => { if (origin !== ws) ws.send(frames.update(name, update)); };
+    collab.doc.on('update', onUpdate);
+    ws.onClose(() => collab.doc.off('update', onUpdate));
+    const sendAwareness = () => { const states = collab.awareness?.(); if (states?.length) ws.send(frames.awareness(name, states)); };
+    ws.onMessage((message: string | Buffer) => {
+      if (typeof message === 'string') return;
+      const bytes = new Uint8Array(message);
+      const at = { pos: 0 };
+      readVarString(bytes, at);
+      const type = readVarUint(bytes, at);
+      if (type === 2) ws.send(frames.authenticated(name, collab.scope ?? 'read-write'));
+      if (type !== 0) return;
+      const step = readVarUint(bytes, at);
+      if (step === 0) {
+        ws.send(frames.syncStep2(name, Y.encodeStateAsUpdate(collab.doc)));
+        sendAwareness();
+        setTimeout(sendAwareness, 600);
+        setTimeout(sendAwareness, 1500);
+      } else if (collab.scope !== 'readonly') {
+        // The client's own changes (sync step 2 or an update) land on the server's copy.
+        const length = readVarUint(bytes, at);
+        Y.applyUpdate(collab.doc, bytes.subarray(at.pos, at.pos + length), ws);
+      }
+    });
+  });
+  return sockets;
+}
+
+const CONTENT = {
+  type: 'doc',
+  content: [
+    { type: 'heading', attrs: { id: 'b1', level: 2 }, content: [{ type: 'text', text: 'Goals' }] },
+    { type: 'paragraph', attrs: { id: 'b2' }, content: [{ type: 'text', text: 'Ship the checkout redesign.' }] },
+  ],
+};
+
+const DOCUMENT = {
+  id: 'doc1',
+  title: 'Launch spec',
+  icon: null,
+  drive: { id: 'd1', name: 'Engineering', kind: 'open' },
+  folder_id: null,
+  parent_document_id: null,
+  breadcrumb: [{ type: 'drive', id: 'd1', title: 'Engineering' }, { type: 'document', id: 'doc1', title: 'Launch spec' }],
+  role: 'edit',
+  last_edited_by: 'u-ana',
+  last_edited_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+  is_template: false,
+  live: false,
+  content_json: CONTENT,
+};
+
+const VERSIONS = [
+  { id: 'v-named', kind: 'named', name: 'Sent to client, v2', title: 'Launch spec', created_by: 'u-ana', agent_user_id: null, created_at: new Date(Date.now() - 60 * 60_000).toISOString(), size_bytes: 812 },
+  { id: 'v-auto', kind: 'auto', name: null, title: 'Launch spec', created_by: 'u-ana', agent_user_id: null, created_at: new Date(Date.now() - 3 * 60 * 60_000).toISOString(), size_bytes: 640 },
+];
+
+const MEMBERS = [{ id: 'u-ana', name: 'Ana Rao', kind: 'human', avatar_url: null }, { id: 'viewer', name: 'Viewer', kind: 'human', avatar_url: null }];
+
+/** A 1×1 PNG. */
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+
+type Reply = { status: number; body?: unknown; bytes?: Buffer; contentType?: string };
+type Options = {
+  document?: Record<string, unknown>;
+  members?: unknown[];
+  collab?: Collab;
+  /** GET /api/documents/doc1?content=1. */
+  content?: () => Reply;
+  /** POST /api/upload (full URL). */
+  upload?: (url: URL) => Reply;
+  /** GET /api/files/:id. */
+  file?: (id: string) => Reply;
+  /** Text to wait for before the test starts; null waits for nothing. */
+  ready?: string | null;
+  /** GET /api/documents/doc1 (without ?content=1): another answer than the document (DOCS-UI U13). */
+  documentReply?: () => Reply;
+  /** GET /api/documents/doc1 (without ?content=1) answers only once this settles (DOCS-UI U13). */
+  documentGate?: Promise<void>;
+  /** GET /api/documents/doc1/versions's versions (VERSIONS when not given). */
+  versions?: unknown[];
+  /** POST /api/documents/doc1/versions/:id/restore (503 BUSY when not given). */
+  restore?: (versionId: string) => Reply;
+  /** GET /api/documents/doc1/versions/:id's content_json (CONTENT when not given). */
+  versionContent?: unknown;
+  /** GET /api/documents/doc1/versions/:id answers only once this settles (polish2 r1: the check before Restore). */
+  versionGate?: Promise<void>;
+  /** GET /api/documents/doc1/versions/:id's status (200 when not given; read on each request): anything else answers an error. */
+  versionStatus?: number | (() => number);
+  /** Milliseconds each GET /api/documents/doc1/versions/:id takes to answer (polish3 r1: bounded row checks). */
+  versionDelay?: number;
+  /** GET /api/documents/doc1/shares. */
+  shares?: unknown[];
+  /** GET /api/drives's drives. */
+  drives?: unknown[];
+  /** GET /api/drives/:id/members's members. */
+  driveMembers?: unknown[];
+  /** The viewport's height (800 by default). */
+  height?: number;
+  /** A touch screen. */
+  touch?: boolean;
+  /** Browser permissions (the clipboard). */
+  permissions?: string[];
+  /** Milliseconds a share PATCH or DELETE takes to answer. */
+  writeDelay?: number;
+  /** GET /api/documents/doc1/comments's threads (6b final review I4); not answered when not given. */
+  comments?: unknown[];
+  /** The page's path and query (`/d/doc1` when not given), for links such as `?comment=` (I4). */
+  path?: string;
+  /** The signed-in person's workspace role (GET /api/auth/me). Default: member. */
+  viewerRole?: 'member' | 'guest';
+};
+
+/** A share row as GET /api/documents/:id/shares answers it. */
+const SHARES = [
+  { id: 's-ana', principal_type: 'user', principal_id: 'u-ana', role: 'comment', name: 'Ana Rao', shared_by: 'viewer', created_at: new Date(Date.now() - 2 * 86_400_000).toISOString() },
+  { id: 's-hidden', principal_type: 'space', principal_id: null, role: 'view', name: null, shared_by: null, created_at: new Date(Date.now() - 5 * 3_600_000).toISOString() },
+];
+
+/** The viewer's row for a drive in GET /api/drives. */
+const driveRow = (over: Record<string, unknown>) => ({
+  id: 'd1', name: 'Engineering', icon: null, kind: 'open', system_key: null, role: 'edit', default_role: 'edit', frozen: false,
+  pinned: false, admin_listed: false, is_member: false, is_mine: false, owner_name: null, ...over,
+});
+
+/** A private drive's members, with names someone without full access must never see. */
+const DRIVE_MEMBERS = [
+  { id: 'm1', principal_type: 'user', principal_id: 'u-priya', role: 'full', is_link: false, name: 'Priya Kaur', added_by: null, created_at: '2026-11-01T00:00:00Z' },
+  { id: 'm2', principal_type: 'user', principal_id: 'u-omar', role: 'edit', is_link: false, name: 'Omar Haddad', added_by: null, created_at: '2026-11-01T00:00:00Z' },
+];
+
+async function open(browser: any, width: number, options: Options = {}) {
+  const tab = await browser.newPage({
+    viewport: { width, height: options.height ?? 800 },
+    ...(options.touch ? { hasTouch: true } : {}),
+    ...(options.permissions ? { permissions: options.permissions } : {}),
+  });
+  tab.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  tab.on('pageerror', (error: Error) => errors.push(error.message));
+  if (process.env.DEFT_TEST_PAGE_LOG) {
+    tab.on('pageerror', (error: Error) => console.log('[pageerror]', error.message));
+    tab.on('console', (message: any) => console.log(`[console.${message.type()}]`, message.text()));
+    tab.on('request', (request: any) => console.log('[request]', request.method(), request.url()));
+  }
+  const restores: string[] = [];
+  /** GET /api/documents/doc1/versions/:id: how many, and the most answered at once. */
+  const versionReads = { total: 0, inFlight: 0, max: 0 };
+  /** Every API request, as "METHOD /path", with its JSON body when it has one. */
+  const requests: Array<{ method: string; path: string; body: unknown }> = [];
+  tab.on('request', (request: any) => {
+    const url = new URL(request.url());
+    if (!url.pathname.startsWith('/api/')) return;
+    let body: unknown = null;
+    try { body = request.postDataJSON(); } catch { body = null; }
+    requests.push({ method: request.method(), path: url.pathname, body });
+  });
+  /** Every GET under /api/documents/doc1/versions, by path (G2: a guest's page asks for none). */
+  const versionPaths: string[] = [];
+  const document = { ...DOCUMENT, ...options.document };
+  /** The server's shares: PATCH and DELETE change them. */
+  let shares: unknown[] = [...(options.shares ?? [])];
+  const { js, css } = await bundle();
+  await tab.route('**/*', async (route: any) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const method = request.method();
+    const reply = (r: Reply) => r.bytes
+      ? route.fulfill({ status: r.status, contentType: r.contentType ?? 'image/png', body: r.bytes })
+      : route.fulfill({ status: r.status, contentType: 'application/json', body: JSON.stringify(r.body ?? {}) });
+    const send = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+      route.fulfill({ status, contentType: 'application/json', headers, body: JSON.stringify(body) });
+    if (url.origin !== ORIGIN) return route.abort();
+    if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
+    if (url.pathname === '/api/auth/me') {
+      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: options.viewerRole ?? 'member' }, org: { id: 'org', name: 'Acme', slug: 'acme' } });
+    }
+    if (url.pathname === '/api/documents/doc1' && method === 'GET') {
+      if (url.searchParams.get('content') === '1') return options.content ? reply(options.content()) : send(200, { document });
+      if (options.documentGate) await options.documentGate;
+      if (options.documentReply) return reply(options.documentReply());
+      return send(200, { document });
+    }
+    if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? MEMBERS);
+    if (url.pathname === '/api/documents/doc1/comments' && method === 'GET' && options.comments) return send(200, options.comments);
+    if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
+    if (url.pathname === '/api/documents/doc1/shares' && method === 'GET') return send(200, { shares });
+    const shareWrite = /^\/api\/documents\/doc1\/shares\/([^/]+)$/.exec(url.pathname);
+    if (shareWrite && (method === 'PATCH' || method === 'DELETE')) {
+      // The server's copy changes as the write says, so the re-read shows it.
+      if (options.writeDelay) await new Promise((resolve) => setTimeout(resolve, options.writeDelay));
+      const id = decodeURIComponent(shareWrite[1]!);
+      if (method === 'DELETE') shares = shares.filter((s) => (s as { id: string }).id !== id);
+      else {
+        const role = (request.postDataJSON() as { role?: string } | null)?.role;
+        shares = shares.map((s) => ((s as { id: string }).id === id && role ? { ...(s as object), role } : s));
+      }
+      return send(200, { success: true });
+    }
+    if (url.pathname === '/api/drives' && method === 'GET') return send(200, { notes_move_pending: false, drives: options.drives ?? [driveRow({})] });
+    if (/^\/api\/drives\/[^/]+\/members$/.test(url.pathname) && method === 'GET') return send(200, { members: options.driveMembers ?? DRIVE_MEMBERS, admin_changes: [], admin_path: false });
+    if (url.pathname.startsWith('/api/documents/doc1/versions') && method === 'GET') versionPaths.push(url.pathname);
+    const versions = (options.versions ?? VERSIONS) as Array<{ id: string }>;
+    if (url.pathname === '/api/documents/doc1/versions' && method === 'GET') return send(200, { versions, next_before: null });
+    const versionRead = /^\/api\/documents\/doc1\/versions\/([^/]+)$/.exec(url.pathname);
+    if (versionRead && method === 'GET') {
+      versionReads.total += 1;
+      versionReads.inFlight += 1;
+      versionReads.max = Math.max(versionReads.max, versionReads.inFlight);
+      if (options.versionDelay) await new Promise((resolve) => setTimeout(resolve, options.versionDelay));
+      versionReads.inFlight -= 1;
+      if (options.versionGate) await options.versionGate;
+      const versionStatus = typeof options.versionStatus === 'function' ? options.versionStatus() : options.versionStatus;
+      if (versionStatus && versionStatus !== 200) return send(versionStatus, { error: 'Failed to read the version', code: 'INTERNAL_ERROR' });
+      const version = versions.find((v) => v.id === decodeURIComponent(versionRead[1]!));
+      return version ? send(200, { version: { ...version, content_json: options.versionContent ?? CONTENT } }) : send(404, { error: 'Version not found', code: 'NOT_FOUND' });
+    }
+    const restore = /^\/api\/documents\/doc1\/versions\/([^/]+)\/restore$/.exec(url.pathname);
+    if (restore && method === 'POST') {
+      restores.push(restore[1]!);
+      if (options.restore) return reply(options.restore(restore[1]!));
+      return send(503, { error: 'Live editing can’t take this change right now', code: 'BUSY' }, { 'Retry-After': '5' });
+    }
+    if (url.pathname === '/api/upload' && method === 'POST' && options.upload) return reply(options.upload(url));
+    const file = /^\/api\/files\/([^/]+)$/.exec(url.pathname);
+    if (file && method === 'GET' && options.file) return reply(options.file(decodeURIComponent(file[1]!)));
+    return route.abort();
+  });
+  const sockets = options.collab ? await playCollab(tab, options.collab) : [];
+  await tab.goto(`${ORIGIN}${options.path ?? '/d/doc1'}`);
+  await tab.evaluate((access: string) => {
+    localStorage.setItem('deft-access-token', access);
+    localStorage.setItem('deft-refresh-token', access);
+  }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
+  await tab.addScriptTag({ content: js });
+  if (options.ready !== null) await tab.getByText(options.ready ?? 'Ship the checkout redesign.').waitFor();
+  return { tab, errors, restores, sockets, requests, versionReads, versionPaths };
+}
+
+const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+
+/** Whether an element sits inside the viewport's width. */
+async function inside(tab: any, locator: any): Promise<boolean> {
+  const box = await locator.boundingBox();
+  const viewport = await tab.evaluate(() => window.innerWidth);
+  return !!box && box.x >= 0 && box.x + box.width <= viewport + 0.5;
+}
+
+test('mounted: with live false, the page renders content_json read-only with no editor toolbar (390 px and 1280 px)', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [390, 1280]) {
+      const { tab, errors } = await open(browser, width);
+      await tab.getByText('Goals').waitFor();
+      const editor = tab.locator('.ProseMirror');
+      assert.equal(await editor.count(), 1, `${width}: one document body`);
+      assert.equal(await editor.getAttribute('contenteditable'), 'false', `${width}: read-only`);
+      assert.equal(await tab.locator('[data-testid="document-toolbar"]').count(), 0, `${width}: no editor toolbar`);
+      await tab.getByText('Live editing is off. This is a read-only copy.').waitFor();
+      await tab.getByText(/Edited 5m ago by Ana Rao/).waitFor();
+      for (const name of ['History', 'Share', 'More actions']) {
+        const button = tab.getByRole('button', { name });
+        assert.equal(await inside(tab, button), true, `${width}: ${name} is on screen`);
+      }
+      const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `${width}: nothing past the viewport (overflow ${overflow}px)`);
+      assert.deepEqual(errors, [], `${width}: no page errors`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: History lists the versions (side panel on a desktop, bottom sheet on a phone) and a busy restore says "Busy, try again"', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [1280, 390]) {
+      // The versions differ from the document now (polish2 P6: a version the same as now has nothing to restore).
+      const { tab, errors, restores } = await open(browser, width, {
+        versionContent: { type: 'doc', content: [{ type: 'paragraph', attrs: { id: 'b2' }, content: [{ type: 'text', text: 'Ship the old checkout.' }] }] },
+      });
+      await tab.getByRole('button', { name: 'History' }).click();
+      const panel = width < 768 ? tab.getByRole('dialog') : tab.getByRole('complementary', { name: 'Document panel' });
+      await panel.getByText('Sent to client, v2').waitFor();
+      await panel.getByText('Automatic save').waitFor();
+      assert.equal(await panel.getByText(/by Ana Rao/).count(), 2, `${width}: each version names who made it`);
+      assert.equal(await inside(tab, panel), true, `${width}: the panel is on screen`);
+      await panel.getByRole('button', { name: 'Restore Automatic save' }).click();
+      // DOCS-UI U13: the confirm is a Callout with "Restore" and "Cancel".
+      await panel.getByRole('button', { name: 'Restore', exact: true }).click();
+      await panel.getByText('Busy, try again').waitFor();
+      assert.deepEqual(restores, ['v-auto'], `${width}: one restore of the version chosen`);
+      const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `${width}: nothing past the viewport (overflow ${overflow}px)`);
+      assert.deepEqual(errors, [], `${width}: no page errors`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: a guest with edit has no History and never asks for the version list; a member with edit has it as today (390 px and 1280 px)', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [390, 1280]) {
+      const guest = await open(browser, width, { viewerRole: 'guest' });
+      await guest.tab.getByRole('button', { name: 'Share' }).waitFor();
+      assert.equal(await guest.tab.getByRole('button', { name: 'History' }).count(), 0, `${width}: a guest with edit has no History`);
+      await guest.tab.getByRole('button', { name: 'More actions' }).click();
+      await guest.tab.getByRole('menuitem', { name: 'Copy link' }).waitFor();
+      assert.equal(await guest.tab.getByRole('menuitem', { name: /History|Changes|Versions/ }).count(), 0, `${width}: no history item in the ⋯ menu`);
+      await guest.tab.keyboard.press('Escape');
+      assert.equal(await guest.tab.getByRole('tab', { name: /History|Changes/ }).count(), 0, `${width}: no History tab`);
+      assert.deepEqual(guest.versionPaths, [], `${width}: the guest's page never asks for versions`);
+      assert.deepEqual(guest.errors, [], `${width}: no page errors (guest)`);
+      await guest.tab.close();
+
+      const member = await open(browser, width);
+      await member.tab.getByRole('button', { name: 'History' }).click();
+      const panel = width < 768 ? member.tab.getByRole('dialog') : member.tab.getByRole('complementary', { name: 'Document panel' });
+      await panel.getByText('Sent to client, v2').waitFor();
+      assert.deepEqual(member.errors, [], `${width}: no page errors (member)`);
+      await member.tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: a guest sees "A collaborator" in carets and avatars for someone they share no chat with, and the real name for someone they do', async () => {
+  const browser = await launch();
+  try {
+    // Carets sit in the second paragraph, so their labels never split the first (the text the test waits for).
+    const { doc, yTexts } = serverDoc(['Shared spec for the launch', 'Where the carets are: one, two, three, four, five']);
+    const at = (index: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(yTexts[1]!, index));
+    // Each send is a newer state with the carets one step on, as when people type.
+    let clock = 0;
+    const { tab, errors } = await open(browser, 1280, {
+      document: { live: true, role: 'view', content_json: undefined },
+      // The guest's members list holds only people they share a chat with.
+      members: [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-shared', name: 'Sam Lee', kind: 'human' }],
+      collab: {
+        mode: 'sync', doc, scope: 'readonly',
+        awareness: () => {
+          clock += 1;
+          return [
+            { clientId: 501, clock, state: { user: { id: 'u-shared', color: '#2563eb' }, cursor: { anchor: at(2 + clock), head: at(2 + clock) } } },
+            { clientId: 502, clock, state: { user: { id: 'u-hidden', color: '#db2777' }, cursor: { anchor: at(8 + clock), head: at(8 + clock) } } },
+          ];
+        },
+      },
+      ready: 'Shared spec for the launch',
+    });
+    const avatars = tab.locator('[aria-label="People here now"] [title]');
+    await tab.locator('[aria-label="People here now"] [title="A collaborator"]').waitFor();
+    assert.deepEqual((await avatars.evaluateAll((els: Element[]) => els.map((el) => el.getAttribute('title')))).sort(), ['A collaborator', 'Sam Lee']);
+    const carets = tab.locator('[data-document-caret]');
+    await tab.locator('[data-document-caret]', { hasText: 'A collaborator' }).waitFor();
+    assert.deepEqual((await carets.allTextContents()).sort(), ['A collaborator', 'Sam Lee']);
+    assert.doesNotMatch(await tab.content(), /u-hidden/, 'a hidden person\'s id never reaches the page');
+    // A viewer has no upload control (and no toolbar at all).
+    assert.equal(await tab.locator('[data-testid="document-toolbar"]').count(), 0);
+    assert.equal(await tab.getByRole('button', { name: 'Image' }).count(), 0);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted (final review I1): a faded caret label shows again when its person moves within the same paragraph', async () => {
+  const browser = await launch();
+  try {
+    // The caret sits in the second paragraph and stays in it: ProseMirror keeps the same widget node for a move
+    // inside one block (y-tiptap keys it by client id), so only a restart of the fade shows the label again.
+    const { doc, yTexts } = serverDoc(['Shared spec for the launch', 'Where the caret is: one, two, three, four, five']);
+    const at = (index: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(yTexts[1]!, index));
+    let clock = 0;
+    let index = 4;
+    const states = () => [{ clientId: 501, clock, state: { user: { id: 'u-shared', color: '#2563eb' }, cursor: { anchor: at(index), head: at(index) } } }];
+    const { tab, errors, sockets } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      members: [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-shared', name: 'Sam Lee', kind: 'human' }],
+      // The harness re-sends this a few times as the editor comes up: the same place each time, so no move.
+      collab: { mode: 'sync', doc, awareness: () => { clock += 1; return states(); } },
+      ready: 'Shared spec for the launch',
+    });
+    const opacity = () => tab.evaluate(() => {
+      const label = document.querySelector('[data-document-caret] .deft-caret-label');
+      return label ? getComputedStyle(label).opacity : null;
+    });
+    await tab.locator('[data-document-caret]', { hasText: 'Sam Lee' }).waitFor();
+    // The label fades 3.4 s after the caret's last move.
+    await tab.waitForFunction(() => {
+      const label = document.querySelector('[data-document-caret] .deft-caret-label');
+      return label !== null && getComputedStyle(label).opacity === '0';
+    }, null, { timeout: 9000 });
+    const before = await tab.locator('[data-document-caret]').evaluate((el: Element) => el.closest('p')?.textContent ?? '');
+    assert.match(before, /four, five$/, 'the caret is in the second paragraph');
+
+    // Sam moves within the same paragraph: the label shows again at once.
+    clock += 1;
+    index = 12;
+    sockets[0].send(frames.awareness('doc:doc1', states()));
+    await tab.waitForFunction(() => {
+      const label = document.querySelector('[data-document-caret] .deft-caret-label');
+      return label !== null && getComputedStyle(label).opacity === '1';
+    }, null, { timeout: 1500 });
+    const after = await tab.locator('[data-document-caret]').evaluate((el: Element) => el.closest('p')?.textContent ?? '');
+    assert.match(after, /four, five$/, 'still the same paragraph');
+    assert.equal(await opacity(), '1');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: a 403 or 404 on the read-only copy ends the page: nothing cached stays and the live session closes', async () => {
+  const browser = await launch();
+  try {
+    for (const status of [403, 404]) {
+      let lost = false;
+      const { tab, sockets } = await open(browser, 390, {
+        document: { live: true, content_json: undefined },
+        collab: { mode: 'close', code: 4503, reason: 'paused' },
+        content: () => (lost ? { status, body: { error: 'Document not found', code: 'NOT_FOUND' } } : { status: 200, body: { document: { ...DOCUMENT, live: true } } }),
+      });
+      await tab.getByText('This workspace is paused.').waitFor();
+      lost = true;
+      // SWR 2.5 re-reads on focus only 5 s after a key mounts (focusThrottleInterval).
+      await tab.waitForTimeout(5500);
+      await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await tab.getByText('You don\'t have access to this document').waitFor();
+      assert.equal(await tab.getByText('Ship the checkout redesign.').count(), 0, `${status}: the cached copy is gone`);
+      assert.equal(await tab.locator('.ProseMirror').count(), 0, `${status}: no document body`);
+      assert.equal(await tab.getByRole('button', { name: 'History' }).count(), 0, `${status}: no header actions`);
+      assert.equal(sockets.length, 1, `${status}: no further live connection`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: an editor uploads images with POST /api/upload?document_id= from the toolbar and by pasting', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Spec with pictures');
+    const uploads: string[] = [];
+    const { tab, errors } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc },
+      upload: (url) => {
+        uploads.push(url.search);
+        const id = `f-up-${uploads.length}`;
+        return { status: 201, body: { id, name: 'chart.png', type: 'image/png', size: PNG.length, url: `/api/files/${id}` } };
+      },
+      file: () => ({ status: 200, bytes: PNG }),
+      ready: 'Spec with pictures',
+    });
+    await tab.getByText('Spec with pictures').click();
+    const chooser = tab.waitForEvent('filechooser');
+    await tab.getByRole('button', { name: 'Image' }).click();
+    await (await chooser).setFiles({ name: 'chart.png', mimeType: 'image/png', buffer: PNG });
+    await tab.locator('[data-document-image] img').first().waitFor();
+    await tab.evaluate((bytes: number[]) => {
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array(bytes)], 'pasted.png', { type: 'image/png' }));
+      document.querySelector('.ProseMirror')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }, [...PNG]);
+    await tab.waitForFunction(() => document.querySelectorAll('[data-document-image] img').length === 2);
+    assert.deepEqual(uploads, ['?document_id=doc1', '?document_id=doc1'], 'each upload names the document');
+    // The images went into the shared document, by file id.
+    const imageIds = () => (doc.getXmlFragment('default').toArray() as Y.XmlElement[])
+      .filter((node) => node.nodeName === 'image').map((node) => node.getAttribute('fileId')).sort();
+    for (let waited = 0; waited < 3000 && imageIds().length < 2; waited += 50) await tab.waitForTimeout(50);
+    assert.deepEqual(imageIds(), ['f-up-1', 'f-up-2']);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: a new image that answers 404 shows "Image is loading", then appears when the document updates and the file answers', async () => {
+  const browser = await launch();
+  try {
+    const { doc, fragment } = serverDoc('Spec with a fresh chart', 'f-new');
+    let ready = false;
+    const fetches: number[] = [];
+    const { tab, errors } = await open(browser, 1280, {
+      document: { live: true, role: 'view', content_json: undefined },
+      collab: { mode: 'sync', doc, scope: 'readonly' },
+      file: () => { fetches.push(ready ? 200 : 404); return ready ? { status: 200, bytes: PNG } : { status: 404, body: { error: 'File not found', code: 'NOT_FOUND' } }; },
+      ready: 'Spec with a fresh chart',
+    });
+    await tab.getByText('Image is loading').waitFor();
+    assert.equal(await tab.getByText('Image not available').count(), 0, 'a 404 is not taken as broken at once');
+    // The store confirms the image; the next change to the document brings the retry.
+    ready = true;
+    const later = new Y.XmlElement('paragraph');
+    const text = new Y.XmlText();
+    text.insert(0, 'A later edit');
+    later.insert(0, [text]);
+    fragment.insert(fragment.length, [later]);
+    await tab.getByText('A later edit').waitFor();
+    await tab.locator('[data-document-image] img').waitFor({ timeout: 2500 });
+    assert.equal(await tab.getByText('Image is loading').count(), 0);
+    assert.ok(fetches[0] === 404 && fetches[fetches.length - 1] === 200, `fetches: ${fetches.join(', ')}`);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: document changes every 300 ms while a new image keeps answering 404 stay within the retry backoff', async () => {
+  const browser = await launch();
+  try {
+    const { doc, yTexts } = serverDoc('Spec with a chart nobody can load yet', 'f-gone');
+    const requests: number[] = [];
+    const { tab, errors } = await open(browser, 1280, {
+      document: { live: true, role: 'view', content_json: undefined },
+      collab: { mode: 'sync', doc, scope: 'readonly' },
+      file: () => { requests.push(Date.now()); return { status: 404, body: { error: 'File not found', code: 'NOT_FOUND' } }; },
+      ready: 'Spec with a chart nobody can load yet',
+    });
+    await tab.getByText('Image is loading').waitFor();
+    // Someone types: a change every 300 ms for about 6.6 s, each one reaching the viewer.
+    for (let i = 0; i < 22; i += 1) {
+      yTexts[0]!.insert(yTexts[0]!.length, '.');
+      await tab.waitForTimeout(300);
+    }
+    const first = requests[0]!;
+    const at = requests.map((t) => t - first);
+    const gaps = requests.slice(1).map((t, i) => t - requests[i]!);
+    // The steps are 1.5 s, 3 s, 6 s (the least time between two requests): over ~6.6 s that is
+    // requests at about 0, 1.5 and 4.5 s. Without the shared backoff it was one every ~300 ms.
+    assert.ok(requests.length >= 2 && requests.length <= 4, `requests at ${at.join(', ')} ms`);
+    assert.ok(gaps.every((gap) => gap >= 1_400), `no two requests closer than the first step: gaps ${gaps.join(', ')} ms`);
+    // A change brings a retry forward once its step has passed: the second came at the first step, before the 3 s timer.
+    assert.ok(gaps[0]! < 2_800, `the second request came after ${gaps[0]} ms`);
+    assert.equal(await tab.getByText('Image not available').count(), 0, 'still waiting within the 90 s');
+    await tab.getByText('Image is loading').waitFor();
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+/** The fake clock's start: any fixed time works; the tests measure from the first 404. */
+const CLOCK_START = new Date('2026-11-27T09:00:00Z');
+
+/**
+ * Opens the page with the browser clock installed (Playwright fakes Date and
+ * timers) at CLOCK_START before navigating; time flows while the page loads.
+ * The page notes, in fake time, when the first image request answered 404.
+ * Once "Image is loading" shows, the clock is paused a little ahead of the
+ * page's current fake time, read inside the page (never at a time that may
+ * already have passed, however slow the runner). From then on time moves only
+ * through `advance(until)`, which runs the fake clock a second at a time to
+ * `until` ms after the first 404, letting the real file responses land
+ * between steps.
+ */
+async function openWithClock(browser: any, text: string) {
+  const { doc } = serverDoc(text, 'f-never');
+  let requests = 0;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.clock.install({ time: CLOCK_START });
+  await context.addInitScript(() => {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (...args: Parameters<typeof fetch>) => {
+      const response = await realFetch(...args);
+      const url = String(args[0] instanceof Request ? args[0].url : args[0]);
+      const w = window as unknown as { __first404At?: number };
+      if (url.includes('/api/files/') && response.status === 404 && w.__first404At === undefined) w.__first404At = Date.now();
+      return response;
+    };
+  });
+  const opened = await open({ newPage: () => context.newPage() }, 1280, {
+    document: { live: true, role: 'view', content_json: undefined },
+    collab: { mode: 'sync', doc, scope: 'readonly' },
+    file: () => { requests += 1; return { status: 404, body: { error: 'File not found', code: 'NOT_FOUND' } }; },
+    ready: text,
+  });
+  const { tab } = opened;
+  await tab.getByText('Image is loading').waitFor();
+  // Pause ahead of the page's own clock; if the runner was slower than the lead, read the clock again and lead further.
+  for (let lead = 250; ; lead *= 2) {
+    const now = await tab.evaluate(() => Date.now());
+    try {
+      await tab.clock.pauseAt(now + lead);
+      break;
+    } catch (error) {
+      if (!/past/i.test(String(error)) || lead >= 32_000) throw error;
+    }
+  }
+  const first404At = await tab.evaluate(() => (window as unknown as { __first404At?: number }).__first404At);
+  assert.equal(typeof first404At, 'number', 'the first 404 was seen in the page');
+  let elapsed = (await tab.evaluate(() => Date.now())) - first404At!;
+  assert.ok(elapsed >= 0 && elapsed < 60_000, `paused ${elapsed} ms after the first 404`);
+  /** Runs the fake clock until `until` ms after the first 404. */
+  const advance = async (until: number) => {
+    while (elapsed < until) {
+      const step = Math.min(1_000, until - elapsed);
+      await tab.clock.runFor(step);
+      elapsed += step;
+      await tab.waitForTimeout(15);
+    }
+  };
+  return { ...opened, context, advance, requests: () => requests };
+}
+
+test('mounted: a document change at 89 s doesn\'t keep a missing image waiting past the 90 s bound (fake clock)', async () => {
+  const browser = await launch();
+  try {
+    const { tab, context, errors, advance, requests } = await openWithClock(browser, 'Spec whose chart never arrives');
+    await advance(89_000);
+    await tab.evaluate(() => window.dispatchEvent(new CustomEvent('deft:document-updated', { detail: { id: 'doc1' } })));
+    await advance(89_500);
+    assert.equal(await tab.getByText('Image is loading').count(), 1, 'still waiting just before the bound');
+    const beforeBound = requests();
+    await advance(91_000);
+    await tab.getByText('Image not available').waitFor({ timeout: 2_000 });
+    assert.equal(await tab.getByText('Image is loading').count(), 0);
+    await advance(150_000);
+    assert.equal(requests(), beforeBound, `no request after 89.5 s (${requests() - beforeBound} more)`);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: with no document changes, a missing image is given up on by 90 s and nothing is fetched after (fake clock)', async () => {
+  const browser = await launch();
+  try {
+    const { tab, context, errors, advance, requests } = await openWithClock(browser, 'Spec with a quiet missing chart');
+    await advance(89_500);
+    assert.equal(await tab.getByText('Image is loading').count(), 1, 'still waiting just before the bound');
+    const beforeBound = requests();
+    assert.ok(beforeBound >= 2, `it did try again meanwhile (${beforeBound} requests)`);
+    await advance(90_500);
+    await tab.getByText('Image not available').waitFor({ timeout: 2_000 });
+    await advance(150_000);
+    assert.equal(requests(), beforeBound, `no request after 89.5 s (${requests() - beforeBound} more)`);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: while the workspace is paused the title can\'t be edited, and the share dialog says which later pages need a fresh share', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'close', code: 4503, reason: 'paused' },
+      content: () => ({ status: 200, body: { document: { ...DOCUMENT, live: true } } }),
+    });
+    await tab.getByText('This workspace is paused.').waitFor();
+    assert.equal(await tab.getByLabel('Document title').count(), 0, 'no title field while paused');
+    await tab.getByRole('heading', { name: 'Launch spec' }).waitFor();
+    await tab.getByRole('button', { name: 'Share' }).click();
+    const dialog = tab.getByRole('dialog');
+    // The note sits behind "How this works" (U8): act first, read after.
+    const how = dialog.getByRole('button', { name: 'How this works' });
+    await how.waitFor();
+    assert.equal(await how.getAttribute('aria-expanded'), 'false');
+    assert.equal(await dialog.getByText(/A page moved under this one later doesn’t get them/).count(), 0, 'the note is closed at first');
+    await how.click();
+    assert.equal(await how.getAttribute('aria-expanded'), 'true');
+    // Created sub-pages copy the page's shares (F5/F9, tested in document-shares-http-db); pages moved in later don't.
+    await dialog.getByText(/A page moved under this one later doesn’t get them/).waitFor();
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+/** Opens the Share dialog from the header and waits for its general-access row. */
+async function openShare(tab: any, line1: string) {
+  await tab.getByRole('button', { name: 'Share', exact: true }).click();
+  const dialog = tab.getByRole('dialog');
+  await dialog.getByText(line1, { exact: true }).waitFor();
+  return dialog;
+}
+
+/** Waits until `check` holds, polling the test's own state. */
+async function until(check: () => boolean, what: string, timeout = 4000) {
+  for (let waited = 0; !check(); waited += 50) {
+    if (waited >= timeout) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+test('mounted: the Share dialog shows general access, changes a role by keyboard, removes access, copies the link and closes with Done', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors, requests } = await open(browser, 1280, { shares: SHARES, permissions: ['clipboard-read', 'clipboard-write'] });
+    const dialog = await openShare(tab, 'Everyone in Acme');
+    // (a) The open drive's general access, from the redacted document.drive and the viewer's /api/drives row.
+    await dialog.getByText('Through the Engineering drive · guests aren\'t included', { exact: true }).waitFor();
+    await dialog.getByRole('heading', { name: 'Who has access' }).waitFor();
+    // The dialog's heading carries the full title as its tooltip.
+    assert.equal(await dialog.getByRole('heading', { level: 2 }).getAttribute('title'), 'Launch spec');
+    await dialog.getByText('Shared by Viewer · 2d ago').waitFor();
+    await dialog.getByText('A chat', { exact: true }).waitFor();
+    // (b) No native select, and no checkbox that isn't the visually hidden input behind Checkbox.
+    assert.equal(await dialog.locator('select').count(), 0, 'no native select');
+    assert.equal(await dialog.locator('input[type=checkbox]:not(.sr-only)').count(), 0, 'no unstyled checkbox');
+    assert.equal(await dialog.locator('input[type=checkbox].sr-only').count(), 1, 'the "Include sub-pages" checkbox is there');
+
+    // (c) Keyboard: focus Ana's role picker, Enter, ArrowDown to "Can edit", Enter.
+    const anaRole = dialog.getByRole('button', { name: 'Role for Ana Rao' });
+    await anaRole.focus();
+    await tab.keyboard.press('Enter');
+    await tab.locator('[role="menuitemradio"]:focus').waitFor();
+    for (let i = 0; i < 6; i += 1) {
+      const focused = await tab.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
+      if (focused === 'Can edit') break;
+      await tab.keyboard.press('ArrowDown');
+    }
+    assert.equal(await tab.evaluate(() => document.activeElement?.textContent?.trim()), 'Can edit');
+    await tab.keyboard.press('Enter');
+    await until(() => requests.some((r) => r.method === 'PATCH'), 'the PATCH');
+    const patch = requests.find((r) => r.method === 'PATCH')!;
+    assert.equal(patch.path, '/api/documents/doc1/shares/s-ana');
+    assert.equal((patch.body as { role?: string }).role, 'edit');
+    await dialog.getByText(/Ana Rao now has “Can edit” here\./).waitFor();
+
+    // Escape with a role menu open closes only the menu (nested overlays): the dialog stays, focus is back on the picker.
+    await anaRole.click();
+    await tab.getByRole('menu').waitFor();
+    await tab.keyboard.press('Escape');
+    await tab.getByRole('menu').waitFor({ state: 'hidden' });
+    assert.equal(await tab.getByRole('dialog').count(), 1, 'Escape in the menu leaves the Share dialog open');
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label')?.startsWith('Role for Ana Rao: '));
+
+    // (d) The trailing "Remove access" in the role menu removes the share.
+    await anaRole.click();
+    await tab.getByRole('menuitem', { name: 'Remove access' }).click();
+    await until(() => requests.some((r) => r.method === 'DELETE'), 'the DELETE');
+    assert.equal(requests.find((r) => r.method === 'DELETE')!.path, '/api/documents/doc1/shares/s-ana');
+    await dialog.getByText('Removed Ana Rao.').waitFor();
+
+    // (e) Copy link writes the document's URL; the button says so for a moment, and the status line too.
+    await dialog.getByRole('button', { name: 'Copy link' }).click();
+    await dialog.getByRole('button', { name: 'Link copied' }).waitFor();
+    await dialog.getByRole('status').getByText('Link copied.').waitFor();
+    assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), `${ORIGIN}/d/doc1`);
+    // Polish2 P5: one visible confirmation (the button); the status line is for screen readers only, so "Link copied"
+    // shows once on screen.
+    const status = dialog.getByRole('status');
+    assert.equal(await status.evaluate((el: HTMLElement) => {
+      const box = el.getBoundingClientRect();
+      return box.width <= 1 && box.height <= 1;
+    }), true, 'the status line takes no space on screen');
+    assert.equal(await dialog.evaluate((el: HTMLElement) => Array.from(el.querySelectorAll<HTMLElement>('*'))
+      .filter((node) => /Link copied/.test(Array.from(node.childNodes).filter((child) => child.nodeType === 3).map((child) => child.textContent).join(''))
+        && node.getBoundingClientRect().width > 1).length), 1,
+    '"Link copied" shows once');
+
+    // (f) Done closes the dialog, and focus goes back to the Share button.
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    await tab.getByRole('dialog').waitFor({ state: 'detached' });
+    assert.equal(await tab.getByRole('button', { name: 'Share', exact: true }).evaluate((el: Element) => el === document.activeElement), true, 'focus is back on Share');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+/** Opens a share's role menu by keyboard and presses Enter on the item named `item`. */
+async function chooseByKeyboard(tab: any, picker: any, item: string) {
+  await picker.focus();
+  await tab.keyboard.press('Enter');
+  await tab.locator('[role="menu"] button:focus').waitFor();
+  for (let i = 0; i < 8; i += 1) {
+    if (await tab.evaluate(() => document.activeElement?.textContent?.trim() ?? '') === item) break;
+    await tab.keyboard.press('ArrowDown');
+  }
+  assert.equal(await tab.evaluate(() => document.activeElement?.textContent?.trim()), item);
+  await tab.keyboard.press('Enter');
+}
+
+const focusedLabel = (tab: any) => tab.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim() ?? '');
+
+test('mounted: keyboard focus survives slow share changes: the same picker after a role change, the next row after a removal, the heading after the last', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors, requests } = await open(browser, 1280, { shares: SHARES, writeDelay: 900 });
+    const dialog = await openShare(tab, 'Everyone in Acme');
+    const anaRole = dialog.getByRole('button', { name: 'Role for Ana Rao' });
+    await anaRole.waitFor();
+
+    // A slow PATCH: the picker is disabled meanwhile; once it answers, focus is back on it.
+    await chooseByKeyboard(tab, anaRole, 'Can edit');
+    await until(() => requests.some((r) => r.method === 'PATCH'), 'the PATCH');
+    assert.equal(await anaRole.isDisabled(), true, 'the picker waits while the change is sent');
+    await dialog.getByText('Ana Rao now has “Can edit” here.').waitFor();
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Role for Ana Rao: Can edit');
+    assert.equal((await anaRole.textContent()).trim(), 'Can edit', 'the re-read shows the new role');
+
+    // A slow DELETE whose re-read drops the row: focus moves to the next row's picker.
+    await chooseByKeyboard(tab, anaRole, 'Remove access');
+    await until(() => requests.some((r) => r.method === 'DELETE'), 'the DELETE');
+    await dialog.getByText('Removed Ana Rao.').waitFor();
+    await anaRole.waitFor({ state: 'detached' });
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label')?.startsWith('Role for A chat: '));
+
+    // Removing the last share: focus goes to the "Who has access" heading, inside the dialog.
+    await chooseByKeyboard(tab, dialog.getByRole('button', { name: 'Role for A chat' }), 'Remove access');
+    await dialog.getByText('Not shared beyond the drive yet.').waitFor();
+    await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Who has access');
+    assert.equal(await dialog.evaluate((el: Element) => el.contains(document.activeElement)), true, 'focus stays in the dialog');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: a share change leaves focus alone when the user moved it during the write', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors, requests } = await open(browser, 1280, { shares: SHARES, writeDelay: 900 });
+    const dialog = await openShare(tab, 'Everyone in Acme');
+    const anaRole = dialog.getByRole('button', { name: 'Role for Ana Rao' });
+    await chooseByKeyboard(tab, anaRole, 'Can edit');
+    await until(() => requests.some((r) => r.method === 'PATCH'), 'the PATCH');
+    await dialog.getByRole('button', { name: 'How this works' }).focus();
+    await dialog.getByText('Ana Rao now has “Can edit” here.').waitFor();
+    await tab.waitForTimeout(300);
+    assert.equal(await focusedLabel(tab), 'How this works');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: a private drive\'s member names reach only someone with full access, and only after "Show members" (C4)', async () => {
+  const browser = await launch();
+  const PRIVATE = { id: 'd2', name: 'Design', kind: 'private' };
+  const membersRead = (requests: Array<{ path: string }>) => requests.filter((r) => r.path === '/api/drives/d2/members').length;
+  try {
+    // (g) The viewer can edit the drive: no names, no Manage, and no request to /members all test long.
+    {
+      const { tab, errors, requests } = await open(browser, 1280, {
+        document: { drive: PRIVATE }, shares: SHARES, drives: [driveRow({ id: 'd2', name: 'Design', kind: 'private', role: 'edit', default_role: null })],
+      });
+      const dialog = await openShare(tab, 'Members of Design');
+      await dialog.getByText('Through the drive', { exact: true }).waitFor();
+      await until(() => requests.some((r) => r.path === '/api/drives'), 'the drives list');
+      await tab.waitForTimeout(600);
+      assert.equal(await dialog.getByRole('button', { name: /Show members/ }).count(), 0, 'no members disclosure');
+      assert.equal(await dialog.getByRole('link', { name: 'Manage' }).count(), 0, 'no Manage link');
+      const text = await dialog.textContent();
+      for (const name of ['Priya Kaur', 'Omar Haddad']) assert.ok(!text.includes(name), `no "${name}"`);
+      await dialog.getByRole('button', { name: 'Done' }).click();
+      await tab.waitForTimeout(300);
+      assert.equal(membersRead(requests), 0, 'GET /api/drives/d2/members is never called');
+      assert.doesNotMatch(await tab.content(), /Priya Kaur|Omar Haddad/);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    // (h) Full access: the request happens only once "Show members" is opened, then the names show.
+    {
+      const { tab, errors, requests } = await open(browser, 1280, {
+        document: { drive: PRIVATE }, shares: SHARES, drives: [driveRow({ id: 'd2', name: 'Design', kind: 'private', role: 'full', default_role: null, is_member: true })],
+      });
+      const dialog = await openShare(tab, 'Members of Design');
+      const show = dialog.getByRole('button', { name: /^Show members/ });
+      await show.waitFor();
+      assert.equal(await dialog.getByRole('link', { name: 'Manage' }).getAttribute('href'), '/drive/d2?tab=members');
+      await tab.waitForTimeout(600);
+      assert.equal(membersRead(requests), 0, 'not read before the disclosure opens');
+      assert.ok(!(await dialog.textContent()).includes('Priya Kaur'));
+      assert.equal(await show.getAttribute('aria-expanded'), 'false');
+      await show.click();
+      await dialog.getByText('Priya Kaur').waitFor();
+      await dialog.getByText('Omar Haddad').waitFor();
+      await dialog.getByRole('button', { name: 'Show members (2)' }).waitFor();
+      assert.equal(await show.getAttribute('aria-expanded'), 'true');
+      assert.equal(membersRead(requests), 1, 'read once, after the click');
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: at 390×844 with touch the Share dialog has no sideways scroll and every target is at least 44×44', async () => {
+  const browser = await launch();
+  try {
+    // A private drive with full access, so the members disclosure and the Manage link are measured too.
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true, shares: SHARES,
+      document: { drive: { id: 'd2', name: 'Design', kind: 'private' } },
+      drives: [driveRow({ id: 'd2', name: 'Design', kind: 'private', role: 'full', default_role: null })],
+    });
+    const dialog = await openShare(tab, 'Members of Design');
+    await dialog.getByRole('button', { name: /^Show members/ }).waitFor();
+    await dialog.getByRole('button', { name: 'Role for Ana Rao' }).waitFor();
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
+    const panel = await dialog.boundingBox();
+    assert.ok(panel && panel.x >= 0 && panel.x + panel.width <= 390.5, 'the dialog is inside the viewport');
+    // Nor does anything inside the dialog scroll sideways.
+    const sideways = await dialog.evaluate((el: Element) => [el, ...el.querySelectorAll('*')]
+      .filter((node) => ['auto', 'scroll'].includes(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth + 1)
+      .map((node) => `${node.tagName.toLowerCase()}.${(node.getAttribute('class') ?? '').split(' ').slice(0, 3).join('.')}`));
+    assert.deepEqual(sideways, [], 'no sideways scroll inside the dialog');
+    const targets = [
+      ...(await dialog.locator('button, a[href]').all()),
+      dialog.locator('label', { hasText: 'Include sub-pages' }),
+    ];
+    assert.ok(targets.length >= 8, `targets measured: ${targets.length}`);
+    for (const target of targets) {
+      const box = await target.boundingBox();
+      const name = ((await target.getAttribute('aria-label')) ?? (await target.textContent()) ?? '').trim();
+      assert.ok(box, `${name}: on screen`);
+      assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${name}: ${box.width}×${box.height}`);
+    }
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// --- DOCS-UI U13 (design 3.2 and 3.6): the History panel, the page's states and the phone header ---
+
+/** The History panel, opened from the header: a side panel at 1280 px. */
+async function openHistory(tab: any) {
+  await tab.getByRole('button', { name: 'History' }).click();
+  return tab.getByRole('complementary', { name: 'Document panel' });
+}
+
+test('U13 (a): the panel\'s tab reads "History"', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280);
+    const panel = await openHistory(tab);
+    const history = panel.getByRole('tab', { name: 'History' });
+    await history.waitFor();
+    assert.equal(await history.getAttribute('aria-selected'), 'true');
+    assert.equal(await panel.getByRole('tab', { name: 'Changes' }).count(), 0, 'no "Changes" panel tab');
+    assert.equal(await panel.getByRole('tabpanel', { name: 'History' }).count(), 1);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 (b): View opens "Changes" (selected): "No changes since this version." when equal; changed blocks otherwise; "Full text" is the preview', async () => {
+  const browser = await launch();
+  try {
+    {
+      const { tab, errors, requests } = await open(browser, 1280);
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+      const changes = panel.getByRole('tab', { name: 'Changes' });
+      await changes.waitFor();
+      assert.equal(await changes.getAttribute('aria-selected'), 'true', 'Changes is the default');
+      assert.equal(await panel.getByRole('tab', { name: 'Full text' }).getAttribute('aria-selected'), 'false');
+      await panel.getByText('No changes since this version.').waitFor();
+      assert.ok(requests.some((r) => r.method === 'GET' && r.path === '/api/documents/doc1/versions/v-named'), 'the version is read');
+      await panel.getByRole('tab', { name: 'Full text' }).click();
+      assert.equal(await panel.getByRole('tab', { name: 'Full text' }).getAttribute('aria-selected'), 'true');
+      await panel.getByText('Ship the checkout redesign.').waitFor();
+      assert.equal(await panel.getByText('No changes since this version.').count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    {
+      // The version said something else in b2 and had a block since removed.
+      const { tab, errors } = await open(browser, 1280, {
+        versionContent: {
+          type: 'doc',
+          content: [
+            { type: 'heading', attrs: { id: 'b1', level: 2 }, content: [{ type: 'text', text: 'Goals' }] },
+            { type: 'paragraph', attrs: { id: 'b0' }, content: [{ type: 'text', text: 'A paragraph since removed.' }] },
+            { type: 'paragraph', attrs: { id: 'b2' }, content: [{ type: 'text', text: 'Ship the old checkout.' }] },
+          ],
+        },
+      });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+      await panel.getByText('A paragraph since removed.').waitFor();
+      await panel.getByText('Ship the old checkout.').waitFor();
+      await panel.getByText('Removed', { exact: true }).waitFor();
+      assert.equal(await panel.getByText('No changes since this version.').count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish2 P6 (visual review, ui-V10-1280-dark.png, ui-V10-390-light.png): Restore isn't offered on a version
+// the same as the current text (the open comparison says so; a closed one is checked when Restore is pressed); the
+// desktop panel fills the height; the phone sheet is titled "History", not "Document panel".
+test('polish2 P6: no Restore on a version the same as now; the panel fills the height; the phone sheet reads "History"', async () => {
+  const browser = await launch();
+  try {
+    {
+      // The layout gives the page a definite height (app layout: a block of flex-1 height); the harness stands in for it.
+      const { tab, errors } = await open(browser, 1280);
+      await tab.addStyleTag({ content: '#root { height: 100vh; }' });
+      const panel = await openHistory(tab);
+      await panel.getByRole('tab', { name: 'History' }).waitFor();
+      const box = (await panel.boundingBox())!;
+      assert.ok(box.y + box.height >= 800 - 1, `the panel reaches the bottom (${JSON.stringify(box)})`);
+      // The versions all match the document (the harness's default): the open one offers no Restore.
+      await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+      await panel.getByText('No changes since this version.').waitFor();
+      // Polish3 r2: readable status text, not a (faded) disabled button.
+      const same = panel.locator('[data-same-as-current="Sent to client, v2"]');
+      await same.waitFor();
+      assert.equal(await same.evaluate((el: HTMLElement): string => el.tagName), 'SPAN');
+      assert.equal((await same.textContent())?.replace(/\s+/g, ' ').trim(), 'Same as current');
+      await panel.getByRole('note', { name: 'Same as current: Sent to client, v2' }).waitFor();
+      assert.equal(await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).count(), 0);
+      // A closed version (polish3 D7: checked when the list loads) says it is the same too, with no Restore.
+      await tab.waitForFunction(() => document.querySelectorAll('[data-same-as-current]').length === 2);
+      assert.equal(await panel.getByRole('button', { name: /^Restore / }).count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    {
+      // A version that differs still asks to restore it.
+      const { tab, errors } = await open(browser, 1280, {
+        versionContent: { type: 'doc', content: [{ type: 'paragraph', attrs: { id: 'b2' }, content: [{ type: 'text', text: 'Ship the old checkout.' }] }] },
+      });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+      const confirm = panel.locator('[data-restore-confirm]');
+      await confirm.getByRole('button', { name: 'Restore', exact: true }).waitFor();
+      await confirm.getByText('Restore this version? The current text is saved as a version first.').waitFor();
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    {
+      const { tab, errors } = await open(browser, 390, { height: 844, touch: true });
+      await tab.getByRole('button', { name: 'History' }).click();
+      const sheet = tab.getByRole('dialog', { name: 'History' });
+      await sheet.waitFor();
+      assert.equal(await tab.getByRole('dialog', { name: 'Document panel' }).count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// Polish2 fix round 1 (review I3, M1): whether a version is the same as now is ordered, full-content equality, apart from
+// the block-by-block display diff: a reordering, or a block without an id, still differs. While that check runs,
+// Restore is unavailable ("Checking…"). Fix round 2: if it fails, the confirm says so with "Try again", and Restore stays
+// unavailable until a check succeeds.
+test('polish2 r1 (I3, M1; r2 M1): Restore follows ordered full-content equality; it waits for the check, and a failed check keeps it unavailable until a retry succeeds', async () => {
+  const browser = await launch();
+  const [goals, ship] = CONTENT.content;
+  const withoutIds = (block: any) => ({ ...block, attrs: Object.fromEntries(Object.entries(block.attrs).filter(([key]) => key !== 'id')) });
+  try {
+    // A reordering: the display diff has nothing to show, but the version differs, so it can be restored.
+    {
+      const { tab, errors } = await open(browser, 1280, { versionContent: { type: 'doc', content: [ship, goals] } });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+      await panel.getByRole('tab', { name: 'Changes' }).waitFor();
+      await tab.waitForTimeout(300);
+      assert.equal(await panel.locator('[data-same-as-current]').count(), 0, 'reordered: not the same');
+      await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+      const confirm = panel.locator('[data-restore-confirm]');
+      await confirm.getByText('Restore this version? The current text is saved as a version first.').waitFor();
+      const restore = confirm.getByRole('button', { name: 'Restore', exact: true });
+      await restore.waitFor();
+      assert.equal(await restore.isDisabled(), false);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    // Blocks without ids: the same content without ids is the same; an extra block without an id is not.
+    {
+      const { tab, errors } = await open(browser, 1280, { versionContent: { type: 'doc', content: [withoutIds(goals), withoutIds(ship)] } });
+      const panel = await openHistory(tab);
+      // Polish3 D7: the row itself says so once its check has run.
+      await panel.locator('[data-same-as-current="Sent to client, v2"]').waitFor();
+      assert.equal(await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    {
+      const extra = { type: 'paragraph', content: [{ type: 'text', text: 'A paragraph with no id.' }] };
+      const { tab, errors } = await open(browser, 1280, { versionContent: { type: 'doc', content: [goals, ship, extra] } });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+      await panel.locator('[data-restore-confirm]').getByRole('button', { name: 'Restore', exact: true }).waitFor();
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    // M1 (polish3 D7: the row's own check, run when the list loads): while the version is read, the row's Restore is
+    // unavailable ("Checking…"); then the same text says so.
+    {
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const { tab, errors, restores } = await open(browser, 1280, { versionGate: gate });
+      const panel = await openHistory(tab);
+      const checking = panel.getByRole('button', { name: 'Restore Sent to client, v2' });
+      await checking.waitFor();
+      assert.equal(await checking.isDisabled(), true, 'unavailable while checking');
+      assert.equal((await checking.innerText()).trim(), 'Checking…');
+      // Polish3 r2: its text is readable (full opacity, not the disabled fade).
+      assert.equal(await checking.evaluate((el: HTMLElement): string => window.getComputedStyle(el).opacity), '1');
+      assert.equal(await checking.getAttribute('aria-busy'), 'true');
+      await tab.waitForTimeout(300);
+      assert.equal(await checking.isDisabled(), true, 'still unavailable');
+      await checking.click({ force: true });
+      assert.equal(await panel.locator('[data-restore-confirm]').count(), 0, 'nothing to confirm while checking');
+      release();
+      await panel.locator('[data-same-as-current="Sent to client, v2"]').waitFor();
+      assert.deepEqual(restores, [], 'nothing restored');
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    // M1, fix round 2 (polish3 D7: in the row): a failed check says so with "Try again", and Restore stays unavailable
+    // until a check succeeds; a successful retry then settles it (here the version differs, so Restore asks).
+    {
+      let failing = true;
+      const { tab, errors, restores } = await open(browser, 1280, {
+        versionStatus: () => (failing ? 500 : 200),
+        versionContent: { type: 'doc', content: [ship, goals] },
+      });
+      const panel = await openHistory(tab);
+      const retry = panel.getByRole('button', { name: 'Try again: Sent to client, v2' });
+      await retry.waitFor();
+      await panel.getByText('Could not open this version.').first().waitFor();
+      const row = panel.getByRole('button', { name: 'Restore Sent to client, v2' });
+      assert.equal(await row.isDisabled(), true, 'unavailable after a failed check');
+      await row.click({ force: true });
+      assert.equal(await panel.locator('[data-restore-confirm]').count(), 0, 'nothing to confirm after a failed check');
+      assert.deepEqual(restores, [], 'nothing restored');
+      failing = false;
+      await retry.click();
+      await retry.waitFor({ state: 'detached' });
+      await tab.waitForFunction(() => {
+        const button = document.querySelector('button[aria-label="Restore Sent to client, v2"]');
+        return button instanceof HTMLButtonElement && !button.disabled;
+      });
+      await row.click();
+      const confirm = panel.locator('[data-restore-confirm]');
+      await confirm.getByText('Restore this version? The current text is saved as a version first.').waitFor();
+      assert.equal(await confirm.getByRole('button', { name: 'Restore', exact: true }).isDisabled(), false);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish3 P18 (visual review 2, ui-P-history-same-390-light.png): the phone History sheet showed "History" twice,
+// as its title and as the selected tab right under it. The word shows once (the tab); the sheet keeps its name.
+test('polish3 P18: the phone History sheet shows "History" once, and is still named "History"', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 390, { height: 844, touch: true });
+    await tab.getByRole('button', { name: 'History' }).click();
+    const sheet = tab.getByRole('dialog', { name: 'History' });
+    await sheet.waitFor();
+    await sheet.getByRole('tab', { name: 'History' }).waitFor();
+    const shown: number = await sheet.evaluate((el: HTMLElement) => Array.from(el.querySelectorAll<HTMLElement>('*'))
+      .filter((node) => Array.from(node.childNodes).some((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? '').trim() === 'History'))
+      .filter((node) => { const r = node.getBoundingClientRect(); return r.width > 1 && r.height > 1; }).length);
+    assert.equal(shown, 1, '"History" shows once');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish3 D7 (visual review 2, ui-P-history-different-1280-dark.png, the "Same current B" row): "Same as current"
+// holds in the list, not only in the open version. Each row checks its version against the document when the list
+// loads (the same ordered full-content equality), and its Restore is unavailable until that check has run.
+test('polish3 D7: each History row is checked when the list loads; a version the same as now says so without View', async () => {
+  const browser = await launch();
+  try {
+    {
+      // Every version matches the document (the harness's default): no row offers Restore, and none was opened.
+      const { tab, errors } = await open(browser, 1280);
+      const panel = await openHistory(tab);
+      await panel.locator('[data-same-as-current="Sent to client, v2"]').waitFor();
+      await tab.waitForFunction(() => document.querySelectorAll('[data-same-as-current]').length === 2);
+      // Polish3 r2: each is status text, not a button, and holds no button.
+      for (const status of await panel.locator('[data-same-as-current]').all()) {
+        assert.equal(await status.evaluate((el: HTMLElement): string => el.tagName), 'SPAN');
+        assert.equal(await status.locator('button').count(), 0);
+      }
+      assert.equal(await panel.getByRole('button', { name: /^Same as current/ }).count(), 0, 'no "Same as current" button');
+      assert.equal(await panel.getByRole('button', { name: /^Restore / }).count(), 0, 'no Restore on a version the same as now');
+      assert.equal(await panel.getByRole('button', { name: /^Hide / }).count(), 0, 'no version was opened');
+      assert.equal(await panel.getByRole('tab', { name: 'Changes' }).count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    {
+      // A version that differs: Restore is offered once its check has run, still without View.
+      const { tab, errors } = await open(browser, 1280, {
+        versionContent: { type: 'doc', content: [{ type: 'paragraph', attrs: { id: 'b2' }, content: [{ type: 'text', text: 'Ship the old checkout.' }] }] },
+      });
+      const panel = await openHistory(tab);
+      await tab.waitForFunction(() => {
+        const button = document.querySelector('button[aria-label="Restore Sent to client, v2"]');
+        return button instanceof HTMLButtonElement && !button.disabled && button.textContent === 'Restore';
+      });
+      assert.equal(await panel.locator('[data-same-as-current]').count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// Polish3 fix round 1 (review I2): with 100 versions, rows check only in or near view, at most 4 reads at once, and
+// computing no display diff (the version-compare source is called for rows only from the open version's view).
+test('polish3 r1 (I2): with 100 versions History reads only rows in or near view, at most 4 at once', async () => {
+  const browser = await launch();
+  try {
+    const versions = Array.from({ length: 100 }, (_, i) => ({
+      id: `v-${i}`, kind: 'named', name: `Version ${i + 1}`, title: 'Launch spec', created_by: 'u-ana', agent_user_id: null,
+      created_at: new Date(Date.now() - (i + 1) * 60 * 60_000).toISOString(), size_bytes: 640,
+    }));
+    const { tab, errors, versionReads } = await open(browser, 1280, { versions, versionDelay: 150 });
+    await tab.addStyleTag({ content: '#root { height: 100vh; }' });
+    const panel = await openHistory(tab);
+    await panel.locator('[data-same-as-current="Version 1"]').waitFor();
+    await tab.waitForTimeout(1500);
+    assert.ok(versionReads.max <= 4, `at most 4 reads at once (${JSON.stringify(versionReads)})`);
+    assert.ok(versionReads.total >= 4 && versionReads.total < 40, `only rows in or near view are read (${JSON.stringify(versionReads)})`);
+    // A row far below is not checked yet: its Restore is unavailable ("Checking…").
+    const last = panel.getByRole('button', { name: 'Restore Version 100' });
+    assert.equal(await last.isDisabled(), true, 'an unchecked row offers no Restore');
+    // Scrolled into view, it is checked.
+    await last.scrollIntoViewIfNeeded();
+    await panel.locator('[data-same-as-current="Version 100"]').waitFor();
+    assert.ok(versionReads.max <= 4, `still at most 4 at once (${JSON.stringify(versionReads)})`);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+  // The display diff is computed only where it is shown: RowRestore asks for no rows.
+  const source = readFileSync(path.join(web, 'src/components/documents/document-history-panel.tsx'), 'utf8');
+  const row = source.slice(source.indexOf('function RowRestore'), source.indexOf('function VersionChanges'));
+  assert.match(row, /withRows: false/, 'a row computes no display diff');
+  assert.doesNotMatch(row, /compareVersions/);
+});
+
+test('U13 (c): a long agent version name is clamped to two lines with the whole name as its title; an undo reads "Undid an agent edit: …"', async () => {
+  const browser = await launch();
+  try {
+    const long = 'Agent edit: Rewrite the retry section so a failed card payment keeps the sheet open, logs every attempt, stops after three tries and tells the buyer what to do next';
+    const at = new Date(Date.now() - 10 * 60_000).toISOString();
+    const { tab, errors } = await open(browser, 1280, {
+      members: [...MEMBERS, { id: 'u-bot', name: 'Defty', kind: 'agent', avatar_url: null }],
+      versions: [
+        { id: 'v-undo', kind: 'restore', name: 'Undo of Agent edit: Tighten the retry section', title: 'Launch spec', created_by: 'u-ana', agent_user_id: null, created_at: at, size_bytes: 700 },
+        { id: 'v-agent', kind: 'agent', name: long, title: 'Launch spec', created_by: 'u-ana', agent_user_id: 'u-bot', created_at: at, size_bytes: 900 },
+      ],
+    });
+    const panel = await openHistory(tab);
+    const label = panel.locator(`[title="${long}"]`);
+    await label.waitFor();
+    const look = await label.evaluate((el: HTMLElement) => {
+      const style = getComputedStyle(el);
+      // A line-height of "normal" has no number: bound it at 1.5 × the font size (two such lines are still under three real ones).
+      const lineHeight = Number.isFinite(parseFloat(style.lineHeight)) ? parseFloat(style.lineHeight) : parseFloat(style.fontSize) * 1.5;
+      return { clamp: style.webkitLineClamp, lineHeight, height: el.clientHeight, full: el.scrollHeight, text: el.textContent };
+    });
+    assert.equal(look.text, long, 'the whole name is in the row');
+    assert.equal(look.clamp, '2', 'a two-line clamp');
+    assert.ok(look.height <= look.lineHeight * 2 + 1, `two lines at most (${look.height}px, line ${look.lineHeight}px)`);
+    assert.ok(look.full > look.height, 'the rest is clamped');
+    await panel.getByText(/· Defty for Ana Rao$/).waitFor();
+    await panel.getByText('Undid an agent edit: Tighten the retry section').waitFor();
+    assert.equal(await panel.getByText(/Undo of Agent edit/).count(), 0, 'not the stored name');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 (d): no access shows "You don\'t have access to this document" with "Go to Drives", naming no one', async () => {
+  const browser = await launch();
+  try {
+    for (const status of [403, 404]) {
+      const { tab, errors } = await open(browser, 1280, {
+        documentReply: () => ({ status, body: { error: 'Document not found', code: 'NOT_FOUND' } }),
+        ready: 'You don\'t have access to this document',
+      });
+      await tab.getByText('Ask for access, or go back to your drives.').waitFor();
+      assert.equal(await tab.getByRole('button', { name: 'Request access' }).count(), 1, `${status}: Request access (B3)`);
+      assert.equal(await tab.getByRole('link', { name: 'Go to Drives' }).getAttribute('href'), '/drive');
+      const text = await tab.evaluate(() => document.body.innerText);
+      assert.doesNotMatch(text, /Ana Rao|Viewer|Engineering|Launch spec/, `${status}: no person, drive or title is named`);
+      assert.equal(await tab.getByRole('button', { name: 'History' }).count(), 0, `${status}: no header`);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    // Another failure: "Couldn't load this document", and "Try again" reads it again.
+    let failing = true;
+    const { tab, errors } = await open(browser, 1280, {
+      documentReply: () => (failing ? { status: 500, body: { error: 'Internal error', code: 'INTERNAL' } } : { status: 200, body: { document: DOCUMENT } }),
+      ready: 'Couldn\'t load this document',
+    });
+    await tab.getByText('Check your connection and try again.').waitFor();
+    failing = false;
+    await tab.getByRole('button', { name: 'Try again' }).click();
+    await tab.getByText('Ship the checkout redesign.').waitFor();
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 (e): the loading skeleton shows before the document answers', async () => {
+  const browser = await launch();
+  try {
+    let answer!: () => void;
+    const gate = new Promise<void>((resolve) => { answer = resolve; });
+    const { tab, errors } = await open(browser, 1280, { documentGate: gate, ready: null });
+    const title = tab.locator('.skeleton.h-8');
+    await title.waitFor();
+    assert.ok((await title.boundingBox())!.height >= 31, 'the title bar is 32 px');
+    assert.ok(await tab.locator('.skeleton').count() >= 4, 'the title and three lines');
+    assert.equal(await tab.getByText('Loading…').count(), 0, 'not "Loading…"');
+    answer();
+    await tab.getByText('Ship the checkout redesign.').waitFor();
+    assert.equal(await tab.locator('.skeleton.h-8').count(), 0);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 (f): at 390×844 with touch, presence shows 2 avatars and "+n", and History, Share and ⋯ are each at least 44×44', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('A spec three people have open');
+    const people = ['u-ana', 'u-sam', 'u-mia'].map((id, index) => ({ clientId: 601 + index, clock: 1, state: { user: { id, color: ['#2563eb', '#db2777', '#059669'][index] } } }));
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true,
+      document: { live: true, content_json: undefined },
+      members: [...MEMBERS, { id: 'u-sam', name: 'Sam Lee', kind: 'human' }, { id: 'u-mia', name: 'Mia Moss', kind: 'human' }],
+      collab: { mode: 'sync', doc, awareness: () => people },
+      ready: 'A spec three people have open',
+    });
+    const group = tab.locator('[aria-label="People here now"]');
+    await group.locator('[aria-label="Mia Moss"]').waitFor({ state: 'attached' });
+    const shown: Array<{ name: string | null; size: number; text: string | null }> = await group.locator('[role="img"]').evaluateAll((els: HTMLElement[]) => els
+      .filter((el) => el.getBoundingClientRect().width > 0)
+      .map((el) => ({ name: el.getAttribute('aria-label'), size: el.getBoundingClientRect().width, text: el.textContent })));
+    assert.equal(shown.length, 2, 'two avatars at phone width');
+    for (const avatar of shown) assert.equal(Math.round(avatar.size), 28, `${avatar.name}: 28 px`);
+    assert.ok(shown.some((avatar) => avatar.text === 'AR'), 'two-letter initials');
+    const more = await group.evaluate((el: HTMLElement) => [...el.querySelectorAll('span')]
+      .filter((node) => node.getBoundingClientRect().width > 0 && /^\+\d+$/.test(node.textContent ?? '')).map((node) => node.textContent));
+    assert.deepEqual(more, ['+1']);
+    for (const name of ['History', 'Share', 'More actions']) {
+      const box = await tab.getByRole('button', { name, exact: true }).boundingBox();
+      assert.ok(box, `${name}: on screen`);
+      assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${name}: ${box.width}×${box.height}`);
+      assert.ok(box.x >= 0 && box.x + box.width <= 390.5, `${name}: inside the viewport`);
+    }
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish3 P13 (visual review 2, ui-P-long-scroll-390-dark.png): on a phone the sticky Format bar left a gap under
+// the header, with body text showing above it and cut behind it. It now sits flush under the header, edge to edge across
+// the document's scroll area, square at the top, on an opaque background.
+type StickyBar = {
+  top: number; mainTop: number; left: number; right: number; mainLeft: number; mainRight: number;
+  background: string; radius: string; corners: boolean[];
+};
+test('polish3 P13: on a phone the sticky Format bar sits flush under the header, edge to edge, on an opaque background', async () => {
+  const browser = await launch();
+  try {
+    const texts = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}: useful workspace context that wraps onto more than one line on a phone.`);
+    const { doc } = serverDoc(texts);
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true,
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc },
+      ready: texts[29]!,
+    });
+    // The layout gives the page a definite height (as in the P6 case); the document scrolls in <main>.
+    await tab.addStyleTag({ content: '#root { height: 100vh; }' });
+    await tab.waitForFunction(() => { const main = document.querySelector('main')!; return main.scrollHeight > main.clientHeight + 200; });
+    await tab.locator('main').evaluate((el: HTMLElement) => { el.scrollTop = el.scrollHeight; });
+    await tab.waitForTimeout(150);
+    const bar: StickyBar = await tab.evaluate((): StickyBar => {
+      const main = document.querySelector('main')!;
+      const toolbar = document.querySelector('[data-testid="document-toolbar"]') as HTMLElement;
+      const m = main.getBoundingClientRect();
+      const b = toolbar.getBoundingClientRect();
+      const style = window.getComputedStyle(toolbar);
+      const corners = [[b.x + 1, b.y + 1], [b.x + b.width - 1, b.y + 1]]
+        .map(([x, y]) => toolbar.contains(document.elementFromPoint(x!, y!)));
+      return {
+        top: b.y, mainTop: m.y, left: b.x, right: b.x + b.width, mainLeft: m.x, mainRight: m.x + main.clientWidth,
+        background: style.backgroundColor, radius: style.borderTopLeftRadius, corners,
+      };
+    });
+    assert.ok(Math.abs(bar.top - bar.mainTop) <= 0.5, `flush under the header (${JSON.stringify(bar)})`);
+    assert.ok(bar.left <= bar.mainLeft + 0.5 && bar.right >= bar.mainRight - 0.5, `edge to edge (${JSON.stringify(bar)})`);
+    assert.ok(/^rgb\(/.test(bar.background), `an opaque background (${bar.background})`);
+    assert.equal(bar.radius, '0px', 'square at the top, so nothing shows in its corners');
+    assert.deepEqual(bar.corners, [true, true], 'its top corners are the bar, not text behind it');
+    const overflow: number = await tab.evaluate((): number => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('DOCS-UI verify V20: at 390×844 with touch the breadcrumb link, the title field, Format and every formatting button are at least 44 px', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('A spec to format on a phone');
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true,
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc },
+      ready: 'A spec to format on a phone',
+    });
+    const nav = tab.getByRole('navigation', { name: 'Breadcrumb' });
+    const crumb = nav.getByRole('link', { name: 'Engineering', exact: true });
+    const crumbBox = (await crumb.boundingBox())!;
+    assert.ok(crumbBox.width >= 44 - 0.5 && crumbBox.height >= 44 - 0.5, `the breadcrumb link is ${crumbBox.width}×${crumbBox.height}`);
+    // The visual line stays: the link's text and the current page's name share one centre line.
+    const centres = await nav.evaluate((el: HTMLElement) => {
+      const link = el.querySelector('a')!;
+      const range = document.createRange();
+      range.selectNodeContents(link);
+      const text = range.getBoundingClientRect();
+      const current = el.querySelector('[aria-current="page"]')!.getBoundingClientRect();
+      return { link: text.y + text.height / 2, current: current.y + current.height / 2 };
+    });
+    assert.ok(Math.abs(centres.link - centres.current) <= 1, `one line (${JSON.stringify(centres)})`);
+
+    const title = (await tab.getByRole('textbox', { name: 'Document title' }).boundingBox())!;
+    assert.ok(title.height >= 44 - 0.5, `the title field is ${title.width}×${title.height}`);
+
+    const format = tab.getByRole('button', { name: 'Format', exact: true });
+    const formatBox = (await format.boundingBox())!;
+    assert.ok(formatBox.width >= 44 - 0.5 && formatBox.height >= 44 - 0.5, `Format is ${formatBox.width}×${formatBox.height}`);
+    await format.tap();
+    const names = ['Bold', 'Italic', 'Underline', 'Strikethrough', 'Code', 'Highlight', 'Heading', 'Subheading',
+      'Bullet list', 'Numbered list', 'Checkbox list', 'Quote', 'Divider', 'Table', 'Image'];
+    for (const name of names) {
+      const box = (await tab.getByRole('toolbar', { name: 'Formatting' }).getByRole('button', { name, exact: true }).boundingBox())!;
+      assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${name} is ${box.width}×${box.height}`);
+      assert.ok(box.x >= 0 && box.x + box.width <= 390.5, `${name}: inside the viewport`);
+    }
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('DOCS-UI verify V20: at 1280 px the breadcrumb, the title field and the formatting buttons keep their desktop sizes', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('A spec on a desktop');
+    const { tab, errors } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc },
+      ready: 'A spec on a desktop',
+    });
+    const crumb = (await tab.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Engineering', exact: true }).boundingBox())!;
+    assert.ok(crumb.height < 30, `the breadcrumb link keeps its line height (${crumb.height})`);
+    const bold = (await tab.getByRole('toolbar', { name: 'Formatting' }).getByRole('button', { name: 'Bold', exact: true }).boundingBox())!;
+    assert.equal(Math.round(bold.height), 32, 'a formatting button stays 32 px');
+    assert.equal(Math.round(bold.width), 32);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish2 P2 and P3 (visual review: ui-V12-390-light.png, ui-V12-1280-light.png, ui-V11-390-dark.png). A long
+// unbroken title wraps (overflow-wrap: anywhere) instead of being clipped mid-glyph, in the editable field and in the
+// read-only heading. On a phone the title is at least the size of an H2 in the document (the iOS no-zoom rule set every
+// field to 16 px, the title too).
+test('polish2 P2, P3: a long unbroken title wraps at 390 and 1280, and on a phone it is at least an H2', async () => {
+  const browser = await launch();
+  try {
+    const long = `Retry ${'a'.repeat(90)}`;
+    const h2Size = (tab: any) => tab.evaluate(() => {
+      const probe = document.createElement('div');
+      probe.className = 'deft-editor';
+      probe.innerHTML = '<h2>Heading</h2>';
+      document.body.append(probe);
+      const size = parseFloat(getComputedStyle(probe.firstElementChild!).fontSize);
+      probe.remove();
+      return size;
+    });
+    const measure = (field: any) => field.evaluate((el: HTMLElement) => {
+      const style = getComputedStyle(el);
+      return { scroll: el.scrollWidth, client: el.clientWidth, scrollH: el.scrollHeight, clientH: el.clientHeight, size: parseFloat(style.fontSize) };
+    });
+    for (const width of [390, 1280]) {
+      const { doc } = serverDoc('Body text');
+      const { tab, errors } = await open(browser, width, {
+        height: 844, touch: width === 390,
+        document: { live: true, content_json: undefined, title: long },
+        collab: { mode: 'sync', doc },
+        ready: 'Body text',
+      });
+      const field = tab.getByRole('textbox', { name: 'Document title' });
+      assert.equal(await field.inputValue(), long);
+      const box = (await field.boundingBox())!;
+      const fits = await measure(field);
+      assert.ok(fits.scroll <= fits.client, `${width}: the title doesn't run past its box (${JSON.stringify(fits)})`);
+      assert.ok(fits.scrollH <= fits.clientH + 1, `${width}: every line shows (${JSON.stringify(fits)})`);
+      assert.ok(box.height >= fits.size * 2, `${width}: it wraps onto more lines (${box.height} px at ${fits.size} px)`);
+      assert.ok(box.x >= 0 && box.x + box.width <= width + 0.5, `${width}: inside the viewport`);
+      const h2 = await h2Size(tab);
+      if (width === 390) assert.ok(fits.size >= h2, `390: the title (${fits.size} px) is at least an H2 (${h2} px)`);
+      // Enter still saves rather than adding a line.
+      await field.click();
+      await tab.keyboard.press('End');
+      await tab.keyboard.press('Enter');
+      assert.equal(await field.inputValue(), long, `${width}: Enter adds no line`);
+      const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `${width}: nothing past the viewport (${overflow}px)`);
+      assert.deepEqual(errors, []);
+      await tab.close();
+
+      // The read-only heading (live editing off) wraps too.
+      const readOnly = await open(browser, width, { height: 844, touch: width === 390, document: { live: false, title: long }, ready: null });
+      const heading = readOnly.tab.getByRole('heading', { level: 1, name: long });
+      await heading.waitFor();
+      const shown = await measure(heading);
+      assert.ok(shown.scroll <= shown.client, `${width}: the read-only heading wraps (${JSON.stringify(shown)})`);
+      if (width === 390) assert.ok(shown.size >= h2, `390: the read-only heading is at least an H2 (${shown.size} px)`);
+      await readOnly.tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// --- DOCS-UI U13 fix round 1: the comparison follows the document while it is open; its tabs work by keyboard ---
+
+/** The server's copy with block ids (paragraphs), as the live editor and the stored versions carry them. */
+function idDoc(blocks: Array<[string, string]>) {
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment('default');
+  const texts = new Map<string, Y.XmlText>();
+  for (const [id, text] of blocks) {
+    const paragraph = new Y.XmlElement('paragraph');
+    paragraph.setAttribute('id', id);
+    const yText = new Y.XmlText();
+    yText.insert(0, text);
+    paragraph.insert(0, [yText]);
+    fragment.insert(fragment.length, [paragraph]);
+    texts.set(id, yText);
+  }
+  return { doc, texts };
+}
+
+test('U13 fix 1 (live): an open comparison follows an agent\'s edit, then a Restore, without being reopened', async () => {
+  const browser = await launch();
+  try {
+    const { doc, texts } = idDoc([['b1', 'Goals for the launch'], ['b2', 'Ship the checkout redesign.']]);
+    // The version is the document as it is now, in the stored (canonical) form.
+    const versionContent = yDocToJson(doc);
+    const original = 'Ship the checkout redesign.';
+    const { tab, errors, restores } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      // DOCS-UI polish (U13 review): ?content=1 answers the stored JSON as it is before the edit, the same as the
+      // version, so a comparison read from the stored copy starts at "No changes" too and can only fail on going stale.
+      content: () => ({ status: 200, body: { document: { ...DOCUMENT, live: true, content_json: versionContent } } }),
+      collab: { mode: 'sync', doc },
+      versionContent,
+      ready: 'Goals for the launch',
+      // The restore, as the writer does it: the document goes back to the version, and live clients get the update.
+      restore: () => {
+        const b2 = texts.get('b2')!;
+        b2.delete(original.length, b2.length - original.length);
+        return { status: 200, body: { success: true } };
+      },
+    });
+    const panel = await openHistory(tab);
+    await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+    await panel.getByText('No changes since this version.').waitFor();
+
+    // An agent's edit lands while the comparison stays open (a Yjs update from the server).
+    texts.get('b2')!.insert(original.length, ' Then measure the drop-off.');
+    await tab.locator('.ProseMirror').getByText('Ship the checkout redesign. Then measure the drop-off.').waitFor();
+    await panel.getByText('Ship the checkout redesign. Then measure the drop-off.').waitFor();
+    assert.equal(await panel.getByText('No changes since this version.').count(), 0, 'the comparison shows the edit');
+
+    // Restore: the comparison is back to no changes, still open.
+    await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+    await panel.getByRole('button', { name: 'Restore', exact: true }).click();
+    await panel.getByText('Restored “Sent to client, v2”. Everyone with the document open sees it now.').waitFor();
+    await panel.getByText('No changes since this version.').waitFor();
+    assert.equal(await panel.getByText('Ship the checkout redesign. Then measure the drop-off.').count(), 0);
+    assert.deepEqual(restores, ['v-named']);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 fix 1 (read-only): after a Restore the comparison reads the stored content again', async () => {
+  const browser = await launch();
+  try {
+    const older = {
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { id: 'b1', level: 2 }, content: [{ type: 'text', text: 'Goals' }] },
+        { type: 'paragraph', attrs: { id: 'b2' }, content: [{ type: 'text', text: 'Ship the old checkout.' }] },
+      ],
+    };
+    let restored = false;
+    let contentReads = 0;
+    const { tab, errors } = await open(browser, 1280, {
+      versionContent: older,
+      content: () => {
+        contentReads += 1;
+        return { status: 200, body: { document: { ...DOCUMENT, content_json: restored ? older : CONTENT } } };
+      },
+      restore: () => { restored = true; return { status: 200, body: { success: true } }; },
+    });
+    const panel = await openHistory(tab);
+    await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+    await panel.getByText('Ship the old checkout.').waitFor();
+    const readsBefore = contentReads;
+    await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+    await panel.getByRole('button', { name: 'Restore', exact: true }).click();
+    await panel.getByText('No changes since this version.').waitFor();
+    assert.ok(contentReads > readsBefore, 'the stored content was read again');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 fix 1: the comparison tabs work by keyboard: one tab stop, Left/Right and Home/End select and focus', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280);
+    const panel = await openHistory(tab);
+    await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+    const changes = panel.getByRole('tab', { name: 'Changes' });
+    const full = panel.getByRole('tab', { name: 'Full text' });
+    await changes.waitFor();
+    const state = async () => ({
+      changes: [await changes.getAttribute('aria-selected'), await changes.getAttribute('tabindex')],
+      full: [await full.getAttribute('aria-selected'), await full.getAttribute('tabindex')],
+      focused: await tab.evaluate(() => document.activeElement?.textContent ?? null),
+    });
+    await changes.focus();
+    assert.deepEqual(await state(), { changes: ['true', '0'], full: ['false', '-1'], focused: 'Changes' }, 'roving tabIndex');
+    await tab.keyboard.press('ArrowRight');
+    assert.deepEqual(await state(), { changes: ['false', '-1'], full: ['true', '0'], focused: 'Full text' }, 'ArrowRight');
+    await panel.getByText('Ship the checkout redesign.').waitFor();
+    await tab.keyboard.press('ArrowRight');
+    assert.deepEqual(await state(), { changes: ['true', '0'], full: ['false', '-1'], focused: 'Changes' }, 'ArrowRight wraps');
+    await tab.keyboard.press('ArrowLeft');
+    assert.equal((await state()).focused, 'Full text', 'ArrowLeft wraps');
+    await tab.keyboard.press('Home');
+    assert.deepEqual(await state(), { changes: ['true', '0'], full: ['false', '-1'], focused: 'Changes' }, 'Home');
+    await tab.keyboard.press('End');
+    assert.deepEqual(await state(), { changes: ['false', '-1'], full: ['true', '0'], focused: 'Full text' }, 'End');
+    // The tab panel is labelled by the selected tab.
+    assert.equal(await panel.getByRole('tabpanel', { name: 'Full text' }).count(), 1);
+    // Tab leaves the tab list (one tab stop): it never lands on the other tab.
+    await tab.keyboard.press('Tab');
+    assert.notEqual((await state()).focused, 'Changes');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6b final review I4: S1's comment notices and MCP results link to /d/<id>?comment=<thread id>. The page opens
+// Comments with that thread selected and scrolled into view, under the Resolved filter when it is resolved; a second
+// link while the document is open moves there. A thread that isn't there, or that the reader can't see (the list
+// never holds it), opens the panel with nothing revealed and no error.
+
+const commentAt = new Date(Date.now() - 30 * 60_000).toISOString();
+const commentThread = (id: string, text: string, resolved = false) => ({
+  id, block_id: 'b2', anchor: { quote: 'Ship the checkout' }, body_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
+  author: { id: 'u-ana', name: 'Ana Rao' }, agent: null, replies: [], resolved_at: resolved ? commentAt : null, resolved_by: null,
+  orphaned: false, created_at: commentAt, updated_at: commentAt,
+});
+/** Twelve open threads (more than the panel shows at once) and one resolved. */
+const COMMENT_THREADS = [
+  ...Array.from({ length: 12 }, (_, index) => commentThread(`t-open-${index}`, `Open remark number ${index}`)),
+  commentThread('t-resolved', 'Settled remark', true),
+];
+
+/** Waits until thread `id` is selected and wholly inside the panel's visible area. */
+async function threadShown(tab: any, id: string): Promise<void> {
+  await tab.waitForFunction((threadId: string) => {
+    const item = document.querySelector(`[data-comment-thread="${threadId}"]`);
+    const panel = document.querySelector('[role="tabpanel"][aria-label="Comments"]');
+    if (!item || !panel || item.getAttribute('aria-current') !== 'true') return false;
+    const a = item.getBoundingClientRect();
+    const b = panel.getBoundingClientRect();
+    return a.top >= b.top - 1 && a.bottom <= b.bottom + 1 && a.bottom <= window.innerHeight + 1;
+  }, id);
+}
+
+const filterButton = (tab: any, name: RegExp) => tab.getByRole('group', { name: 'Show comments' }).getByRole('button', { name });
+
+test('6b final review I4: a comment link opens Comments on its open thread, in view; a second link while open moves to it', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { comments: COMMENT_THREADS, path: '/d/doc1?comment=t-open-11' });
+    const panel = tab.getByRole('tabpanel', { name: 'Comments' });
+    await panel.waitFor();
+    await threadShown(tab, 't-open-11');
+    assert.equal(await filterButton(tab, /^Open \(12\)$/).getAttribute('aria-pressed'), 'true', 'under Open');
+    assert.equal(await panel.locator('[aria-current="true"]').count(), 1, 'one thread selected');
+
+    // Another notice followed while the document is open.
+    await tab.evaluate(() => (window as any).__deftRouter.push('/d/doc1?comment=t-open-0'));
+    await threadShown(tab, 't-open-0');
+    assert.equal(await panel.locator('[data-comment-thread="t-open-11"]').getAttribute('aria-current'), null, 'the first is no longer selected');
+    await tab.evaluate(() => (window as any).__deftRouter.push('/d/doc1?comment=t-resolved'));
+    await threadShown(tab, 't-resolved');
+    assert.equal(await filterButton(tab, /^Resolved \(1\)$/).getAttribute('aria-pressed'), 'true', 'the filter moved to Resolved');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('6b final review I4: a link to a resolved thread switches the panel to Resolved and selects it', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { comments: COMMENT_THREADS, path: '/d/doc1?comment=t-resolved' });
+    await tab.getByRole('tabpanel', { name: 'Comments' }).waitFor();
+    await threadShown(tab, 't-resolved');
+    assert.equal(await filterButton(tab, /^Resolved \(1\)$/).getAttribute('aria-pressed'), 'true');
+    await tab.getByText('Settled remark').waitFor();
+    // The reader can still go back to the open threads: the link doesn't pin the filter.
+    await filterButton(tab, /^Open \(12\)$/).click();
+    await tab.getByText('Open remark number 0').waitFor();
+    assert.equal(await filterButton(tab, /^Open \(12\)$/).getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('6b final review I4: a link to an unavailable thread opens Comments with nothing revealed and no error', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { comments: COMMENT_THREADS, path: '/d/doc1?comment=t-gone' });
+    const panel = tab.getByRole('tabpanel', { name: 'Comments' });
+    await panel.waitFor();
+    await panel.getByText('Open remark number 0').waitFor();
+    // Give a late reveal its chance before checking that none happened.
+    await tab.waitForTimeout(500);
+    assert.equal(await panel.locator('[aria-current="true"]').count(), 0, 'no thread selected');
+    assert.equal(await filterButton(tab, /^Open \(12\)$/).getAttribute('aria-pressed'), 'true', 'the filter is left alone');
+    assert.equal(await panel.getByRole('alert').count(), 0, 'no error that would confirm it exists');
+    assert.equal(await tab.getByText(/no longer available|not found/i).count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+// --- 168 M4: a document mention's link (`?block=<id>`) opens at the block that holds the tag ---
+
+const LINES = Array.from({ length: 60 }, (_, i): [string, string] => [`b${i}`, `Line ${i} of the plan`]);
+/** The same lines as stored JSON, for the read-only copy. */
+const LINES_JSON = { type: 'doc', content: LINES.map(([id, text]) => ({ type: 'paragraph', attrs: { id }, content: [{ type: 'text', text }] })) };
+
+/** Whether the block `id` is on screen (its whole box inside the viewport). */
+async function blockInView(tab: any, id: string): Promise<boolean> {
+  return tab.evaluate((blockId: string) => {
+    const el = document.querySelector(`.deft-document-editor [data-id="${CSS.escape(blockId)}"]`);
+    if (!el) return false;
+    const box = el.getBoundingClientRect();
+    return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
+  }, id);
+}
+
+async function waitInView(tab: any, id: string): Promise<void> {
+  await tab.waitForFunction((blockId: string) => {
+    const el = document.querySelector(`.deft-document-editor [data-id="${CSS.escape(blockId)}"]`);
+    if (!el) return false;
+    const box = el.getBoundingClientRect();
+    return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
+  }, id);
+}
+
+test('168 M4 (live): ?block= scrolls the live editor to that block once it has synced; without it the page stays at the top', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [390, 1280]) {
+      // Control: the block is below the fold when the link names no block.
+      const plain = await open(browser, width, { document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: idDoc(LINES).doc }, ready: 'Line 0 of the plan' });
+      await plain.tab.waitForTimeout(500);
+      assert.equal(await blockInView(plain.tab, 'b45'), false, `${width}: b45 starts below the fold`);
+      assert.equal(await blockInView(plain.tab, 'b0'), true, `${width}: the top is shown`);
+      await plain.tab.close();
+
+      const { tab, errors } = await open(browser, width, {
+        document: { live: true, content_json: undefined }, collab: { mode: 'sync', doc: idDoc(LINES).doc },
+        path: '/d/doc1?block=b45', ready: 'Line 0 of the plan',
+      });
+      await waitInView(tab, 'b45');
+      assert.equal(await blockInView(tab, 'b0'), false, `${width}: the page moved away from the top`);
+      assert.deepEqual(errors, [], `${width}: no page errors`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('168 M4 (read-only): ?block= scrolls the stored copy to that block when live editing is off', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path: '/d/doc1?block=b50', ready: 'Line 0 of the plan' });
+    await waitInView(tab, 'b50');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('168 M4: a block the document no longer has, or an id that is not a block id, leaves the page at the top with no error', async () => {
+  const browser = await launch();
+  try {
+    // The crafted id would select b45 if it reached the selector unescaped: the page must stay at the top.
+    for (const path of ['/d/doc1?block=gone', `/d/doc1?block=${encodeURIComponent('x"], [data-id="b45')}`]) {
+      const { tab, errors } = await open(browser, 1280, { document: { live: false, content_json: LINES_JSON }, path, ready: 'Line 0 of the plan' });
+      await tab.waitForTimeout(800);
+      assert.equal(await blockInView(tab, 'b0'), true, `${path}: still at the top`);
+      assert.equal(await blockInView(tab, 'b45'), false, `${path}: b45 not brought into view`);
+      assert.deepEqual(errors, [], `${path}: no page errors`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

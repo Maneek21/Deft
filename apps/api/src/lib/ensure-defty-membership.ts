@@ -9,7 +9,7 @@
 
 import { db } from './db.js';
 import { users, orgMembers, spaces, spaceMembers, agentEmployees } from '@deft/db/schema';
-import { eq, and, asc } from 'drizzle-orm';
+import { eq, and, asc, sql } from 'drizzle-orm';
 import {
   DEFTY_EMAIL,
   DEFTY_NAME,
@@ -110,30 +110,7 @@ export async function ensureDeftyEmployee(
 
   const [employee] = await db
     .insert(agentEmployees)
-    .values({
-      org_id: orgId,
-      user_id: deftyUserId,
-      name: DEFTY_NAME,
-      slug: DEFTY_SYSTEM_EMPLOYEE_SLUG,
-      role: 'superintendent',
-      system_prompt: 'Internal Defty system employee for governed workspace captures.',
-      expertise_description: 'Captures possible work from chat and routes it through approval rails.',
-      starter_prompts: [],
-      disabled_tools: [],
-      space_ids: [],
-      project_ids: [],
-      trust_level: 'conservative',
-      max_daily_actions: 1000,
-      heartbeat_enabled: false,
-      is_active: true,
-      is_deleted: true,
-      is_byoa: false,
-      runtime_kind: DEFTY_SYSTEM_RUNTIME_KIND,
-      job_title: 'Platform superintendent',
-      wake_mode: 'manual',
-      certification_status: 'internal',
-      created_by: deftyUserId,
-    })
+    .values(deftyEmployeeValues(orgId, deftyUserId))
     .returning({ id: agentEmployees.id });
 
   return {
@@ -141,6 +118,79 @@ export async function ensureDeftyEmployee(
     employeeId: employee!.id,
     slug: DEFTY_SYSTEM_EMPLOYEE_SLUG,
   };
+}
+
+/** Defty's internal employee row in `orgId`, as it is first made. */
+function deftyEmployeeValues(orgId: string, deftyUserId: string): typeof agentEmployees.$inferInsert {
+  return {
+    org_id: orgId,
+    user_id: deftyUserId,
+    name: DEFTY_NAME,
+    slug: DEFTY_SYSTEM_EMPLOYEE_SLUG,
+    role: 'superintendent',
+    system_prompt: 'Internal Defty system employee for governed workspace captures.',
+    expertise_description: 'Captures possible work from chat and routes it through approval rails.',
+    starter_prompts: [],
+    disabled_tools: [],
+    space_ids: [],
+    project_ids: [],
+    trust_level: 'conservative',
+    max_daily_actions: 1000,
+    heartbeat_enabled: false,
+    is_active: true,
+    is_deleted: true,
+    is_byoa: false,
+    runtime_kind: DEFTY_SYSTEM_RUNTIME_KIND,
+    job_title: 'Platform superintendent',
+    wake_mode: 'manual',
+    certification_status: 'internal',
+    created_by: deftyUserId,
+  };
+}
+
+/**
+ * Makes Defty's membership and, when `orgId` has none, its internal employee
+ * row. @-mention search lists an agent only with an active employee row
+ * (searchNativeMentions), so a workspace needs this row for "@Defty" to be
+ * found. Insert-only: a row that exists is left exactly as it is, so a Defty
+ * an admin turned off stays off (ensureDeftyEmployee, by contrast, rewrites
+ * the row). Returns whether it made the row.
+ */
+export async function ensureDeftyEmployeeRow(orgId: string): Promise<boolean> {
+  const deftyUserId = await ensureDeftyMembership(orgId);
+  const made = await db.insert(agentEmployees)
+    .values(deftyEmployeeValues(orgId, deftyUserId))
+    .onConflictDoNothing()
+    .returning({ id: agentEmployees.id });
+  return made.length > 0;
+}
+
+/**
+ * Startup: gives Defty's employee row to every workspace where Defty is an
+ * active member and that has no such row (workspaces made before signup made
+ * it). It only creates: a row that exists, active or not, is never touched,
+ * and a workspace where Defty's membership is off gets nothing. Idempotent; a
+ * second run makes nothing. Returns the number of rows made.
+ */
+export async function backfillDeftyEmployeeRows(): Promise<number> {
+  const [defty] = await db.select({ id: users.id }).from(users).where(eq(users.email, DEFTY_EMAIL)).limit(1);
+  if (!defty) return 0;
+  const missing = await db.select({ org_id: orgMembers.org_id }).from(orgMembers)
+    .where(and(
+      eq(orgMembers.user_id, defty.id),
+      eq(orgMembers.is_active, true),
+      sql`NOT EXISTS (SELECT 1 FROM ${agentEmployees} WHERE ${agentEmployees.org_id} = ${orgMembers.org_id}
+        AND ${agentEmployees.slug} = ${DEFTY_SYSTEM_EMPLOYEE_SLUG})`,
+    ));
+  let made = 0;
+  for (const { org_id } of missing) {
+    const rows = await db.insert(agentEmployees)
+      .values(deftyEmployeeValues(org_id, defty.id))
+      .onConflictDoNothing()
+      .returning({ id: agentEmployees.id });
+    made += rows.length;
+  }
+  return made;
 }
 
 /**

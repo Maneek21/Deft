@@ -46,9 +46,9 @@ test('the notice for signed-in people is null unless paused, and names the reaso
   assert.deepEqual(pausedNotice(), { reason: 'emergency_stop' });
 });
 
-test('paused startup skips credential migration and scheduling', () => {
-  assert.deepEqual(serverStartupPlan(true), { migrateLegacyMcpCredentials: false, initScheduler: false });
-  assert.deepEqual(serverStartupPlan(false), { migrateLegacyMcpCredentials: true, initScheduler: true });
+test('paused startup skips credential migration, the Defty employee backfill and scheduling', () => {
+  assert.deepEqual(serverStartupPlan(true), { migrateLegacyMcpCredentials: false, initScheduler: false, backfillDeftyEmployees: false, closeAgentAccountSignIn: false });
+  assert.deepEqual(serverStartupPlan(false), { migrateLegacyMcpCredentials: true, initScheduler: true, backfillDeftyEmployees: true, closeAgentAccountSignIn: true });
 });
 
 // C7 can add one exact allowlist row and one test case here, without widening

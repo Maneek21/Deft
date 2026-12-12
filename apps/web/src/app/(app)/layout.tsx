@@ -21,6 +21,7 @@ import {
   dropSpaceFromList,
   dropSpaceThread,
   isSpaceCacheKey,
+  isScopedSpaceListKey,
   LostSpaceLedger,
   isSpaceOpen,
   readdReopen,
@@ -29,7 +30,20 @@ import {
 } from '@/lib/space-access';
 import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
-import { openDirectMessage } from '@/lib/quick-actions';
+import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
+import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
+import { DocumentHistoryStack, normalizeDocumentPath } from '@/lib/document-history-nav';
+import { printCurrentDocument } from '@/lib/document-export';
+import {
+  isDocHistoryBackShortcut,
+  isDocHistoryForwardShortcut,
+  isEditableEventTarget,
+  isNativeFormFieldTarget,
+  isPrintShortcut,
+  isShortcutsHelpShortcut,
+  isToggleSidebarShortcut,
+  TOGGLE_SIDEBAR_EVENT,
+} from '@/lib/global-shortcuts';
 import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
 import { HuddleOverlay } from '@/components/huddle-overlay';
@@ -38,6 +52,16 @@ import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
 import { BottomNotices } from '@/components/bottom-notices';
+import { NotificationToasts } from '@/components/notification-toasts';
+import {
+  addNotificationToast,
+  dismissNotificationToast,
+  EMPTY_NOTIFICATION_TOASTS,
+  isDoNotDisturbStatus,
+  notificationToastFor,
+  rememberRecent,
+  type NotificationToast,
+} from '@/lib/notification-toast';
 import { PausedBannerHost } from '@/components/paused-banner';
 import { OnboardingGate } from '@/lib/onboarding-gate';
 
@@ -57,7 +81,8 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, org, loading, paused } = useAuth();
+  const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -93,6 +118,29 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   spacesRef.current = spaces;
   const activeSpaceIdRef = useRef<string | null>(null);
   activeSpaceIdRef.current = activeSpaceId;
+  // In-app pop-ups for arriving notifications (lib/notification-toast.ts, 169).
+  const [notificationToasts, setNotificationToasts] = useState(EMPTY_NOTIFICATION_TOASTS);
+  const ownMessageIds = useRef<Set<string>>(new Set());
+  // Notifications already shown here: the same event again (a reconnect) does not bring a closed card back.
+  const toastedIds = useRef<Set<string>>(new Set());
+  const doNotDisturbRef = useRef(false);
+  useEffect(() => { doNotDisturbRef.current = isDoNotDisturbStatus(user?.status_text); }, [user?.status_text]);
+  useEffect(() => {
+    setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
+    ownMessageIds.current.clear();
+    toastedIds.current.clear();
+  }, [user?.id]);
+  const dismissNotificationToastById = useCallback((id: string) => {
+    setNotificationToasts((stack) => dismissNotificationToast(stack, id));
+  }, []);
+  const openNotificationToast = useCallback((card: NotificationToast) => {
+    setNotificationToasts((stack) => dismissNotificationToast(stack, card.id));
+    router.push(card.href);
+  }, [router]);
+  const openMoreNotificationToasts = useCallback(() => {
+    setNotificationToasts(EMPTY_NOTIFICATION_TOASTS);
+    router.push('/inbox');
+  }, [router]);
   const accessLostSpaceIdRef = useRef<string | null>(null);
   accessLostSpaceIdRef.current = accessLostSpaceId;
   // Spaces this screen lost, so an older list read cannot bring one back (W2-LIFE-003).
@@ -100,7 +148,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // The room this screen left, re-added since: reopened once any list read shows it.
   const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
-  const huddleState = useHuddle(HUDDLES_ENABLED);
+  const huddleState = useHuddle(HUDDLES_ENABLED, user?.id ?? null);
+  // Why a keyboard shortcut (`g n`, a new document) did nothing; clears itself.
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!shortcutError) return;
+    const timer = setTimeout(() => setShortcutError(null), 5000);
+    return () => clearTimeout(timer);
+  }, [shortcutError]);
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
@@ -219,7 +274,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }, [loadSpaces]);
 
   const markSpaceRead = useCallback(
-    async (spaceId: string) => {
+    // `through`: the newest message the person's screen showed; the server reads up to it and no further.
+    async (spaceId: string, through?: string) => {
       const mutationVersion = (unreadMutationVersions.current.get(spaceId) ?? 0) + 1;
       unreadMutationVersions.current.set(spaceId, mutationVersion);
       pendingReadRequests.current.set(spaceId, mutationVersion);
@@ -235,7 +291,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       });
       let shouldReload = false;
       try {
-        const response = await api.post(`/api/spaces/${spaceId}/read`);
+        const response = await api.post(`/api/spaces/${spaceId}/read`, through === undefined ? undefined : { through });
         shouldReload = !response.ok;
       } catch {
         shouldReload = true;
@@ -269,9 +325,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setPresence((prev) => applyPresenceUpdate(prev, data));
     };
 
-    const handleNewMessage = (data: { space_id?: string; user_id?: string; parent_id?: string | null; has_mention?: boolean }) => {
+    const handleNewMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null; has_mention?: boolean }) => {
       if (!data.space_id) return;
-      if (data.user_id === user?.id) return;
+      if (data.user_id === user?.id) {
+        rememberRecent(ownMessageIds.current, data.id);
+        return;
+      }
       if (data.parent_id) return; // thread replies don't count as unread for the space
 
       setActiveSpaceId((currentActive) => {
@@ -299,11 +358,32 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
     socket.on('presence:init', handlePresenceInit);
     socket.on('presence:update', handlePresence);
-    socket.on('notification:new', () => {});
+    // A notification arriving while Deft is open pops up (lib/notification-toast.ts decides which).
+    const handleNotification = (notification: unknown) => {
+      const room = activeSpaceIdRef.current;
+      const openRoomId = room && window.location.pathname.startsWith('/chat') && roomListShown(room) ? room : null;
+      const toast = notificationToastFor(notification, {
+        userId: user?.id,
+        doNotDisturb: doNotDisturbRef.current,
+        ownMessageIds: ownMessageIds.current,
+        visible: document.visibilityState === 'visible',
+        openRoomId,
+      });
+      if (!toast || toastedIds.current.has(toast.id)) return;
+      rememberRecent(toastedIds.current, toast.id);
+      setNotificationToasts((stack) => addNotificationToast(stack, toast));
+      // Seen in a tab the person is at: its browser alert, still waiting, is not sent as well (api lib/web-push.ts shownInApp).
+      if (document.visibilityState === 'visible' && document.hasFocus()) {
+        void api.post(`/api/notifications/${encodeURIComponent(toast.id)}/shown`).catch(() => {});
+      }
+    };
+    socket.on('notification:new', handleNotification);
     socket.on('message:new', handleNewMessage);
 
     // Update org members when someone changes their status
     socket.on('user:status_changed', (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
+      // Do Not Disturb set in another tab, or with /dnd, holds pop-ups here at once.
+      if (data.user_id === user?.id) doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
       setOrgMembers(prev => prev.map(m =>
         m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
       ));
@@ -333,7 +413,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return () => {
       socket.off('presence:init', handlePresenceInit);
       socket.off('presence:update', handlePresence);
-      socket.off('notification:new');
+      socket.off('notification:new', handleNotification);
       socket.off('message:new', handleNewMessage);
       socket.off('user:status_changed');
       clearTimeout(idleTimer);
@@ -342,6 +422,50 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('click', resetIdleTimer);
     };
   }, [user?.id, pathname]);
+
+  // The chat open on screen is read as messages arrive while the person is
+  // at it (visible, focused, touched within a minute), so a delayed phone
+  // alert for one of them is not sent as well (lib/chat-read-while-open.ts).
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token || !user?.id) return;
+    const socket = getSocket(token);
+    // The room being visited, and the chat really on screen: that room while
+    // its message list is shown (not its Docs tab, not a view without the room).
+    const roomOnPage = () => (window.location.pathname.startsWith('/chat') ? activeSpaceIdRef.current : null);
+    const openChat = () => {
+      const spaceId = roomOnPage();
+      return spaceId && roomListShown(spaceId) ? spaceId : null;
+    };
+    const reader = createLiveReader((spaceId, through) => { void markSpaceRead(spaceId, through); }, () => document, openChat);
+    // Arrivals in the visited room are kept even while its list is hidden, and read once it is shown.
+    const onMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null; created_at?: string }) => {
+      if (!data.id || !data.space_id || data.user_id === user.id || data.parent_id) return;
+      if (data.space_id === roomOnPage()) reader.arrived(data.space_id, data.id, data.created_at);
+    };
+    const onShown = (event: Event) => {
+      const shown = shownFor(event, 'room');
+      if (shown && shown.key === roomOnPage()) reader.arrived(shown.key, shown.messageId, shown.createdAt);
+    };
+    const onReturn = () => reader.returned();
+    const personActed = createActivityFilter();
+    const onActivity = (event: Event) => { if (personActed(event as PointerEvent)) reader.interacted(); };
+    socket.on('message:new', onMessage);
+    window.addEventListener(CHAT_SHOWN_EVENT, onShown);
+    window.addEventListener(CHAT_LIST_SHOWN_EVENT, onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    for (const event of ACTIVITY_EVENTS) window.addEventListener(event, onActivity, { capture: true, passive: true });
+    return () => {
+      socket.off('message:new', onMessage);
+      window.removeEventListener(CHAT_SHOWN_EVENT, onShown);
+      window.removeEventListener(CHAT_LIST_SHOWN_EVENT, onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, onActivity, { capture: true });
+      reader.dispose();
+    };
+  }, [user?.id, markSpaceRead]);
 
   // This person joined a space, or was added (back) to one, from another tab,
   // device or person: show it here too. A room this screen just left because
@@ -395,6 +519,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setMentionCounts((previous) => dropSpaceCount(previous, spaceId));
       setThreadMessage((previous) => dropSpaceThread(previous, spaceId, wasActive));
       void swrMutate((key) => isSpaceCacheKey(key, spaceId), undefined, { revalidate: false }).catch(() => undefined);
+      // The scoped chat lists (the Inbox's chat names, B4) drop it too, then
+      // read again; their reads filter through the record above.
+      void swrMutate(isScopedSpaceListKey, (current: unknown) => (Array.isArray(current) ? dropSpaceFromList(current, spaceId) : current))
+        .catch(() => undefined);
       if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) {
         setAccessLostSpaceId(spaceId);
         router.replace('/chat');
@@ -410,12 +538,54 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!pathname.startsWith('/chat')) setAccessLostSpaceId(null);
   }, [pathname]);
 
-  // Global keyboard shortcuts: ? for help, G then X for navigation, Shift+Esc mark all read
+  // Visited-documents stack for Cmd/Ctrl+[ and Cmd/Ctrl+]; reset whenever the signed-in session changes (rule C4).
+  const lastHistoryScopeRef = useRef<string | null>(null);
+  useEffect(() => {
+    const scopeKey = sessionCacheScope ?? null;
+    if (lastHistoryScopeRef.current !== scopeKey) {
+      docHistoryRef.current.reset();
+      lastHistoryScopeRef.current = scopeKey;
+    }
+    if (scopeKey) docHistoryRef.current.visit(pathname);
+  }, [sessionCacheScope, pathname]);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+\ sidebar, Cmd/Ctrl+Shift+P print, Cmd/Ctrl+[/] doc history,
+  // Shift+? for help, G then X for navigation, Shift+Esc mark all read.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      // Don't trigger in inputs
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
+      if (e.defaultPrevented || e.isComposing) return;
+
+      // Shortcuts that work even while focused inside the document editor or inputs.
+      if (isToggleSidebarShortcut(e)) {
+        e.preventDefault();
+        document.dispatchEvent(new CustomEvent(TOGGLE_SIDEBAR_EVENT));
+        return;
+      }
+
+      if (!isNativeFormFieldTarget(e.target) && isPrintShortcut(e)) {
+        e.preventDefault();
+        if (pathname.startsWith('/d/')) void printCurrentDocument();
+        else window.print();
+        return;
+      }
+
+      if (normalizeDocumentPath(pathname) !== null) {
+        if (isDocHistoryBackShortcut(e)) {
+          e.preventDefault();
+          const prev = docHistoryRef.current.back();
+          if (prev) router.push(prev);
+          return;
+        }
+        if (isDocHistoryForwardShortcut(e)) {
+          e.preventDefault();
+          const next = docHistoryRef.current.forward();
+          if (next) router.push(next);
+          return;
+        }
+      }
+
+      // Don't trigger non-modifier / chord shortcuts inside inputs or editable documents.
+      if (isEditableEventTarget(e.target)) return;
 
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
@@ -441,8 +611,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (e.key === '?') {
-        setShowShortcuts(true);
+      if (isShortcutsHelpShortcut(e)) {
+        e.preventDefault();
+        setShowShortcuts((open) => !open);
         return;
       }
 
@@ -463,7 +634,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               case 't': router.push('/tasks'); break;
               case 'a': router.push('/inbox?tab=approvals'); break;
               case 's': router.push('/settings'); break;
-              case 'n': router.push('/notes'); break;
+              case 'n':
+                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) setShortcutError(outcome.message); });
+                break;
               case 'l': router.push('/calendar'); break;
               case 'k': router.push('/knowledge'); break;
               case 'r': router.push('/reminders'); break;
@@ -592,23 +765,28 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         activeHuddles: huddleState.activeHuddles,
         accessLostSpaceId,
         clearAccessLost,
+        spaceLossLedger: lostSpaces.current,
       }}
     >
       <AppHeaderProvider>
         <ExperienceNavigationProvider>
-        <div className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
-          <Sidebar
-            spaces={spaces}
-            activeSpaceId={activeSpaceId}
-            onSelectSpace={handleSidebarSelectSpace}
-            presence={presence}
-            mobileOpen={mobileMenuOpen}
-            setMobileOpen={setMobileMenuOpen}
-          />
-          <main className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
-            <PausedBannerHost />
-            <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
-            <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
+          <div data-print-hide="" className="flex shrink-0 print:hidden">
+            <Sidebar
+              spaces={spaces}
+              activeSpaceId={activeSpaceId}
+              onSelectSpace={handleSidebarSelectSpace}
+              presence={presence}
+              mobileOpen={mobileMenuOpen}
+              setMobileOpen={setMobileMenuOpen}
+            />
+          </div>
+          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
+            <div data-print-hide="" className="print:hidden">
+              <PausedBannerHost />
+              <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
+            </div>
+            <div data-print-shell-content="" className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />
@@ -621,9 +799,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               duration={huddleState.duration}
               expanded={huddleState.expanded}
               speakingMap={speakingMap}
+              connection={huddleState.connection}
+              selfUserId={user?.id ?? null}
+              cameraOn={huddleState.cameraOn}
+              localVideo={huddleState.localVideo}
+              remoteVideos={huddleState.remoteVideos}
               onToggleMute={huddleState.toggleMute}
               onToggleExpanded={huddleState.toggleExpanded}
               onLeave={huddleState.leaveHuddle}
+              onToggleCamera={() => { void huddleState.toggleCamera(); }}
             />
           )}
           {HUDDLES_ENABLED && huddleState.pendingRings.length > 0 && (
@@ -637,8 +821,23 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           {HUDDLES_ENABLED && huddleState.error && (
             <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
           )}
+          {shortcutError && (
+            <div
+              role="alert"
+              className="fixed bottom-4 left-4 right-4 z-[72] rounded-xl p-3 text-[12px] sm:left-auto sm:w-[360px]"
+              style={{ background: 'var(--surface-container-highest, #1e1e2e)', border: '1px solid var(--status-red, #ef4444)', color: 'var(--text-primary)' }}
+            >
+              {shortcutError}
+            </div>
+          )}
           <BottomNotices>
             <IosInstallHint />
+            <NotificationToasts
+              stack={notificationToasts}
+              onOpen={openNotificationToast}
+              onDismiss={dismissNotificationToastById}
+              onMore={openMoreNotificationToasts}
+            />
           </BottomNotices>
         </div>
         </ExperienceNavigationProvider>

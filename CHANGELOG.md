@@ -10,6 +10,224 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Push
+
+- A notification that arrives while Deft is open now pops up in the corner: click to open it, dismiss it, or let it fade; up to three at once, the rest as "+N more". Do Not Disturb holds it (critical items still show), it never shows for your own actions, and one you saw here is not sent to the browser or your phone as well (#886).
+
+### Security and access
+
+- Limit `POST /api/auth/refresh` per signed-in session (10 a minute) with a per-address ceiling of 300 a minute (requests a session's own limit refuses don't count towards it), instead of the shared 10-a-minute auth limit per address, so many people behind one address can refresh at once. The limits can be changed with `DEFT_AUTH_REFRESH_SESSION_RATE_LIMIT_PER_MINUTE` and `DEFT_AUTH_REFRESH_IP_RATE_LIMIT_PER_MINUTE`; `DEFT_AUTH_RATE_LIMIT_PER_MINUTE` no longer applies to refresh. A refresh body over 16 KB (a real one is under 9 KB) is refused with 413. Signup, logout, forgot-password, reset-password and app-developer keep their limit. The API now lets the web app read `Retry-After` across origins. When a refresh is answered 429, the web app waits as `Retry-After` asks (up to a minute, with a little random spread; every open tab waits too) and tries again, keeping the page in use with a small "Reconnecting…" note, instead of showing the full-page reconnect screen (#891).
+
+## [0.3.0-preview.168] — 2026-12-11 (prerelease)
+
+Changes since `v0.3.0-preview.167`: per-channel notifications, keyword alerts,
+incoming channel webhooks (server), and 19 more changes listed below.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `02a20880b`.
+Upgrading runs one database upgrade, `0.3.0-preview.168`. The schema head is
+now `0.3.0-preview.168`.
+
+### Before you upgrade
+
+- The file page's PDF viewer is now **on by default**. To keep it off, set `DEFT_PDF_VIEWER_ENABLED` to `false` (or `0`) before upgrading. Other values such as `off` or `no` do not turn it off (#843).
+- Upgrade `0.3.0-preview.168` adds the `channel_hooks` table. Webhook posts arrive at `POST /api/hooks/<id>/<token>` with no session, so a reverse proxy that sends `/api/*` to the API needs no change. Their rate limits can be changed with `DEFT_CHANNEL_HOOK_RATE_LIMIT_PER_MINUTE`, `DEFT_CHANNEL_HOOK_BURST`, `DEFT_CHANNEL_HOOK_ORG_RATE_LIMIT_PER_MINUTE` and `DEFT_CHANNEL_HOOK_IP_RATE_LIMIT_PER_MINUTE`. The token is part of the path, so keep it out of your reverse proxy's access logs (#847).
+- `PATCH /api/spaces/:id/mute` now accepts only `{ "muted": true }` or `{ "muted": false }`; any other body is a 400 `VALIDATION_ERROR`. `{ "muted": false }` also turns a muted channel back to All messages (#769).
+- With native mentions on (`DEFT_NATIVE_MENTIONS_ENABLED`), a task description tells only people picked from the @ list; a typed or pasted @Name there tells nobody. Task comments still use plain @Name (#861).
+
+### Chat
+
+- Let each person choose how a channel notifies them: All messages, Mentions only or Mute, from the bell in the channel header (#769).
+- Let @here, @all and @channel reach people on "Mentions only". @all and @channel reach every active member of the channel, and @here only those online now. They count only as words of their own, never inside code, and only a full member can use them. They don't broadcast in thread replies, and they reach people, not agents. Mute still applies (#776).
+- Leave @here and @all out of the @ list in direct messages and group DMs (#871).
+- Show and play a voice message's real length, let its progress bar seek, and send nothing on Cancel. Older voice messages still show 0:00 (#844).
+- Update the header's member count when you add or remove someone, and when someone joins from Browse spaces. Others see adds and removals on their next load (#865).
+- Add incoming webhooks for channels (server only): an owner or admin creates one with `POST /api/spaces/<id>/hooks`, which shows its path `/api/hooks/<id>/<token>` once. Tools that send Slack-style incoming webhooks can then post there. Posts notify no one and are refused over 10,000 characters. An admin panel comes later (upgrade `0.3.0-preview.168`, #847).
+
+### Mentions
+
+These apply with native mentions on.
+
+- Tell a person tagged in a task description about 8 seconds after you stop typing, or in a wiki page when you press Save. The Notify mentions button is gone (#858).
+- Tell only people picked from the @ list in a task description, and once rather than on every autosave (#861).
+- Show the message text in a chat mention's Inbox item, and in its alert when `PUSH_MESSAGE_PREVIEWS_ENABLED` is on (#845); update it when the message is edited (#874).
+- Say who made a mention and where in its Inbox item and notification; remove them if the tag is taken out; mark them seen once the message is read in chat (#864).
+- A person tagged in a chat they're not in is told on the next edit after they join, and the person tagging sees a short note when someone won't be told (#871).
+- Open a document mention at the tagged block (#868).
+
+### Push
+
+- Browser alerts that waited 2 to 15 minutes now wait about 10 seconds; urgent alerts, reminders and huddles still arrive at once, except high-priority reminders, which wait the 10 seconds too. A message you read in chat in those seconds still sends no alert, and quiet hours still hold alerts (#848).
+- High-priority and approval alerts no longer count against the hourly limit, like urgent ones. Other alerts are still limited to 8 an hour, counting every alert sent; past that only the browser alert is dropped, and the Inbox still has the item (#848).
+- While you're on Do Not Disturb, browser alerts aren't sent, reminders and approvals included; the item is in your Inbox. Only urgent alerts still come through. An alert not sent during Do Not Disturb isn't sent afterwards (#855).
+- With native mentions on (`DEFT_NATIVE_MENTIONS_ENABLED`), a tag (@mention) of you now always reaches your Inbox, even on Do Not Disturb or in a muted room. A mention in a document or a document comment now sends a browser alert too, without the document's text. Mentions in a room you're not in, or a document you can't open, still tell you nothing (#855).
+- Keyword alerts work: a new message in a channel you're in that uses one of the words or phrases saved in Settings → Profile alerts you. A muted channel stays silent, and on Do Not Disturb it reaches your Inbox but sends no browser alert. A tag (a mention, a group's @handle, @here) is not a keyword. Scheduled, forwarded and voice-clip messages, and messages sent by agents or through Deft's MCP tools, don't trigger keyword alerts yet, and editing a message doesn't alert again (#851).
+- An @all, @here or @channel that reaches you now reaches your Inbox even on Do Not Disturb, like a tag; only the browser alert is held. A muted channel still hears no @all, and someone whose keyword the message uses still gets the keyword alert alone (#876).
+### Inbox
+
+- When an Inbox item is already gone, refresh the list quietly instead of showing an error (#856).
+
+### Tasks
+
+- Add Copy branch name to the task page. Once a workspace can connect GitHub, which it can't yet, a pull request made from that branch will close the task when it merges (#859).
+
+### Search
+
+- Page through message results past the first 10 with Show more messages in the command palette (#846).
+
+### Drive
+
+- Say on the PDF card that preview is turned off on this server, when it is (#849).
+
+### Apps
+
+- Find an App's records by their title in Ctrl K and a task's record picker when its file has no search block (#758).
+
+## [0.3.0-preview.167] — 2026-12-10 (prerelease)
+
+Changes since `v0.3.0-preview.166`: video in calls, a project's Docs tab,
+bulk invites, and 25 more changes listed below.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `5e728ab7d`.
+Upgrading runs one database upgrade, `0.3.0-preview.162`. On a 166 database it
+runs after `0.3.0-preview.163`. The schema head stays `0.3.0-preview.163`.
+
+### Before you upgrade
+
+- A project's Docs tab and a task's linked docs are now **on by default**. To keep them off, set `DEFT_PROJECT_DOCS_ENABLED` to `false` (or `0`) before upgrading. Other values such as `off` or `no` do not turn them off (#832).
+- Custom AI provider and embedding base URLs now use only the workspace's own API key for that provider; install-level environment API keys apply to standard provider addresses only. Self-hosted workspaces routing through a custom proxy or gateway that requires an API key should add that key in Settings → AI → Providers (#800).
+- Calls can connect through a relay (TURN) on strict office networks when `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_KEY_API_TOKEN` are set. Without them, calls connect as before (#782).
+- Video in calls needs the camera. The web app now sends `Permissions-Policy: camera=(self), microphone=(self), geolocation=()`. A reverse proxy that sets its own `Permissions-Policy` must allow `camera=(self)` for video to work (#791).
+- `POST /api/webhooks/github` now refuses request bodies over 1 MB, and calendar (ICS) feed requests are now rate-limited (#829).
+
+### Chat and calls
+
+- Add video to calls for 2 to 4 people, show Connecting… and Can't connect, and put Leave on the laptop call bar (#791).
+- Keep a half-written message for each channel and thread (#783).
+- Show pictures in thread replies (#777).
+- Open a thread in another space from an in-app link, such as an Inbox reply notice (#772).
+- Show no 0 in a channel's member count while it loads (#780).
+- On a phone, move the Chat/Docs switch into the More menu (#834).
+- Show document mentions as references in plain-markdown chat (#827).
+
+### Push
+
+- Add a per-person switch for message text in alerts (#784).
+- Send no phone alert for a message already read on a computer (#781).
+
+### Docs and Drive
+
+- Add a project's Docs tab and a task's linked docs (upgrade `0.3.0-preview.162`, #711).
+- Label a spreadsheet "Sheet" with the sheet icon in Drive Home (#830).
+
+### People and AI employees
+
+- Add bulk invite with a seat check and a confirm step (#775).
+- Let an AI employee be set to post messages only (#824), and fix the access page's Settings button and padding (#836).
+- Ignore replaced directory and detail answers on the Members page (#826).
+
+### Apps
+
+- Let Defty link a task it creates to an App record in the same approval (#761).
+- Keep the person on rejected and interrupted personal bulk imports (#825).
+- Give a guest who asks for an App or App record by id the not-found answer (#764).
+
+### Security and access
+
+- Cache the derived encryption key and validate ciphertext segments (#796).
+- Apply skill text rules on save and when building prompts (#803).
+- Filter inline styles and scope new-tab attributes in the HTML sanitizer (#805).
+- Let authors write space pages that have no space (#828).
+
+### Tests and CI
+
+- Run Playwright jobs on Ubuntu 24.04 (#831), and wait for focus after ArrowDown in the controls test (#838).
+
+## [0.3.0-preview.166] — 2026-12-10 (prerelease)
+
+Changes since `v0.3.0-preview.165`: files in drives, document import and export,
+Drive Home, and 35 more changes listed below.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `f2e413fcd`.
+Upgrading runs two database upgrades, `0.3.0-preview.160` and
+`0.3.0-preview.163`. The schema head is `0.3.0-preview.163`.
+
+### Before you upgrade
+
+- Sheets, files in drives and document import and export are now **on by default**. To keep any of them off, set `DEFT_SHEETS_ENABLED`, `DEFT_DRIVE_FILES_ENABLED` or `DEFT_DOCS_IMPORT_EXPORT_ENABLED` to `false` (or `0`) before upgrading. Other values such as `off` or `no` do not turn them off (#822).
+- With files in drives on, the drive trash purge runs, so drive files already past their trash period are removed (#822).
+- Live editing for documents and spreadsheets now connects at `/api/collab`. A reverse proxy that sends `/api/*` to the API needs no change, and `/collab` still works (#820).
+
+### Drive and Docs
+
+- Add files in drives: upload, previews and versions (upgrade `0.3.0-preview.160`, #708).
+- Add Drive Home with Favourites, Recent (including files) and Shared with me (upgrade `0.3.0-preview.163`, #710).
+- Add document import (Word, Markdown, HTML and Notion) and export (Word, Markdown, and PDF through print) (#707).
+
+### Chat
+
+- Give long messages a clear limit of 10,000 characters (#792).
+- Notify earlier repliers in a thread when someone replies (#767).
+- Show a lock on private channels and remove huddle buttons that did nothing (#771).
+- Show plain text if message formatting fails (#798).
+
+### Tasks
+
+- Show a task's due date as the same calendar date for everyone, on screen, in the table and in the calendar (#749).
+- Move a monthly task due on the 31st to the last day of shorter months (#741).
+- Require the task's creator, the project lead, or an owner or admin to change who sees a task (#747).
+- Filter `create_task` project clarifications by room audience (#733).
+
+### Apps
+
+- Run a person's own bulk import as that person, approved only in Deft; MCP approvals need the action's scope (#727).
+- Settle a bulk create that fails on the web as failed, and never offer it again (#735).
+- Keep a person who has left in the record fields that name them, and let App updates succeed on such records (#754, #736).
+- Show a readable summary in App import approval, and note a waiting approval on the home page (#753).
+- Require `read:modules` for MCP App reads by an agent employee key (#752).
+- Let assistants connected by sign-in link read workspace Apps by default (#757).
+
+### Security and access
+
+- Check page visibility before agent wiki updates and links (#815).
+- Make a space page follow its space's membership, for its author too, and apply the same rule in mentions, `wiki_update` and MCP `memory_update` (#734, #743, #739).
+- Make workspace rules admin-only, require approval for note-to-wiki, and show Inbox mentions as plain text (#713).
+- Require https OAuth redirect URIs, or http on loopback, and give OAuth registration and token requests separate rate limits (#730, #740).
+- Add request size limits on webhook, upload and clip routes (#745).
+
+### Fixes
+
+- Keep idle API and web connections open longer than the proxy's (#762).
+- Apply the person's theme from the first paint (#720).
+- Show not-found and retryable error states on `/knowledge?slug=` (#738).
+- Skip reversed decisions during the daily wiki-lint decay (#732).
+- Create onboarding state idempotently (#797).
+- Fix the status emoji field, phone menu spacing and the Browser notifications card's control sizes (#799, #723).
+- Update the tutorial version stamp and the tutorials' description of the default MCP access level (#819).
+- Wait for database lock state in the MCP document tool concurrency test (#816), and update the bulk import tests for web-only personal approval and settled web failures (#821).
+
+## [0.3.0-preview.165] — 2026-12-10 (prerelease)
+
+Changes since `v0.3.0-preview.164`: Drive, documents and spreadsheets.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `9539e85aa`.
+Upgrading runs five database upgrades, `0.3.0-preview.155` through
+`0.3.0-preview.159`, and moves existing notes into documents. The schema head
+is `0.3.0-preview.159`.
+
+The release image now includes the web app install option (#728).
+
+### Docs
+
+- Add Drive with folders, documents, live editing and a Docs tab in chat; documents replace Notes (#638, #639, #640).
+- Move existing notes, folders and chat canvases into drives and documents, with their history, shares and favorites. The move records each source so it can resume, leaves the old notes and canvases in place, and updates references to the new documents. Unsafe content and unavailable images are reported; large notes are split into a document and sub-pages (#640).
+- Add meeting notes, templates and assistant tools for reading and editing documents (#641).
+- Let each person choose how an agent's document edits land: directly, as suggestions, or as suggestions while someone else has the document open. Connect documents to chat and tasks (#668).
+- Add comments, mentions, suggestions, version history and a changes view, sharing and access requests, and live task views inside documents (#638–#672).
+- Set `DEFT_DOCUMENTS_LIVE=off` to put the document editor in read-only mode with the emergency switch (#638–#672).
+
+### Sheets
+
+- Add spreadsheets in Drive with live editing, a grid, a formula bar, formulas, sorting and clipboard support (#702, #703, #704).
+- Add cell and range comments, version history with compare and restore, search, and CSV import and export (#705, #706).
+- Add assistant and MCP spreadsheet tools, including suggested edits and Undo (#706).
+- Sheets is **off by default**, behind `DEFT_SHEETS_ENABLED`; upgrading does not turn it on (#702–#706).
+
 ## [0.3.0-preview.164] — 2026-12-08 (prerelease)
 
 Changes since `v0.3.0-preview.163`: 25 merged fixes and improvements listed below.

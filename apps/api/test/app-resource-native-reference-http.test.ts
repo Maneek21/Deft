@@ -138,9 +138,11 @@ test('native App reference resolves exact owner body and host href without widen
     await h.db.update(h.schema.orgMembers).set({role:'admin'}).where(h.and(h.eq(h.schema.orgMembers.org_id,h.org_id),h.eq(h.schema.orgMembers.user_id,h.operator_user_id)));
     assert.equal((await h.call(path, `Bearer ${h.operator.accessToken}`)).status,404);
     const agentId=randomUUID();
-    await h.db.insert(h.schema.users).values({id:agentId,name:'Synthetic agent',email:`${agentId}@example.test`,kind:'agent',is_agent:true});
+    await h.db.insert(h.schema.users).values({id:agentId,name:'Synthetic agent',email:`${agentId}@example.test`});
     await h.db.insert(h.schema.orgMembers).values({org_id:h.org_id,user_id:agentId,role:'member',is_active:true});
+    // Agent accounts can't sign in: the agent holds a session from before its account became an agent's.
     const agentToken=await h.token(agentId);
+    await h.db.update(h.schema.users).set({kind:'agent',is_agent:true}).where(h.eq(h.schema.users.id,agentId));
     assert.equal((await h.call(path,`Bearer ${agentToken.accessToken}`)).status,403);
     assert.equal((await h.call(path+'?actor=other')).status, 400);
     assert.equal((await h.call(path+'?ref=x&ref=y')).status, 400);
