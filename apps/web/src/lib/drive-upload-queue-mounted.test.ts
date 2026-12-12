@@ -166,7 +166,7 @@ function Harness() {
   const chat = useFileUpload();
   const file = () => new File(['notes'], 'venue-plan.txt', { type: 'text/plain' });
   window.__drive = () => drive.add([file()], { driveId: 'd1', folderId: null });
-  window.__chat = () => chat.uploadFile(file());
+  window.__chat = () => chat.uploadFiles([file()]);
   return createElement(Fragment, null,
     createElement(DriveUploadList, { items: drive.items, onCancel: drive.cancel, onDismiss: drive.dismissFinished }),
     createElement('div', { id: 'chat' }, createElement(UploadProgress, { progress: chat.progress, uploading: chat.uploading, error: chat.error, onDismissError: () => chat.setError(null) })));

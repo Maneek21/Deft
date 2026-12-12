@@ -1,7 +1,7 @@
 /**
  * Who hears that a hosted workspace's file storage is full (169 L-115): its
  * owners and admins, once an hour however many uploads are refused. Members,
- * guests and people who left hear nothing from the notice; the person
+ * guests, agents and people who left hear nothing from the notice; the person
  * uploading sees the refusal itself (workspace-limits.test.ts has the rule,
  * drive-upload-queue-mounted.test.ts what the page shows).
  *
@@ -9,6 +9,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
@@ -20,7 +21,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
 const org = randomUUID();
-const people = { owner: randomUUID(), admin: randomUUID(), member: randomUUID(), guest: randomUUID(), formerAdmin: randomUUID() };
+const people = { owner: randomUUID(), admin: randomUUID(), member: randomUUID(), guest: randomUUID(), formerAdmin: randomUUID(), adminAgent: randomUUID() };
 let client: pg.Client | undefined;
 
 const NOTICE = `metadata->>'kind' = 'workspace_limit' AND metadata->>'limit' = 'storage'`;
@@ -31,9 +32,10 @@ before(async () => {
   await client.connect();
   await client.query('INSERT INTO orgs (id, name, slug) VALUES ($1, $2, $3)', [org, 'Full Storage', `full-storage-${org}`]);
   for (const [who, id] of Object.entries(people)) {
-    await client.query(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, $3, 'human', false)`, [id, `${who}-${id}@storage.test`, who]);
+    await client.query(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, $3, $4, $5)`,
+      [id, `${who}-${id}@storage.test`, who, who === 'adminAgent' ? 'agent' : 'human', who === 'adminAgent']);
     await client.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)`,
-      [org, id, who === 'formerAdmin' ? 'admin' : who, who !== 'formerAdmin']);
+      [org, id, who === 'formerAdmin' || who === 'adminAgent' ? 'admin' : who, who !== 'formerAdmin']);
   }
 });
 
@@ -53,7 +55,7 @@ after(async () => {
   await closeDb();
 });
 
-test('full file storage: owners and admins get one notice for several refused uploads; members, guests and former admins get none', { skip: !url && 'needs DEFT_TEST_DATABASE_URL' }, async () => {
+test('full file storage: owners and admins get one notice for several refused uploads; members, guests, agents and former admins get none', { skip: !url && 'needs DEFT_TEST_DATABASE_URL' }, async () => {
   let noticed: Promise<void> = Promise.resolve();
   setWorkspaceLimitNotifier((kind, notice) => (noticed = noticeWorkspaceAdmins(kind, notice)));
   _setWorkspaceLimitsForTest(DEFAULT_WORKSPACE_LIMITS);
@@ -70,4 +72,9 @@ test('full file storage: owners and admins get one notice for several refused up
     assert.equal(row.title, 'File storage is full');
     assert.match(row.body, /^This workspace's file storage [(]10 GB[)] is full, so new files are refused[.]/);
   }
+});
+
+test('the server sends that notice: it is hooked up when the server starts', () => {
+  const server = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  assert.match(server, /^setWorkspaceLimitNotifier[(]noticeWorkspaceAdmins[)];$/m);
 });
