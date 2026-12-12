@@ -159,7 +159,7 @@ test('published ports: a new install answers on this machine only; an older .env
   assert.deepEqual(publishedPorts(template, { DEFT_APP_BIND_HOST: '' }).slice(0, 2), ['every address:3000', 'every address:3001']);
 });
 
-for (const guide of ['docs/self-hosting.md']) {
+for (const guide of ['docs/self-hosting.md', 'docs/self-hosting-vps-domain-https.md']) {
   test(`port upgrade examples in ${guide} bind each port to loopback once`, { skip: !hasCompose && !process.env.CI }, () => {
     const text = readFileSync(guide, 'utf8').replaceAll('\r\n', '\n');
     const examples = [...text.matchAll(/^```bash\n([\s\S]*?)^```/gm)]

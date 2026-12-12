@@ -69,11 +69,19 @@ DEFT_BIND_HOST=127.0.0.1
 `DEFT_BIND_HOST=127.0.0.1` does the same for the database port. Only the reverse
 proxy should be public.
 
-`DEFT_APP_BIND_HOST` needs a `docker-compose.yml` from a release after
-`0.3.0-preview.168`; an older file ignores it and leaves ports 3000 and 3001 open
-on every address. With an older file, use `DEFT_WEB_PORT=127.0.0.1:3000` and
-`DEFT_API_PORT=127.0.0.1:3001` instead. After an upgrade, add the
-`DEFT_APP_BIND_HOST` line to your existing `.env` yourself. See
+A `docker-compose.yml` from `0.3.0-preview.168` or earlier ignores
+`DEFT_APP_BIND_HOST`. With that file, replace the three web and API port settings
+above with these lines to keep the ports local.
+
+```bash
+DEFT_APP_BIND_HOST=
+DEFT_WEB_PORT=127.0.0.1:3000
+DEFT_API_PORT=127.0.0.1:3001
+```
+
+You can keep these lines after upgrading. To switch to the first example, remove
+`127.0.0.1:` from both ports when you set `DEFT_APP_BIND_HOST=127.0.0.1`.
+Keep your existing port numbers. Compose rejects a port with two addresses. See
 [Who can reach the web and API ports](self-hosting.md#who-can-reach-the-web-and-api-ports).
 
 ## 3. Reverse Proxy
