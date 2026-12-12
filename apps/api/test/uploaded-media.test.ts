@@ -34,14 +34,32 @@ test('clips and emoji are kept inside the folder every other file is kept in', (
   assert.equal(emojiFiles.previousDir, resolve('..', '..', 'uploads', 'emoji'));
 });
 
-test('only lib/uploads-root.ts takes a path from the folder the API runs in', async () => {
+/** True when the code takes the folder the process runs in, or names the uploads folder in a path. Comment lines don't count. */
+function buildsUploadsPath(source: string): boolean {
+  return source.split('\n').some((line) => !/^\s*(\/\/|\/\*|\*)/.test(line)
+    && /\bcwd\(\)|\benv\.PWD\b|['"`/\\]uploads(['"`]|[/\\](clips|emoji|app-attachments))/.test(line));
+}
+
+test('the scan sees each way to build the path, also after a route that ends in /*', () => {
+  const route = "app.use('/api/x/*', limiter);\n";
+  for (const code of [
+    "const dir = join(process.cwd(), 'data');",
+    "const dir = join(cwd(), 'data');",
+    "const dir = `${process.env.PWD}/data`;",
+    "const dir = './uploads/clips';",
+    "const dir = resolve(import.meta.dirname, '../../../uploads');",
+    "const dir = resolve('.', 'uploads');",
+  ]) assert.equal(buildsUploadsPath(`${route}${code}\n/* later */`), true, code);
+  for (const code of [route, "import { uploadsRoot } from './uploads-root.js';", ' * files in process.cwd()/uploads', "// join(process.cwd(), 'uploads')"])
+    assert.equal(buildsUploadsPath(code), false, code);
+});
+
+test('only lib/uploads-root.ts builds the path of the uploads folder', async () => {
   const src = fileURLToPath(new URL('../src/', import.meta.url));
   const builders: string[] = [];
   for (const name of await readdir(src, { recursive: true })) {
     if (!name.endsWith('.ts') || name.endsWith('.test.ts')) continue;
-    // Without comments: any other use would be a second way to build an uploads path.
-    const code = (await readFile(join(src, name), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-    if (/process\.cwd\(|resolve\(\s*['"`]uploads/.test(code)) builders.push(name.replaceAll('\\', '/'));
+    if (buildsUploadsPath(await readFile(join(src, name), 'utf8'))) builders.push(name.replaceAll('\\', '/'));
   }
   assert.deepEqual(builders, ['lib/uploads-root.ts']);
 });
