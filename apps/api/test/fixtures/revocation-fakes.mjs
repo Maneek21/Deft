@@ -23,6 +23,8 @@ export const socketAllowedWebOrigins = () => [];
 export const socketOriginAllowed = () => true;
 export const requireOrgAdminOrOwner = async () => ({ role: 'owner' });
 export const requireSpaceMembership = async () => true;
+export const canSelfJoinPublicSpaces = async () => true;
+export const peopleViewer = async () => ({}), personVisibleSql = () => 0;
 export const lockMembership = async () => ({
   account: {}, membership: { id: 'member', role: 'member', is_active: true },
 });
@@ -58,8 +60,7 @@ export {
   unexpected as requireActiveOrgMembership, unexpected as getActiveOrgMembership,
   unexpected as canSeePerson, unexpected as visiblePersonIds, unexpected as taskAliasColumns,
   unexpected as PAUSED_ERROR, unexpected as roomReadMarker, unexpected as canReadSpace,
-  unexpected as canSelfJoinPublicSpaces, unexpected as DEFTY_EMAIL, unexpected as peopleViewer,
-  unexpected as personVisibleSql, unexpected as withoutHiddenEmails, unexpected as emailFor,
+  unexpected as DEFTY_EMAIL, unexpected as withoutHiddenEmails, unexpected as emailFor,
   unexpected as parseSharedCursor, unexpected as spaceDocuments, unexpected as OrgMembershipError,
   unexpected as markChatMentionsSeen, unexpected as env, unexpected as visibleLiveMemberForOrg,
   unexpected as buySeatsUrlFor, unexpected as getSeatStatus, unexpected as reserveSeat,

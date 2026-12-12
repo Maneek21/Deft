@@ -5,7 +5,7 @@ import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
-import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO, removedSpaceGrant } from '../socket.js';
+import { beginSpaceMemberAddition, emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO, removedSpaceGrant } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
@@ -434,16 +434,18 @@ spaceRoutes.post('/:id/join', async (c) => {
       if (existing) return { space, inserted: [] };
       const [locked] = await tx.select({ id: spaces.id }).from(spaces).where(joinableSpace).limit(1).for('update');
       if (!locked) return null;
+      const recordAddition = beginSpaceMemberAddition(user.org_id, user.id, space.id);
       const inserted = await tx.insert(spaceMembers)
         .values({ space_id: space.id, user_id: user.id })
         .onConflictDoNothing()
         .returning({ id: spaceMembers.id });
-      return { space, inserted };
+      return { space, inserted, recordAddition };
     });
     if (!result) return c.json(NOT_A_MEMBER, 403);
     const { space, inserted } = result;
 
-    if (inserted.length > 0) {
+    if (inserted[0]) {
+      result.recordAddition?.(inserted[0].id);
       const io = getIO();
       if (io) {
         io.to([`space:${space.id}`, `org-user:${user.org_id}:${user.id}`])
@@ -648,12 +650,14 @@ spaceRoutes.post('/:id/members', async (c) => {
       return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     }
 
+    const recordAddition = beginSpaceMemberAddition(user.org_id, user_id, spaceId);
     const [member] = await db.insert(spaceMembers).values({
       space_id: spaceId,
       user_id,
     }).returning();
 
     // W2-LIFE-003: the added person's open screens show the room at once.
+    if (member) recordAddition(member.id);
     emitSpaceMemberAdded(user.org_id, user_id, spaceId);
 
     return c.json(member, 201);

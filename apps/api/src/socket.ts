@@ -119,10 +119,26 @@ function renewed(socket: Socket | undefined, room: string, removed?: SpaceGrant)
   return !!(removed?.membershipId && grant && grant.lookup > removed.lookup && grant.membershipId !== removed.membershipId);
 }
 
-// Chat and call subscriptions leave independently. Either renewed grant
-// proves this tab must not receive an obsolete membership-loss notice.
+// A successful insert started after the removal snapshot proves membership
+// even before the tab rejoins. A delayed older insert must not hide a loss.
+// Record it only on commit, separately from chat and call subscriptions.
+export function beginSpaceMemberAddition(orgId: string, userId: string, spaceId: string) {
+  const lookup = ++spaceLookup;
+  return (membershipId: string) => {
+    const key = `membership:${spaceId}`;
+    for (const id of io?.sockets.adapter.rooms.get(`org-user:${orgId}:${userId}`) ?? []) {
+      const socket = io?.sockets.sockets.get(id);
+      const entries = socket && grants.get(socket);
+      if (entries && (entries.get(key)?.lookup ?? 0) < lookup) entries.set(key, { membershipId, lookup });
+    }
+  };
+}
+
+// A new membership protects pending verification and suppresses the obsolete
+// loss notice. Only a verified join can keep the corresponding room.
 function renewedMembership(socket: Socket, orgId: string, spaceId: string, removed?: SpaceGrant): boolean {
   if (!removed) return false;
+  if (renewed(socket, `membership:${spaceId}`, removed)) return true;
   if (renewed(socket, `space:${spaceId}`, removed)) return true;
   const call = huddle.getRoomBySpace(spaceId, orgId);
   return !!call && renewed(socket, `huddle:${call.id}`, removed);
@@ -200,9 +216,11 @@ function socketSessionId(socketId: string): string | undefined {
 /** Snapshot only. The caller still holds the membership lock and may roll back. */
 export function connectedSessionIds(orgId: string, userId: string): Set<string> {
   const ids = new Set<string>();
-  for (const socketId of io?.sockets.adapter.rooms.get(`org-user:${orgId}:${userId}`) ?? []) {
-    const sid = socketSessionId(socketId);
-    if (sid) ids.add(sid);
+  // Authenticated sockets still awaiting their second check have no data
+  // rooms yet. That check may already have read a now-revoked session.
+  for (const socket of io?.sockets.sockets.values() ?? []) {
+    const user = (socket as Socket & { user?: SocketUser }).user;
+    if (user?.org_id === orgId && user.id === userId && user.sid) ids.add(user.sid);
   }
   return ids;
 }
@@ -303,6 +321,10 @@ export function revokeRealtimeAccess(
 }
 
 export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope): Promise<number> {
+  // Removal routes call this synchronously when the transaction returns,
+  // before cleanup, loss notices or success responses. SQL can commit before
+  // that continuation runs. Local broadcasts can still be dispatched in that
+  // interval, and frames already queued on the transport cannot be recalled.
   // This must happen before the first await and before the room scan. A stale
   // async authorization either mutates before this scan (and is evicted) or
   // observes the new generation and rolls itself back.
@@ -388,7 +410,9 @@ export function emitSpaceAccessLost(orgId: string, userId: string, spaceId: stri
     const audience = `org-user:${orgId}:${userId}`;
     for (const id of io?.sockets.adapter.rooms.get(audience) ?? []) {
       const socket = io?.sockets.sockets.get(id);
-      if (socket && !renewedMembership(socket, orgId, spaceId, removed)) socket.emit('space:access_lost', { space_id: spaceId });
+      if (!socket || renewedMembership(socket, orgId, spaceId, removed)) continue;
+      grants.get(socket)?.delete(`membership:${spaceId}`);
+      socket.emit('space:access_lost', { space_id: spaceId });
     }
   } catch {
     // Membership already ended in the database; this notice is best effort.
