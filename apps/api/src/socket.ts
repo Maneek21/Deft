@@ -866,6 +866,9 @@ function validRoomId(value: unknown): value is string {
 /** More ordered requests than this waiting on one connection is not a page at work. */
 const MAX_WAITING_ORDERED_REQUESTS = 200;
 
+/** Lookups of one space join while access keeps changing, before the connection is ended. */
+const MAX_SPACE_ACCESS_LOOKUPS = 5;
+
 type SocketSetupDependencies = {
   verifyAccess?: typeof verifyWebAccess;
   requireMembership?: typeof requireActiveOrgMembership;
@@ -1094,8 +1097,15 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       joining.add(request);
       let access: Awaited<ReturnType<typeof getSpaceAccess>> | undefined;
       let authorizationGeneration: number;
+      let lookups = 0;
       do {
-        // Access changed somewhere during the lookup: look again.
+        // Access changed somewhere during the lookup: look again, a few times.
+        // After that, as with a failed lookup, the page connects and joins again.
+        if (lookups === MAX_SPACE_ACCESS_LOOKUPS) {
+          if (joining.delete(request)) socket.disconnect(true);
+          return;
+        }
+        lookups += 1;
         authorizationGeneration = captureRealtimeAccessGeneration();
         try {
           access = await getSpaceAccess(spaceId, user);
