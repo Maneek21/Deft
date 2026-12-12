@@ -1,7 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createPrivateKey, randomUUID, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import bcrypt from 'bcryptjs';
 import { agentEmployees, onboardingState, orgMembers, orgs, spaceMembers, spaces, users } from '@deft/db/schema';
+import { seatStatements } from '@deft/db/seat-statements';
 import { userTwoStep } from '@deft/db/two-step';
 import { closeDb, db } from '../../src/lib/db.js';
 import { encrypt } from '../../src/lib/encryption.js';
@@ -14,6 +17,7 @@ import { safeTestDatabaseUrl } from './safe-test-database.js';
 // Seeds made-up workspaces for the evidence run. EVIDENCE_SEED=workspaces:
 // one with no AI key, and one with an agent and no projects.
 // EVIDENCE_SEED=seats: a fresh workspace whose owner signs in with two steps.
+// EVIDENCE_SEED=resumed: the same, with a stored seat limit that expired three days ago.
 // Every person and key here is invented. Disposable test database only.
 
 if (!safeTestDatabaseUrl()) throw new Error('Evidence fixtures require an explicitly disposable test database');
@@ -41,12 +45,28 @@ async function workspace(name: string, people: Array<{ name: string; role: 'owne
   return { orgId, spaceId, password, owner: members[0]!, deftyDmId: await ensureDeftyDm(orgId, members[0]!.id) };
 }
 
+/** A limit accepted ten days ago, valid for seven, signed with the published test key. */
+async function storeExpiredSeatLimit(workspaceKey: string, seats: number) {
+  const vectors = JSON.parse(readFileSync(resolve(import.meta.dirname, 'seat-statement-v1.json'), 'utf8')) as { keys: { signing: { private_key: string } } };
+  const key = createPrivateKey({
+    key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(vectors.keys.signing.private_key, 'base64url')]),
+    format: 'der', type: 'pkcs8',
+  });
+  const issued = Math.floor(Date.now() / 1000) - 10 * 86_400;
+  const expires = issued + 7 * 86_400;
+  const payload = `{"cell_id":"${workspaceKey}","seats":${seats},"version":1,"issued_at":${issued},"expires_at":${expires}}`;
+  const input = `deft-seat-v1.${Buffer.from(payload, 'ascii').toString('base64url')}`;
+  await db.insert(seatStatements).values({ cell_id: workspaceKey, token: `${input}.${sign(null, Buffer.from(input, 'ascii'), key).toString('base64url')}`,
+    seats, version: 1, issued_at: issued, expires_at: expires, highest_version: 1 });
+}
+
 try {
   let fixture: unknown;
-  if (process.env.EVIDENCE_SEED === 'seats') {
+  if (process.env.EVIDENCE_SEED === 'seats' || process.env.EVIDENCE_SEED === 'resumed') {
     const studio = await workspace('Northstar Studio', [{ name: 'Clara Sato', role: 'owner' }, { name: 'Ben Patel', role: 'member' }]);
     const totpSecret = generateTwoStepSecret();
     await db.insert(userTwoStep).values({ user_id: studio.owner.id, secret_encrypted: encrypt(totpSecret), confirmed_at: new Date(Date.now() - 120_000), last_used_step: 0, failed_attempts: 0 });
+    if (process.env.EVIDENCE_SEED === 'resumed') await storeExpiredSeatLimit(process.env.EVIDENCE_WORKSPACE_ID!, 5);
     fixture = { ...studio, totpSecret, seats: 5, seatsInUse: 2 };
   } else {
     const keyless = await workspace('Beacon Labs', [{ name: 'Kai Moreno', role: 'owner' }]);

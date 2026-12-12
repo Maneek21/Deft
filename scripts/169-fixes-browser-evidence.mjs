@@ -3,9 +3,12 @@
 //   A  an AI key is checked when it is saved, and named when it is refused;
 //   B  an agent or Defty proposing a task in a workspace with no project is
 //      told so at once, and nothing waits for approval;
-//   C  the People page of a workspace that has just started shows its seats.
+//   C  the People page of a workspace that has just started shows its seats;
+//   D  so does the page of one that comes back with an expired seat limit, and
+//      an invite gets its own try after a look that found no answer.
 // Run once per part: `node scripts/169-fixes-browser-evidence.mjs workspaces`
-// (A and B) and `... seats` (C, with the API started in the other mode).
+// (A and B), `... seats` (C, with the API started in the other mode) and
+// `... resumed` (D, the same with an expired limit already stored).
 // Videos are desktop, light; stills add desktop dark and phone light and dark.
 // Every picture is taken only after what it shows has been checked. The
 // process exits non-zero if a check fails.
@@ -350,8 +353,8 @@ async function workspacesPart() {
   });
 }
 
-async function seatsPart() {
-  // The seat service is not there while the API starts; this run starts it later.
+/** Stands in for the service that says how many seats a workspace has. Not there while the API starts. */
+async function seatServiceFor() {
   const apiLog = await readFile(process.env.EVIDENCE_API_LOG, 'utf8');
   check('The first read of the seats, at start, found no answer', apiLog.includes('Seat statement not refreshed'));
   const vectors = JSON.parse(await readFile('apps/api/test/fixtures/seat-statement-v1.json', 'utf8'));
@@ -359,54 +362,114 @@ async function seatsPart() {
     key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(vectors.keys.signing.private_key, 'base64url')]),
     format: 'der', type: 'pkcs8',
   });
-  let reads = 0;
-  const seatService = https.createServer({ cert: await readFile(process.env.SEAT_CERT_FILE), key: await readFile(process.env.SEAT_KEY_FILE) }, (_request, response) => {
-    reads += 1;
+  const service = { reads: 0, validSeconds: 3600 };
+  const server = https.createServer({ cert: await readFile(process.env.SEAT_CERT_FILE), key: await readFile(process.env.SEAT_KEY_FILE) }, (_request, response) => {
+    service.reads += 1;
     const issued = Math.floor(Date.now() / 1000) - 10;
-    const payload = JSON.stringify({ cell_id: process.env.EVIDENCE_WORKSPACE_ID, seats: fixture.seats, version: 1, issued_at: issued, expires_at: issued + 3600 });
+    const payload = JSON.stringify({ cell_id: process.env.EVIDENCE_WORKSPACE_ID, seats: fixture.seats, version: 1, issued_at: issued, expires_at: issued + 10 + service.validSeconds });
     const input = `deft-seat-v1.${Buffer.from(payload, 'ascii').toString('base64url')}`;
-    response.writeHead(200, { 'content-type': 'text/plain' });
+    response.writeHead(200, { 'content-type': 'text/plain', connection: 'close' });
     response.end(`${input}.${sign(null, Buffer.from(input, 'ascii'), signingKey).toString('base64url')}`);
   });
-  const seatsShow = async (page, where, inUse) => {
-    const line = `${inUse} of ${fixture.seats} paid seats in use`;
-    await page.goto(`${base}/settings/members`, { waitUntil: 'domcontentloaded' });
-    await page.getByText(/seats in use/).first().waitFor();
-    const text = await page.getByText(/seats in use/).first().innerText();
-    check(`${where}: the page says "${line}"`, text.includes(line), text);
-    check(`${where}: it does not say adding people is paused`, !/paused/i.test(await pageText(page)));
-  };
+  service.start = () => new Promise((resolve) => server.listen(4019, '127.0.0.1', resolve));
+  service.stop = () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
+  return service;
+}
+/** Open the People page and read its line about seats. */
+async function seatsLine(page) {
+  await page.goto(`${base}/settings/members`, { waitUntil: 'domcontentloaded' });
+  await page.getByText(/seats in use/).first().waitFor();
+  return page.getByText(/seats in use/).first().innerText();
+}
+async function seatsShow(page, where, inUse) {
+  const line = `${inUse} of ${fixture.seats} paid seats in use`;
+  const text = await seatsLine(page);
+  check(`${where}: the page says "${line}"`, text.includes(line), text);
+  check(`${where}: it does not say adding people is paused`, !/paused/i.test(await pageText(page)));
+}
+async function inviteByLink(page, email) {
+  await page.getByRole('button', { name: 'Invite teammate' }).click();
+  await page.getByPlaceholder('name@company.com').fill(email);
+  await page.getByRole('button', { name: 'Generate' }).click();
+  await page.getByText(`Invite link for ${email}`).waitFor();
+}
+async function seatStills(storageState, inUse, prefix) {
+  for (const [name, viewport, theme] of STILLS) {
+    await journey(`still-${prefix}-${name}`, { video: false, viewport, theme, storageState }, async (page) => {
+      await seatsShow(page, name, inUse);
+      await page.getByText(/seats in use/).first().scrollIntoViewIfNeeded();
+      if (viewport === PHONE) await noSidewaysScroll(page, name);
+      await shot(page, `${prefix}-${name}`);
+    });
+  }
+}
+
+async function seatsPart() {
+  const seatService = await seatServiceFor();
   try {
     const storageState = await journey('5-seats-on-first-look', {}, async (page) => {
       await caption(page, `${fixture.owner.name} opens a workspace that has just started`);
       await signIn(page, fixture.owner, fixture.password, fixture.totpSecret);
-      await new Promise((resolve) => seatService.listen(4019, '127.0.0.1', resolve));
-      check('Nothing has asked for the seats yet', reads === 0, String(reads));
+      await seatService.start();
+      check('Nothing has asked for the seats yet', seatService.reads === 0, String(seatService.reads));
       await caption(page, 'It does not know its number of seats yet. The People page asks at that moment');
       await seatsShow(page, 'First look', fixture.seatsInUse);
-      check('The seats were asked for once, by this look', reads === 1, String(reads));
+      check('The seats were asked for once, by this look', seatService.reads === 1, String(seatService.reads));
       await caption(page, `The first look already shows it: ${fixture.seatsInUse} of ${fixture.seats} seats in use`);
       await shot(page, 'people-seats-desktop-light');
       await caption(page, 'Adding people works straight away');
-      await page.getByRole('button', { name: 'Invite teammate' }).click();
-      await page.getByPlaceholder('name@company.com').fill('ines@example.test');
-      await page.getByRole('button', { name: 'Generate' }).click();
-      await page.getByText('Invite link for ines@example.test').waitFor();
+      await inviteByLink(page, 'ines@example.test');
       check('An invite is created', true);
       await shot(page, 'people-invite-desktop-light');
       return page.context().storageState();
     });
-    for (const [name, viewport, theme] of STILLS) {
-      await journey(`still-seats-${name}`, { video: false, viewport, theme, storageState }, async (page) => {
-        // The open invite from the video holds a seat.
-        await seatsShow(page, name, fixture.seatsInUse + 1);
-        await page.getByText(/seats in use/).first().scrollIntoViewIfNeeded();
-        if (viewport === PHONE) await noSidewaysScroll(page, name);
-        await shot(page, `people-seats-${name}`);
-      });
-    }
+    // The open invite from the video holds a seat.
+    await seatStills(storageState, fixture.seatsInUse + 1, 'people-seats');
   } finally {
-    seatService.close();
+    await seatService.stop();
+  }
+}
+
+async function resumedPart() {
+  const seatService = await seatServiceFor();
+  // This answer lasts only a few seconds, so that the limit expires again during the video.
+  seatService.validSeconds = 14;
+  try {
+    const storageState = await journey('6-seats-after-a-long-stop', {}, async (page) => {
+      await caption(page, `${fixture.owner.name} opens a workspace that was stopped for ten days`);
+      await signIn(page, fixture.owner, fixture.password, fixture.totpSecret);
+      await caption(page, 'The seat limit it kept has expired. The People page asks for a new one');
+      await seatService.start();
+      check('Nothing has asked for the seats yet', seatService.reads === 0, String(seatService.reads));
+      await seatsShow(page, 'First look', fixture.seatsInUse);
+      const answeredAt = Date.now();
+      check('The seats were asked for once, by this look', seatService.reads === 1, String(seatService.reads));
+      await shot(page, 'resumed-people-desktop-light');
+      await seatService.stop();
+      await caption(page, 'Next: the limit expires again, and no new one can be had for a moment');
+      await page.waitForTimeout(Math.max(0, answeredAt + 17_000 - Date.now()));
+      const paused = await seatsLine(page);
+      const lookedAt = Date.now();
+      check('With no answer, the page says adding people is paused, and why',
+        paused.includes('Adding people is paused because the seat limit has expired and could not be renewed'), paused);
+      await shot(page, 'resumed-no-answer-desktop-light');
+      seatService.validSeconds = 3600;
+      await seatService.start();
+      const readsBefore = seatService.reads;
+      await inviteByLink(page, 'omar@example.test');
+      const seconds = (Date.now() - lookedAt) / 1000;
+      check('An invite sent right after that look is created', true);
+      check('It was sent within ten seconds of the look', seconds < 10, `${seconds} s`);
+      check('The invite asked for the seats itself, once', seatService.reads === readsBefore + 1, String(seatService.reads - readsBefore));
+      await caption(page, 'An invite sent right after asks again by itself, and is created');
+      await shot(page, 'resumed-invite-desktop-light');
+      await seatsShow(page, 'After the invite', fixture.seatsInUse + 1);
+      await caption(page, `${fixture.seatsInUse + 1} of ${fixture.seats} seats in use: the invite holds one`);
+      return page.context().storageState();
+    });
+    await seatStills(storageState, fixture.seatsInUse + 1, 'resumed-people');
+  } finally {
+    await seatService.stop();
   }
 }
 
@@ -414,7 +477,8 @@ let failed = null;
 try {
   if (part === 'workspaces') await workspacesPart();
   else if (part === 'seats') await seatsPart();
-  else throw new Error('Say which part to run: workspaces or seats');
+  else if (part === 'resumed') await resumedPart();
+  else throw new Error('Say which part to run: workspaces, seats or resumed');
   check('No page error and no 5xx response', errors.length === 0, errors.join(' | '));
 } catch (error) {
   failed = error;

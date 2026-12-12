@@ -41,6 +41,7 @@ jobs:
       DEFT_WEB_URL: http://localhost:4010
       WORKSPACES_DB: postgres://postgres:postgres@localhost:5432/deft_169_workspaces_evidence_test
       SEATS_DB: postgres://postgres:postgres@localhost:5432/deft_169_seats_evidence_test
+      RESUMED_DB: postgres://postgres:postgres@localhost:5432/deft_169_resumed_evidence_test
       EVIDENCE_WORKSPACE_ID: workspace-169-evidence
     steps:
       - uses: actions/checkout@v7
@@ -71,7 +72,11 @@ jobs:
           DATABASE_URL="$SEATS_DB" DEFT_TEST_DATABASE_URL="$SEATS_DB" pnpm db:push-full
           DATABASE_URL="$SEATS_DB" DEFT_TEST_DATABASE_URL="$SEATS_DB" EVIDENCE_SEED=seats \
             EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/seats.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-169-fixes-evidence.ts
-      - name: A second tester's checks of the same three changes
+          docker exec "${{ job.services.postgres.id }}" createdb -U postgres deft_169_resumed_evidence_test
+          DATABASE_URL="$RESUMED_DB" DEFT_TEST_DATABASE_URL="$RESUMED_DB" pnpm db:push-full
+          DATABASE_URL="$RESUMED_DB" DEFT_TEST_DATABASE_URL="$RESUMED_DB" EVIDENCE_SEED=resumed \
+            EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/resumed.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-169-fixes-evidence.ts
+      - name: A second tester's checks of the same changes
         env:
           CHECKS_DB: postgres://postgres:postgres@localhost:5432/deft_169_checks_evidence_test
         run: |
@@ -80,7 +85,7 @@ jobs:
           export DATABASE_URL="$CHECKS_DB" DEFT_TEST_DATABASE_URL="$CHECKS_DB"
           pnpm db:push-full
           cd apps/api
-          for file in ai-key-check-edges seat-limit-edges-db task-create-no-project-edges-db task-create-no-project-db; do
+          for file in ai-key-check-edges seat-limit-edges-db seat-limit-db seat-statement-expiry-db task-create-no-project-edges-db task-create-no-project-db; do
             pnpm exec tsx --test --test-reporter=spec "test/$file.test.ts" 2>&1 | tee "$RUNNER_TEMP/$file.log"
             if grep -qE "^ℹ skipped [1-9]" "$RUNNER_TEMP/$file.log"; then echo "::error::$file skipped tests"; exit 1; fi
           done
@@ -107,35 +112,42 @@ jobs:
             sleep 1
           done
           EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/workspaces.json" node scripts/169-fixes-browser-evidence.mjs workspaces
-      - name: Seats on a workspace that has just started (PR 901)
+      - name: Seats on a workspace that has just started, and on one that was stopped for ten days (PRs 901 and 904)
         if: always()
         run: |
           set -euo pipefail
-          pkill -TERM -f "src/server.ts" || true
-          for attempt in $(seq 1 30); do
-            curl -fsS http://localhost:4011/health >/dev/null 2>&1 || break
-            sleep 1
-          done
           export SEAT_CERT_FILE="$RUNNER_TEMP/seat-cert.pem" SEAT_KEY_FILE="$RUNNER_TEMP/seat-key.pem"
           openssl req -x509 -newkey rsa:2048 -nodes -keyout "$SEAT_KEY_FILE" -out "$SEAT_CERT_FILE" -days 1 \
             -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" 2>/dev/null
           DEFT_SEAT_PUBLIC_KEYS="$(node -p "JSON.parse(require('node:fs').readFileSync('apps/api/test/fixtures/seat-statement-v1.json','utf8')).keys.signing.public_key")"
           export DEFT_SEAT_PUBLIC_KEYS
-          DATABASE_URL="$SEATS_DB" DEFT_TEST_DATABASE_URL="$SEATS_DB" \
-            DEFT_HOSTED=true DEFT_CELL_ID="$EVIDENCE_WORKSPACE_ID" \
-            DEFT_SEAT_STATEMENT_URL=https://127.0.0.1:4019/v1/seat-statement DEFT_SEAT_FETCH_TOKEN=ci-only-made-up-token \
-            NODE_EXTRA_CA_CERTS="$SEAT_CERT_FILE" \
-            pnpm --filter @deft/api exec tsx src/server.ts > "$EVIDENCE_DIR/api-seats.log" 2>&1 &
-          for attempt in $(seq 1 120); do
-            curl -fsS http://localhost:4011/health >/dev/null 2>&1 && break
-            sleep 1
+          failed=0
+          for part in seats resumed; do
+            pkill -TERM -f "src/server.ts" || true
+            for attempt in $(seq 1 30); do
+              curl -fsS http://localhost:4011/health >/dev/null 2>&1 || break
+              sleep 1
+            done
+            database="$SEATS_DB"
+            if [ "$part" = resumed ]; then database="$RESUMED_DB"; fi
+            DATABASE_URL="$database" DEFT_TEST_DATABASE_URL="$database" \
+              DEFT_HOSTED=true DEFT_CELL_ID="$EVIDENCE_WORKSPACE_ID" \
+              DEFT_SEAT_STATEMENT_URL=https://127.0.0.1:4019/v1/seat-statement DEFT_SEAT_FETCH_TOKEN=ci-only-made-up-token \
+              NODE_EXTRA_CA_CERTS="$SEAT_CERT_FILE" \
+              pnpm --filter @deft/api exec tsx src/server.ts > "$EVIDENCE_DIR/api-$part.log" 2>&1 &
+            for attempt in $(seq 1 120); do
+              curl -fsS http://localhost:4011/health >/dev/null 2>&1 && break
+              sleep 1
+            done
+            sleep 3
+            EVIDENCE_API_LOG="$EVIDENCE_DIR/api-$part.log" EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/$part.json" \
+              node scripts/169-fixes-browser-evidence.mjs "$part" || failed=1
           done
-          sleep 3
-          EVIDENCE_API_LOG="$EVIDENCE_DIR/api-seats.log" EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/seats.json" node scripts/169-fixes-browser-evidence.mjs seats
+          [ "$failed" -eq 0 ]
       - name: No log carries a key
         if: always()
         run: |
-          ! grep -nE "sk-made-up-key-for-this-run" "$EVIDENCE_DIR"/*.log
+          if grep -nE "sk-made-up-key-for-this-run" "$EVIDENCE_DIR"/*.log; then exit 1; fi
       - name: Each video is 30 to 60 seconds and under 10 MB
         if: always()
         run: |
@@ -153,7 +165,7 @@ jobs:
             awk -v s="$seconds" 'BEGIN { exit !(s >= 30 && s <= 62) }' || { echo "::error::$(basename "$video") is not 30 to 60 seconds long"; fail=1; }
             [ "$bytes" -lt 10485760 ] || { echo "::error::$(basename "$video") is 10 MB or more"; fail=1; }
           done
-          [ "$count" -eq 5 ] || { echo "::error::expected 5 videos, found $count"; fail=1; }
+          [ "$count" -eq 6 ] || { echo "::error::expected 6 videos, found $count"; fail=1; }
           [ "$fail" -eq 0 ]
       - name: Keep the pictures, videos and logs
         if: always()
