@@ -186,6 +186,23 @@ test('a reply notification written before the reply was named returns no reply t
   assert.equal(withoutUnverifiableReplyText({ title: 'bob mentioned you', body: 'text', metadata: null }).body, 'text');
 });
 
+test('a reply to a reply, from the web or an assistant, is stored under the thread\'s first message', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const root = await post(ids.alice, S.room, 'Where do we start?');
+  const reply = await post(ids.bob, S.room, 'With the plan', root);
+  const posted = {
+    web: await post(ids.alice, S.room, 'web reply to a reply', reply),
+    message_post: JSON.parse(toolText(await humanMessagePost({ space_id: S.room, parent_id: reply, content: 'posted reply to a reply' }, ctx(ids.bob)) as any)).id,
+    send_message: JSON.parse(toolText(await humanSendMessage({ thread_id: reply, content: 'sent reply to a reply' }, ctx(ids.bob)) as any)).id,
+  };
+  const { rows } = await client!.query('SELECT id, parent_id FROM messages WHERE id=ANY($1::text[])', [Object.values(posted)]);
+  for (const [path, id] of Object.entries(posted)) assert.equal(rows.find((row) => row.id === id)?.parent_id, root, path);
+  // People see them: the thread shows every reply.
+  const thread = await call(ids.alice, 'GET', `/api/messages/${root}/thread`);
+  assert.equal(thread.status, 200, thread.text);
+  for (const id of [reply, ...Object.values(posted)]) assert.ok(thread.text.includes(id), thread.text);
+});
+
 test('link previews are not stored or announced for a message deleted while they were fetched', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const sent: Array<[string, string]> = [];

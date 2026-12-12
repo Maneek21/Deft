@@ -48,6 +48,7 @@ import {
 import { emitTaskAgentProgress } from '../socket.js';
 import { executeSendMessage, executeTaskUpdate, verifyParentMessageMatches } from '../lib/mcp-tools/writes.js';
 import { employeeCanAccessSpace } from '../lib/mcp-tools/employee-space-access.js';
+import { threadRootId } from '../lib/thread-root.js';
 import { chargeEmployeeChatPostOncePerAttempt, checkEmployeeChatPost } from '../lib/employee-chat-post-guard.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeMessageAuthoritySql } from '../lib/agent-channel-authority.js';
 import { buildAgentChannelLifecyclePatch } from '../lib/agent-channel-lifecycle.js';
@@ -972,9 +973,13 @@ agentChannelRoutes.post('/reply', async (c) => {
   const payload = (event.payload ?? {}) as Record<string, unknown>;
   const isTopLevelDm = payload.is_dm === true && !payload.parent_id;
   const hasExplicitThreadId = Object.prototype.hasOwnProperty.call(parsed.data, 'thread_id');
-  const parentId = hasExplicitThreadId
+  const requestedParentId = hasExplicitThreadId
     ? (parsed.data.thread_id ?? null)
     : (isTopLevelDm ? null : (event.thread_id ?? event.source_id ?? null));
+  // A reply to a reply goes in that reply's thread, as everywhere in chat.
+  const parentId = requestedParentId
+    ? await threadRootId(requestedParentId, principal.org_id)
+    : null;
   const requestJson = {
     event_id: event.id,
     content: parsed.data.content,
@@ -1255,12 +1260,16 @@ agentChannelRoutes.post('/reply', async (c) => {
         .where(eq(messages.id, autonomousReplyEffectId))
         .limit(1);
       if (!message) return null;
+      // Asked for before replies were stored under their thread's first message.
+      const storedRootId = storedThreadId
+        ? await threadRootId(storedThreadId, principal.org_id)
+        : null;
       if (
         message.org_id !== principal.org_id
         || message.space_id !== event.space_id
         || message.user_id !== employeeIdentity.user_id
         || message.content !== storedContent
-        || message.parent_id !== storedThreadId
+        || (message.parent_id !== storedThreadId && message.parent_id !== storedRootId)
         || message.is_deleted
       ) {
         return { error: 'The durable chat reply does not match the original autonomous request' };

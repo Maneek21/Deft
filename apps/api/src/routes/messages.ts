@@ -1,6 +1,7 @@
 import { logId } from '../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
+import { threadRootId } from '../lib/thread-root.js';
 import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace } from '../lib/app-private-defty-message-guard.js';
 import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardError } from '../lib/native-chat-forward.js';
 import { z } from 'zod';
@@ -465,6 +466,7 @@ messageRoutes.post('/:spaceId', async (c) => {
       if (!parentMsg || parentMsg.space_id !== spaceId) {
         return c.json({ error: 'Parent message not found', code: 'NOT_FOUND' }, 404);
       }
+      parsed.data.parent_id = await threadRootId(parentMsg.id, user.org_id);
     }
 
     // Normalize plain @defty / @deft / @agent and plain agent-employee aliases

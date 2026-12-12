@@ -317,6 +317,36 @@ test('S1 baseline: a healthy Conservative employee replies through the Agent Cha
   assert.equal(await dailyCount('conservative'), before + 1, 'S1-a: the reply consumed one daily action slot');
 });
 
+// ─── A reply to a reply goes in that reply's thread, where people see it ───
+
+for (const [path, post] of [
+  ['message_post', (replyId: string, content: string) => mcpCall('autonomous', 'message_post', { space_id: publicSpaceId, parent_id: replyId, content })],
+  ['send_message', (replyId: string, content: string) => mcpCall('autonomous', 'send_message', { target: { thread_id: replyId }, content })],
+  ['the Agent Channel', async (replyId: string, content: string) => {
+    const { event } = await claimedMessageEvent('autonomous', { threadId: replyId });
+    return channelReply('autonomous', event, content);
+  }],
+] as const) {
+  test(`a reply to a reply through ${path} is stored under the thread's first message, and counts there for the reply limit`, async () => {
+    const [root] = await db.insert(messages).values({ org_id: orgId, space_id: publicSpaceId, user_id: ownerId, content: `s1 root ${randomUUID()}` }).returning();
+    const [reply] = await db.insert(messages).values({ org_id: orgId, space_id: publicSpaceId, user_id: peerId, content: `s1 reply ${randomUUID()}`, parent_id: root!.id }).returning();
+    // A reply hidden under a reply before this: its thread is found too.
+    const [hidden] = await db.insert(messages).values({ org_id: orgId, space_id: publicSpaceId, user_id: peerId, content: `s1 hidden ${randomUUID()}`, parent_id: reply!.id }).returning();
+    for (const target of [reply!.id, hidden!.id]) {
+      const content = `s1 reply to reply ${randomUUID()}`;
+      const res = await post(target, content);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const rows = await messagesWithContent(content);
+      assert.deepEqual(rows.map((row) => row.parent_id), [root!.id], JSON.stringify(res.body));
+    }
+    await seedStorm('autonomous', publicSpaceId, root!.id);
+    const refused = `s1 storm through a reply ${randomUUID()}`;
+    const res = await post(reply!.id, refused);
+    assert.match(JSON.stringify(res.body), /STORM_DETECTED/);
+    assert.equal((await messagesWithContent(refused)).length, 0);
+  });
+}
+
 // ─── S1-a: Agent Channel reply guard rails ────────────────────────────────
 
 for (const trust of TRUSTS) {

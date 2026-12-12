@@ -62,6 +62,7 @@ import { Context } from 'hono';
 import { currentActionReviewerSql } from '../agent-action-review-gate.js';
 import { resolveProjectTargetFromRows } from '../resolve-project-target.js';
 import { toPlainText } from '../plain-text.js';
+import { threadRootId } from '../thread-root.js';
 import {
   ensureAttentionBackfillForUser,
   filterVisibleAttentionItems,
@@ -2632,6 +2633,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
   const result = await withIdempotency('message_post', args, ctx, async () => {
     if (!(await userCanSeeSpace(ctx, spaceId))) return errorResult('message_post: space not found or not visible to user');
     if (!(await userIsSpaceMember(ctx, spaceId))) return errorResult('message_post: user is not a member of this space');
+    let parentId: string | null = null;
     if (args.parent_id) {
       const [parent] = await db
         .select({ id: messages.id, space_id: messages.space_id })
@@ -2639,6 +2641,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
         .where(and(eq(messages.id, args.parent_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
         .limit(1);
       if (!parent || parent.space_id !== spaceId) return errorResult('message_post: parent message not found in target space');
+      parentId = await threadRootId(parent.id, ctx.org_id);
     }
     // Same mention normalisation as the web route, before storage and the wake decision.
     const normalized = await normalizeChatMentions(ctx.org_id, rawContent);
@@ -2646,14 +2649,14 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     const content = normalized.content;
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
     const deftyWakeInput = {
-      orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId: args.parent_id ?? null,
+      orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
       mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
     const row = await db.transaction(async tx => {
       const [inserted] = await tx.insert(messages).values({
-        org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: args.parent_id ?? null,
+        org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
       }).returning();
       await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
         { kind: 'message', id: inserted!.id }, content);
@@ -2725,7 +2728,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       const [space] = await db.select({ name: spaces.name }).from(spaces).where(eq(spaces.id, parent.space_id)).limit(1);
       spaceId = parent.space_id;
       spaceName = space?.name ?? null;
-      parentId = parent.id;
+      parentId = await threadRootId(parent.id, ctx.org_id);
       targetKind = 'thread';
     } else if (directSpace.space_id || directSpace.space_name) {
       const spaceResult = await resolveVisibleSpace(ctx, directSpace);
