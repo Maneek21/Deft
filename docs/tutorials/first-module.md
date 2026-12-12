@@ -78,4 +78,4 @@ pnpm module:check ../my-first-app
 
 ## Next
 
-The [app file reference](https://deft.ing/docs/modules/) lists every field type, view and limit. [Apps and App packages](../modules-and-apps.md) explains what an app is at this release, and where App packages fit.
+The [app file reference](../module-reference.md) shows how to add search and quick filters. If you add search, include the title and every subtitle in `search.fields`. [Apps and App packages](../modules-and-apps.md) explains what an app is at this release, and where App packages fit.

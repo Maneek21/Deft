@@ -14,7 +14,7 @@ An **App package** (`deft.app.json`, built with App Kit) is a different format. 
 | Change an app you installed | The app's file | **Edit** on its card in **Settings → Apps**, or **Upload new version** |
 | Add Email to a self-hosted install (a developer preview; hosted Deft doesn't include Email at launch) | Deft's Email App package | Its own release and install guide |
 
-Follow [Build your first app](tutorials/first-module.md) for the whole path, from a starter app to editing in the browser and uploading your own file. The [app file reference](https://deft.ing/docs/modules/) lists every field type, view and limit.
+Follow [Build your first app](tutorials/first-module.md) for the whole path, from a starter app to editing in the browser and uploading your own file. The [app file reference](module-reference.md) covers field types, search, views, quick filters and limits.
 
 ## What an app can and can't do
 
