@@ -42,6 +42,7 @@ export async function refreshMessageNoticeText(tx: CoreDatabaseTransaction, mess
     FROM job_queue jq
     CROSS JOIN LATERAL jsonb_array_elements_text(jq.data->'notificationIds') AS waiting(id)
     JOIN notifications n ON n.id = waiting.id AND n.org_id = jq.org_id AND n.type IN ('mention', 'message')
+    JOIN space_members sm ON sm.space_id = ${message.spaceId} AND sm.user_id = n.user_id
     WHERE jq.org_id = ${message.orgId} AND jq.name = 'notification-attention-sync' AND jq.status IN ('pending', 'running')
       AND position(${`message=${message.id}`} in n.link) > 0`);
   const tagged = new Set(message.mentionedUserIds);

@@ -312,6 +312,13 @@ test('editing a message refreshes the notices made for it, and only those', asyn
   // Edited at once, before its notice has reached the Inbox.
   const quick = await post(ids.bob, S.room, '<p>Dinner at six</p>');
   await edit(quick, '<p>Dinner at eight</p>');
+  // Someone who leaves in that moment gets none of the new words.
+  await client!.query('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [S.room, ids.alice]);
+  try {
+    await edit(quick, '<p>CANARY-LEFT-EARLY</p>');
+  } finally {
+    await client!.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), S.room, ids.alice]);
+  }
   await runInboxJobs();
   assert.equal(await aliceSees(quick), 'Dinner at eight');
   const told = await count();
