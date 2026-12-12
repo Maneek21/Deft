@@ -136,8 +136,21 @@ export async function noteRefusedWorkspaceKey(orgId: string, provider: string, u
   }
 }
 
-/** The provider answered again: take the mark off. Writes only when there is one. */
-export async function clearRefusedWorkspaceKey(orgId: string, provider: string): Promise<void> {
-  await db.execute(sql`UPDATE ${orgs} SET ai_config = ai_config #- ARRAY['refused_keys', ${provider}::text]
-    WHERE id = ${orgId} AND ai_config->'refused_keys'->${provider}::text IS NOT NULL`);
+/**
+ * The provider answered `usedKey` again: take the mark off, but only when that
+ * is still the stored key the mark names. An answer for a key that has since
+ * been replaced says nothing about the new one. Writes only when there is a mark.
+ */
+export async function clearRefusedWorkspaceKey(orgId: string, provider: string, usedKey: string): Promise<void> {
+  const keyed = KEYED_AI_PROVIDERS.find((candidate) => candidate === provider);
+  if (!keyed) return;
+  const { rows } = await db.execute(sql`SELECT ai_config FROM ${orgs}
+    WHERE id = ${orgId} AND ai_config->'refused_keys'->${keyed}::text IS NOT NULL`);
+  const stored = rows[0]?.ai_config as OrgAIConfigStored | undefined;
+  const encrypted = stored?.api_keys?.[keyed];
+  if (!stored || !encrypted || stored.refused_keys?.[keyed] !== storedKeyId(encrypted)
+    || decodeOrgAIConfig(stored).api_keys?.[keyed] !== usedKey) return;
+  await db.execute(sql`UPDATE ${orgs} SET ai_config = ai_config #- ARRAY['refused_keys', ${keyed}::text]
+    WHERE id = ${orgId} AND ai_config->'api_keys'->>${keyed}::text = ${encrypted}
+      AND ai_config->'refused_keys'->>${keyed}::text = ${storedKeyId(encrypted)}`);
 }

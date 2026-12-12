@@ -789,7 +789,7 @@ export async function runAgentQuery(params: {
     }
 
     // A key that answers again is no longer shown as refused in Settings, AI.
-    if (iterations === 1) void clearRefusedWorkspaceKey(orgId, reasonProvider.provider).catch(() => undefined);
+    if (iterations === 1) void clearRefusedWorkspaceKey(orgId, reasonProvider.provider, reasonProvider.apiKey).catch(() => undefined);
 
     if (response.usage) {
       const cacheRead = response.usage.cache_read ?? 0;
