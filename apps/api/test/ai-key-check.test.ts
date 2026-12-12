@@ -49,12 +49,11 @@ test('each provider is asked at its own address, with its own header, by a read 
   }
 });
 
-test('only 401 and 403 refuse a key', async () => {
-  for (const status of [401, 403]) {
-    answer(status, { error: { message: 'no' } });
-    for (const provider of ['openai', 'anthropic', 'openrouter'] as const) assert.equal(await checkAiKey(provider, KEY), 'refused', `${provider} ${status}`);
-  }
-  for (const status of [400, 402, 404, 408, 409, 422, 429, 500, 502, 503, 529]) {
+test('only a 401 refuses a key', async () => {
+  answer(401, { error: { message: 'no' } });
+  for (const provider of ['openai', 'anthropic', 'openrouter'] as const) assert.equal(await checkAiKey(provider, KEY), 'refused', provider);
+  // A 403 is a key the provider knows, without the right to this read.
+  for (const status of [400, 402, 403, 404, 408, 409, 422, 429, 500, 502, 503, 529]) {
     answer(status, { error: { message: 'later' } });
     for (const provider of ['openai', 'anthropic', 'openrouter'] as const) assert.equal(await checkAiKey(provider, KEY), 'unchecked', `${provider} ${status}`);
   }

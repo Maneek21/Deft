@@ -29,9 +29,9 @@ export const AI_KEY_REFUSED = 'AI_KEY_REFUSED';
 
 export type AiKeyCheck =
   | 'accepted'
-  /** The provider said no (401 or 403). */
+  /** The provider said the key itself is wrong (401). */
   | 'refused'
-  /** No clear answer: no reply in time, a busy or failing provider, anything else. Never a refusal. */
+  /** No clear answer: no reply in time, a busy or failing provider, a key without the right to this read (403), anything else. Never a refusal. */
   | 'unchecked'
   /** It has a space or a character no key has, so it cannot be sent at all. */
   | 'malformed';
@@ -60,7 +60,7 @@ export async function checkAiKey(provider: KeyedAiProvider, key: string): Promis
     const res = await aiKeyCheckDeps.fetch(url, {
       method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(aiKeyCheckDeps.timeoutMs),
     });
-    if (res.status !== 401 && res.status !== 403) {
+    if (res.status !== 401) {
       await res.body?.cancel().catch(() => undefined);
       return res.ok ? 'accepted' : 'unchecked';
     }

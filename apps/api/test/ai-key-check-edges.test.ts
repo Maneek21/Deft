@@ -15,7 +15,7 @@ import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 // Edges of the key check, written from its specification. The key is made up
 // and every provider answer is a stand-in: no request leaves this machine.
 
-const KEY = 'sk-made-up-blind-0001';
+const KEY = 'sk-made-up-edges-0001';
 const PROVIDERS = ['openai', 'anthropic', 'openrouter'] as const;
 const realFetch = aiKeyCheckDeps.fetch;
 const realTimeout = aiKeyCheckDeps.timeoutMs;
@@ -49,11 +49,9 @@ afterEach(() => {
 
 test('a refusal is a refusal whatever its body looks like', async () => {
   const bodies: Array<BodyInit | null> = [null, '', '<html>Unauthorized</html>', '{"error":', new Uint8Array([0xff, 0xfe, 0x00])];
-  for (const status of [401, 403]) {
-    for (const body of bodies) {
-      reply(() => new Response(body, { status }));
-      for (const provider of PROVIDERS) assert.equal(await checkAiKey(provider, KEY), 'refused', `${provider} ${status}`);
-    }
+  for (const body of bodies) {
+    reply(() => new Response(body, { status: 401 }));
+    for (const provider of PROVIDERS) assert.equal(await checkAiKey(provider, KEY), 'refused', provider);
   }
 });
 
@@ -62,6 +60,16 @@ test('OpenAI: a key without the right to list models is not refused, also when t
     reply(() => Response.json({ error: { message: 'You have insufficient permissions for this operation. Missing scopes: api.model.read. Check that you have the correct role in your organization.' } }, { status }));
     assert.equal(await checkAiKey('openai', KEY), 'unchecked', String(status));
   }
+});
+
+test('Anthropic: a key that is valid but may not use this read is not refused', async () => {
+  // Anthropic answers 401 authentication_error for a bad key. Its 403
+  // permission_error means the key is known and lacks a right.
+  reply(() => Response.json({
+    type: 'error',
+    error: { type: 'permission_error', message: 'Your API key does not have permission to use the specified resource.' },
+  }, { status: 403 }));
+  assert.equal(await checkAiKey('anthropic', KEY), 'unchecked');
 });
 
 test('a body that never ends does not hold up the save', async () => {

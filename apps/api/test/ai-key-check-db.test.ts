@@ -124,11 +124,9 @@ after(async () => {
 });
 
 test('a key its provider does not accept is not saved, and the answer says which one', skip, async () => {
-  for (const status of [401, 403]) {
-    providerSays({ [OPENAI]: status });
-    const res = await put({ api_keys: { openai: KEY } });
-    assert.deepEqual([res.status, res.body.error, res.body.code], [400, OPENAI_REFUSED, 'AI_KEY_REFUSED']);
-  }
+  providerSays({ [OPENAI]: 401 });
+  const res = await put({ api_keys: { openai: KEY } });
+  assert.deepEqual([res.status, res.body.error, res.body.code], [400, OPENAI_REFUSED, 'AI_KEY_REFUSED']);
   assert.deepEqual(await stored(), {});
 });
 
@@ -143,7 +141,7 @@ test('one refused key refuses the whole request, and a working key already saved
 });
 
 test('a provider that cannot answer never stops a save, and the answer says the key was not checked', skip, async () => {
-  for (const answer of ['down', 429, 402, 500, 503] as const) {
+  for (const answer of ['down', 403, 429, 402, 500, 503] as const) {
     providerSays({ [OPENAI]: answer });
     const res = await put({ api_keys: { openai: KEY } });
     assert.equal(res.status, 200, String(answer));
