@@ -11,6 +11,7 @@
 
 import { eq, and, or, sql, inArray, ilike } from 'drizzle-orm';
 import { db } from './db.js';
+import { latestPersonalMemoryIds } from './personal-memory.js';
 import { wikiPages, agentMemory, tasks, spaceMembers, spaces, projects, agentEmployees, orgMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { embedQuiet, EMBED_DIMS } from './embed.js';
@@ -801,6 +802,7 @@ async function fetchMemory(
           eq(agentMemory.scope, 'user'),
           eq(agentMemory.user_id, user_id),
           eq(agentMemory.org_id, org_id),
+          inArray(agentMemory.id, latestPersonalMemoryIds(db, org_id, user_id)),
         ),
       );
     }
