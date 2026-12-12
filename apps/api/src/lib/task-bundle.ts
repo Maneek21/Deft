@@ -291,8 +291,15 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
     return { parent, children: childRows, reused: false };
   });
 
-  const parentSummary = toCreatedTaskSummary(created.parent, project.prefix);
-  const subtaskSummaries = created.children.map((task) => toCreatedTaskSummary(task, project.prefix));
+  return summarizeCreatedTaskBundle(created, project.prefix);
+}
+
+export function summarizeCreatedTaskBundle(
+  created: { parent: TaskRow; children: TaskRow[]; reused: boolean },
+  prefix: string,
+): TaskBundleCreateResult {
+  const parentSummary = toCreatedTaskSummary(created.parent, prefix);
+  const subtaskSummaries = created.children.map((task) => toCreatedTaskSummary(task, prefix));
   return {
     parent: parentSummary,
     subtasks: subtaskSummaries,
@@ -308,7 +315,7 @@ type TaskBundleExecutor = Pick<typeof db, 'select'>;
  * The bundle an agent action committed, found through the `created` activity
  * rows the bundle transaction writes with `agent_action_id`. Org-scoped.
  */
-async function loadCommittedTaskBundleRows(
+export async function loadCommittedTaskBundleRows(
   executor: TaskBundleExecutor,
   orgId: string,
   actionId: string,
