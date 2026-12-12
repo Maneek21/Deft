@@ -1236,11 +1236,13 @@ function hasApprovalQueuedClaim(text: string): boolean {
 const OTHER_WORK = /\b(?:channel|message|post|remind\w*|wiki|page|note|document|sheet|record|contact|event|meeting|calendar|status|which\s+(?:task|review))\b/i;
 
 /** Defty's AI words its own questions, so this goes by what they are about, not by set phrases. */
-function asksAboutNewTask(question: string, onlyTaskDrafted: boolean): boolean {
+function asksAboutNewTask(question: string, onlyTaskDrafted: boolean, otherWorkDrafted: boolean): boolean {
   const project = /\bprojects?\b/i.test(question);
   const task = /\btasks?\b/i.test(question);
-  if (project && task) return true;
-  if (OTHER_WORK.test(question)) return false;
+  const otherWork = OTHER_WORK.test(question);
+  // A question about the other part of the same request may still name the task.
+  if (project && task) return !(otherWorkDrafted && otherWork);
+  if (otherWork) return false;
   return project || task || (onlyTaskDrafted && question.includes('?'));
 }
 
@@ -1262,15 +1264,17 @@ async function orNoProjectForTask(
   userId: string,
   request: string,
   draft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null,
+  wantsDiscussionTask = false,
 ): Promise<string> {
   // A file import makes its own projects, and says what is wrong with the file.
   if (draft?.metrics?.model?.startsWith('deterministic:')) return question;
   const drafted = draft?.pendingActions ?? [];
   const wantsTask = drafted.length
     ? drafted.some((action) => action.action === 'create_task')
-    : hasExplicitCreateTaskIntent(request);
+    : wantsDiscussionTask || hasExplicitCreateTaskIntent(request);
   const onlyTaskDrafted = drafted.length > 0 && drafted.every((action) => action.action === 'create_task');
-  return (wantsTask && asksAboutNewTask(question, onlyTaskDrafted) ? await noProjectForTask(orgId, userId) : null) ?? question;
+  const otherWorkDrafted = drafted.some((action) => action.action !== 'create_task');
+  return (wantsTask && asksAboutNewTask(question, onlyTaskDrafted, otherWorkDrafted) ? await noProjectForTask(orgId, userId) : null) ?? question;
 }
 
 function buildWriteIntentClarification(content: string, replyText: string): string {
@@ -2390,10 +2394,13 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       const question = wantsDiscussionTask ? result.text
         : compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text);
       const answer = await orNoProjectForTask(question, orgId, userId,
-        wantsDiscussionTask ? cleanContent : pendingDraft?.request_text ?? promptContent, compiledActionDraft);
+        wantsDiscussionTask ? cleanContent : pendingDraft?.request_text ?? promptContent, compiledActionDraft, wantsDiscussionTask);
       // A task from a discussion keeps its own reply, apart from this one answer.
       if (!wantsDiscussionTask || isNoProjectAnswer(answer)) writeIntentClarificationMessage = answer;
     }
+    // Notes from drafting a request for nothing but tasks don't matter either, when only a question was drafted.
+    const noProjectOverNotes = pendingActions.length === 0 && isNoProjectAnswer(writeIntentClarificationMessage)
+      && [...rawPendingActions, ...(compiledActionDraft?.pendingActions ?? [])].every((action: any) => action.action === 'create_task');
     const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
       ? normalizeApprovalSurfaceCopy([
         `I drafted ${fallbackReferentialStatusUpdates.length} task status update${fallbackReferentialStatusUpdates.length === 1 ? '' : 's'} for approval:`,
@@ -2417,7 +2424,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (compiledActions && compiledActionDraft?.summary
       ? normalizeApprovalSurfaceCopy(compiledActionDraft.summary)
       : normalizeApprovalSurfaceCopy(result.text));
-    const replyText = targetClarificationMessage && pendingActions.length === 0
+    const replyText = targetClarificationMessage && pendingActions.length === 0 && !noProjectOverNotes
       ? targetClarificationMessage
       : pendingActions.length > 0
         ? [
