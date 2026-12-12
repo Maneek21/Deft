@@ -6,11 +6,13 @@ import { Hono } from 'hono';
 import pg from 'pg';
 
 import { approveAction } from '../src/lib/agent-approval-resolver.js';
+import { executePlan } from '../src/lib/agent-plans.js';
 import { closeDb } from '../src/lib/db.js';
+import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { executeTaskCreate, taskCreate } from '../src/lib/mcp-tools/writes.js';
 import type { ToolContext, ToolResult, TrustLevel } from '../src/lib/mcp-tools/types.js';
 import { mcpServerRoutes } from '../src/routes/mcp-server.js';
-import { resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
+import { handleAgentReply, resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 // A task needs a project. When the workspace has none, the agent is told at
@@ -23,12 +25,14 @@ const s = randomUUID().slice(0, 8);
 const orgId = randomUUID();
 const ownerId = randomUUID();
 const agentUserId = randomUUID();
+const guestId = randomUUID();
 const openEmployeeId = randomUUID();
 const limitedEmployeeId = randomUUID();
 const limitedProjectId = randomUUID();
 const projectId = randomUUID();
 const spaceId = randomUUID();
 const apiKey = randomUUID() + randomUUID();
+const autonomousKey = randomUUID() + randomUUID();
 const NO_PROJECT = 'There is no project to put this task in yet. Ask an owner or admin to create one.';
 
 let client: pg.Client;
@@ -55,11 +59,11 @@ before(async () => {
   client = new pg.Client({ connectionString: url });
   await client.connect();
   await client.query('INSERT INTO orgs (id,name,slug) VALUES ($1,$2,$3)', [orgId, 'Made-up studio', `made-up-studio-${s}`]);
-  await client.query(`INSERT INTO users (id,name,email,kind,is_agent) VALUES ($1,'Made-up owner',$2,'human',false), ($3,'Made-up helper',$4,'agent',true)`,
-    [ownerId, `owner-${s}@example.test`, agentUserId, `helper-${s}@example.test`]);
-  await client.query(`INSERT INTO org_members (id,org_id,user_id,role,is_active) VALUES ($1,$2,$3,'owner',true), ($4,$2,$5,'member',true)`,
-    [randomUUID(), orgId, ownerId, randomUUID(), agentUserId]);
-  await client.query(`INSERT INTO spaces (id,org_id,name,type,created_by) VALUES ($1,$2,'general','channel',$3)`, [spaceId, orgId, ownerId]);
+  await client.query(`INSERT INTO users (id,name,email,kind,is_agent) VALUES ($1,'Made-up owner',$2,'human',false), ($3,'Made-up helper',$4,'agent',true), ($5,'Made-up guest',$6,'human',false)`,
+    [ownerId, `owner-${s}@example.test`, agentUserId, `helper-${s}@example.test`, guestId, `guest-${s}@example.test`]);
+  await client.query(`INSERT INTO org_members (id,org_id,user_id,role,is_active) VALUES ($1,$2,$3,'owner',true), ($4,$2,$5,'member',true), ($6,$2,$7,'guest',true)`,
+    [randomUUID(), orgId, ownerId, randomUUID(), agentUserId, randomUUID(), guestId]);
+  await client.query(`INSERT INTO spaces (id,org_id,name,type,created_by) VALUES ($1,$2,'general','public',$3)`, [spaceId, orgId, ownerId]);
   await client.query(`INSERT INTO space_members (id,space_id,user_id) VALUES ($1,$2,$3)`, [randomUUID(), spaceId, ownerId]);
   await client.query(
     `INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, project_ids, trust_level, max_daily_actions, created_by, is_active, is_byoa)
@@ -69,6 +73,14 @@ before(async () => {
   );
   await client.query("INSERT INTO api_keys (id,org_id,name,key_hash,key_prefix,permissions,created_by,rate_limit_per_minute) VALUES ($1,$2,'made-up key',$3,$4,ARRAY['read','write'],$5,1000)",
     [randomUUID(), orgId, await bcrypt.hash(apiKey, 4), apiKey.slice(0, 12), ownerId]);
+  const autonomousId = randomUUID();
+  await client.query(
+    `INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, trust_level, max_daily_actions, created_by, is_active, is_byoa)
+     VALUES ($1,$2,$3,'Autonomous helper',$4,'project_manager','test','autonomous',50,$5,true,true)`,
+    [autonomousId, orgId, agentUserId, `autonomous-${s}`, ownerId],
+  );
+  await client.query("INSERT INTO api_keys (id,org_id,name,key_hash,key_prefix,permissions,created_by,rate_limit_per_minute,agent_employee_id) VALUES ($1,$2,'made-up agent key',$3,$4,ARRAY['read','write'],$5,1000,$6)",
+    [randomUUID(), orgId, await bcrypt.hash(autonomousKey, 4), autonomousKey.slice(0, 12), ownerId, autonomousId]);
 });
 
 after(async () => {
@@ -76,11 +88,11 @@ after(async () => {
   await closeDb();
 });
 
-const legacyCreate = () => {
+const legacyCreate = (key = apiKey) => {
   const app = new Hono();
   app.route('/mcp', mcpServerRoutes);
   return app.request('/mcp/call', {
-    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
     body: JSON.stringify({ tool: 'deft_create_task', params: { title: 'Order the new badges', project_name: 'Operations' } }),
   });
 };
@@ -105,9 +117,11 @@ test('archived and deleted projects do not count as a place for the task', skip,
 });
 
 test('the older REST tool gives the same answer and queues nothing', skip, async () => {
-  const res = await legacyCreate();
-  assert.equal(res.status, 400, await res.clone().text());
-  assert.equal((await res.json()).error.message, NO_PROJECT);
+  for (const key of [apiKey, autonomousKey]) {
+    const res = await legacyCreate(key);
+    assert.equal(res.status, 400, await res.clone().text());
+    assert.equal((await res.json()).error.message, NO_PROJECT);
+  }
   assert.equal(await count('agent_actions'), 0);
 });
 
@@ -116,6 +130,64 @@ test('Defty prepares no card and says the same thing', skip, async () => {
     const resolved = await resolvePendingActionTargets(orgId, ownerId, spaceId, [{ action: 'create_task', params, approval_tier: 'quick' }], 'Create a task to order the new badges');
     assert.deepEqual(resolved.actions, []);
     assert.deepEqual(resolved.warnings, [NO_PROJECT]);
+  }
+});
+
+/** What Defty posts in a direct chat when the owner asks for a task, with its AI answering as given. */
+async function deftyAnswer(content: string, ai: { pendingActions?: unknown[]; draft?: unknown }): Promise<string> {
+  const deftyId = await ensureDeftyMembership(orgId);
+  const dmId = randomUUID();
+  const messageId = randomUUID();
+  await client.query(`INSERT INTO spaces (id,org_id,name,type,created_by) VALUES ($1,$2,'Defty','dm',$3)`, [dmId, orgId, ownerId]);
+  for (const userId of [ownerId, deftyId]) {
+    await client.query(`INSERT INTO space_members (id,space_id,user_id) VALUES ($1,$2,$3)`, [randomUUID(), dmId, userId]);
+  }
+  await client.query(`INSERT INTO messages (id,org_id,space_id,user_id,content) VALUES ($1,$2,$3,$4,$5)`, [messageId, orgId, dmId, ownerId, content]);
+  await handleAgentReply(
+    { id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId, spaceId: dmId, messageId, userId: ownerId, content } },
+    {
+      io: null,
+      compileDraft: async () => (ai.draft ?? null) as any,
+      runQuery: async () => ({
+        text: 'Which project should I put it in?', pendingActions: ai.pendingActions ?? [], executedActions: [], assistantBlocks: [],
+        citations: [], model: 'test-model', tokensIn: 1, tokensOut: 1, withheld: false,
+        metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 1 },
+      }) as any,
+    },
+  );
+  const { rows } = await client.query(`SELECT content FROM messages WHERE space_id = $1 AND user_id = $2`, [dmId, deftyId]);
+  assert.equal(rows.length, 1);
+  return String(rows[0].content);
+}
+
+test('asked for a task, Defty answers with that message and does not ask which project', skip, async () => {
+  const request = 'Create a task to order the new badges';
+  const task = { action: 'create_task', params: { title: 'Order the new badges' } };
+  assert.equal(await deftyAnswer(request, { pendingActions: [task] }), NO_PROJECT, 'a drafted task');
+  assert.equal(await deftyAnswer(request, {}), NO_PROJECT, 'no draft at all');
+  assert.equal(await deftyAnswer(request, {
+    draft: {
+      actions: [], pendingActions: [task], clarification: 'Which project should this task belong to?',
+      graph: { summary: '', actions: [] }, metrics: { duration_ms: 0, tokens_in: 0, tokens_out: 0, model: 'test-model' },
+    },
+  }), NO_PROJECT, 'a question about the project');
+  assert.equal(await count('agent_actions'), 0);
+});
+
+test('an approved plan of Defty stops at the task with that message, and nothing waits for approval', skip, async () => {
+  const planId = randomUUID();
+  const step = (id: string, title: string, depends_on?: string[]) => ({ id, tool: 'create_task', description: title, status: 'pending', params: { title, project_name: 'Operations' }, ...(depends_on ? { depends_on } : {}) });
+  await client.query(
+    `INSERT INTO agent_plans (id, org_id, user_id, title, steps, status, context) VALUES ($1,$2,$3,'Badges',$4::jsonb,'approved','{}'::jsonb)`,
+    [planId, orgId, ownerId, JSON.stringify([step('order', 'Order the new badges'), step('hand-out', 'Hand out the new badges', ['order'])])],
+  );
+  try {
+    await executePlan(planId, orgId, ownerId);
+    const { rows } = await client.query('SELECT status, error, steps FROM agent_plans WHERE id = $1', [planId]);
+    assert.deepEqual([rows[0].status, rows[0].error, rows[0].steps[0].error], ['paused', NO_PROJECT, NO_PROJECT]);
+    assert.equal(await count('agent_actions'), 0);
+  } finally {
+    await client.query('DELETE FROM agent_actions WHERE org_id = $1', [orgId]);
   }
 });
 
@@ -130,6 +202,14 @@ test('with a project the task waits for approval, and approving it creates the t
 
   const legacy = await legacyCreate();
   assert.equal((await legacy.json()).status, 'pending_approval');
+});
+
+test('a guest who sees no project is told to ask for one, not that there is none', skip, async () => {
+  for (const params of [{ title: 'Order the new badges' }, { title: 'Order the new badges', project_name: 'Operations' }]) {
+    const resolved = await resolvePendingActionTargets(orgId, guestId, spaceId, [{ action: 'create_task', params, approval_tier: 'quick' }], 'Create a task to order the new badges');
+    assert.deepEqual(resolved.actions, []);
+    assert.deepEqual(resolved.warnings, ['There is no project you can add this task to. Ask a member of the workspace to share one with you.']);
+  }
 });
 
 test('an agent limited to projects that are gone is told to ask for one it can use', skip, async () => {
