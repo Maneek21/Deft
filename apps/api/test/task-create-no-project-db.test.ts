@@ -164,8 +164,9 @@ async function deftyAnswer(content: string, ai: { text?: string; pendingActions?
   return String(rows[0].content);
 }
 
-const draft = (parts: { pendingActions?: unknown[]; clarification?: string }) => ({
-  actions: [], ...parts, graph: { summary: '', actions: [] }, metrics: { duration_ms: 0, tokens_in: 0, tokens_out: 0, model: 'test-model' },
+const draft = (parts: { pendingActions?: Array<{ action: string; params: unknown }>; clarification?: string }) => ({
+  actions: [], ...parts,
+  graph: { summary: '', actions: (parts.pendingActions ?? []).map(({ action, params }) => ({ tool: action, params })) }, metrics: { duration_ms: 0, tokens_in: 0, tokens_out: 0, model: 'test-model' },
 });
 
 test('asked for a task, Defty answers with that message and does not ask which project', skip, async () => {

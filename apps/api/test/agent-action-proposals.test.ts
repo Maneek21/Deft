@@ -375,6 +375,21 @@ test('matching proposals preserve grounded explanations and changed outcomes kee
   assert.match(reconcilePersistedProposalContent('Unverified draft.', [], [], { proposal_preparation_warnings: ['Ground the target first.'] }), /Ground the target first/);
 });
 
+test('a reply that says there is no project for the task is kept as it is', () => {
+  const noProject = 'There is no project to put this task in yet. Ask an owner or admin to create one.';
+  const forGuest = 'There is no project you can add this task to. Ask a member of the workspace to share one with you.';
+  const task = { tool: 'create_task' };
+  for (const message of [noProject, forGuest]) {
+    assert.equal(reconcilePersistedProposalContent(message, [], [], { proposal_preparation_warnings: [message] }), message);
+    assert.equal(reconcilePersistedProposalContent(message, [], [], { action_graph: { actions: [task] }, proposal_preparation_warnings: [message] }), message);
+    assert.equal(reconcilePersistedProposalContent(message, [], [], { action_graph: { actions: [task] } }), message);
+  }
+  const alsoWiki = reconcilePersistedProposalContent(noProject, [], [], { action_graph: { actions: [task, { tool: 'wiki_write' }] }, proposal_preparation_warnings: [noProject] });
+  assert.match(alsoWiki, /Not prepared: .*wiki write/, 'what else was not prepared is still said');
+  const withWiki = reconcilePersistedProposalContent(`Drafted.\n\n${noProject}`, ['wiki_write'], [], { proposal_preparation_warnings: [noProject] });
+  assert.match(withWiki, /1 proposal for review/); assert.ok(withWiki.includes(noProject));
+});
+
 test('invalid dependency compiler calls retain explicit omitted intent without raw arguments', () => {
   const result = normalizeCompiledToolCalls([{ name: 'add_dependency', input: { source_task_identifier: 'Title one', target_task_identifier: 'Title two', type: 'blocks' } }], compileContext);
   assert.deepEqual(result.actions, []);
