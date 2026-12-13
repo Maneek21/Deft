@@ -26,6 +26,7 @@ import { eq, and, gte, lt, sql, isNotNull, or } from 'drizzle-orm';
 import { emitToUser } from '../socket.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
+import { calendarDayInZone, dueDaySql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 
 interface BurnoutSignal {
@@ -197,6 +198,7 @@ export async function detectTaskOverload(
   viewerId: string,
 ): Promise<TaskOverloadSignal> {
   const THRESHOLD = 15;
+  const lastDay = calendarDayInZone(await resolveViewerTimezone({ userId, orgId }), 14);
 
   const [row] = await db
     .select({ count: sql<number>`count(DISTINCT ${tasks.id})::int` })
@@ -208,7 +210,7 @@ export async function detectTaskOverload(
         eq(tasks.is_deleted, false),
         sql`${tasks.status} IN ('todo', 'in_progress', 'in_review')`,
         isNotNull(tasks.due_date),
-        sql`${tasks.due_date} < NOW() + INTERVAL '14 days'`,
+        sql`${dueDaySql} <= ${lastDay}::date`,
         visibleTaskSql(viewerId),
         or(
           eq(tasks.assignee_id, userId),
@@ -510,7 +512,7 @@ RULES:
 
       if (burnoutAlertsEnabled) {
         // Create notification for manager
-        await db.insert(notifications).values({
+        const [notice] = await db.insert(notifications).values({
           org_id: orgId,
           user_id: managerId,
           type: 'system',
@@ -521,10 +523,12 @@ RULES:
             subject_user_id: member.userId,
             confidence: burnoutScore,
           },
-        });
+        }).returning({ id: notifications.id });
 
         // Emit via socket
-        emitToUser(orgId, managerId, 'notification:new', {
+        if (notice) emitToUser(orgId, managerId, 'notification:new', {
+          id: notice.id,
+          user_id: managerId,
           type: 'system',
           title: `Signs of strain detected for ${member.name}`,
           body: alertMessage,

@@ -4,6 +4,7 @@ import { executeModuleReadOperation, isModuleReadOperation } from './module-read
 import { executeRuntimeWorkflowTool, isRuntimeWorkflowTool } from './app-runtime-workflow-tools.js';
 import { loadAuthorizedAppDiscovery } from './app-discovery.js';
 import { db } from './db.js';
+import { latestPersonalMemoryIds, savePersonalMemory } from './personal-memory.js';
 import {
   messages,
   users,
@@ -46,6 +47,7 @@ import { messageAuthorForAgents } from './message-author-for-agents.js';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
 import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
 import { escapeSearchLike } from './search-like.js';
+import { messageSearchMatch } from './message-search-match.js';
 import { isManager } from '../middleware/privacy-guard.js';
 import { velocityCalculator, workloadAnalyzer, skillsGapAnalyzer } from '../services/team-analytics.js';
 import { generateOneOnePrep } from '../services/oneone-prep.js';
@@ -79,7 +81,8 @@ import {
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
-import { deftyMessageCitation } from './defty-message-source.js';
+import { calendarDayInZone, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
   AUDIENCE_HELD_READS, DOCUMENT_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
@@ -168,7 +171,9 @@ export async function executeToolCall(
   if (!SHARED_CONVERSATION_TOOLS.has(toolName)) {
     return { result: { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE }, citations: [], sharedConversationRefused: true };
   }
-  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held);
+  // Compare both reads at the same instant so a minute boundary cannot look like a withheld message.
+  const searchTime = new Date();
+  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime);
   // A document read is held by the documents rule (lib/document-audience.ts:
   // shown only when every reader can open the document), which reports what
   // it held back. That is the signal: the asker's own read is not run again.
@@ -180,7 +185,7 @@ export async function executeToolCall(
   // only to compare: its result never leaves this function.
   let withheld = false;
   try {
-    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience);
+    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime);
     withheld = JSON.stringify(asker.result) !== JSON.stringify(response.result);
   } catch {
     withheld = false;
@@ -212,6 +217,7 @@ async function executeToolCallFor(
    * are still held, to the readers worked out by deftyConversationAudience.
    */
   documentAudience: DeftyAudience | null,
+  searchTime = new Date(),
 ): Promise<ToolCallResponse> {
   const policyError = await agentToolPolicyError(orgId, agentEmployeeId, toolName);
   if (policyError) return { result: { error: policyError }, citations: [] };
@@ -287,6 +293,10 @@ async function executeToolCallFor(
   // Native runners and the legacy /mcp endpoint both terminate here. Resolve
   // project scope from the live employee row inside each tool call so neither
   // surface can bypass a scope change by supplying (or caching) its own ids.
+  // Overdue counts from the asker's own day (lib/task-dates.ts).
+  const askersTimezone = () => resolveViewerTimezone({ userId: _userId, orgId });
+  const askersToday = async () => calendarDayInZone(await askersTimezone());
+
   let employeeProjectAccessPromise: Promise<EmployeeProjectAccess> | null = null;
   const employeeProjectAccess = async (): Promise<EmployeeProjectAccess | null> => {
     if (!agentEmployeeId) return null;
@@ -503,7 +513,7 @@ async function executeToolCallFor(
       const conditions: any[] = [
         eq(messages.org_id, orgId),
         eq(messages.is_deleted, false),
-        query ? ilike(messages.content, `%${escapeSearchLike(query)}%`) : undefined,
+        query ? messageSearchMatch(query) : undefined,
         eq(spaces.is_archived, false),
         or(
           publicSpaceVisibleSql(spaces.type, spaces.org_id, _userId),
@@ -571,16 +581,16 @@ async function executeToolCallFor(
         spaceRows.forEach((s) => spaceMap.set(s.id, s.name));
       }
 
-      const formatted = results.map((r) => ({
-        ...r,
-        space_name: spaceMap.get(r.space_id) || 'unknown',
-        source_url: `/chat?space=${encodeURIComponent(r.space_id)}&message=${encodeURIComponent(r.id)}`,
-        source_label: `${r.user_name}, ${r.created_at.toISOString()}`,
-      }));
-
-      formatted.forEach((m) => {
-        citations.push(deftyMessageCitation({ id: m.id, spaceId: m.space_id,
-          author: m.user_name, createdAt: m.created_at }));
+      const formatted = results.map(({ created_at, ...r }) => {
+        const citation = deftyMessageCitation({ id: r.id, spaceId: r.space_id,
+          author: r.user_name, createdAt: created_at });
+        citations.push(citation);
+        return {
+          ...r,
+          space_name: spaceMap.get(r.space_id) || 'unknown',
+          source_url: citation.url,
+          source_label: deftyMessageSourceLabel(r.user_name, created_at, searchTime),
+        };
       });
 
       return { result: formatted, citations };
@@ -639,7 +649,7 @@ async function executeToolCallFor(
         conditions.push(eq(tasks.priority, params.priority));
       }
       if (params.overdue) {
-        conditions.push(lt(tasks.due_date, new Date()));
+        conditions.push(overdueSql(await askersToday()));
         conditions.push(sql`${tasks.status} NOT IN ('done', 'cancelled')`);
       }
       if (params.assignee_name) {
@@ -870,15 +880,16 @@ async function executeToolCallFor(
     }
 
     case 'check_calendar': {
-      const dateStr = params.date || new Date().toISOString().split('T')[0];
-      const dayStart = new Date(dateStr + 'T00:00:00');
-      const dayEnd = new Date(dateStr + 'T23:59:59');
+      // The asker's day, start to end, where they are (lib/task-dates.ts).
+      const tz = await askersTimezone();
+      const today = calendarDayInZone(tz);
+      const day = params.date ? String(params.date).slice(0, 10) : today;
+      const bounds = getDayBoundaries(tz, (Date.parse(day) - Date.parse(today)) / 86_400_000);
 
       const conditions: any[] = [
         inArray(events.source, ['google_calendar', 'ics', 'native']),
         eq(events.event_type, 'calendar_event'),
-        gte(events.timestamp, dayStart),
-        lt(events.timestamp, dayEnd),
+        eventOnDaysSql({ ...bounds, from: day, to: day }),
         agentEmployeeId
           ? liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)
           : liveHumanCalendarEventCondition(orgId, _userId),
@@ -1168,7 +1179,7 @@ async function executeToolCallFor(
             eq(tasks.project_id, project.id),
             eq(tasks.is_deleted, false),
             ...(await taskReadConditions()),
-            sql`${tasks.due_date} < now()`,
+            overdueSql(await askersToday()),
             sql`${tasks.status} NOT IN ('done', 'cancelled')`,
           ),
         );
@@ -1256,23 +1267,16 @@ async function executeToolCallFor(
       if (scope === 'conversation' && !conversationId) {
         return { result: { error: 'Conversation-scoped memory needs the current conversation.', code: 'CONVERSATION_REQUIRED' }, citations: [] };
       }
-      const convId = scope === 'conversation' ? conversationId! : null;
-
-      // Upsert: use ON CONFLICT on the unique index (user_id, conversation_id, key)
-      await db
-        .insert(agentMemory)
-        .values({
-          org_id: orgId,
-          user_id: _userId,
-          conversation_id: convId,
-          scope,
-          key,
-          value,
-        })
-        .onConflictDoUpdate({
-          target: [agentMemory.user_id, agentMemory.conversation_id, agentMemory.key],
-          set: { value, updated_at: new Date() },
-        });
+      if (scope === 'user') {
+        await savePersonalMemory(db, orgId, _userId, key, value);
+      } else {
+        await db.insert(agentMemory)
+          .values({ org_id: orgId, user_id: _userId, conversation_id: conversationId, scope, key, value })
+          .onConflictDoUpdate({
+            target: [agentMemory.user_id, agentMemory.conversation_id, agentMemory.key],
+            set: { value, updated_at: new Date() },
+          });
+      }
 
       return {
         result: { stored: true, key, scope },
@@ -1293,6 +1297,7 @@ async function executeToolCallFor(
           eq(agentMemory.org_id, orgId),
           eq(agentMemory.scope, scope),
           ...(scope === 'org' ? [] : [eq(agentMemory.user_id, _userId)]),
+          scope === 'user' ? inArray(agentMemory.id, latestPersonalMemoryIds(db, orgId, _userId, params.key || undefined)) : undefined,
           ...(scope === 'conversation' ? [eq(agentMemory.conversation_id, conversationId!)] : []),
           ...keyCondition,
         ));
@@ -1983,6 +1988,7 @@ async function executeToolCallFor(
         : members.filter((m) => m.userId === _userId);
 
       const now = new Date();
+      const today = await askersToday();
       const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
       const healthCards: any[] = [];
 
@@ -2012,7 +2018,7 @@ async function executeToolCallFor(
             eq(tasks.is_deleted, false),
             ...(await taskReadConditions()),
             sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-            lt(tasks.due_date, now),
+            overdueSql(today),
           ));
         const overdueTasks = Number(overdueRow?.count ?? 0);
 

@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   actionReceipts, agentActions, agentEmployees, agentMemory, canvases, mcpConnections, mcpToolOverrides, notes, orgMembers, orgs, spaceMembers,
   spaces, users, wikiPages,
@@ -227,6 +227,47 @@ describe('W1-b Defty read authorization', { skip: !canRun }, () => {
     assert.ok(text(inA.result).includes(canary));
     const viaRetrieval = await retrieveContext({ query: canary, org_id: orgB, user_id: alice, types: ['memory'] });
     assert.ok(!text(viaRetrieval).includes(canary));
+  });
+
+  test('personal updates keep only the latest value in recall and search within each user and org', async () => {
+    const key = `city-${run}`;
+    const save = (value: string, org = orgA, user = alice, fact = key) =>
+      executeToolCall('remember', { scope: 'user', key: fact, value }, org, user);
+    const recall = async (org = orgA, user = alice, fact = key) =>
+      (await executeToolCall('recall', { key: fact, scope: 'user' }, org, user)).result;
+    const personalRows = () => db.select().from(agentMemory).where(and(
+      eq(agentMemory.org_id, orgA), eq(agentMemory.user_id, alice),
+      eq(agentMemory.scope, 'user'), eq(agentMemory.key, key),
+    ));
+
+    await save('other org', orgB);
+    await save('other user', orgA, bob);
+    await save('other key', orgA, alice, `zone-${run}`);
+    await executeToolCall('remember', { key, scope: 'conversation', value: 'local' }, orgA, alice, dmSpace);
+    await Promise.all([save('first'), save('second')]);
+    await save('current');
+    assert.equal((await personalRows()).length, 1);
+    assert.deepEqual(await recall(), [{ key, scope: 'user', value: 'current' }]);
+
+    // A duplicate from before the fix must stay hidden even when only it matches the search.
+    const old = `oldcity${run}`;
+    await db.insert(agentMemory).values({
+      org_id: orgA, user_id: alice, key, scope: 'user', value: old, updated_at: new Date(0),
+    });
+    assert.deepEqual(await recall(), [{ key, scope: 'user', value: 'current' }]);
+    const latest = `newcity${run}`;
+    await save(latest);
+    assert.equal((await personalRows()).length, 2);
+    const all = (await executeToolCall('recall', {}, orgA, alice, dmSpace)).result;
+    assert.deepEqual(all.filter((row: { key: string }) => row.key === key), [
+      { key, scope: 'user', value: latest }, { key, scope: 'conversation', value: 'local' },
+    ]);
+    assert.deepEqual(await recall(orgB), [{ key, scope: 'user', value: 'other org' }]);
+    assert.deepEqual(await recall(orgA, bob), [{ key, scope: 'user', value: 'other user' }]);
+    assert.deepEqual(await recall(orgA, alice, `zone-${run}`), [{ key: `zone-${run}`, scope: 'user', value: 'other key' }]);
+    const search = (query: string) => retrieveContext({ query, org_id: orgA, user_id: alice, types: ['memory'] });
+    assert.ok(!text(await search(old)).includes(old));
+    assert.ok(text(await search(latest)).includes(latest));
   });
 
   test('B07: conversation-scoped memory requires a conversation and stays in it', async () => {

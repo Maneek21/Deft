@@ -13,8 +13,8 @@ import {
   wikiPages,
   oneonePreps,
 } from '@deft/db/schema';
-import { eq, and, gte, sql, desc, lt } from 'drizzle-orm';
-import { getDayBoundaries, getOrgTimezone } from '../lib/task-dates.js';
+import { eq, and, gte, sql, desc } from 'drizzle-orm';
+import { calendarDayInZone, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -50,10 +50,9 @@ export async function generateOneOnePrep(
   const fourteenDaysAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
   const sinceDate = lastPrep?.created_at ?? fourteenDaysAgo;
 
-  // Org-local start of "today" for the overdue filter below — `due_date <
-  // NOW()` would incorrectly flag tasks as overdue based on UTC rollover.
-  const orgTz = await getOrgTimezone(orgId);
-  const { start: startOfToday } = getDayBoundaries(orgTz, 0, now);
+  // The prep is the manager's, so a task is overdue once its day has ended for
+  // them (lib/task-dates.ts).
+  const today = calendarDayInZone(await resolveViewerTimezone({ userId: managerId, orgId }), 0, now);
 
   // Get report user info
   const [reportUser] = await db
@@ -125,7 +124,7 @@ export async function generateOneOnePrep(
         // The prep is the manager's: only tasks they may see (lib/task-visibility.ts).
         visibleTaskSql(managerId),
         eq(tasks.is_deleted, false),
-        lt(tasks.due_date, startOfToday),
+        overdueSql(today),
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       ),
     );

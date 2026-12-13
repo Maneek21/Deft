@@ -1,6 +1,6 @@
 'use client';
 import { NativeMentionMarkdown } from './native-mention-markdown';
-import { isThreadlessChannelMessageDestination, navigateMessageLink } from './message-link-navigation';
+import { isThreadlessChannelMessageDestination, navigateMessageLink, threadParamId } from './message-link-navigation';
 import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './defty-working-indicator';
 import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blocks';
 import { NativeMentionContent } from '@/components/native-mention-content';
@@ -10,6 +10,7 @@ import { formatChatInline } from '@/lib/chat-links';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { tryChatWrite } from '@/lib/chat-write';
 import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-actions';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
@@ -212,7 +213,7 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
   return htmlParts.join('');
 }
 
-function renderContent(content: string, metadata?: Message['metadata']) {
+function renderContent(content: string, broadcasts: boolean, metadata?: Message['metadata']) {
   if (!content) return null;
 
   // Detect HTML content (from TipTap)
@@ -231,7 +232,7 @@ function renderContent(content: string, metadata?: Message['metadata']) {
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={content} chat
+  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts}
     linkifyTasks={shouldLinkifyTaskReferences(metadata)}
     resolveHref={metadata?.is_agent_reply ? href => resolveAgentCitationLink(href, metadata.citations) : undefined} />
   </div>;
@@ -241,9 +242,9 @@ export function shouldLinkifyTaskReferences(metadata?: Message['metadata']): boo
   return metadata?.is_agent_reply !== true;
 }
 
-export function ThreadMessageContent({ content, metadata }: Pick<Message, 'content' | 'metadata'>) {
+export function ThreadMessageContent({ content, metadata, broadcasts = true }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean }) {
   return <>
-    {renderContent(content, metadata)}
+    {renderContent(content, broadcasts, metadata)}
     <AgentMessageBlocks
       blocks={metadata?.agent_blocks}
       citations={metadata?.citations}
@@ -261,10 +262,11 @@ type Props = {
   /** The chat's name and whether it is a DM, for the posting prompt under a document card the viewer posts here. */
   spaceName: string;
   isDm: boolean;
+  broadcasts: boolean;
   onClose: () => void;
 };
 
-export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }: Props) {
+export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcasts, onClose }: Props) {
   const messageId = parentMessage.id;
   // The shown parent follows live edits, deletes and reactions, each thread
   // read and each new copy the caller passes; another thread replaces it.
@@ -341,8 +343,19 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
   // can strip a valid deep link before the thread has hydrated.
   useEffect(() => {
     const nextUrl = `/chat?space=${spaceId}&thread=${messageId}`;
-    if (typeof window !== 'undefined' && `${window.location.pathname}${window.location.search}` === nextUrl) return;
-    router.replace(nextUrl);
+    const { pathname, search, href } = window.location;
+    if (pathname !== '/chat' || pathname + search === nextUrl) return;
+
+    // Let a simultaneous navigation commit before syncing the panel. For a
+    // link already naming this thread, tidy the current entry in place so a
+    // queued router navigation can never land after the user has left.
+    const linkedThread = threadParamId(new URLSearchParams(search).get('thread'));
+    const frame = window.requestAnimationFrame(() => {
+      if (window.location.href !== href) return;
+      if (linkedThread === messageId) window.history.replaceState(null, '', nextUrl);
+      else router.replace(nextUrl);
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [messageId, router, spaceId]);
 
   const scrollToBottom = useCallback(() => {
@@ -652,9 +665,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  const [reactionError, setReactionError] = useState<string | null>(null);
+  useEffect(() => { setReactionError(null); }, [messageId]);
   const handleReaction = async (msgId: string, emoji: string) => {
-    await api.post(`/api/messages/${msgId}/reactions`, { emoji });
     setEmojiPickerMsgId(null);
+    const { done } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
+    setReactionError(done ? null : "Couldn't add your reaction. Try again.");
   };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
@@ -662,9 +678,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
     if (!msg) return;
     const reaction = msg.reactions?.find((r) => r.emoji === emoji);
     if (reaction && user && reaction.users.includes(user.id)) {
-      await api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`);
+      const { done } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
+      setReactionError(done ? null : "Couldn't remove your reaction. Try again.");
     } else {
-      await api.post(`/api/messages/${msgId}/reactions`, { emoji });
+      await handleReaction(msgId, emoji);
     }
   };
 
@@ -741,7 +758,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
                 className="text-[13px] break-words mt-0.5"
                 style={{ color: 'var(--text-primary)', lineHeight: '20px' }}
               >
-                <ThreadMessageContent content={displayContent} metadata={msg.metadata} />
+                <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} />
                 {msg.edited_at && (
                   <span className="text-[10px] ml-1.5" style={{ color: 'var(--muted)' }}>
                     (edited)
@@ -925,6 +942,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
           onChange={handleFileSelect}
         />
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
+        {reactionError && <div role="alert" className="px-4 py-1.5 text-[12px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
         <RichComposer
           key={messageId}
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
@@ -937,7 +955,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
           uploading={uploading}
           uploadProgress={uploadProgress}
           spaceId={spaceId}
-          directMessage={isDm}
+          broadcasts={false}
           mentionReach={{ kind: 'space', id: spaceId, label: isDm ? null : spaceName }}
           onSlashCommand={(command, args) => {
             // `/note` posts its document's card as a reply here (CONN-A4); a failure is thrown and shown by the composer.

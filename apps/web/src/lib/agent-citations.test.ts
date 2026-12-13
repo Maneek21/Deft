@@ -102,3 +102,18 @@ test('a range of times with colon offsets reads as two dates', () => {
   ], { locale: 'en-GB', timeZone: 'UTC', now: new Date('2026-12-11T18:00:00.000Z') });
   assert.deepEqual(sources.map(source => source.title), ['Sprint 11 Nov-18 Nov']);
 });
+
+test('same-author messages on the same local day show their local times after deduplication', () => {
+  const first = { type: 'message', id: 'one', title: 'Kai Moreno', created_at: '2026-11-10T21:00:00Z' };
+  const sources = normalizeAgentCitations([
+    first, first,
+    { type: 'message', id: 'two', title: 'Kai Moreno · 2026-11-11T04:15:00Z' },
+    { type: 'message', id: 'three', title: 'Mei Lin', created_at: first.created_at },
+  ], { locale: 'en-GB', timeZone: 'Asia/Kolkata', now: new Date('2026-12-11T18:00:00Z') });
+  assert.deepEqual(sources.map(s => s.id), ['one', 'two', 'three']);
+  assert.match(sources[0]!.title, /Kai Moreno .*11 Nov.*02:30/);
+  assert.match(sources[1]!.title, /Kai Moreno .*11 Nov.*09:45/);
+  assert.equal(sources[2]!.title, 'Mei Lin · 11 Nov');
+  const tied = normalizeAgentCitations([first, { ...first, id: 'four' }]);
+  assert.notEqual(tied[0]!.title, tied[1]!.title);
+});

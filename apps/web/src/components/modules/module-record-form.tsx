@@ -12,6 +12,7 @@ import {
   getModuleCreatePrimaryFields,
   initialModuleRecordValues,
   moduleRecordPayload,
+  selectableModuleMembers,
   validateModuleRecordValues,
   type ModuleCollection,
   type ModuleField,
@@ -191,7 +192,7 @@ export function ModuleRecordFormDialog({
             field={field}
             value={values[field.key]}
             error={errors[field.key]}
-            members={memberState.members}
+            members={selectableModuleMembers(memberState.members, record?.data[field.key])}
             onChange={(value) => setValue(field.key, value)}
           />
         ))}
@@ -214,7 +215,7 @@ export function ModuleRecordFormDialog({
                   field={field}
                   value={values[field.key]}
                   error={errors[field.key]}
-                  members={memberState.members}
+                  members={selectableModuleMembers(memberState.members, record?.data[field.key])}
                   onChange={(value) => setValue(field.key, value)}
                 />
               ))}

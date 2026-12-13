@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { before, after } from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import { closeDb } from '../src/lib/db.js';
 import { persistAgentReplyWithActions } from '../src/lib/agent-action-proposals.js';
 import { resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
@@ -30,17 +31,15 @@ async function resolvedClaim() {
   assert.equal(resolved.actions.length, 1, 'a legitimate document edit resolves');
   return { id, actions: resolved.actions };
 }
-const persist = (actions: any[]) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.team,
-  userId: fx.people.member, agentUserId: fx.people.agentUser, content: 'Please review the survey change.', metadata: {}, pendingActions: actions });
+type ReplyHooks = Pick<Parameters<typeof persistAgentReplyWithActions>[0], 'beforeCommit' | 'replyGuard'>;
+const persist = (actions: any[], hooks: ReplyHooks = {}) => persistAgentReplyWithActions({ orgId: fx.orgId, spaceId: fx.spaces.team,
+  userId: fx.people.member, agentUserId: fx.people.agentUser, content: 'Please review the survey change.', metadata: {}, pendingActions: actions, ...hooks });
 async function row(id: string) {
   return (await fx.client.query('SELECT message_id,conversation_id,agent_employee_id,params FROM agent_actions WHERE id=$1', [id])).rows[0];
 }
 
-/** These probes run and report, but do not fail the suite. */
-const KNOWN_LIMIT = "KNOWN LIMIT (release owner, 8 Dec): the resolver checks the link; persistence rechecks org, asker, pending, conversation and kind but not request, document or agent, and does not stop a second already-resolved reply. Same person, same conversation: no access or data impact.";
-
 for (const field of ['request', 'document', 'agent'] as const) {
-  test(`KNOWN LIMIT: persistence refuses a resolved link whose ${field} provenance changed`, { todo: KNOWN_LIMIT }, async () => {
+  test(`persistence refuses a resolved link whose ${field} provenance changed`, async () => {
     const claim = await resolvedClaim();
     if (field === 'request') await fx.client.query('UPDATE agent_actions SET message_id=$2 WHERE id=$1', [claim.id, randomUUID()]);
     if (field === 'document') {
@@ -59,7 +58,7 @@ for (const field of ['request', 'document', 'agent'] as const) {
   });
 }
 
-test('KNOWN LIMIT: two already-resolved replies cannot move an action off the first reply', { todo: KNOWN_LIMIT }, async () => {
+test('two already-resolved replies cannot move an action off the first reply', async () => {
   const claim = await resolvedClaim();
   // Both runs can resolve before either persists; the second must recheck the link at the write.
   const first = await persist(claim.actions);
@@ -67,4 +66,44 @@ test('KNOWN LIMIT: two already-resolved replies cannot move an action off the fi
   const second = await persist(claim.actions);
   assert.equal((await row(claim.id)).message_id, first.message.id, 'an attached action must stay on its first reply');
   assert.equal(second.actions.length, 0);
+});
+
+test('overlapping replies link the resolved edit to the first reply exactly once', async () => {
+  const claim = await resolvedClaim();
+  let second: ReturnType<typeof persist> | undefined;
+  try {
+    const first = await persist(claim.actions, {
+      async beforeCommit(tx) {
+        const firstPid = Number((await tx.execute(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid);
+        let secondPid: number | undefined;
+        second = persist(claim.actions, {
+          async replyGuard(other) {
+            secondPid = Number((await other.execute(sql`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid);
+            return null;
+          },
+        });
+        void second.catch(() => {});
+        // Hold the first link until the second UPDATE has reached the same row.
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline) {
+          if (secondPid !== undefined) {
+            const observed = await fx.client.query(
+              "SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND $2 = ANY(pg_blocking_pids(pid)) AND query ILIKE '%update%agent_actions%'",
+              [secondPid, firstPid]);
+            if (observed.rows.length) return;
+          }
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        throw new Error('The second link update did not wait for the first');
+      },
+    });
+    assert.ok(second);
+    const later = await second;
+    assert.deepEqual(first.actions.map(action => action.id), [claim.id]);
+    assert.notEqual(later.message.id, first.message.id);
+    assert.equal(later.actions.length, 0);
+    assert.equal((await row(claim.id)).message_id, first.message.id);
+  } finally {
+    if (second) await Promise.allSettled([second]);
+  }
 });

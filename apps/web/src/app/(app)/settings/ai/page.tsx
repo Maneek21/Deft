@@ -34,6 +34,8 @@ type AIConfig = {
   reason_provider?: { ready: boolean; provider: Provider; model: string; reason?: string };
   embed: EmbedConfig;
   transcription: TranscriptionConfig;
+  /** Providers that refused the stored key when Defty last used it. */
+  refused_keys?: Provider[];
   /** Hosted Deft refuses Ollama, custom AI addresses and local transcription. */
   hosted?: boolean;
 };
@@ -320,22 +322,25 @@ function ProviderCard({
   const [reveal, setReveal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  // A key can be saved before its provider could be asked about it.
+  const [notice, setNotice] = useState('');
 
   const configured = isOllama ? Boolean(ollamaUrl) : meta.configured;
+  const refused = configured && Boolean(cfg.refused_keys?.includes(provider));
   const display = isOllama ? ollamaUrl : meta.mask;
 
   const save = async () => {
     setSaving(true);
     setErr('');
+    setNotice('');
     try {
       const body = isOllama
         ? { ollama_url: value }
         : { api_keys: { [provider]: value } };
       const r = await api.put('/api/org/ai-config', body);
-      if (!r.ok) {
-        const j = await r.json().catch(() => ({}));
-        throw new Error(j.error || 'Save failed');
-      }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'Save failed');
+      setNotice(typeof j.key_notice === 'string' ? j.key_notice : '');
       setValue('');
       setEditing(false);
       await onSaved();
@@ -349,6 +354,7 @@ function ProviderCard({
   const clear = async () => {
     setSaving(true);
     setErr('');
+    setNotice('');
     try {
       const body = isOllama ? { ollama_url: null } : { api_keys: { [provider]: '' } };
       const r = await api.put('/api/org/ai-config', body);
@@ -378,7 +384,14 @@ function ProviderCard({
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <p className="text-sm font-medium" style={{ color: 'var(--foreground)' }}>{label}</p>
-            {configured ? (
+            {refused ? (
+              <span
+                className="text-[10px] px-1.5 py-0.5 rounded"
+                style={{ background: 'color-mix(in srgb, var(--error) 15%, transparent)', color: 'var(--error)' }}
+              >
+                Key refused
+              </span>
+            ) : configured ? (
               <span
                 className="text-[10px] px-1.5 py-0.5 rounded"
                 style={{ background: 'rgba(34,197,94,0.15)', color: 'var(--success, #22c55e)' }}
@@ -409,6 +422,16 @@ function ProviderCard({
               {display}
             </p>
           )}
+          {refused && (
+            <p className="text-sm mt-1 leading-snug" style={{ color: 'var(--error)' }}>
+              {label} refused this key the last time Defty used it. Replace it with a working one.
+            </p>
+          )}
+          {notice && (
+            <p role="status" className="text-sm mt-1 leading-snug" style={{ color: 'var(--foreground-secondary)' }}>
+              {notice}
+            </p>
+          )}
         </div>
         {!editing && (
           <button
@@ -425,6 +448,7 @@ function ProviderCard({
         <div className="mt-3">
           {err && (
             <div
+              role="alert"
               className="mb-2 px-3 py-2 text-sm rounded"
               style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}
             >

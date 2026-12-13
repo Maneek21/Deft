@@ -6,7 +6,7 @@
  * and `scope = 'user'` for now. Phase 4 adds `memory_update` with approval
  * gating for cross-scope promotion.
  */
-import { sql, and, eq, or, desc } from 'drizzle-orm';
+import { sql, and, eq, inArray, or, desc } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
 import { db } from '../db.js';
 import {
@@ -21,7 +21,8 @@ import {
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
-import { retrieveContext } from '../retrieve-context.js';
+import { deftyConversationAudience, type DeftyAudience } from '../defty-audience.js';
+import { retrieveContext, retrievedWikiAudienceCondition, roomPageEveryReaderOpensCondition } from '../retrieve-context.js';
 import { wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
 import {
   employeeMcpWikiVisibilityCondition,
@@ -69,6 +70,22 @@ function wikiRetrievalScopeCondition(orgId: string, spaceId: string | undefined,
   if (!spaceId) return undefined;
   const spaceRelevant = wikiPageRelevantToSpaceCondition(spaceId, orgId);
   return includeOrg ? or(eq(wikiPages.scope, 'org'), spaceRelevant) : spaceRelevant;
+}
+
+/**
+ * The rooms' Knowledge pages a recall in `spaceId` returns: that room's own,
+ * and, unless the recall is for that room only, those of other rooms that
+ * everyone who can read the conversation can open. The answer is posted there,
+ * so the agent's own membership of the other room is not enough.
+ */
+function recalledRoomPagesCondition(input: {
+  orgId: string; employeeId: string; employeeUserId: string; spaceId: string; includeOrg: boolean; readers: DeftyAudience;
+}) {
+  return and(
+    eq(wikiPages.scope, 'space'),
+    or(eq(wikiPages.space_id, input.spaceId), input.includeOrg ? roomPageEveryReaderOpensCondition(input.readers) : undefined),
+    retrievedWikiAudienceCondition(input.orgId, input.employeeUserId, input.spaceId, input.employeeId),
+  );
 }
 
 function wikiMatchedSpaceIdExpr(orgId: string, spaceId: string | undefined) {
@@ -142,6 +159,12 @@ export async function memoryRecall(
       return errorResult(`memory_recall: employee cannot access space ${spaceId}`);
     }
     const retrievalScope = wikiRetrievalScopeCondition(ctx.org_id, spaceId, includeOrg);
+    const readers = spaceId && scope === 'all'
+      ? await deftyConversationAudience(ctx.org_id, spaceId, employee.user_id)
+      : undefined;
+    const roomPages = spaceId && readers
+      ? recalledRoomPagesCondition({ orgId: ctx.org_id, employeeId: ctx.employee_id, employeeUserId: employee.user_id, spaceId, includeOrg, readers })
+      : undefined;
     const terms = query
       .toLowerCase()
       .split(/[^a-z0-9]+/)
@@ -176,8 +199,7 @@ export async function memoryRecall(
             eq(wikiPages.org_id, ctx.org_id),
             eq(wikiPages.is_deleted, false),
             employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
-            wikiScopeCondition(scope, ctx.employee_id),
-            ...(retrievalScope ? [retrievalScope] : []),
+            or(and(wikiScopeCondition(scope, ctx.employee_id), retrievalScope), roomPages),
             ...terms.map((term) => {
               const pattern = `%${term}%`;
               return sql`(
@@ -199,6 +221,7 @@ export async function memoryRecall(
       agent_employee_id: ctx.employee_id,
       space_id: spaceId,
       include_org: includeOrg,
+      readers,
       types: ['wiki'],
       limit,
       hybrid: false, // FTS-only; pgvector is a separate phase
@@ -268,12 +291,20 @@ export async function memoryRecall(
       }
     }
 
+    const roomPageIds = new Set(roomPages && contextResults.length > 0
+      ? (await db.select({ id: wikiPages.id }).from(wikiPages).where(and(
+        eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.is_deleted, false),
+        employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
+        inArray(wikiPages.id, contextResults.map((row) => row.source_id)), roomPages,
+      ))).map((row) => row.id)
+      : []);
+
     // Post-filter by explicit wiki scope. Org pages can retain an
     // agent_employee_id for audit, so employee ownership is not the tier.
     const filtered = contextResults.filter((r) => {
       if (r.source_type !== 'wiki_page') return false;
       const empId = r.metadata?.agent_employee_id as string | null | undefined;
-      return contextResultMatchesMemoryScope(scope, ctx.employee_id, r.scope, empId);
+      return roomPageIds.has(r.source_id) || contextResultMatchesMemoryScope(scope, ctx.employee_id, r.scope, empId);
     });
 
     // Map ContextResult back to the shape clients expect.

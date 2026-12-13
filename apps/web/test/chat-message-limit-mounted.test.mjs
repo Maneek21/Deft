@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 // When the server refuses a message for being too long, the real channel and
-// thread composers show the server's words and keep the draft. The network,
+// thread composers show the server's words and keep the draft, and an edit
+// refused for length stays open with its text and shows why. The network,
 // socket and auth boundaries are replaced (see test/mounted). Made-up people.
 const web = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
@@ -50,7 +51,7 @@ test.before(async () => {
 });
 test.after(async () => { await browser?.close(); });
 
-/** Opens the real chat page; every message post is refused the way the server refuses a long message. */
+/** Opens the real chat page; every message post and edit is refused the way the server refuses a long message. */
 async function open(url, width) {
   const page = await browser.newPage({ viewport: { width, height: 844 } });
   page.setDefaultTimeout(8000);
@@ -62,10 +63,19 @@ async function open(url, width) {
   await page.goto(`http://127.0.0.1${url}`);
   await page.evaluate((error) => {
     window.__deftPosts = 0;
+    window.__deftEdits = 0;
+    // When set, edit answers wait until the test calls window.__deftReleaseEdits().
+    window.__deftHoldEdits = false;
+    const held = [];
+    window.__deftReleaseEdits = () => { for (const release of held.splice(0)) release(); };
     window.__deftApiOverride = (method, bare) => {
-      if (method !== 'POST' || bare !== '/api/messages/s1') return undefined;
-      window.__deftPosts += 1;
-      return { status: 400, body: { error, code: 'MESSAGE_TOO_LONG' } };
+      const refused = { status: 400, body: { error, code: 'MESSAGE_TOO_LONG' } };
+      if (method === 'POST' && bare === '/api/messages/s1') window.__deftPosts += 1;
+      else if (method === 'PATCH' && bare === '/api/messages/m2') {
+        window.__deftEdits += 1;
+        if (window.__deftHoldEdits) return new Promise(resolve => held.push(() => resolve(refused)));
+      } else return undefined;
+      return refused;
     };
   }, TOO_LONG);
   await page.addScriptTag({ content: await bundle() });
@@ -102,6 +112,67 @@ for (const width of [1280, 390]) {
       const editor = page.locator('.deft-editor').last();
       await editor.waitFor();
       await sendAndExpectRefusal(page, editor, 'Birch reply for Rahul');
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+
+  test(`an edit refused for length shows the limit, stays open with its text, and the message keeps its old text (${width}px)`, async () => {
+    const { page, errors } = await open('/chat?space=s1', width);
+    try {
+      const composer = page.locator('.deft-editor').first();
+      await composer.waitFor();
+      await page.locator('[data-message-id="m2"]').getByText('Destination message from Priya').waitFor();
+      // Up in an empty composer edits the person's last message (m2, Priya's).
+      await composer.click();
+      await page.keyboard.press('ArrowUp');
+      const edit = page.locator('[aria-label="Edit message"]');
+      await edit.waitFor();
+      await edit.click();
+      await page.keyboard.press('End');
+      await page.keyboard.type(' with the long appendix for Rahul');
+      await page.keyboard.press('Enter');
+      const alert = page.getByRole('alert').filter({ hasText: TOO_LONG });
+      await alert.waitFor();
+      assert.equal((await alert.innerText()).trim(), TOO_LONG);
+      assert.equal(await page.evaluate(() => window.__deftEdits), 1, 'one edit was attempted');
+      assert.ok(await edit.isVisible(), 'the edit box is still open');
+      assert.equal((await edit.innerText()).trim(), 'Destination message from Priya with the long appendix for Rahul', 'the edited text is still there');
+      // Cancelling leaves the message as it was.
+      await page.keyboard.press('Escape');
+      await edit.waitFor({ state: 'detached' });
+      assert.equal(await alert.count(), 0, 'the error goes with the edit box');
+      await page.locator('[data-message-id="m2"]').getByText('Destination message from Priya', { exact: true }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+
+  test(`a refusal that arrives after the edit was cancelled and reopened shows nothing in the new edit box (${width}px)`, async () => {
+    const { page, errors } = await open('/chat?space=s1', width);
+    try {
+      const composer = page.locator('.deft-editor').first();
+      await composer.waitFor();
+      await page.locator('[data-message-id="m2"]').getByText('Destination message from Priya').waitFor();
+      await page.evaluate(() => { window.__deftHoldEdits = true; });
+      await composer.click();
+      await page.keyboard.press('ArrowUp');
+      const edit = page.locator('[aria-label="Edit message"]');
+      await edit.waitFor();
+      await edit.click();
+      await page.keyboard.press('End');
+      await page.keyboard.type(' with the long appendix for Rahul');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => window.__deftEdits === 1);
+      // Cancel while the answer is still on its way, then open the edit again.
+      await page.keyboard.press('Escape');
+      await edit.waitFor({ state: 'detached' });
+      await composer.click();
+      await page.keyboard.press('ArrowUp');
+      await edit.waitFor();
+      await page.evaluate(() => window.__deftReleaseEdits());
+      await page.waitForTimeout(400);
+      assert.equal(await page.getByRole('alert').filter({ hasText: TOO_LONG }).count(), 0, 'the old refusal shows nowhere');
+      assert.ok(await edit.isVisible(), 'the reopened edit box is still open');
+      assert.equal((await edit.innerText()).trim(), 'Destination message from Priya', 'the reopened box holds the message as it is');
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });

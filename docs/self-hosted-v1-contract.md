@@ -3,7 +3,7 @@
 This is the current promise for self-hosted Deft. Use this as the source of truth
 when updating README, docs, website copy, setup flows, and pilot reports.
 
-For version-specific availability, use [What you can use today](product-status.md). The latest published image is `v0.3.0-preview.147`; it is core-scoped and excludes Hermes certification and bundle artifacts.
+For version-specific availability, use [What you can use today](product-status.md). The latest published image is `v0.3.0-preview.168`; it is core-scoped and excludes Hermes certification and bundle artifacts.
 
 ## What self-hosted v1 promises
 
@@ -16,7 +16,7 @@ For version-specific availability, use [What you can use today](product-status.m
 - External tools through MCP/BYOA agents, not managed provider OAuth.
 - Provider-neutral AI configuration: Anthropic, OpenAI, OpenRouter, or Ollama.
 - Core product operation without AI keys. Chat, tasks, wiki, calendar, and auth still work.
-- Declarative Modules for native records and views; standalone manifests use Settings → Modules.
+- Declarative Modules for native records and views; standalone manifests are uploaded in Settings → Apps.
 - Experimental App packages when explicitly enabled, using the matching release's App Protocol and App Kit. See [Modules and Apps](modules-and-apps.md) for the separate installation paths.
 
 ## What self-hosted v1 does not promise
@@ -35,7 +35,7 @@ Deft controls shared workspace state, access through supported Deft tools, appro
 
 ## Recommended integration story
 
-- Calendar: connect ICS feeds in Settings -> Calendar. A published Deft calendar
+- Calendar: connect ICS feeds in Settings -> Calendar connections. A published Deft calendar
   feed belongs to one workspace; people in several workspaces have one feed per
   workspace.
 - GitHub, Slack, Gmail, Linear, Notion, and other tools: connect them inside the

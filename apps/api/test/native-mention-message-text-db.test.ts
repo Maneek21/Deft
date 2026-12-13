@@ -221,14 +221,15 @@ test('only while Sam can still read the message: removed from the room, or the m
   assert.equal(await inboxRow(deleted.deliveryId), undefined);
 });
 
-test('the same length cut: the Inbox keeps 200 characters, the alert 100', { skip: !enabled }, async () => {
+test('the same length cut: the Inbox keeps 200 characters and says it was cut, the alert 100', { skip: !enabled }, async () => {
   const words = 'x'.repeat(400);
   const { item, deliveryId } = await chatMention(fixture.publicSpaceId, words);
   const content = `${samToken()} ${words}`;
   const [stored] = await db.select({ body: notifications.body }).from(notifications).where(eq(notifications.id, deliveryId));
-  assert.equal(stored?.body, content.slice(0, 200), 'stored as a chat mention stores it, its mention a token named when read');
-  assert.equal(item.body, content.slice(0, 200));
-  assert.equal((await inboxRow(deliveryId))?.body, `@Sam ${words}`.slice(0, 200 - samToken().length + '@Sam'.length), 'read with Sam named');
+  const cut = `${content.slice(0, 199)}…`;
+  assert.equal(stored?.body, cut, 'stored as a chat mention stores it, its mention a token named when read');
+  assert.equal(item.body, cut);
+  assert.equal((await inboxRow(deliveryId))?.body, `${`@Sam ${words}`.slice(0, 199 - samToken().length + '@Sam'.length)}…`, 'read with Sam named');
   const alert = await pushPayload(item);
   assert.equal(Array.from(alert.body).length, 100);
   assert.equal(alert.body.endsWith('…'), true);

@@ -3,8 +3,10 @@
  * YYYY-MM-DD and it is stored at midnight UTC, so the API returns it as
  * `YYYY-MM-DDT00:00:00.000Z`. Read as an instant, it falls on the day before
  * anywhere west of UTC. These helpers read its UTC calendar date and work with
- * that date in the viewer's own calendar.
+ * that date in the viewer's own calendar (their time zone, lib/time.ts).
  */
+
+import { dateKeyInUserTimezone } from './time';
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -57,9 +59,7 @@ export function dueDateMatches(
  * -1 was due yesterday (overdue), 1 is due tomorrow. Null when there is none.
  */
 export function dueDayOffset(value: string | Date | null | undefined, now: Date = new Date()): number | null {
-  const due = dueDateAsLocalDay(value);
+  const due = dueDateKey(value);
   if (!due) return null;
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  // Round, so a 23- or 25-hour day at a clock change is still one day.
-  return Math.round((due.getTime() - today.getTime()) / 86_400_000);
+  return Math.round((Date.parse(due) - Date.parse(dateKeyInUserTimezone(now))) / 86_400_000);
 }

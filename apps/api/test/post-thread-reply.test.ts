@@ -94,6 +94,22 @@ test('post_thread_reply inserts a message with parent_id + space_id', async () =
   assert.equal(row!.parent_id, parentMsgId, 'reply points at parent');
   assert.equal(row!.space_id, testSpaceId, 'reply inherits parent space');
   assert.equal(row!.content, 'Thread reply body');
+
+  const nested = await executeActionDirect(
+    'post_thread_reply',
+    { parent_message_id: row.id, content: 'Reply to the first reply' },
+    testOrgId, testUserId, null, 'full',
+  );
+  assert.equal(nested.success, true, JSON.stringify(nested));
+  assert.ok(nested.result.message_id);
+  replyIds.push(nested.result.message_id);
+
+  const [stored] = await db.select().from(messages).where(eq(messages.id, nested.result.message_id));
+  assert.ok(stored);
+  assert.equal(stored.parent_id, parentMsgId, 'nested reply is stored under the thread root');
+  assert.equal(nested.result.parent_id, parentMsgId, 'action returns the thread root');
+  assert.equal(stored.space_id, testSpaceId);
+  assert.equal(stored.content, 'Reply to the first reply');
 });
 
 test('post_thread_reply rejects empty content', async () => {

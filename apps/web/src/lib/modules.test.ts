@@ -24,12 +24,14 @@ import {
   normalizeModuleActivityResponse,
   normalizeInstalledModulesResponse,
   normalizeModuleManifest,
+  normalizeModuleMembersResponse,
   normalizeModuleRecordPage,
   normalizeModuleRelationsResponse,
   normalizeResourceOptionsResponse,
   normalizeResourceRelationResponse,
   previewModuleManifestJson,
   resourceRefPayload,
+  selectableModuleMembers,
   resolveModuleManifestUpload,
   resolveModuleView,
   validateModuleRecordValues,
@@ -572,6 +574,20 @@ test('normalizes live resource relation and picker projections without accepting
     { ref: wireRef, label: 'Ada' },
     { ref: { ...wireRef, schema_version: 'unknown' }, label: 'Rejected' },
   ] }).map((option) => option.label), ['Ada']);
+});
+
+test('a person field offers members and AI employees, not guests, and keeps a guest the record already names', () => {
+  const members = normalizeModuleMembersResponse({ members: [
+    { id: 'nadia', name: 'Nadia Brook', email: 'nadia@example.test', role: 'owner', kind: 'human' },
+    { id: 'gita', name: 'Gita Rao', email: 'gita@example.test', role: 'guest', kind: 'human' },
+    { id: 'priya', name: 'Priya Holt', email: 'priya@example.test', role: 'guest', kind: 'human' },
+    { id: 'scout', name: 'Scout', role: 'member', kind: 'agent' },
+  ] });
+  const offered = (stored: unknown) => selectableModuleMembers(members, stored).map((member) => member.name);
+  assert.deepEqual(offered(undefined), ['Nadia Brook', 'Scout']);
+  assert.deepEqual(offered('gita'), ['Nadia Brook', 'Gita Rao', 'Scout']);
+  assert.deepEqual(offered(['nadia', 'priya']), ['Nadia Brook', 'Priya Holt', 'Scout']);
+  assert.equal(members.length, 4, 'the record page still names a guest');
 });
 
 test('saved-view name conflicts suggest renaming while stale records suggest refresh', async () => {

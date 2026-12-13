@@ -1,6 +1,7 @@
 'use client';
 import { NativeMentionContent } from '@/components/native-mention-content';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
+import { useNativeMentionsCapability } from '@/lib/native-mentions';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
@@ -629,6 +630,7 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
 
 export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplicate, onDelete, onTaskNavigate }: Props) {
   const { user, sessionCacheScope } = useAuth();
+  const mentionsEnabled = useNativeMentionsCapability();
   const router = useRouter();
   const [task, setTask] = useState<Task | null>(null);
   const { config: resolvedConfig } = useProjectResolvedConfig(task?.project_id ?? null);
@@ -1349,6 +1351,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
 
   const priorityInfo = PRIORITY_OPTIONS.find((p) => p.value === task.priority);
   const hidePrefixIds = resolvedConfig?.hide_prefix_ids ?? false;
+  const taskPrefix = branchNameKey(task.project_prefix, projectPrefix);
   const priorityDisplay = priorityInfo
     ? { ...priorityInfo, label: priorityFullLabel(task.priority as CanonicalPriority, resolvedConfig?.priority_vocab) }
     : undefined;
@@ -1405,13 +1408,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 className="text-[12px] font-semibold"
                 style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
               >
-                {projectPrefix || task.project_prefix}-{task.number}
+                {taskPrefix}-{task.number}
               </span>
             )}
           </div>
           <div className="flex items-center gap-2">
-            {branchNameKey(task.project_prefix, projectPrefix) && (
-              <CopyBranchNameButton prefix={branchNameKey(task.project_prefix, projectPrefix)} number={task.number} title={task.title} />
+            {taskPrefix && (
+              <CopyBranchNameButton prefix={taskPrefix} number={task.number} title={task.title} />
             )}
             {task.source_message_id && (
               <button
@@ -1454,7 +1457,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
                       onClick={() => {
                         setDetailMenuOpen(false);
-                        const url = `${window.location.origin}/tasks?task=${projectPrefix || task.project_prefix}-${task.number}`;
+                        const url = `${window.location.origin}/tasks?task=${taskPrefix}-${task.number}`;
                         navigator.clipboard.writeText(url);
                       }}>Copy link</button>
                     <button className="w-full text-left px-3 py-1.5 text-[12px]"
@@ -2186,6 +2189,11 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 }, 800);
               }}
             />
+            {mentionsEnabled && (
+              <p className="mt-2 text-xs text-[var(--foreground-secondary)]">
+                To notify someone, type @ and choose them from the list. A typed name alone won’t notify them.
+              </p>
+            )}
             {['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice) && <button onClick={() => void flushDescription()}>Save description</button>}
             {/* Fix 4: quick comment entry point always visible on description tab */}
             <div

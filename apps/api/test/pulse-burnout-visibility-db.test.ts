@@ -344,9 +344,21 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
       assertNoHiddenInPrompts(before);
       const prompts = calls.slice(before).filter((c) => c.task === 'summarize').map((c) => c.content);
       const alerts = await f.c.query('SELECT user_id, alerted_to, signals, confidence FROM burnout_alerts WHERE org_id = $1', [f.org]);
-      const notes = await f.c.query('SELECT user_id, title, body, metadata FROM notifications WHERE org_id = $1', [f.org]);
+      const notes = await f.c.query('SELECT id, user_id, title, body, metadata FROM notifications WHERE org_id = $1', [f.org]);
+      assert.equal(notes.rows.length, 1);
+      const { id, ...note } = notes.rows[0]!;
+      assert.ok(typeof id === 'string' && id.length > 0);
+      assert.equal(note.user_id, f.owner);
+
+      // Each run inserts a fresh row. Check its full delivery before comparing content across runs.
       const emitted = deliveries.filter((d) => d.orgId === f.org);
-      return { prompts, alerts: alerts.rows, notes: notes.rows, emitted };
+      assert.deepEqual(emitted, [{
+        orgId: f.org,
+        userId: f.owner,
+        event: 'notification:new',
+        payload: { id, user_id: note.user_id, type: 'system', title: note.title, body: note.body },
+      }], `${path}: only the owner receives the saved notification`);
+      return { prompts, alerts: alerts.rows, note };
     };
 
     const first = await run();
@@ -368,17 +380,13 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
     for (const name of ['working_hours_shift', 'declining_sentiment', 'response_time_degradation']) {
       assert.equal(signal(name).detected, false, `${name} reads no shared pattern`);
     }
-    assert.equal(first.notes.length, 1);
-    assert.equal(first.notes[0]!.user_id, f.owner);
     if (path === 'ai') {
-      assert.equal(first.notes[0]!.body, AI_ALERT);
+      assert.equal(first.note.body, AI_ALERT);
     } else {
-      assert.ok(first.notes[0]!.body.startsWith('Pulse Subject is showing changes in work patterns'),
+      assert.ok(first.note.body.startsWith('Pulse Subject is showing changes in work patterns'),
         `${path}: the fallback alert is written from the readable signals`);
-      assert.ok(first.notes[0]!.body.includes('5 days with late-night activity'));
+      assert.ok(first.note.body.includes('5 days with late-night activity'));
     }
-    assert.equal(first.emitted.length, 1);
-    assert.equal(first.emitted[0]!.userId, f.owner);
 
     await f.c.query('DELETE FROM burnout_alerts WHERE org_id = $1', [f.org]);
     await f.c.query('DELETE FROM notifications WHERE org_id = $1', [f.org]);
@@ -401,8 +409,7 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
     const second = await run();
     assert.deepEqual(second.prompts, first.prompts, `${path}: the alert prompt is unchanged`);
     assert.deepEqual(second.alerts, first.alerts, `${path}: the stored signals and score are unchanged`);
-    assert.deepEqual(second.notes, first.notes, `${path}: the alert text is unchanged`);
-    assert.deepEqual(second.emitted, first.emitted, `${path}: the emitted alert is unchanged`);
+    assert.deepEqual(second.note, first.note, `${path}: the alert text is unchanged`);
   });
 }
 

@@ -1,6 +1,7 @@
-import { and, desc, eq, gt, inArray, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { messages, spaces, spaceMembers } from '@deft/db/schema';
 import { sanitizeAgentReplyActionMetadata } from './agent-action-proposals.js';
+import { beforeDeftyMessage } from './defty-message-order.js';
 import { db } from './db.js';
 
 export type PendingDeftyDraft = {
@@ -55,14 +56,13 @@ export function projectPendingDeftyMetadataForOutbound<T>(metadata: T): T {
 
 export async function loadPendingDeftyDraft(input: {
   orgId: string; spaceId: string; threadParentId: string | null; triggerMessageId: string;
-  requesterId: string; agentUserId: string; triggerCreatedAt: Date;
+  requesterId: string; agentUserId: string;
 }): Promise<{ messageId: string; pending: PendingDeftyDraft; requestParentId: string | null } | null> {
   const rows = await db.select({ id: messages.id, metadata: messages.metadata }).from(messages).where(and(
     eq(messages.org_id, input.orgId), eq(messages.space_id, input.spaceId),
     eq(messages.user_id, input.agentUserId), eq(messages.is_deleted, false),
     input.threadParentId ? sql`(${messages.parent_id} = ${input.threadParentId} OR ${messages.id} = ${input.threadParentId})` : sql`${messages.parent_id} IS NULL`,
-    lt(messages.created_at, input.triggerCreatedAt),
-    gt(messages.created_at, new Date(input.triggerCreatedAt.getTime() - WINDOW_MS)),
+    beforeDeftyMessage(input.orgId, input.spaceId, input.triggerMessageId, WINDOW_MS),
     sql`${messages.metadata}->'defty_pending'->>'kind' = 'action_draft'`,
     sql`${messages.metadata}->>'defty_pending_resolved_at' IS NULL`,
   )).orderBy(desc(messages.created_at), desc(messages.id)).limit(10);

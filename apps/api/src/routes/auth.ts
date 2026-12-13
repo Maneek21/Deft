@@ -2,6 +2,7 @@ import { isDatabaseFailure } from '../lib/database-connection-errors.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
+import { KEYWORD_TAG_ERROR, notificationKeywordsSchema } from '../lib/keyword-text.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { eq, and } from 'drizzle-orm';
@@ -426,7 +427,7 @@ const avatarValueSchema = z.string().trim().max(2_100_000).refine((value) => {
 
 // PATCH /api/auth/me — update user profile (name, timezone, avatar_url)
 const notificationPreferencesSchema = z.object({
-  keywords: z.array(z.string().trim().min(1).max(48)).max(30).optional(),
+  keywords: notificationKeywordsSchema.optional(),
   channels: z.object({
     chat: z.boolean().optional(),
     tasks: z.boolean().optional(),
@@ -458,7 +459,7 @@ const profileUpdateSchema = z.object({
   expertise_tags: z.array(z.string().trim().min(1).max(48)).max(20).optional(),
   timezone: z.string().trim().min(1).max(120).optional(),
   avatar_url: avatarValueSchema.nullable().optional(),
-  notification_keywords: z.array(z.string().trim().min(1).max(48)).max(30).optional(),
+  notification_keywords: notificationKeywordsSchema.optional(),
   notification_preferences: notificationPreferencesSchema.optional(),
   show_read_receipts: z.boolean().optional(),
 });
@@ -668,7 +669,8 @@ authRoutes.patch('/me', async (c) => {
     const body = await c.req.json().catch(() => null);
     const parsed = profileUpdateSchema.safeParse(body);
     if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+      const error = parsed.error.issues.some(issue => issue.message === KEYWORD_TAG_ERROR) ? KEYWORD_TAG_ERROR : 'Invalid input';
+      return c.json({ error, code: 'VALIDATION_ERROR' }, 400);
     }
 
     const updates: Record<string, string | string[] | boolean | null | UserNotificationPreferences> = {};

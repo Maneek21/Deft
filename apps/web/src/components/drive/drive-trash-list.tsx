@@ -78,7 +78,7 @@ export function DriveTrashList({ items, error, busy, onRetry, onRestore }: {
     <section aria-label="Trash" className="flex flex-col gap-2">
       {body}
       <p className="border-t pt-3 text-[12px]" style={{ borderColor: 'var(--outline-variant)', color: 'var(--outline)' }}>
-        Deleted documents stay here for 30 days, then they&apos;re gone for good.
+        You can restore deleted documents from Trash for 30 days.
       </p>
     </section>
   );

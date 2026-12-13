@@ -102,7 +102,16 @@ test('durable Experience consent renews exact leases, survives login and revokes
   assert.equal((await call(first.path + '/state/drafts', { operation: 'read', record_id: record }, rotated.accessToken)).body.output.item.value.body, 'DURABLE-PRIVATE-DRAFT');
   const cas = await Promise.all([call(first.path + '/state/drafts', { operation: 'put', record_id: record, expected_revision: 1, value: { body: 'FIRST' } }, rotated.accessToken),
     second.state({ operation: 'put', record_id: record, expected_revision: 1, value: { body: 'SECOND' } })]);
-  assert.deepEqual(cas.map(item => item.status).sort(), [200,409]);
+  // Preserve request order for diagnostics without printing draft contents.
+  const outcomes = cas.map(({ status, body }) => {
+    const revision = body?.output?.item?.revision;
+    if (status === 200 && Number.isSafeInteger(revision)) return '200 revision ' + revision;
+    if (body?.code === 'APP_STATE_CONFLICT') return 'APP_STATE_CONFLICT';
+    if (body?.code !== 'APP_EXPERIENCE_BUSY') return String(status);
+    const reason = body?.details?.reason;
+    return 'APP_EXPERIENCE_BUSY ' + (reason === 'deadline' || reason === 'acquisition' ? reason : 'unknown');
+  });
+  assert.deepEqual(cas.map(item => item.status).sort(), [200,409], 'Draft saves in request order: ' + outcomes.join(', '));
   // Old legacy exposure remains short lived and is never implicitly promoted.
   const legacy = await create();
   const legacyReview = await call(legacy.path + '/exposure/review', {}); assert.equal(legacyReview.status, 200);

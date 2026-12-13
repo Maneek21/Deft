@@ -15,7 +15,7 @@
 export const PDF_VIEWER_VERSION = '6.5.438';
 export const PDF_VIEWER_BASE = `/pdf-viewer/${PDF_VIEWER_VERSION}/`;
 
-/** The frame must say it is ready within this, from the iframe being added. */
+/** From starting the manifest and frame loads through the frame's ready message. */
 export const READY_TIMEOUT_MS = 10_000;
 /** The first page must finish within this, from the document being sent. */
 export const FIRST_PAGE_TIMEOUT_MS = 20_000;
@@ -100,8 +100,8 @@ const cache = new Map<string, Promise<ArrayBuffer | string>>();
 let manifestPromise: Promise<PdfViewerManifest> | null = null;
 let framePromise: Promise<string> | null = null;
 
-async function fetchOk(path: string): Promise<Response> {
-  const res = await fetch(`${PDF_VIEWER_BASE}${path}`, { credentials: 'same-origin' });
+async function fetchOk(path: string, signal?: AbortSignal): Promise<Response> {
+  const res = await fetch(`${PDF_VIEWER_BASE}${path}`, { credentials: 'same-origin', signal });
   if (!res.ok) throw new Error(`pdf viewer: ${res.status}`);
   return res;
 }
@@ -109,12 +109,14 @@ async function fetchOk(path: string): Promise<Response> {
 /** The app's own loader: same-origin files from the build, each fetched once per page load. */
 export const defaultLoader: PdfViewerLoader = {
   manifest: () => {
-    manifestPromise ??= fetchOk('assets.json').then((res) => res.json()).then(parseManifest);
+    // Bound shared reads independently of the session so closing one viewer cannot
+    // cancel another's load, and a stalled response cannot stay cached forever.
+    manifestPromise ??= fetchOk('assets.json', AbortSignal.timeout(READY_TIMEOUT_MS)).then((res) => res.json()).then(parseManifest);
     manifestPromise.catch(() => { manifestPromise = null; });
     return manifestPromise;
   },
   frameHtml: () => {
-    framePromise ??= fetchOk('frame.html').then((res) => res.text());
+    framePromise ??= fetchOk('frame.html', AbortSignal.timeout(READY_TIMEOUT_MS)).then((res) => res.text());
     framePromise.catch(() => { framePromise = null; });
     return framePromise;
   },
@@ -139,6 +141,7 @@ export class PdfViewerSession {
   private port: MessagePort | null = null;
   private manifest: PdfViewerManifest | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private cancelSetup: (() => void) | null = null;
   private loads = 0;
   private assetRequests = 0;
   private pages = 0;
@@ -152,14 +155,20 @@ export class PdfViewerSession {
     private readonly loader: PdfViewerLoader = defaultLoader) {}
 
   async start(): Promise<void> {
+    if (this.done || this.cancelSetup || this.iframe) return;
+    this.arm(READY_TIMEOUT_MS);
+    const cancelled = new Promise<null>((resolve) => { this.cancelSetup = () => resolve(null); });
     let html: string;
     try {
-      [this.manifest, html] = await Promise.all([this.loader.manifest(), this.loader.frameHtml()]);
-    } catch {
-      this.end('setup');
+      const loaded = await Promise.race([Promise.all([this.loader.manifest(), this.loader.frameHtml()]), cancelled]);
+      if (!loaded || this.done) return;
+      [this.manifest, html] = loaded;
+    } catch (error) {
+      this.end(error instanceof DOMException && error.name === 'TimeoutError' ? 'timeout' : 'setup');
       return;
+    } finally {
+      this.cancelSetup = null;
     }
-    if (this.done) return;
     const iframe = document.createElement('iframe');
     iframe.setAttribute('sandbox', 'allow-scripts');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
@@ -172,7 +181,6 @@ export class PdfViewerSession {
     });
     this.iframe = iframe;
     window.addEventListener('message', this.onWindowMessage);
-    this.arm(READY_TIMEOUT_MS);
     iframe.srcdoc = html;
     this.container.append(iframe);
   }
@@ -196,6 +204,7 @@ export class PdfViewerSession {
     if (this.done) return false;
     this.done = true;
     this.disarm();
+    this.cancelSetup?.();
     window.removeEventListener('message', this.onWindowMessage);
     if (this.port) { this.port.onmessage = null; this.port.close(); }
     this.port = null;

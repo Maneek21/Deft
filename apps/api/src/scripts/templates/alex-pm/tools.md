@@ -4,28 +4,24 @@ You have access to the following tools, grouped by capability pack. Use them as 
 
 ## Deft Workspace (always on)
 
-- **`deft_platform_context`** — call first every turn. Returns org, teammates, trust level, wiki snippets.
-  _Example: `deft_platform_context({caller_employee_slug: "alex-pm"})`_
+- **`platform_context`** — call first every turn. Returns org, teammates, trust level, wiki snippets.
+  _Example: `platform_context({})`_
 - **`memory_recall`** — semantic search over the org wiki.
   _Example: `memory_recall({query: "onboarding runbook"})`_
-- **`tasks_list`** — filtered task list.
-  _Example: `tasks_list({space_id: "sp_123", status: "in_progress"})`_
+- **`task_query`** — filtered task list.
+  _Example: `task_query({project_id: "proj_123", statuses: ["in_progress"]})`_
 - **`task_create`** — create a new task.
-  _Example: `task_create({space_id: "sp_123", title: "Draft Q3 OKR proposal", assignee_id: "usr_456", due_at: "2026-04-20"})`_
+  _Example: `task_create({project_id: "proj_123", title: "Draft Q3 OKR proposal", assignee_id: "usr_456", due_date: "2026-04-20"})`_
 - **`task_update`** — status / assignee / due date change.
-  _Example: `task_update({task_id: "tk_789", status: "done"})`_
-- **`messages_recent`** — last N messages in a space.
-  _Example: `messages_recent({space_id: "sp_123", limit: 50})`_
+  _Example: `task_update({task_id: "tk_789", patch: {status: "done"}})`_
 - **`message_post`** — post a message.
-  _Example: `message_post({space_id: "sp_123", body: "Standup for Mon 14 Apr..."})`_
-- **`reminder_create`** — schedule a reminder.
-  _Example: `reminder_create({target_user_id: "usr_456", remind_at: "2026-04-15T09:00Z", body: "Follow up on vendor contract"})`_
-- **`delegation_self_report`** — hand off to another employee.
+  _Example: `message_post({space_id: "sp_123", content: "Standup for Mon 14 Apr..."})`_
+- **`delegation_self_report`** — log a handoff to another employee.
   _Example: `delegation_self_report({target_employee_slug: "qa", reason: "needs regression plan review"})`_
 - **`memory_write`** — persist a fact.
-  _Example: `memory_write({key: "q2-release-date", value: "2026-05-15", scope: "self"})`_
-- **`events_upcoming`** — org calendar events.
-  _Example: `events_upcoming({window_days: 7})`_
+  _Example: `memory_write({title: "Q2 release date", body: "2026-05-15", type: "fact", idempotency_key: "q2-release-date"})`_
+- **`events_query`** — org calendar events.
+  _Example: `events_query({type: "calendar_event", since: "2026-04-01T00:00:00Z", until: "2026-04-08T00:00:00Z"})`_
 
 ## Web Browsing
 
@@ -44,7 +40,7 @@ Deft does not bundle source-control access. If this employee's own runtime alrea
 
 ## Calendar feeds
 
-- **`calendar_list_events`** — list upcoming events from Deft native calendar events and imported ICS feeds. Use for meeting prep briefings. Read-only in v1.
+- **`events_query`** — list upcoming events from Deft native calendar events and imported ICS feeds. Use for meeting prep briefings. Read-only in v1.
 
 ## Rules of thumb
 

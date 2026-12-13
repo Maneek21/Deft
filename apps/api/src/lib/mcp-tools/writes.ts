@@ -22,6 +22,7 @@ import { emitCurrentMessageToSpaceViewers } from '../agent-message-run-details.j
 import { sql, eq, and, inArray } from 'drizzle-orm';
 import { canSeePerson, peopleViewer, visiblePersonIds } from '../people-visibility.js';
 import { db } from '../db.js';
+import { saveAgentMentions, type AgentMentionResult } from '../native-mentions.js';
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import { agentMentionWriteRefs } from '../native-mention-agent-writes.js';
 import {
@@ -62,6 +63,7 @@ import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInp
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
 import { visibleTaskCondition } from '../task-visibility.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
+import { threadRootId } from '../thread-root.js';
 import { isPostMessagesOnly, postingOnlyWriteAllowedSql } from '../agent-posting-only.js';
 import { verifiedCitedMessage } from './cited-message.js';
 import { currentAgentChannelEventAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../agent-channel-authority.js';
@@ -69,6 +71,8 @@ import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
 import {
   employeeProjectAccessAllows,
   loadEmployeeProjectAccess,
+  defaultTaskProjectId,
+  noTaskProjectMessage,
 } from './employee-project-access.js';
 
 /**
@@ -442,26 +446,8 @@ export async function executeTaskCreate(
         return errorResult('task_create: project not found');
       }
     } else {
-      const availableProjects = await db
-        .select({ id: projects.id })
-        .from(projects)
-        .where(and(
-          eq(projects.org_id, ctx.org_id),
-          eq(projects.is_archived, false),
-          eq(projects.is_deleted, false),
-          projectAccess.unrestricted
-            ? undefined
-            : inArray(projects.id, projectAccess.projectIds),
-        ))
-        .limit(projectAccess.unrestricted ? 1 : projectAccess.projectIds.length);
-      const availableProjectIds = new Set(availableProjects.map((project) => project.id));
-      const p = projectAccess.unrestricted
-        ? availableProjects[0]
-        : projectAccess.projectIds
-          .map((allowedProjectId) => ({ id: allowedProjectId }))
-          .find((project) => availableProjectIds.has(project.id));
-      if (!p) return errorResult('task_create: no project available in org');
-      projectId = p.id;
+      projectId = await defaultTaskProjectId(ctx.org_id, projectAccess);
+      if (!projectId) return errorResult('task_create: no project available in org');
     }
 
     const shadowUserId = projectAccess.userId;
@@ -577,6 +563,7 @@ export async function executeTaskCreate(
       source_message_id: task.source_message_id,
       created_at: task.created_at,
       subtasks: bundle.subtasks,
+      ...(bundle.skipped_mention_names ? { skipped_mention_names: bundle.skipped_mention_names } : {}),
     };
 
     if (!opts?.skipReceipt) {
@@ -631,6 +618,11 @@ export async function taskCreate(
     ))
   ) {
     return errorResult('task_create: project not found');
+  }
+  // With no project the task could only fail after someone approved it, so the
+  // agent hears about it now and nothing reaches the Inbox.
+  if (!args.project_id && !(await defaultTaskProjectId(ctx.org_id, projectAccess))) {
+    return errorResult(noTaskProjectMessage(projectAccess));
   }
 
   if (!shouldAutoExecute('task_create', ctx.trust_level)) {
@@ -813,14 +805,24 @@ export async function executeTaskUpdate(
       }
     }
 
-    const [row] = Object.keys(update).length > 0
-      ? await db
-        .update(tasks)
-        .set(update)
-        .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id),
-          ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`))
-        .returning()
-      : [existingTask];
+    const write = (executor: Pick<typeof db, 'update'>) => executor.update(tasks)
+      .set(update)
+      .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id),
+        ctx.channel_event_id ? currentAgentChannelEventAuthoritySql(sql`${ctx.channel_event_id}`) : sql`true`))
+      .returning();
+    let notices: AgentMentionResult = {};
+    const [row] = typeof update.description === 'string'
+      ? await db.transaction(async tx => {
+        const [before] = await tx.select({ description: tasks.description }).from(tasks)
+          .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id))).for('update');
+        if (!before) return [];
+        const saved = await write(tx);
+        if (saved[0]) notices = await saveAgentMentions(tx, ctx.org_id, ctx.employee_id, [{
+          kind: 'task', id: saved[0].id, previous: before.description, content: saved[0].description,
+        }]);
+        return saved;
+      })
+      : Object.keys(update).length > 0 ? await write(db) : [existingTask];
 
     if (!row) return errorResult(`task_update: task ${args.task_id} not found`);
 
@@ -906,6 +908,7 @@ export async function executeTaskUpdate(
       priority: row.priority,
       assignee_id: row.assignee_id,
       due_date: row.due_date,
+      ...notices,
       comment_id: createdCommentId,
       updated_at: row.updated_at,
       allowed_next_statuses: allowedNextStatuses(row.status, resultConfig),
@@ -1012,12 +1015,14 @@ export async function executeMessagePost(
         );
       }
     }
+    const parentId = args.parent_id
+      ? await threadRootId(args.parent_id, ctx.org_id) : null;
 
     // A "Post messages only" employee's channel rule is checked again inside
     // the insert, on the live rows (lib/agent-posting-only.ts).
     const messageId = crypto.randomUUID();
     const inserted = await db.execute(sql`insert into messages (id, org_id, space_id, user_id, content, parent_id)
-      select ${messageId}, ${ctx.org_id}, ${args.space_id}, ${shadowUserId}, ${args.content}, ${args.parent_id ?? null}
+      select ${messageId}, ${ctx.org_id}, ${args.space_id}, ${shadowUserId}, ${args.content}, ${parentId}
       where ${postingOnlyWriteAllowedSql(sql`${ctx.org_id}`, sql`${ctx.employee_id}`, sql`${args.space_id}`)}
       returning id`);
     const insertedRows = Array.isArray(inserted) ? inserted : (inserted as { rows?: unknown[] }).rows ?? [];
@@ -1287,7 +1292,8 @@ export async function executeSendMessage(opts: {
   ctx: ToolContext;
   messageId?: string;
 }, execOpts?: { skipReceipt?: boolean }): Promise<ToolResult> {
-  const { orgId, spaceId, content, parentId, ctx } = opts;
+  const { orgId, spaceId, content, ctx } = opts;
+  let parentId = opts.parentId;
   const referenceError = await employeeMentionWriteError('send_message', { content }, ctx);
   if (referenceError) return errorResult(referenceError);
   try {
@@ -1299,6 +1305,7 @@ export async function executeSendMessage(opts: {
     if (parentId && !(await verifyParentMessageMatches(parentId, spaceId, orgId))) {
       return errorResult(`send_message: thread ${parentId} is not in space ${spaceId}`);
     }
+    if (parentId) parentId = await threadRootId(parentId, orgId);
 
     const shadowUserId = await getShadowUserId(ctx.employee_id);
     if (!shadowUserId) {

@@ -43,7 +43,8 @@ async function seed(bundled = false) {
   ]);
   await db.insert(orgMembers).values([
     { id: randomUUID(), org_id: orgId, user_id: ownerId, role: 'owner', is_active: true },
-    { id: randomUUID(), org_id: orgId, user_id: guestId, role: 'guest', is_active: true },
+    // Named while a member: a guest can't be chosen (module-guest-member-field-db).
+    { id: randomUUID(), org_id: orgId, user_id: guestId, role: 'member', is_active: true },
     { id: randomUUID(), org_id: orgId, user_id: agentId, role: 'member', is_active: true },
   ]);
   const actor = humanModuleActor({ orgId, userId: ownerId, role: 'owner', source: 'rest' });

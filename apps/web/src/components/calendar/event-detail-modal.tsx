@@ -4,8 +4,8 @@ import { useState, useContext, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import useSWR from 'swr';
-import { CalEvent, getEventSourceColor, getEventSourceLabel } from '@/lib/calendar';
-import { formatEventTime, formatFullDateLong } from '@/lib/time';
+import { CalEvent, eventDayKey, getEventSourceColor, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
+import { formatCalendarDateLong, formatEventTime, formatFullDateLong } from '@/lib/time';
 import { AutomationText } from '@/components/automation-text';
 import { api } from '@/lib/api';
 import { AuthContext } from '@/lib/auth-context';
@@ -78,7 +78,8 @@ export function EventDetailModal({
   const meta = event.metadata || {};
   const startTime = formatEventTime(meta.start || event.timestamp);
   const endTime = meta.end ? formatEventTime(meta.end) : null;
-  const dateLabel = formatFullDateLong(new Date(meta.start || event.timestamp));
+  const allDay = isAllDayEvent(event);
+  const dateLabel = allDay ? formatCalendarDateLong(eventDayKey(event)) : formatFullDateLong(new Date(meta.start || event.timestamp));
   const attendees: Array<{ email?: string; displayName?: string; responseStatus?: string }> = Array.isArray(meta.attendees) ? meta.attendees : [];
 
   // U15 (rule C4): attendees are named only from the viewer's own GET
@@ -172,7 +173,7 @@ export function EventDetailModal({
                 {dateLabel}
               </p>
               <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                {meta.allDay ? 'All day' : `${startTime}${endTime ? ` – ${endTime}` : ''}`}
+                {allDay ? 'All day' : `${startTime}${endTime ? ` – ${endTime}` : ''}`}
               </p>
             </div>
           </div>

@@ -38,7 +38,7 @@ ARG NEXT_PUBLIC_FEATURE_APP_RESOURCE_SYNC=false
 ARG NEXT_PUBLIC_FEATURE_APP_ATTACHMENT_BROKER=false
 ARG NEXT_PUBLIC_DEFT_SELF_HOSTED=false
 ARG NEXT_PUBLIC_DEFT_EXPERIENCE_READ_TRACE=false
-ARG DEFT_RELEASE_VERSION=0.3.0-preview.16
+ARG DEFT_RELEASE_VERSION=
 ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL
@@ -68,11 +68,14 @@ COPY . .
 RUN pnpm --filter @deft/app-kit build \
     && pnpm --filter @deft/web exec tsc --noEmit --incremental false \
     && pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs \
-    && pnpm --filter @deft/web exec next build --webpack
+    && pnpm --filter @deft/web exec next build --webpack \
+    && chmod -R a+rX /app/apps /app/packages /app/scripts /app/release /app/modules /app/*.* /app/LICENSE /app/NOTICE
+# The servers run as node, so the files above must be readable whatever file
+# modes the checkout had.
 
 # Stage 3: Production
 FROM ${NODE_IMAGE} AS runner
-ARG DEFT_RELEASE_VERSION=0.3.0-preview.16
+ARG DEFT_RELEASE_VERSION=
 ARG VCS_REF=unknown
 ARG SOURCE_URL=https://github.com/Maneek21/Deft
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
@@ -80,6 +83,8 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.revision=$VCS_REF
 # Runtime maintenance commands still use pnpm. Keep the runtime aligned with
 # packageManager so Corepack never needs to download a different pnpm at boot.
+# The shared folder lets root and node use the same copy.
+ENV COREPACK_HOME=/usr/local/share/corepack
 RUN corepack enable && corepack prepare pnpm@11.10.0 --activate \
     && rm -rf /usr/local/lib/node_modules/npm \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx
@@ -112,8 +117,13 @@ COPY --from=builder /app/LICENSE ./
 COPY --from=builder /app/NOTICE ./
 COPY --from=builder /app/THIRD-PARTY-LICENSES.md ./
 
-# Create uploads directory
-RUN mkdir -p /app/uploads
+# The only folders the servers write to. docker-entrypoint.sh starts as root,
+# hands existing uploads to node, then runs the web and API servers as node.
+# The root group can write too: a container with every capability dropped stays
+# root but loses root's right to write anywhere.
+RUN mkdir -p uploads apps/api/uploads apps/web/.next/cache \
+    && chown node:root uploads apps/api/uploads apps/web/.next/cache \
+    && chmod 775 uploads apps/api/uploads apps/web/.next/cache
 
 EXPOSE 3000 3001
 

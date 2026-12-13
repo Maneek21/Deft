@@ -114,6 +114,7 @@ try {
   await page.locator('[contenteditable=true]').first().waitFor();
   await page.waitForTimeout(700);
   const description = page.locator('[contenteditable=true]').first();
+  await page.getByText('To notify someone, type @ and choose them from the list. A typed name alone won’t notify them.', { exact: true }).waitFor();
   await description.fill('Release review by ');
   await choose(description, 'Rita', 'Rita Research');
   await description.pressSequentially(' and ');

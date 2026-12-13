@@ -8,6 +8,7 @@ import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { visibleDocumentCondition } from '../lib/document-access.js';
 import { visibleDocumentKindCondition } from '../lib/sheets-flag.js';
 import { escapeSearchLike } from '../lib/search-like.js';
+import { messageSearchMatch } from '../lib/message-search-match.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { liveProjectSql } from '../lib/my-tasks.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
@@ -75,7 +76,7 @@ export async function searchMessagesPage(i: {
   const conditions: any[] = [
     eq(messages.org_id, user.org_id),
     eq(messages.is_deleted, false),
-    ilike(messages.content, `%${escapeSearchLike(q)}%`),
+    messageSearchMatch(q),
   ];
   if (filters.authorId) conditions.push(eq(messages.user_id, filters.authorId));
   if (filters.spaceId) conditions.push(eq(messages.space_id, filters.spaceId));

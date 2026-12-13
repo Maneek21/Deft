@@ -6,7 +6,7 @@ import { getApprovalTier, mandatoryApprovalTier } from './agent-approval.js';
 import { isDatabaseError } from './defty-reply-guard.js';
 import { db } from './db.js';
 import { getOrgAIConfig } from './org-ai-config.js';
-import { resolveProjectTarget } from './resolve-project-target.js';
+import { isNoProjectAnswer, resolveProjectTarget } from './resolve-project-target.js';
 import { buildUntrustedWorkspaceContext } from './agent-untrusted-context.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { projectVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
@@ -71,10 +71,24 @@ export type ProposedAgentAction = {
   agent_employee_id?: string | null;
   mcp_connection_id?: string | null;
   existing_action_id?: string;
+  edit_request_message_id?: string;
   node_id?: string;
   depends_on?: string[];
   idempotency_key?: string;
 };
+
+// Attaching a suggestion replaces its request ID with the reply ID. Use the same
+// condition at resolution and in the update so only the first matching reply wins.
+export function pendingEditLinkCondition(requestId: string | null | undefined, documentId: string, employeeId: unknown) {
+  if (!requestId || !documentId) return sql`false`;
+  return and(
+    eq(agentActions.message_id, requestId),
+    sql`${agentActions.params}->>'document_id' = ${documentId}`,
+    typeof employeeId === 'string' && employeeId
+      ? eq(agentActions.agent_employee_id, employeeId)
+      : sql`${agentActions.agent_employee_id} IS NULL`,
+  );
+}
 
 type PersistReplyWithActionsParams = {
   orgId: string;
@@ -86,6 +100,7 @@ type PersistReplyWithActionsParams = {
   resolvePendingMessageId?: string;
   metadata: Record<string, any>;
   pendingActions: ProposedAgentAction[];
+  inlineLimitExceeded?: boolean;
   /** Runs first inside the reply transaction. Returning a row means this
    * reply already exists: nothing is inserted and that row is returned. */
   replyGuard?: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<typeof messages.$inferSelect | null>;
@@ -179,6 +194,8 @@ export function reconcilePersistedProposalContent(content: string, actionNames: 
     if (index >= 0) remaining.splice(index, 1);
     else if (!omitted.includes(node.tool)) omitted.push(node.tool);
   }
+  // That answer already says why the task was not prepared, and no other target would help.
+  if (actionNames.length === 0 && existingActionNames.length === 0 && omitted.every(action => action === 'create_task') && isNoProjectAnswer(content)) return content;
   const warnings = Array.isArray(metadata.proposal_preparation_warnings)
     ? metadata.proposal_preparation_warnings.filter((value: unknown): value is string => typeof value === 'string') : [];
   if (omitted.length === 0 && warnings.length === 0 && existingActionNames.length === 0 && (!graph || (remaining.length === 0 && graph.length === actionNames.length && graph.every((node: unknown) => isRecord(node) && typeof node.tool === 'string')))) return content;
@@ -191,7 +208,7 @@ export function reconcilePersistedProposalContent(content: string, actionNames: 
 }
 
 /** Keep the generated message's rendered text surfaces in agreement. */
-export function reconcileProposalTextBlocks(metadata: Record<string, any>, content: string, previousContent: string): Record<string, any> {
+export function reconcileProposalTextBlocks(metadata: Record<string, any>, content: string, previousContent?: string): Record<string, any> {
   if (content === previousContent || !Array.isArray(metadata.agent_blocks)) return metadata;
   let replaced = false;
   return { ...metadata, agent_blocks: metadata.agent_blocks.map((block: unknown) => {
@@ -446,10 +463,11 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
           eq(agentActions.org_id, params.orgId),
           eq(agentActions.user_id, params.userId),
           eq(agentActions.approval_status, 'pending'),
-          // R guard, checked again where the link is written (the resolver checked it before): an action made in
-          // this conversation, of the proposal's kind. One that changed meanwhile is not linked.
           eq(agentActions.conversation_id, params.spaceId),
           eq(agentActions.action, proposal.action),
+          proposal.action === DOCUMENT_EDIT_ACTION
+            ? pendingEditLinkCondition(proposal.edit_request_message_id, proposal.params.document_id, proposal.agent_employee_id)
+            : undefined,
         ))
         .returning();
       if (linked) linkedActions.push(linked);
@@ -466,8 +484,11 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
         ...messageMetadata,
         pending_actions: inlineActions.length > 0 ? inlineActions : undefined,
       };
-      const finalContent = duplicateOnly ? messageContent : reconcilePersistedProposalContent(messageContent, linkedActions.map(action => action.action), [...rejectedModuleActions, ...rejectedOtherActions], messageMetadata, duplicateActions.map(action => action.action));
-      const coherentMetadata = reconcileProposalTextBlocks(finalMetadata, finalContent, params.content);
+      // The handler already replaced the model reply with a clarification and any
+      // refusal guidance. There are no proposal outcomes to summarize in this case.
+      const limitClarification = params.inlineLimitExceeded && params.pendingActions.length === 0;
+      const finalContent = duplicateOnly || limitClarification ? messageContent : reconcilePersistedProposalContent(messageContent, linkedActions.map(action => action.action), [...rejectedModuleActions, ...rejectedOtherActions], messageMetadata, duplicateActions.map(action => action.action));
+      const coherentMetadata = reconcileProposalTextBlocks(finalMetadata, finalContent, limitClarification ? undefined : params.content);
       await tx.update(messages).set({ content: finalContent, metadata: coherentMetadata as never }).where(eq(messages.id, agentMessage.id));
       await resolvePendingClarifications(agentMessage.id);
       await params.beforeCommit?.(tx);

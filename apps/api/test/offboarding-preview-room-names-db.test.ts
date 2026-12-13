@@ -120,22 +120,54 @@ for (const role of ['owner', 'admin'] as const) {
   });
 }
 
-test('admin: the hand-over still moves hidden open tasks to the replacement', { skip: !url }, async () => {
+async function removeMember(leaver: string, replacement: string | null) {
   const app = new Hono();
   app.use('*', async (c, next) => {
     c.set('user', { id: people.owner, org_id: org, email: `${people.owner}@example.test`, sid: 'offboard-test', role: 'owner' } as never);
     await next();
   });
   app.route('/api/members', routes);
-  const response = await app.request(`/api/members/${people.leaver}`, {
+  return app.request(`/api/members/${leaver}`, {
     method: 'DELETE',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ replacement_user_id: people.replacement }),
+    body: JSON.stringify({ replacement_user_id: replacement }),
   });
+}
+
+test('handoff moves hidden tasks and only channels the replacement already belongs to', { skip: !url }, async () => {
+  const joined = [rooms.publicRoom, rooms.hiddenPrivate, rooms.sharedDm, rooms.hiddenGroupDm, rooms.hiddenAgent];
+  for (const room of joined) {
+    await client!.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), room, people.replacement]);
+  }
+  const response = await removeMember(people.leaver, people.replacement);
   const body = await response.json() as any;
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.equal(body.receipt.reassigned.primary_open_tasks, 2);
   assert.equal(JSON.stringify(body).includes(nameOf(rooms.hiddenPrivate)), false, 'the removal receipt names no unreadable room');
   const rows = await client!.query(`SELECT id, assignee_id FROM tasks WHERE id = ANY($1::text[])`, [[taskIds.open, taskIds.restricted]]);
   for (const row of rows.rows) assert.equal(row.assignee_id, people.replacement);
+  const managed = await client!.query('SELECT id FROM spaces WHERE org_id = $1 AND created_by = $2', [org, people.replacement]);
+  assert.deepEqual(managed.rows.map(r => r.id).sort(), [rooms.publicRoom, rooms.hiddenPrivate].sort());
+  const memberships = await client!.query('SELECT space_id FROM space_members WHERE user_id = $1', [people.replacement]);
+  assert.deepEqual(memberships.rows.map(r => r.space_id).sort(), joined.sort(), 'no automatic joins');
+  assert.equal(JSON.stringify(body).includes(rooms.hiddenPrivate), false);
+});
+
+test('channel management has no fallback when the replacement is inactive, a guest or omitted', { skip: !url }, async () => {
+  const id = randomUUID();
+  await client!.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'private', $4)",
+    [id, org, nameOf(id), people.other]);
+  for (const user of [people.other, people.admin, people.owner]) {
+    await client!.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, user]);
+  }
+  const creator = async () => (await client!.query('SELECT created_by FROM spaces WHERE id = $1', [id])).rows[0].created_by;
+  await client!.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, people.admin]);
+  assert.equal((await removeMember(people.other, people.admin)).status, 400);
+  assert.equal(await creator(), people.other);
+  await client!.query("UPDATE org_members SET is_active = true, role = 'guest' WHERE org_id = $1 AND user_id = $2", [org, people.admin]);
+  assert.equal((await removeMember(people.other, people.admin)).status, 200);
+  assert.equal(await creator(), people.other);
+  await client!.query('UPDATE spaces SET created_by = $2 WHERE id = $1', [id, people.admin]);
+  assert.equal((await removeMember(people.admin, null)).status, 200);
+  assert.equal(await creator(), people.admin);
 });

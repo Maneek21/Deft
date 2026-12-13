@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env } from '../src/lib/env.js';
 import { transcribe } from '../src/lib/transcription.js';
+import { clipFormatOfFile, clipFormatOfType } from '../src/lib/clip-format.js';
 
 const TRANSCRIPTION_ENV = [
   'TRANSCRIPTION_PROVIDER',
@@ -124,4 +125,32 @@ test('a refused transcription never carries the provider response, which can quo
     assert.doesNotMatch(error.message, /K3yQ|Invalid credentials/);
     return true;
   });
+});
+
+test('a recording is sent to each provider as the format it is in, not always as webm', async (t) => {
+  // Safari before 18.4 records mp4 (169).
+  const webm = await withClip(t, { OPENAI_API_KEY: 'sk-openai' });
+  const mp4 = webm.replace(/webm$/, 'mp4');
+  await writeFile(mp4, Buffer.from('fake audio'));
+  const saved = { DEEPGRAM_API_KEY: env.DEEPGRAM_API_KEY, WHISPER_URL: env.WHISPER_URL };
+  t.after(() => Object.assign(env, saved));
+  Object.assign(env, { DEEPGRAM_API_KEY: 'dg-key', WHISPER_URL: 'http://whisper.internal:9000' });
+  const calls = captureFetch(t);
+  for (const provider of ['openai', 'local', 'deepgram'] as const) {
+    env.TRANSCRIPTION_PROVIDER = provider;
+    await transcribe(webm);
+    await transcribe(mp4);
+  }
+  const sent = calls.map(({ headers, form }) => (form instanceof FormData ? (form.get('file') as File).name : headers.get('content-type')));
+  assert.deepEqual(sent, ['audio.webm', 'audio.mp4', 'audio.webm', 'audio.mp4', 'audio/webm', 'audio/mp4']);
+});
+
+test('the stored format follows the type the browser gave; anything unknown is kept as webm', () => {
+  for (const [type, format] of [['audio/webm;codecs=opus', 'webm'], ['audio/mp4;codecs=mp4a.40.2', 'mp4'], ['AUDIO/MP4', 'mp4'],
+    ['audio/ogg;codecs=opus', 'ogg'], ['', 'webm'], ['text/html', 'webm'], ['audio/../../x', 'webm']] as const) {
+    assert.equal(clipFormatOfType(type), format, type);
+  }
+  assert.equal(clipFormatOfFile('1b.mp4'), 'mp4');
+  assert.equal(clipFormatOfFile('1b.webm'), 'webm');
+  assert.equal(clipFormatOfFile('1b.constructor'), 'webm');
 });

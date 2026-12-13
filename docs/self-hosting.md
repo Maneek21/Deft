@@ -12,7 +12,7 @@ described under [AI data flow](#ai-data-flow).
 
 Each deployment supports one organisation. The first user to sign up becomes
 the workspace owner; everyone else joins through invite links generated from
-Settings -> Members. This one-workspace boundary is the supported v1 product
+Settings -> People. This one-workspace boundary is the supported v1 product
 contract, not a license restriction. AGPL-3.0-only permits network use under
 its terms, including the Corresponding Source obligation for modified versions.
 
@@ -29,7 +29,7 @@ Redis and BullMQ are not runtime dependencies. See the
 |---|---|
 | Docker Desktop or Docker Engine | A running Linux container engine and Compose v2 |
 | openssl | Used to generate secrets; ships with macOS, Linux, Git for Windows |
-| AI provider | Optional; configure later from Settings -> AI |
+| AI provider | Optional; configure later from Settings -> AI configuration |
 
 Start with 2 vCPU / 4 GB RAM for a small evaluation and measure resource use on
 your workload. This is a starting configuration, not a capacity guarantee.
@@ -41,7 +41,7 @@ Commands below use Bash; Windows users can use Git Bash with Docker Desktop.
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.147`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.168`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -55,7 +55,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.147` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.168` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -75,7 +75,7 @@ and surrounding whitespace, and preserves accepted key bytes exactly. Docker
 runs in production mode even on localhost. Set the image in `.env` (the tag has no leading `v`):
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.147
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.168
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -206,8 +206,13 @@ build because Next.js bakes them into the browser bundle:
 NEXT_PUBLIC_APP_URL=http://your-domain-or-ip:3000
 NEXT_PUBLIC_API_URL=http://your-domain-or-ip:3001
 NEXT_PUBLIC_WS_URL=http://your-domain-or-ip:3001
+DEFT_APP_BIND_HOST=
 DEFT_SOURCE_CODE_URL=https://example.com/your-fork/tree/EXACT_COMMIT
 ```
+
+The empty `DEFT_APP_BIND_HOST` lets other devices reach ports 3000 and 3001. Keep
+it at `127.0.0.1` if a reverse proxy on the same server handles visitors. See
+[Who can reach the web and API ports](#who-can-reach-the-web-and-api-ports).
 
 Official images default this source offer to the exact upstream release. If
 you expose a modified Deft server to users over a network, set
@@ -281,7 +286,7 @@ docker compose run --rm smoke
 The smoke test verifies API health, OAuth discovery metadata, dynamic client
 registration, MCP initialize, and the protected MCP auth challenge. To also
 exercise an authenticated MCP `tools/list` call, set `DEFT_MCP_BEARER_TOKEN` in
-`.env` to a personal MCP token from Settings -> MCP Access and rerun smoke.
+`.env` to a personal MCP token from Settings -> Personal AI connections and rerun smoke.
 
 ### 5. Open the app
 
@@ -366,6 +371,7 @@ before building:
 ```bash
 DEFT_WEB_PORT=3000
 DEFT_API_PORT=3001
+DEFT_APP_BIND_HOST=127.0.0.1
 DEFT_BIND_HOST=127.0.0.1
 DEFT_POSTGRES_PORT=5432
 ```
@@ -379,10 +385,10 @@ For a full VPS, DNS, reverse proxy, and HTTPS runbook, see
 ## Invites And Password Recovery
 
 After the first account is created, direct signup is blocked. Add teammates from
-Settings -> Members. Deft generates one-time invite URLs; share them out of band.
+Settings -> People. Deft generates one-time invite URLs; share them out of band.
 
 Core self-hosted account recovery does not send email. This is separate from the independently installed Email App. Password recovery is admin-generated:
-owners/admins create recovery URLs from Settings -> Members and share them
+owners/admins create recovery URLs from Settings -> People and share them
 manually. Admins can make new admins (invite or promote someone who has never been
 an owner or admin), but only the owner can change, remove, re-invite or recover a
 person who is or was an owner or admin, a pending admin invite included. The same
@@ -411,7 +417,7 @@ Defty is seeded by `docker compose run --rm init`. It becomes active once a
 usable AI provider is configured. Without a provider, Defty and AI features stay
 off while chat, tasks, notes, calendar, wiki, and the dashboard continue to work.
 
-Human employees can connect personal AI clients through Settings -> MCP Access.
+Human employees can connect personal AI clients through Settings -> Personal AI connections.
 Create a personal token, choose read-only or write-enabled scopes, and paste the
 generated streamable HTTP MCP config into Claude Desktop, Claude Code, ChatGPT
 MCP clients, or any compatible MCP runtime. Personal tokens act as the user who
@@ -442,12 +448,12 @@ https://your-domain.com/.well-known/oauth-authorization-server
 ```
 
 For clients that support HTTP MCP but do not complete OAuth, create a personal
-token in Settings -> MCP Access and use it as a bearer token.
+token in Settings -> Personal AI connections and use it as a bearer token.
 
 | Client | Status | Recommended setup |
 |---|---|---|
 | Claude Code | Verified with Deft remote HTTP MCP. Runtime tool use still depends on the user's Claude Code subscription/API access. | `claude mcp add --transport http deft https://your-domain.com/api/mcp/v1`, then authenticate if the client asks. |
-| Codex CLI / IDE | Codex documents streamable HTTP MCP with bearer-token and OAuth support. | Add Deft as a streamable HTTP MCP server in Codex config. Use OAuth when available, or a personal bearer token from Settings -> MCP Access. |
+| Codex CLI / IDE | Codex documents streamable HTTP MCP with bearer-token and OAuth support. | Add Deft as a streamable HTTP MCP server in Codex config. Use OAuth when available, or a personal bearer token from Settings -> Personal AI connections. |
 | ChatGPT main app | Account gated. Developer Mode/custom MCP apps are not visible in every plan or workspace. | In an eligible ChatGPT workspace, create a custom app/connector that points at the Deft MCP endpoint and follows the OAuth flow. |
 | Claude Desktop / Claude web | Support varies by surface and release channel. | Prefer OAuth when the client offers it; otherwise use a personal bearer token if HTTP MCP headers are supported. |
 | Generic MCP runtime | Compatible when it supports streamable HTTP plus OAuth or bearer headers. | Point the runtime at `/api/mcp/v1` and grant only the scopes needed for that workflow. |
@@ -467,7 +473,7 @@ Bring-your-own-agent employees connect through MCP:
 POST https://your-domain.com/api/mcp/v1
 ```
 
-Create an agent employee from Settings -> Agent Employees, copy the bearer token,
+Create an agent employee from Settings -> Agent employees, copy the bearer token,
 and paste the generated MCP config into your runtime. Agent employee tokens act
 as that employee and are governed by the employee's trust level, approval rules,
 health status, and MCP audit log. Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. The unhealthy (circuit breaker) state also applies.
@@ -604,6 +610,7 @@ can supply its own AI independently of Deft's provider configuration.
 | `API_PORT` | No | API port inside the app container | `3001` |
 | `DEFT_WEB_PORT` | No | Host port for web | `3000` |
 | `DEFT_API_PORT` | No | Host port for API | `3001` |
+| `DEFT_APP_BIND_HOST` | No | Host address the web and API ports answer on. `127.0.0.1` is this machine only; empty is every address | empty; `.env.example` sets `127.0.0.1` |
 | `DEFT_BIND_HOST` | No | Host address for local database publishing | `127.0.0.1` |
 | `DEFT_INVITE_TRUSTED_PROXIES` | Behind a reverse proxy | Comma-separated exact IPs or DNS names of the proxies in front of the API. When the API's socket peer is one of them, every IP rate limit keys on the last `X-Forwarded-For` entry instead of the peer: auth, login, invites, MCP, webhooks, OAuth, uploads and the default limiter, and the Apps limiters (App Runtime channel, public App routes, resource sync and the App connection, data and job routes). Despite the name it is not specific to invites. The proxy must append the real client address as the final `X-Forwarded-For` entry. Unset: the socket peer is used and forwarding headers are ignored. See [`docs/self-hosting-vps-domain-https.md`](./self-hosting-vps-domain-https.md) | none |
 | `DEFT_POSTGRES_PORT` | No | Host Postgres port in local compose | `5432` |
@@ -667,6 +674,69 @@ work. The setting is read once, when the API process starts. While paused:
 To resume, remove `DEFT_PAUSED_START` (or set it to exactly `false`) and restart the
 API. Leave it unset in normal operation. The pause covers the API process only: if you
 run the separate Email helper, stop it yourself before you restore.
+
+### Who can reach the web and API ports
+
+`DEFT_APP_BIND_HOST` in `.env` decides which address ports 3000 and 3001 answer on.
+
+- **New installs** copy `.env.example`, which sets `127.0.0.1`. Only this machine
+  can open Deft directly. A reverse proxy on the same machine, or one in the same
+  Compose network, works with this setting.
+- **To open Deft from other devices** without a proxy, leave the value empty
+  (`DEFT_APP_BIND_HOST=`) and set the three `NEXT_PUBLIC_*` addresses to ones those
+  devices can reach. The same applies if your reverse proxy runs on another machine.
+- **Upgraded installs** keep their existing bindings if you leave `.env` unchanged.
+  Without a host in either setting, the ports answer on every address.
+
+For a reverse proxy on the same machine, specify the host only once. A
+`docker-compose.yml` from `0.3.0-preview.168` or earlier ignores
+`DEFT_APP_BIND_HOST`. Keep the address in each port and clear the separate host
+setting. This also works after upgrading.
+
+```bash
+DEFT_APP_BIND_HOST=
+DEFT_WEB_PORT=127.0.0.1:3000
+DEFT_API_PORT=127.0.0.1:3001
+```
+
+To use the separate host setting with a newer Compose file, replace all three
+lines together. Remove the address from **both** ports and keep your own port
+numbers. Combining the two formats gives Compose an invalid address.
+
+```bash
+DEFT_APP_BIND_HOST=127.0.0.1
+DEFT_WEB_PORT=3000
+DEFT_API_PORT=3001
+```
+
+After a change, run `up -d deft` with your usual Compose files. Then check the
+addresses with `docker compose ps`: `127.0.0.1:3000->3000/tcp` is closed to other
+devices, `0.0.0.0:3000->3000/tcp` is open.
+
+Docker's published ports are not covered by host firewall tools such as `ufw`, so
+a firewall rule alone does not close them.
+
+### The user Deft runs as
+
+The container starts as root, prepares its files, then runs the web and API
+servers as the unprivileged `node` user (uid 1000). Releases up to
+`0.3.0-preview.168` ran both servers as root, so their uploads belong to root.
+You don't need to change anything when you upgrade: each start gives `node` any
+file in the uploads folders that belongs to another user. The first start after
+the upgrade takes longer if you have many files. Going back to an older image
+also works, because root can read and write the same files.
+
+- If you mount a folder from the host instead of the `uploads` volume, its files
+  will belong to uid 1000 on the host.
+- The same happens with files that root writes later, for example when you
+  restore a backup or copy files in by hand: the next start gives them to `node`.
+  If you do it while Deft is running, restart the `deft` container so that Deft
+  can change or delete them.
+- If the container isn't allowed to change user, or the storage doesn't let
+  `node` write to every uploads folder (some network shares), Deft keeps running
+  as root as before and says so in the first lines of its log.
+- Commands you run yourself with `docker compose run` or `docker compose exec`
+  still run as root.
 
 ### Apps feature flags
 

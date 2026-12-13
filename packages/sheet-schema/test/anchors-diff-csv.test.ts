@@ -17,6 +17,9 @@ import {
   SHEET_LIMITS,
   sheetToCsv,
   sheetToSearchText,
+  snapshotToYDoc,
+  validateSheetYDoc,
+  yDocToSnapshot,
 } from '../src/index.js';
 
 describe('SheetCommentAnchor resolution', () => {
@@ -160,6 +163,28 @@ describe('diffSheetSnapshots & sheetToSearchText', () => {
 });
 
 describe('CSV import/export & CWE-1236 formula-injection protection', () => {
+  it('round-trips headerless data without generated letters or trailing empty columns', () => {
+    const data = 'Tea,,2\r\nCoffee,,0\r\n';
+    const snap = csvToSheetSnapshot('Tea,,2,,\r\nCoffee,,0,,\r\n', { hasHeader: false });
+    const computed = evaluateSheet(snap);
+    assert.equal(sheetToCsv(snap, computed), data);
+    assert.equal(sheetToCsv(snap, computed, { includeHeaders: true }), 'A,B,C\r\n' + data);
+    const blank = createEmptySnapshot(2, 3);
+    assert.equal(sheetToCsv(blank, evaluateSheet(blank)), '');
+  });
+
+  it('keeps named empty columns and real letter headers through sheet storage', () => {
+    for (const csv of ['Item,Notes\r\nTea,\r\n', 'A,B\r\nTea,\r\n']) {
+      const doc = snapshotToYDoc(csvToSheetSnapshot(csv));
+      validateSheetYDoc(doc);
+      const snap = yDocToSnapshot(doc);
+      doc.destroy();
+      const computed = evaluateSheet(snap);
+      assert.equal(sheetToCsv(snap, computed), csv);
+      assert.equal(sheetToCsv(snap, computed, { includeHeaders: false }), 'Tea,\r\n');
+    }
+  });
+
   it('neutralizes all CWE-1236 payloads on export while keeping clean negative numbers', () => {
     assert.equal(neutralizeCsvCell('=HYPERLINK("http://evil")'), '\'=HYPERLINK("http://evil")');
     assert.equal(neutralizeCsvCell('+cmd|/C calc!A0'), '\'+cmd|/C calc!A0');

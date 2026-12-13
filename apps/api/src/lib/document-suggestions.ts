@@ -1435,6 +1435,14 @@ export async function applySuggestion(i: { orgId: string; suggestionId: string; 
     )).limit(1);
     const status = done?.status;
     if ((status === 'accepted' || status === 'partially_accepted') && version) {
+      try {
+        await resolveAttentionBySource({
+          orgId: i.orgId, sourceType: 'agent_action', sourceId: row.action_id, resolution: 'approved', actorUserId: i.userId,
+        });
+      } catch {
+        // The edit is committed. Approval recovery can finish resolving the item.
+        console.error('[document-suggestions] resolving an accepted suggestion\'s attention item failed');
+      }
       return { status, appliedBlockIds: done?.applied ?? [], versionId: version.id };
     }
     throw resolving();

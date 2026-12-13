@@ -1049,6 +1049,11 @@ input:focus, textarea:focus {
     background: #ffffff !important;
   }
 
+  /* The print layout removes the page gutter. Keep decimal markers inside the page. */
+  [data-print-main] .deft-editor ol {
+    padding-inline-start: 6ch;
+  }
+
   /* Hide app chrome, panels, toolbars, overlays, remote carets, and unaccepted suggestions. */
   [data-print-hide],
   [data-testid="document-toolbar"],

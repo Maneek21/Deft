@@ -274,7 +274,7 @@ export const toolSchemas: ToolSchema[] = [
         space_id: {
           type: 'string',
           description:
-            'Optional channel/space id. When provided, recall is scoped to memory relevant to that space.',
+            'Optional channel/space id: pass the conversation you are answering in. Recall is scoped to memory relevant to that space, and also finds the Knowledge pages of other channels that everyone in that conversation can open.',
         },
         include_org: {
           type: 'boolean',
@@ -303,7 +303,7 @@ export const toolSchemas: ToolSchema[] = [
         space_id: {
           type: 'string',
           description:
-            'Optional channel/space id. When provided, recall is scoped to memory relevant to that space.',
+            'Optional channel/space id: pass the conversation you are answering in. Recall is scoped to memory relevant to that space, and also finds the Knowledge pages of other channels that everyone in that conversation can open.',
         },
         include_org: {
           type: 'boolean',
@@ -797,8 +797,9 @@ export const toolSchemas: ToolSchema[] = [
   {
     name: 'memory_update',
     description:
-      'Update one of your existing wiki pages. Scope promotion to org-wide ' +
-      'requires human approval unless your trust level is autonomous.',
+      'Update one of your existing wiki pages, or a workspace-wide one. Changing ' +
+      'a workspace-wide page, or promoting a page to org-wide, follows the same ' +
+      'approval rule as wiki_update.',
     inputSchema: {
       type: 'object',
       properties: {

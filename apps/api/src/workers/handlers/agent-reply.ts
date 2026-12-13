@@ -6,7 +6,7 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
-import { eq, and, desc, sql, ne, lt, inArray, or } from 'drizzle-orm';
+import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
@@ -26,13 +26,15 @@ import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
-import { resolveProjectTarget } from '../../lib/resolve-project-target.js';
+import { isNoProjectAnswer, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
+  pendingEditLinkCondition,
   ensureModuleWriteIdempotencyKeys,
   formatDeftyApprovalReply,
   hasUnrequestedWikiPlaceholder,
   persistAgentReplyWithActions,
+  reconcileProposalTextBlocks,
   sanitizeAgentReplyActionMetadata,
   validateRegisteredProposalAction,
 } from '../../lib/agent-action-proposals.js';
@@ -40,6 +42,7 @@ import { prepareCreateTaskRecordLink } from '../../lib/agent-actions.js';
 import { getMessageAttachmentContext } from '../../lib/agent-message-attachments.js';
 import { compileMessageModuleCsvImport } from '../../lib/module-csv-import.js';
 import { compileMessageWorkspacePlanImport } from '../../lib/workspace-plan-import.js';
+import { beforeDeftyMessage } from '../../lib/defty-message-order.js';
 import { buildRoomContextPackWithSources } from '../../lib/defty-room-context.js';
 import { loadPendingDeftyDraft, pendingDeftyDraftContext, type PendingDeftyDraft } from '../../lib/defty-pending-action.js';
 import { emitMessageToSpaceViewers, projectAgentMessageMetadata, projectMessagesForViewer } from '../../lib/agent-message-run-details.js';
@@ -89,7 +92,7 @@ type AgentReplyDependencies = {
 function stripMentionSyntax(content: string): string {
   return toPlainText(content)
     .replace(/<@[a-zA-Z0-9_-]+(?:\|[^>]+)?>/g, '')
-    .replace(/@(agent|defty|deft)\b/gi, '')
+    .replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -343,17 +346,14 @@ async function pendingEditLinkIsOwn(
 ): Promise<boolean> {
   const id = action.existing_action_id;
   if (typeof id !== 'string' || !id || !requestMessageId || !documentId) return false;
-  const agentEmployeeId = typeof action.agent_employee_id === 'string' && action.agent_employee_id ? action.agent_employee_id : null;
   const [row] = await db.select({ id: agentActions.id }).from(agentActions).where(and(
     eq(agentActions.id, id),
     eq(agentActions.org_id, orgId),
     eq(agentActions.user_id, userId),
     eq(agentActions.approval_status, 'pending'),
     eq(agentActions.conversation_id, conversationId),
-    eq(agentActions.message_id, requestMessageId),
     eq(agentActions.action, String(action.action ?? '')),
-    sql`${agentActions.params}->>'document_id' = ${documentId}`,
-    agentEmployeeId ? eq(agentActions.agent_employee_id, agentEmployeeId) : sql`${agentActions.agent_employee_id} IS NULL`,
+    pendingEditLinkCondition(requestMessageId, documentId, action.agent_employee_id),
   )).limit(1);
   return Boolean(row);
 }
@@ -679,7 +679,10 @@ export async function resolvePendingActionTargets(
         warnings.push('I could not attach that edit suggestion to this reply.');
         continue;
       }
-      resolvedActions.push({ ...action, params: editParams });
+      resolvedActions.push({
+        ...action, params: editParams,
+        ...(action.existing_action_id ? { edit_request_message_id: run?.requestMessageId } : {}),
+      });
       continue;
     }
 
@@ -771,6 +774,8 @@ export async function resolvePendingActionTargets(
 function buildTargetClarificationMessage(warnings: string[]) {
   const uniqueWarnings = [...new Set(warnings)].filter(Boolean);
   if (uniqueWarnings.length === 0) return '';
+  // No detail they could reply with would help.
+  if (uniqueWarnings.length === 1 && isNoProjectAnswer(uniqueWarnings[0]!)) return uniqueWarnings[0]!;
   return [
     'I need one clarification before I can create the approval card.',
     ...uniqueWarnings.map((warning) => `- ${warning}`),
@@ -1064,7 +1069,7 @@ type PriorReplyScope = {
  */
 async function priorAgentRepliesForRequester(options: PriorReplyScope) {
   const [trigger] = await db
-    .select({ created_at: messages.created_at })
+    .select({ id: messages.id })
     .from(messages)
     .where(and(eq(messages.id, options.messageId), eq(messages.org_id, options.orgId)))
     .limit(1);
@@ -1078,9 +1083,9 @@ async function priorAgentRepliesForRequester(options: PriorReplyScope) {
       eq(messages.user_id, options.agentUserId),
       eq(messages.is_deleted, false),
       options.parentId ? eq(messages.parent_id, options.parentId) : sql`${messages.parent_id} IS NULL`,
-      lt(messages.created_at, trigger.created_at),
+      beforeDeftyMessage(options.orgId, options.spaceId, options.messageId),
     ))
-    .orderBy(desc(messages.created_at))
+    .orderBy(desc(messages.created_at), desc(messages.id))
     .limit(5);
   if (rows.length === 0) return rows;
   // In a shared conversation an earlier reply is read as everyone there reads
@@ -1228,6 +1233,80 @@ export function extractPostMessageAction(content: string, sourceMessageId: strin
 
 function hasApprovalQueuedClaim(text: string): boolean {
   return /\b(?:queued|ready|prepared|drafted|set up).{0,80}\b(?:approval|approve|card)\b/i.test(toPlainText(text));
+}
+
+const OTHER_WORK = /\b(?:channel|space|message|post|send|share|announcement|task update|remind\w*|wiki|page|note|document|sheet|record|contact|event|meeting|calendar|status|which\s+(?:task|review))\b/i;
+const PROJECT_REQUEST = /\b(?:(?:which|what)\s+(?:of\s+)?(?:(?:the|your|our)\s+)?|name\s+the\s+)projects?\b/i;
+
+/** Defty's AI words its own questions, so this goes by what they are about, not by set phrases. */
+function asksAboutNewTask(question: string, onlyTaskDrafted: boolean): boolean {
+  const taskOrProject = /\b(?:projects?|tasks?)\b/i;
+  if (!OTHER_WORK.test(question)) return taskOrProject.test(question) || (onlyTaskDrafted && question.includes('?'));
+
+  // A message waiting for its channel may not be in the draft yet. Look at
+  // the question itself, excluding context before it and later steps.
+  const ask = question.split(/(?<=[.!?])\s+/).find(sentence => sentence.endsWith('?')) ?? question;
+  const focus = ask.match(/\b(?:which|what|where|name)\b[^,;]*/i)?.[0]
+    .split(/\b(?:before|after|once|so|and (?:then|which|what|where))\b/i, 1)[0];
+  if (!focus || !taskOrProject.test(focus)) return false;
+
+  // "Which project should hold the task …" asks for a project regardless
+  // of the task title. Keep "project channel" and "should I post the task"
+  // intact so a missing posting destination still gets an answer.
+  if (PROJECT_REQUEST.test(focus)) {
+    const target = focus
+      .replace(/\btasks?\b(?!\s+(?:channel|space|announcement|update|message|post)\b).*$/i, '')
+      .replace(/\bin (?:this|the|our|your) (?:space|channel)\b/i, '');
+    return !OTHER_WORK.test(target);
+  }
+  return !OTHER_WORK.test(focus.replace(/\btasks?\s+to\b.*$/i, ''));
+}
+
+/** Only replace short project questions when the run made no changes. */
+function onlyAskedForProject(result: { text: string; executedActions: Array<{ action?: unknown }> }): boolean {
+  const text = toPlainText(result.text).trim();
+  if (!text.endsWith('?') || text.length > 300) return false;
+  const sentences = text.split(/(?<=[.!?])\s+/);
+  const asksForProject = sentences.some((sentence, index) => {
+    if (!sentence.endsWith('?')) return false;
+    if (PROJECT_REQUEST.test(sentence) || /\b(?:create|make|start|set up) a (?:new )?project\b/i.test(sentence)) return true;
+    // A request to choose the tasks' project can be phrased as a yes/no
+    // question. Keep questions about project details such as its timeline.
+    if (/\b(?:confirm|specify|choose|select|pick|provide)\s+(?:(?:a|the|your|our)\s+)?(?:target\s+)?project\s+for\s+(?:(?:this|these|those|the)\s+)?tasks?\b/i.test(sentence)) return true;
+    // Resolve an implied destination or "create one" only when the preceding
+    // sentence says a project is needed or missing, not in a project summary.
+    const previous = sentences[index - 1] ?? '';
+    const needsProject = /(?:\bno|\bneeds? a|(?:not|n['’]t) find (?:any|a)) (?:active |available |accessible )?(?:projects\b|project(?=[.!?]|\s+(?:in|for|to|here|yet|is available)\b))/i;
+    return needsProject.test(previous) && (
+      /\bwhere\b.*\b(?:go|belong|put)\b/i.test(sentence)
+      || /\b(?:(?:create|make|start|set up) (?:a new )?one|set one up)\b/i.test(sentence)
+    );
+  });
+  return asksForProject && result.executedActions.every((action) =>
+    /^(?:(?:list|get|read|search|find)_\w+|recall|wiki_(?:read|search))$/.test(String(action.action)));
+}
+
+/**
+ * A question about the new task itself is pointless while the asker has no
+ * project for it: they are told that instead. Anything else Defty was about to
+ * say stays as it is, also a question about another part of the same request.
+ */
+async function orNoProjectForTask(
+  question: string,
+  orgId: string,
+  userId: string,
+  request: string,
+  draft: Awaited<ReturnType<typeof compileDeftyActionDraft>> | null,
+  wantsDiscussionTask = false,
+): Promise<string> {
+  // A file import makes its own projects, and says what is wrong with the file.
+  if (draft?.metrics?.model?.startsWith('deterministic:')) return question;
+  const drafted = draft?.pendingActions ?? [];
+  const wantsTask = drafted.length
+    ? drafted.some((action) => action.action === 'create_task')
+    : wantsDiscussionTask || hasExplicitCreateTaskIntent(request);
+  const onlyTaskDrafted = drafted.length > 0 && drafted.every((action) => action.action === 'create_task');
+  return (wantsTask && asksAboutNewTask(question, onlyTaskDrafted) ? await noProjectForTask(orgId, userId) : null) ?? question;
 }
 
 function buildWriteIntentClarification(content: string, replyText: string): string {
@@ -1711,9 +1790,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           eq(messages.is_deleted, false),
           sql`${messages.parent_id} IS NULL`,
           ne(messages.id, messageId),
-          lt(messages.created_at, trigger.created_at),
+          beforeDeftyMessage(orgId, spaceId, messageId),
         ))
-        .orderBy(desc(messages.created_at))
+        .orderBy(desc(messages.created_at), desc(messages.id))
         .limit(10);
       for (const msg of recent.reverse()) {
         const resultHistory = await approvedResultHistory(msg.metadata);
@@ -1737,11 +1816,11 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         .where(and(
           eq(messages.parent_id, historyParentId),
           eq(messages.space_id, spaceId),
-          lt(messages.created_at, trigger.created_at),
+          beforeDeftyMessage(orgId, spaceId, messageId),
           eq(messages.org_id, orgId),
           eq(messages.is_deleted, false),
         ))
-        .orderBy(desc(messages.created_at))
+        .orderBy(desc(messages.created_at), desc(messages.id))
         .limit(10);
 
       const [parentMsg] = await db.select({
@@ -1808,7 +1887,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
 
     // Strip the @agent/@deft mention from the content for a cleaner prompt
-    const cleanContent = content.replace(/<@[^|]*\|Defty?>/gi, '').replace(/@(agent|defty|deft)\b/gi, '').trim();
+    const cleanContent = content.replace(/<@[^|]*\|Defty?>/gi, '').replace(/(^|[^\p{L}\p{M}\p{N}_])@(agent|defty|deft)\b/giu, '$1').trim();
     const roomContext = space.type === 'public' || space.type === 'private' || space.type === 'group_dm'
       ? await buildRoomContextPackWithSources({ orgId, spaceId, threadParentId: parentId ?? null, triggerMessageId: messageId, requesterId: userId, audience })
       : null;
@@ -1820,7 +1899,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
     const pendingClarification = await loadPendingDeftyDraft({
       orgId, spaceId, threadParentId: isDmLike ? (parentId ?? null) : (parentId || messageId),
-      triggerMessageId: messageId, requesterId: userId, agentUserId, triggerCreatedAt: trigger.created_at,
+      triggerMessageId: messageId, requesterId: userId, agentUserId,
     });
     const originalRoomContext = pendingClarification ? await buildRoomContextPackWithSources({ orgId, spaceId, requesterId: userId, audience,
       triggerMessageId: pendingClarification.pending.request_message_id, threadParentId: pendingClarification.requestParentId }) : null;
@@ -1842,7 +1921,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
 
     if (wantsDiscussionTask && !isDmLike && !parentId) {
       const [trigger] = await db
-        .select({ created_at: messages.created_at })
+        .select({ id: messages.id })
         .from(messages)
         .where(and(
           eq(messages.id, messageId),
@@ -1864,10 +1943,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             eq(messages.org_id, orgId),
             eq(messages.is_deleted, false),
             sql`${messages.parent_id} IS NULL`,
-            lt(messages.created_at, trigger.created_at),
+            beforeDeftyMessage(orgId, spaceId, messageId),
             ne(messages.user_id, agentUserId),
           ))
-          .orderBy(desc(messages.created_at))
+          .orderBy(desc(messages.created_at), desc(messages.id))
           .limit(80);
 
         const orderedRecentMessages = recentChannelMessages.reverse();
@@ -2032,7 +2111,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
               else abort.signal.addEventListener('abort', rejectAborted, { once: true });
             }),
           ]),
-          (queryResult) => !(followed && queryResult.text.trim() === 'NO_REPLY') && shouldAttemptActionCompiler({
+          (queryResult) => !queryResult.aiKeyRefused && !(followed && queryResult.text.trim() === 'NO_REPLY') && shouldAttemptActionCompiler({
             attempted: actionCompilerRecoveryAttempted,
             readOnlyRequest,
             wantsDiscussionTask,
@@ -2170,7 +2249,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       ...result.executedActions,
       ...(triggerEdits?.pending ?? []),
     ]);
-    const providerUnavailable = result.model === 'agent-unconfigured';
+    const providerUnavailable = result.model === 'agent-unconfigured' || result.aiKeyRefused === true;
     const allowDeterministicFallbacks = !providerUnavailable && result.pendingActions.length === 0 && !runnerSettledWrite;
     if (fallbackProjectName === null && allowDeterministicFallbacks && !wantsDiscussionTask) {
       fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId, audience);
@@ -2316,7 +2395,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
     let pendingActions = validatedPendingActions.map(normalizePendingApprovalTier);
     const pendingActionTargetWarnings = [...proposalValidationWarnings, ...resolvedPendingActions.warnings];
-    if (pendingActions.length > MAX_INLINE_APPROVAL_ACTIONS) {
+    const inlineLimitExceeded = pendingActions.length > MAX_INLINE_APPROVAL_ACTIONS;
+    if (inlineLimitExceeded) {
       pendingActionTargetWarnings.push(
         `That request produced ${pendingActions.length} separate write actions. Ask me for the top ${MAX_INLINE_APPROVAL_ACTIONS}, or ask for a plan first so we can review it safely.`,
       );
@@ -2336,11 +2416,25 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     if (fallbackPostMessage) {
       console.warn('[agent-reply] Added deterministic post_message fallback for explicit message prompt');
     }
-    const targetClarificationMessage = buildTargetClarificationMessage(pendingActionTargetWarnings);
+    // Other notes on a request for nothing but tasks don't matter while there is no project.
+    const noProjectWarning = rawPendingActions.every((action: any) => action.action === 'create_task')
+      ? pendingActionTargetWarnings.find(isNoProjectAnswer) : undefined;
+    const targetClarificationMessage = buildTargetClarificationMessage(noProjectWarning ? [noProjectWarning] : pendingActionTargetWarnings);
     // M7 consult O-F3: a request whose edit already went in asks for no clarification.
-    const writeIntentClarificationMessage = !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !wantsDiscussionTask && !triggerEdits?.lines.length
-      ? (compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text))
-      : '';
+    let writeIntentClarificationMessage = '';
+    if (!providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !triggerEdits?.lines.length
+      && (!wantsDiscussionTask || onlyAskedForProject(result))) {
+      const question = wantsDiscussionTask ? result.text
+        : compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text);
+      const answer = await orNoProjectForTask(question, orgId, userId,
+        wantsDiscussionTask ? cleanContent : pendingDraft?.request_text ?? promptContent, compiledActionDraft, wantsDiscussionTask);
+      // A task from a discussion keeps its own reply, apart from this one answer.
+      if (!wantsDiscussionTask || isNoProjectAnswer(answer)) writeIntentClarificationMessage = answer;
+    }
+    // Unfinished drafts aren't proposals. Only actual targets can have
+    // another failure that needs to be shown alongside the project problem.
+    const noProjectOverNotes = pendingActions.length === 0 && isNoProjectAnswer(writeIntentClarificationMessage)
+      && rawPendingActions.every((action: any) => action.action === 'create_task');
     const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
       ? normalizeApprovalSurfaceCopy([
         `I drafted ${fallbackReferentialStatusUpdates.length} task status update${fallbackReferentialStatusUpdates.length === 1 ? '' : 's'} for approval:`,
@@ -2364,14 +2458,16 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (compiledActions && compiledActionDraft?.summary
       ? normalizeApprovalSurfaceCopy(compiledActionDraft.summary)
       : normalizeApprovalSurfaceCopy(result.text));
-    const replyText = targetClarificationMessage && pendingActions.length === 0
+    const primaryReply = targetClarificationMessage && pendingActions.length === 0 && !noProjectOverNotes
       ? targetClarificationMessage
       : pendingActions.length > 0
-        ? [
-          approvalReplyText,
-          targetClarificationMessage || null,
-        ].filter(Boolean).join('\n\n')
+        ? [approvalReplyText, targetClarificationMessage].filter(Boolean).join('\n\n')
         : writeIntentClarificationMessage || result.text;
+    // Keep the refusal even when the approval limit turns all drafts into a clarification.
+    const replyText = result.aiKeyRefused && !primaryReply.includes(result.text)
+      ? [primaryReply, result.text].join('\n\n')
+      : primaryReply;
+    const noProjectAnswer = pendingActions.length === 0 && isNoProjectAnswer(replyText);
     // M7 consult O-F3: what this request's edits already did, after the failure text (no document named).
     const replyWithEdits = triggerEdits?.lines.length ? [replyText, ...triggerEdits.lines].filter(Boolean).join('\n\n') : replyText;
     // When a read was held to the readers and left something out, the reply
@@ -2389,7 +2485,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const replyMetadata = {
       is_agent_reply: true,
       reply_to_message_id: messageId,
-      defty_pending: !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
+      // The no-project answer asks nothing, so the next message is not an answer to it.
+      defty_pending: !noProjectAnswer && !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && (hasWriteIntent || wantsDiscussionTask) && (compiledActionDraft?.clarification || targetClarificationMessage || writeIntentClarificationMessage)
         ? {
           kind: 'action_draft' as const, request_message_id: requestMessageId,
           request_text: pendingDraft?.request_text ?? cleanContent,
@@ -2398,7 +2495,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             room_context: (pendingDraft?.draft as any)?.room_context ?? roomContextPack },
           question: agentReplyContent, created_at: new Date().toISOString(),
         } : undefined,
-      agent_blocks: result.assistantBlocks ?? undefined,
+      agent_blocks: (noProjectAnswer
+        ? reconcileProposalTextBlocks({ agent_blocks: result.assistantBlocks }, agentReplyContent, result.text).agent_blocks
+        : result.assistantBlocks) ?? undefined,
       model: result.model,
       tokens_in: result.tokensIn,
       tokens_out: result.tokensOut,
@@ -2436,6 +2535,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         parentId: threadParentId,
         metadata: replyMetadata,
         pendingActions,
+        inlineLimitExceeded,
         resolvePendingMessageId: pendingClarification?.messageId,
         replyGuard,
         beforeCommit: async (tx) => {

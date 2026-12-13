@@ -125,6 +125,7 @@ export default function ModuleRecordDetailPage() {
     const error = moduleState.error ?? recordState.error;
     return (
       <ModuleErrorState
+        isGuest={user?.role === 'guest'}
         message={error instanceof Error ? error.message : 'This record was not found or is no longer available.'}
         onRetry={() => void Promise.all([moduleState.mutate(), recordState.mutate()])}
       />

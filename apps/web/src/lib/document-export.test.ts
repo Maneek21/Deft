@@ -36,3 +36,11 @@ test('globals.css defines a print stylesheet that switches to light palette, un-
   assert.match(css, /\[data-document-caret\]/, 'hides live collaboration carets in print');
   assert.match(css, /\.deft-agent-edit/, 'neutralizes agent-edit highlight fills in print');
 });
+
+test('printed document lists leave room for multi-digit numbers without changing screen indentation', async () => {
+  const css = await readFile(join(HERE, '../app/globals.css'), 'utf8');
+  const print = css.match(/@media\s+print\s*\{[\s\S]*?^\}/m)?.[0] ?? '';
+  const indent = print.match(/\[data-print-main\] \.deft-editor ol\s*\{[^}]*padding-inline-start:\s*(\d+)ch/);
+  assert.ok(indent && Number(indent[1]) >= 5, 'reserve three digits, a period and a space inside the page');
+  assert.match(css.replace(print, ''), /\.deft-editor ol\s*\{[^}]*padding-left:\s*20px/);
+});

@@ -60,8 +60,7 @@ export function a1ToCanonical(formula: string, rows: readonly string[], cols: re
  * - A reference past the last row or column becomes `#REF!`, as in `a1ToCanonical`.
  * - A range end that cannot be placed (past the last row or column, or both ends
  *   in the header rows) becomes `#REF!` in place, as in `a1ToCanonical`, so the
- *   cell shows `#PARSE!`. A whole-range `#REF!` is avoided on purpose: SUMIF,
- *   COUNTIF and others count it as a one-cell range and would show 0, not an error.
+ *   cell shows `#PARSE!`, matching the no-header import path.
  *
  * With `headerRows` 0 this is `a1ToCanonical`.
  */

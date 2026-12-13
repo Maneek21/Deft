@@ -1,5 +1,6 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from './db.js';
+import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { tasks, taskActivity, projects, taskRelationships } from '@deft/db/schema';
 import { reserveTaskNumberRange } from './task-numbering.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
@@ -59,7 +60,7 @@ export type TaskBundleCreateParams = {
   subtasks?: TaskBundleSubtaskInput[] | null;
 };
 
-export type TaskBundleCreateResult = {
+export type TaskBundleCreateResult = AgentMentionResult & {
   parent: CreatedTaskSummary;
   subtasks: CreatedTaskSummary[];
   allTasks: CreatedTaskSummary[];
@@ -200,6 +201,14 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
       ))`);
       const existing = await loadCommittedTaskBundleRows(tx, params.orgId, params.actionId);
       if (existing) return { ...existing, reused: true };
+
+      // The project may have been archived since approval began. A new bundle
+      // needs an active project through commit. Recovery above creates no tasks.
+      const [active] = await tx.select({ id: projects.id }).from(projects)
+        .where(and(eq(projects.id, params.projectId), eq(projects.org_id, params.orgId),
+          eq(projects.is_archived, false), eq(projects.is_deleted, false)))
+        .limit(1).for('no key update');
+      if (!active) throw new Error('Project not found');
     }
     const range = await reserveTaskNumberRange({
       projectId: params.projectId,
@@ -288,15 +297,29 @@ export async function createTaskBundle(params: TaskBundleCreateParams): Promise<
       if (!authorized) throw new Error('task_create: source is no longer accessible');
     }
 
-    return { parent, children: childRows, reused: false };
+    // Personal MCP callers omit actingAgentEmployeeId. Agent actions pass
+    // null for a requester-only save. Neither can supply an employee sender.
+    const notices = params.actingAgentEmployeeId === undefined ? {} : await saveAgentMentions(
+      tx, params.orgId, params.actingAgentEmployeeId,
+      [parent, ...childRows].map(task => ({ kind: 'task', id: task.id, previous: null, content: task.description })),
+    );
+    return { parent, children: childRows, reused: false, notices };
   });
 
-  const parentSummary = toCreatedTaskSummary(created.parent, project.prefix);
-  const subtaskSummaries = created.children.map((task) => toCreatedTaskSummary(task, project.prefix));
+  return summarizeCreatedTaskBundle(created, project.prefix);
+}
+
+export function summarizeCreatedTaskBundle(
+  created: { parent: TaskRow; children: TaskRow[]; reused: boolean; notices?: AgentMentionResult },
+  prefix: string,
+): TaskBundleCreateResult {
+  const parentSummary = toCreatedTaskSummary(created.parent, prefix);
+  const subtaskSummaries = created.children.map((task) => toCreatedTaskSummary(task, prefix));
   return {
     parent: parentSummary,
     subtasks: subtaskSummaries,
     allTasks: [parentSummary, ...subtaskSummaries],
+    ...('notices' in created ? created.notices : {}),
     reused: created.reused,
   };
 }
@@ -308,7 +331,7 @@ type TaskBundleExecutor = Pick<typeof db, 'select'>;
  * The bundle an agent action committed, found through the `created` activity
  * rows the bundle transaction writes with `agent_action_id`. Org-scoped.
  */
-async function loadCommittedTaskBundleRows(
+export async function loadCommittedTaskBundleRows(
   executor: TaskBundleExecutor,
   orgId: string,
   actionId: string,

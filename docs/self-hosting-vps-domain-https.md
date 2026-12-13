@@ -61,11 +61,28 @@ API_PORT=3001
 
 DEFT_WEB_PORT=3000
 DEFT_API_PORT=3001
+DEFT_APP_BIND_HOST=127.0.0.1
 DEFT_BIND_HOST=127.0.0.1
 ```
 
-The `DEFT_BIND_HOST=127.0.0.1` default keeps Deft's app ports local to the VPS.
-Only the reverse proxy should be public.
+`DEFT_APP_BIND_HOST=127.0.0.1` keeps Deft's web and API ports local to the VPS, and
+`DEFT_BIND_HOST=127.0.0.1` does the same for the database port. Only the reverse
+proxy should be public.
+
+A `docker-compose.yml` from `0.3.0-preview.168` or earlier ignores
+`DEFT_APP_BIND_HOST`. With that file, replace the three web and API port settings
+above with these lines to keep the ports local.
+
+```bash
+DEFT_APP_BIND_HOST=
+DEFT_WEB_PORT=127.0.0.1:3000
+DEFT_API_PORT=127.0.0.1:3001
+```
+
+You can keep these lines after upgrading. To switch to the first example, remove
+`127.0.0.1:` from both ports when you set `DEFT_APP_BIND_HOST=127.0.0.1`.
+Keep your existing port numbers. Compose rejects a port with two addresses. See
+[Who can reach the web and API ports](self-hosting.md#who-can-reach-the-web-and-api-ports).
 
 ## 3. Reverse Proxy
 
@@ -228,7 +245,7 @@ The protected resource metadata should name:
 https://demo.example.com/api/mcp/v1
 ```
 
-In Deft, go to Settings -> MCP Access, create a personal token, add it to
+In Deft, go to Settings -> Personal AI connections, create a personal token, add it to
 `.env` as `DEFT_MCP_BEARER_TOKEN`, and run:
 
 ```bash

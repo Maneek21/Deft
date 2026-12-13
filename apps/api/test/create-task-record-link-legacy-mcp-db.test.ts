@@ -34,7 +34,8 @@ test('legacy MCP: a linked create_task is checked before it waits for approval',
     await client.query('INSERT INTO orgs (id,name,slug) VALUES ($1,$2,$3)', [orgId, 'Made-up vendors', `made-up-vendors-${suffix}`]);
     await client.query(`INSERT INTO users (id,name,email,kind,is_agent) VALUES ($1,'Made-up owner',$2,'human',false)`, [ownerId, `owner-${suffix}@example.test`]);
     await client.query(`INSERT INTO org_members (id,org_id,user_id,role,is_active) VALUES ($1,$2,$3,'owner',true)`, [randomUUID(), orgId, ownerId]);
-    await client.query(`INSERT INTO projects (id,org_id,name,prefix,lead_id) VALUES ($1,$2,'Operations',$3,$4)`, [randomUUID(), orgId, `OP${suffix.toUpperCase()}`, ownerId]);
+    const projectId = randomUUID();
+    await client.query(`INSERT INTO projects (id,org_id,name,prefix,lead_id) VALUES ($1,$2,'Operations',$3,$4)`, [projectId, orgId, `OP${suffix.toUpperCase()}`, ownerId]);
     // A plain API key acts as its creator at the conservative trust level, so create_task waits for approval.
     await client.query("INSERT INTO api_keys (id,org_id,name,key_hash,key_prefix,permissions,created_by,rate_limit_per_minute) VALUES ($1,$2,'made-up key',$3,$4,ARRAY['read','write'],$5,1000)",
       [randomUUID(), orgId, await bcrypt.hash(key, 4), key.slice(0, 12), ownerId]);
@@ -68,6 +69,7 @@ test('legacy MCP: a linked create_task is checked before it waits for approval',
     assert.equal(ok.status, 200, await ok.clone().text());
     assert.equal((await ok.json()).status, 'pending_approval');
     const [pending] = await rows();
+    assert.equal(pending.params.resolved_project_id, projectId);
     assert.equal(pending.params.link_record, resourceId);
     assert.equal(pending.params.link_record_title, 'Acme Hosting');
 

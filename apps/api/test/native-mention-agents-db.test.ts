@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import { and, eq, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { nativeMentionRef, nativeMentionToken, extractNativeMentions } from '@deft/shared';
-import { agentEmployees, agentActions, messages, tasks, wikiPages, nativeMentionDeliveries, agentChannelEvents, spaceMembers } from '@deft/db/schema';
+import { agentEmployees, agentActions, messages, tasks, wikiPages, nativeMentionDeliveries, nativeReferenceStates, agentChannelEvents, spaceMembers, jobQueue, attentionItems, notifications } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { runAgentQuery } from '../src/lib/agent-runner.js';
@@ -15,7 +15,7 @@ import { IMMUTABLE_DEFT_PLATFORM_POLICY } from '../src/lib/agent-system-prompt.j
 import { NATIVE_MENTION_AGENT_GUIDANCE } from '../src/lib/native-mention-agent-contract.js';
 import { issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
-import { nativeMentionBacklinks, reconcileNativeMentions, publishNativeMentions, nativeContentHash, deliverNativeMention } from '../src/lib/native-mentions.js';
+import { nativeMentionBacklinks, reconcileNativeMentions, publishNativeMentions, nativeContentHash, deliverNativeMention, saveAgentMentions } from '../src/lib/native-mentions.js';
 import { createNativeMentionFixture, cleanupNativeMentionFixture } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -153,7 +153,7 @@ test('Defty native execution and employee MCP discover, copy and resolve all fou
   assert.equal(privateAgent.result.items[0].state, 'unavailable', 'external runtime must use its own shadow user');
 });
 
-test('agent MCP writes persist exact references in chat, tasks/comments and wiki without notification publication', { skip: !enabled }, async () => {
+test('employee MCP saves notify people on tasks and wiki pages only, under the employee’s name', { skip: !enabled }, async () => {
   await db.update(agentEmployees).set({ trust_level: 'autonomous' }).where(eq(agentEmployees.id, f.employeeId));
   const content = [atom('person', f.samId), atom('person', f.agent2Id), atom('task', f.taskId), atom('wiki_page', f.wikiId)].join(' ');
   const before = await sourceCount();
@@ -175,7 +175,22 @@ test('agent MCP writes persist exact references in chat, tasks/comments and wiki
     await reconcileNativeMentions(f.orgId, { kind: row.kind, id: row.id });
   }
   assert((await nativeMentionBacklinks({ orgId: f.orgId, userId: f.ownerId }, ref('wiki_page', f.wikiId))).count >= 4);
-  assert.equal(await sourceCount(), before, 'governed agent writes do not attest human publication intent');
+  assert.equal(await sourceCount(), before + 2, 'only the task and wiki create a delivery for Sam');
+  const changed = content + ' ' + atom('person', f.ownerId) + ' @all';
+  const taskEdit = await call(token, 'task_update', { task_id: task.data.task_id, patch: { description: changed } });
+  const wikiEdit = await call(token, 'wiki_update', { page_id: wiki.data.page_id, patch: { content: changed } });
+  assert.equal(taskEdit.result.isError, false, JSON.stringify(taskEdit.data));
+  assert.equal(wikiEdit.result.isError, false, JSON.stringify(wikiEdit.data));
+  assert.equal(await sourceCount(), before + 4, 'edits notify only the newly tagged person');
+  for (const id of [task.data.task_id, wiki.data.page_id]) {
+    const intents = await db.select({
+      actor: nativeMentionDeliveries.actor_user_id, recipient: nativeMentionDeliveries.recipient_user_id,
+    }).from(nativeMentionDeliveries)
+      .innerJoin(nativeReferenceStates, eq(nativeReferenceStates.id, nativeMentionDeliveries.source_state_id))
+      .where(and(eq(nativeMentionDeliveries.org_id, f.orgId), eq(nativeReferenceStates.org_id, f.orgId), eq(nativeReferenceStates.source_id, id)));
+    assert.deepEqual(intents.map(row => row.recipient).sort(), [f.samId, f.ownerId].sort());
+    assert(intents.every(row => row.actor === f.agentId));
+  }
   assert.equal((await db.select().from(agentChannelEvents).where(eq(agentChannelEvents.org_id, f.orgId))).length, 0);
   assert.equal((await call(token, 'native_mentions_publish', { source: { kind: 'task', id: task.data.task_id }, content_hash: nativeContentHash(content) })).result.isError, true);
   await db.update(agentEmployees).set({ trust_level: 'conservative' }).where(eq(agentEmployees.id, f.employeeId));
@@ -191,13 +206,139 @@ test('agent MCP writes persist exact references in chat, tasks/comments and wiki
   assert(actions.some(action => (action.params as any).content === 'Pending ' + content), 'existing approval still owns conservative writes');
 });
 
+async function saveEmployeeTag(tx: Parameters<typeof saveAgentMentions>[0], fixture: typeof f,
+  kind: 'task' | 'wiki_page', ready?: () => Promise<void>) {
+  const { orgId, employeeId, taskId, wikiId, samId } = fixture;
+  const content = atom('person', samId);
+  if (kind === 'task') {
+    await tx.update(tasks).set({ description: content }).where(and(eq(tasks.org_id, orgId), eq(tasks.id, taskId)));
+  } else {
+    await tx.update(wikiPages).set({ content }).where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.id, wikiId)));
+  }
+  await ready?.();
+  return saveAgentMentions(tx, orgId, employeeId, [
+    { kind, id: kind === 'task' ? taskId : wikiId, previous: kind === 'task' ? null : 'Launch checklist', content },
+  ]);
+}
+
+const mentionJobs = (executor: Pick<typeof db, 'select'>, orgId: string) =>
+  executor.select({ data: jobQueue.data }).from(jobQueue)
+    .where(and(eq(jobQueue.org_id, orgId), eq(jobQueue.name, 'native-mention-deliver')));
+
+for (const kind of ['task', 'wiki_page'] as const) {
+  test('removing an employee tag from a ' + kind + ' before delivery suppresses its queued notice', { skip: !enabled }, async t => {
+    const fixture = await createNativeMentionFixture();
+    t.after(() => cleanupNativeMentionFixture(fixture));
+    const { orgId, employeeId, agentId, samId } = fixture;
+    const id = kind === 'task' ? fixture.taskId : fixture.wikiId;
+    await db.transaction(tx => saveEmployeeTag(tx, fixture, kind));
+    const intents = () => db.select().from(nativeMentionDeliveries).where(eq(nativeMentionDeliveries.org_id, orgId));
+    const [pending] = await intents();
+    assert.ok(pending);
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.actor_user_id, agentId);
+    assert.equal(pending.recipient_user_id, samId);
+    assert.deepEqual(await mentionJobs(db, orgId), [{ data: { orgId, deliveryId: pending.id } }]);
+
+    await db.transaction(async tx => {
+      const content = 'Tag removed';
+      if (kind === 'task') {
+        await tx.update(tasks).set({ description: content }).where(and(eq(tasks.org_id, orgId), eq(tasks.id, id)));
+      } else {
+        await tx.update(wikiPages).set({ content }).where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.id, id)));
+      }
+      await saveAgentMentions(tx, orgId, employeeId, [{ kind, id, previous: atom('person', samId), content }]);
+    });
+    await deliverNativeMention(orgId, pending.id);
+    assert.deepEqual((await intents()).map(row => [row.id, row.status, row.reason]),
+      [[pending.id, 'suppressed', 'source_or_recipient_unavailable']]);
+    assert.deepEqual(await db.select().from(attentionItems).where(eq(attentionItems.source_id, pending.id)), []);
+    assert.deepEqual(await db.select().from(notifications).where(eq(notifications.id, pending.id)), []);
+  });
+}
+
+test('rolling back an employee task or Knowledge save leaves no mention intent or delivery job', { skip: !enabled }, async t => {
+  const fixture = await createNativeMentionFixture();
+  t.after(() => cleanupNativeMentionFixture(fixture));
+  const { orgId, agentId, samId } = fixture;
+  const intents = (executor: Pick<typeof db, 'select'>) => executor.select().from(nativeMentionDeliveries)
+    .where(eq(nativeMentionDeliveries.org_id, orgId));
+  for (const kind of ['task', 'wiki_page'] as const) {
+    const rollback = new Error('Abort after queuing the mention');
+    await assert.rejects(db.transaction(async tx => {
+      await saveEmployeeTag(tx, fixture, kind);
+      const rows = await intents(tx);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]!.actor_user_id, agentId);
+      assert.equal(rows[0]!.recipient_user_id, samId);
+      assert.deepEqual(await mentionJobs(tx, orgId), [{ data: { orgId, deliveryId: rows[0]!.id } }]);
+      throw rollback;
+    }), (error: unknown) => error === rollback);
+    assert.deepEqual(await intents(db), []);
+    assert.deepEqual(await mentionJobs(db, orgId), []);
+  }
+});
+
+test('concurrent task and Knowledge saves share the employee’s last hourly mention slot', { skip: !enabled }, async t => {
+  const fixture = await createNativeMentionFixture();
+  t.after(() => cleanupNativeMentionFixture(fixture));
+  const { orgId, taskId, wikiId, ownerId, agentId, samId } = fixture;
+  // Prior task publications count against both sources. Only the competing saves tag Sam.
+  const [history] = await db.insert(nativeReferenceStates).values({
+    org_id: orgId, source_kind: 'task', source_id: taskId, content_hash: nativeContentHash(''), publication_revision: 29,
+  }).returning();
+  await db.insert(nativeMentionDeliveries).values(Array.from({ length: 29 }, (_, i) => ({
+    org_id: orgId, source_state_id: history!.id, publication_revision: i + 1,
+    actor_user_id: agentId, recipient_user_id: ownerId,
+  })));
+
+  // Both transactions must have written their own source before either checks the allowance.
+  let release!: () => void;
+  const bothWritten = new Promise<void>(resolve => { release = resolve; });
+  let written = 0;
+  const ready = () => {
+    if (++written === 2) release();
+    return bothWritten;
+  };
+  const kinds = ['task', 'wiki_page'] as const;
+  // Release the other transaction on an early failure and settle both before fixture cleanup.
+  const results = await Promise.allSettled(kinds.map(kind =>
+    db.transaction(tx => saveEmployeeTag(tx, fixture, kind, ready)).finally(release)));
+  const saves = results.map(result => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
+
+  const rows = await db.select({
+    id: nativeMentionDeliveries.id, actor: nativeMentionDeliveries.actor_user_id,
+    recipient: nativeMentionDeliveries.recipient_user_id, kind: nativeReferenceStates.source_kind,
+    source: nativeReferenceStates.source_id,
+  }).from(nativeMentionDeliveries)
+    .innerJoin(nativeReferenceStates, eq(nativeReferenceStates.id, nativeMentionDeliveries.source_state_id))
+    .where(and(eq(nativeMentionDeliveries.org_id, orgId), eq(nativeReferenceStates.org_id, orgId)));
+  assert.equal(rows.length, 30);
+  const added = rows.filter(row => row.recipient === samId);
+  assert.equal(added.length, 1);
+  const [intent] = added;
+  assert.ok(intent && (intent.kind === 'task' || intent.kind === 'wiki_page'));
+  assert.equal(intent.actor, agentId);
+  assert.deepEqual(await mentionJobs(db, orgId), [{ data: { orgId, deliveryId: intent.id } }]);
+  assert.equal(intent.source, intent.kind === 'task' ? taskId : wikiId);
+  const skipped = { skipped_mention_names: ['Sam'] };
+  assert.deepEqual(saves, intent.kind === 'task' ? [{}, skipped] : [skipped, {}]);
+});
+
 test('real employee tokens read and acknowledge only their own passive task, wiki and chat attention', { skip: !enabled }, async () => {
   const content = atom('person', f.agentId) + ' ' + atom('person', f.agent2Id) + ' ' + atom('wiki_page', f.wikiId);
   await db.update(tasks).set({ description: content }).where(eq(tasks.id, f.taskId));
   await db.update(wikiPages).set({ content }).where(eq(wikiPages.id, f.wikiId));
   const [message] = await db.insert(messages).values({ org_id: f.orgId, space_id: f.publicSpaceId, user_id: f.ownerId, content }).returning();
   const sources = [{ kind: 'task' as const, id: f.taskId }, { kind: 'wiki_page' as const, id: f.wikiId }, { kind: 'message' as const, id: message!.id }];
-  for (const source of sources) await publishNativeMentions({ orgId: f.orgId, userId: f.ownerId }, source, nativeContentHash(content));
+  for (const source of sources) {
+    // The fixture wrote these rows directly. Record the human writer before manual publication.
+    if (source.kind !== 'message') await reconcileNativeMentions(f.orgId, source, { previous: '', addedBy: () => f.ownerId });
+    await publishNativeMentions({ orgId: f.orgId, userId: f.ownerId }, source, nativeContentHash(content));
+  }
   for (const delivery of await db.select().from(nativeMentionDeliveries).where(eq(nativeMentionDeliveries.org_id, f.orgId))) await deliverNativeMention(f.orgId, delivery.id);
   const first = await call(token, 'mention_attention_list');
   const second = await call(otherToken, 'mention_attention_list');

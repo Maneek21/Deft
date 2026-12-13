@@ -1,7 +1,8 @@
-import { and, eq } from 'drizzle-orm';
-import { agentEmployees } from '@deft/db/schema';
+import { and, eq, inArray } from 'drizzle-orm';
+import { agentEmployees, projects } from '@deft/db/schema';
 import { db } from '../db.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG } from '../ensure-defty-membership.js';
+import { NO_PROJECT_FOR_TASK, noProjectForTask } from '../resolve-project-target.js';
 import type { ToolContext } from './types.js';
 
 export type EmployeeProjectAccess =
@@ -83,6 +84,53 @@ export function employeeProjectAccessAllows(
 ): boolean {
   return access.resolved
     && (access.unrestricted || access.projectIds.includes(projectId));
+}
+
+/**
+ * The project a task goes to when the agent names none: the first active
+ * project in its boundary. Null when there is none, so the task has nowhere
+ * to go. Checked before a task_create is queued and again when it runs.
+ */
+export async function defaultTaskProjectId(
+  orgId: string,
+  access: EmployeeProjectAccess,
+): Promise<string | null> {
+  if (!access.resolved) return null;
+  const availableProjects = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(
+      eq(projects.org_id, orgId),
+      eq(projects.is_archived, false),
+      eq(projects.is_deleted, false),
+      access.unrestricted ? undefined : inArray(projects.id, access.projectIds),
+    ))
+    .limit(access.unrestricted ? 1 : access.projectIds.length);
+  if (access.unrestricted) return availableProjects[0]?.id ?? null;
+  const available = new Set(availableProjects.map((project) => project.id));
+  return access.projectIds.find((projectId) => available.has(projectId)) ?? null;
+}
+
+/** What an agent is told when `defaultTaskProjectId` finds nothing. */
+export function noTaskProjectMessage(access: EmployeeProjectAccess): string {
+  return access.unrestricted
+    ? NO_PROJECT_FOR_TASK
+    : 'There is no project this agent can add tasks to. Ask an owner or admin to give it one.';
+}
+
+/**
+ * Why a new task of this agent has no project to go to, or null when it has
+ * one. Without an employee (Defty, or a person's own key) the person asking
+ * decides which projects count.
+ */
+export async function noProjectForNewTask(
+  orgId: string,
+  userId: string,
+  agentEmployeeId?: string | null,
+): Promise<string | null> {
+  if (!agentEmployeeId) return noProjectForTask(orgId, userId);
+  const access = await loadEmployeeProjectAccess({ org_id: orgId, employee_id: agentEmployeeId });
+  return await defaultTaskProjectId(orgId, access) ? null : noTaskProjectMessage(access);
 }
 
 export async function employeeCanAccessProject(

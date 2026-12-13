@@ -1,7 +1,8 @@
-import { mkdir, open, readFile, stat as fsStat, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, rename, stat as fsStat, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { uploadsRoot } from './uploads-root.js';
-import { isDiskFullError, reserveStorage, storageFullError, storageLimitApplies } from './workspace-limits.js';
+import { isDiskFullError, reserveStorage, storageFullError } from './workspace-limits.js';
 
 export type StoredFileStat = {
   size: number;
@@ -42,24 +43,27 @@ export class LocalFileStore implements FileStore {
     return localStorageKeyPath(this.rootDir, key);
   }
 
-  /**
-   * On a hosted cell: refused with a WorkspaceLimitError when the workspace is
-   * at its storage limit (workspace-limits.ts), and a write the disk refuses
-   * (ENOSPC) is removed and answered the same way. Self-hosted: as before.
-   */
+  /** Publish only complete files. A failed replacement must leave the previous bytes intact. */
   async put(key: string, bytes: Uint8Array): Promise<void> {
     const path = this.pathFor(key);
+    const temporary = join(this.rootDir, `.upload-${randomUUID()}.tmp`);
     let release = (): void => undefined;
-    let opened = false;
+    let created = false;
     try {
       await mkdir(this.rootDir, { recursive: true });
       release = await reserveStorage(this.rootDir, bytes.byteLength);
-      opened = true;
-      await writeFile(path, bytes);
+      const handle = await open(temporary, 'wx');
+      created = true;
+      try {
+        await writeFile(handle, bytes);
+      } finally {
+        await handle.close();
+      }
+      await rename(temporary, path);
     } catch (error) {
-      if (!isDiskFullError(error) || !storageLimitApplies()) throw error;
-      console.warn('[workspace-limit] the disk refused a file write (ENOSPC)');
-      if (opened) await unlink(path).catch(() => undefined);
+      if (created) await unlink(temporary).catch(() => undefined);
+      if (!isDiskFullError(error)) throw error;
+      console.warn('[workspace-limit] the disk refused a file write (full or over quota)');
       throw storageFullError(null);
     } finally {
       release();

@@ -110,9 +110,9 @@ export function nativeSourceAccessSql(
  * them again, by design; they then see the new notice only), and its source
  * is one they may see (nativeSourceAccessSql).
  * The references are refreshed by each publication: a chat message's edit
- * queues one; a task description or wiki page is refreshed only when its
- * mentions are published again ("Notify mentions"), so a tag taken out of
- * one stays listed until then. Task comments are not edited.
+ * queues one, and a save of a task description, a wiki page or a document
+ * refreshes them with it, so a tag taken out leaves the Inbox at once. Task
+ * comments are not edited.
  *
  * `planOnce`, for the Inbox and notification rules, where the check sits in
  * an OR or a CASE and is never joined: the EXISTS and its source branches end

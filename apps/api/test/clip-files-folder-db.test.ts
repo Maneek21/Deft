@@ -45,9 +45,9 @@ const exists = (path: string) => access(path).then(() => true, () => false);
 const clipRow = async (id: string) => (await db.execute(sql`SELECT * FROM clips WHERE id = ${id}`)).rows[0] as Record<string, any>;
 const clipCount = async () => Number((await db.execute(sql`SELECT count(*)::int AS n FROM clips WHERE org_id = ${orgId}`)).rows[0]!.n);
 
-function upload(audio: string) {
+function upload(audio: string, name = 'clip.webm', type = 'audio/webm') {
   const form = new FormData();
-  form.append('file', new File([Buffer.from(audio)], 'clip.webm', { type: 'audio/webm' }));
+  form.append('file', new File([Buffer.from(audio)], name, { type }));
   form.append('context_type', 'space');
   form.append('context_id', spaceId);
   form.append('space_id', spaceId);
@@ -113,6 +113,19 @@ test('a new clip is stored in the API uploads folder, plays, and is found by the
   await handleClipProcess({ id: 'job', data: { clip_id: id, org_id: orgId } } as never);
   assert.deepEqual(heard, ['new words']);
   assert.equal((await clipRow(id)).transcript, 'Short.');
+});
+
+test('a clip recorded as mp4 is stored, transcribed and played as mp4', async () => {
+  const response = await upload('safari words', 'clip.mp4', 'audio/mp4;codecs=mp4a.40.2');
+  assert.equal(response.status, 201);
+  const { id } = await response.json() as { id: string };
+  assert.match((await clipRow(id)).file_key, /^[0-9a-f-]{36}\.mp4$/);
+  const audio = await app.request(`/api/clips/${id}/audio`);
+  assert.match(audio.headers.get('content-type')!, /^audio\/mp4/);
+  assert.equal(audio.headers.get('content-disposition'), `attachment; filename="clip-${id}.mp4"`);
+  assert.equal(await audio.text(), 'safari words');
+  await handleClipProcess({ id: 'job', data: { clip_id: id, org_id: orgId } } as never);
+  assert.deepEqual(heard, ['safari words']);
 });
 
 test('a clip recorded before the move still plays and is still found by the worker', async () => {

@@ -22,11 +22,11 @@ async function fetchPending(): Promise<PendingAction[]> {
 }
 
 export function usePendingApprovals() {
-  const { data } = useSWR<PendingAction[]>(
+  const { data, isLoading } = useSWR<PendingAction[]>(
     '/api/agent/actions/pending',
     fetchPending,
     { refreshInterval: 15_000, revalidateOnFocus: true, fallbackData: [] },
   );
   const count = data?.length ?? 0;
-  return { count, hasPending: count > 0 };
+  return { count, hasPending: count > 0, isLoading };
 }

@@ -1,6 +1,6 @@
 # Current limitations
 
-This page describes `v0.3.0-preview.147`, the latest published prerelease (November 23, 2026), plus changes merged to `master` since; the [changelog](../CHANGELOG.md) lists those under Unreleased. The standalone Email App and its Runtime are released separately: use the `compatibility.json` attached to the Email release you install, the [current author guide](connected-app-author-guide.md) and the [Email limitations](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.147 image is built with the Apps-enabled browser profile; the API flags that turn Apps on stay off until an operator sets them.
+This page describes `v0.3.0-preview.168`, the latest published prerelease (December 11, 2026), plus changes merged to `master` since; the [changelog](../CHANGELOG.md) lists those under Unreleased. The standalone Email App and its Runtime are released separately: use the `compatibility.json` attached to the Email release you install, the [current author guide](connected-app-author-guide.md) and the [Email limitations](https://github.com/Maneek21/deft-email/blob/main/docs/limitations.md). The preview.168 image is built with the Apps-enabled browser profile; the API flags that turn Apps on stay off until an operator sets them.
 
 Last reconciled on November 11, 2026.
 
@@ -45,7 +45,8 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget (`daily_budget_cents`) never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost.
 - Defty does not turn chat messages into tasks on its own (passive extraction is off unless an operator sets `DEFT_ENABLE_BACKGROUND_TASK_CAPTURE=1`). Defty does not manage agent employees, connections or triggers.
 - Realtime rooms and presence are per workspace: a person who belongs to two workspaces shows as online only in the workspace where their session is connected.
-- A public space can be browsed and joined by members (not guests), but its messages cannot be previewed before joining. Leaving a space does not hand it to anyone: a private space whose last member leaves has no reader until its creator archives it.
+- Members can browse and join public channels. Guests cannot. Messages are visible only after joining.
+- Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
 - Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares.
 
 ## MCP and external tools
@@ -61,7 +62,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 [Modules and Apps](modules-and-apps.md) use different packaging and installation paths. Standalone Modules do not require the experimental Apps flags. Module v1 records are organization-wide for owners, admins, and members; guests are denied, and private rows, collections, and fields are not supported.
 
 - Apps are disabled by default. The API requires `DEFT_APPS_ENABLED=true`, and the web build requires `NEXT_PUBLIC_FEATURE_APPS=true`.
-- Connected App execution and bounded automations add further flags and operator review. They are included in preview.147, experimental, and disabled by default.
+- Connected App execution and bounded automations add further flags and operator review. They are included in preview.168, experimental, and disabled by default.
 - Internal Apps provide declarative records and native views. The Apps developer preview adds bounded trusted UI, external Runtime and governed source-sync contracts that need reviewed setup. Arbitrary custom UI, public portals and self-granted execution are not provided.
 - A package's requested permissions are review input. The host owns installation, grants, connector binding, activation, and execution authority.
 

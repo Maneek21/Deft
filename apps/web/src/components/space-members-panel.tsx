@@ -44,6 +44,8 @@ type Props = {
   spaceName: string;
   spaceType?: string;
   onClose: () => void;
+  /** Reserve this roster's place among the header's reads before loading. */
+  beginMemberCountRead?: () => (count: number) => void;
   /** Called after this panel adds or removes someone, so the header can read the count again. */
   onMembersChanged?: () => void;
 };
@@ -127,12 +129,13 @@ function renderPickerRow(
   );
 }
 
-export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMembersChanged }: Props) {
+export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, beginMemberCountRead, onMembersChanged }: Props) {
   const { user } = useAuth();
   const [members, setMembers] = useState<Member[]>([]);
   const [allMembers, setAllMembers] = useState<Member[]>([]);
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployeeMeta[]>([]);
-  const [pendingAgent, setPendingAgent] = useState<Member | null>(null);
+  const [agentDisclosure, setAgentDisclosure] = useState<{ member: Member; error?: string } | null>(null);
+  const pendingAgent = agentDisclosure?.member;
   const [search, setSearch] = useState('');
   const [showAddSection, setShowAddSection] = useState(false);
   const [showNewGroupDm, setShowNewGroupDm] = useState(false);
@@ -159,6 +162,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
   useEffect(() => {
     let current = true;
     async function load() {
+      const showCount = beginMemberCountRead?.();
       const [membersRes, allRes, agentRes] = await Promise.all([
         api.get(`/api/spaces/${spaceId}/members`),
         api.get('/api/members'),
@@ -171,14 +175,17 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
       ]);
       // A newer load (or a closed panel) wins over this one.
       if (!current) return;
-      if (nextMembers) setMembers(nextMembers);
+      if (Array.isArray(nextMembers)) {
+        setMembers(nextMembers);
+        showCount?.(nextMembers.length);
+      }
       if (nextAll) setAllMembers(nextAll);
       if (nextAgents) setAgentEmployees(nextAgents);
       setLoading(false);
     }
     load().catch(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [spaceId, reloadKey]);
+  }, [spaceId, reloadKey, beginMemberCountRead]);
 
   // Someone joined this space from Browse spaces: refresh the list.
   useEffect(() => {
@@ -250,6 +257,14 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
         : 'Active';
 
   const addMember = async (userId: string) => {
+    const showError = (message: string) => {
+      if (agentDisclosure) {
+        // A dismissed or replaced confirmation must not receive a late error.
+        setAgentDisclosure(current => current === agentDisclosure ? { ...current, error: message } : current);
+      } else {
+        setAddError(message);
+      }
+    };
     setAddingMemberId(userId);
     setAddError(null);
     try {
@@ -261,15 +276,15 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
         }
         setReloadKey((k) => k + 1); // the server's list after the add
         membersChanged.current?.();
-        setPendingAgent(null);
+        setAgentDisclosure(null);
         setSearch('');
         return true;
       }
       const data = await res.json().catch(() => ({}));
-      setAddError(data.error || 'Could not add this member.');
+      showError(data.error || 'Could not add this member.');
       return false;
     } catch {
-      setAddError('Could not add this member. Check your connection and try again.');
+      showError('Could not add this member. Check your connection and try again.');
       return false;
     } finally {
       setAddingMemberId(null);
@@ -278,7 +293,8 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
 
   const requestAddMember = (member: Member) => {
     if (member.kind === 'agent' || member.kind === 'system') {
-      setPendingAgent(member);
+      setAddError(null);
+      setAgentDisclosure({ member });
       return;
     }
     addMember(member.id);
@@ -464,8 +480,9 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
                         autoFocus
                       />
                     </div>
-                    {addError && (
+                    {!pendingAgent && addError && (
                       <div
+                        role="alert"
                         className="mb-2 px-2 py-1.5 rounded text-[12px]"
                         style={{ color: 'var(--danger)', background: 'rgba(180, 35, 24, 0.08)' }}
                       >
@@ -546,7 +563,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
           className="fixed inset-0 z-[10000] flex items-center justify-center px-4"
           style={{ background: 'rgba(0, 0, 0, 0.45)' }}
           onClick={(e) => {
-            if (e.target === e.currentTarget) setPendingAgent(null);
+            if (e.target === e.currentTarget) setAgentDisclosure(null);
           }}
         >
           <div
@@ -635,13 +652,18 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, onMe
               </div>
             </div>
 
+            {agentDisclosure?.error && addingMemberId !== pendingAgent.id && (
+              <p role="alert" className="px-5 pb-3 text-[12px]" style={{ color: 'var(--danger)' }}>
+                {agentDisclosure.error}
+              </p>
+            )}
             <div
               className="px-5 py-4 flex items-center justify-end gap-2"
               style={{ borderTop: '1px solid var(--border)' }}
             >
               <button
                 type="button"
-                onClick={() => setPendingAgent(null)}
+                onClick={() => setAgentDisclosure(null)}
                 disabled={addingMemberId === pendingAgent.id}
                 className="px-3 py-2 rounded-lg text-[13px] font-medium"
                 style={{ color: 'var(--foreground)', background: 'var(--surface)' }}

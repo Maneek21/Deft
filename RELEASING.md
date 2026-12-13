@@ -120,15 +120,15 @@ that scope requires the exact pinned-runtime, two-pass certificate and bundle.
 The workflow rejects missing or unknown scope decisions and never falls back from
 `hermes-certified` to `core` when certification evidence is absent.
 
-Edit `CHANGELOG.md` with the actual delta from the previous tag. Keep the
-candidate notes under `[Unreleased]` and explicitly mark publication as pending.
-Do not carry over changes that already shipped in the previous release.
+Move the changes since the previous tag into a dated `CHANGELOG.md` entry in
+the prep PR. Match the tag exactly without its leading `v`, for example
+`## [0.3.0-preview.168] — 2026-12-11 (prerelease)`. Leave an empty
+`## [Unreleased]` section above it. Review the entry body as the GitHub Release
+notes, including any upgrade instructions. Omit changes that already shipped.
 
-Keep public install commands pointed at the latest published image. After the
-release workflow succeeds and its assets are verified, make a small documentation
-PR to move the candidate notes into a dated version section, restore an empty
-`[Unreleased]` section, and update comparison links and installation examples.
-This keeps the documentation usable while release checks are running.
+Keep public install commands pointed at the previous published image until
+the release workflow succeeds and its assets are verified. Then update the
+installation examples and comparison links in a small documentation PR.
 
 Commit, push, open a PR titled `chore(release): vX.Y.Z-channel`, wait for
 required CI (including Dependency Review), squash-merge.
@@ -155,6 +155,9 @@ That workflow:
 - reads and validates the release scope from the tagged commit
 - for `hermes-certified`, provisions the exact manifest-pinned Hermes runtime and
   requires two consecutive clean-state employee gate passes from the release tag
+- checks the tag against the checkout and root package version, then stops
+  before image publication unless the tagged changelog has exactly one
+  nonempty entry for that version
 - builds and pushes the `linux/amd64` GHCR image
 - publishes GitHub build provenance and keylessly signs the exact image digest
 - verifies the Cosign workflow identity and provenance before continuing
@@ -163,12 +166,12 @@ That workflow:
 - writes the `deft.release.v2` `release-manifest.json` (`license: AGPL-3.0-only`) with the digest,
   signing identity, provenance type, and explicit release scope; certified
   manifests also record Hermes compatibility, tested runtime, and evidence digests
-- creates the GitHub Release (`--generate-notes`, prerelease when the
-  version contains `-`)
+- creates the GitHub Release with the reviewed entry body as Markdown
+  (`--notes-file`, prerelease when the version contains `-`). The temporary
+  notes file stays outside the release assets.
 
-**Do not run a second `gh release create`.** The workflow already creates
-the Release. If notes need a license banner or highlights, edit the
-Release body after the workflow finishes.
+**Do not run a second `gh release create`.** Verify that the published notes
+match the reviewed entry in the tagged commit.
 
 If packaging fails after the tag exists, **do not move the tag**. If the failed
 run already completed image build, provenance attestation, and signing, fix the

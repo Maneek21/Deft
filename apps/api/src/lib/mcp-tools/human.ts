@@ -3,6 +3,7 @@ import { discoverPersonalInstalledTools } from './installed-apps.js';
 import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { HOOK_AUTHOR_MARK, messageAuthorForAgentsSql } from '../message-author-for-agents.js';
+import { withWebhookMatch } from '../message-search-match.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { z } from 'zod';
 import { projectNameSchema } from '../input-text.js';
@@ -51,6 +52,7 @@ import { createTaskBundle, type TaskBundleSubtaskInput } from '../task-bundle.js
 import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../task-bulk-update.js';
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../task-compact-query.js';
+import { calendarDayInZone, resolveViewerTimezone } from '../task-dates.js';
 import { docFavorites } from '@deft/db/documents';
 import {
   documentIdForNoteRef, noteContentJson, noteToolError, readNoteDocument, searchNoteDocuments,
@@ -62,6 +64,7 @@ import { Context } from 'hono';
 import { currentActionReviewerSql } from '../agent-action-review-gate.js';
 import { resolveProjectTargetFromRows } from '../resolve-project-target.js';
 import { toPlainText } from '../plain-text.js';
+import { threadRootId } from '../thread-root.js';
 import {
   ensureAttentionBackfillForUser,
   filterVisibleAttentionItems,
@@ -1438,7 +1441,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
 
   return textResult({
     generated_at: new Date().toISOString(),
-    date: new Date().toISOString().slice(0, 10),
+    date: calendarDayInZone(await resolveViewerTimezone({ userId: ctx.user_id, orgId: ctx.org_id })),
     org,
     user: { ...me, role: ctx.role },
     teammates,
@@ -1589,7 +1592,7 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
       WHERE m.org_id = ${ctx.org_id}
         AND m.is_deleted = false
         AND ${readableSpaceSql(ctx.user_id, sql`s.id`, sql`s.org_id`)}
-        AND lower(m.content) LIKE ${pattern}
+        AND ${withWebhookMatch(query, sql`lower(m.content) LIKE ${pattern}`, sql`m.content`, sql`m.metadata`)}
       ORDER BY m.created_at DESC
       LIMIT ${limit}
     `);
@@ -2632,6 +2635,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
   const result = await withIdempotency('message_post', args, ctx, async () => {
     if (!(await userCanSeeSpace(ctx, spaceId))) return errorResult('message_post: space not found or not visible to user');
     if (!(await userIsSpaceMember(ctx, spaceId))) return errorResult('message_post: user is not a member of this space');
+    let parentId: string | null = null;
     if (args.parent_id) {
       const [parent] = await db
         .select({ id: messages.id, space_id: messages.space_id })
@@ -2639,6 +2643,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
         .where(and(eq(messages.id, args.parent_id), eq(messages.org_id, ctx.org_id), eq(messages.is_deleted, false)))
         .limit(1);
       if (!parent || parent.space_id !== spaceId) return errorResult('message_post: parent message not found in target space');
+      parentId = await threadRootId(parent.id, ctx.org_id);
     }
     // Same mention normalisation as the web route, before storage and the wake decision.
     const normalized = await normalizeChatMentions(ctx.org_id, rawContent);
@@ -2646,14 +2651,14 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     const content = normalized.content;
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
     const deftyWakeInput = {
-      orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId: args.parent_id ?? null,
+      orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
       mentionedUserIds: await resolveMentionedUserIds(content, ctx.org_id),
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
     const row = await db.transaction(async tx => {
       const [inserted] = await tx.insert(messages).values({
-        org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: args.parent_id ?? null,
+        org_id: ctx.org_id, space_id: spaceId, user_id: ctx.user_id, content, parent_id: parentId,
       }).returning();
       await enqueueNativeMentionPublication(tx, { orgId: ctx.org_id, userId: ctx.user_id },
         { kind: 'message', id: inserted!.id }, content);
@@ -2725,7 +2730,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       const [space] = await db.select({ name: spaces.name }).from(spaces).where(eq(spaces.id, parent.space_id)).limit(1);
       spaceId = parent.space_id;
       spaceName = space?.name ?? null;
-      parentId = parent.id;
+      parentId = await threadRootId(parent.id, ctx.org_id);
       targetKind = 'thread';
     } else if (directSpace.space_id || directSpace.space_name) {
       const spaceResult = await resolveVisibleSpace(ctx, directSpace);
@@ -3157,6 +3162,8 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
   }
 
   if (hasScope(ctx, 'read:tasks')) {
+    // Overdue once the due day has ended for this person (lib/task-dates.ts).
+    const today = calendarDayInZone(await resolveViewerTimezone({ userId: ctx.user_id, orgId: ctx.org_id }));
     const taskRows = await db.execute(sql`
       SELECT
         t.id,
@@ -3164,6 +3171,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
         t.status,
         t.priority,
         t.due_date,
+        (t.due_date)::date < ${today}::date AS is_overdue,
         p.name AS project_name,
         p.prefix AS project_prefix,
         (p.prefix || '-' || t.number) AS task_key
@@ -3180,14 +3188,12 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
         t.updated_at DESC
       LIMIT ${limit}
     `);
-    const assigned = ((taskRows as any).rows ?? []) as Array<Record<string, unknown>>;
-    digest.assigned_tasks = assigned.map((row) => ({
-      ...row,
-      url: `/tasks?task=${encodeURIComponent(String(row.id))}`,
+    const assigned = (((taskRows as any).rows ?? []) as Array<Record<string, unknown>>).map(({ is_overdue, ...row }) => ({
+      overdue: is_overdue === true,
+      task: { ...row, url: `/tasks?task=${encodeURIComponent(String(row.id))}` },
     }));
-    digest.overdue_tasks = assigned
-      .filter((row) => row.due_date && new Date(String(row.due_date)).getTime() < Date.now())
-      .map((row) => ({ ...row, url: `/tasks?task=${encodeURIComponent(String(row.id))}` }));
+    digest.assigned_tasks = assigned.map((entry) => entry.task);
+    digest.overdue_tasks = assigned.filter((entry) => entry.overdue).map((entry) => entry.task);
   }
 
   if ((args.include_calendar ?? true) && hasScope(ctx, 'read:calendar')) {

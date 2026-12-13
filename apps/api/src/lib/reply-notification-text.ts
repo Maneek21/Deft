@@ -1,11 +1,11 @@
 /**
  * "X replied to your message" notifications.
  *
- * The notification's body is the reply's text, but its link opens the parent
- * message. Since the reply's id is stored in `metadata.message_id`, the
+ * The notification's body is the reply's text and its link opens the reply in
+ * its thread. Since the reply's id is stored in `metadata.message_id`, the
  * notification follows the reply and is hidden once the reply is deleted
  * (lib/native-mention-visibility.ts). Rows written before that have no
- * `message_id`: nothing ties them to the reply, so nothing can tell whether
+ * `message_id`, and a link that opens the parent: nothing ties them to the reply, so nothing can tell whether
  * the reply still exists. Those rows keep their title and link and lose the
  * reply text, wherever a notification or the needs-you item made from it is
  * returned to a reader.

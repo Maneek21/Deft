@@ -180,8 +180,29 @@ test('reviewed public claims use canonical rows and one transaction for ingress 
     disabled.claim(f.slug, f.body(firstRecord.id, firstRecord.revision, `race-${i}`))));
   const winners = attempts.filter((result) => result.status === 'fulfilled');
   assert.equal(winners.length, 1);
+  const rejections = {
+    PUBLIC_CLAIM_CONFLICT: 0, PUBLIC_NOT_FOUND: 0, PUBLIC_INVALID_INPUT: 0, PUBLIC_PAYLOAD_TOO_LARGE: 0,
+    otherPublic: 0, otherError: 0, nonError: 0,
+  };
+  for (const result of attempts) {
+    if (result.status !== 'rejected') continue;
+    if (result.reason instanceof AppPublicError) {
+      switch (result.reason.code) {
+        case 'PUBLIC_CLAIM_CONFLICT': rejections.PUBLIC_CLAIM_CONFLICT++; break;
+        case 'PUBLIC_NOT_FOUND': rejections.PUBLIC_NOT_FOUND++; break;
+        case 'PUBLIC_INVALID_INPUT': rejections.PUBLIC_INVALID_INPUT++; break;
+        case 'PUBLIC_PAYLOAD_TOO_LARGE': rejections.PUBLIC_PAYLOAD_TOO_LARGE++; break;
+        default: rejections.otherPublic++;
+      }
+    } else if (result.reason instanceof Error) {
+      rejections.otherError++;
+    } else {
+      rejections.nonError++;
+    }
+  }
+  const diagnostic = `Expected 99 public claim conflicts. Rejections ${JSON.stringify(rejections)}`;
   assert.equal(attempts.filter((result) => result.status === 'rejected'
-    && result.reason instanceof AppPublicError && result.reason.code === 'PUBLIC_CLAIM_CONFLICT').length, 99);
+    && result.reason instanceof AppPublicError && result.reason.code === 'PUBLIC_CLAIM_CONFLICT').length, 99, diagnostic);
   const [firstClaim] = await db.select().from(appCanonicalClaims).where(and(
     eq(appCanonicalClaims.org_id, f.orgId), eq(appCanonicalClaims.resource_id, firstRecord.id),
   ));

@@ -227,7 +227,9 @@ export function csvToSheetSnapshot(rawCsv: string, opts: CsvImportOptions = {}):
       const v = dataRows[r]?.[c];
       if (v !== undefined) colSamples.push(v);
     }
-    colMeta[id] = inferColumnMeta(colName, colSamples);
+    const meta = inferColumnMeta(colName, colSamples);
+    if (headerRow?.[c]?.trim() === columnIndexToLetter(c)) meta.csvHeader = true;
+    colMeta[id] = meta;
   }
 
   const cells: Record<string, CellRawValue> = {};
@@ -314,22 +316,36 @@ export function sheetToCsv(
   opts: { strictNeutralize?: boolean; includeHeaders?: boolean } = {},
 ): string {
   const strict = opts.strictNeutralize ?? false;
-  const includeHeaders = opts.includeHeaders ?? true;
   const lines: string[] = [];
 
-  if (includeHeaders) {
-    const headerFields = snapshot.cols.map((colId, idx) => {
-      const name = snapshot.colMeta[colId]?.name || columnIndexToLetter(idx);
+  // Keep named columns even without data. Only trim unused columns at the right edge.
+  const headers = snapshot.cols.map((colId, index) => {
+    const meta = snapshot.colMeta[colId];
+    return meta && (meta.csvHeader || meta.name !== columnIndexToLetter(index)) ? meta.name : '';
+  });
+  let width = snapshot.cols.length;
+  while (width > 0 && !headers[width - 1]) {
+    const colId = snapshot.cols[width - 1]!;
+    if (snapshot.rows.some((rowId) => {
+      const value = computed.values[cellKey(rowId, colId)];
+      return value && value.t !== 'empty';
+    })) break;
+    width -= 1;
+  }
+  const cols = snapshot.cols.slice(0, width);
+  if (width > 0 && (opts.includeHeaders ?? headers.some(Boolean))) {
+    const headerFields = cols.map((_, idx) => {
+      const name = headers[idx] || (opts.includeHeaders ? columnIndexToLetter(idx) : '');
       return escapeCsvField(neutralizeCsvCell(name));
     });
     lines.push(headerFields.join(','));
   }
 
-  // Determine last non-empty row so trailing empty scaffold rows aren't dumped unnecessarily
+  // Omit trailing empty rows.
   let lastPopulatedRow = -1;
   for (let r = snapshot.rows.length - 1; r >= 0; r -= 1) {
     const rowId = snapshot.rows[r]!;
-    for (const colId of snapshot.cols) {
+    for (const colId of cols) {
       const val = computed.values[cellKey(rowId, colId)];
       if (val && val.t !== 'empty') {
         lastPopulatedRow = r;
@@ -341,7 +357,7 @@ export function sheetToCsv(
 
   for (let r = 0; r <= lastPopulatedRow; r += 1) {
     const rowId = snapshot.rows[r]!;
-    const fields = snapshot.cols.map((colId) => {
+    const fields = cols.map((colId) => {
       const val = computed.values[cellKey(rowId, colId)];
       if (!val || val.t === 'empty') return '';
       if (val.t === 'number' && !strict) {

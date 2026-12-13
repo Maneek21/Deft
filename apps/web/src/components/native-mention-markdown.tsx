@@ -40,7 +40,7 @@ function nativeReferences() {
   };
 }
 // Only exact line-break HTML is interpreted; all other HTML remains inert.
-function messageFormatting(options: { chat: boolean; linkifyTasks: boolean }) {
+function messageFormatting(options: { chat: boolean; linkifyTasks: boolean; broadcasts: boolean }) {
   return (tree: MdNode) => {
     const walk = (node: MdNode) => {
       if (['code', 'inlineCode', 'link'].includes(node.type) || !node.children) return;
@@ -49,7 +49,7 @@ function messageFormatting(options: { chat: boolean; linkifyTasks: boolean }) {
         if (options.chat && child.type === 'text' && child.value) {
           const parts: MdNode[] = []; let offset = 0;
           for (const match of child.value.matchAll(/<@[^|>]+\|([^>]+)>|@(here|all|channel)\b|\b([A-Z]{2,6}-\d+)\b/g)) {
-            if (match[3] && !options.linkifyTasks) continue;
+            if ((match[2] && !options.broadcasts) || (match[3] && !options.linkifyTasks)) continue;
             parts.push({ type: 'text', value: child.value.slice(offset, match.index) });
             const label = match[1] ? '@' + match[1] : match[2] ? '@' + match[2] : match[3]!;
             const url = match[3] ? '/tasks?task=' + match[3]
@@ -77,10 +77,10 @@ class PlainTextIfFormattingFails extends Component<{ content: string; children: 
       : this.props.children;
   }
 }
-export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, resolveHref }: {
-  content: string; chat?: boolean; linkifyTasks?: boolean; resolveHref?: (href: string) => string | null;
+export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, resolveHref }: {
+  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; resolveHref?: (href: string) => string | null;
 }) {
-  return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks }]]}
+  return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }]]}
     rehypePlugins={[[rehypeSanitize, defaultSchema]]}
     components={{
       table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,

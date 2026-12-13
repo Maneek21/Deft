@@ -401,33 +401,34 @@ test("this tab's own far-ahead wait (clock moved back) is not copied over anothe
   assert.equal(await second, token('access-k2'));
 });
 
-test('without AbortSignal.any a request still honours both the caller signal and its own timeout', async (t) => {
-  installBrowserGlobals(t, '/tasks');
-  const any = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
-  Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
-  t.after(() => { if (any) Object.defineProperty(AbortSignal, 'any', any); });
-  const originalFetch = globalThis.fetch;
-  const signals: AbortSignal[] = [];
-  globalThis.fetch = (async (_input, init) => {
-    signals.push(init!.signal!);
-    return new Response(JSON.stringify({ ok: true }), { status: 200 });
-  }) as typeof fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-  api.setTokens(token('access-n1'), token('refresh-n1'));
+for (const outcome of ['success', 'failure', 'caller', 'timeout'] as const) {
+  test(`without AbortSignal.any the request releases both listeners on ${outcome}`, async (t) => {
+    const any = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
+    t.after(() => { if (any) Object.defineProperty(AbortSignal, 'any', any); });
+    const caller = new AbortController();
+    const timeout = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', () => timeout.signal);
+    t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => {
+      const signal = init.signal!;
+      assert.equal(getEventListeners(caller.signal, 'abort').length, 1);
+      assert.equal(getEventListeners(timeout.signal, 'abort').length, 1);
+      if (outcome === 'success') return Promise.resolve(new Response('{}'));
+      if (outcome === 'failure') return Promise.reject(new Error('offline'));
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
 
-  const caller = new AbortController();
-  await api.fetch('/api/one', { signal: caller.signal, requestTimeoutMs: 60_000 });
-  assert.equal(signals[0].aborted, false);
-  caller.abort();
-  assert.equal(signals[0].aborted, true, 'the caller can still cancel');
-
-  const longLived = new AbortController();
-  await api.fetch('/api/two', { signal: longLived.signal, requestTimeoutMs: 20 });
-  assert.equal(getEventListeners(longLived.signal, 'abort').length, 1);
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.equal(signals[1].aborted, true, 'the timeout still applies');
-  assert.equal(getEventListeners(longLived.signal, 'abort').length, 0, 'nothing is left listening on a long-lived caller signal');
-});
+    const request = api.fetch('/api/one', { signal: caller.signal, requestTimeoutMs: 1000 });
+    if (outcome === 'caller') caller.abort(new Error('caller'));
+    if (outcome === 'timeout') timeout.abort(new Error('timeout'));
+    if (outcome === 'success') assert.equal((await request).ok, true);
+    else await assert.rejects(request, { message: outcome === 'failure' ? 'offline' : outcome });
+    assert.equal(getEventListeners(caller.signal, 'abort').length, 0);
+    assert.equal(getEventListeners(timeout.signal, 'abort').length, 0);
+  });
+}
 
 test('a rate-limited identity check retries quietly; other failures still show the reconnect screen', () => {
   assert.deepEqual(identityCheckFailure(new SessionRefreshRateLimitedError(4000)), { kind: 'retry-quietly', afterMs: 4000 });

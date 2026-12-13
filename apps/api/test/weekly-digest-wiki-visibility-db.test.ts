@@ -194,10 +194,10 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
     await digest(f, f.owner, [own.title]);
   });
 
-  check('ordinary membership branch applies even to a user-scoped page linked to that room', async (f) => {
+  check('a room member does not receive another author\'s private decision still linked to the room', async (f) => {
     await join(f, f.admin);
-    const shared = await page(f, 'ROOM-LINKED-USER', { scope: 'user', space: f.room });
-    await digest(f, f.admin, [shared.title]);
+    await page(f, 'ROOM-LINKED-USER', { scope: 'user', space: f.room });
+    await digest(f, f.admin, []);
   });
 
   check('fresh generation rechecks scope narrowed from org to user', async (f) => {

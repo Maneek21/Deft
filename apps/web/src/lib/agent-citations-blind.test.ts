@@ -58,11 +58,25 @@ test('stamp without seconds but with offset', () => {
 });
 
 test('fractional seconds of 1, 6 and 9 digits', () => {
-  assert.deepEqual(titles([
+  const input = [
     msg('a', 'Kai Moreno · 2026-11-11T10:00:00.1Z'),
     msg('b', 'Kai Moreno · 2026-11-11T10:00:00.123456Z'),
     msg('c', 'Kai Moreno · 2026-11-11T10:00:00.123456789Z'),
-  ]), ['Kai Moreno · 11 Nov', 'Kai Moreno · 11 Nov', 'Kai Moreno · 11 Nov']);
+  ];
+  for (const citation of input) {
+    const out = titles([citation]);
+    assertWords(out);
+    assert.deepEqual(out, ['Kai Moreno · 11 Nov']);
+  }
+
+  // The three distinct messages share the same displayed second.
+  const together = titles(input);
+  assertWords(together);
+  assert.deepEqual(together, [
+    'Kai Moreno · 11 Nov 2026, 10:00:00 (1)',
+    'Kai Moreno · 11 Nov 2026, 10:00:00 (2)',
+    'Kai Moreno · 11 Nov 2026, 10:00:00 (3)',
+  ]);
 });
 
 test('fractional seconds longer than 9 digits leave no stamp debris', () => {

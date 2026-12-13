@@ -26,7 +26,31 @@ shutdown() {
 
 trap shutdown TERM INT
 
-node /app/scripts/inject-public-env.mjs
+# Give node the uploads that belong to another user, such as the files of a
+# release that ran as root. Fails when the servers would lose something as node:
+# the container may not change user, or node cannot write to a folder root can.
+hand_over_to_node() {
+  su node -c true || return 1
+  for uploads in /app/uploads/ /app/apps/api/uploads/; do
+    [ -w "$uploads" ] || continue
+    find "$uploads" ! -user node -exec chown -h node {} + 2>/dev/null || true
+    # Pass the terminator to find, and distinguish a failed scan from an empty result.
+    blocked=$(su node -c "find '$uploads' -type d ! -exec test -w {} ';' -print" 2>/dev/null) || return 1
+    [ -z "$blocked" ] || return 1
+  done
+}
+
+# The container starts as root, prepares its files, then starts this script again
+# as the unprivileged node user, so both servers run without root.
+if [ "${1:-}" != servers ]; then
+  node /app/scripts/inject-public-env.mjs
+  if [ "$(id -u)" = 0 ]; then
+    if hand_over_to_node; then
+      exec su node "$0" servers
+    fi
+    echo 'Deft is running as root: it could not switch to the node user, or node cannot write to every uploads folder. See "The user Deft runs as" in docs/self-hosting.md.' >&2
+  fi
+fi
 
 (cd /app/apps/api && exec node --import tsx src/server.ts) &
 api_pid=$!

@@ -1,16 +1,5 @@
 'use client';
 
-/**
- * Phase 4 Task 4.13 — /skills library page.
- *
- * Three tabs: Bundled / Marketplace / Your org. Each card shows icon, name,
- * description, source badge, and (lazily loaded) install + attach counts.
- * Card actions: View (→ detail page), Install (prompts for agent),
- * Attach (prompts for project), Fork (copy into Your org tier).
- *
- * Marketplace tab carries an "Import from URL" button that posts to
- * POST /api/skills/import.
- */
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
@@ -19,11 +8,8 @@ import {
   Sparkles,
   Store,
   Building2,
-  Download,
   GitFork,
   Eye,
-  AlertTriangle,
-  X,
 } from 'lucide-react';
 import { PageHeader } from '@/components/page-header';
 import { TabStrip } from '@/components/tab-strip';
@@ -53,12 +39,6 @@ type Skill = {
 };
 
 type SkillStats = { installed_on_agents: number; attached_to_projects: number };
-
-type AgentEmployee = {
-  id: string;
-  name: string;
-  avatar_url: string | null;
-};
 
 const SOURCE_LABEL: Record<SourceTab, string> = {
   bundled: 'Bundled',
@@ -106,9 +86,6 @@ export default function SkillsPage() {
   const [statsById, setStatsById] = useState<Record<string, SkillStats>>({});
   const [loading, setLoading] = useState(true);
 
-  const [agents, setAgents] = useState<AgentEmployee[]>([]);
-
-  const [installSkill, setInstallSkill] = useState<Skill | null>(null);
   const [forking, setForking] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -128,14 +105,6 @@ export default function SkillsPage() {
   useEffect(() => {
     loadSkills();
   }, [loadSkills]);
-
-  useEffect(() => {
-    // Supporting data for the install modal.
-    (async () => {
-      const empRes = await api.get('/api/agent-employees');
-      if (empRes.ok) setAgents(await empRes.json());
-    })();
-  }, []);
 
   const visible = useMemo(
     () => skills.filter((s) => s.source === tab),
@@ -199,7 +168,7 @@ export default function SkillsPage() {
     <div className="flex-1 flex flex-col overflow-hidden">
       <PageHeader
         title="Skills"
-        description="Reusable bundles you can install on agents."
+        description="Browse agent skills and fork them for your organization."
         secondary={
           <TabStrip>
             {(Object.keys(SOURCE_LABEL) as SourceTab[]).map((t) => {
@@ -334,20 +303,6 @@ export default function SkillsPage() {
                       <Eye className="w-3 h-3" />
                       View
                     </Link>
-                    <button
-                      onClick={() => {
-                        setActionError(null);
-                        setInstallSkill(skill);
-                      }}
-                      className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium"
-                      style={{
-                        background: 'var(--accent-fill)',
-                        color: 'white',
-                      }}
-                    >
-                      <Download className="w-3 h-3" />
-                      Install
-                    </button>
                     {skill.source !== 'org' && (
                       <button
                         onClick={() => handleFork(skill)}
@@ -381,169 +336,6 @@ export default function SkillsPage() {
           </div>
         )}
       </div>
-
-      {/* Install modal */}
-      {installSkill && (
-        <InstallModal
-          skill={installSkill}
-          agents={agents}
-          onClose={() => setInstallSkill(null)}
-          onDone={async () => {
-            setInstallSkill(null);
-            // Refresh stats for this skill.
-            try {
-              const r = await api.get(
-                `/api/skills/${encodeURIComponent(installSkill.slug)}/stats`,
-              );
-              if (r.ok) {
-                const s: SkillStats = await r.json();
-                setStatsById((prev) => ({ ...prev, [installSkill.id]: s }));
-              }
-            } catch {
-              /* ignore */
-            }
-          }}
-          onError={setActionError}
-        />
-      )}
-
     </div>
   );
 }
-
-// ─── Install modal ────────────────────────────────────────────────────
-function InstallModal({
-  skill,
-  agents,
-  onClose,
-  onDone,
-  onError,
-}: {
-  skill: Skill;
-  agents: AgentEmployee[];
-  onClose: () => void;
-  onDone: () => void;
-  onError: (msg: string) => void;
-}) {
-  const [agentId, setAgentId] = useState<string | null>(agents[0]?.id ?? null);
-  const [accepted, setAccepted] = useState(skill.source !== 'marketplace');
-  const [busy, setBusy] = useState(false);
-
-  const capabilities = [
-    ...(skill.agent_config?.capability_packs ?? []),
-    ...(skill.agent_config?.tools ?? []),
-  ];
-
-  const handleInstall = async () => {
-    if (!agentId) return;
-    setBusy(true);
-    try {
-      const res = await api.post(`/api/skills/${skill.id}/install`, {
-        agent_employee_id: agentId,
-      });
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
-        onError(j?.error ?? 'Install failed');
-        return;
-      }
-      onDone();
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ background: 'rgba(0,0,0,0.5)' }}
-    >
-      <div
-        className="w-full max-w-md mx-4 rounded-xl p-5 space-y-3"
-        style={{
-          background: 'var(--surface-container)',
-          border: '1px solid var(--border-default)',
-        }}
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold">Install {skill.name}</h2>
-          <button onClick={onClose}>
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {skill.source === 'marketplace' && (
-          <div
-            className="p-3 rounded text-xs space-y-2"
-            style={{
-              background: 'rgba(245,158,11,0.1)',
-              border: '1px solid rgba(245,158,11,0.3)',
-            }}
-          >
-            <div className="flex items-center gap-2 font-medium">
-              <AlertTriangle className="w-3 h-3" />
-              This is a third-party marketplace skill.
-            </div>
-            <div>
-              It can:{' '}
-              {capabilities.length > 0
-                ? capabilities.join(', ')
-                : 'extend agent behaviour via prompt additions'}
-              .
-            </div>
-            <label className="flex items-center gap-2 mt-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={accepted}
-                onChange={(e) => setAccepted(e.target.checked)}
-              />
-              I understand and want to install this.
-            </label>
-          </div>
-        )}
-
-        <label className="block text-xs font-medium">Install on agent</label>
-        <select
-          value={agentId ?? ''}
-          onChange={(e) => setAgentId(e.target.value)}
-          className="w-full px-3 py-2 rounded-md text-sm"
-          style={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border-default)',
-          }}
-        >
-          <option value="">— select an agent —</option>
-          {agents.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.name}
-            </option>
-          ))}
-        </select>
-
-        <div className="flex items-center justify-end gap-2 pt-2">
-          <button
-            onClick={onClose}
-            className="px-3 py-1.5 rounded text-sm"
-            style={{ background: 'var(--surface)' }}
-          >
-            Cancel
-          </button>
-          <button
-            onClick={handleInstall}
-            disabled={!agentId || !accepted || busy}
-            className="px-3 py-1.5 rounded text-sm font-medium"
-            style={{
-              background: 'var(--accent-fill)',
-              color: 'white',
-              opacity: !agentId || !accepted || busy ? 0.6 : 1,
-            }}
-          >
-            {busy ? 'Installing…' : 'Install'}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-

@@ -1,5 +1,6 @@
 import { and, eq, type SQL } from 'drizzle-orm';
 import { projectSpaces, projects, spaceMembers, spaces } from '@deft/db/schema';
+import { isWorkspaceGuest } from './connected-tool-access.js';
 import { db } from './db.js';
 import { visibleProjectSql } from './project-visibility.js';
 
@@ -105,6 +106,28 @@ function asRanked<T extends ProjectTargetRow>(project: T, linkedProjectIds: Read
   };
 }
 
+/** Said to a person or an agent whose task has no project to go to. */
+export const NO_PROJECT_FOR_TASK = 'There is no project to put this task in yet. Ask an owner or admin to create one.';
+/** A guest sees only projects shared with them, so there may be others. */
+export const NO_PROJECT_FOR_GUEST_TASK = 'There is no project you can add this task to. Ask a member of the workspace to share one with you.';
+
+/** Whether a text is (or starts with) one of the two answers above. */
+export function isNoProjectAnswer(text: string): boolean {
+  return [NO_PROJECT_FOR_TASK, NO_PROJECT_FOR_GUEST_TASK].some((answer) => text.startsWith(answer));
+}
+
+async function noProjectMessage(orgId: string, requesterId?: string): Promise<string> {
+  return requesterId && await isWorkspaceGuest(orgId, requesterId) ? NO_PROJECT_FOR_GUEST_TASK : NO_PROJECT_FOR_TASK;
+}
+
+/** Why `requesterId` cannot have any new task at all: they see no active project. Null when they see one. */
+export async function noProjectForTask(orgId: string, requesterId: string): Promise<string | null> {
+  const [project] = await db.select({ id: projects.id }).from(projects)
+    .where(and(eq(projects.org_id, orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleProjectSql(requesterId)))
+    .limit(1);
+  return project ? null : noProjectMessage(orgId, requesterId);
+}
+
 export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
   rows: T[],
   args: { projectId?: unknown; projectName?: unknown; linkedProjectIds?: ReadonlySet<string> },
@@ -149,7 +172,7 @@ export function resolveProjectTargetFromRows<T extends ProjectTargetRow>(
     }
     return {
       status: 'missing',
-      message: 'There are no active projects available for this task.',
+      message: NO_PROJECT_FOR_TASK,
       candidates: [],
     };
   }
@@ -211,6 +234,10 @@ export async function resolveProjectTarget(
       // A guest requester resolves only connected projects (project-visibility.ts).
       args.requesterId ? visibleProjectSql(args.requesterId) : undefined,
       where));
+  // Naming the project better cannot help when there is none to name.
+  if (rows.length === 0 && !args.projectId) {
+    return { status: 'missing', message: await noProjectMessage(orgId, args.requesterId), candidates: [] };
+  }
 
   const sourceSpaceId = typeof args.sourceSpaceId === 'string' ? args.sourceSpaceId.trim() : '';
   const linkedProjectIds = new Set<string>();

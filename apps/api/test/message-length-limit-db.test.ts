@@ -131,6 +131,15 @@ test('replying in a thread: exactly 10,000 characters is accepted, 10,001 is ref
   assertRefused(await call('POST', `/messages/${spaceId}`, { content: text(LIMIT + 1, 'web-reply-long'), parent_id: rootId }));
 });
 
+test('editing a message: exactly 10,000 characters is accepted, 10,001 is refused and the message keeps its text', async () => {
+  const posted = await call('POST', `/messages/${spaceId}`, { content: 'A short note to edit' });
+  assert.equal(posted.status, 201);
+  assert.equal((await call('PATCH', `/messages/${posted.body.id}`, { content: text(LIMIT, 'web-edit') })).status, 200);
+  assertRefused(await call('PATCH', `/messages/${posted.body.id}`, { content: text(LIMIT + 1, 'web-edit-long') }));
+  const [row] = await db.select({ content: messages.content }).from(messages).where(eq(messages.id, posted.body.id));
+  assert.equal(row!.content, text(LIMIT, 'web-edit'));
+});
+
 test('a person posting through MCP (message_post and send_message): 10,000 accepted, 10,001 refused with the same text', async () => {
   const post = await humanMessagePost({ space_id: spaceId, content: text(LIMIT, 'mcp-post'), idempotency_key: randomUUID() }, humanCtx()) as Tool;
   assert.ok(!post.isError, toolText(post));

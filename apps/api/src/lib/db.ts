@@ -62,23 +62,31 @@ export async function withDbAdvisoryLock<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   const client = await advisoryPool.connect();
-  let operationError: Error | undefined;
+  let acquired = false;
+  let callbackFailed = false;
+  let releaseError: Error | undefined;
   try {
     await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [key]);
+    acquired = true;
     const result = await run();
     if (connectionFailure(client)) throw connectionFailure(client);
     return result;
   } catch (error) {
-    operationError = error instanceof Error ? error : new Error(String(error));
+    // The callback uses the ordinary pool, independently of this lock client.
+    if (acquired) callbackFailed = true;
+    else releaseError = error instanceof Error ? error : new Error(String(error));
     throw error;
   } finally {
     try {
-      if (!operationError && !connectionFailure(client)) await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]);
+      if (acquired && !connectionFailure(client)) {
+        const { rows } = await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]);
+        if (rows[0]?.pg_advisory_unlock !== true) throw new Error('Advisory lock was not held');
+      }
     } catch (error) {
-      operationError = error instanceof Error ? error : new Error(String(error));
-      throw error;
+      releaseError = error instanceof Error ? error : new Error(String(error));
+      if (!callbackFailed) throw error;
     } finally {
-      client.release(operationError ?? connectionFailure(client));
+      client.release(releaseError ?? connectionFailure(client));
     }
   }
 }

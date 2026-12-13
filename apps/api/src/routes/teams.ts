@@ -30,7 +30,7 @@ import { visibleTaskSql } from '../lib/task-visibility.js';
 import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
 import { mappedTargetId, mappedTargetIds } from '../lib/legacy-notes.js';
-import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
+import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
@@ -452,7 +452,6 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
   // overdue is before today; due soon is today through the next 7 days. The
   // zone is the ?tz the web sends (as for the dashboard), then profile, then workspace.
   const viewerTz = await resolveViewerTimezone({ requestedTz, userId: viewer.id, orgId });
-  const dueDay = sql`(${tasks.due_date})::date`;
   const today = calendarDayInZone(viewerTz, 0, now);
   const weekLastDay = calendarDayInZone(viewerTz, 7, now);
 
@@ -510,10 +509,10 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
       ? db.select({ count: count(tasks.id) }).from(tasks).where(openTaskPredicate)
       : Promise.resolve([{ count: 0 }]),
     openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, sql`${dueDay} < ${today}::date`))
+      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, overdueSql(today)))
       : Promise.resolve([{ count: 0 }]),
     openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, sql`${dueDay} between ${today}::date and ${weekLastDay}::date`))
+      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, sql`${dueDaySql} between ${today}::date and ${weekLastDay}::date`))
       : Promise.resolve([{ count: 0 }]),
     openTaskPredicate
       ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, eq(tasks.status, 'in_review')))

@@ -17,7 +17,7 @@ import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js
 import { emitToUser } from '../../socket.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { TriggerInvocation } from './employee-trigger.js';
-import { getOrgTimezone, isOverdue, isDueWithinDays } from '../../lib/task-dates.js';
+import { daysUntilDue, dueDay, isOverdue, resolveViewerTimezone } from '../../lib/task-dates.js';
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { buildTaskNudgeDigest } from '../../lib/notification-digests.js';
 import { unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
@@ -124,19 +124,18 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
   const fortyEightHoursAgo = new Date(now.getTime() - 48 * 60 * 60 * 1000);
   const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   const twentyFourHoursFromNow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-  // Widened SQL windows for tz-aware filtering: the most extreme real tz
-  // offsets are ±14h, so ±1 day safely contains every task that might be
-  // "overdue" or "due today" in any org's local timezone. We then filter
-  // precisely in JS using isOverdue / isDueWithinDays with the org's tz.
-  const fortyEightHoursFromNow = new Date(now.getTime() + 48 * 60 * 60 * 1000);
-  // Memoize tz lookups per org so we don't re-query orgs.timezone for every
-  // candidate task.
-  const tzByOrg = new Map<string, string>();
-  const getTz = async (orgId: string): Promise<string> => {
-    let tz = tzByOrg.get(orgId);
+  // A due day is judged where the person told is (lib/task-dates.ts). The SQL
+  // windows are widened to cover every time zone, then filtered exactly in JS.
+  const twoDaysFromNow = new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000);
+  // Memoized, so a person's time zone is read once, not for every task.
+  const tzByPerson = new Map<string, string>();
+  const getTz = async (task: { org_id: string; assignee_id: string | null; created_by: string }): Promise<string> => {
+    const userId = task.assignee_id || task.created_by;
+    const key = `${task.org_id}:${userId}`;
+    let tz = tzByPerson.get(key);
     if (tz === undefined) {
-      tz = await getOrgTimezone(orgId);
-      tzByOrg.set(orgId, tz);
+      tz = await resolveViewerTimezone({ userId, orgId: task.org_id });
+      tzByPerson.set(key, tz);
     }
     return tz;
   };
@@ -165,9 +164,9 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         ),
       );
 
-    // 2. Query overdue tasks: due_date < start-of-today in org-local tz. We
-    //    broaden the SQL bound to (now + 24h) to cover any tz offset, then
-    //    filter in JS against each org's actual timezone via isOverdue().
+    // 2. Query overdue tasks: the due day has ended for the person told. The
+    //    SQL bound is (now + 24h) to cover any tz offset, then isOverdue()
+    //    decides.
     const overdueCandidates = await db
       .select({
         id: tasks.id,
@@ -191,8 +190,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       );
     const overdueTasks: typeof overdueCandidates = [];
     for (const t of overdueCandidates) {
-      const tz = await getTz(t.org_id);
-      if (isOverdue(t.due_date, tz, now)) overdueTasks.push(t);
+      if (isOverdue(t.due_date, await getTz(t), now)) overdueTasks.push(t);
     }
 
     // Phase 6 — per-org memoized subscription lookups. We resolve each
@@ -272,7 +270,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
             due_date: task.due_date,
           },
           goal:
-            `Task ${task.project_prefix}-${task.number} ("${task.title}") is overdue (due ${task.due_date?.toISOString() ?? 'unset'}). ` +
+            `Task ${task.project_prefix}-${task.number} ("${task.title}") is overdue (due ${task.due_date ? dueDay(task.due_date) : 'unset'}). ` +
             'DM the assignee and alert the project lead.',
         };
         await enqueue(
@@ -299,13 +297,13 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         targetUserId: task.assignee_id || task.created_by,
         nudgeType: 'overdue',
         taskIdentifier: `${task.project_prefix}-${task.number}`,
-        message: buildOverdueMessage(task.project_prefix, task.number, task.due_date),
+        message: buildOverdueMessage(task.project_prefix, task.number, -daysUntilDue(task.due_date!, await getTz(task), now)),
         since: twentyFourHoursAgo,
       });
     }
 
-    // 3. Upcoming due date reminders — tasks due within 24 hours that haven't been nudged
-    const upcomingTasks = await db
+    // 3. Upcoming due date reminders — tasks due tomorrow that haven't been nudged
+    const upcomingCandidates = await db
       .select({
         id: tasks.id,
         title: tasks.title,
@@ -320,13 +318,18 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(
         and(
-          gte(tasks.due_date, now),
-          lt(tasks.due_date, twentyFourHoursFromNow),
+          gte(tasks.due_date, twentyFourHoursAgo),
+          lt(tasks.due_date, twoDaysFromNow),
           sql`${tasks.status} NOT IN ('done', 'cancelled')`,
           eq(tasks.is_deleted, false),
           isNotNull(tasks.assignee_id),
         ),
       );
+
+    const upcomingTasks: typeof upcomingCandidates = [];
+    for (const t of upcomingCandidates) {
+      if (daysUntilDue(t.due_date!, await getTz(t), now) === 1) upcomingTasks.push(t);
+    }
 
     // Process upcoming due date tasks
     for (const task of upcomingTasks) {
@@ -336,7 +339,7 @@ export async function handleNudgeCheck(_job: JobData): Promise<void> {
         targetUserId: task.assignee_id || task.created_by,
         nudgeType: 'upcoming_due',
         taskIdentifier: `${task.project_prefix}-${task.number}`,
-        message: buildUpcomingDueMessage(task.project_prefix, task.number, task.due_date),
+        message: `${task.project_prefix}-${task.number} is due tomorrow`,
         since: twentyFourHoursAgo,
       });
     }
@@ -459,29 +462,7 @@ function buildStalledMessage(prefix: string, number: number, updatedAt: Date): s
   return `${prefix}-${number} has been in progress for ${diffDays} day${diffDays !== 1 ? 's' : ''} with no updates`;
 }
 
-function buildUpcomingDueMessage(prefix: string, number: number, dueDate: Date | null): string {
-  if (!dueDate) {
-    return `${prefix}-${number} is due soon`;
-  }
-  const now = new Date();
-  const diffMs = dueDate.getTime() - now.getTime();
-  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-  if (diffHours <= 1) {
-    return `${prefix}-${number} is due in less than an hour`;
-  }
-  if (diffHours < 24) {
-    return `${prefix}-${number} is due in ${diffHours} hour${diffHours !== 1 ? 's' : ''}`;
-  }
-  return `${prefix}-${number} is due tomorrow`;
-}
-
-function buildOverdueMessage(prefix: string, number: number, dueDate: Date | null): string {
-  if (!dueDate) {
-    return `${prefix}-${number} is overdue`;
-  }
-  const now = new Date();
-  const diffMs = now.getTime() - dueDate.getTime();
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+function buildOverdueMessage(prefix: string, number: number, diffDays: number): string {
   return `${prefix}-${number} is overdue by ${diffDays} day${diffDays !== 1 ? 's' : ''}`;
 }
 

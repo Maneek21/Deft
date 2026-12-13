@@ -8,9 +8,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { db } from '../src/lib/db.js';
-import { users, orgs, orgMembers } from '@deft/db/schema';
+import { agentEmployees, users, orgs, orgMembers } from '@deft/db/schema';
 import { eq, and } from 'drizzle-orm';
-import { ensureDeftyMembership, DEFTY_EMAIL, DEFTY_NAME } from '../src/lib/ensure-defty-membership.js';
+import { ensureDeftyEmployee, ensureDeftyMembership, DEFTY_EMAIL, DEFTY_NAME } from '../src/lib/ensure-defty-membership.js';
 
 let orgIdA: string;
 let orgIdB: string;
@@ -38,6 +38,7 @@ before(async () => {
 
 after(async () => {
   try {
+    await db.delete(agentEmployees).where(eq(agentEmployees.org_id, orgIdA));
     // Delete org_members for our test orgs only.
     await db.delete(orgMembers).where(eq(orgMembers.org_id, orgIdA));
     await db.delete(orgMembers).where(eq(orgMembers.org_id, orgIdB));
@@ -90,4 +91,20 @@ test('ensureDeftyMembership reuses Defty user across orgs', async () => {
   const allMemberships = await db.select().from(orgMembers).where(eq(orgMembers.user_id, id1));
   // At least 2 (orgA + orgB); could be more if Defty was previously joined to other orgs.
   assert.ok(allMemberships.length >= 2, `expected >=2 memberships, got ${allMemberships.length}`);
+});
+
+test('ensureDeftyEmployee starts active and preserves an admin shutdown', async () => {
+  const first = await ensureDeftyEmployee(orgIdA);
+  const employee = and(eq(agentEmployees.org_id, orgIdA), eq(agentEmployees.id, first.employeeId));
+  const isActive = async () => {
+    const [row] = await db.select({ active: agentEmployees.is_active }).from(agentEmployees).where(employee);
+    return row?.active;
+  };
+  assert.equal(await isActive(), true);
+  assert.deepEqual(await ensureDeftyEmployee(orgIdA), first);
+  assert.equal(await isActive(), true);
+
+  await db.update(agentEmployees).set({ is_active: false }).where(employee);
+  assert.deepEqual(await ensureDeftyEmployee(orgIdA), first);
+  assert.equal(await isActive(), false);
 });

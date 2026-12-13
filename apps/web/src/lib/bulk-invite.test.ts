@@ -232,6 +232,19 @@ test('didPreflightChange detects seat and membership changes between confirm and
   assert.equal(didPreflightChange(planA, evalA, planA, evalA), false);
 });
 
+test('a refused invite gives neutral guidance for a well-formed address', async () => {
+  const plan = parseBulkInviteInput('assistant@example.test, not-an-email');
+  const [refused, malformed] = await runBulkInvite(plan, 'member', async (email) => {
+    assert.equal(email, 'assistant@example.test');
+    return { ok: false, status: 400, body: { error: 'Invalid input', code: 'VALIDATION_ERROR' } };
+  });
+  assert.equal(refused?.status, 'validation_error');
+  assert.equal(refused?.message, 'Try a different email address to invite this person.');
+  assert.equal(refused?.inviteUrl, null);
+  assert.equal(malformed?.status, 'invalid');
+  assert.equal(malformed?.message, 'Invalid email address (not sent)');
+});
+
 test('runBulkInvite sends valid rows sequentially, skips invalid rows, and continues across non-seat error codes', async () => {
   const plan = parseBulkInviteInput(
     [

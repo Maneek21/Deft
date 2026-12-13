@@ -43,7 +43,7 @@ export type CitationDateOptions = { locale?: string; timeZone?: string; now?: Da
 // the "-2026" starts a second date, not an offset.
 const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}(?::\d{2}(?!\d)|\d{2}(?![\d-])))?/gu;
 
-function citationDate(value: string, options: CitationDateOptions): string | null {
+function citationDate(value: string, options: CitationDateOptions, includeTime: boolean): string | null {
   const at = new Date(value);
   if (Number.isNaN(at.getTime())) return null;
   const { locale, timeZone, now = new Date() } = options;
@@ -52,7 +52,8 @@ function citationDate(value: string, options: CitationDateOptions): string | nul
     const sameYear = !Number.isNaN(now.getTime()) && year(at) === year(now);
     return new Intl.DateTimeFormat(locale, {
       day: 'numeric', month: 'short', timeZone,
-      ...(sameYear ? {} : { year: 'numeric' as const }),
+      ...(sameYear && !includeTime ? {} : { year: 'numeric' as const }),
+      ...(includeTime ? { hour: '2-digit', minute: '2-digit', second: '2-digit' } as const : {}),
     }).format(at);
   } catch {
     // An unusable locale or time zone costs the date, never the chip.
@@ -61,15 +62,15 @@ function citationDate(value: string, options: CitationDateOptions): string | nul
 }
 
 /** Chips read as words: a stored raw timestamp becomes a short date, and a message gains its date. */
-function readableCitationTitle(citation: AgentCitation, options: CitationDateOptions): string {
+function readableCitationTitle(citation: AgentCitation, options: CitationDateOptions, includeTime = false): string {
   let dated = false;
   const title = citation.title.replace(ISO_TIMESTAMP, (stamp) => {
-    const date = citationDate(stamp, options);
+    const date = citationDate(stamp, options, includeTime);
     if (date) dated = true;
     return date ?? '';
   }).replace(/\s+/gu, ' ').replace(/(?:\s*·\s*){2,}/gu, ' · ').replace(/^[\s·]+|[\s·]+$/gu, '');
   const date = !dated && citation.type === 'message' && typeof citation.created_at === 'string'
-    ? citationDate(citation.created_at, options)
+    ? citationDate(citation.created_at, options, includeTime)
     : null;
   if (!title) return date ?? 'Source';
   return date ? `${title} · ${date}` : title;
@@ -82,6 +83,7 @@ export function normalizeAgentCitations(
 ): AgentCitationSource[] {
   const seen = new Set<string>();
   const sources: AgentCitationSource[] = [];
+  const messageTitles = new Map<string, { source: AgentCitationSource; citation: AgentCitation }[]>();
   for (const citation of citations ?? []) {
     if (!citation || citation.type === 'mcp' || typeof citation.id !== 'string' || typeof citation.title !== 'string') continue;
     if (!citation.id || citation.id.length > 512 || !citation.title || citation.title.length > 500) continue;
@@ -95,7 +97,23 @@ export function normalizeAgentCitations(
     const key = href ?? `${citation.type}:${citation.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    sources.push({ id: citation.id, title: readableCitationTitle(citation, dateOptions), href });
+    const source = { id: citation.id, title: readableCitationTitle(citation, dateOptions), href };
+    sources.push(source);
+    if (citation.type === 'message') {
+      const group = messageTitles.get(source.title) ?? [];
+      group.push({ source, citation });
+      messageTitles.set(source.title, group);
+    }
+  }
+  // Only distinct sources with the same short label need a local time.
+  for (const group of messageTitles.values()) {
+    if (group.length < 2) continue;
+    const titles = group.map(({ citation }) => readableCitationTitle(citation, dateOptions, true));
+    group.forEach(({ source }, index) => {
+      const title = titles[index]!;
+      // Distinct messages may even share the same second.
+      source.title = titles.indexOf(title) === titles.lastIndexOf(title) ? title : `${title} (${index + 1})`;
+    });
   }
   return sources;
 }

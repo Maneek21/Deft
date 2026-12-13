@@ -1,3 +1,5 @@
+import { dateKeyInUserTimezone } from './time';
+
 type UnknownRecord = Record<string, unknown>;
 
 export function isModuleTaskClosed(status: string): boolean {
@@ -7,7 +9,7 @@ export function isModuleTaskClosed(status: string): boolean {
 export function moduleTaskDueLabel(task: Pick<ModuleRecordTaskLink, 'dueDate' | 'status'>, now = new Date()): string {
   const day = task.dueDate?.slice(0, 10);
   if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return 'No due date';
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const today = moduleTaskCalendarDay(now);
   if (!isModuleTaskClosed(task.status)) {
     if (day < today) return `Overdue · ${day}`;
     if (day === today) return 'Due today';
@@ -68,7 +70,7 @@ export function normalizeModuleTaskQueue(value: unknown): { tasks: ModuleTaskQue
 }
 
 export function moduleTaskCalendarDay(now = new Date()): string {
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return dateKeyInUserTimezone(now);
 }
 
 function record(value: unknown): UnknownRecord {
