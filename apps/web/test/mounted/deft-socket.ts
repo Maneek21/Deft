@@ -23,6 +23,8 @@ const socket = {
   },
   emit(event: string, ...args: unknown[]) {
     emitted.push({ event, args });
+    // The server answers a request that asks for an answer.
+    for (const arg of args) if (typeof arg === 'function') queueMicrotask(() => arg());
     return socket;
   },
   removeAllListeners() {
