@@ -232,21 +232,56 @@ test('a thread closed while its join waits to be sent again does not read', asyn
   unsubscribe();
 });
 
-test('a thread opened after the delayed join was replaced does not wait for the old one', async (t) => {
+test('a thread opened after the delayed join was replaced catches up once on the reconnect join and does not wait for the old one', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const harness = socketHarness(true);
   const unsubscribe = subscribeToSpace(harness.socket, 'space-14');
   harness.answers.shift()!({ retry: true });
   harness.fire('disconnect');
   harness.fire('connect');
-  let thread = 0;
-  const watchThread = watchCatchUp(harness.socket, 'thread:in-space-14', async () => { thread += 1; return 'ok'; }, () => spaceJoined('space-14'));
+  const thread = conversation();
+  const watchThread = watchCatchUp(harness.socket, 'thread:in-space-14', thread.catchUp, () => spaceJoined('space-14'));
+  await flush();
+  assert.equal(thread.state.reads, 0, 'waits for the pending reconnect join');
+  thread.stored.push('intervening reply');
   harness.answers.shift()!();
   await flush();
+  assert.equal(thread.state.reads, 1, 'catches up once the reconnect join is handled');
+  assert.ok(thread.shown.has('intervening reply'));
   t.mock.timers.tick(60_000);
   await flush();
-  assert.equal(thread, 0, 'the join sent on connect was not delayed');
+  assert.equal(thread.state.reads, 1, 'the old delayed join does not trigger another read');
+  const afterAck = watchCatchUp(harness.socket, 'thread:after-ack-in-space-14', thread.catchUp, () => spaceJoined('space-14'));
+  await flush();
+  assert.equal(thread.state.reads, 1, 'a thread opened after the reconnect join acks has nothing to catch up');
+  afterAck.dispose();
   watchThread.dispose();
+  unsubscribe();
+});
+
+test('a thread opened during reconnect before the join ack catches up once joined and receives intervening replies', async () => {
+  const harness = socketHarness(true);
+  const unsubscribe = subscribeToSpace(harness.socket, 'space-15');
+  harness.answers.shift()!();
+  const room = conversation();
+  const watchRoom = watchCatchUp(harness.socket, 'space:space-15', room.catchUp, () => spaceJoined('space-15'));
+
+  harness.fire('disconnect');
+  harness.fire('connect');
+  const thread = conversation();
+  await thread.catchUp();
+  const watchThread = watchCatchUp(harness.socket, 'thread:opened-mid-reconnect', thread.catchUp, () => spaceJoined('space-15'));
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads], [0, 1], 'neither catches up before the reconnect join acks');
+
+  thread.stored.push('reply before join ack');
+  harness.answers.shift()!();
+  await flush();
+  assert.deepEqual([room.state.reads, thread.state.reads], [1, 2], 'both room and new thread catch up once');
+  assert.ok(thread.shown.has('reply before join ack'));
+
+  watchThread.dispose();
+  watchRoom.dispose();
   unsubscribe();
 });
 

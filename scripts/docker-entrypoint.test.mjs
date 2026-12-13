@@ -108,10 +108,12 @@ test('the web server keeps idle connections open longer than the proxy in front 
 
 // The container starts as root and hands over to `node`. These stand-ins record
 // each step; the Docker job in ci.yml checks the same start in the real image.
-async function createRootFixture({ suWorks = true, nodeCanWrite = true, probeFails = false, runningAs = 0 } = {}) {
+async function createRootFixture({ suWorks = true, nodeCanWrite = true, probeFails = false, runningAs = 0, connectionConfig = false, nodeCanReadConfig = true } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'deft-entrypoint-root-'));
   const bin = path.join(root, 'bin');
   for (const dir of ['bin', 'uploads', 'apps/api/uploads/older clips', 'apps/web']) await mkdir(path.join(root, dir), { recursive: true });
+  const configFile = connectionConfig ? path.join(root, 'connections.json') : null;
+  if (configFile) await writeFile(configFile, '{"entries":[]}\n', { mode: 0o600 });
   const stub = (name, body) => writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   await stub('id', 'echo "${FAKE_UID:-$START_UID}"');
   // Stub ownership changes, but let the shell parse the probe and find visit real directories.
@@ -138,6 +140,7 @@ async function createRootFixture({ suWorks = true, nodeCanWrite = true, probeFai
     'shift',
     `${suWorks ? ':' : 'exit 1'}`,
     '[ "$1" = -c ] || echo "switch to node" >> "$STEPS"',
+    nodeCanReadConfig ? ':' : 'if [ "$1" = -c ] && case "$2" in *DEFT_APP_CONNECTION_HTTP_CONFIG*) true ;; *) false ;; esac; then exit 1; fi',
     'FAKE_UID=1000 exec sh "$@"',
   ].join('\n'));
   await writeEntrypoint(root);
@@ -156,9 +159,12 @@ async function createRootFixture({ suWorks = true, nodeCanWrite = true, probeFai
         kill -TERM "$pid"
         wait "$pid"
       `] : ['./docker-entrypoint.sh'];
+      const env = { ...process.env, STEPS: toShellPath(steps), START_UID: String(runningAs), STOP_AFTER_START: stopAfterStart ? '1' : '0' };
+      if (configFile) env.DEFT_APP_CONNECTION_HTTP_CONFIG = toShellPath(configFile);
+      else delete env.DEFT_APP_CONNECTION_HTTP_CONFIG;
       const child = spawn(shell, args, {
         cwd: root,
-        env: { ...process.env, STEPS: toShellPath(steps), START_UID: String(runningAs), STOP_AFTER_START: stopAfterStart ? '1' : '0' },
+        env,
         stdio: ['ignore', 'ignore', 'pipe'],
       });
       let stderr = '';
@@ -177,6 +183,24 @@ test('started as root, it prepares uploads and runs both servers as node', async
   assert.deepEqual(exit, { code: 7, signal: null });
   assert.deepEqual(steps.slice(0, 4), ['inject as 0', 'find ./uploads/', 'find ./apps/api/uploads/', 'switch to node']);
   assert.deepEqual(steps.slice(4).sort(), ['api as 1000', 'web as 1000', 'web stopped']);
+});
+
+test('started as root with a connection file readable by node, it switches to node', async (t) => {
+  const fixture = await createRootFixture({ connectionConfig: true, nodeCanReadConfig: true });
+  t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+  const { exit, steps, stderr } = await fixture.run();
+  assert.deepEqual(exit, { code: 7, signal: null });
+  assert.equal(stderr, '');
+  assert.deepEqual(steps.slice(4).sort(), ['api as 1000', 'web as 1000', 'web stopped']);
+});
+
+test('started as root with a connection file unreadable by node, it stays root and warns', async (t) => {
+  const fixture = await createRootFixture({ connectionConfig: true, nodeCanReadConfig: false });
+  t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+  const { exit, steps, stderr } = await fixture.run();
+  assert.deepEqual(exit, { code: 7, signal: null });
+  assert.match(stderr, /Deft is running as root/);
+  assert.deepEqual(steps.filter((step) => / as /.test(step)).sort(), ['api as 0', 'inject as 0', 'web as 0']);
 });
 
 test('forwards SIGTERM to both children after switching to node and exits cleanly', async (t) => {

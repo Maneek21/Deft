@@ -21,10 +21,11 @@ export function spaceJoined(spaceId: string): Promise<void> {
 // a watcher that starts between the join request and its answer.
 const joinWatchers = new Set<(joined: Promise<void>) => void>();
 const catchUpJoins = new WeakSet<Promise<void>>();
+const notifiedJoins = new WeakSet<Promise<void>>();
 
 function expectCatchUp(joined: Promise<void>) {
-  if (catchUpJoins.has(joined)) return;
-  catchUpJoins.add(joined);
+  if (notifiedJoins.has(joined)) return;
+  notifiedJoins.add(joined);
   for (const listener of joinWatchers) listener(joined);
 }
 
@@ -50,11 +51,14 @@ export function subscribeToSpace(socket: SpaceSocket, spaceId: string, userId?: 
     stop();
     const mine = generation;
     let tries = 0;
+    let settled = false;
     const joined = new Promise<void>((resolve) => {
       const send = () => socket.emit('space:join', spaceId, (reply?: unknown) => {
         if (generation !== mine) return;
         if (!asksToRetry(reply)) {
+          settled = true;
           catchUpJoins.delete(joined);
+          notifiedJoins.delete(joined);
           resolve();
           return;
         }
@@ -68,6 +72,7 @@ export function subscribeToSpace(socket: SpaceSocket, spaceId: string, userId?: 
       });
       send();
     });
+    if (!settled) catchUpJoins.add(joined);
     joins.set(spaceId, joined);
     return joined;
   };

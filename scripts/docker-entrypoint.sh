@@ -31,6 +31,9 @@ trap shutdown TERM INT
 # the container may not change user, or node cannot write to a folder root can.
 hand_over_to_node() {
   su node -c true || return 1
+  if [ -n "${DEFT_APP_CONNECTION_HTTP_CONFIG:-}" ] && [ -r "$DEFT_APP_CONNECTION_HTTP_CONFIG" ]; then
+    su node -c 'test -r "$DEFT_APP_CONNECTION_HTTP_CONFIG"' 2>/dev/null || return 1
+  fi
   for uploads in /app/uploads/ /app/apps/api/uploads/; do
     [ -w "$uploads" ] || continue
     find "$uploads" ! -user node -exec chown -h node {} + 2>/dev/null || true
@@ -48,7 +51,7 @@ if [ "${1:-}" != servers ]; then
     if hand_over_to_node; then
       exec su node "$0" servers
     fi
-    echo 'Deft is running as root: it could not switch to the node user, or node cannot write to every uploads folder. See "The user Deft runs as" in docs/self-hosting.md.' >&2
+    echo 'Deft is running as root: it could not switch to the node user, read the configured connection file, or write to every uploads folder as node. See "The user Deft runs as" in docs/self-hosting.md.' >&2
   fi
 fi
 

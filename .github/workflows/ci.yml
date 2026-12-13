@@ -1558,6 +1558,31 @@ jobs:
           docker run --rm -v deft-shared-uploads:/app/uploads --entrypoint sh deft:ci -c '
             mkdir uploads/clips && chown -R root:root uploads && chmod 777 uploads && chmod 755 uploads/clips'
           start deft-shared-uploads --cap-drop CHOWN
+          # A readable private connection config keeps the handover to node; an
+          # unreadable root-only file falls back safely without breaking config reads.
+          docker run --rm \
+            -e NEXT_PUBLIC_APP_URL=http://localhost:3000 -e NEXT_PUBLIC_API_URL=http://localhost:3001 \
+            -e NEXT_PUBLIC_WS_URL=http://localhost:3001 \
+            -e DEFT_APP_CONNECTION_HTTP_CONFIG=/tmp/deft-apps/connections.json \
+            deft:ci sh -c '
+              umask 077 && mkdir -p /tmp/deft-apps && chmod 700 /tmp/deft-apps &&
+              printf "{}" > /tmp/deft-apps/connections.json && chmod 600 /tmp/deft-apps/connections.json &&
+              chown node:node /tmp/deft-apps /tmp/deft-apps/connections.json &&
+              (timeout 60 sh /app/scripts/docker-entrypoint.sh || true) > /tmp/start.log 2>&1 &&
+              test -s /tmp/start.log &&
+              if grep -q "Deft is running as root" /tmp/start.log; then cat /tmp/start.log; exit 1; fi &&
+              su node -c "test -r /tmp/deft-apps/connections.json"
+            '
+          docker run --rm \
+            -e NEXT_PUBLIC_APP_URL=http://localhost:3000 -e NEXT_PUBLIC_API_URL=http://localhost:3001 \
+            -e NEXT_PUBLIC_WS_URL=http://localhost:3001 \
+            -e DEFT_APP_CONNECTION_HTTP_CONFIG=/tmp/deft-apps/connections.json \
+            deft:ci sh -c '
+              umask 077 && mkdir -p /tmp/deft-apps && chmod 700 /tmp/deft-apps &&
+              printf "{}" > /tmp/deft-apps/connections.json && chmod 600 /tmp/deft-apps/connections.json &&
+              (timeout 60 sh /app/scripts/docker-entrypoint.sh || true) > /tmp/start.log 2>&1 &&
+              grep -q "Deft is running as root" /tmp/start.log || { cat /tmp/start.log; exit 1; }
+            '
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Run self-host Agent Channel and MCP smoke
