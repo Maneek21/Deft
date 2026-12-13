@@ -10,13 +10,47 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-### Push
+## [0.3.0-preview.169] — 2026-12-13 (prerelease)
 
-- A notification that arrives while Deft is open now pops up in the corner: click to open it, dismiss it, or let it fade; up to three at once, the rest as "+N more". Do Not Disturb holds it (critical items still show), it never shows for your own actions, and one you saw here is not sent to the browser or your phone as well (#886).
+Changes since `v0.3.0-preview.168`: in-app notification pop-ups, safer
+self-host defaults, chat and reconnect reliability, Defty and task
+approval fixes, and document, Sheet and Calendar updates listed below.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `dacde28b1`.
+No database upgrade; the schema head stays `0.3.0-preview.168`.
 
-### Security and access
+### Before you upgrade
 
-- Limit `POST /api/auth/refresh` per signed-in session (10 a minute) with a per-address ceiling of 300 a minute (requests a session's own limit refuses don't count towards it), instead of the shared 10-a-minute auth limit per address, so many people behind one address can refresh at once. The limits can be changed with `DEFT_AUTH_REFRESH_SESSION_RATE_LIMIT_PER_MINUTE` and `DEFT_AUTH_REFRESH_IP_RATE_LIMIT_PER_MINUTE`; `DEFT_AUTH_RATE_LIMIT_PER_MINUTE` no longer applies to refresh. A refresh body over 16 KB (a real one is under 9 KB) is refused with 413. Signup, logout, forgot-password, reset-password and app-developer keep their limit. The API now lets the web app read `Retry-After` across origins. When a refresh is answered 429, the web app waits as `Retry-After` asks (up to a minute, with a little random spread; every open tab waits too) and tries again, keeping the page in use with a small "Reconnecting…" note, instead of showing the full-page reconnect screen (#891).
+- **Update older MCP clients.** Change `/mcp` to `/api/mcp/v1`. The old address now returns HTTP 410.
+- **Check custom upload mounts before replacing a container.** New voice clips and emoji go to `/app/apps/api/uploads`. Deft still reads older files from `/app/uploads` without moving them. If those paths use different storage, preserve and back up both. The supplied Compose file uses one volume.
+- Startup may transfer ownership of bind-mounted uploads to `node` (UID 1000). Allow extra time for large folders. If the servers must run as root, Deft logs a warning.
+- The new Compose environment example binds web and API ports to localhost. Existing `.env` files keep their bindings. Check `DEFT_APP_BIND_HOST` for direct access from other devices.
+
+### Chat and Inbox
+
+- Open or dismiss notifications as they appear in Deft. An alert shown in the app suppresses the duplicate push notification.
+- Reply alerts open the right thread. Edits refresh Inbox previews without another alert. Chat subscriptions handle rapid switches, reconnects, and connection refusals without going silent; threads open at the latest reply even when opened during a reconnect; and room and call joins stay in order.
+- With mentions enabled, task descriptions explain how to notify someone from the @ list, including what to do after quick create.
+- Opening Docs cancels an unfinished voice recording. Clips keep their original audio format for transcription.
+
+### Defty and tasks
+
+- You can find @Defty in new workspaces. Source labels show readable dates. In shared channels, Defty still answers using allowed channel reads when another tool cannot be used there.
+- Defty tells you when a task needs a project before asking for approval. Once you choose a project, the proposal stays tied to it even if a similar name appears.
+- AI settings distinguish refused keys from saved but unverified keys. If a provider later refuses a key, Defty can explain both how to fix it and how to narrow a large request.
+- Quiet new workspaces skip the first day’s empty standup. Workspaces created at or after 9 am local time become eligible the next day.
+- Tasks become overdue after the due day ends. Monthly repeats return to their usual date after February or another shorter month.
+
+### Documents, Sheets and Calendar
+
+- Accepting a suggested document edit also closes its Inbox approval. PDF previews retry missing images and warn you if part of the document may still be missing.
+- CSV import lets you choose whether the first row contains column names and adjusts formula references accordingly. Formulas such as `SUMIF` and `COUNTIF` report `#REF!` for deleted ranges.
+- Removing a calendar subscription clears its imported events and meeting briefs while keeping your own events and meeting notes.
+
+### Workspace administration
+
+- The People page rechecks missing or expired seat limits. If the check fails, sending an invitation triggers its own check.
+- Agent accounts can no longer sign in or receive password recovery links.
+- Deft keeps the page available while retrying a rate-limited session refresh. For refreshes, `DEFT_AUTH_REFRESH_SESSION_RATE_LIMIT_PER_MINUTE` and `DEFT_AUTH_REFRESH_IP_RATE_LIMIT_PER_MINUTE` now replace `DEFT_AUTH_RATE_LIMIT_PER_MINUTE`.
 
 ## [0.3.0-preview.168] — 2026-12-11 (prerelease)
 
