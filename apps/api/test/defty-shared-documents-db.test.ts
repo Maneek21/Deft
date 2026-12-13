@@ -347,6 +347,21 @@ test('edit_document in a public room: refused with the shared code on a document
   assert.ok(!applied.reply?.content.includes(LEFT_OUT_LINE), 'nothing was left out');
 });
 
+test('169 review 4: a read that answered, a refused lookup and a refused edit in one batch: only the edit\'s refusal', { skip }, async () => {
+  const { member, guest } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'suggest');
+  const room = await insertChat([member, guest], 'public');
+  const hidden = await workspaceDocument(token('rx'), `Read then edit ${token('t')}`, token('readeditbody'));
+  const read: Call = { id: `toolu_169_read_${run}`, name: 'search_tasks', input: { query: token('none') } };
+  const lookup: Call = { id: `toolu_169_cal_${run}`, name: 'check_calendar', input: {} };
+  const edit = editCall(`toolu_169_edit_${run}`, hidden.id, hidden.b, 'Beta, tidied');
+  const asked = await askDefty({ asker: member, spaceId: room, content: '@Defty find my tasks, check my calendar and tidy the plan, just do it',
+    calls: [read, lookup, edit], answer: 'CanaryAnswer from the model' });
+  assert.equal(asked.reply?.content, SHARED_CONVERSATION_EDIT_REFUSAL, 'the lookup read something, so only the edit is refused in words');
+  assert.deepEqual(await editActions(hidden.id), [], 'no action row');
+});
+
 test('#642 merge: a refused lookup and a refused edit in one batch: the reply is both fixed refusals, in order, and nothing else', { skip }, async () => {
   const { member, guest } = fx.people;
   await setTrust('standard');

@@ -20,8 +20,10 @@
 //   asker's own access, as before, and "every reader can see this" under the
 //   same visibility rules (tasks, rooms and messages, documents, wiki pages,
 //   and an agent reader's own project scope). Only the tools in
-//   SHARED_CONVERSATION_TOOLS run there; every other tool is refused with
-//   SHARED_CONVERSATION_REFUSAL, so a tool nobody checked fails closed.
+//   SHARED_CONVERSATION_TOOLS run there; every other tool is refused, so a
+//   tool nobody checked fails closed. The refusal goes back to the model as
+//   a tool error (sharedConversationToolUnavailable) and the turn goes on;
+//   Defty posts SHARED_CONVERSATION_REFUSAL only when nothing was read (169).
 // - Documents (the drives branch; notes and canvases are documents there):
 //   a document is shown only when every reader can open it, by the one
 //   document access check (document-access-sql.ts). The document tools hold
@@ -42,7 +44,10 @@ import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visi
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 
 export const SHARED_CONVERSATION_READ_UNAVAILABLE = 'SHARED_CONVERSATION_READ_UNAVAILABLE';
-/** What a refused tool returns in a shared conversation; the runner posts it as Defty's whole reply (#642). */
+/**
+ * What a refused tool returns in a shared conversation (#642). The runner
+ * posts it as Defty's whole reply when the turn read nothing (169).
+ */
 export const SHARED_CONVERSATION_REFUSAL = 'Other people can read this conversation, and this lookup could show things not all of them can see. Ask me in a direct message.';
 /**
  * What edit_document returns in a shared conversation on a document not
@@ -51,6 +56,20 @@ export const SHARED_CONVERSATION_REFUSAL = 'Other people can read this conversat
  * the runner posts it as Defty's whole reply.
  */
 export const SHARED_CONVERSATION_EDIT_REFUSAL = 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.';
+/**
+ * What the model is told when a tool is refused in a shared conversation
+ * (169). The refusal is a tool error, not the end of the turn: the model can
+ * still answer with the tools every reader's answer may use, `usable`. The
+ * refused tool did not run, so nothing of it reaches the model. Its words
+ * differ from SHARED_CONVERSATION_REFUSAL, the reply posted when nothing was
+ * read at all.
+ */
+export function sharedConversationToolUnavailable(toolName: string, usable: readonly string[]): string {
+  return `${toolName} isn't available in this conversation: other people can read it, and this tool could show things not all of them can see. `
+    + `Nothing was read. Tools you can use here: ${usable.length ? usable.join(', ') : 'none'}. `
+    + 'Answer with those. If they cannot answer the question, say so and that the person can ask in a direct message.';
+}
+
 /** The line Defty's reply ends with when a check held something back. */
 export const LEFT_OUT_LINE = 'Some items were left out because not everyone here can see them.';
 
