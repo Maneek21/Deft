@@ -77,7 +77,7 @@ import { mcpAccessRoutes } from './routes/mcp-access.js';
 import { agentChannelRoutes } from './routes/agent-channel.js';
 import { oauthProtectedRoutes, oauthPublicRoutes, oauthWellKnownRoutes } from './routes/oauth-mcp.js';
 import { apiKeyRoutes } from './routes/api-keys.js';
-import { mcpServerRoutes } from './routes/mcp-server.js';
+import { retiredMcpRoutes } from './routes/mcp-retired.js';
 import {
   HERMES_MCP_ENDPOINT_PATH,
   mcpServerV1Routes,
@@ -225,9 +225,9 @@ app.use('/api/auth/two-step/*', loginIpLimiter);
 app.route('/api/auth/two-step', twoStepRoutes);
 app.route('/api/auth', authRoutes);
 
-// MCP server — own API key auth, mounted before auth middleware
+// The old MCP address: switched off, names the current one
 app.use('/mcp/*', mcpLimiter);
-app.route('/mcp', mcpServerRoutes);
+app.route('/mcp', retiredMcpRoutes);
 
 // Phase 3 MCP server v1 — Gateway bearer auth, mounted before authMiddleware
 app.use('/api/mcp/v1/*', mcpLimiter);

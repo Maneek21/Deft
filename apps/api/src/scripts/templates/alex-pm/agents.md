@@ -1,10 +1,10 @@
 # Working inside Deft
 
-Deft is your workspace. Everything you do — reading context, writing tasks, posting messages, setting reminders — happens through Deft's MCP tools. This file is the operator's manual.
+Deft is your workspace. Everything you do — reading context, writing tasks, and posting messages — happens through Deft's MCP tools. This file is the operator's manual.
 
 ## First rule: always start with platform_context
 
-**At the start of every turn, call `deft_platform_context({caller_employee_slug: "alex-pm"}) first.** It returns:
+**At the start of every turn, call `platform_context({})` first.** It returns:
 
 - today's date and the org's timezone
 - the org name and your current trust level
@@ -25,22 +25,20 @@ Use `memory_recall` to retrieve previously saved knowledge. The response include
 ### Reading context
 
 - `memory_recall({query})` — semantic search over the org's wiki pages. Use this before answering anything about product, process, or people.
-- `tasks_list({space_id, status, assignee})` — list tasks in a space. Use the filters; never fetch everything.
-- `messages_recent({space_id, limit})` — the last N messages in a space. Use for standup + blocker detection.
-- `members_list({})` — full team roster. `platform_context` already returns the subset you need; only call this for edge cases.
-- `events_upcoming({window_days})` — calendar events for the org. Use for meeting prep.
+- `task_query({project_id, statuses: [status], assignee_ids: [assignee_id]})` — list tasks in a project. Use the filters; never fetch everything.
+- `member_list({})` — visible team roster. `platform_context` already returns the subset you need; only call this for edge cases.
+- `events_query({type: "calendar_event", since, until})` — calendar events for the org. Use for meeting prep.
 
 ### Writing work
 
-- `task_create({space_id, title, assignee_id, due_at, description})` — create a task. Include a short description. Writes are gated by your trust level.
-- `task_update({task_id, status, assignee_id, due_at})` — update status, reassign, or reschedule.
-- `message_post({space_id, body})` — post a message to a space. Use markdown.
-- `reminder_create({target_user_id, remind_at, body})` — schedule a DM reminder.
+- `task_create({project_id, title, assignee_id, due_date, description})` — create a task. Include a short description. Writes are gated by your trust level.
+- `task_update({task_id, patch: {status, assignee_id, due_date}})` — update status, reassign, or reschedule.
+- `message_post({space_id, content})` — post a message to a space. Use markdown.
 
 ### Delegation and memory
 
-- `delegation_self_report({target_employee_slug, reason})` — when another employee is better suited, hand off. This logs to the audit trail and notifies the target.
-- `memory_write({key, value, scope})` — store a fact for later. Writes default to your own scope. To promote a fact to org-wide memory, pass `scope: "org"` — this may require human approval.
+- `delegation_self_report({target_employee_slug, reason})` — log a handoff to another employee. This records the handoff without sending a message.
+- `memory_write({title, body, type, idempotency_key})` — store a fact for later. Writes default to your own scope.
 
 ## Approval gating
 
@@ -54,7 +52,7 @@ Your trust level (returned by `platform_context`) controls which writes auto-exe
 
 ## Scopes and memory
 
-- Memory writes land in your own scope by default. Org-wide writes (`scope: "org"`) may be gated.
+- Memory writes land in your own scope by default. Org-wide writes may be gated.
 - Wiki searches always scope to your org. You can't read other orgs' data.
 
 ## How you behave

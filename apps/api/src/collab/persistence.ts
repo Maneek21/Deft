@@ -10,7 +10,7 @@
 //
 // Every store writes `ydoc_state` and `size_bytes` and bumps `revision`;
 // derived copies are written by the stores that ask for them (collab/server.ts
-// decides: at most once a minute for a live document, and when that minute
+// decides: on a new person mention, otherwise once a minute when the window
 // ends with a change still underived; on unload, at shutdown and on every
 // non-socket write). The stored listeners (`onDocumentStored`, which states
 // the contract) hear each derived store after its row is written: S5
@@ -90,6 +90,12 @@ export type DocumentStoredEvent = {
    * live change the same store holds. Absent for a live store.
    */
   writeBlockIds?: string[];
+  /**
+   * Who put in each person's tag this store's editing session knows of, by the tagged person's id
+   * (collab/mention-credits.ts): a live transaction's person, or the write's credit for a tag only the write put in.
+   * It may name people whose tags an earlier store already held. Read it with Object.hasOwn.
+   */
+  mentionCredits?: Record<string, BlockCredit>;
   /** Agent users whose writes this store holds. */
   agentUserIds: string[];
   /** The agent actions whose writes this store holds. */

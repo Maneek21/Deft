@@ -21,6 +21,7 @@ import { processAttachment } from './attachment-processor.js';
 import { toMessageAttachment } from './message-attachments.js';
 import { getIO } from '../socket.js';
 import { logAuditEvent } from './audit.js';
+import { threadRootId } from './thread-root.js';
 import { invalidatePlatformContextCacheFor } from './mcp-tools/context.js';
 
 export const DOCUMENT_SEND_ACTION = 'document_send';
@@ -300,6 +301,8 @@ export async function prepareDocumentSend(params: {
     parentId = null;
     targetShape = { user_id: targetUserId };
   }
+  // A thread shows what answers its first message (thread-root.ts). The target keeps the id that was given.
+  if (parentId) parentId = await threadRootId(parentId, params.orgId);
 
   const contentSha256 = draft.processing.contentSha256;
   const digestInput = JSON.stringify({

@@ -278,6 +278,7 @@ export type ModuleMember = {
   name: string;
   email: string | null;
   avatarUrl: string | null;
+  isGuest: boolean;
 };
 
 export type ModuleRecordSort = {
@@ -734,8 +735,15 @@ export function normalizeModuleMembersResponse(value: unknown): ModuleMember[] {
       name: asString(member.name) ?? asString(member.email) ?? 'Unnamed member',
       email: asString(member.email),
       avatarUrl: asString(member.avatar_url) ?? asString(member.avatarUrl),
+      isGuest: asString(member.role) === 'guest',
     }];
   });
+}
+
+/** Who a person field offers: everyone but guests, plus a guest the saved record already names there (`stored`). */
+export function selectableModuleMembers(members: ModuleMember[], stored: unknown): ModuleMember[] {
+  const kept = new Set(Array.isArray(stored) ? stored : [stored]);
+  return members.filter((member) => !member.isGuest || kept.has(member.id));
 }
 
 export function humanizeIdentifier(value: string): string {

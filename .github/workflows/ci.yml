@@ -277,6 +277,8 @@ jobs:
           src/components/channel-hook-render.test.tsx
           src/lib/paused-notice.test.tsx
           src/lib/space-socket.test.ts
+          src/lib/space-socket-catch-up.test.ts
+          src/lib/chat-history-merge.test.ts
           src/lib/module-collection-nav.test.ts
           src/lib/apps.test.ts
           src/lib/app-upload-routing.test.ts
@@ -407,6 +409,26 @@ jobs:
           test/a11y-164-p11.test.tsx
           src/lib/document-links-and-shortcuts.test.tsx
           src/lib/notification-toast.test.ts
+          src/components/agent-action-card.test.tsx
+          src/components/chat-broadcasts.test.tsx
+          src/components/keyboard-shortcuts.test.tsx
+          src/components/modules/module-primitives.test.tsx
+          src/components/task-detail-reference.test.ts
+          src/lib/api-refresh-backoff.test.ts
+          src/lib/calendar-ics-span.test.ts
+          src/lib/editor/document-mention-paste.test.ts
+          src/lib/notification-levels.test.ts
+          src/lib/sanitize.test.ts
+          src/lib/sign-in-response.test.ts
+          src/lib/two-step-message.test.ts
+      - name: Test web interactions with in-memory fixtures
+        run: >-
+          node --test
+          apps/web/test/channel-rename.test.mjs
+          apps/web/test/chat-picture-revocation.test.mjs
+          apps/web/test/clip-card-failure.test.mjs
+          apps/web/test/settings-state.test.mjs
+          apps/web/test/web-destinations.test.mjs
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
@@ -424,7 +446,9 @@ jobs:
       - name: Test a voice message is sent and played with its recorded length
         run: node --test apps/web/test/clip-recorder-mounted.test.mjs apps/web/test/clip-card-playback-mounted.test.mjs
       - name: Test a message refused for length keeps the draft
-        run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
+        run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r3-mounted.test.mjs
+      - name: Test a chat change that was not saved says so
+        run: node --test apps/web/test/chat-write-failures-mounted.test.mjs
       - name: Test in-app links that open a thread
         run: node --test apps/web/test/chat-thread-deeplink-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-real-panel-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r3-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-race-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r5-mounted.test.mjs
       - name: Test the channel member count while it loads
@@ -466,6 +490,7 @@ jobs:
           src/lib/invite-two-step-mounted.test.ts
           src/lib/members-admin-actions-mounted.test.ts
           src/lib/members-buy-seats-mounted.test.ts
+          src/lib/ai-key-check-mounted.test.ts
           src/lib/members-remove-personal-drive-mounted.test.ts
           src/lib/chat-documents-mounted.test.ts
           src/lib/thread-slash-commands-mounted.test.ts
@@ -478,6 +503,7 @@ jobs:
           src/lib/document-suggestion-preview-mounted.test.ts
           src/lib/docs-ui-polish2-mounted.test.ts
           src/lib/space-chat-header-hostile-mounted.test.ts
+          src/lib/chat-header-narrow-pane-mounted.test.ts
           src/lib/chat-levels-blind-mounted.test.ts
           src/lib/docs-ui-polish3-mounted.test.ts
           src/lib/inbox-chat-names-mounted.test.ts
@@ -559,6 +585,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Test the viewer generator's build guard and asset map
         run: node --test apps/web/scripts/pdf-viewer/build.test.mjs
+      - name: Test PDF frame render and reopen ordering
+        if: matrix.browser == 'chromium'
+        run: node --test apps/web/scripts/pdf-viewer/frame-boot.test.mjs
+      - name: Test PDF viewer startup deadlines
+        if: matrix.browser == 'chromium'
+        run: pnpm --filter @deft/web exec tsx --test src/lib/pdf-viewer/host.test.ts
       - name: Build the viewer
         run: pnpm --filter @deft/web pdf-viewer:build
       - name: Test the corpus against pinned pdf.js in Node
@@ -1366,6 +1398,9 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Make source files readable only by their owner
+        # A clone under umask 077 looks like this. The image must still run as node.
+        run: chmod -R go-rwx apps/api/src packages/shared/src scripts package.json
       - uses: docker/setup-buildx-action@v4
       - name: Build production image
         uses: docker/build-push-action@v7
@@ -1457,8 +1492,14 @@ jobs:
             -e DEFT_TEST_EMAIL=maneek@test.com \
             -e DEFT_APPROVAL_SMOKE_MARKER="CI approval smoke $GITHUB_RUN_ID" \
             --entrypoint sh deft:ci -c 'pnpm test:product-browser:seed'
+          # An uploads volume filled by a release that ran as root.
+          docker run --rm -v deft-browser-uploads:/app/uploads --entrypoint sh deft:ci -c '
+            mkdir -p uploads/clips && echo kept > uploads/clips/older-upload
+            chown -R root:root uploads && chmod -R go-rwx uploads
+          '
           docker run -d --name deft-browser-app --network deft-browser-smoke \
             -p 3000:3000 -p 3001:3001 \
+            -v deft-browser-uploads:/app/uploads -v deft-browser-uploads:/app/apps/api/uploads \
             -e DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@deft-browser-postgres:5432/deft" \
             -e JWT_SECRET="$JWT_SECRET" \
             -e JWT_REFRESH_SECRET="$JWT_REFRESH_SECRET" \
@@ -1475,6 +1516,73 @@ jobs:
             if [ "$attempt" = 45 ]; then docker logs deft-browser-app; exit 1; fi
             sleep 2
           done
+      - name: Verify the servers run without root and keep older uploads
+        run: |
+          set -euo pipefail
+          docker top deft-browser-app -eo pid,uid,args | tee processes.txt
+          grep -q 'src/server.ts' processes.txt
+          grep -q 'next' processes.txt
+          awk 'NR > 1 && $2 != 1000 { print "not running as node: " $0; failed = 1 } END { exit failed }' processes.txt
+          expected_release="$(node -p "require('./package.json').version")"
+          test "$(curl --fail --silent http://127.0.0.1:3001/health | jq -r .release)" = "$expected_release"
+          docker exec -u node deft-browser-app sh -c '
+            set -e
+            test "$(cat uploads/clips/older-upload)" = kept
+            echo new > uploads/clips/newer-upload
+            test "$(cat apps/api/uploads/clips/newer-upload)" = new
+            test -w apps/web/.next/cache
+            pnpm --version
+          '
+      - name: Verify a container that cannot hand over to node can still write uploads
+        run: |
+          set -euo pipefail
+          # Starts the entrypoint (no database: the servers stop at once), then
+          # writes as the user the servers were left with.
+          check='
+            (timeout 60 sh scripts/docker-entrypoint.sh || true) > /tmp/start.log 2>&1
+            grep -q "Deft is running as root" /tmp/start.log || { cat /tmp/start.log; exit 1; }
+            mkdir -p uploads/clips && echo new > uploads/clips/new
+            test "$(cat apps/api/uploads/clips/new)" = new
+          '
+          start() {
+            volume="$1"; shift
+            docker run --rm -v "$volume:/app/uploads" -v "$volume:/app/apps/api/uploads" \
+              -e NEXT_PUBLIC_APP_URL=http://localhost:3000 -e NEXT_PUBLIC_API_URL=http://localhost:3001 \
+              -e NEXT_PUBLIC_WS_URL=http://localhost:3001 "$@" deft:ci sh -c "$check"
+            docker volume rm "$volume"
+          }
+          # Every capability dropped, with a new and empty volume.
+          start deft-locked-uploads --cap-drop ALL
+          # Owners cannot change (as on some network shares), and only a folder
+          # inside uploads is closed to node.
+          docker run --rm -v deft-shared-uploads:/app/uploads --entrypoint sh deft:ci -c '
+            mkdir uploads/clips && chown -R root:root uploads && chmod 777 uploads && chmod 755 uploads/clips'
+          start deft-shared-uploads --cap-drop CHOWN
+          # A readable private connection config keeps the handover to node; an
+          # unreadable root-only file falls back safely without breaking config reads.
+          docker run --rm \
+            -e NEXT_PUBLIC_APP_URL=http://localhost:3000 -e NEXT_PUBLIC_API_URL=http://localhost:3001 \
+            -e NEXT_PUBLIC_WS_URL=http://localhost:3001 \
+            -e DEFT_APP_CONNECTION_HTTP_CONFIG=/tmp/deft-apps/connections.json \
+            deft:ci sh -c '
+              umask 077 && mkdir -p /tmp/deft-apps && chmod 700 /tmp/deft-apps &&
+              printf "{}" > /tmp/deft-apps/connections.json && chmod 600 /tmp/deft-apps/connections.json &&
+              chown node:node /tmp/deft-apps /tmp/deft-apps/connections.json &&
+              (timeout 60 sh /app/scripts/docker-entrypoint.sh || true) > /tmp/start.log 2>&1 &&
+              test -s /tmp/start.log &&
+              if grep -q "Deft is running as root" /tmp/start.log; then cat /tmp/start.log; exit 1; fi &&
+              su node -c "test -r /tmp/deft-apps/connections.json"
+            '
+          docker run --rm \
+            -e NEXT_PUBLIC_APP_URL=http://localhost:3000 -e NEXT_PUBLIC_API_URL=http://localhost:3001 \
+            -e NEXT_PUBLIC_WS_URL=http://localhost:3001 \
+            -e DEFT_APP_CONNECTION_HTTP_CONFIG=/tmp/deft-apps/connections.json \
+            deft:ci sh -c '
+              umask 077 && mkdir -p /tmp/deft-apps && chmod 700 /tmp/deft-apps &&
+              printf "{}" > /tmp/deft-apps/connections.json && chmod 600 /tmp/deft-apps/connections.json &&
+              (timeout 60 sh /app/scripts/docker-entrypoint.sh || true) > /tmp/start.log 2>&1 &&
+              grep -q "Deft is running as root" /tmp/start.log || { cat /tmp/start.log; exit 1; }
+            '
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: Run self-host Agent Channel and MCP smoke
@@ -1489,6 +1597,10 @@ jobs:
           DEFT_TEST_PASSWORD: test1234
           DEFT_APPROVAL_SMOKE_MARKER: CI approval smoke ${{ github.run_id }}
         run: pnpm test:product-browser
+      - name: Verify a stop signal ends the servers cleanly
+        run: |
+          docker stop --time 30 deft-browser-app
+          test "$(docker inspect deft-browser-app --format '{{.State.ExitCode}}')" = 0
       - name: Block critical production-image vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -1504,4 +1616,5 @@ jobs:
         if: always()
         run: |
           docker rm -f deft-browser-app deft-browser-postgres 2>/dev/null || true
+          docker volume rm deft-browser-uploads 2>/dev/null || true
           docker network rm deft-browser-smoke 2>/dev/null || true

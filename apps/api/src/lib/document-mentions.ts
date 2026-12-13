@@ -11,8 +11,9 @@
 //   reconciled: `native_reference_states` then lists what it mentions, which
 //   feeds each mentioned document's "Mentioned in" list.
 // - When someone it mentions hasn't been told yet, or someone told is no
-//   longer mentioned, the publication job is queued as the store's author:
-//   its first editor (the one with the most updates); else, for a store
+//   longer mentioned, the publication job is queued as the store's author
+//   (who publishes; each notice names who put the tag in, below): its
+//   first editor (the one with the most updates); else, for a store
 //   holding only Defty's write, the person who asked; else, for a store
 //   holding only an employee's write, that employee as its own user (the
 //   first in the event's `agentUserIds`; a write names one), as S1's employee
@@ -30,6 +31,12 @@
 //   told whoever saves next, so editors taking turns never tell each other
 //   twice. Removing a mention and adding it back in a later store tells them
 //   again, as for chat.
+// - Each person's tag records who put it in (169), since one store holds
+//   several people's edits: the live server's credit for the tag
+//   (`mentionCredits`), else, for a store that carries none, its only
+//   contributor. The notice comes from them, in this store or a later one; a
+//   tag whose author isn't known is announced without a name, and someone who
+//   tags themselves is told nothing.
 // - A created document is reconciled, and the people it mentions from the
 //   start count as told: a copy, a template or an import is not news.
 //   A deleted or restored document is reconciled, so its references drop out
@@ -47,9 +54,8 @@ import { db } from './db.js';
 import { onDocumentEvent, type DocumentLifecycleEvent } from './document-events.js';
 import { documentMentionContent, nativeContentHash, nativeMentionsEnabled, reconcileNativeMentions } from './native-mentions.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
-import type { NativeMentionRef } from '@deft/shared';
 
-const personIds = (refs: NativeMentionRef[]): string[] =>
+const personIds = (refs: Array<{ resource_type: string; resource_id: string }>): string[] =>
   refs.filter((ref) => ref.resource_type === 'person').map((ref) => ref.resource_id);
 
 async function hasState(orgId: string, documentId: string): Promise<boolean> {
@@ -87,21 +93,41 @@ async function storeAuthor(e: DocumentStoredEvent): Promise<Author | null> {
   return employee ? { userId: agentUserId, employeeId: employee.id } : null;
 }
 
+/**
+ * Who put each person's tag in, for the tags this store brought (the header): the person, or the employee whose own
+ * write it was. Undefined where it can't be known: never a guess.
+ */
+function tagAuthors(e: DocumentStoredEvent): (personId: string) => string | undefined {
+  const credits = e.mentionCredits;
+  if (credits) {
+    return (personId) => {
+      const credit = Object.hasOwn(credits, personId) ? credits[personId] : undefined;
+      return credit?.userId ?? credit?.agentUserId ?? undefined;
+    };
+  }
+  // Defty writes for the person who asked, so its own user isn't another contributor.
+  const contributors = new Set([...e.editorIds, ...e.askerIds, ...(e.askerIds.length > 0 ? [] : e.agentUserIds)]);
+  const [only] = contributors;
+  return () => (contributors.size === 1 ? only : undefined);
+}
+
 /** A derived store: reconciles the document's references and queues the publication when the people mentioned changed. */
 export async function scanStoredDocumentMentions(e: DocumentStoredEvent): Promise<void> {
   if (e.kind === 'spreadsheet') return;
   if (!nativeMentionsEnabled()) return;
   if (!documentMentionContent(e.json) && !documentMentionContent(e.previousJson) && !(await hasState(e.orgId, e.documentId))) return;
   const source = { kind: 'document' as const, id: e.documentId };
-  const reconciled = await reconcileNativeMentions(e.orgId, source);
-  // Over the reference limit the document is quarantined (no references) and nobody is told.
-  if (!reconciled || reconciled.quarantined) return;
+  const reconciled = await reconcileNativeMentions(e.orgId, source, { previous: documentMentionContent(e.previousJson), addedBy: tagAuthors(e) });
+  if (!reconciled) return;
+  // A later store is already in place: its own run says who put in the tags only it holds.
+  if (reconciled.current.content !== documentMentionContent(e.json)) return;
   const author = await storeAuthor(e);
   if (!author) return;
-  // As publication counts it: the author is never told, and someone told stays told.
+  // As publication counts it: someone told stays told, and the publisher isn't told of a tag nobody is known to have put in.
   const mentioned = personIds(reconciled.refs);
   const told = reconciled.state.published_person_ids;
-  const untold = mentioned.filter((id) => id !== author.userId && !told.includes(id));
+  const known = new Set(reconciled.state.current_refs.filter((ref) => ref.added_by).map((ref) => ref.resource_id));
+  const untold = mentioned.filter((id) => !told.includes(id) && (known.has(id) || id !== author.userId));
   if (untold.length === 0 && told.every((id) => mentioned.includes(id))) return;
   await enqueue(QUEUE_NAMES.AGENT_JOBS, 'native-mention-publish', {
     orgId: e.orgId, actorUserId: author.userId, source, contentHash: nativeContentHash(reconciled.current.content),

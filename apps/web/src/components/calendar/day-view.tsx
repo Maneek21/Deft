@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventSourceColor } from '@/lib/calendar';
+import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventSourceColor, isAllDayEvent } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { MapPin, ExternalLink, CheckCircle2, Circle } from 'lucide-react';
@@ -109,7 +109,7 @@ export function DayView({
 
   if (bucket) {
     for (const e of bucket.events) {
-      if (e.metadata?.allDay || !e.metadata?.start) {
+      if (isAllDayEvent(e) || !e.metadata?.start) {
         allDayEvents.push(e);
       } else {
         const start = new Date(e.metadata.start);

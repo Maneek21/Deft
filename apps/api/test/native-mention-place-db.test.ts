@@ -29,7 +29,7 @@ import { visibleAttentionCondition } from '../src/lib/attention.js';
 import { notificationRoutes } from '../src/routes/notifications.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { messageRoutes } from '../src/routes/messages.js';
-import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtures/native-mentions.js';
+import { cleanupNativeMentionFixture, createNativeMentionFixture, recordOwnerTags } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const enabled = Boolean(safeTestDatabaseUrl());
@@ -121,6 +121,7 @@ test('the title names the place: a channel, a direct message, a task, a task com
 
   const description = `Owner ${samToken()}`;
   await db.update(tasks).set({ description }).where(eq(tasks.id, fixture.taskId));
+  await recordOwnerTags(fixture, 'task', fixture.taskId);
   const taskDelivery = await mentionSam({ kind: 'task', id: fixture.taskId }, description);
   assert.deepEqual(await titles(taskDelivery), { inbox: 'Jordan mentioned you in DEFT-42 Review release', notification: 'Jordan mentioned you in DEFT-42 Review release' });
 
@@ -131,6 +132,7 @@ test('the title names the place: a channel, a direct message, a task, a task com
 
   const page = `Steps ${samToken()}`;
   await db.update(wikiPages).set({ content: page }).where(eq(wikiPages.id, fixture.wikiId));
+  await recordOwnerTags(fixture, 'wiki_page', fixture.wikiId, 'Launch checklist');
   const wikiDelivery = await mentionSam({ kind: 'wiki_page', id: fixture.wikiId }, page);
   assert.deepEqual(await titles(wikiDelivery), { inbox: 'Jordan mentioned you in Launch checklist', notification: 'Jordan mentioned you in Launch checklist' });
 });

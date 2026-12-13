@@ -89,8 +89,7 @@ describe('CSV import with formulas and a header row', () => {
   });
 
   // A range end that cannot be placed stays #REF! in place, as when the formula is typed. The cell then shows
-  // an error in every function: a whole-range #REF! would be counted as a one-cell range by SUMIF, COUNTIF and
-  // others, which would show 0 instead of an error.
+  // the same parse error as an unplaceable endpoint without a header.
   it('keeps each end of a range wholly in the header row as #REF!, so the cell shows an error', () => {
     const snap = importCsv('A,B,C,Sum,If\r\n1,2,3,=SUM(A1:C1),"=SUMIF(A1:C1,"">0"")"\r\n', true);
     assert.equal(raw(snap, 0, 3), '=SUM(#REF!:#REF!)');

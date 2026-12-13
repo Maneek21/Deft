@@ -292,9 +292,9 @@ retryApp.use('*', async (c, next) => {
 });
 retryApp.route('/api/work-intents', workIntentRoutes);
 
-async function retryFailedCapture(beforeRetry: (actionId: string) => Promise<unknown> = async () => {}): Promise<{ status: number; body: Record<string, any>; title: string }> {
+async function retryFailedCapture(content: string, beforeRetry: (actionId: string) => Promise<unknown> = async () => {}): Promise<{ status: number; body: Record<string, any>; title: string }> {
   const title = uniqueTitle('Retried');
-  const actionId = await CREATORS.defty_capture!.propose({ title, content: 'Retried content' });
+  const actionId = await CREATORS.defty_capture!.propose({ title, content });
   const [row] = (await f.client.query("SELECT params->>'work_intent_id' AS intent FROM agent_actions WHERE id = $1", [actionId])).rows;
   await f.client.query("UPDATE agent_actions SET approval_status = 'rejected' WHERE id = $1", [actionId]);
   await f.client.query("UPDATE work_intents SET status = 'failed' WHERE id = $1", [row.intent]);
@@ -306,7 +306,7 @@ async function retryFailedCapture(beforeRetry: (actionId: string) => Promise<unk
 test('a create retry is a new proposal with its own recorded slug', { skip: !canRun }, async () => {
   // The original slug is taken by now, and the original row records no target.
   let original = '';
-  const answer = await retryFailedCapture(async (actionId) => {
+  const answer = await retryFailedCapture('Retried content', async (actionId) => {
     original = await frozenSlug(actionId);
     await takeSlug(original);
     await f.client.query('UPDATE agent_actions SET before_state = NULL WHERE id = $1', [actionId]);
@@ -320,7 +320,7 @@ test('a create retry is a new proposal with its own recorded slug', { skip: !can
 
 test('a create retry into a space the employee can no longer reach is refused', { skip: !canRun }, async () => {
   try {
-    const answer = await retryFailedCapture(async () => { await leave(defty.userId); });
+    const answer = await retryFailedCapture('Lost access content', async () => { await leave(defty.userId); });
     assert.equal(answer.status, 409, JSON.stringify(answer.body));
     assert.equal(answer.body.code, 'WIKI_TARGET_UNAVAILABLE');
   } finally {

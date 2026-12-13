@@ -179,6 +179,7 @@ export function normalizeColumnMeta(raw: unknown, fallbackIndex: number): Column
     name,
     type,
     width,
+    ...(raw.csvHeader === true ? { csvHeader: true } : {}),
     ...(format ? { format } : {}),
     ...(options !== undefined ? { options } : {}),
   };
@@ -305,7 +306,7 @@ export function countPopulatedCellsInYDoc(doc: Y.Doc): number {
  * non-primitive or over-length cells, oversized dimensions, and (unless
  * `allowOverCellCap` is set for shrink checks) > 40,000 populated cells.
  */
-const ALLOWED_COL_META_KEYS = new Set(['name', 'type', 'width', 'format', 'options']);
+const ALLOWED_COL_META_KEYS = new Set(['name', 'type', 'width', 'format', 'options', 'csvHeader']);
 const ALLOWED_COL_FORMAT_KEYS = new Set(['decimals', 'currency', 'thousands', 'dateFormat']);
 const ALLOWED_OPTION_KEYS = new Set(['id', 'label', 'color']);
 
@@ -320,6 +321,9 @@ function assertStrictColumnMeta(colId: string, raw: unknown): void {
     if (!ALLOWED_COL_META_KEYS.has(key)) {
       throw new SheetValidationError('INVALID_SHEET', `Disallowed column metadata key: ${key}`);
     }
+  }
+  if (raw.csvHeader !== undefined && raw.csvHeader !== true) {
+    throw new SheetValidationError('INVALID_SHEET', `Invalid CSV header marker for ${colId}`);
   }
   if (typeof raw.name !== 'string' || raw.name.trim().length === 0 || raw.name.length > SHEET_LIMITS.maxLabelChars) {
     throw new SheetValidationError('INVALID_SHEET', `Invalid column name for ${colId}`);

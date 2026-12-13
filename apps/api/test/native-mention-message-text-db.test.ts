@@ -22,7 +22,7 @@ import {
 import { db, closeDb } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { deliverNativeMention, nativeContentHash, publishNativeMentions } from '../src/lib/native-mentions.js';
-import { createNativeMentionFixture, cleanupNativeMentionFixture } from './fixtures/native-mentions.js';
+import { createNativeMentionFixture, cleanupNativeMentionFixture, recordOwnerTags } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const enabled = Boolean(safeTestDatabaseUrl());
@@ -221,14 +221,15 @@ test('only while Sam can still read the message: removed from the room, or the m
   assert.equal(await inboxRow(deleted.deliveryId), undefined);
 });
 
-test('the same length cut: the Inbox keeps 200 characters, the alert 100', { skip: !enabled }, async () => {
+test('the same length cut: the Inbox keeps 200 characters and says it was cut, the alert 100', { skip: !enabled }, async () => {
   const words = 'x'.repeat(400);
   const { item, deliveryId } = await chatMention(fixture.publicSpaceId, words);
   const content = `${samToken()} ${words}`;
   const [stored] = await db.select({ body: notifications.body }).from(notifications).where(eq(notifications.id, deliveryId));
-  assert.equal(stored?.body, content.slice(0, 200), 'stored as a chat mention stores it, its mention a token named when read');
-  assert.equal(item.body, content.slice(0, 200));
-  assert.equal((await inboxRow(deliveryId))?.body, `@Sam ${words}`.slice(0, 200 - samToken().length + '@Sam'.length), 'read with Sam named');
+  const cut = `${content.slice(0, 199)}…`;
+  assert.equal(stored?.body, cut, 'stored as a chat mention stores it, its mention a token named when read');
+  assert.equal(item.body, cut);
+  assert.equal((await inboxRow(deliveryId))?.body, `${`@Sam ${words}`.slice(0, 199 - samToken().length + '@Sam'.length)}…`, 'read with Sam named');
   const alert = await pushPayload(item);
   assert.equal(Array.from(alert.body).length, 100);
   assert.equal(alert.body.endsWith('…'), true);
@@ -318,6 +319,7 @@ test('a person renamed after the mention is read by the new name, as every other
 test('a task mention keeps its fixed body: no task text in the Inbox row or the alert', { skip: !enabled }, async () => {
   const content = `${samToken()} the secret roadmap is attached.`;
   await db.update(tasks).set({ description: content }).where(eq(tasks.id, fixture.taskId));
+  await recordOwnerTags(fixture, 'task', fixture.taskId);
   const { item, deliveryId } = await mentionSam({ kind: 'task', id: fixture.taskId }, content);
   assert.equal(item.body, null);
   assert.equal((await inboxRow(deliveryId))?.body ?? null, null);
@@ -336,6 +338,7 @@ test('a task comment or wiki mention keeps its fixed body too', { skip: !enabled
   assert.equal((await pushPayload(inComment.item)).body, GENERIC);
   const wikiContent = `${samToken()} the wiki secret is 7k.`;
   await db.update(wikiPages).set({ content: wikiContent }).where(eq(wikiPages.id, fixture.wikiId));
+  await recordOwnerTags(fixture, 'wiki_page', fixture.wikiId, 'Launch checklist');
   const inWiki = await mentionSam({ kind: 'wiki_page', id: fixture.wikiId }, wikiContent);
   assert.equal(inWiki.item.body, null);
   assert.equal((await pushPayload(inWiki.item)).body, GENERIC);

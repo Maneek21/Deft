@@ -402,9 +402,10 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
     throw new PrincipalCannotHoldAccessError();
   }
 
-  const [replacement] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+  const [replacement] = await tx.select({ role: orgMembers.role, kind: users.kind }).from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
     .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, replacementUserId), eq(orgMembers.is_active, true)))
-    .limit(1);
+    .limit(1).for('share', { of: orgMembers });
   if (!replacement) {
     throw new ReassignmentError('Replacement must be an active member of this organization');
   }
@@ -464,6 +465,25 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
         target: [teamMembers.team_id, teamMembers.user_id],
         set: { role: 'lead', updated_at: reassignedAt },
       });
+  }
+
+  // The creator field controls rename, archive and member removal. Hold the
+  // existing channel membership through commit without joining anyone or
+  // returning private channel details to the person performing the removal.
+  if (replacement.role !== 'guest' && replacement.kind === 'human') {
+    await tx.update(spaces)
+      .set({ created_by: replacementUserId, updated_at: reassignedAt })
+      .where(and(
+        eq(spaces.org_id, orgId),
+        eq(spaces.created_by, memberId),
+        inArray(spaces.type, ['public', 'private']),
+        sql`EXISTS (
+          SELECT 1 FROM ${spaceMembers}
+          WHERE ${spaceMembers.space_id} = ${spaces.id}
+            AND ${spaceMembers.user_id} = ${replacementUserId}
+          FOR SHARE
+        )`,
+      ));
   }
 
   if (personalDrive) {

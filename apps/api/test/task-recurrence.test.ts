@@ -25,6 +25,34 @@ test('a monthly task keeps its day when the next month has it, across a year end
   assert.equal(next('2027-07-31', 'monthly'), '2027-08-31');
 });
 
+test('a monthly task goes back to its original day after a shorter month', () => {
+  // The whole series from the 31st, each date counted from the two before it.
+  const series = (start: string, months: number) => {
+    const dates = [start];
+    for (let i = 0; i < months; i += 1) {
+      const previous = dates.at(-2);
+      dates.push(computeNextRecurrenceDate(day(dates.at(-1)!), 'monthly', previous ? day(previous) : null).toISOString().slice(0, 10));
+    }
+    return dates;
+  };
+  assert.deepEqual(series('2027-01-31', 13), [
+    '2027-01-31', '2027-02-28', '2027-03-31', '2027-04-30', '2027-05-31', '2027-06-30', '2027-07-31',
+    '2027-08-31', '2027-09-30', '2027-10-31', '2027-11-30', '2027-12-31', '2028-01-31', '2028-02-29',
+  ]);
+  assert.deepEqual(series('2027-01-30', 3), ['2027-01-30', '2027-02-28', '2027-03-30', '2027-04-30']);
+  assert.deepEqual(series('2027-01-29', 2), ['2027-01-29', '2027-02-28', '2027-03-29']);
+  assert.deepEqual(series('2027-01-28', 2), ['2027-01-28', '2027-02-28', '2027-03-28']);
+});
+
+test('a due date someone changed is followed as it is', () => {
+  const after = (previous: string, current: string, recurrence = 'monthly') =>
+    computeNextRecurrenceDate(day(current), recurrence, day(previous)).toISOString().slice(0, 10);
+  assert.equal(after('2027-03-31', '2027-04-15'), '2027-05-15', 'moved to the 15th');
+  assert.equal(after('2027-01-31', '2027-02-27'), '2027-03-27', 'moved off the last day');
+  assert.equal(after('2027-01-31', '2027-04-30'), '2027-05-30', 'moved to another month');
+  assert.equal(after('2027-01-31', '2027-02-28', 'weekly'), '2027-03-07', 'weekly counts days');
+});
+
 test('daily, weekly and biweekly tasks move by whole days, across month and year ends', () => {
   assert.equal(next('2027-01-31', 'daily'), '2027-02-01');
   assert.equal(next('2027-12-31', 'daily'), '2028-01-01');

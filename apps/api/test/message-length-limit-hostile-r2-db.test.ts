@@ -154,6 +154,17 @@ for (const [label, content] of payloads) {
     };
     if (content.length > 10000) await noTrace(run); else await run();
   });
+  test(`HTTP edit ${label}`, async () => {
+    const posted = await call('POST', `/messages/${spaceId}`, { content: 'Maple original' });
+    assert.equal(posted.status, 201);
+    const run = async () => {
+      const result = await call('PATCH', `/messages/${posted.body.id}`, { content });
+      if (content.length > 10000) assertRefused(result); else assert.equal(result.status, 200);
+      const [row] = await db.select().from(messages).where(eq(messages.id, posted.body.id));
+      assert.equal(row!.content, content.length > 10000 ? 'Maple original' : content);
+    };
+    if (content.length > 10000) await noTrace(run); else await run();
+  });
   test(`scheduled ${label}`, async () => {
     const run = async () => {
       const result = await call('POST', '/scheduled', { space_id: spaceId, content, scheduled_for: '2099-01-01T00:00:00Z' });

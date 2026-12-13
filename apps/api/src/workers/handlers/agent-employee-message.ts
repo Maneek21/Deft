@@ -45,9 +45,11 @@ export function describeAgentDelivery(
   employeeName: string,
   connection: AgentChannelState,
   now = Date.now(),
+  lastMcpCallAt: Date | null = null,
 ) {
-  const lastSeenAt = connection?.last_seen_at?.getTime() ?? 0;
-  const isLive = connection?.status === 'connected' && now - lastSeenAt < 5 * 60_000;
+  // Pull-only clients may have no channel. An explicit disconnect still takes precedence.
+  const lastSeenAt = Math.max(connection?.last_seen_at?.getTime() ?? 0, lastMcpCallAt?.getTime() ?? 0);
+  const isLive = (!connection || connection.status === 'connected') && lastSeenAt > 0 && now - lastSeenAt < 5 * 60_000;
   if (isLive) {
     return {
       state: 'sent' as const,
@@ -224,7 +226,7 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
         eq(agentChannelConnections.agent_employee_id, employeeId),
       ))
       .limit(1);
-    const delivery = describeAgentDelivery(employee.name, connection ?? null);
+    const delivery = describeAgentDelivery(employee.name, connection ?? null, Date.now(), employee.last_mcp_call_at);
 
     if (delivery.state === 'queued') {
       if (connection?.status === 'connected' && connection.id && connection.last_seen_at) {

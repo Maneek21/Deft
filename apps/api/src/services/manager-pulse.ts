@@ -11,10 +11,10 @@ import {
   managerSettings,
   teamHealthSnapshots,
 } from '@deft/db/schema';
-import { eq, and, gte, sql, ne, count as drizzleCount, lt } from 'drizzle-orm';
+import { eq, and, gte, sql, ne, count as drizzleCount } from 'drizzle-orm';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
-import { getDayBoundaries, getOrgTimezone } from '../lib/task-dates.js';
+import { calendarDayInZone, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 
 type HealthStatus = 'green' | 'yellow' | 'red';
@@ -82,10 +82,9 @@ export async function generateManagerPulse(
   const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-  // Org-local start of "today" — anything with a due_date strictly before
-  // this instant is overdue in the org's timezone. Computed once per call.
-  const orgTz = await getOrgTimezone(orgId);
-  const { start: startOfToday } = getDayBoundaries(orgTz, 0, now);
+  // The pulse is the manager's, so a task is overdue once its day has ended
+  // for them (lib/task-dates.ts).
+  const today = calendarDayInZone(await resolveViewerTimezone({ userId: managerId, orgId }), 0, now);
 
   const healthCards: HealthCard[] = [];
   const actionItems: ActionItem[] = [];
@@ -120,7 +119,7 @@ export async function generateManagerPulse(
           visibleTaskSql(managerId),
           eq(tasks.is_deleted, false),
           sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-          lt(tasks.due_date, startOfToday),
+          overdueSql(today),
         ),
       );
     const overdueTasks = Number(overdueRow?.count ?? 0);

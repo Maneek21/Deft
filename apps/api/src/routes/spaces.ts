@@ -238,6 +238,7 @@ spaceRoutes.get('/', async (c) => {
       id: spaces.id,
       name: spaces.name,
       type: spaces.type,
+      created_by: spaces.created_by,
       description: spaces.description,
       topic: spaces.topic,
       is_default: spaces.is_default,
@@ -287,8 +288,9 @@ spaceRoutes.get('/', async (c) => {
       }
     }
 
-    const enriched = orgSpaces.map((s) => ({
+    const enriched = orgSpaces.map(({ created_by, ...s }) => ({
       ...s,
+      can_rename: (s.type === 'public' || s.type === 'private') && created_by === user.id,
       member_ids: memberIdsBySpace.get(s.id),
     }));
 

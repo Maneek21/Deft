@@ -131,7 +131,7 @@ Admins can override tiers per tool in Settings.
 
 Deft also exposes its own tools via MCP, so external agents can use Deft's data.
 
-**How:** Admin creates an API key scoped to an agent employee. The external agent (NemoClaw, OpenClaw, Claude Desktop) connects to `https://your-deft.com/mcp` with the API key. It inherits the linked employee's tool scopes, trust level, and daily action budget.
+**How:** Admin creates an API key scoped to an agent employee. The external agent (NemoClaw, OpenClaw, Claude Desktop) connects to `https://your-deft.com/api/mcp/v1` with the API key. It inherits the linked employee's tool scopes, trust level, and daily action budget.
 
 **14 exposed tools:** 8 read (search tasks, messages, knowledge, wiki, workload, progress) + 6 write (create task, update status, assign, post message, add knowledge, wiki write).
 

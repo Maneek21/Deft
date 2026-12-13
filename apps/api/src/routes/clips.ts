@@ -4,6 +4,7 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { eq, and, desc, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { threadRootId } from '../lib/thread-root.js';
 import { clips, messages, projects, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { getIO } from '../socket.js';
@@ -13,6 +14,7 @@ import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-vis
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { clipFiles } from '../lib/uploaded-media.js';
+import { clipFormatOfFile, clipFormatOfType } from '../lib/clip-format.js';
 import { parseRecordedSeconds } from '../lib/clip-summary.js';
 
 export const clipRoutes = new Hono();
@@ -240,7 +242,7 @@ clipRoutes.post(
     const userName = userRecord?.name || 'Unknown';
 
     const buffer = Buffer.from(await file.arrayBuffer());
-    const fileKey = `${randomUUID()}.webm`;
+    const fileKey = `${randomUUID()}.${clipFormatOfType(file.type)}`;
 
     // The hosted storage limit applies (file-store.ts put).
     await clipFiles.put(fileKey, buffer);
@@ -268,7 +270,7 @@ clipRoutes.post(
       space_id: targetSpaceId || contextId,
       user_id: user.id,
       content: placeholderContent,
-      parent_id: parentId || null,
+      parent_id: parentId ? await threadRootId(parentId, user.org_id) : null,
       metadata: { clip_id: clip!.id, clip_status: 'processing' },
     }).returning();
 
@@ -295,7 +297,7 @@ clipRoutes.post(
       files: [],
       metadata: { clip_id: clip!.id, clip_status: 'processing' },
       space_id: targetSpaceId || contextId,
-      parent_id: parentId || null,
+      parent_id: msg!.parent_id,
     });
 
     // Enqueue transcription + summarization job
@@ -369,7 +371,7 @@ clipRoutes.get('/:id/audio', async (c) => {
           // Sent as a download like every other file route (check 14.3). The
           // player fetches the bytes and plays them from memory, so this does
           // not change playback.
-          'Content-Disposition': `attachment; filename="clip-${clipId}.webm"`,
+          'Content-Disposition': `attachment; filename="clip-${clipId}.${clipFormatOfFile(clip.file_key)}"`,
           // Clip visibility follows mutable space membership. Never allow an
           // authenticated response to become a shared/public cache entry.
           'Cache-Control': 'private, no-store',

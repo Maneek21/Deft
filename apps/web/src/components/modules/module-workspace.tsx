@@ -276,6 +276,7 @@ export function ModuleWorkspace() {
   if (moduleState.error || !installedModule) {
     return (
       <ModuleErrorState
+        isGuest={user?.role === 'guest'}
         message={moduleState.error instanceof Error ? moduleState.error.message : 'This app was not found.'}
         onRetry={() => void moduleState.mutate()}
       />

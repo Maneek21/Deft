@@ -37,10 +37,11 @@ export function matchingMentionGroups(groups: MentionGroup[], query: string): Me
     && (group.handle.includes(value) || group.name.toLowerCase().includes(value)));
 }
 
-/**
- * The broadcasts the @ list offers for `query`: @here and @all in a channel or its threads, none in a direct
- * message or group DM, where everyone in the conversation already sees each message.
- */
+export function supportsChatBroadcasts(spaceType: string): boolean {
+  return spaceType === 'public' || spaceType === 'private';
+}
+
+/** Offer @here and @all only when composing a top-level channel message. */
 export function broadcastMentionOptions(query: string, where: { directMessage: boolean }): Array<'here' | 'all'> {
   if (where.directMessage) return [];
   const value = query.toLowerCase();

@@ -6,12 +6,14 @@ import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blo
 import { NativeMentionContent } from '@/components/native-mention-content';
 import { AnchoredOverlay } from '@/components/overlay-primitives';
 
-import { formatChatInline, isSafeChatHref } from '@/lib/chat-links';
+import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
+import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
@@ -19,7 +21,7 @@ import { getSocket } from '@/lib/socket';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
-import { subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
+import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
@@ -51,8 +53,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
-import { SpaceChatHeader, type NotifyLevel } from './space-chat-header';
-import { serialWrites } from '@/lib/serial-writes';
+import { SpaceChatHeader } from './space-chat-header';
+import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { Lightbox } from './lightbox';
@@ -98,6 +100,7 @@ import {
 import { stripHtml } from '@/lib/strip-html';
 import { isTrustedSystemMessage, serializeQuotedMessage } from '@/lib/message-presentation';
 import { useEditor, EditorContent } from '@tiptap/react';
+import { NativeMention } from '@/lib/editor/native-mention-extension';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
 
@@ -500,7 +503,7 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string) {
+function renderContent(content: string, broadcasts: boolean) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
@@ -512,28 +515,11 @@ function renderContent(content: string) {
   }
 
   if (isHtml) {
-    // Process mentions within HTML: replace <@id|name> with styled spans
-    let processed = text.replace(
-      /&lt;@([^|]+)\|([^&]+)&gt;/g,
-      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>'
-    ).replace(
-      /<@([^|]+)\|([^>]+)>/g,
-      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>'
-    );
-    // Replace #PREFIX-N with styled task reference chips
-    processed = processed.replace(
-      /#([A-Z]{2,6})-(\d+)/g,
-      '<a href="/tasks?task=$1-$2" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium" style="background:var(--accent-subtle);color:var(--accent);text-decoration:none">$1-$2</a>'
-    );
-    // Highlight @here/@all/@channel broadcast mentions
-    processed = processed.replace(
-      /@(here|all|channel)\b/g,
-      '<span style="background:rgba(234,179,8,0.2);color:var(--accent);font-weight:600;padding:1px 4px;border-radius:3px">@$1</span>'
-    );
+    const processed = decorateSpaceChatHtml(text, broadcasts);
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} /></div>;
 }
 
 /** Extract embedded files from message content markers */
@@ -572,10 +558,6 @@ function ApprovalContinuationControl({
   );
 }
 
-// Alert level changes save one at a time, in the order made, so the last choice is the one kept (#769). One queue for
-// the page, not per chat, so a chat that is left and opened again mid-save still waits its turn (review r10).
-const levelWrites = serialWrites();
-
 export function SpaceChat({
   spaceId,
   spaceName,
@@ -594,7 +576,7 @@ export function SpaceChat({
   const { user, org, sessionCacheScope } = useAuth();
   const router = useRouter();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
-  const { setThreadMessage, markSpaceRead, presence, spaces, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
+  const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
   const messageEventScopeRef = useRef(new ChatMessageEventScope());
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
@@ -602,6 +584,20 @@ export function SpaceChat({
   // presence is provided by ChatContext — no local state needed
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  // Which save the open edit box is waiting for. Saving again, cancelling or
+  // opening another edit moves it on, so a late answer says nothing there.
+  const editAttempt = useRef(0);
+  // The save left waiting when another message's edit took the box's place:
+  // its text is gone from the screen, so if it fails the person is told.
+  const replacedAttempt = useRef<number | null>(null);
+  const editedBefore = useRef<string | null>(null);
+  useEffect(() => {
+    if (editingId && editedBefore.current) replacedAttempt.current = editAttempt.current;
+    editedBefore.current = editingId;
+    editAttempt.current += 1;
+    setEditError(null);
+  }, [editingId]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
@@ -646,36 +642,11 @@ export function SpaceChat({
   const [pinCount, setPinCount] = useState(0);
   const [quotedMessage, setQuotedMessage] = useState<{ userName: string; content: string } | null>(null);
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
-  const [isMuted, setIsMuted] = useState(false);
-  const [notifyLevel, setNotifyLevel] = useState<NotifyLevel>('all');
-  // What the server last confirmed for each space, the level and mute apart (as stored).
-  const confirmed = useRef(new Map<string, { level: NotifyLevel; muted: boolean }>());
-  const shownLevel = (id: string): NotifyLevel => { const saved = confirmed.current.get(id); return !saved ? 'all' : saved.muted ? 'nothing' : saved.level; };
-  // Saves still on their way, per space. While the space on screen has a save on its way, the picker keeps the choice
-  // made there (coming back to a space whose save is still on its way shows its confirmed level until the save
-  // settles). Once the last save for a space settles, saved or not, the picker of that space (if it is on screen)
-  // shows what the server confirmed: the last choice saved, or the level before the ones that failed (blind tester).
-  const saving = useRef(new Map<string, number>());
-  // Spaces saved since the queue was last idle. A space list read before one of their saves landed is older than it,
-  // so it does not replace what was confirmed (review r9, r10). When the queue goes idle the list is loaded again;
-  // that load makes any older load still on its way drop its answer (the layout's loadSpaces), so the hold can end.
-  const held = useRef(new Set<string>());
-  const spaceOnScreen = useRef(spaceId);
-  useEffect(() => { spaceOnScreen.current = spaceId; }, [spaceId]);
-  const queueLevelSave = (space: string, write: () => Promise<Response>, saved: () => void): Promise<Response> => {
-    saving.current.set(space, (saving.current.get(space) ?? 0) + 1);
-    held.current.add(space);
-    const result = levelWrites(write, () => { held.current.clear(); refreshSpaces(); });
-    void result
-      .then((response) => { if (response.ok) saved(); }, () => undefined)
-      .finally(() => {
-        const left = (saving.current.get(space) ?? 1) - 1;
-        if (left > 0) { saving.current.set(space, left); return; }
-        saving.current.delete(space);
-        if (spaceOnScreen.current === space) { const shown = shownLevel(space); setNotifyLevel(shown); setIsMuted(shown === 'nothing'); }
-      });
-    return result;
-  };
+  const levels = React.useMemo(() => notificationLevels ?? new NotificationLevels(), [notificationLevels]);
+  const currentSpace = spaces.find(space => space.id === spaceId);
+  const readLevel = () => levels.shown(spaceId, currentSpace);
+  const notifyLevel = React.useSyncExternalStore(levels.subscribe, readLevel, readLevel);
+  const isMuted = notifyLevel === 'nothing';
   // Mirror mute state to the slash-menu's chat-mute-toggle command so its
   // label + dispatched action match what the user actually expects.
   useEffect(() => { setCurrentSpaceMuted(isMuted); }, [isMuted]);
@@ -796,17 +767,12 @@ export function SpaceChat({
   };
 
   const togglePinForMessage = async (msg: Message) => {
-    if (msg.is_pinned) {
-      const res = await api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`);
-      if (res.ok) {
-        setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: false } : m));
-      }
-    } else {
-      const res = await api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id });
-      if (res.ok || res.status === 409) {
-        setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: true } : m));
-      }
-    }
+    const pin = !msg.is_pinned;
+    const { done } = pin
+      ? await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id }), [409])
+      : await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`));
+    if (done) setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
+    else setCmdToast(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
   const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
@@ -916,6 +882,7 @@ export function SpaceChat({
     if (previousSpaceIdRef.current === spaceId) return;
     previousSpaceIdRef.current = spaceId;
 
+    setRenamingSpace(false);
     setThreadMessage(null);
     setRecapSummary(null);
     setRecapLoading(false);
@@ -935,43 +902,28 @@ export function SpaceChat({
     setPostingPrompts({});
   }, [spaceId, setThreadMessage]);
 
-  // The space list is what the server confirmed when it was fetched; going to another space reads it, not reloads it.
-  useEffect(() => {
-    for (const s of spaces) {
-      if (held.current.has(s.id)) continue; // saved, or saving, since the queue was last idle: the list may be older
-      confirmed.current.set(s.id, { level: s.notification_level === 'mentions' || s.notification_level === 'nothing' ? s.notification_level : 'all', muted: !!s.is_muted });
-    }
-  }, [spaces]);
+  // Number header and panel reads together at the start. A late answer
+  // cannot replace a newer count, and a failed read leaves a good one intact.
+  const memberReads = useRef({ started: 0, shown: 0 });
+  const beginMemberCountRead = useCallback(() => {
+    const reads = memberReads.current;
+    const mine = ++reads.started;
+    return (count: number) => {
+      if (activeSpaceIdRef.current !== spaceId || mine <= reads.shown) return;
+      reads.shown = mine;
+      setMemberCount({ spaceId, count });
+    };
+  }, [spaceId]);
 
-  // Sync mute status from spaces list. A new list for the space on screen leaves the picker alone while a choice made
-  // here is still saving; the save shows its result when it settles.
-  const syncedSpace = useRef<string | null>(null);
-  useEffect(() => {
-    if (syncedSpace.current === spaceId && saving.current.has(spaceId)) return;
-    syncedSpace.current = spaceId;
-    const saved = confirmed.current.get(spaceId);
-    const level: NotifyLevel = !saved ? 'all' : saved.muted ? 'nothing' : saved.level;
-    setNotifyLevel(level);
-    setIsMuted(level === 'nothing');
-  }, [spaceId, spaces]);
-
-  // Fetch member count for header; again when someone joins this space from Browse spaces, and when the members
-  // panel adds or removes someone (rereadMemberCount). Every read is numbered: an answer shows only if no later read
-  // has shown yet, so an older answer never replaces a newer one and a failed read never discards a good one.
   const rereadMemberCount = useRef<() => void>(() => {});
   useEffect(() => {
     let cancelled = false;
-    let reads = 0;
-    let shown = 0;
     const read = () => {
-      const mine = ++reads;
+      const showCount = beginMemberCountRead();
       void api.get(`/api/spaces/${spaceId}/members`).then(async (res) => {
         if (!res.ok) return;
         const data = await res.json();
-        if (!cancelled && mine > shown && activeSpaceIdRef.current === spaceId) {
-          shown = mine;
-          setMemberCount({ spaceId, count: Array.isArray(data) ? data.length : 0 });
-        }
+        if (!cancelled) showCount(Array.isArray(data) ? data.length : 0);
       }).catch(() => {});
     };
     read();
@@ -983,7 +935,7 @@ export function SpaceChat({
       stopJoined();
       if (rereadMemberCount.current === read) rereadMemberCount.current = () => {};
     };
-  }, [spaceId]);
+  }, [spaceId, beginMemberCountRead]);
 
   // Fetch pin count for header
   useEffect(() => {
@@ -1132,7 +1084,7 @@ export function SpaceChat({
     setLoadingEarlier(false);
     setCatchUpError(false);
     historyReadsRef.current.dispose();
-    const reads = new ConversationReads<MessageEvent<Message>>();
+    const reads = new ConversationReads<MessageEvent<Message>>(positionInitialHistory);
     historyReadsRef.current = reads;
     replacingCountRef.current = 0;
     setReplacingBusy(false);
@@ -1160,6 +1112,9 @@ export function SpaceChat({
         : previous);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
+      reads.finishInitialLoad(ticket);
+    }
+    function positionInitialHistory() {
       if (highlightMessageId) {
         // Scroll to the highlighted message after render
         setTimeout(() => {
@@ -1209,6 +1164,7 @@ export function SpaceChat({
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
+      reads.finishInitialLoad(ticket);
     } catch {
       if (visit.isCurrent() && reads.isLatest(ticket)) setHistoryStatus('error');
     } finally {
@@ -1223,7 +1179,7 @@ export function SpaceChat({
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
-    const unsubscribeFromSpace = subscribeToSpace(socket, spaceId);
+    const unsubscribeFromSpace = subscribeToSpace(socket, spaceId, user?.id);
 
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
     const onNew = createChatMessageNewHandler<Message>({
@@ -1270,6 +1226,7 @@ export function SpaceChat({
       live({ type: 'edited', id: msg.id, content: msg.content, edited_at: msg.edited_at, metadata: msg.metadata });
     };
     const onDeleted = (data: { id: string }) => {
+      deletedLive.current.add(data.id);
       live({ type: 'deleted', id: data.id });
     };
     const onTypingStart = (data: { user_id: string; user_name: string; space_id: string }) => {
@@ -1345,6 +1302,7 @@ export function SpaceChat({
           : read.nextCursor);
         setHistoryStatus('ready');
         setCatchUpError(false);
+        reads.finishInitialLoad(ticket);
         return 'ok';
       } catch {
         reads.settle(ticket);
@@ -1362,7 +1320,7 @@ export function SpaceChat({
     // The socket may have been down before this space opened, so the watcher
     // starts from its real connection state and remembers drops across
     // effect re-runs.
-    const catchUpWatch = watchCatchUp(socket, `space:${spaceId}`, catchUp);
+    const catchUpWatch = watchCatchUp(socket, `space:${spaceId}`, catchUp, () => spaceJoined(spaceId));
     catchUpRetryRef.current = catchUpWatch.retry;
 
     return () => {
@@ -1493,22 +1451,40 @@ export function SpaceChat({
 
   const handleEdit = async (id: string) => {
     if (!editContent.trim()) return;
-    await api.patch(`/api/messages/${id}`, { content: editContent });
+    const attempt = ++editAttempt.current;
+    setEditError(null);
+    const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content: editContent }));
+    if (attempt !== editAttempt.current) {
+      if (!done && attempt === replacedAttempt.current) setCmdToast('Your edit to the earlier message was not saved.');
+      return;
+    }
+    // Not saved: the box stays open with the text, and says why.
+    if (!done) { setEditError(said ?? 'Your edit was not saved. Try again.'); return; }
     setEditingId(null);
     setMoreMenuId(null);
   };
 
+  // Messages the server has said are deleted. A delete whose answer was lost on
+  // the way can still have worked, and then the message is not brought back.
+  const deletedLive = useRef(new Set<string>());
   const handleDelete = async (id: string) => {
     setMessages((prev) => prev.map((message) => (
       message.id === id ? { ...message, is_deleted: true } : message
     )));
-    await api.delete(`/api/messages/${id}`);
     setMoreMenuId(null);
+    // 404: the message is already gone.
+    const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
+    if (done || deletedLive.current.has(id)) return;
+    setMessages((prev) => prev.map((message) => (
+      message.id === id ? { ...message, is_deleted: false } : message
+    )));
+    setCmdToast("Couldn't delete the message. Try again.");
   };
 
   const handleReaction = async (msgId: string, emoji: string) => {
-    await api.post(`/api/messages/${msgId}/reactions`, { emoji });
     setEmojiPickerMsgId(null);
+    const { done } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
+    if (!done) setCmdToast("Couldn't add your reaction. Try again.");
   };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
@@ -1516,9 +1492,10 @@ export function SpaceChat({
     if (!msg) return;
     const reaction = msg.reactions?.find((r) => r.emoji === emoji);
     if (reaction && user && reaction.users.includes(user.id)) {
-      await api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`);
+      const { done } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
+      if (!done) setCmdToast("Couldn't remove your reaction. Try again.");
     } else {
-      await api.post(`/api/messages/${msgId}/reactions`, { emoji });
+      await handleReaction(msgId, emoji);
     }
   };
 
@@ -1547,6 +1524,8 @@ export function SpaceChat({
 
   const typingText = Array.from(typingUsers.values());
   const isDm = spaceType === 'dm' || spaceType === 'group_dm';
+  const broadcasts = supportsChatBroadcasts(spaceType);
+  const canRename = !isDm && spaces.some(s => s.id === spaceId && s.can_rename);
   const displayName = isDm
     ? (() => {
         const others = spaceName.split(',').map((n) => n.trim()).filter((n) => n !== user?.name);
@@ -1571,8 +1550,8 @@ export function SpaceChat({
           <SpaceChatHeader
             isDm={isDm}
             name={displayName}
-            onStartRename={isDm ? undefined : () => { setRenamingSpace(true); setRenameValue(displayName); }}
-            renameInput={renamingSpace ? (
+            onStartRename={canRename ? () => { setRenamingSpace(true); setRenameValue(displayName); } : undefined}
+            renameInput={canRename && renamingSpace ? (
               <input
                 autoFocus
                 aria-label="Channel name"
@@ -1581,10 +1560,13 @@ export function SpaceChat({
                 onKeyDown={async (e) => {
                   if (e.key === 'Enter' && renameValue.trim()) {
                     e.preventDefault();
-                    try {
-                      const res = await api.patch(`/api/spaces/${spaceId}`, { name: renameValue.trim() });
-                      if (res.ok) setRenamingSpace(false);
-                    } catch {}
+                    const res = await api.patch(`/api/spaces/${spaceId}`, { name: renameValue.trim() }).catch(() => null);
+                    if (res?.ok) {
+                      if (activeSpaceIdRef.current === spaceId) setRenamingSpace(false);
+                      refreshSpaces();
+                    } else if (activeSpaceIdRef.current === spaceId) {
+                      setCmdToast("Couldn't rename this channel. Try again.");
+                    }
                   }
                   if (e.key === 'Escape') { setRenamingSpace(false); setRenameValue(displayName); }
                 }}
@@ -1596,19 +1578,17 @@ export function SpaceChat({
             topic={spaceTopic}
             spaceDescription={spaceDescription}
             activeTab={activeTab}
-            onTab={setActiveTab}
+            onTab={(tab) => {
+              // Docs hides the composer. Unmount the recorder so it discards the clip.
+              if (tab === 'docs') setClipRecording(false);
+              setActiveTab(tab);
+            }}
             pinCount={pinCount}
             memberCount={memberCount?.spaceId === spaceId ? memberCount.count : null}
             onMembers={() => setShowMembers(true)}
             notifyLevel={notifyLevel}
             onNotifyLevel={(level) => {
-              setNotifyLevel(level);
-              setIsMuted(level === 'nothing');
-              const space = spaceId;
-              // "nothing" mutes the channel (is_muted), as PATCH /mute does. What the picker shows once the save
-              // settles is queueLevelSave's: the saved level, or the one before if it could not be saved.
-              void queueLevelSave(space, () => api.patch(`/api/spaces/${space}/notification-level`, { level }),
-                () => { confirmed.current.set(space, { level, muted: level === 'nothing' }); })
+              void levels.save(spaceId, currentSpace, { level }, refreshSpaces)
                 .then((response) => { if (!response.ok) throw new Error('not saved'); })
                 .catch(() => { setCmdToast(`Couldn't change alerts for ${displayName}. Try again.`); });
             }}
@@ -1675,6 +1655,7 @@ export function SpaceChat({
             spaceName={spaceName}
             spaceType={spaceType}
             onClose={() => setShowMembers(false)}
+            beginMemberCountRead={beginMemberCountRead}
             onMembersChanged={() => rereadMemberCount.current()}
           />
         )}
@@ -1805,7 +1786,7 @@ export function SpaceChat({
                         background: 'var(--surface)',
                       }}
                     >
-                      {renderContent(displayContentForMessage(msg))}
+                      {renderContent(displayContentForMessage(msg), broadcasts)}
                     </span>
                   </div>
                 )}
@@ -1879,19 +1860,7 @@ export function SpaceChat({
                         className="p-1.5 rounded-full"
                         style={{ color: msg.is_pinned ? 'var(--primary)' : 'var(--outline)' }}
                         title={msg.is_pinned ? 'Unpin' : 'Pin'}
-                        onClick={async () => {
-                          if (msg.is_pinned) {
-                            const res = await api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`);
-                            if (res.ok) {
-                              setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: false } : m));
-                            }
-                          } else {
-                            const res = await api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id });
-                            if (res.ok || res.status === 409) {
-                              setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: true } : m));
-                            }
-                          }
-                        }}
+                        onClick={() => void togglePinForMessage(msg)}
                       >
                         <Pin size={16} strokeWidth={1.5} />
                       </button>
@@ -2092,16 +2061,7 @@ export function SpaceChat({
                       <button
                         className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
                         style={{ color: msg.is_pinned ? 'var(--primary)' : 'var(--on-surface-variant)' }}
-                        onClick={async () => {
-                          if (msg.is_pinned) {
-                            const res = await api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`);
-                            if (res.ok) setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: false } : m));
-                          } else {
-                            const res = await api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id });
-                            if (res.ok || res.status === 409) setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: true } : m));
-                          }
-                          setMoreMenuId(null);
-                        }}
+                        onClick={() => { void togglePinForMessage(msg); setMoreMenuId(null); }}
                       >
                         <Pin size={13} strokeWidth={1.5} /> {msg.is_pinned ? 'Unpin' : 'Pin'}
                       </button>
@@ -2143,7 +2103,7 @@ export function SpaceChat({
                         {msg.is_deleted ? (
                           <p className="text-[13px] italic" style={{ color: 'var(--muted)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
-                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} />
+                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
                         ) : (
                           <>
                             {(() => {
@@ -2164,11 +2124,11 @@ export function SpaceChat({
                               return (
                                 <>
                                   <div className="text-[13px] whitespace-pre-wrap break-words" style={{ color: 'var(--foreground)', lineHeight: '20px' }}>
-                                    {renderContent(displayContentForMessage(msg))}
+                                    {renderContent(displayContentForMessage(msg), broadcasts)}
                                     <WorkIntentReceiptChips intents={messageWorkIntents} inline className="ml-1 align-middle" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
-                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
+                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                                   ))}
@@ -2325,7 +2285,7 @@ export function SpaceChat({
                         {msg.is_deleted ? (
                           <p className="text-[13px] italic mt-0.5" style={{ color: 'var(--muted)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
-                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} />
+                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
                         ) : (
                           <>
                             {(() => {
@@ -2346,10 +2306,10 @@ export function SpaceChat({
                               return (
                                 <>
                                   <div className="text-[13px] whitespace-pre-wrap break-words mt-0.5" style={{ color: 'var(--foreground)', lineHeight: '20px' }}>
-                                    {renderContent(displayContentForMessage(msg))}
+                                    {renderContent(displayContentForMessage(msg), broadcasts)}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
-                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
+                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                                   ))}
@@ -2531,7 +2491,7 @@ export function SpaceChat({
             });
           }}
           spaceId={spaceId}
-          directMessage={isDm}
+          broadcasts={broadcasts}
           mentionReach={{ kind: 'space', id: spaceId, label: isDm ? null : spaceName }}
           onSlashCommand={async (command, args) => {
             switch (command) {
@@ -2580,23 +2540,14 @@ export function SpaceChat({
               }
 
               case 'mute': {
-                // In the picker's queue, so a level save still in flight cannot land after it (#769).
-                // The picker follows once the queue for this space settles (queueLevelSave).
-                const space = spaceId;
-                const response = await queueLevelSave(space, () => api.patch(`/api/spaces/${space}/mute`, { muted: true }),
-                  () => { confirmed.current.set(space, { level: confirmed.current.get(space)?.level ?? 'all', muted: true }); });
+                const response = await levels.save(spaceId, currentSpace, { muted: true }, refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
                 setCmdToast(`#${spaceName} muted`);
                 break;
               }
 
               case 'unmute': {
-                const space = spaceId;
-                const response = await queueLevelSave(space, () => api.patch(`/api/spaces/${space}/mute`, { muted: false }), () => {
-                  // As the server does: unmuting keeps Mentions only, and a muted level goes back to all.
-                  const level = confirmed.current.get(space)?.level;
-                  confirmed.current.set(space, { level: !level || level === 'nothing' ? 'all' : level, muted: false });
-                });
+                const response = await levels.save(spaceId, currentSpace, { muted: false }, refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
                 setCmdToast(`#${spaceName} unmuted`);
                 break;
@@ -2983,10 +2934,10 @@ function EditedIndicator({ messageId }: { messageId: string }) {
 /** File attachments below a message */
 function MessageFiles({
   files,
-  onImageClick,
+  setLightboxSrc,
 }: {
   files?: FileAttachment[];
-  onImageClick: (src: string) => void;
+  setLightboxSrc: React.Dispatch<React.SetStateAction<string | null>>;
 }) {
   if (!files || files.length === 0) return null;
   const uniqueFiles = Array.from(files.reduce((byId, file) => {
@@ -3001,7 +2952,8 @@ function MessageFiles({
           <ProtectedImage
             key={file.id}
             file={file}
-            onOpen={onImageClick}
+            onOpen={setLightboxSrc}
+            onRevoke={(src) => setLightboxSrc((open) => (open === src ? null : open))}
             buttonClassName="rounded-lg overflow-hidden"
             className="max-w-full md:max-w-[400px] max-h-[300px] object-cover"
           />
@@ -3110,12 +3062,14 @@ function MobileMessageAction({
 }
 
 /** Inline card shown when the agent suggests creating a task from a message */
-function EditBox({ content, onChange, onSave, onCancel }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void }) {
+function EditBox({ content, onChange, onSave, onCancel, error }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void; error?: string | null }) {
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
       StarterKit.configure({ heading: false, link: false }),
       Link.configure({ openOnClick: false }),
+      // A tag stays a tag when its message is edited. Only that: the box offers no list of people.
+      NativeMention.extend({ addProseMirrorPlugins: () => [] }),
     ],
     content,
     onUpdate: ({ editor: e }) => onChange(e.getHTML()),
@@ -3144,6 +3098,7 @@ function EditBox({ content, onChange, onSave, onCancel }: { content: string; onC
         <button type="button" onClick={onSave} aria-label="Save message" className="p-1" style={{ color: 'var(--success)' }}><Check size={15} /></button>
         <button type="button" onClick={onCancel} aria-label="Cancel editing" className="p-1" style={{ color: 'var(--danger)' }}><X size={15} /></button>
       </div>
+      {error && <div role="alert" className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
       <div className="text-[10px] mt-0.5" style={{ color: 'var(--muted)' }}>Escape to cancel &middot; Enter to save</div>
     </div>
   );

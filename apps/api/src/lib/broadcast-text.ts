@@ -588,6 +588,23 @@ class LegacyTokens {
   }
 }
 
+const SPAN_TAG = /<span(?![A-Za-z0-9:-])/gi;
+
+/** The mention ids in the text's chips, wherever they stand, whatever the other attributes hold. */
+export function mentionChipIds(text: string): string[] {
+  const ids: string[] = [];
+  SPAN_TAG.lastIndex = 0;
+  for (let found; (found = SPAN_TAG.exec(text));) {
+    const tag = readTag(text, found.index);
+    // An unfinished tag runs to the end: nothing after it is a tag of its own.
+    if (!tag?.complete) break;
+    SPAN_TAG.lastIndex = tag.end;
+    const id = chipId(tag.attributes);
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
 const isSpace = (char: string | undefined) => char === ' ' || char === '\t' || char === '\n' || char === '\f' || char === '\r';
 const ATTRIBUTE_NAME_END = /[\s"'>/=]/;
 const UNQUOTED_VALUE_END = /[\s"'=<>`]/;

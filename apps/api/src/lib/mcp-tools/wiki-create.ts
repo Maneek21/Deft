@@ -1,5 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db.js';
+import { saveAgentMentions } from '../native-mentions.js';
 import { lockCaptureEvidence } from '../capture-evidence.js';
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
 import {
@@ -289,7 +290,7 @@ export async function executeWikiCreate(
 
     // Access checks and the insert share one transaction. Lock order: the
     // spaces and memberships that grant access (FOR SHARE), then the new rows.
-    const { page, sourceSpaceId } = await db.transaction(async (tx) => {
+    const { page, sourceSpaceId, notices } = await db.transaction(async (tx) => {
       const canAccessSpace = (spaceId: string) =>
         employeeCanAccessSpace(ctx.employee_id, ctx.org_id, spaceId, { executor: tx, lock: true });
       // An approved proposal gets one refusal for every reason it cannot be created.
@@ -402,7 +403,10 @@ export async function executeWikiCreate(
         WHERE id = ${insertedPage.id}
       `);
 
-      return { page: insertedPage, sourceSpaceId };
+      const notices = await saveAgentMentions(tx, ctx.org_id, ctx.employee_id, [{
+        kind: 'wiki_page', id: insertedPage.id, previous: null, content: insertedPage.content,
+      }]);
+      return { page: insertedPage, sourceSpaceId, notices };
     });
 
     try {
@@ -447,6 +451,7 @@ export async function executeWikiCreate(
     invalidatePlatformContextCacheFor(ctx.employee_id);
 
     const resultPayload = {
+      ...notices,
       page_id: page.id,
       slug: page.slug,
       title: page.title,
@@ -802,7 +807,7 @@ export async function executeWikiUpdate(
       return wikiTargetUnavailableResult();
     }
 
-    const { page, changedFields } = await db.transaction(async (tx) => {
+    const { page, changedFields, notices } = await db.transaction(async (tx) => {
       const existingPage = await findWikiUpdateTarget(tx, ctx.org_id, frozen ?? args, true);
       // A capture action changes only a page its source message author can see.
       if (!existingPage || !(await employeeCanWriteWikiPage(tx, existingPage, ctx, shadowUserId, true))
@@ -862,10 +867,17 @@ export async function executeWikiUpdate(
           changedFields.push('scope');
         }
       }
-      if (patch.space_id !== undefined) {
-        const spaceId = patch.space_id || null;
-        if (spaceId && !(await canAccessSpace(spaceId))) {
-          refuse(`wiki_update: space ${spaceId} is not accessible to this employee`);
+      if (patch.scope !== undefined || patch.space_id !== undefined) {
+        if (patch.space_id && !(await canAccessSpace(patch.space_id))) {
+          refuse(`wiki_update: space ${patch.space_id} is not accessible to this employee`);
+        }
+        // Only a space page is in a room: a page made private or opened to the
+        // workspace leaves its room (origin_space_id keeps where it came from).
+        const scope = patch.scope ?? existingPage.scope;
+        const requested = patch.space_id !== undefined ? patch.space_id || null : existingPage.space_id ?? null;
+        const spaceId = scope === 'space' ? requested : null;
+        if (scope !== 'org' && !spaceId && !existingPage.user_id && !existingPage.agent_employee_id) {
+          refuse('wiki_update: this page has no author, so nobody could open it outside its room; keep it in a room or give it scope org');
         }
         if (spaceId !== (existingPage.space_id ?? null)) {
           update.space_id = spaceId;
@@ -1009,7 +1021,10 @@ export async function executeWikiUpdate(
         WHERE id = ${updatedPage.id}
       `);
 
-      return { page: updatedPage, changedFields };
+      const notices = await saveAgentMentions(tx, ctx.org_id, ctx.employee_id, [{
+        kind: 'wiki_page', id: updatedPage.id, previous: existingPage.content, content: updatedPage.content,
+      }]);
+      return { page: updatedPage, changedFields, notices };
     });
 
     try {
@@ -1024,6 +1039,7 @@ export async function executeWikiUpdate(
     invalidatePlatformContextCacheFor(ctx.employee_id);
 
     const resultPayload = {
+      ...notices,
       page_id: page.id,
       slug: page.slug,
       title: page.title,

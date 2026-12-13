@@ -6,6 +6,10 @@ import pg from 'pg';
 import { orgRoutes } from '../src/routes/org.js';
 import { closeDb } from '../src/lib/db.js';
 import { resolveReasonProvider } from '../src/lib/org-ai-config.js';
+import { aiKeyCheckDeps } from '../src/lib/ai-key-check.js';
+
+// Saving a key asks its provider first; here a stand-in accepts every key.
+aiKeyCheckDeps.fetch = async () => new Response('{}');
 
 const databaseUrl = process.env.DEFT_TEST_DATABASE_URL;
 const canRun = Boolean(databaseUrl && /(?:test|ci|acceptance)/i.test(new URL(databaseUrl).pathname));

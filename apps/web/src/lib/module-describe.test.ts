@@ -35,6 +35,23 @@ test('describes the hiring pipeline in plain sentences', () => {
   assert.ok(roles!.fields.includes('Openings: a number, starts as 1'));
 });
 
+test('an update counts only new record types and still shows existing ones', () => {
+  const review = renderToStaticMarkup(createElement(ManifestSummary, {
+    manifest: hiring,
+    installedCollectionKeys: [hiring.collections[1]!.key],
+  }));
+  assert.ok(review.includes('This update adds 1 record type (Candidates) and keeps 1 existing record type (Roles).'));
+  assert.match(review, /aria-label="Record types in Hiring pipeline"/);
+  assert.match(review, /Roles: 6 fields and 4 views\./);
+  assert.match(review, /Each Candidate links to one Role/);
+  assert.doesNotMatch(review, /Let Defty read these records\?/);
+});
+
+test('an update with all record types already installed reports no additions', () => {
+  const keys = hiring.collections.map(({ key }) => key);
+  assert.equal(describeModuleManifest(hiring, keys).summary, 'This update adds no new record types.');
+});
+
 test('describes bundled Contacts, including links, sums and long option lists', () => {
   const description = describeModuleManifest(contacts);
   assert.equal(description.summary, 'Contacts adds 5 record types: Contacts, Companies, Deals, Activities and Outreach.');

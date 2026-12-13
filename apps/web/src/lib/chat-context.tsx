@@ -2,12 +2,14 @@
 
 import { createContext, useContext } from 'react';
 import type { ActiveHuddleInfo, HuddleClientError } from './huddle-types';
+import type { NotificationLevels } from './notification-levels';
 import type { LostSpaceLedger } from './space-access';
 
 type Space = {
   id: string;
   name: string;
   type: string;
+  can_rename?: boolean;
   description: string | null;
   topic: string | null;
   is_default: boolean;
@@ -43,6 +45,7 @@ type OrgMember = {
 
 type ChatContextType = {
   spaces: Space[];
+  notificationLevels?: NotificationLevels;
   activeSpaceId: string | null;
   /** Navigates to the space — updates state AND pushes/replaces the URL. */
   setActiveSpaceId: (id: string) => void;

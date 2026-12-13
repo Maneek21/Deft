@@ -4,6 +4,7 @@ import { useEffect,useRef,useState } from 'react';
 import { useRouter,useSearchParams } from 'next/navigation';
 import { SpaceChat } from '@/components/space-chat';
 import { ThreadPanel } from '@/components/thread-panel';
+import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 import { PublicSpacePreview } from '@/components/public-space-preview';
 import { chatViewFor } from '@/lib/public-spaces';
 import { NO_ROOM_ACCESS_MESSAGE, showsNoAccessNotice } from '@/lib/space-access';
@@ -208,6 +209,7 @@ export default function ChatPage() {
           spaceId={effectiveSpaceId}
           spaceName={activeSpace.name}
           isDm={activeSpace.type === 'dm' || activeSpace.type === 'group_dm'}
+          broadcasts={supportsChatBroadcasts(activeSpace.type)}
           onClose={() => setThreadMessage(null)}
         />
       )}

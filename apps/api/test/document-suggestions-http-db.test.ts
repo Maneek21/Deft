@@ -12,10 +12,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
+import { agentActions } from '@deft/db/schema';
+import { eq } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { ensureBlockIds, jsonToText, yDocToJson } from '@deft/doc-schema';
 import { readCurrentDocument } from '../src/collab/server.js';
 import { _setReviewerRecheckHookForTest, viewerReviewAuthority } from '../src/lib/agent-approval-resolver.js';
+import { syncApprovalToAttention, transitionAttentionItem } from '../src/lib/attention.js';
 import { maintainAttentionSystem } from '../src/lib/attention-maintenance.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { applyOpsToJson, type DocumentEditOp } from '../src/lib/document-edit.js';
@@ -360,6 +363,47 @@ test('only the asker may apply or reject; anyone else gets 403 NOT_REQUESTER', {
   assert.equal((await action(s.actionId)).approval_status, 'pending');
   assert.deepEqual(await blocks(d.id), before);
 });
+
+for (const mode of ['all', 'some'] as const) {
+  test(`directly applying ${mode} blocks resolves the same seen Inbox approval before maintenance`, { skip: !url && SKIP }, async () => {
+    const { orgId, people: { member: userId }, client } = fx!;
+    const d = await threeBlocks();
+    const s = await suggest(d);
+    const [pending] = await db.select().from(agentActions).where(eq(agentActions.id, s.actionId)).limit(1);
+    assert.ok(pending);
+    const items = await syncApprovalToAttention(pending, { deliver: false });
+    const item = items.find((candidate) => candidate?.user_id === userId);
+    assert.ok(item);
+    assert.equal(item.state, 'open_unseen');
+    await transitionAttentionItem({ orgId, userId, itemId: item.id, state: 'open_seen', actorUserId: userId });
+
+    const readItem = async () => {
+      const { rows } = await client.query(
+        `SELECT state, seen_at::text AS seen, resolved_at, resolution FROM attention_items
+         WHERE id = $1 AND org_id = $2 AND user_id = $3 AND source_type = 'agent_action' AND source_id = $4`,
+        [item.id, orgId, userId, s.actionId],
+      );
+      assert.equal(rows.length, 1);
+      return rows[0];
+    };
+    const beforeApply = await readItem();
+    assert.equal(beforeApply.state, 'open_seen');
+    assert.ok(beforeApply.seen);
+    assert.equal(beforeApply.resolved_at, null);
+
+    const applied = await call(userId, 'POST', applyPath(d, s), {
+      block_ids: mode === 'all' ? 'all' : [d.a], revision: await revision(d.id),
+    });
+    assert.equal(applied.status, 200);
+    assert.equal(applied.body.status, mode === 'all' ? 'accepted' : 'partially_accepted');
+    // Read immediately after the response, without refreshing the Inbox or running a sweep.
+    const afterApply = await readItem();
+    assert.equal(afterApply.state, 'resolved');
+    assert.equal(afterApply.resolution, 'approved');
+    assert.ok(afterApply.resolved_at);
+    assert.equal(afterApply.seen, beforeApply.seen);
+  });
+}
 
 test('applying some blocks applies only those, marks the suggestion partially accepted and the action approved', { skip: !url && SKIP }, async () => {
   const d = await threeBlocks();

@@ -1,8 +1,8 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, isNotNull, isNull, gte, lte, inArray } from 'drizzle-orm';
+import { eq, and, isNotNull, isNull, gte, lte, inArray, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { users, icsSubscriptions, tasks, events, projects, orgMembers } from '@deft/db/schema';
+import { users, icsSubscriptions, meetingBriefs, tasks, events, projects, orgMembers } from '@deft/db/schema';
 import { icsPublishTokens } from '@deft/db/ics-publish-tokens';
 import { generateICS, humanizeIcsError, newPublishToken, parseICS, extractICSCalendarName } from '../lib/ics.js';
 import { syncOne } from '../workers/handlers/ics-sync.js';
@@ -353,10 +353,28 @@ icsRoutes.patch('/subscriptions/:id', guarded('PATCH /subscriptions/:id', async 
 icsRoutes.delete('/subscriptions/:id', guarded('DELETE /subscriptions/:id', async (c) => {
   const user = c.get('user') as { id: string; org_id: string };
   const id = c.req.param('id') as string;
-  const [removed] = await db
-    .delete(icsSubscriptions)
-    .where(and(eq(icsSubscriptions.id, id), eq(icsSubscriptions.user_id, user.id), eq(icsSubscriptions.org_id, user.org_id)))
-    .returning({ id: icsSubscriptions.id });
+  const removed = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .delete(icsSubscriptions)
+      .where(and(eq(icsSubscriptions.id, id), eq(icsSubscriptions.user_id, user.id), eq(icsSubscriptions.org_id, user.org_id)))
+      .returning({ id: icsSubscriptions.id });
+    if (!row) return null;
+    // Its events go with it, and Defty's meeting briefs for them. What a person
+    // made stays: their own events, and the documents of their meeting notes
+    // (only the link to the removed event goes). A sync in progress finishes
+    // first or finds the subscription gone (syncOne).
+    const imported = and(
+      eq(events.org_id, user.org_id),
+      eq(events.user_id, user.id),
+      eq(events.source, 'ics'),
+      sql`starts_with(${events.external_id}, ${`${id}:`})`,
+    );
+    // Held first, so a brief that is being saved for one is seen and removed.
+    await tx.select({ id: events.id }).from(events).where(imported).for('update');
+    await tx.delete(meetingBriefs).where(inArray(meetingBriefs.event_id, tx.select({ id: events.id }).from(events).where(imported)));
+    await tx.delete(events).where(imported);
+    return row;
+  });
   if (!removed) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   return c.json({ ok: true });
 }));

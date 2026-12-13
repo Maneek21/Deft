@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { CalEvent, DayBucket, buildWeekDates, toDateKey, HOURS, ITEM_COLORS, formatHourLabel, getEventSourceColor } from '@/lib/calendar';
+import { CalEvent, DayBucket, buildWeekDates, toDateKey, HOURS, ITEM_COLORS, formatHourLabel, getEventSourceColor, isAllDayEvent } from '@/lib/calendar';
 import { dateKeyInUserTimezone, timePartsInUserTimezone } from '@/lib/time';
 
 const ROW_HEIGHT = 60;
@@ -39,7 +39,7 @@ export function WeekView({
     if (bucket) {
       for (const e of bucket.events) {
         const eventColor = getEventSourceColor(e.source);
-        if (e.metadata?.allDay) {
+        if (isAllDayEvent(e)) {
           allDay.push({ id: e.id, title: e.title, type: 'event', color: eventColor });
         } else if (e.metadata?.start) {
           const start = new Date(e.metadata.start);

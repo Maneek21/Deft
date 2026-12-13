@@ -71,6 +71,30 @@ test('R2-4: a failed catch-up keeps the flag until one succeeds', async () => {
   watch.dispose();
 });
 
+test('an older success cannot clear a newer failed request to catch up', async () => {
+  const { socket } = socketHarness(true);
+  const key = 'thread:overlapping-retry';
+  let finish!: (result: CatchUpResult) => void;
+  const first = new Promise<CatchUpResult>((resolve) => { finish = resolve; });
+  let calls = 0;
+  const watch = watchCatchUp(socket, key, async () => ++calls === 1 ? first : 'failed');
+  const older = watch.retry();
+  assert.equal(await watch.retry(), 'failed');
+  finish('ok');
+  assert.equal(await older, 'ok');
+  watch.dispose();
+
+  let reads = 0;
+  const reopened = watchCatchUp(socket, key, async () => { reads++; return 'ok'; });
+  await flush();
+  reopened.dispose();
+  assert.equal(reads, 1, 'reopening must recover the missed history');
+  const settled = watchCatchUp(socket, key, async () => { reads++; return 'ok'; });
+  await flush();
+  settled.dispose();
+  assert.equal(reads, 1, 'a successful recovery clears the request');
+});
+
 test('R3-a: the set of conversations waiting to catch up is bounded', () => {
   const { socket } = socketHarness(false);
   const watches = Array.from({ length: 80 }, (_, i) => watchCatchUp(socket, `space:bounded-${i}`, async () => 'ok'));

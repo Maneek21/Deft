@@ -29,6 +29,7 @@ import {
   isCanonicalDeftyEmployee,
   DEFTY_SYSTEM_RUNTIME_KIND,
 } from './defty-identity.js';
+import { threadRootId } from './thread-root.js';
 import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
 import { consumeAgentDailyActionBudget } from './agent-tool-policy.js';
 
@@ -114,7 +115,7 @@ export function employeeChatPostToolError(refusal: EmployeeChatPostRefusal): str
 export async function checkEmployeeChatPost(opts: {
   orgId: string;
   employeeId: string;
-  /** Thread root the post replies to, if any (storm detector). */
+  /** The message the post replies to, if any: its whole thread counts (storm detector). */
   parentId: string | null | undefined;
   /** 'queue': the path has an approval queue (MCP). 'refuse': it has none. */
   onUnhealthy: 'queue' | 'refuse';
@@ -125,7 +126,7 @@ export async function checkEmployeeChatPost(opts: {
   }
 
   if (opts.parentId) {
-    const storm = await checkReplyStorm(poster.userId, opts.parentId);
+    const storm = await checkReplyStorm(poster.userId, await threadRootId(opts.parentId, opts.orgId));
     if (storm.tripped) {
       return { ok: false, code: 'STORM_DETECTED', message: STORM_DETECTED_MESSAGE, status: 409 };
     }

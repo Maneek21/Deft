@@ -25,6 +25,7 @@ import {
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { buySeatsHref, buySeatsHrefForRefusal } from '@/lib/buy-seats';
+import { INVITE_VALIDATION_GUIDANCE, isValidInviteEmail } from '@/lib/bulk-invite';
 import { BulkInvitePanel } from '@/components/bulk-invite-panel';
 import { PersonalDriveNote } from './personal-drive-note';
 
@@ -409,7 +410,7 @@ export default function MembersPage() {
   // (the one asked before the viewer was known) never moves the selection.
   // Its caller still gets the invites that answer listed.
   const directoryRequest = useRef(0);
-  const fetchDirectory = async (preferredId?: string | null): Promise<InviteRow[]> => {
+  const fetchDirectory = async (removedId?: string): Promise<InviteRow[]> => {
     const request = ++directoryRequest.current;
     const latest = () => request === directoryRequest.current;
     setLoading(true);
@@ -423,10 +424,10 @@ export default function MembersPage() {
           setMembers(data.members);
           setInvites(data.invites);
           setSummary(data.summary);
-          const nextId = preferredId && data.members.some((m) => m.id === preferredId)
-            ? preferredId
-            : data.members[0]?.id ?? null;
-          setSelectedId(nextId);
+          // A pending action may have started before the viewer picked someone else.
+          setSelectedId((current) => current && current !== removedId && data.members.some((m) => m.id === current)
+            ? current
+            : data.members[0]?.id ?? null);
         }
       }
     } finally {
@@ -448,7 +449,10 @@ export default function MembersPage() {
   // Likewise only the latest detail request writes, so a slow answer for a
   // member someone has moved on from never replaces the one they picked.
   const detailRequest = useRef(0);
+  const detailMemberId = useRef<string | null>(null);
   const fetchDetail = async (id: string | null) => {
+    // A late action must not start a newer request for the previous member.
+    if (id !== detailMemberId.current) return;
     const request = ++detailRequest.current;
     if (!id) {
       setDetail(null);
@@ -464,9 +468,11 @@ export default function MembersPage() {
     setDetailLoading(false);
   };
 
-  // Learning the viewer is an admin reloads the list; keep whoever they already picked.
-  useEffect(() => { fetchDirectory(selectedId); }, [isAdmin]);
-  useEffect(() => { fetchDetail(selectedId); }, [selectedId]);
+  useEffect(() => { fetchDirectory(); }, [isAdmin]);
+  useEffect(() => {
+    detailMemberId.current = selectedId;
+    fetchDetail(selectedId);
+  }, [selectedId]);
 
   const filteredMembers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -504,8 +510,7 @@ export default function MembersPage() {
     : 0;
   // The person's personal drive (spec 5.2): when it holds documents the
   // remover chooses to hand it to the replacement or freeze it until the
-  // owner hands it on. The replacement picker shows for open work or for that
-  // drive, and a replacement is sent only for one of them.
+  // owner hands it on.
   const offboardingHasDrive = offboardingPreview?.personal_drive_with_documents === true;
   // Who can be handed the drive: everyone offered, less those the preview
   // says can't hold it. The picker narrows to them only when the remover
@@ -517,15 +522,22 @@ export default function MembersPage() {
     const cannotHold = new Set(offboardingPreview?.cannot_hold_drive_ids ?? []);
     return offboardingReplacementOptions.filter((member) => !cannotHold.has(member.id));
   }, [offboardingHasDrive, offboardingPreview, offboardingReplacementOptions]);
-  const offboardingPickerOptions = offboardingHasDrive && offboardingDriveChoice === 'hand_over'
+  const offboardingDriveTransfer = offboardingHasDrive && offboardingDriveChoice === 'hand_over';
+  // A channel-only handoff is optional. Never pick a manager by default.
+  const offboardingChannelOnly = offboardingHandoffCount === 0
+    && (!offboardingHasDrive || offboardingDriveChoice === 'freeze')
+    && (offboardingPreview?.counts.spaces ?? 0) > 0;
+  const offboardingPickerOptions = offboardingDriveTransfer
     ? offboardingDriveHolders
-    : offboardingReplacementOptions;
+    : offboardingChannelOnly
+      ? offboardingReplacementOptions.filter(member => member.kind === 'human' && member.role !== 'guest')
+      : offboardingReplacementOptions;
   const offboardingSelected = offboardingPickerOptions.find((member) => member.id === offboardingReplacementId)
-    ?? offboardingPickerOptions[0] ?? null;
+    ?? (offboardingChannelOnly ? null : offboardingPickerOptions[0] ?? null);
   // Who "Hand My drive to" names: the current choice if they can hold it, else the first who can.
   const offboardingDriveHeir = offboardingDriveHolders.find((member) => member.id === offboardingReplacementId)
     ?? offboardingDriveHolders[0] ?? null;
-  const offboardingSendsReplacement = offboardingHandoffCount > 0 || (offboardingHasDrive && offboardingDriveChoice === 'hand_over');
+  const offboardingSendsReplacement = offboardingHandoffCount > 0 || offboardingDriveTransfer || offboardingChannelOnly;
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -536,7 +548,10 @@ export default function MembersPage() {
       const res = await api.post('/api/members/invite', { email: inviteEmail, role: inviteRole });
       const data = await res.json();
       if (!res.ok) {
-        showInviteError(data.error || 'Failed to create invite', buySeatsHrefForRefusal(data));
+        const message = data.code === 'VALIDATION_ERROR' && isValidInviteEmail(inviteEmail)
+          ? INVITE_VALIDATION_GUIDANCE
+          : data.error || 'Failed to create invite';
+        showInviteError(message, buySeatsHrefForRefusal(data));
         return;
       }
       setShareLink({
@@ -547,7 +562,7 @@ export default function MembersPage() {
       setInviteEmail('');
       setInviteRole('member');
       setShowInvite(false);
-      await fetchDirectory(selectedId);
+      await fetchDirectory();
     } catch (err: any) {
       showInviteError(err.message);
     } finally {
@@ -560,7 +575,7 @@ export default function MembersPage() {
     setRoleSeatsHref(null);
     const res = await api.patch(`/api/members/${memberId}`, { role: newRole });
     if (res.ok) {
-      await fetchDirectory(memberId);
+      await fetchDirectory();
       await fetchDetail(memberId);
     } else {
       const data = await res.json().catch(() => ({}));
@@ -573,11 +588,7 @@ export default function MembersPage() {
   const openRemovePreview = async (memberId: string) => {
     setConfirmRemove(memberId);
     setOffboardingPreviewState(null);
-    const defaultReplacement = members.find((member) => (
-      member.id !== memberId &&
-      member.lifecycle_status === 'active'
-    ));
-    setOffboardingReplacementId(defaultReplacement?.id ?? '');
+    setOffboardingReplacementId('');
     setOffboardingDriveChoice(null);
     await loadOffboardingPreview(memberId);
   };
@@ -628,8 +639,8 @@ export default function MembersPage() {
         setOffboardingError(data.error || 'Failed to remove member');
         return;
       }
-      await fetchDirectory(null);
-      setDetail(null);
+      await fetchDirectory(memberId);
+      setDetail((current) => current?.member.id === memberId ? null : current);
       closeRemovePreview();
     } finally {
       setRemovingId(null);
@@ -669,7 +680,7 @@ export default function MembersPage() {
         expiresAt: data.expires_at,
         context: `Fresh invite link for ${invite.email}`,
       });
-      await fetchDirectory(selectedId);
+      await fetchDirectory();
     } catch (err: any) {
       showInviteError(err.message);
     } finally {
@@ -683,9 +694,9 @@ export default function MembersPage() {
     const res = await api.delete(`/api/members/invites/${invite.id}`);
     if (res.ok) {
       setShareLink(null);
-      await fetchDirectory(selectedId);
+      await fetchDirectory();
       if (detail?.pending_invites.some((i) => i.id === invite.id)) {
-        await fetchDetail(selectedId);
+        await fetchDetail(detail.member.id);
       }
     } else {
       const data = await res.json().catch(() => ({}));
@@ -775,7 +786,7 @@ export default function MembersPage() {
             existingActiveEmails={existingActiveEmails}
             seatStatus={seatStatus}
             onRefreshPreflight={refreshBulkPreflight}
-            onRefreshDirectory={() => fetchDirectory(selectedId)}
+            onRefreshDirectory={fetchDirectory}
             onSendingChange={setBulkInviteBusy}
             onClose={() => { if (!bulkInviteBusy) setShowBulkInvite(false); }}
           />
@@ -1150,21 +1161,29 @@ export default function MembersPage() {
                                 <div className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--muted)' }}>
                                   Also revokes {offboardingPreview.counts.active_mcp_tokens} MCP token(s), {offboardingPreview.counts.active_api_keys} API key(s), {offboardingPreview.counts.active_oauth_grants} app grant(s), and {offboardingPreview.counts.secondary_task_assignments} secondary task assignment(s).
                                 </div>
-                                {(offboardingHandoffCount > 0 || offboardingHasDrive) && (
+                                {(offboardingHandoffCount > 0 || offboardingHasDrive || offboardingChannelOnly) && (
                                   <div className="grid gap-2 rounded-md px-2 py-2 text-[11px]" style={{ background: 'rgba(234,179,8,0.12)', color: 'var(--warning)' }}>
                                     {offboardingHandoffCount > 0 && (
                                       <p>
                                         Transfer ownership for {offboardingPreview.counts.primary_open_tasks} open primary task(s), {offboardingPreview.counts.led_projects} led project(s), and {offboardingPreview.counts.led_teams} team lead role(s).
                                       </p>
                                     )}
+                                    {offboardingPreview.counts.spaces > 0 && (
+                                      <p>
+                                        {offboardingChannelOnly && 'Channel handoff is optional. '}
+                                        The replacement can manage this member’s public and private channels only where they already belong. Guests and agents can’t take over. Nobody is added.
+                                      </p>
+                                    )}
                                     <select
                                       data-testid="offboarding-replacement-select"
+                                      aria-label={offboardingChannelOnly ? 'Channel manager' : 'Replacement'}
                                       value={offboardingSelected?.id ?? ''}
                                       onChange={(e) => setOffboardingReplacementId(e.target.value)}
                                       className="h-8 rounded-md px-2 text-[12px] outline-none"
                                       style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
                                       disabled={offboardingPickerOptions.length === 0}
                                     >
+                                      {offboardingChannelOnly && offboardingPickerOptions.length > 0 && <option value="">No channel handoff</option>}
                                       {offboardingPickerOptions.length === 0 ? (
                                         <option value="">No active replacement available</option>
                                       ) : offboardingPickerOptions.map((member) => (
@@ -1195,7 +1214,10 @@ export default function MembersPage() {
                                             name="offboarding-personal-drive"
                                             data-testid="offboarding-drive-freeze"
                                             checked={offboardingDriveChoice === 'freeze'}
-                                            onChange={() => setOffboardingDriveChoice('freeze')}
+                                            onChange={() => {
+                                              setOffboardingDriveChoice('freeze');
+                                              if (offboardingHandoffCount === 0) setOffboardingReplacementId('');
+                                            }}
                                           />
                                           <span>Freeze it</span>
                                         </label>

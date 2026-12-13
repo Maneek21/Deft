@@ -61,7 +61,7 @@ test('lease-busy: an approval returns the busy answer promptly when no advisory 
   const projectName = (await f.client.query('SELECT name FROM projects WHERE id = $1', [f.projectId])).rows[0].name;
   const actionId = await f.insertAction({
     action: 'create_task',
-    params: { title: `lease busy ${randomUUID()}`, project_name: projectName },
+    params: { title: `lease busy ${randomUUID()}`, project_name: projectName, resolved_project_id: f.projectId },
     status: 'pending',
     executed: false,
   });

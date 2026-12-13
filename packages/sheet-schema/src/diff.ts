@@ -3,6 +3,7 @@ import { evaluateSheet } from './formula/evaluator.js';
 import { canonicalToA1 } from './formula/refs.js';
 import { formatA1Ref, parseCellKey } from './ids.js';
 import { SHEET_LIMITS } from './limits.js';
+import { isFormulaRaw } from './types.js';
 import type {
   CellRawValue,
   ColumnMeta,
@@ -125,6 +126,9 @@ export function diffSheetSnapshots(
   const addedRows = to.rows.filter((r) => !fromRowSet.has(r));
   const removedRows = from.rows.filter((r) => !toRowSet.has(r));
 
+  const rowsReordered = addedRows.length === 0 && removedRows.length === 0
+    && from.rows.some((id, i) => id !== to.rows[i]);
+
   const fromColSet = new Set(from.cols);
   const toColSet = new Set(to.cols);
   const addedCols = to.cols.filter((c) => !fromColSet.has(c));
@@ -162,6 +166,15 @@ export function diffSheetSnapshots(
     const afterDisp = toComp.values[key]?.d ?? '';
     if (beforeRawVal === afterRawVal && beforeDisp === afterDisp) continue;
     if (opts.filterCellKey && !opts.filterCellKey(key)) continue;
+
+    // Sorting can rewrite stable references without changing a stationary formula or its result.
+    if (rowsReordered && beforeDisp === afterDisp && isFormulaRaw(beforeRawVal) && isFormulaRaw(afterRawVal)) {
+      const cell = parseCellKey(key);
+      if (cell && fromRowIdx.get(cell.rowId) === toRowIdx.get(cell.rowId)
+        && fromColIdx.get(cell.colId) === toColIdx.get(cell.colId)
+        && deepEqualJson(fromComp.values[key], toComp.values[key])
+        && canonicalToA1(beforeRawVal, fromRowIdx, fromColIdx) === canonicalToA1(afterRawVal, toRowIdx, toColIdx)) continue;
+    }
 
     totalCellChanges += 1;
     if (cellChanges.length >= maxChanges) continue;

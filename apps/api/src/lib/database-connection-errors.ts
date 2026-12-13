@@ -18,8 +18,8 @@ export function handleDatabaseConnectionErrors(pool: pg.Pool): void {
         const release = client.release;
         client.release = () => {};
         release.call(client, error);
+        console.warn('[database] Checked-out connection lost');
       }
-      console.warn('[database] Checked-out connection lost');
     });
   });
 }
@@ -30,7 +30,9 @@ export function isDatabaseFailure(error: unknown): boolean {
   while (error instanceof Error && !seen.has(error)) {
     seen.add(error);
     const code = (error as Error & { code?: string }).code;
-    if (code && (/^[0-9A-Z]{5}$/.test(code) || /^(ECONN|ENET|EHOST|EPIPE|ETIMEDOUT|EAI_|ENOTFOUND)/.test(code))) return true;
+    // Connection, server configuration, resource, shutdown, system and internal
+    // failures. A constraint violation or a five-letter application code is not an outage.
+    if (code && (/^(?:(?:08|28|53|57|58|XX)[0-9A-Z]{3}|3D000)$/.test(code) || /^(ECONN|ENET|EHOST|EPIPE|ETIMEDOUT|EAI_|ENOTFOUND)/.test(code))) return true;
     if (/connection terminated|connection timeout|timeout exceeded when trying to connect|query read timeout|client (?:has encountered a connection error and is|was closed and is) not queryable/i.test(error.message)) return true;
     error = error.cause;
   }

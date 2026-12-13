@@ -83,9 +83,14 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, 
   return data as T;
 }
 
-export function twoStepMessage(code: unknown, fallback?: unknown, retryAfterSeconds?: unknown): string {
+export function twoStepMessage(
+  code: unknown, fallback?: unknown, retryAfterSeconds?: unknown, method: 'app' | 'recovery' = 'app',
+): string {
   switch (code) {
-    case 'TWO_STEP_CODE_INVALID': return 'That code is not right. Check your authenticator app and try again.';
+    case 'TWO_STEP_CODE_INVALID':
+      return method === 'recovery'
+        ? 'That recovery code is not right. Check your saved recovery codes and try again.'
+        : 'That code is not right. Check your authenticator app and try again.';
     case 'TWO_STEP_CHALLENGE_DEAD': return 'Too many wrong codes. Sign in again.';
     case 'TWO_STEP_CHALLENGE_INVALID': return 'This sign-in has expired. Sign in again.';
     case 'TWO_STEP_LOCKED': {
@@ -128,7 +133,9 @@ export async function exchangeTwoStepChallenge(challengeToken: string, proof: { 
   const pending = res.ok ? readTwoStepPending(data) : null;
   if (pending?.status === 'enrolment_required') return pending;
   if (!res.ok || typeof data.accessToken !== 'string' || typeof data.refreshToken !== 'string') {
-    throw new TwoStepError(twoStepMessage(data?.code, data?.error, data?.retry_after_seconds), String(data?.code ?? 'ERROR'), res.status);
+    const method = 'recovery_code' in proof ? 'recovery' : 'app';
+    const message = twoStepMessage(data?.code, data?.error, data?.retry_after_seconds, method);
+    throw new TwoStepError(message, String(data?.code ?? 'ERROR'), res.status);
   }
   return { accessToken: data.accessToken, refreshToken: data.refreshToken };
 }

@@ -96,7 +96,7 @@ function Hero({
   const dueTodayN = core?.due_today.length ?? 0;
   const inProgressN = core?.in_progress.length ?? 0;
   const attention = core?.attention?.slice(0, 3) ?? [];
-  const { count: pendingApprovals } = usePendingApprovals();
+  const { count: pendingApprovals, isLoading: approvalsLoading } = usePendingApprovals();
   const ledeState = heroLedeState(core, coreError, pendingApprovals);
 
   const handleRetry = async () => {
@@ -171,7 +171,7 @@ function Hero({
                   {retrying ? 'Retrying…' : 'Retry'}
                 </button>
               </span>
-            ) : ledeState === 'empty' ? (
+            ) : ledeState === 'empty' && !approvalsLoading ? (
               <>A clear slate today. No tasks pending, your inbox is empty, and nothing is mid-flight. A rare kind of quiet.</>
             ) : (
               <>

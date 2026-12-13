@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, getEventSourceColor } from '@/lib/calendar';
+import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, getEventSourceColor, isAllDayEvent } from '@/lib/calendar';
 import { CalendarItem } from './calendar-item';
 import { TaskCardUnified } from '@/components/task-card-unified';
 import { dateKeyInUserTimezone, formatEventTime } from '@/lib/time';
@@ -213,7 +213,7 @@ function getItems(bucket: DayBucket | undefined, briefs?: Map<string, CalBrief>)
   if (!bucket) return [];
   const items: FlatItem[] = [];
   for (const e of bucket.events) {
-    const time = formatEventTime(e.metadata?.start || e.timestamp);
+    const time = isAllDayEvent(e) ? undefined : formatEventTime(e.metadata?.start || e.timestamp);
     items.push({ id: e.id, type: 'event', title: e.title, time, hasBrief: briefs?.has(e.id), color: getEventSourceColor(e.source), event: e });
   }
   for (const t of bucket.tasks) {

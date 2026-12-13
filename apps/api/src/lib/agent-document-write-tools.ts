@@ -1271,7 +1271,7 @@ export type TriggerChatEdits = {
   /** The edits that went straight in, for the reply's run record (references only). */
   executed: Array<{ actionId: string; action: typeof DOCUMENT_EDIT_ACTION; params: Record<string, unknown>; success: true; result: Record<string, unknown> }>;
   /** The edits that wait as a suggestion (one decided again inside its write), to link to the reply: its card and Inbox item. */
-  pending: Array<{ action: typeof DOCUMENT_EDIT_ACTION; params: Record<string, unknown>; existing_action_id: string; tool_use_id: string | null; approval_tier: 'quick' }>;
+  pending: Array<{ action: typeof DOCUMENT_EDIT_ACTION; params: Record<string, unknown>; existing_action_id: string; edit_request_message_id: string; tool_use_id: string | null; approval_tier: 'quick' }>;
 };
 
 /** The line a reply gives for an edit that went straight in (with its undo id) and for one waiting as a suggestion. */
@@ -1293,7 +1293,7 @@ export async function chatEditsOfTrigger(orgId: string, askerId: string, trigger
   if (ids.length === 0) return found;
   const rows = await db.select({
     id: agentActions.id, approval_status: agentActions.approval_status, executed_at: agentActions.executed_at, error: agentActions.error,
-    params: agentActions.params, result: agentActions.result, tool_use_id: agentActions.tool_use_id,
+    params: agentActions.params, result: agentActions.result, tool_use_id: agentActions.tool_use_id, message_id: agentActions.message_id,
   }).from(agentActions).where(and(
     eq(agentActions.org_id, orgId), eq(agentActions.user_id, askerId), inArray(agentActions.message_id, ids),
     eq(agentActions.action, DOCUMENT_EDIT_ACTION), eq(agentActions.source, DOCUMENT_EDIT_EXCEPTION_SOURCE), isNull(agentActions.agent_employee_id),
@@ -1307,9 +1307,12 @@ export async function chatEditsOfTrigger(orgId: string, askerId: string, trigger
         actionId: row.id, action: DOCUMENT_EDIT_ACTION, params: { document_id: params.document_id }, success: true,
         result: { document_id: params.document_id, landing: 'direct', ...(typeof result.version_id === 'string' ? { version_id: result.version_id } : {}), undo: { action_id: row.id } },
       });
-    } else if (row.approval_status === 'pending') {
+    } else if (row.approval_status === 'pending' && row.message_id) {
       found.lines.push(TRIGGER_EDIT_SUGGESTED_LINE);
-      found.pending.push({ action: DOCUMENT_EDIT_ACTION, params, existing_action_id: row.id, tool_use_id: row.tool_use_id, approval_tier: 'quick' });
+      found.pending.push({
+        action: DOCUMENT_EDIT_ACTION, params, existing_action_id: row.id, edit_request_message_id: row.message_id,
+        tool_use_id: row.tool_use_id, approval_tier: 'quick',
+      });
     }
   }
   return found;

@@ -342,7 +342,7 @@ test('C07-f: two recoveries racing do the work once', { skip: !canRun }, async (
   const title = `c07f ${randomUUID()}`;
   const actionId = await interruptedAction({
     action: 'create_task',
-    params: { title, project_name: await projectName() },
+    params: { title, project_name: await projectName(), resolved_project_id: f.projectId },
   });
   const responses = await Promise.all([approve(actionId), approve(actionId), approve(actionId)]);
   for (const response of responses) {
@@ -384,7 +384,7 @@ test('C07-g: a stale claim cannot reopen a recovered action as pending', { skip:
 test('C07-h: the finaliser is idempotent', { skip: !canRun }, async () => {
   const actionId = await interruptedAction({
     action: 'create_task',
-    params: { title: `c07h ${randomUUID()}`, project_name: await projectName() },
+    params: { title: `c07h ${randomUUID()}`, project_name: await projectName(), resolved_project_id: f.projectId },
   });
   await f.client.query(
     `INSERT INTO agent_action_approvers (id, org_id, action_id, user_id, decision) VALUES ($1, $2, $3, $4, 'pending')`,

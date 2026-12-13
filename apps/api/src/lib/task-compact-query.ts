@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { labels, projects, taskAssignees, taskLabels, tasks, users } from '@deft/db/schema';
 import { db } from './db.js';
+import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { allowedNextStatuses, ENGINEERING_DEFAULTS } from './task-status-machine.js';
 
@@ -77,9 +78,14 @@ export async function queryCompactTasks(
     const labelIds = [...new Set(input.label_ids)];
     conditions.push(sql`exists (select 1 from ${taskLabels} where ${taskLabels.task_id} = ${tasks.id} and ${taskLabels.label_id} in (${sql.join(labelIds.map((id) => sql`${id}`), sql`, `)}))`);
   }
-  if (input.due === 'overdue') conditions.push(sql`${tasks.due_date} < current_date`);
-  if (input.due === 'today') conditions.push(sql`${tasks.due_date} >= current_date and ${tasks.due_date} < current_date + interval '1 day'`);
-  if (input.due === 'this_week') conditions.push(sql`${tasks.due_date} >= current_date and ${tasks.due_date} < current_date + interval '8 days'`);
+  if (input.due) {
+    // The reader's own day, as in the task table (lib/task-dates.ts).
+    const tz = await resolveViewerTimezone({ userId: actor.userId, orgId: actor.orgId });
+    const today = calendarDayInZone(tz, 0);
+    if (input.due === 'overdue') conditions.push(overdueSql(today));
+    if (input.due === 'today') conditions.push(sql`${dueDaySql} = ${today}::date`);
+    if (input.due === 'this_week') conditions.push(sql`${dueDaySql} between ${today}::date and ${calendarDayInZone(tz, 7)}::date`);
+  }
   if (from) conditions.push(gte(tasks.due_date, from));
   if (to) conditions.push(sql`${tasks.due_date} < (${input.date_to}::date + interval '1 day')`);
 

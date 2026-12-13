@@ -174,6 +174,15 @@ for (const handle of ['here', 'all', 'channel']) {
   });
 }
 
+test('an email address at deft.* does not wake Defty; the same word typed as a name does', async t => {
+  if (unavailable) return t.skip(unavailable);
+  const wakes = async (content: string) => (await planDeftyWake({ orgId, userId: ids.Fenn, spaceId: space, content, mentionedUserIds: [] })).explicit;
+  for (const content of ['write to hello@deft.example', '<p>write to <a href="mailto:hello@deft.example">hello@deft.example</a></p>', 'ask sales_1@agent.example', 'ask ren\u00e9@deft.example', 'ask \u0905\u092e\u093f\u0924@deft.example', 'ask \u0930\u0935\u0940@deft.example']) {
+    assert.equal(await wakes(content), false, content);
+  }
+  for (const content of ['@deft can you help', '<p>@defty can you help</p>', 'hi (@agent) there']) assert.equal(await wakes(content), true, content);
+});
+
 test('R5 wake planning: a genuine direct Defty address still wakes Defty', async t => {
   if (unavailable) return t.skip(unavailable);
   const plan = await planDeftyWake({ orgId, userId: ids.Fenn, spaceId: space,

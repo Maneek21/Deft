@@ -83,9 +83,13 @@ test('making a field required names the records that lack it', { skip: !canRun }
   }));
   assert.equal(error.status, 400);
   assert.equal(error.code, 'MODULE_VALIDATION_ERROR');
-  assert.equal(error.message, 'Candidates → Email: now required, but empty in "Dana Example" and "Sam Sample"');
-  const records = error.details?.records as Array<{ title: string; field: string }>;
-  assert.deepEqual(records.map((record) => record.title).sort(), ['Dana Example', 'Sam Sample']);
+  const records = error.details?.records as Array<{ title: string; problems: unknown[] }>;
+  const titles = records.map((record) => record.title);
+  assert.deepEqual([...titles].sort(), ['Dana Example', 'Sam Sample']);
+  for (const record of records) {
+    assert.deepEqual(record.problems, [{ field: 'email', code: 'required' }]);
+  }
+  assert.equal(error.message, `Candidates → Email: now required, but empty in "${titles[0]}" and "${titles[1]}"`);
   assert.equal(error.details?.record_count, 2);
 });
 

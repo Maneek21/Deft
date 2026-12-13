@@ -91,7 +91,34 @@ export function buildWeekDates(dateInWeek: Date): Date[] {
   return days;
 }
 
-export function bucketByDay(data: CalendarData): Map<string, DayBucket> {
+/** Deft's own events carry `allDay`, subscribed calendars `all_day`. */
+export function isAllDayEvent(event: Pick<CalEvent, 'metadata'>): boolean {
+  return event.metadata?.allDay === true || event.metadata?.all_day === true;
+}
+
+function isDateOnlyEvent(event: Pick<CalEvent, 'timestamp' | 'metadata'>): boolean {
+  return isAllDayEvent(event) && /T00:00:00(\.0+)?Z$/.test(event.timestamp);
+}
+
+/**
+ * The day an event is on. An all-day event is stored at midnight UTC of its
+ * date and is on that date in every time zone; any other is on the viewer's day.
+ */
+export function eventDayKey(event: Pick<CalEvent, 'timestamp' | 'metadata'>): string {
+  if (isDateOnlyEvent(event)) return event.timestamp.slice(0, 10);
+  return dateKeyInUserTimezone(event.timestamp);
+}
+
+// ICS dates use UTC midnight as a date label. Step through those labels so
+// daylight saving changes never repeat or skip a date.
+function icsEndDay(value: unknown): number | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}(T00:00:00(\.0+)?Z)?$/.test(value)) return null;
+  const day = value.slice(0, 10);
+  const date = new Date(day);
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(day) ? date.getTime() : null;
+}
+
+export function bucketByDay(data: CalendarData, visible?: { from: Date; to: Date }): Map<string, DayBucket> {
   const buckets = new Map<string, DayBucket>();
   const ensure = (k: string) => {
     if (!buckets.has(k)) buckets.set(k, { tasks: [], events: [], notes: [], reminders: [] });
@@ -103,8 +130,25 @@ export function bucketByDay(data: CalendarData): Map<string, DayBucket> {
     if (!key) continue;
     ensure(key).tasks.push(t);
   }
+  const dayMs = 86_400_000;
+  const from = visible ? Date.parse(toDateKey(visible.from)) : -Infinity;
+  const until = visible ? Date.parse(toDateKey(visible.to)) + dayMs : Infinity;
+  const seen = new Set<string>();
   for (const e of data.events) {
-    ensure(dateKeyInUserTimezone(e.timestamp)).events.push(e);
+    if (e.source !== 'ics' || !isDateOnlyEvent(e)) {
+      ensure(eventDayKey(e)).events.push(e);
+      continue;
+    }
+    if (seen.has(e.id)) continue;
+    seen.add(e.id);
+    const start = Date.parse(e.timestamp);
+    const end = icsEndDay(e.metadata?.end);
+    const first = Math.max(start, from);
+    // Even without a view, bound work to the API's 45 days plus both partial days.
+    const stop = Math.min(until, first + 47 * dayMs, end !== null && end > start ? end : start + dayMs);
+    for (let day = first; day < stop; day += dayMs) {
+      ensure(new Date(day).toISOString().slice(0, 10)).events.push(e);
+    }
   }
   for (const n of data.documents ?? []) {
     ensure(dateKeyInUserTimezone(n.created_at)).notes.push({ ...n, legacy: false });

@@ -208,6 +208,11 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$tag_commit" >> "$GITHUB_OUTPUT"
 
+      - name: Render release notes from the tagged changelog
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: node scripts/render-release-notes.mjs "$RELEASE_VERSION" < CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+
       - name: Download Hermes employee certification
         if: needs.scope.outputs.release_scope == 'hermes-certified'
         uses: actions/download-artifact@v8
@@ -466,6 +471,6 @@ jobs:
           PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || contains(steps.release.outputs.version, '-') }}
         shell: bash
         run: |
-          args=(--repo "$GITHUB_REPOSITORY" --title "Deft ${{ steps.release.outputs.tag }}" --generate-notes --verify-tag)
+          args=(--repo "$GITHUB_REPOSITORY" --title "Deft ${{ steps.release.outputs.tag }}" --notes-file "$RUNNER_TEMP/release-notes.md" --verify-tag)
           [[ "$PRERELEASE" == "true" ]] && args+=(--prerelease)
           gh release create "${{ steps.release.outputs.tag }}" dist/* "${args[@]}"

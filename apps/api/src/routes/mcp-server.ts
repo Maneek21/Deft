@@ -14,31 +14,19 @@ import { sourceMessageRoomSql, visibleAgentActionSourceSql } from '../lib/module
 import { actionPlanRoomsReadableSql } from '../lib/plan-room-access.js';
 import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
 import { resolveSpaceTargetFromRows } from '../lib/resolve-space-target.js';
+import { noProjectForNewTask } from '../lib/mcp-tools/employee-project-access.js';
 import { employeeCanAccessSpace } from '../lib/mcp-tools/employee-space-access.js';
 import { messagePost } from '../lib/mcp-tools/writes.js';
 import type { ToolContext, TrustLevel } from '../lib/mcp-tools/types.js';
+import { setMcpRetirementHeaders } from './mcp-retired.js';
 import { chargeEmployeeChatPost, checkEmployeeChatPost, employeeChatPostToolError } from '../lib/employee-chat-post-guard.js';
 
 export const mcpServerRoutes = new Hono();
 
-// ═══ DEPRECATION (Path C Phase 3) ═══
-//
-// The /mcp surface pre-dates the standard MCP protocol endpoint at
-// /api/mcp/v1. Every /mcp response now carries the RFC-8594 deprecation
-// headers + a Link relation pointing at the replacement route so
-// integrators see it in their HTTP client logs.
-//
-// Sunset date: 2026-07-19 (≈90 days from initial deprecation).
-// Before sunset, Phase 4 deletes this file + route mount.
-const SUNSET_DATE = 'Sun, 19 Jul 2026 00:00:00 GMT';
+// No longer mounted: /mcp answers 410 (mcp-retired.ts). This file goes next.
 mcpServerRoutes.use('*', async (c, next) => {
   await next();
-  c.res.headers.set('Deprecation', 'true');
-  c.res.headers.set('Sunset', SUNSET_DATE);
-  c.res.headers.set(
-    'Link',
-    '</api/mcp/v1>; rel="successor-version"; title="Standard MCP streamable-http endpoint"',
-  );
+  setMcpRetirementHeaders(c);
 });
 
 // ═══ TOOL DEFINITIONS ═══
@@ -363,6 +351,9 @@ mcpServerRoutes.post('/call', async (c) => {
     }
     result = posted.result;
   } else if (ACTION_TOOLS.has(internalToolName)) {
+    // Nobody is asked to approve a task that has no project to go to.
+    const noProject = internalToolName === 'create_task' ? await noProjectForNewTask(orgId, userId, agentEmployeeId) : null;
+    if (noProject) return c.json({ error: { code: 'bad_request', message: noProject } }, 400);
     if (shouldAutoExecute(internalToolName, trustLevel)) {
       const tier = getApprovalTier(internalToolName);
       const actionResult = await executeActionDirect(

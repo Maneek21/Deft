@@ -58,6 +58,7 @@ import {
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
+import { getUserTimezone } from '@/lib/time';
 
 type Task = {
   id: string;
@@ -324,8 +325,8 @@ export default function TasksPage() {
       }
       if (layoutConfig.groupBy) params.set('group', `${layoutConfig.groupBy.field}:${layoutConfig.groupBy.direction}`);
       if (cursor) params.set('cursor', cursor);
-      // Overdue / Today / Next 7 days are the viewer's days, in this browser's timezone.
-      params.set('tz', Intl.DateTimeFormat().resolvedOptions().timeZone);
+      // Overdue / Today / Next 7 days are the viewer's days.
+      params.set('tz', getUserTimezone());
       params.set('page_size', isMobile ? '50' : '200');
 
       setTablePage((current) => ({ ...current, loading: true }));

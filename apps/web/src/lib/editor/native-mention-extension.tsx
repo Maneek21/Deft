@@ -29,9 +29,14 @@ export const NativeMention = Node.create<{
     kind: { default: 'person', parseHTML: el => el.getAttribute('data-deft-ref-kind'), rendered: false },
     id: { default: '', parseHTML: el => el.getAttribute('data-deft-ref-id'), rendered: false },
   }),
-  parseHTML: () => [{ tag: 'span[data-deft-ref-kind][data-deft-ref-id]', getAttrs: el =>
-    NativeMentionKindSchema.safeParse(el.getAttribute('data-deft-ref-kind')).success
-      && ResourceOpaqueIdSchema.safeParse(el.getAttribute('data-deft-ref-id')).success ? null : false }],
+  parseHTML() {
+    return [{ tag: 'span[data-deft-ref-kind][data-deft-ref-id]', getAttrs: el => {
+      // Declining the span lets the clipboard parser keep its visible text.
+      if (this.options.surface === 'document' && !nativeMentionsAvailable()) return false;
+      return NativeMentionKindSchema.safeParse(el.getAttribute('data-deft-ref-kind')).success
+        && ResourceOpaqueIdSchema.safeParse(el.getAttribute('data-deft-ref-id')).success ? null : false;
+    } }];
+  },
   renderHTML({ node, HTMLAttributes }) {
     return ['span', mergeAttributes(HTMLAttributes, { 'data-deft-ref-kind': node.attrs.kind,
       'data-deft-ref-id': node.attrs.id }), nativeMentionPlaceholder(node.attrs.kind)];

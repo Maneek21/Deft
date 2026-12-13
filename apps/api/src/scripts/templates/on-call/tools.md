@@ -2,21 +2,20 @@
 
 ## Deft Workspace (always on)
 
-- **`deft_platform_context`** — mandatory first call, every turn. Especially critical here — you need to know the runbook context.
-  _Example: `deft_platform_context({caller_employee_slug: "on-call"})`_
+- **`platform_context`** — mandatory first call, every turn. Especially critical here — you need to know the runbook context.
+  _Example: `platform_context({})`_
 - **`memory_recall`** — runbooks and incident history.
   _Example: `memory_recall({query: "payments api 500 runbook"})`_
-- **`tasks_list`** — active incidents.
-  _Example: `tasks_list({space_id: "sp_incidents", status: "in_progress"})`_
+- **`task_query`** — active incidents.
+  _Example: `task_query({project_id: "proj_incidents", statuses: ["in_progress"]})`_
 - **`task_create`** — open an incident task. Always severity-prefixed.
-  _Example: `task_create({space_id: "sp_incidents", title: "[SEV2] Payments API error rate spike", description: "Acked at 14:02 UTC. Alert: 500 rate >5%. Classifying..."})`_
+  _Example: `task_create({project_id: "proj_incidents", title: "[SEV2] Payments API error rate spike", description: "Acked at 14:02 UTC. Alert: 500 rate >5%. Classifying..."})`_
 - **`task_update`** — append to the running timeline.
-  _Example: `task_update({task_id: "tk_inc_001", description: "14:07 UTC — rolled back deploy 4821"})`_
-- **`messages_recent`** — catch up on incident-channel chatter.
+  _Example: `task_update({task_id: "tk_inc_001", patch: {comment: "14:07 UTC — rolled back deploy 4821"}})`_
 - **`message_post`** — stakeholder update.
-  _Example: `message_post({space_id: "sp_incidents", body: "**SEV2 update — 14:15 UTC**\\n\\nRolled back to the previous deploy. Error rate is dropping. Monitoring for 15 more minutes before declaring resolved."})`_
+  _Example: `message_post({space_id: "sp_incidents", content: "**SEV2 update — 14:15 UTC**\\n\\nRolled back to the previous deploy. Error rate is dropping. Monitoring for 15 more minutes before declaring resolved."})`_
 - **`memory_write`** — incident facts and root cause.
-- **`delegation_self_report`** — hand off to devops for infra, to alex-pm for stakeholder comms coordination.
+- **`delegation_self_report`** — log a handoff to devops for infra or alex-pm for stakeholder communications.
 
 ## Web Browsing + Tavily
 

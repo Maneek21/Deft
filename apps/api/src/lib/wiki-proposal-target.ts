@@ -25,6 +25,7 @@ import {
   wikiPageVersions,
 } from '@deft/db/schema';
 import { db } from './db.js';
+import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { logAuditEvent } from './audit.js';
 import { resolveVisibleWikiSlugs, writableWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
@@ -221,6 +222,7 @@ export function _setWikiWriteRevisionCheckedHookForTest(hook: ((tx: WriteTransac
 
 /** Executes an approved or automatic `wiki_write` action against its frozen target. */
 export async function executeWikiWriteAction(input: {
+  employeeId?: string | null;
   actionId: string;
   params: Params;
   orgId: string;
@@ -260,6 +262,7 @@ export async function executeWikiWriteAction(input: {
     const pageId = target.page_id;
     const expectedRevision = target.revision;
     let outcome: {
+      notices: AgentMentionResult;
       existing: typeof wikiPages.$inferSelect;
       updates: Record<string, any>;
     };
@@ -326,19 +329,22 @@ export async function executeWikiWriteAction(input: {
           details: { updated_fields: Object.keys(updates), by_agent: true },
           performed_by: userId,
         });
-        return { existing: locked, updates };
+        const notices = await saveAgentMentions(tx, orgId, input.employeeId, [{
+          kind: 'wiki_page', id: locked.id, previous: locked.content, content: updates.content ?? locked.content,
+        }]);
+        return { existing: locked, updates, notices };
       });
     } catch (error) {
       if (error instanceof WikiWriteRefusal) return refusedWith(error.code);
       if (error instanceof WikiLinkRefusal) return refused(error.message);
       throw error;
     }
-    const { existing } = outcome;
+    const { existing, notices } = outcome;
 
     await db
       .update(agentActions)
       .set({
-        result: { slug: existingSlug, action: 'updated' },
+        result: { slug: existingSlug, action: 'updated', ...notices },
         before_state: { content: existing.content, version: existing.version },
         after_state: { content: content || existing.content, version: (existing.version || 0) + 1 },
         executed_at: new Date(),
@@ -357,7 +363,7 @@ export async function executeWikiWriteAction(input: {
       metadata: { action_id: actionId, slug: existingSlug },
     });
 
-    return { success: true, result: { slug: existingSlug, action: 'updated' } };
+    return { success: true, result: { slug: existingSlug, action: 'updated', ...notices } };
   }
 
   if (!title || !content || !pageType) {
@@ -367,7 +373,7 @@ export async function executeWikiWriteAction(input: {
   const slug = slugFromTitle(title);
   if (slug !== target.slug) return refusedWith('WIKI_PROPOSAL_UNVERIFIABLE');
 
-  const page = await db.transaction(async (tx) => {
+  const created = await db.transaction(async (tx) => {
     const relatedIds = await relatedPageIds(tx, params, orgId, userId);
     // The slug is unique per workspace, deleted pages included: when it is
     // no longer free, nothing is inserted and the proposal is refused.
@@ -397,18 +403,22 @@ export async function executeWikiWriteAction(input: {
     for (const id of relatedIds.filter((id) => id !== inserted.id)) {
       await tx.insert(wikiLinks).values({ org_id: orgId, source_page_id: inserted.id, target_page_id: id }).onConflictDoNothing();
     }
-    return inserted;
+    const notices = await saveAgentMentions(tx, orgId, input.employeeId, [{
+      kind: 'wiki_page', id: inserted.id, previous: null, content: inserted.content,
+    }]);
+    return { page: inserted, notices };
   }).catch((error: unknown) => {
     if (error instanceof WikiLinkRefusal) return error;
     throw error;
   });
-  if (page instanceof WikiLinkRefusal) return refused(page.message);
-  if (!page) return refusedWith('WIKI_PAGE_NOT_CREATED');
+  if (created instanceof WikiLinkRefusal) return refused(created.message);
+  if (!created) return refusedWith('WIKI_PAGE_NOT_CREATED');
+  const { page, notices } = created;
 
   await db
     .update(agentActions)
     .set({
-      result: { slug, page_id: page.id, action: 'created' },
+      result: { slug, page_id: page.id, action: 'created', ...notices },
       before_state: null,
       after_state: { id: page.id, title, slug, type: pageType },
       executed_at: new Date(),
@@ -427,5 +437,5 @@ export async function executeWikiWriteAction(input: {
     metadata: { action_id: actionId },
   });
 
-  return { success: true, result: { slug, page_id: page.id, action: 'created' } };
+  return { success: true, result: { slug, page_id: page.id, action: 'created', ...notices } };
 }

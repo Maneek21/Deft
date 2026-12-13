@@ -35,11 +35,12 @@ import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from './env.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { detectBlocksCycle } from './task-dependency.js';
 import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
+import { threadRootId } from './thread-root.js';
 import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
 import { DEFTY_NAME } from './ensure-defty-membership.js';
 import { assertScheduleRoom } from './workspace-limits.js';
 import { resolveSpaceTarget } from './resolve-space-target.js';
-import { createTaskBundle } from './task-bundle.js';
+import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
 import { isTaskPriority, isTaskStatus, TASK_STATUS_MESSAGE } from './task-priority.js';
 import {
@@ -104,6 +105,7 @@ import { getActiveOrgMembership, requireActiveOrgMembership } from './org-member
 import { generateReceipt } from './receipts.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { visibleProjectSql } from './project-visibility.js';
+import { escapeSearchLike } from './search-like.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { resolveReadableRoom } from './retrieve-context.js';
 import {
@@ -207,9 +209,25 @@ async function buildModuleActionActor(
   });
 }
 
-/** A task created for an app record (create_task's link_record) is linked to
- * it by the same approval, in the executor. Refuse a record the requester
- * cannot see now, and keep its title for the approval card. */
+// Chat resolves its project before saving the card. Direct proposals and
+// legacy MCP also pass through here, sometimes with only a project name.
+async function pinTaskProposalProject(params: Record<string, any>, orgId: string, userId: string) {
+  if (typeof params.resolved_project_id === 'string' && params.resolved_project_id.trim()) return;
+  const name = typeof params.project_name === 'string' ? params.project_name.trim() : '';
+  if (!name) return;
+
+  // Include closed projects so an archived exact match cannot silently
+  // redirect the proposal to a similarly named active project.
+  const pattern = escapeSearchLike(name);
+  const matches = await db.select({ id: projects.id, name: projects.name }).from(projects)
+    .where(and(eq(projects.org_id, orgId), visibleProjectSql(userId), ilike(projects.name, `%${pattern}%`)))
+    .orderBy(desc(ilike(projects.name, pattern)))
+    .limit(2);
+  const exact = matches.filter((row) => row.name.toLowerCase() === name.toLowerCase());
+  const project = matches.length === 1 ? matches[0] : exact.length === 1 ? exact[0] : undefined;
+  if (project) params.resolved_project_id = project.id;
+}
+
 export async function prepareCreateTaskRecordLink(
   action: string,
   params: Record<string, any>,
@@ -218,6 +236,19 @@ export async function prepareCreateTaskRecordLink(
   agentEmployeeId?: string | null,
 ): Promise<void> {
   if (action !== 'create_task') return;
+  await pinTaskProposalProject(params, orgId, userId);
+  await prepareTaskRecordLink(params, orgId, userId, agentEmployeeId);
+}
+
+/** A task created for an app record (create_task's link_record) is linked to
+ * it by the same approval, in the executor. Refuse a record the requester
+ * cannot see now, and keep its title for the approval card. */
+async function prepareTaskRecordLink(
+  params: Record<string, any>,
+  orgId: string,
+  userId: string,
+  agentEmployeeId?: string | null,
+): Promise<void> {
   delete params.link_record_title; // only ever the checked record's own title
   if (params.link_record === undefined || params.link_record === null || params.link_record === '') return;
   const raw = String(params.link_record).trim();
@@ -1524,7 +1555,9 @@ export async function preflightPlanActionInput(
     agentEmployeeId ?? null,
   );
   if (taskScopeError) throw new Error(taskScopeError);
-  await prepareCreateTaskRecordLink(action, params, orgId, userId, agentEmployeeId);
+  // Keep the plan's request key based on the step input. The direct
+  // proposal pins its project when it creates the approval, never on replay.
+  if (action === 'create_task') await prepareTaskRecordLink(params, orgId, userId, agentEmployeeId);
 
   if (options?.replay && (isModuleWriteAction(action) || isModuleRecordBulkCreateAction(action))) {
     const actor = await buildModuleActionActor(
@@ -1654,6 +1687,19 @@ export async function executeAction(
       if (referenceError) return { success: false, result: null, error: referenceError };
     }
     const target = await authorizeNativeActionTarget(action, params, orgId, userId); if ('error' in target) return { success: false, result: action === 'wiki_write' ? { ...TERMINAL_REFUSAL_RESULT } : null, error: target.error }; params = target.params;
+    // An old approval may contain only a name. The current set of matches
+    // cannot establish which project was meant when that card was made.
+    let recovered: Awaited<ReturnType<typeof loadCommittedTaskBundleRows>> = null;
+    if (action === 'create_task' && !(typeof params.resolved_project_id === 'string' && params.resolved_project_id.trim())) {
+      recovered = await loadCommittedTaskBundleRows(db, orgId, actionId);
+      if (!recovered) {
+        const error = typeof params.project_name === 'string' && params.project_name.trim()
+          ? 'Please confirm the project in a new proposal.'
+          : 'Project not found';
+        return { success: false, result: null, error };
+      }
+      params = { ...params, resolved_project_id: recovered.parent.project_id };
+    }
     const taskScopeError = await employeeTaskWriteScopeError(
       action,
       params,
@@ -1994,24 +2040,18 @@ export async function executeAction(
       }
 
       case 'create_task': {
-        const projectQuery = typeof params.resolved_project_id === 'string' && params.resolved_project_id.trim()
-          ? db
-            .select()
-            .from(projects)
-            .where(and(eq(projects.org_id, orgId), eq(projects.id, params.resolved_project_id),
-              // A guest requester cannot create a task in a project they cannot see (project-visibility.ts).
-              visibleProjectSql(userId)))
-            .limit(1)
-          : db
-            .select()
-            .from(projects)
-            .where(and(eq(projects.org_id, orgId), visibleProjectSql(userId), ilike(projects.name, `%${params.project_name}%`)))
-            .limit(1);
-        const [project] = await projectQuery;
+        const [project] = await db.select().from(projects)
+          .where(and(eq(projects.org_id, orgId), eq(projects.id, params.resolved_project_id.trim()), visibleProjectSql(userId)))
+          .limit(1);
         if (!project) return { success: false, result: null, error: 'Project not found' };
 
+        if (project.is_archived || project.is_deleted) {
+          recovered ??= await loadCommittedTaskBundleRows(db, orgId, actionId);
+          if (!recovered) return { success: false, result: null, error: 'Project not found' };
+        }
+
         let assigneeId: string | null = null;
-        if (params.assignee_name) {
+        if (!recovered && params.assignee_name) {
           const resolved = await resolveAssigneeWithMatches(params.assignee_name, orgId, { visibleTo: userId });
           if (!resolved.ok) {
             if (resolved.ambiguous) {
@@ -2042,24 +2082,29 @@ export async function executeAction(
           }
         }
 
-        const bundle = await createTaskBundle({
-          orgId,
-          projectId: project.id,
-          projectPrefix: project.prefix,
-          projectName: project.name,
-          createdBy: userId,
-          title: params.title,
-          description: params.description,
-          priority,
-          assigneeId,
-          dueDate: params.due_date ?? null,
-          startDate: params.start_date ?? null,
-          estimation: params.estimation ?? null,
-          sourceMessageId: params.source_message_id || null,
-          actionId,
-          actingAgentEmployeeId: agentEmployeeId,
-          subtasks: Array.isArray(params.subtasks) ? params.subtasks : null,
-        });
+        const bundle = recovered
+          ? summarizeCreatedTaskBundle({ ...recovered, reused: true }, project.prefix)
+          : await createTaskBundle({
+            orgId,
+            projectId: project.id,
+            projectPrefix: project.prefix,
+            projectName: project.name,
+            createdBy: userId,
+            title: params.title,
+            description: params.description,
+            priority,
+            assigneeId,
+            dueDate: params.due_date ?? null,
+            startDate: params.start_date ?? null,
+            estimation: params.estimation ?? null,
+            sourceMessageId: params.source_message_id || null,
+            actionId,
+            actingAgentEmployeeId: agentEmployeeId,
+            subtasks: Array.isArray(params.subtasks) ? params.subtasks : null,
+          });
+        if (bundle.allTasks.some((row) => row.project_id !== project.id)) {
+          return { success: false, result: null, error: 'Project not found' };
+        }
         const task = bundle.parent;
 
         // The approved task is linked to the app record it was created for,
@@ -2085,6 +2130,7 @@ export async function executeAction(
               number: task.number,
               prefix: project.prefix,
               subtasks: bundle.subtasks,
+              ...(bundle.skipped_mention_names ? { skipped_mention_names: bundle.skipped_mention_names } : {}),
               ...(linkedRecord ? { linked_record: linkedRecord } : {}),
             },
             before_state: null,
@@ -2107,7 +2153,6 @@ export async function executeAction(
           for (const createdTask of bundle.allTasks) {
             io.to(`org:${orgId}`).emit('task:created', {
               ...createdTask,
-              project_id: project.id,
               project_prefix: project.prefix,
               project_name: project.name,
             });
@@ -2150,6 +2195,7 @@ export async function executeAction(
             identifier: task.identifier,
             title: params.title,
             subtasks: bundle.subtasks,
+            ...(bundle.skipped_mention_names ? { skipped_mention_names: bundle.skipped_mention_names } : {}),
             ...(linkedRecord ? { linked_record: linkedRecord } : {}),
           },
         };
@@ -2593,7 +2639,7 @@ export async function executeAction(
 
       case 'wiki_write':
         // A wiki write applies only to the page revision it was proposed against.
-        return await executeWikiWriteAction({ actionId, params, orgId, userId });
+        return await executeWikiWriteAction({ actionId, params, orgId, userId, employeeId: agentEmployeeId });
 
       case 'comment_on_task': {
         // Task 3.4 — add a comment to a task.
@@ -3294,8 +3340,11 @@ export async function executeAction(
           return { success: false, result: null, error: 'Parent message not found in this org' };
         }
 
+        // The reply goes in the thread that message is in.
+        const rootId = await threadRootId(parent.id, orgId);
+
         // Phase 6 — reply-storm guard.
-        const storm = await checkReplyStorm(userId, parent.id);
+        const storm = await checkReplyStorm(userId, rootId);
         if (storm.tripped) {
           return {
             success: false,
@@ -3311,15 +3360,15 @@ export async function executeAction(
             space_id: parent.space_id,
             user_id: userId,
             content,
-            parent_id: parent.id,
+            parent_id: rootId,
           })
           .returning();
 
         await db
           .update(agentActions)
           .set({
-            result: { message_id: msg!.id, parent_id: parent.id, space_id: parent.space_id } as any,
-            after_state: { message_id: msg!.id, parent_id: parent.id, content } as any,
+            result: { message_id: msg!.id, parent_id: rootId, space_id: parent.space_id } as any,
+            after_state: { message_id: msg!.id, parent_id: rootId, content } as any,
             executed_at: new Date(),
           })
           .where(eq(agentActions.id, actionId));
@@ -3341,11 +3390,11 @@ export async function executeAction(
           entityType: 'message',
           entityId: msg!.id,
           beforeState: null,
-          afterState: { message_id: msg!.id, parent_id: parent.id, space_id: parent.space_id } as any,
+          afterState: { message_id: msg!.id, parent_id: rootId, space_id: parent.space_id } as any,
           metadata: { action_id: actionId },
         });
 
-        return { success: true, result: { message_id: msg!.id, parent_id: parent.id } };
+        return { success: true, result: { message_id: msg!.id, parent_id: rootId } };
       }
 
       case 'search_notes': {

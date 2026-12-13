@@ -1,6 +1,6 @@
 # Build your first app
 
-For Deft v0.3.0-preview.165.
+For Deft v0.3.0-preview.168.
 
 ## Before you start
 
@@ -67,7 +67,7 @@ A personal MCP connection acts as you, so it doesn't use this setting. It needs 
 On a self-hosted install you can use the steps above, or scaffold and check app files from the command line. You need Node.js 22.13 or newer and pnpm 11.10.0:
 
 ```bash
-git clone --branch v0.3.0-preview.165 --depth 1 https://github.com/Maneek21/Deft.git deft-module-source
+git clone --branch v0.3.0-preview.168 --depth 1 https://github.com/Maneek21/Deft.git deft-module-source
 cd deft-module-source
 pnpm install --frozen-lockfile
 pnpm module:init ../my-first-app
@@ -78,4 +78,4 @@ pnpm module:check ../my-first-app
 
 ## Next
 
-The [app file reference](https://deft.ing/docs/modules/) lists every field type, view and limit. [Apps and App packages](../modules-and-apps.md) explains what an app is at this release, and where App packages fit.
+The [app file reference](../module-reference.md) shows how to add search and quick filters. If you add search, include the title and every subtitle in `search.fields`. [Apps and App packages](../modules-and-apps.md) explains what an app is at this release, and where App packages fit.

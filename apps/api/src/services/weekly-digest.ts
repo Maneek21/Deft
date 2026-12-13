@@ -11,8 +11,9 @@ import {
   users,
   projects,
 } from '@deft/db/schema';
-import { eq, and, gte, sql, lt, desc } from 'drizzle-orm';
+import { eq, and, gte, sql, desc } from 'drizzle-orm';
 import { velocityCalculator, workloadAnalyzer } from './team-analytics.js';
+import { calendarDayInZone, getOrgTimezone, overdueSql } from '../lib/task-dates.js';
 import { unrestrictedTaskCondition } from '../lib/task-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
@@ -21,6 +22,7 @@ export async function generateWeeklyDigest(
   orgId: string,
 ): Promise<string> {
   const now = new Date();
+  const today = calendarDayInZone(await getOrgTimezone(orgId), 0, now);
   const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
   // 1. Team velocity this week vs last 4 weeks
@@ -70,7 +72,8 @@ export async function generateWeeklyDigest(
         // The digest goes to several people: no restricted task (lib/task-visibility.ts).
         unrestrictedTaskCondition(),
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-        lt(tasks.due_date, now),
+        // Written for several people: the workspace's day (lib/task-dates.ts).
+        overdueSql(today),
       ),
     );
   const overdueCount = Number(overdueRow?.count ?? 0);

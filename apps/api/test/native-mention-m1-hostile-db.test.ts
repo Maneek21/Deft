@@ -47,7 +47,7 @@ import { attentionRoutes } from '../src/routes/attention.js';
 import { notificationRoutes } from '../src/routes/notifications.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { messageRoutes } from '../src/routes/messages.js';
-import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtures/native-mentions.js';
+import { cleanupNativeMentionFixture, createNativeMentionFixture, recordOwnerTags } from './fixtures/native-mentions.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -283,6 +283,7 @@ test('titles: a task, a task comment and a wiki page with odd characters', { ski
   const taskId = randomUUID();
   await db.insert(tasks).values({ id: taskId, org_id: fixture.orgId, project_id: fixture.projectId, number: 201,
     title: 'Fix "quotes" & <tags>', created_by: fixture.ownerId, description: `Owner ${tok(fixture.samId)}` });
+  await recordOwnerTags(fixture, 'task', taskId);
   const td = await tell(fixture.samId, { kind: 'task', id: taskId }, `Owner ${tok(fixture.samId)}`);
   assert.deepEqual(await titlesOf(fixture.samId, td), {
     inbox: 'Jordan mentioned you in DEFT-201 Fix "quotes" & <tags>', notification: 'Jordan mentioned you in DEFT-201 Fix "quotes" & <tags>',
@@ -299,6 +300,7 @@ test('titles: a task, a task comment and a wiki page with odd characters', { ski
   const page = `Steps ${tok(fixture.samId)}`;
   await db.insert(wikiPages).values({ id: wikiId, org_id: fixture.orgId, title: 'Q&A: "Rollout" <draft>', slug: 'qa-rollout-' + wikiId,
     content: page, type: 'procedure', scope: 'org', user_id: fixture.ownerId });
+  await recordOwnerTags(fixture, 'wiki_page', wikiId);
   const wd = await tell(fixture.samId, { kind: 'wiki_page', id: wikiId }, page);
   assert.deepEqual(await titlesOf(fixture.samId, wd), {
     inbox: 'Jordan mentioned you in Q&A: "Rollout" <draft>', notification: 'Jordan mentioned you in Q&A: "Rollout" <draft>',
@@ -328,6 +330,7 @@ test('who: a guest reads "A collaborator" for an author they share no chat with,
   const description = `Please take this ${tok(guestId)}`;
   await db.insert(tasks).values({ id: taskA, org_id: fixture.orgId, project_id: fixture.projectId, number: 301,
     title: 'Guest follow-up', created_by: fixture.ownerId, assignee_id: guestId, description });
+  await recordOwnerTags(fixture, 'task', taskA);
   const d3 = await tell(guestId, { kind: 'task', id: taskA }, description);
   const t3 = await titlesOf(guestId, d3);
   assert.deepEqual(t3, {
@@ -342,6 +345,7 @@ test('who: a guest reads "A collaborator" for an author they share no chat with,
   const taskB = randomUUID();
   await db.insert(tasks).values({ id: taskB, org_id: fixture.orgId, project_id: fixture.projectId, number: 302,
     title: 'Guest second pass', created_by: fixture.ownerId, assignee_id: guestId, description });
+  await recordOwnerTags(fixture, 'task', taskB);
   const d4 = await tell(guestId, { kind: 'task', id: taskB }, description);
   assert.equal((await titlesOf(guestId, d4)).inbox, 'A collaborator mentioned you in DEFT-302 Guest second pass',
     'a chat shared in another workspace does not count');
@@ -351,6 +355,7 @@ test('who: a guest reads "A collaborator" for an author they share no chat with,
   const taskC = randomUUID();
   await db.insert(tasks).values({ id: taskC, org_id: fixture.orgId, project_id: fixture.projectId, number: 303,
     title: 'Guest third pass', created_by: fixture.ownerId, assignee_id: guestId, description });
+  await recordOwnerTags(fixture, 'task', taskC);
   const d5 = await tell(guestId, { kind: 'task', id: taskC }, description);
   assert.equal((await titlesOf(guestId, d5)).inbox, 'Jordan mentioned you in DEFT-303 Guest third pass');
 });
@@ -366,6 +371,7 @@ test('a private room, a restricted task and a private wiki page the recipient ca
 
   const restrictedBody = `Budget owner ${tok(fixture.samId)}`;
   await db.update(tasks).set({ description: restrictedBody }).where(eq(tasks.id, fixture.restrictedId));
+  await recordOwnerTags(fixture, 'task', fixture.restrictedId);
   const r2 = await publishAs(fixture.ownerId, { kind: 'task', id: fixture.restrictedId }, restrictedBody);
   assert.equal(r2.queued_count, 0);
   const [restrictedComment] = await db.insert(taskComments).values({ org_id: fixture.orgId, task_id: fixture.restrictedId,
@@ -374,6 +380,7 @@ test('a private room, a restricted task and a private wiki page the recipient ca
 
   const wikiBody = `Private step ${tok(fixture.samId)}`;
   await db.update(wikiPages).set({ content: wikiBody }).where(eq(wikiPages.id, fixture.privateWikiId));
+  await recordOwnerTags(fixture, 'wiki_page', fixture.privateWikiId, 'Private');
   assert.equal((await publishAs(fixture.ownerId, { kind: 'wiki_page', id: fixture.privateWikiId }, wikiBody)).queued_count, 0);
 
   for (const secret of ['Board only', 'Private budget', 'DEFT-43', 'Private procedure']) {
@@ -423,6 +430,8 @@ test('a task whose project is deleted before the notice tells nobody; one delete
     { id: t1, org_id: fixture.orgId, project_id: projectId, number: 1, title: 'Sidecar draft', created_by: fixture.ownerId, description: body },
     { id: t2, org_id: fixture.orgId, project_id: fixture.projectId, number: 401, title: 'Soon gone', created_by: fixture.ownerId, description: body },
   ]);
+  await recordOwnerTags(fixture, 'task', t1);
+  await recordOwnerTags(fixture, 'task', t2);
   const d1 = await publishFor(morganId, { kind: 'task', id: t1 }, body);
   await db.update(projects).set({ is_deleted: true }).where(eq(projects.id, projectId));
   await deliverNativeMention(fixture.orgId, d1);
@@ -578,6 +587,7 @@ test('a task description: a published removal hides the item; a published re-add
   const body = `Owner ${tok(morganId)}`;
   await db.insert(tasks).values({ id: taskId, org_id: fixture.orgId, project_id: fixture.projectId, number: 501,
     title: 'Hand-off', created_by: fixture.ownerId, description: body });
+  await recordOwnerTags(fixture, 'task', taskId);
   const source = { kind: 'task' as const, id: taskId };
   const d1 = await tell(morganId, source, body);
   await db.update(tasks).set({ description: 'No owner yet' }).where(eq(tasks.id, taskId));
@@ -586,6 +596,7 @@ test('a task description: a published removal hides the item; a published re-add
   assert.ok(!(await notificationIds(morganId)).includes(d1));
   const back = `Owner again ${tok(morganId)}`;
   await db.update(tasks).set({ description: back }).where(eq(tasks.id, taskId));
+  await recordOwnerTags(fixture, 'task', taskId, 'No owner yet');
   const d2 = await tell(morganId, source, back);
   assert.notEqual(d2, d1);
   const ids = new Set([d1, d2]);

@@ -1912,12 +1912,9 @@ agentEmployeeRoutes.post('/', async (c) => {
     await installRequiredWorkspaceSkill(employee!.id);
 
     // 5. Always auto-generate the API key. Every agent in v1 is BYOA —
-    // the same token is persisted on BOTH sides so the agent works
-    // against either the standard MCP endpoint (/api/mcp/v1, auth via
-    // agent_employees.mcp_token_hash) or the deprecated /mcp REST
-    // surface (auth via api_keys). /api/mcp/v1 is the modern path; /mcp
-    // is kept during the deprecation window so existing integrations
-    // don't break.
+    // the token works against the standard MCP endpoint (/api/mcp/v1, auth
+    // via agent_employees.mcp_token_hash). It is also stored in api_keys for
+    // the old /mcp address, which is switched off (routes/mcp-retired.ts).
     //
     // The new agent's membership is already committed, so someone could
     // have promoted it since: its first keys go through the choke point too
@@ -4011,9 +4008,10 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
     // source (lib/agent-management.ts). Since M8 (the F4 consult's
     // carry-forward) a new clone gets its own user and membership, as a new
     // agent does (POST /, member role), never its source's: a document grant
-    // to one agent then never reaches the other. It joins the source's chat
-    // rooms (not its DMs). Clones made before share their source's user;
-    // document tools refuse them (lib/mcp-tools/documents.ts).
+    // to one agent then never reaches the other. It joins the source's
+    // channels that this admin may list (not its DMs). Clones made before
+    // share their source's user; document tools refuse them
+    // (lib/mcp-tools/documents.ts).
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
       // The source as it is now, on this transaction: a change saved since
       // the read above (its tools or channels) is what the clone copies.
@@ -4037,14 +4035,14 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
         email_verified: true,
       }).returning({ id: users.id });
       await tx.insert(orgMembers).values({ org_id: source.org_id, user_id: cloneUser!.id, role: 'member' });
-      const rooms = listed ? listed.map((spaceId) => ({ id: spaceId })) : await tx.select({ id: spaces.id }).from(spaceMembers)
-        .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
-        .where(and(
-          eq(spaceMembers.user_id, source.user_id), eq(spaces.org_id, source.org_id),
-          inArray(spaces.type, ['public', 'private']), eq(spaces.is_archived, false),
-        ));
-      for (const room of rooms) {
-        await tx.insert(spaceMembers).values({ space_id: room.id, user_id: cloneUser!.id }).onConflictDoNothing();
+      // Any other clone joins the source's channels, also only those this admin
+      // may list: never a private channel the admin is not in.
+      const rooms = listed ?? [...await listableChannelIds(tx, user.org_id, user.id, (await tx
+        .select({ id: spaceMembers.space_id })
+        .from(spaceMembers)
+        .where(eq(spaceMembers.user_id, source.user_id))).map((room) => room.id))];
+      for (const spaceId of rooms) {
+        await tx.insert(spaceMembers).values({ space_id: spaceId, user_id: cloneUser!.id }).onConflictDoNothing();
       }
       const [inserted] = await tx
         .insert(agentEmployees)
@@ -4054,7 +4052,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
           user_id: cloneUser!.id,
           // A "Post messages only" clone keeps the listed channels this admin
           // may list; every clone keeps the source's switched-off tools.
-          space_ids: listed ?? (rooms.length > 0 ? rooms.map((room) => room.id) : null),
+          space_ids: listed ?? (rooms.length > 0 ? rooms : null),
           disabled_tools: live.disabled_tools,
           name: newName,
           slug: candidate,

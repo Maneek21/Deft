@@ -71,6 +71,46 @@ test('release publication signs and verifies the exact image digest before creat
   assert.ok(position('- name: Verify signature and provenance') < position('- name: Create GitHub release'));
 });
 
+test('release notes use the verified version before image publication and stay outside dist', () => {
+  const render = position('node scripts/render-release-notes.mjs "$RELEASE_VERSION" < CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"');
+  assert.ok(position('- name: Resolve release tag') < render);
+  assert.ok(render < position('- name: Build and publish amd64 image'));
+  assert.match(workflow.slice(position('- name: Resolve release tag'), render), /RELEASE_VERSION: \$\{\{ steps\.release\.outputs\.version \}\}/);
+  assert.match(workflow.slice(position('- name: Create GitHub release')), /--notes-file "\$RUNNER_TEMP\/release-notes\.md" --verify-tag/);
+  assert.doesNotMatch(workflow, /--generate-notes/);
+});
+
+function renderNotes(input) {
+  return spawnSync(process.execPath, ['scripts/render-release-notes.mjs', '0.3.0-preview.168'], {
+    cwd: sourceRepoRoot, input, encoding: 'utf8',
+  });
+}
+
+test('release notes reject a missing entry even when Unreleased has content', () => {
+  const result = renderNotes('## [Unreleased]\n\n- Pending change\n');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /CHANGELOG\.md.*\[0\.3\.0-preview\.168\]/);
+  assert.equal(result.stdout, '');
+});
+
+test('release notes reject a different version with the same prefix', () => {
+  const result = renderNotes('## [0.3.0-preview.1680]\n\n- Other release\n');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /CHANGELOG\.md.*\[0\.3\.0-preview\.168\]/);
+  assert.equal(result.stdout, '');
+});
+
+test('release notes render only the exact entry and preserve its Markdown', () => {
+  const body = 'Changes since `v0.3.0-preview.167`.\n\n### Chat\n\n- **Mute** a channel (#123).\n';
+  const result = renderNotes([
+    '## [Unreleased]', 'Pending change', '',
+    '## [0.3.0-preview.168] — 2026-12-11 (prerelease)', '', body,
+    '## [0.3.0-preview.167]', 'Previous release',
+  ].join('\n'));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, body);
+});
+
 test('browser profiles keep core flags off and require a prerelease for Apps', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'deft-browser-profile-'));
   const profilePath = join(directory, 'browser-profile.json');

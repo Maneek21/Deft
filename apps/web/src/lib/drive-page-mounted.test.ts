@@ -250,6 +250,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
       return send(r.status, r.body);
     }
     if (url.pathname === '/api/drives' && method === 'GET') {
+      if (mode.gone()) return send(200, { drives: mode.extraDrives ?? [] });
       return send(200, { drives: [
         {
           id: 'd1', name: personal ? 'My drive' : mode.shared?.name ?? 'Plans', icon: null, kind: personal ? 'personal' : mode.shared ? 'workspace' : 'private', system_key: null,
@@ -864,7 +865,11 @@ test('Drive page (polish3 P17): folder rows fill Last edited and Edited by, with
   const browser = await launch();
   try {
     const tree = { folders: [...TREE.folders, { id: 'f-archive', parent_folder_id: null, name: 'Archive', position: 1 }], documents: TREE.documents };
-    const { tab } = await open(browser, { ...still('full'), tree });
+    const { tab } = await open(browser, { ...still('full'), tree }, {
+      // The tree renders before the people lookup fills in editor names for both documents and folders.
+      ready: (t) => t.locator('[data-row]', { has: t.getByRole('link', { name: 'Launch spec', exact: true }) })
+        .locator('[data-col="edited-by"]').getByText('Ana Rao', { exact: true }).waitFor(),
+    });
     const cells: CellText[] = await tab.evaluate((): CellText[] => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]')).map((row): CellText => ({
       name: row.querySelector('[title]')?.getAttribute('title') ?? '',
       edited: (row.querySelector('[data-col="last-edited"]')?.textContent ?? '').trim(),
@@ -984,6 +989,15 @@ test('Drive page (U9b a): only full access, or an admin on the admin path, sees 
     assert.equal(await admin.tab.getByRole('treegrid').count(), 0, 'no documents');
     assert.deepEqual(admin.requests.filter((p) => p === '/api/drives/d1/trash'), [], 'no trash request');
     await admin.tab.close();
+
+    const outside = await open(browser, {
+      ...still('view'), userRole: 'admin', gone: () => true,
+      extraDrives: [listed({ id: 'other', name: 'Local drive', kind: 'private', role: null, admin_listed: true })],
+    }, { search: '?tab=members', ready: (t) => t.getByText('Ask someone with full access to add you.').waitFor() });
+    assert.equal(await outside.tab.getByText(/As a workspace admin/).count(), 0);
+    assert.equal(await outside.tab.getByRole('tab', { name: /^Members/ }).count(), 0);
+    assert.ok(!outside.requests.includes('/api/drives/d1/members'), 'no members request for another workspace’s drive');
+    await outside.tab.close();
   } finally {
     await browser.close();
   }
@@ -1023,7 +1037,7 @@ test('Drive page (U9b f): Restore posts, the document leaves Trash and shows in 
     const { tab } = await open(browser, still('edit'));
     await openTab(tab, 'Trash');
     await tab.getByText('Old draft').waitFor();
-    await tab.getByText('Deleted documents stay here for 30 days, then they\'re gone for good.').waitFor();
+    await tab.getByText('You can restore deleted documents from Trash for 30 days.').waitFor();
     assert.match(await tab.locator('section[aria-label="Trash"] li').first().innerText(), /Deleted /);
     const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/old1/restore' && r.method() === 'POST');
     await tab.getByRole('button', { name: /^Restore/ }).click();

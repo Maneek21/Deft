@@ -12,8 +12,13 @@
  */
 export const DO_NOT_DISTURB_STATUS = 'Do Not Disturb';
 
-export function isDoNotDisturb(statusText: string | null | undefined): boolean {
-  return statusText === DO_NOT_DISTURB_STATUS;
+export function isDoNotDisturb(
+  statusText: string | null | undefined,
+  expiresAt: Date | null,
+  now = Date.now(),
+): boolean {
+  // The stored text can outlive a timed status until someone reads the member list.
+  return statusText === DO_NOT_DISTURB_STATUS && (expiresAt === null || expiresAt.getTime() > now);
 }
 
 export const INBOX_THROUGH_DO_NOT_DISTURB = { respectDnd: false } as const;

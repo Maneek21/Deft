@@ -16,13 +16,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import test, { after, before } from 'node:test';
+import test, { after, before, mock } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import webpush from 'web-push';
 import { closeDb } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
-import { setupSocket } from '../src/socket.js';
+import * as socket from '../src/socket.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -30,7 +30,7 @@ const org = randomUUID();
 const people: string[] = [];
 let client: pg.Client;
 let routes: Hono;
-let io: ReturnType<typeof setupSocket>;
+let io: ReturnType<typeof socket.setupSocket>;
 let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 const sends: unknown[] = [];
 const originalSend = webpush.sendNotification;
@@ -107,8 +107,13 @@ before(async () => {
   const subscription = protectPushSubscription({ endpoint: `https://fcm.googleapis.com/fcm/send/broadcast-dnd-${org}`, p256dh: keys.publicKey, auth: 'abcdefghijklmnop' });
   await q(`INSERT INTO web_push_subscriptions(id,org_id,user_id,endpoint,endpoint_hash,p256dh,auth)
     VALUES($1,$2,$3,$4,$5,$6,$7)`, [randomUUID(), org, dot, subscription.endpoint, subscription.endpoint_hash, subscription.p256dh, subscription.auth]);
+  // The route still chooses recipients. Only Dot is online in this workspace.
+  mock.module(new URL('../src/socket.ts', import.meta.url).href, { namedExports: {
+    ...socket,
+    getUserStatus: (orgId: string, userId: string) => orgId === org && userId === dot ? 'online' : 'offline',
+  } });
   routes = (await import('../src/routes/messages.js')).messageRoutes;
-  io = setupSocket(createServer());
+  io = socket.setupSocket(createServer());
 });
 
 after(async () => {
@@ -171,6 +176,13 @@ test('@all reaches someone on Do Not Disturb: a needs-you Inbox item, and only t
   } finally {
     await q("UPDATE users SET status_text='Do Not Disturb' WHERE id=$1", [dot]);
   }
+});
+
+test('@here reaches only online members on Do Not Disturb through the message route', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await post(ana, room, '@here the yard opens at noon');
+  assert.deepEqual((await noticesFor(id, dot)).map(row => row.type), ['mention']);
+  assert.deepEqual(await noticesFor(id, kay), [], 'offline with the same Mentions only setting');
 });
 
 test('a muted room, or one set to "nothing", still hears no broadcast on Do Not Disturb', async (t) => {

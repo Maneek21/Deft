@@ -33,6 +33,7 @@ import {
 } from './module-service.js';
 import { assertNotGuestLookup } from './module-access-policy.js';
 import { ModuleError } from './module-errors.js';
+import { dueDaySql, overdueSql } from './task-dates.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import { loadEmployeeProjectAccess } from './mcp-tools/employee-project-access.js';
@@ -541,10 +542,9 @@ export async function listModuleTaskQueue(actor: ModuleActor, slug: string, inpu
   const installation = await getModuleInstallation(actor, { slug });
   const userId = await actorWorkspaceUserId(actor);
   const closed = sql`${tasks.status}::text in ('done', 'cancelled', 'won', 'lost')`;
-  const dueDay = sql`${tasks.due_date}::date`;
-  const bucket = input.bucket === 'overdue' ? sql`${dueDay} < ${input.today}::date`
-    : input.bucket === 'today' ? sql`${dueDay} = ${input.today}::date`
-      : input.bucket === 'upcoming' ? sql`${dueDay} > ${input.today}::date`
+  const bucket = input.bucket === 'overdue' ? overdueSql(input.today)
+    : input.bucket === 'today' ? sql`${dueDaySql} = ${input.today}::date`
+      : input.bucket === 'upcoming' ? sql`${dueDaySql} > ${input.today}::date`
         : input.bucket === 'undated' ? isNull(tasks.due_date) : undefined;
   // EXISTS keeps pagination over tasks rather than over their reference edges.
   const related = sql`exists (

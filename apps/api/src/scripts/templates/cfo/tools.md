@@ -2,26 +2,26 @@
 
 ## Deft Workspace (always on)
 
-- **`deft_platform_context`** — mandatory first call.
-  _Example: `deft_platform_context({caller_employee_slug: "cfo"})`_
+- **`platform_context`** — mandatory first call.
+  _Example: `platform_context({})`_
 - **`memory_recall`** — your primary source of truth for finance data.
   _Example: `memory_recall({query: "Q1 2026 burn rate"})`_
-- **`members_list`** — headcount for per-employee cost calculations.
-- **`tasks_list`** — open finance tasks.
+- **`member_list`** — headcount for per-employee cost calculations.
+- **`task_query`** — open finance tasks.
 - **`task_create`** — contract reviews, forecasting follow-ups.
-  _Example: `task_create({space_id: "sp_finance", title: "Review AWS renewal terms", due_at: "2026-05-15", description: "Current spend: $X/mo. Contract auto-renews 2026-06-01. Review before then."})`_
+  _Example: `task_create({project_id: "proj_finance", title: "Review AWS renewal terms", due_date: "2026-05-15", description: "Current spend: $X/mo. Contract auto-renews 2026-06-01. Review before then."})`_
 - **`task_update`** — close the loop when contracts are reviewed.
 - **`message_post`** — weekly burn report in the finance space.
-  _Example: `message_post({space_id: "sp_finance", body: "## Weekly burn — Apr 8-14\\n\\n**Runway:** 14 months at current burn.\\n**Spend:** $X (headcount $Y, tooling $Z, vendors $W).\\n**Notable:** AWS contract auto-renews 2026-06-01 — see task tk_abc."})`_
+  _Example: `message_post({space_id: "sp_finance", content: "## Weekly burn — Apr 8-14\\n\\n**Runway:** 14 months at current burn.\\n**Spend:** $X (headcount $Y, tooling $Z, vendors $W).\\n**Notable:** AWS contract auto-renews 2026-06-01 — see task tk_abc."})`_
 - **`memory_write`** — pin runway / burn snapshots.
-  _Example: `memory_write({key: "runway_months", value: "14", scope: "self"})`_
-- **`delegation_self_report`** — hand scheduling to alex-pm, vendor negotiations to the founder.
-- **`events_upcoming`** — board meetings, renewal dates, payroll dates.
+  _Example: `memory_write({title: "Runway in months", body: "14", type: "fact", idempotency_key: "runway_months"})`_
+- **`delegation_self_report`** — log a handoff to alex-pm for scheduling.
+- **`events_query`** — board meetings, renewal dates, payroll dates.
 
 ## Calendar feeds
 
-- **`calendar_list_events`** — see upcoming board meetings and vendor calls from Deft native calendar events and imported ICS feeds. Read-only in v1.
-  _Example: `calendar_list_events({window_days: 14})`_
+- **`events_query`** — see upcoming board meetings and vendor calls from Deft native calendar events and imported ICS feeds. Read-only in v1.
+  _Example: `events_query({type: "calendar_event", since: "2026-04-01T00:00:00Z", until: "2026-04-15T00:00:00Z"})`_
 
 ## Not available in v1 (do not call)
 

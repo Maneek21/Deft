@@ -46,9 +46,11 @@ export function ModuleLoadingState({ label = 'Loading apps…' }: { label?: stri
 }
 
 export function ModuleErrorState({
+  isGuest,
   message,
   onRetry,
 }: {
+  isGuest: boolean;
   message: string;
   onRetry: () => void;
 }) {
@@ -58,17 +60,23 @@ export function ModuleErrorState({
         <CircleAlert size={20} />
       </span>
       <div>
-        <p className="text-[0.875rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Apps could not be loaded</p>
-        <p className="mt-1 max-w-sm text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>{message}</p>
+        <p className="text-[0.875rem] font-semibold" style={{ color: 'var(--on-surface)' }}>
+          {isGuest ? 'Guests can’t open workspace apps' : 'Apps could not be loaded'}
+        </p>
+        <p className="mt-1 max-w-sm text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
+          {isGuest ? 'Ask a workspace admin about becoming a member.' : message}
+        </p>
       </div>
-      <button
-        type="button"
-        onClick={onRetry}
-        className="flex min-h-11 items-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium"
-        style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
-      >
-        <RefreshCw size={14} /> Retry
-      </button>
+      {!isGuest && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="flex min-h-11 items-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium"
+          style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
+        >
+          <RefreshCw size={14} /> Retry
+        </button>
+      )}
     </div>
   );
 }
