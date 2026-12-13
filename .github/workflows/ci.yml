@@ -277,6 +277,7 @@ jobs:
           src/components/channel-hook-render.test.tsx
           src/lib/paused-notice.test.tsx
           src/lib/space-socket.test.ts
+          src/lib/space-socket-catch-up.test.ts
           src/lib/chat-history-merge.test.ts
           src/lib/module-collection-nav.test.ts
           src/lib/apps.test.ts
