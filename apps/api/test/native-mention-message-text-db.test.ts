@@ -22,7 +22,7 @@ import {
 import { db, closeDb } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { deliverNativeMention, nativeContentHash, publishNativeMentions } from '../src/lib/native-mentions.js';
-import { createNativeMentionFixture, cleanupNativeMentionFixture } from './fixtures/native-mentions.js';
+import { createNativeMentionFixture, cleanupNativeMentionFixture, recordOwnerTags } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const enabled = Boolean(safeTestDatabaseUrl());
@@ -319,6 +319,7 @@ test('a person renamed after the mention is read by the new name, as every other
 test('a task mention keeps its fixed body: no task text in the Inbox row or the alert', { skip: !enabled }, async () => {
   const content = `${samToken()} the secret roadmap is attached.`;
   await db.update(tasks).set({ description: content }).where(eq(tasks.id, fixture.taskId));
+  await recordOwnerTags(fixture, 'task', fixture.taskId);
   const { item, deliveryId } = await mentionSam({ kind: 'task', id: fixture.taskId }, content);
   assert.equal(item.body, null);
   assert.equal((await inboxRow(deliveryId))?.body ?? null, null);
@@ -337,6 +338,7 @@ test('a task comment or wiki mention keeps its fixed body too', { skip: !enabled
   assert.equal((await pushPayload(inComment.item)).body, GENERIC);
   const wikiContent = `${samToken()} the wiki secret is 7k.`;
   await db.update(wikiPages).set({ content: wikiContent }).where(eq(wikiPages.id, fixture.wikiId));
+  await recordOwnerTags(fixture, 'wiki_page', fixture.wikiId, 'Launch checklist');
   const inWiki = await mentionSam({ kind: 'wiki_page', id: fixture.wikiId }, wikiContent);
   assert.equal(inWiki.item.body, null);
   assert.equal((await pushPayload(inWiki.item)).body, GENERIC);

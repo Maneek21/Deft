@@ -10,7 +10,8 @@ export function messageSearchMatch(query: string) {
 /** Webhooks escape literal hyphens and dots in Markdown. Keep the original match for all messages. */
 export function withWebhookMatch(query: string, plain: SQL, content: Column | SQL, metadata: Column | SQL): SQL {
   if (!/[.-]/.test(query)) return plain;
-  const stored = query.replace(/[.-]/g, '\\$&');
+  // A literal backslash is itself doubled in webhook Markdown.
+  const stored = query.replace(/[\\.-]/g, '\\$&');
   return or(plain, and(
     sql`jsonb_typeof(${metadata} -> 'channel_hook') = 'object'`,
     ilike(content, `%${escapeSearchLike(stored)}%`),

@@ -36,6 +36,9 @@ function route(path: string, method: string): Route {
   if (path === '/api/bookmarks' && method === 'GET') return { body: [] };
   if (path === `/api/spaces/${SPACE_ID}/members` && method === 'GET') return { body: [] };
   if (path === `/api/spaces/${SPACE_ID}/pins` && method === 'GET') return { body: [] };
+  if (path === `/api/spaces/${SPACE_ID}/documents` && method === 'GET') {
+    return { body: { linked_drive: null, can_link: false, shared: [], next_cursor: null } };
+  }
   if (path === '/api/members' && method === 'GET') {
     return { body: [{ id: 'u-rahul', name: 'Rahul Mehta', avatar_url: null, kind: 'human' }] };
   }

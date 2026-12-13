@@ -7,13 +7,13 @@ import { messageSearchMatch, withWebhookMatch } from '../src/lib/message-search-
 
 const compile = (query: string) => new PgDialect().sqlToQuery(messageSearchMatch(query));
 
-for (const word of ['web-3', '4.2']) {
+for (const word of ['web-3', '4.2', 'docs\\web-3.4']) {
   test(`message search matches ${word} in ordinary text and escaped webhook posts`, () => {
     const stored = slackPayloadToMarkdown({ text: word });
     assert.ok(stored && stored !== word);
     const { sql, params } = compile(word);
     // ILIKE needs two backslashes in its pattern to match a stored literal backslash.
-    assert.deepEqual(params, [`%${word}%`, `%${stored.replaceAll('\\', '\\\\')}%`]);
+    assert.deepEqual(params, [`%${word.replaceAll('\\', '\\\\')}%`, `%${stored.replaceAll('\\', '\\\\')}%`]);
     assert.match(sql, /ilike \$1 or \(jsonb_typeof\(.*metadata.* -> 'channel_hook'\) = 'object' and .*content.* ilike \$2\)/i);
   });
 }

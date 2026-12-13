@@ -83,18 +83,18 @@ test('overlapping replies link the resolved edit to the first reply exactly once
           },
         });
         void second.catch(() => {});
-        // Hold the first link until the second UPDATE has reached the same row.
+        // The message insert can already block on the space row. Wait for these two transactions to overlap.
         const deadline = Date.now() + 5000;
         while (Date.now() < deadline) {
           if (secondPid !== undefined) {
             const observed = await fx.client.query(
-              "SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND $2 = ANY(pg_blocking_pids(pid)) AND query ILIKE '%update%agent_actions%'",
+              'SELECT $1::int AS pid WHERE $2 = ANY(pg_blocking_pids($1::int))',
               [secondPid, firstPid]);
             if (observed.rows.length) return;
           }
           await new Promise(resolve => setTimeout(resolve, 20));
         }
-        throw new Error('The second link update did not wait for the first');
+        throw new Error('The second reply did not wait for the first');
       },
     });
     assert.ok(second);

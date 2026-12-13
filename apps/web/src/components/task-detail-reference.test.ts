@@ -4,7 +4,6 @@ import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { branchNameKey } from './copy-branch-name-button';
 
 // Exercise the header and its clipboard handler without mounting the task editor.
@@ -24,7 +23,8 @@ function taskReference(project_prefix: string) {
     window: { location: { origin: 'https://workspace.test' } },
     navigator: { clipboard: { writeText: (url: string) => { link = url; } } },
   });
-  return { title: renderToStaticMarkup(label).replace(/<[^>]+>/g, ''), link };
+  assert.equal(label.type, 'span');
+  return { title: React.Children.toArray(label.props.children).join(''), link };
 }
 
 test('the task title and Copy link keep the task’s project when another project is selected', () => {

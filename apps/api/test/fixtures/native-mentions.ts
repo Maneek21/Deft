@@ -2,6 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { db } from '../../src/lib/db.js';
 import { sql } from 'drizzle-orm';
 import { orgs, users, orgMembers, spaces, spaceMembers, projects, tasks, wikiPages, agentEmployees } from '@deft/db/schema';
+import { reconcileNativeMentions } from '../../src/lib/native-mentions.js';
+
+// These direct fixture writes introduce tags into previously untagged tasks or pages.
+// Record the owner at save time so publication can use the recorded writer.
+export async function recordOwnerTags(
+  fixture: { orgId: string; ownerId: string }, kind: 'task' | 'wiki_page', id: string, previous = '',
+) {
+  await reconcileNativeMentions(fixture.orgId, { kind, id }, { previous, addedBy: () => fixture.ownerId });
+}
+
 export async function createNativeMentionFixture() {
   const orgId = randomUUID(), otherOrgId = randomUUID();
   const ownerId = randomUUID(), samId = randomUUID(), agentId = randomUUID(), agent2Id = randomUUID(), outsiderId = randomUUID();

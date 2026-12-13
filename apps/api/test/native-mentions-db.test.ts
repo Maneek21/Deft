@@ -8,7 +8,7 @@ import { messages, taskComments, tasks, wikiPages, users, spaceMembers,
 import { db, closeDb } from '../src/lib/db.js';
 import { reconcileNativeMentions, handleNativeMentionReconciliation, publishNativeMentions,
   nativeContentHash, deliverNativeMention, resolveNativeMentions, nativeMentionBacklinks, loadNativeSource } from '../src/lib/native-mentions.js';
-import { enqueueNativeMentionPublication, handleNativeMentionPublication } from '../src/lib/native-mentions.js';
+import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, handleNativeMentionPublication } from '../src/lib/native-mentions.js';
 import { nativeMentionRoutes } from '../src/routes/native-mentions.js';
 import { notificationRoutes } from '../src/routes/notifications.js';
 import { boundMentionAttention, mentionAttentionAcknowledge } from '../src/lib/mcp-tools/mention-attention.js';
@@ -121,10 +121,23 @@ test('resolver fails closed for restricted, cross-tenant, deleted and watcher-on
   assert.equal(invalid.status, 400);
 });
 
+// Direct writes leave tags unattributed. Record a human edit in the same
+// transaction as the description, then let each test choose when to publish.
+async function saveTaskDescription(source: { kind: 'task'; id: string }, description: string) {
+  await db.transaction(async tx => {
+    const [task] = await tx.select({ description: tasks.description }).from(tasks).where(eq(tasks.id, source.id)).for('update');
+    assert.ok(task);
+    await tx.update(tasks).set({ description }).where(eq(tasks.id, source.id));
+    await enqueueSavedNativeMentionPublication(tx, actor(), source, description, {
+      previous: task.description, revision: crypto.randomUUID(),
+    });
+  });
+}
+
 test('agent document mentions create two isolated passive feeds and never an execution channel event', { skip: !enabled }, async () => {
   const body = token('person', fixture.agentId) + ' ' + token('person', fixture.agent2Id);
   const source = { kind: 'task' as const, id: fixture.taskId };
-  await db.update(tasks).set({ description: body }).where(eq(tasks.id, source.id));
+  await saveTaskDescription(source, body);
   await handleNativeMentionReconciliation({ orgId: fixture.orgId, source }); // Autosave remains passive.
   const result = await publishNativeMentions(actor(), source, nativeContentHash(body));
   assert.equal(result.queued_count, 2);
@@ -181,15 +194,15 @@ test('human send intent commits with content; direct and governed writes cannot 
 test('unfinished removal and re-addition do not ping; separately published removal and re-addition do', { skip: !enabled }, async () => {
   const source = { kind: 'task' as const, id: fixture.taskId };
   const body = token('person', fixture.samId);
-  await db.update(tasks).set({ description: body }).where(eq(tasks.id, source.id));
+  await saveTaskDescription(source, body);
   assert.equal((await publishNativeMentions(actor(), source, nativeContentHash(body))).queued_count, 1);
-  await db.update(tasks).set({ description: 'draft removal' }).where(eq(tasks.id, source.id));
+  await saveTaskDescription(source, 'draft removal');
   await reconcileNativeMentions(fixture.orgId, source);
-  await db.update(tasks).set({ description: body }).where(eq(tasks.id, source.id));
+  await saveTaskDescription(source, body);
   assert.equal((await publishNativeMentions(actor(), source, nativeContentHash(body))).queued_count, 0);
-  await db.update(tasks).set({ description: 'published removal' }).where(eq(tasks.id, source.id));
+  await saveTaskDescription(source, 'published removal');
   assert.equal((await publishNativeMentions(actor(), source, nativeContentHash('published removal'))).queued_count, 0);
-  await db.update(tasks).set({ description: body }).where(eq(tasks.id, source.id));
+  await saveTaskDescription(source, body);
   assert.equal((await publishNativeMentions(actor(), source, nativeContentHash(body))).queued_count, 1);
 });
 test('deleted sources suppress pending delivery and malformed publication JSON returns a structured client error', { skip: !enabled }, async () => {
