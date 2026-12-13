@@ -387,11 +387,17 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
     setPendingFiles([]);
     let cancelled = false;
     threadReadsRef.current.dispose();
-    const reads = new ConversationReads<MessageEvent<Message>>();
+    const reads = new ConversationReads<MessageEvent<Message>>(() => {
+      void api.post(`/api/messages/${messageId}/thread-read`).catch(() => {});
+      // A later read of this same thread must not cancel its opening scroll.
+      setTimeout(() => {
+        if (!cancelled && activeMessageIdRef.current === messageId) scrollToBottom();
+      }, 100);
+    });
     threadReadsRef.current = reads;
 
-    // The ticket stays in scope so every outcome of this read (error,
-    // completion, scroll) is ignored once a catch-up has superseded it.
+    // Ignore a superseded response. The first read to apply owns the
+    // opening scroll and marks the thread as read.
     const ticket = reads.begin();
     async function load() {
       try {
@@ -410,17 +416,13 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
         setReplies((previous) => replayMessageEvents(mergeMessagesById(previous, loaded), events));
         const readSpaceId = spaceIdRef.current;
         setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
-        // Mark thread as read
-        void api.post(`/api/messages/${messageId}/thread-read`).catch(() => {});
+        reads.finishInitialLoad(ticket);
       } catch {
         if (!cancelled && activeMessageIdRef.current === messageId && reads.isLatest(ticket)) setLoadError(true);
       } finally {
         reads.settle(ticket);
         if (!cancelled && activeMessageIdRef.current === messageId && reads.isLatest(ticket)) {
           setLoading(false);
-          setTimeout(() => {
-            if (!cancelled && activeMessageIdRef.current === messageId && reads.isLatest(ticket)) scrollToBottom();
-          }, 100);
         }
       }
     }
@@ -452,7 +454,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
       setLoadError(false);
       setCatchUpError(false);
       setLoading(false);
-      void api.post(`/api/messages/${requestMessageId}/thread-read`).catch(() => {});
+      if (!reads.finishInitialLoad(ticket)) {
+        void api.post(`/api/messages/${requestMessageId}/thread-read`).catch(() => {});
+      }
     } catch {
       if (activeMessageIdRef.current === requestMessageId && reads.isLatest(ticket)) failLatestRead('load');
     } finally {
@@ -527,9 +531,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
         if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         const fetched: Message[] = data.replies || data.messages || [];
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
-        // Replies sent while the socket was down: the live reader learns how far the screen now goes.
-        const newestReply = newestShown(fetched, { replies: true });
-        if (newestReply) announceShown(window, { kind: 'thread', key: messageId, messageId: newestReply.id, createdAt: newestReply.createdAt });
+        // The opening read already marks the thread. Later reads tell the
+        // live reader how far the screen now goes.
+        if (!reads.finishInitialLoad(ticket)) {
+          const newestReply = newestShown(fetched, { replies: true });
+          if (newestReply) announceShown(window, { kind: 'thread', key: messageId, messageId: newestReply.id, createdAt: newestReply.createdAt });
+        }
         const readSpaceId = spaceIdRef.current;
         setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
         setLoadError(false);
