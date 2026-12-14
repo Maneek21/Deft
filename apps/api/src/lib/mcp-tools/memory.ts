@@ -7,6 +7,7 @@
  * gating for cross-scope promotion.
  */
 import { sql, and, eq, inArray, or, desc } from 'drizzle-orm';
+import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { db } from '../db.js';
 import {
@@ -530,6 +531,7 @@ export async function memoryWrite(
 ): Promise<ToolResult> {
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
+  if (isKnowledgePageTooLong(args.body)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
   if (!args.type || !VALID_TYPES.has(args.type)) {
     return errorResult(
       `memory_write requires type in: ${[...VALID_TYPES].join(', ')}`,

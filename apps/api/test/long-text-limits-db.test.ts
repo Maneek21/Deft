@@ -13,6 +13,7 @@ import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { humanCommentOnTask, humanWikiUpsert, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -21,12 +22,22 @@ const COMMENT = 50_000, PAGE = 500_000;
 const COMMENT_REFUSED = 'Comment is too long (50,000 characters max).';
 const PAGE_REFUSED = 'Page is too long (500,000 characters max).';
 const orgId = randomUUID(), personId = randomUUID(), spaceId = randomUUID(), projectId = randomUUID(), taskId = randomUUID();
+const agentTaskId = randomUUID(), employeeId = randomUUID(), employeeUserId = randomUUID();
+const employeeSlug = `scout-${employeeId}`;
 let client: pg.Client | undefined;
 let app: Hono;
+let taskUpdate: typeof import('../src/lib/mcp-tools/writes.js').taskUpdate;
+let executeTaskUpdate: typeof import('../src/lib/mcp-tools/writes.js').executeTaskUpdate;
+let memoryWrite: typeof import('../src/lib/mcp-tools/memory.js').memoryWrite;
+let memoryUpdate: typeof import('../src/lib/mcp-tools/memory-update.js').memoryUpdate;
+let executeMemoryUpdate: typeof import('../src/lib/mcp-tools/memory-update.js').executeMemoryUpdate;
 const q = async (text: string, values: unknown[] = []) => (await client!.query(text, values)).rows as any[];
 const ctx: HumanToolContext = {
   org_id: orgId, user_id: personId, role: 'owner', principal_kind: 'human',
   scopes: ['read:workspace', 'read:tasks', 'write:tasks', 'read:wiki', 'write:wiki'],
+};
+const agentCtx: ToolContext = {
+  org_id: orgId, employee_id: employeeId, employee_slug: employeeSlug, trust_level: 'autonomous',
 };
 const words = (length: number) => 'plain words '.repeat(Math.ceil(length / 12)).slice(0, length - 1) + '.';
 
@@ -56,9 +67,21 @@ before(async () => {
   await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), spaceId, personId]);
   await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'Long text','LTX',$3)", [projectId, orgId, personId]);
   await q("INSERT INTO tasks(id,org_id,project_id,number,title,status,created_by) VALUES($1,$2,$3,1,'A task','in_progress',$4)", [taskId, orgId, projectId, personId]);
-  const [{ taskRoutes }, { wikiRoutes }, { knowledgeRoutes }] = await Promise.all([
+  await q("INSERT INTO tasks(id,org_id,project_id,number,title,status,created_by) VALUES($1,$2,$3,2,'Before update','in_progress',$4)", [agentTaskId, orgId, projectId, personId]);
+  await q("INSERT INTO users(id,email,name,kind,is_agent,agent_employee_id) VALUES($1,$2,'Scout','agent',true,$3)", [employeeUserId, `${employeeUserId}@example.test`, employeeId]);
+  await q("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)", [randomUUID(), orgId, employeeUserId]);
+  await q(`INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_active,is_byoa,runtime_kind,created_by)
+    VALUES($1,$2,$3,'Scout',$4,'custom','Made-up agent.','autonomous',true,true,'custom_mcp',$5)`, [employeeId, orgId, employeeUserId, employeeSlug, personId]);
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), spaceId, employeeUserId]);
+  const [{ taskRoutes }, { wikiRoutes }, { knowledgeRoutes }, writesMod, memoryMod, memoryUpdateMod] = await Promise.all([
     import('../src/routes/tasks.js'), import('../src/routes/wiki.js'), import('../src/routes/knowledge.js'),
+    import('../src/lib/mcp-tools/writes.js'), import('../src/lib/mcp-tools/memory.js'), import('../src/lib/mcp-tools/memory-update.js'),
   ]);
+  taskUpdate = writesMod.taskUpdate;
+  executeTaskUpdate = writesMod.executeTaskUpdate;
+  memoryWrite = memoryMod.memoryWrite;
+  memoryUpdate = memoryUpdateMod.memoryUpdate;
+  executeMemoryUpdate = memoryUpdateMod.executeMemoryUpdate;
   app = new Hono();
   app.use('*', async (c, next) => {
     c.set('user', { id: personId, org_id: orgId, email: `${personId}@example.test`, role: 'owner' } as never);
@@ -149,4 +172,81 @@ test('a page already over the limit can still be opened and edited without makin
   assert.equal(await length(), PAGE + 99);
   assert.equal((await call('PATCH', `/wiki/${slug}`, { content: words(PAGE + 98) })).status, 200);
   assert.equal(await length(), PAGE + 98);
+});
+
+test('MCP task_update refuses an over-limit comment before saving any task field and accepts 50,000 characters', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const over = await taskUpdate({ caller_employee_slug: employeeSlug, task_id: agentTaskId, patch: { title: 'Half done', comment: words(COMMENT + 1) } }, agentCtx);
+  assert.equal(over.isError, true);
+  assert.equal(toolText(over), COMMENT_REFUSED);
+  const overExec = await executeTaskUpdate({ caller_employee_slug: employeeSlug, task_id: agentTaskId, patch: { title: 'Half done', comment: words(COMMENT + 1) } }, agentCtx, { skipReceipt: true });
+  assert.equal(overExec.isError, true);
+  assert.equal(toolText(overExec), COMMENT_REFUSED);
+  assert.deepEqual(await q('SELECT title FROM tasks WHERE id=$1', [agentTaskId]), [{ title: 'Before update' }]);
+  assert.deepEqual(await q('SELECT id FROM task_comments WHERE task_id=$1', [agentTaskId]), []);
+
+  const exact = await taskUpdate({ caller_employee_slug: employeeSlug, task_id: agentTaskId, patch: { title: 'Updated cleanly', comment: words(COMMENT) } }, agentCtx);
+  assert.notEqual(exact.isError, true, toolText(exact));
+  assert.deepEqual(await q('SELECT title FROM tasks WHERE id=$1', [agentTaskId]), [{ title: 'Updated cleanly' }]);
+  assert.deepEqual((await q('SELECT char_length(content) AS n FROM task_comments WHERE task_id=$1', [agentTaskId])).map((row) => row.n), [COMMENT]);
+});
+
+test('MCP memory_write refuses an over-limit body before content scans and accepts 500,000 characters', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const over = await memoryWrite({
+    caller_employee_slug: employeeSlug,
+    title: 'Too long memory',
+    body: `${words(PAGE + 1)} Bearer token_value_1234567890`,
+    type: 'fact',
+    idempotency_key: randomUUID(),
+  }, agentCtx);
+  assert.equal(over.isError, true);
+  assert.equal(toolText(over), PAGE_REFUSED);
+  assert.deepEqual(await q("SELECT id FROM wiki_pages WHERE org_id=$1 AND title='Too long memory'", [orgId]), []);
+
+  const exact = await memoryWrite({
+    caller_employee_slug: employeeSlug,
+    title: 'Exact memory',
+    body: words(PAGE),
+    type: 'fact',
+    idempotency_key: randomUUID(),
+  }, agentCtx);
+  assert.notEqual(exact.isError, true, toolText(exact));
+  assert.deepEqual(await q("SELECT char_length(content) AS n FROM wiki_pages WHERE org_id=$1 AND title='Exact memory'", [orgId]), [{ n: PAGE }]);
+});
+
+test('MCP memory_update enforces the 500,000 limit and lets an over-limit page be saved unchanged or shorter', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const normalId = randomUUID(), normalSlug = `agent-normal-${normalId}`;
+  await q("INSERT INTO wiki_pages(id,org_id,scope,user_id,agent_employee_id,type,title,slug,content,created_via) VALUES($1,$2,'user',$3,$4,'fact','Agent normal',$5,'short','manual')",
+    [normalId, orgId, employeeUserId, employeeId, normalSlug]);
+  const normalOver = await memoryUpdate({ caller_employee_slug: employeeSlug, slug: normalSlug, patch: { body: words(PAGE + 1) } }, agentCtx);
+  assert.equal(normalOver.isError, true);
+  assert.equal(toolText(normalOver), PAGE_REFUSED);
+  assert.deepEqual(await q('SELECT content FROM wiki_pages WHERE id=$1', [normalId]), [{ content: 'short' }]);
+  const normalExact = await memoryUpdate({ caller_employee_slug: employeeSlug, slug: normalSlug, patch: { body: words(PAGE) } }, agentCtx);
+  assert.notEqual(normalExact.isError, true, toolText(normalExact));
+  assert.deepEqual(await q('SELECT char_length(content) AS n FROM wiki_pages WHERE id=$1', [normalId]), [{ n: PAGE }]);
+
+  const longId = randomUUID(), longSlug = `agent-long-${longId}`;
+  const original = words(PAGE + 100);
+  await q("INSERT INTO wiki_pages(id,org_id,scope,user_id,agent_employee_id,type,title,slug,content,created_via) VALUES($1,$2,'user',$3,$4,'fact','Agent old long',$5,$6,'manual')",
+    [longId, orgId, employeeUserId, employeeId, longSlug, original]);
+  const length = async () => (await q('SELECT char_length(content) AS n FROM wiki_pages WHERE id=$1', [longId]))[0].n;
+
+  const grow = await memoryUpdate({ caller_employee_slug: employeeSlug, slug: longSlug, patch: { body: words(PAGE + 101) } }, agentCtx);
+  assert.equal(grow.isError, true);
+  assert.equal(toolText(grow), PAGE_REFUSED);
+  const growExec = await executeMemoryUpdate({ caller_employee_slug: employeeSlug, slug: longSlug, patch: { body: words(PAGE + 101) } }, agentCtx, { skipReceipt: true });
+  assert.equal(growExec.isError, true);
+  assert.equal(toolText(growExec), PAGE_REFUSED);
+  assert.equal(await length(), PAGE + 100);
+
+  const same = await memoryUpdate({ caller_employee_slug: employeeSlug, slug: longSlug, patch: { title: 'Agent renamed', body: original } }, agentCtx);
+  assert.notEqual(same.isError, true, toolText(same));
+  assert.equal(await length(), PAGE + 100);
+
+  const shorter = await memoryUpdate({ caller_employee_slug: employeeSlug, slug: longSlug, patch: { body: words(PAGE + 99) } }, agentCtx);
+  assert.notEqual(shorter.isError, true, toolText(shorter));
+  assert.equal(await length(), PAGE + 99);
 });
