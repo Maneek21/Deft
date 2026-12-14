@@ -1,21 +1,20 @@
 {
-  "asked_at": "2026-12-14T19:18:26.702Z",
+  "asked_at": "2026-12-14T19:19:06.032Z",
   "jobs": [
     {
-      "name": "chat-all-2",
+      "name": "chat-panels-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "d202474324515f88e18d5f55072228170a03aa94",
       "pages": [
-        "all-chat",
-        "calls"
+        "thread",
+        "chat-knowledge-panel"
       ],
       "modes": [
         "light",
         "dark"
       ],
       "devices": [
-        "laptop",
-        "phone"
+        "w1280"
       ],
       "accents": [
         "violet"
