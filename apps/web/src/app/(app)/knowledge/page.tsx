@@ -1672,20 +1672,27 @@ export default function KnowledgePage() {
                           </>
                         )}
                         {/* The spaces are read out: without them a screen reader runs one fact into the next. */}
-                        <span data-wiki-facts className="deft-label deft-num mt-1 block truncate md:whitespace-normal [&>*]:mr-2 [&_.deft-chip]:!py-0">
-                          <span>{wikiTypeVisual(entry.type).label}</span>{' '}
+                        {/* On a phone it is one line: the confidence and the date keep their room, the kind shortens, and
+                            what follows the date takes what is left. */}
+                        <span data-wiki-facts className="deft-label deft-num mt-1 block truncate max-md:flex max-md:items-center md:whitespace-normal [&>*]:mr-2 [&_.deft-chip]:!py-0">
+                          <span className="max-md:min-w-0 max-md:truncate">{wikiTypeVisual(entry.type).label}</span>{' '}
                           {isDecision && <><span className="max-md:hidden"><DecisionState reversed={reversed} /></span>{' '}</>}
                           <ConfidenceMark value={entry.confidence} />{' '}
                           <span>{formatRelative(entry.updated_at)}</span>{' '}
-                          <MemoryRouteBadge page={entry} />{' '}
-                          {entry.link_count > 0 && (
-                            <>
-                              <span className="inline-flex items-center gap-0.5">
-                                <Link2 size={10} aria-hidden="true" /> {entry.link_count} links
-                              </span>{' '}
-                            </>
-                          )}
-                          {facts.length > 0 && <span>{facts.join(' / ')}</span>}
+                          {/* Under 3 rem of room it would be one cut letter or a lone ellipsis: then it is left unseen, and still read out. */}
+                          <span className="max-md:@container max-md:w-0 max-md:flex-1 max-md:truncate">
+                          <span className="@max-[3rem]:sr-only [&>*]:mr-2">
+                            <MemoryRouteBadge page={entry} />{' '}
+                            {entry.link_count > 0 && (
+                              <>
+                                <span className="inline-flex items-center gap-0.5">
+                                  <Link2 size={10} aria-hidden="true" /> {entry.link_count} links
+                                </span>{' '}
+                              </>
+                            )}
+                            {facts.length > 0 && <span>{facts.join(' / ')}</span>}
+                          </span>
+                          </span>
                         </span>
                       </span>
                     </span>

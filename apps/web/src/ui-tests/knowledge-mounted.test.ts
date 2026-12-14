@@ -325,7 +325,8 @@ const eight: Answers = (_method, url) => (url.pathname === '/api/wiki/graph' ? {
 /** The pages of the graph, circle or name, that do not lie inside the drawing. */
 const outside = (page: any) => page.evaluate(() => {
   const view = document.querySelector('[data-graph-drawing]')!.getBoundingClientRect();
-  return [...document.querySelectorAll('[data-graph-drawing] text, [data-graph-drawing] circle')].filter((el) => {
+  return [...document.querySelectorAll('[data-graph-drawing] text, [data-graph-drawing] circle:not([data-hit]):not([data-focus-ring])')].filter((el) => {
+    if (getComputedStyle(el).display === 'none') return false;
     const r = el.getBoundingClientRect();
     return r.left < view.left - 0.5 || r.right > view.right + 0.5 || r.top < view.top - 0.5 || r.bottom > view.bottom + 0.5;
   }).length;
@@ -336,6 +337,7 @@ for (const size of [{ width: 390, height: 844, touch: true }, { width: 1280, hei
   await page.locator('svg text').nth(7).waitFor();
   await page.waitForTimeout(6000); // as long as a layout takes to settle
   assert.equal(await outside(page), 0);
+  assert.equal(await page.locator('svg text:visible').count(), 8, 'eight pages have room for eight names');
   const labels: number[] = await page.locator('svg text').evaluateAll((found: Element[]) => found.map((el) => parseFloat(getComputedStyle(el).fontSize) * (el as SVGTextElement).getScreenCTM()!.a));
   for (const label of labels) assert.ok(label >= 11, `a label is ${label}px`);
   if (size.touch) {
@@ -359,7 +361,7 @@ test('the graph: a page that gets the focus comes into view', async (t) => {
   await page.getByRole('button', { name: 'Refresh' }).focus();
   await page.keyboard.press('Tab');
   assert.ok(await node.evaluate((el: Element) => el === document.activeElement), 'the first page has the focus');
-  const mark = await box(node.locator('text'));
+  const mark = await box(page.locator('[data-name]').first());
   assert.ok(mark.x >= drawing.x && mark.x + mark.width <= drawing.x + drawing.width && mark.y >= drawing.y && mark.y + mark.height <= drawing.y + drawing.height, `it is in view (${Math.round(mark.x)}, ${Math.round(mark.y)})`);
   assert.deepEqual(errors, []);
 });
@@ -529,4 +531,85 @@ test('a text the server finds too long is answered in the server\'s own words, a
   await panel.page.getByRole('button', { name: 'Save' }).click();
   await panel.page.getByRole('alert').filter({ hasText: SAID }).waitFor();
   assert.deepEqual([...list.errors, ...read.errors, ...panel.errors], []);
+});
+
+/** A graph with one page that `links` others link to, among `count` pages. */
+const hub = (count: number, links: number) => ({
+  mode: 'org', scope_label: 'Company',
+  nodes: Array.from({ length: count }, (_, i) => ({ id: `n${i}`, slug: `n-${i}`, title: i === 0 ? 'Pricing principles' : `Customer call notes ${i}`, type: TYPES[i % TYPES.length]!, confidence: i % 7 === 3 ? 0.4 : 0.9 })),
+  edges: Array.from({ length: links }, (_, i) => ({ source: 'n0', target: `n${i + 1}`, context: null })),
+});
+/** What is drawn: every circle's width and whether it is inside, and every drawn name. */
+const drawn = (page: any) => page.evaluate(() => {
+  const view = document.querySelector('[data-graph-drawing]')!.getBoundingClientRect();
+  // No assigned functions in here: the test runner's compiler would break them in the page.
+  const nodes = [...document.querySelectorAll('[data-graph-drawing] [role="button"]')];
+  return {
+    circles: nodes.map((el) => { const r = el.querySelector('circle')!.getBoundingClientRect(); return { width: r.width, left: r.left, right: r.right, top: r.top, bottom: r.bottom, inside: r.left >= view.left - 0.5 && r.right <= view.right + 0.5 && r.top >= view.top - 0.5 && r.bottom <= view.bottom + 0.5 }; }),
+    names: [...document.querySelectorAll('[data-graph-drawing] [data-name]')].filter((el) => getComputedStyle(el).display !== 'none').map((el) => {
+      const r = el.getBoundingClientRect();
+      return { words: el.textContent, left: r.left, right: r.right, top: r.top, bottom: r.bottom, inside: r.left >= view.left - 0.5 && r.right <= view.right + 0.5 && r.top >= view.top - 0.5 && r.bottom <= view.bottom + 0.5, size: parseFloat(getComputedStyle(el).fontSize) * (el as SVGTextElement).getScreenCTM()!.a };
+    }),
+    named: nodes.filter((el) => (el.getAttribute('aria-label') ?? '').length > 0).length,
+  };
+});
+
+for (const [count, links] of [[46, 45], [200, 150]] as const) test(`360 px: a hub with ${links} links among ${count} pages keeps every circle in view, and its names readable and apart`, async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph', { width: 360, height: 800, touch: true, answers: (_m, url) => (url.pathname === '/api/wiki/graph' ? { body: hub(count, links) } : undefined) });
+  await page.locator('svg [role="button"]').nth(count - 1).waitFor();
+  const seen = await drawn(page);
+  assert.equal(seen.circles.length, count);
+  assert.equal(seen.named, count, 'every page has its name for a screen reader');
+  assert.equal(seen.circles.filter((c: any) => !c.inside).length, 0, 'every circle is in view');
+  for (const c of seen.circles) assert.ok(c.width >= 11.5 && c.width <= 64.5, `a circle is ${c.width}px wide`);
+  assert.ok(seen.names.length > 0 && seen.names.some((n: any) => n.words === 'Pricing principles'), 'the page with the most links is named');
+  assert.ok(seen.names.length < count, 'not every name has room');
+  for (const n of seen.names) assert.ok(n.size >= 11 && n.inside, `"${n.words}" is ${n.size}px, inside: ${n.inside}`);
+  const over = seen.names.flatMap((a: any, i: number) => seen.names.slice(i + 1).filter((b: any) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5).map((b: any) => `${a.words} / ${b.words}`));
+  assert.deepEqual(over, []);
+  const covering = seen.names.filter((n: any) => n.words !== 'Pricing principles' && seen.circles.some((c: any) => n.left < c.right - 1 && n.right > c.left + 1 && n.top < c.bottom - 1 && n.bottom > c.top + 1));
+  assert.deepEqual(covering.map((n: any) => n.words), [], 'no name but the hub\'s lies on a circle');
+
+  // A page without a drawn name shows it when it has the focus, or under the pointer.
+  const bare = await page.locator('[data-name]').evaluateAll((found: Element[]) => found.findIndex((el) => getComputedStyle(el).display === 'none'));
+  const node = page.locator('svg [role="button"]').nth(bare);
+  const name = page.locator('[data-name]').nth(bare);
+  await page.getByRole('button', { name: 'Refresh' }).focus();
+  await page.keyboard.press('Tab');
+  await node.evaluate((el: SVGGElement) => el.focus());
+  assert.notEqual(await name.evaluate((el: Element) => getComputedStyle(el).display), 'none', 'named under the focus');
+  await node.evaluate((el: SVGGElement) => el.blur());
+  assert.equal(await name.evaluate((el: Element) => getComputedStyle(el).display), 'none');
+  await node.dispatchEvent('mouseenter');
+  assert.notEqual(await name.evaluate((el: Element) => getComputedStyle(el).display), 'none', 'named under the pointer');
+  assert.deepEqual(errors, []);
+});
+
+test('the graph on a window that changes size is fitted again, and its pages stay where they were', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph', { width: 1280, height: 800, answers: eight });
+  await page.locator('svg text').nth(7).waitFor();
+  const places = () => page.locator('svg [role="button"]').evaluateAll((found: Element[]) => found.map((el) => el.getAttribute('transform')));
+  const before = await places();
+  const first = await page.locator('svg [role="button"]').first().elementHandle();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(500);
+  assert.deepEqual(await places(), before);
+  assert.ok(await first!.evaluate((el: Element) => el.isConnected), 'the drawing is not made again');
+  assert.equal(await outside(page), 0, 'and all of it is in view');
+  assert.deepEqual(errors, []);
+});
+
+for (const width of [360, 320]) test(`${width} px: a decision keeps its whole date; the word before it is what shortens`, async (t) => {
+  const old = { ...PAGES[0], summary: null, updated_at: '2025-01-10T09:00:00Z', created_via: 'manual', type: 'decision', confidence: 1, tags: ['reversed'] };
+  const { page, errors } = await open(t, '/knowledge', { width, height: 844, touch: true, answers: listOf([old]) });
+  const row = page.locator('[data-wiki-row]').first();
+  await row.waitFor();
+  const facts = await box(row.locator('[data-wiki-facts]'));
+  for (const words of [/Jan 10/, /% confidence$/]) {
+    const part = row.locator('[data-wiki-facts] > span', { hasText: words }).first();
+    const at = await box(part);
+    assert.ok(at.x + at.width <= facts.x + facts.width + 0.5, `${words} ends at ${at.x + at.width}, the line at ${facts.x + facts.width}`);
+    assert.ok(await part.evaluate((el: Element) => el.scrollWidth <= el.clientWidth + 1 || getComputedStyle(el).display === 'inline'), `${words} is not cut`);
+  }
+  assert.deepEqual(errors, []);
 });
