@@ -77,7 +77,6 @@ test('a channel webhook has a plug: no slash, no letter, not an agent square', (
   assert.ok(!hasSlash(hook));
   assert.equal(letters(hook), '');
   assert.doesNotMatch(hook, /--(agent|defty)-square|--person-tint/);
-  assert.match(hook, /aria-label="Deploys"/);
 });
 
 test('initials are the first whole character of a name in any script', () => {
@@ -108,12 +107,21 @@ test('no letter is smaller than 11px, whatever size the caller asks for', () => 
   }
 });
 
-test('two agents with the same initial are told apart by name', () => {
-  const [forge, fern] = ['Forge', 'Fern'].map((name) => draw({ name, kind: 'agent', size: 32 }));
-  assert.equal(letters(forge!), letters(fern!));
-  assert.match(forge!, /role="img"[^>]*aria-label="Forge"/);
-  assert.match(fern!, /role="img"[^>]*aria-label="Fern"/);
-  assert.match(draw({ name: 'Forge', kind: 'agent', size: 20 }), /aria-label="Forge"/, 'the slash alone too');
+test('beside a written name an avatar is silent; standing alone it says its name once', () => {
+  const senders: Props[] = [
+    { name: 'Nadia', kind: 'human' }, { name: 'Forge', kind: 'agent' }, { name: 'Defty', kind: 'agent', isDefty: true },
+    { name: 'Deploys', kind: 'system' }, { name: 'Nadia', avatarUrl: '/nadia.png' }, { name: 'Forge', kind: 'agent', avatarUrl: '/forge.png' },
+  ];
+  const avatarTag = (props: Props) => /<[^>]*data-avatar[^>]*>/.exec(draw(props))![0];
+  for (const props of senders) {
+    const beside = avatarTag(props);
+    assert.match(beside, /aria-hidden="true"/, JSON.stringify(props));
+    assert.doesNotMatch(beside, /title=|aria-label=|role=|alt="[^"]/, JSON.stringify(props));
+
+    const alone = avatarTag({ ...props, title: props.name! });
+    assert.doesNotMatch(alone, /aria-hidden/);
+    assert.match(alone, new RegExp(props.avatarUrl ? `alt="${props.name}"` : `role="img" aria-label="${props.name}"`));
+  }
 });
 
 test('tints come from the tokens, stay with a name, and use all six', () => {
