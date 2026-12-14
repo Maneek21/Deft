@@ -1,28 +1,15 @@
 {
-  "asked_at": "2026-12-14T21:18:05.413Z",
+  "asked_at": "2026-12-14T21:18:30.819Z",
   "jobs": [
     {
-      "name": "t4-chat-c",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "name": "film-t4-approval",
+      "before": "f4a420a91936f46b13589feb4acb6fa8c040f237",
       "after": "f4a420a91936f46b13589feb4acb6fa8c040f237",
       "pages": [
-        "chat-new-message",
-        "chat-members",
-        "chat-notify-menu",
-        "chat-pinned",
-        "chat-saved",
-        "chat-forward",
-        "chat-forward-failed",
-        "chat-recorder",
-        "chat-note",
-        "chat-catch-up",
-        "chat-preview",
-        "chat-preview-thread",
-        "calls"
+        "chat"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
       ],
       "devices": [
         "laptop",
@@ -34,7 +21,8 @@
       "as": [
         "owner"
       ],
-      "kind": "pictures"
+      "kind": "video",
+      "journey": "approval"
     }
   ]
 }
