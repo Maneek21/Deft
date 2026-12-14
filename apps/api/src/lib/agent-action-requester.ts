@@ -102,8 +102,8 @@ export async function loadActionRequesterIds(rows: readonly RequesterActionRow[]
 }
 
 /** The requester of one row (see `loadActionRequesterIds`). */
-export async function loadActionRequesterId(row: RequesterActionRow): Promise<string> {
-  return (await loadActionRequesterIds([row])).get(row.id) ?? row.user_id;
+export async function loadActionRequesterId(row: RequesterActionRow, executor: Pick<typeof db, 'execute'> = db): Promise<string> {
+  return (await loadActionRequesterIds([row], executor)).get(row.id) ?? row.user_id;
 }
 
 const REQUESTER_COLUMN_NAMES = [

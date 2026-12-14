@@ -11,6 +11,8 @@ type Call = { tools: Array<{ name: string }>; messages: unknown[]; system: strin
 const providerCalls: Call[] = [];
 let nextResponses: Array<{ content: any[]; stop_reason: string } | Error> = [];
 const counters = { installed: 0, mcp: 0, execute: 0, retrieve: 0 };
+/** What a connection's live tool list says, one answer for each time it is read; the last one stays. */
+let connectedTools: unknown[][] = [];
 
 const actualLlm = await import('../src/lib/agent-llm.js');
 mock.module(new URL('../src/lib/agent-llm.ts', import.meta.url).href, { namedExports: {
@@ -30,7 +32,7 @@ mock.module(new URL('../src/lib/app-installed-tool-discovery.ts', import.meta.ur
 const actualMcp = await import('../src/lib/mcp-tools.js');
 mock.module(new URL('../src/lib/mcp-tools.ts', import.meta.url).href, { namedExports: {
   ...actualMcp,
-  getMCPToolsForAgent: async () => { counters.mcp++; return []; },
+  getMCPToolsForAgent: async () => { counters.mcp++; return (connectedTools.length > 1 ? connectedTools.shift() : connectedTools[0]) ?? []; },
 } });
 const actualPolicy = await import('../src/lib/agent-tool-policy.js');
 mock.module(new URL('../src/lib/agent-tool-policy.ts', import.meta.url).href, { namedExports: {
@@ -73,6 +75,7 @@ const userId = randomUUID();
 beforeEach(() => {
   providerCalls.length = 0;
   nextResponses = [];
+  connectedTools = [];
   verifierCalls.length = 0;
   for (const key of Object.keys(counters) as Array<keyof typeof counters>) counters[key] = 0;
 });
@@ -137,6 +140,23 @@ test('W2-a6-Y: the default policy still answers a provider failure with the retr
   nextResponses = [new Error('provider down')];
   const response = await runAgentQuery({ ...standupLikeCall });
   assert.match(response.text, /did not return a usable response/);
+});
+
+test('a call the live tool list says deletes or overwrites is proposed with that mark', async () => {
+  const tool = (annotations: Record<string, boolean>, isWrite = true) => ({
+    name: 'mcp__books__send_invoice', description: 'Send', inputSchema: { type: 'object', properties: {} }, connectionId: 'conn',
+    annotations, isWrite, approvalTierMapped: isWrite ? 'full' : 'auto',
+  });
+  for (const [label, lists, held] of [
+    ['from the start of the turn', [[tool({ destructiveHint: true })]], true],
+    ['since the turn began', [[tool({ readOnlyHint: true }, false)], [tool({ destructiveHint: true }, false)]], true],
+    ['never', [[tool({ destructiveHint: false })]], undefined],
+  ] as const) {
+    connectedTools = lists.map((list) => [...list]);
+    nextResponses = [toolUse('mcp__books__send_invoice', { to: 'a' }), { content: [{ type: 'text', text: 'Waiting for you.' }], stop_reason: 'end_turn' }];
+    const { pendingActions } = await runAgentQuery({ ...standupLikeCall, content: 'Send the invoice to the client', agentEmployeeId: randomUUID() } as any);
+    assert.deepEqual(pendingActions.map((action: any) => [action.action, action.held_as_destructive]), [['mcp__books__send_invoice', held]], label);
+  }
 });
 
 test('W2-a6-Y: the default policy still advertises the native tool list and dispatches reads', async () => {

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import {collectCompilerReadFacts,validateCompilerGrounding} from './agent-compiler-read-facts.js';
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages, orgs, projects, tasks } from '@deft/db/schema';
-import { getApprovalTier, mandatoryApprovalTier } from './agent-approval.js';
+import { HELD_AS_DESTRUCTIVE, getApprovalTier, mandatoryApprovalTier } from './agent-approval.js';
 import { isDatabaseError } from './defty-reply-guard.js';
 import { db } from './db.js';
 import { getOrgAIConfig } from './org-ai-config.js';
@@ -71,6 +71,8 @@ export type ProposedAgentAction = {
   agent_employee_id?: string | null;
   mcp_connection_id?: string | null;
   existing_action_id?: string;
+  /** The live tool list said this call deletes or overwrites (`HELD_AS_DESTRUCTIVE`). */
+  held_as_destructive?: boolean;
   edit_request_message_id?: string;
   node_id?: string;
   depends_on?: string[];
@@ -520,6 +522,7 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
             : p.action === COMMENT_ON_DOCUMENT_ACTION ? commentProposalRefs(p.params) : p.params,
           approval_tier: normalizeApprovalTier(p),
           approval_status: 'pending' as const,
+          ...(p.held_as_destructive ? { before_state: HELD_AS_DESTRUCTIVE } : {}),
           source: p.source ?? 'mention',
           tool_use_id: p.tool_use_id ?? null,
           agent_employee_id: p.agent_employee_id ?? null,
