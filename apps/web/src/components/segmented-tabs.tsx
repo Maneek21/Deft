@@ -56,17 +56,17 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
   const visitedAt = items.findIndex((item) => item.id === visited);
   const stop = visitedAt >= 0 ? visitedAt : Math.max(chosen, 0);
 
-  // Keeps the open tab in view. A count that arrives makes its tab wider, so each tab is watched as well as the track.
+  // Keeps the open tab in view, or the one the arrows are on. A count that arrives makes its tab wider, so each tab is watched as well as the track.
   useEffect(() => {
     const list = track.current;
     if (!list) return;
-    const show = () => bringIntoView(list, list.querySelector<HTMLElement>('[aria-selected="true"]'));
+    const show = () => bringIntoView(list, list.querySelector<HTMLElement>('[role="tab"][tabindex="0"]'));
     show();
     if (typeof ResizeObserver === 'undefined') return;
     const resized = new ResizeObserver(show);
     for (const box of [list, ...list.children]) resized.observe(box);
     return () => resized.disconnect();
-  }, [value, order]);
+  }, [value, order, stop]);
 
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -80,7 +80,6 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
     tabs[next]!.focus({ preventScroll: true });
     if (activation === 'manual') {
       setVisited(items[next]!.id);
-      bringIntoView(event.currentTarget, tabs[next]!);
       return;
     }
     if (items[next]!.id !== value) onChange(items[next]!.id);
