@@ -376,7 +376,7 @@ export default function MembersPage() {
   const [recoveringId, setRecoveringId] = useState<string | null>(null);
   const [seatStatus, setSeatStatus] = useState<SeatStatus | null>(null);
   const [roleError, setRoleError] = useState('');
-  const [directoryFailed, setDirectoryFailed] = useState(false);
+  const [directoryFailed, setDirectoryFailed] = useState<{ refused: boolean } | null>(null);
   const [roleSeatsHref, setRoleSeatsHref] = useState<string | null>(null);
 
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
@@ -426,7 +426,12 @@ export default function MembersPage() {
     let latestInvites: InviteRow[] = [];
     try {
       const res = await api.get('/api/members/directory');
-      if (latest()) setDirectoryFailed(!res.ok);
+      if (latest()) setDirectoryFailed(res.ok ? null : { refused: res.status === 403 });
+      // Someone who may no longer see the directory keeps none of it on screen.
+      if (res.status === 403 && latest()) {
+        setMembers([]);
+        setSelectedId(null);
+      }
       if (res.ok) {
         const data = await res.json() as DirectoryResponse;
         latestInvites = data.invites;
@@ -441,7 +446,7 @@ export default function MembersPage() {
         }
       }
     } catch (error) {
-      if (latest()) setDirectoryFailed(true);
+      if (latest()) setDirectoryFailed({ refused: false });
       throw error;
     } finally {
       if (latest()) setLoading(false);
@@ -916,10 +921,7 @@ export default function MembersPage() {
               {loading ? (
                 <div className="p-6 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Loading people...</div>
               ) : directoryFailed && members.length === 0 ? (
-                <div role="alert" className="flex flex-wrap items-center justify-between gap-3 p-6 text-[13px] text-[var(--on-surface)]">
-                  Could not load people.
-                  <button type="button" onClick={() => { fetchDirectory().catch(() => {}); }} className="deft-btn deft-btn-secondary deft-btn-sm">Try again</button>
-                </div>
+                <LoadFailed what="people" refused={directoryFailed.refused} onRetry={() => { fetchDirectory().catch(() => {}); }} className="m-3" />
               ) : filteredMembers.length === 0 ? (
                 <div className="p-6 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No people match this filter.</div>
               ) : filteredMembers.map((m) => {
@@ -1123,7 +1125,7 @@ export default function MembersPage() {
                         confirmRemove === detail.member.id ? (
                           <div
                             data-testid="remove-question"
-                          className="w-full min-w-0 rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-3 [overflow-wrap:anywhere] sm:w-[420px]"
+                          className="w-full min-w-0 rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-3 [overflow-wrap:anywhere] max-w-[420px]"
                           >
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0">
@@ -1204,7 +1206,7 @@ export default function MembersPage() {
                                     </select>
                                     {offboardingHasDrive && (
                                       <div role="radiogroup" aria-label="Their personal drive" className="grid grid-cols-[minmax(0,1fr)] gap-1">
-                                        <label className="flex items-center gap-2">
+                                        <label className="deft-control deft-control-sm flex items-center gap-2">
                                           <input
                                             type="radio"
                                             name="offboarding-personal-drive"
@@ -1218,7 +1220,7 @@ export default function MembersPage() {
                                           />
                                           <span>Hand My drive to {offboardingDriveHeir?.name ?? 'the replacement'}</span>
                                         </label>
-                                        <label className="flex items-center gap-2">
+                                        <label className="deft-control deft-control-sm flex items-center gap-2">
                                           <input
                                             type="radio"
                                             name="offboarding-personal-drive"

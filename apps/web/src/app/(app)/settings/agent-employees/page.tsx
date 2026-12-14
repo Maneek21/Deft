@@ -24,6 +24,7 @@ import {
 } from '@/lib/agent-employee-fleet';
 import { AgentStateNote } from '@/components/agent-state-note';
 import { EmptyState } from '@/components/empty-state';
+import { LoadFailed } from '@/components/load-failed';
 import { PersonAvatar } from '@/components/person-avatar';
 import { agentStateLabel } from '@/lib/agent-state';
 import { agentConnectionStatus, agentEmployeeLifecycle } from '@/lib/agent-employee-status';
@@ -141,6 +142,7 @@ export default function AgentEmployeesPage() {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
   const [search, setSearch] = useState('');
   const [fleetFilter, setFleetFilter] = useState<AgentEmployeeFleetFilter>('all');
 
@@ -148,10 +150,16 @@ export default function AgentEmployeesPage() {
     setError(null);
     try {
       const res = await api.get('/api/agent-employees?expand=stats');
-      if (!res.ok) throw new Error(`Could not load agent employees (${res.status})`);
+      if (!res.ok) {
+        // Someone who may no longer see the agents keeps none of them on screen.
+        if (res.status === 403) setEmployees([]);
+        setLoadFailed({ refused: res.status === 403 });
+        return;
+      }
       setEmployees(await res.json());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load agent employees.');
+      setLoadFailed(null);
+    } catch {
+      setLoadFailed({ refused: false });
     } finally {
       setLoading(false);
     }
@@ -244,6 +252,10 @@ export default function AgentEmployeesPage() {
         <Link href="/settings/agent" className="deft-tab">Governance & audit</Link>
       </nav>
 
+      {loadFailed && (
+        <LoadFailed what="agent employees" refused={loadFailed.refused} onRetry={() => void fetchEmployees()} className="mb-4" />
+      )}
+
       {error && (
         <div
           className="mb-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)]"
@@ -305,7 +317,7 @@ export default function AgentEmployeesPage() {
           Loading...
         </div>
       ) : employees.length === 0 ? (
-        !error && (
+        !error && !loadFailed && (
           <div className="deft-soft-card">
             <EmptyState icon={<Bot size={18} />} title="No agent employees yet." description="Create your first AI teammate." />
           </div>

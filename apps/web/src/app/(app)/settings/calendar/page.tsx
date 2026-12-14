@@ -125,14 +125,18 @@ function OutboundSection() {
   const [confirmRegen, setConfirmRegen] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [error, setError] = useState('');
+  const [feedFailed, setFeedFailed] = useState<{ refused: boolean } | null>(null);
+
+  const loadFeed = async () => {
+    setLoading(true);
+    const answer = await read<{ feed_url: string }>(api.get('/api/ics/my-feed-url'));
+    if (answer.ok) setFeedUrl(answer.data.feed_url);
+    setFeedFailed(answer.ok ? null : { refused: answer.refused });
+    setLoading(false);
+  };
 
   useEffect(() => {
-    (async () => {
-      const answer = await read<{ feed_url: string }>(api.get('/api/ics/my-feed-url'));
-      if (answer.ok) setFeedUrl(answer.data.feed_url);
-      else setError('Failed to load feed URL.');
-      setLoading(false);
-    })();
+    void loadFeed();
   }, []);
 
   const copy = async () => {
@@ -220,6 +224,8 @@ function OutboundSection() {
                 {copied ? 'Copied' : 'Copy'}
               </button>
             </div>
+          ) : feedFailed ? (
+            <LoadFailed what="your calendar feed address" refused={feedFailed.refused} onRetry={() => void loadFeed()} />
           ) : null}
         </div>
 
@@ -689,7 +695,7 @@ function SubscriptionRow({
           )}
           <div className="mt-1 flex items-center gap-2 flex-wrap">
             <span
-              className="text-[11px] px-1.5 py-0.5 rounded"
+              className="text-[11px] px-1.5 py-0.5 rounded-full"
               style={{
                 background: sub.is_active ? 'var(--status-done-bg)' : 'var(--surface)',
                 color: sub.is_active ? 'var(--status-done-fg)' : 'var(--muted)',
@@ -698,7 +704,7 @@ function SubscriptionRow({
               {sub.is_active ? 'active' : 'paused'}
             </span>
             <span
-              className="text-[11px] px-1.5 py-0.5 rounded inline-flex items-center gap-1"
+              className="text-[11px] px-1.5 py-0.5 rounded-full inline-flex items-center gap-1"
               style={{
                 background:
                   status.tone === 'error'

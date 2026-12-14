@@ -48,6 +48,9 @@ type McpConnection = {
   tool_overrides?: McpToolOverride[];
 };
 
+/** A server's tool settings come with its detail. Until they have, they are not "the defaults". */
+type Detail = { overrides?: McpToolOverride[]; failed?: { refused: boolean } };
+
 
 const TRUST_TIER_OPTIONS = [
   { value: 'auto', label: 'Auto-execute' },
@@ -87,6 +90,7 @@ export default function IntegrationsPage() {
   const [showMcpForm, setShowMcpForm] = useState(false);
   const [editingMcp, setEditingMcp] = useState<McpConnection | null>(null);
   const [expandedMcp, setExpandedMcp] = useState<string | null>(null);
+  const [details, setDetails] = useState<Record<string, Detail>>({});
   const [mcpPrefill, setMcpPrefill] = useState<{
     name: string;
     transport: 'sse' | 'streamable-http' | 'stdio';
@@ -108,13 +112,19 @@ export default function IntegrationsPage() {
     const answer = await read<McpConnection[]>(api.get('/api/mcp-connections'));
     setMcpFailed(answer.ok ? null : { refused: answer.refused });
     if (answer.ok) setMcpConnections(answer.data);
+    else if (answer.refused) setMcpConnections([]);
     setMcpLoading(false);
   }, []);
 
   const loadMcpDetail = async (id: string) => {
     const answer = await read<McpConnection>(api.get(`/api/mcp-connections/${id}`));
-    if (answer.ok) setMcpConnections(prev => prev.map(c => c.id === id ? answer.data : c));
-    else failed('Could not load this server’s tools.', answer.reason);
+    if (answer.ok) {
+      setMcpConnections(prev => prev.map(c => c.id === id ? answer.data : c));
+      setDetails(prev => ({ ...prev, [id]: { overrides: answer.data.tool_overrides ?? [] } }));
+    } else {
+      // What was known stays, unless this person may no longer see it.
+      setDetails(prev => ({ ...prev, [id]: { overrides: answer.refused ? undefined : prev[id]?.overrides, failed: { refused: answer.refused } } }));
+    }
   };
 
   const handleExpandMcp = (id: string) => {
@@ -133,15 +143,17 @@ export default function IntegrationsPage() {
     return next;
   });
 
+  /** After a test or a refresh: a server that could not be reached has the reason saved on it. */
+  const reloadServer = async (id: string) => {
+    await loadMcpConnections();
+    if (expandedMcp === id) await loadMcpDetail(id);
+  };
+
   const handleTestMcp = async (id: string) => {
     busy(id, 'testing');
-    // A test that ran and found a fault is shown on the server's card after the reload.
     const tested = await read<unknown>(api.post(`/api/mcp-connections/${id}/test`));
     if (!tested.ok) failed('Could not test the connection.', tested.reason);
-    else {
-      await loadMcpConnections();
-      if (expandedMcp === id) loadMcpDetail(id);
-    }
+    await reloadServer(id);
     busy(id, null);
   };
 
@@ -149,10 +161,7 @@ export default function IntegrationsPage() {
     busy(id, 'refreshing');
     const refreshed = await send(api.post(`/api/mcp-connections/${id}/refresh-tools`));
     if (!refreshed.ok) failed('Could not refresh the tools.', refreshed.reason);
-    else {
-      await loadMcpConnections();
-      if (expandedMcp === id) loadMcpDetail(id);
-    }
+    await reloadServer(id);
     busy(id, null);
   };
 
@@ -294,11 +303,15 @@ export default function IntegrationsPage() {
           </div>
         ) : (
           <div className="space-y-2">
+            {mcpFailed && (
+              <LoadFailed what="tool servers" refused={mcpFailed.refused} onRetry={() => void loadMcpConnections()} />
+            )}
             {mcpConnections.map(conn => {
               const status = getStatusInfo(conn);
               const isExpanded = expandedMcp === conn.id;
               const tools = conn.tools_cache || [];
               const loadingAction = actionLoading[conn.id];
+              const detail = details[conn.id];
 
               return (
                 <div
@@ -328,7 +341,7 @@ export default function IntegrationsPage() {
 
                     {/* Transport badge */}
                     <span
-                      className="text-[11px] font-medium px-1.5 py-0.5 rounded"
+                      className="text-[11px] font-medium px-1.5 py-0.5 rounded-full"
                       style={{ background: 'var(--surface)', color: 'var(--foreground-secondary)', border: '1px solid var(--border)' }}
                     >
                       {transportLabel(conn.transport)}
@@ -387,7 +400,7 @@ export default function IntegrationsPage() {
                   {/* Connection error */}
                   {conn.connection_error && (
                     <div
-                      className="mx-4 mb-2 px-3 py-2 text-[12px] rounded"
+                      className="mx-4 mb-2 px-3 py-2 text-[12px] rounded [overflow-wrap:anywhere]"
                       style={{ background: 'var(--danger-subtle)', color: 'var(--danger)' }}
                     >
                       {conn.connection_error}
@@ -409,14 +422,25 @@ export default function IntegrationsPage() {
                         </button>
                       </div>
 
+                      {detail?.failed && (
+                        <LoadFailed
+                          what="this server’s tools"
+                          refused={detail.failed.refused}
+                          onRetry={() => void loadMcpDetail(conn.id)}
+                          className="mb-2"
+                        />
+                      )}
+
                       {tools.length === 0 ? (
                         <p className="text-[12px] py-2" style={{ color: 'var(--muted)' }}>
                           No tools discovered yet. Click &quot;Refresh&quot; to discover tools.
                         </p>
+                      ) : !detail?.overrides ? (
+                        !detail?.failed && <p className="text-[12px] py-2" style={{ color: 'var(--muted)' }}>Loading...</p>
                       ) : (
                         <div className="space-y-1">
                           {tools.map((tool) => {
-                            const override = conn.tool_overrides?.find(
+                            const override = detail.overrides?.find(
                               (item) => item.tool_name === (tool.originalName ?? tool.name) || item.tool_name === tool.name,
                             );
                             const isDisabled = override?.is_disabled ?? false;
@@ -475,7 +499,7 @@ export default function IntegrationsPage() {
                                     });
                                   }}
                                   aria-label={`Approval for ${tool.name}`}
-                                  className="deft-input w-auto"
+                                  className="deft-input w-full sm:w-auto"
                                 >
                                   {TRUST_TIER_OPTIONS.map(t => (
                                     <option key={t.value} value={t.value}>{t.label}</option>

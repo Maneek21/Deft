@@ -364,7 +364,7 @@ export default function AgentSettingsPage() {
 
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerId = drawerEmp?.id;
-  // A receipt over the drawer takes Escape first.
+  // A receipt opened from the drawer lies over it, holds the keyboard and takes Escape first.
   useOverlayDismiss({ open: !!drawerId, onClose: () => setDrawerEmp(null), refs: [drawerRef], closeOnOutside: false, closeOnEscape: !turnReceiptActionId });
   useEffect(() => {
     if (!drawerId) return;
@@ -375,14 +375,24 @@ export default function AgentSettingsPage() {
       if (opener?.isConnected && (document.activeElement === document.body || drawer?.contains(document.activeElement))) opener.focus();
     };
   }, [drawerId]);
-  const keepFocusInDrawer = (event: ReactKeyboardEvent) => {
+  const receiptRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!turnReceiptActionId) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    receiptRef.current?.querySelector<HTMLElement>('[data-testid="receipt-close"]')?.focus();
+    return () => {
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [turnReceiptActionId]);
+  /** Tab goes round inside `box`. */
+  const holdTab = (event: ReactKeyboardEvent, box: HTMLElement | null) => {
     if (event.key !== 'Tab') return;
-    const stops = Array.from(drawerRef.current?.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])') ?? []);
+    const stops = Array.from(box?.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])') ?? []);
     const first = stops[0];
     const last = stops[stops.length - 1];
     if (!first || !last) return;
     const at = document.activeElement;
-    if (event.shiftKey && (at === first || at === drawerRef.current)) {
+    if (event.shiftKey && (at === first || at === box)) {
       event.preventDefault();
       last.focus();
     } else if (!event.shiftKey && at === last) {
@@ -710,11 +720,21 @@ export default function AgentSettingsPage() {
 
       {/* Phase 10 — turn-scoped receipt viewer (from the drawer) */}
       {turnReceiptActionId && (
-        <ReceiptViewer
-          actionId={turnReceiptActionId}
-          isOpen={turnReceiptActionId !== null}
-          onClose={() => setTurnReceiptActionId(null)}
-        />
+        <div
+          ref={receiptRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Signed audit receipt"
+          tabIndex={-1}
+          onKeyDown={(event) => holdTab(event, receiptRef.current)}
+          className="relative z-[60]"
+        >
+          <ReceiptViewer
+            actionId={turnReceiptActionId}
+            isOpen={turnReceiptActionId !== null}
+            onClose={() => setTurnReceiptActionId(null)}
+          />
+        </div>
       )}
 
       {/* Phase 10 — trust upgrade to autonomous */}
@@ -782,7 +802,7 @@ export default function AgentSettingsPage() {
             aria-modal="true"
             aria-label={drawerEmp.name}
             tabIndex={-1}
-            onKeyDown={keepFocusInDrawer}
+            onKeyDown={(event) => { if (!turnReceiptActionId) holdTab(event, drawerRef.current); }}
             data-testid="employee-drawer"
           >
             <div

@@ -76,6 +76,10 @@ export default function TagsPage() {
     const answer = await read<Tag[]>(api.get('/api/tags'));
     setLoadFailed(answer.ok ? null : { refused: answer.refused });
     if (answer.ok) setTags(answer.data);
+    else if (answer.refused) {
+      setTags([]);
+      setSelectedTag(null);
+    }
     setLoading(false);
   }, []);
 
@@ -211,6 +215,10 @@ export default function TagsPage() {
           </div>
         ) : (
           <>
+            {loadFailed && (
+              <LoadFailed what="tags" refused={loadFailed.refused} onRetry={() => void loadTags()} className="mb-2" />
+            )}
+
             {/* Tag grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 mb-6">
               {tags.map(tag => {
@@ -249,11 +257,11 @@ export default function TagsPage() {
               <div className="deft-soft-card overflow-hidden">
                 <div className="px-4 py-3 flex items-center gap-2"
                   style={{ background: 'var(--surface-container)', borderBottom: '1px solid var(--border)' }}>
-                  <div className="w-3 h-3 rounded-full" style={{ background: selectedTag.color || 'var(--muted)' }} />
-                  <h3 className="deft-section-title">
+                  <div className="w-3 h-3 flex-shrink-0 rounded-full" style={{ background: selectedTag.color || 'var(--muted)' }} />
+                  <h3 className="deft-section-title min-w-0 [overflow-wrap:anywhere]">
                     #{selectedTag.name}
                   </h3>
-                  <span className="text-[11px] ml-1" style={{ color: 'var(--muted)' }}>
+                  <span className="text-[11px] ml-1 flex-shrink-0" style={{ color: 'var(--muted)' }}>
                     {selectedTag.count} item{selectedTag.count !== 1 ? 's' : ''}
                   </span>
                 </div>
@@ -267,7 +275,7 @@ export default function TagsPage() {
                     onRetry={() => void loadEntities(selectedTag)} className="m-3" />
                 ) : entities.length === 0 ? (
                   <div className="px-4 py-8 text-center">
-                    <p className="text-[13px]" style={{ color: 'var(--muted)' }}>
+                    <p className="text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--muted)' }}>
                       No items tagged with #{selectedTag.name} yet.
                     </p>
                     <p className="text-[12px] mt-1" style={{ color: 'var(--muted)' }}>

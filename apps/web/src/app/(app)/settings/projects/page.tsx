@@ -28,6 +28,7 @@ export default function ProjectsRecoveryPage() {
     const answer = await read<typeof projects>(api.get('/api/projects/recently-deleted'));
     setLoadFailed(answer.ok ? null : { refused: answer.refused });
     if (answer.ok) setProjects(answer.data);
+    else if (answer.refused) setProjects([]);
     setLoading(false);
   }, []);
 
@@ -84,6 +85,10 @@ export default function ProjectsRecoveryPage() {
         <div className="text-[12px] px-3 py-2 rounded-md mb-4" style={{ background: 'var(--danger-subtle)', color: 'var(--danger)' }}>
           {error}
         </div>
+      )}
+
+      {!loading && loadFailed && projects.length > 0 && (
+        <LoadFailed what="deleted projects" refused={loadFailed.refused} onRetry={() => void load()} className="mb-2" />
       )}
 
       {loading ? (

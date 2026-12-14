@@ -30,6 +30,9 @@ type Member = { id: string; name: string; email: string };
 
 type ActionKind = 'add_comment' | 'assign_to' | 'add_label' | 'notify';
 
+/** A list a picker is filled from. Until it has come, an empty picker is not "there are none". */
+type Lookup = 'loading' | 'ok' | { refused: boolean };
+
 const TARGET_STATUSES: Array<{ value: string; label: string }> = [
   { value: 'todo', label: 'To Do' },
   { value: 'in_progress', label: 'In Progress' },
@@ -62,20 +65,34 @@ export default function TaskRulesPage() {
 
   const [labels, setLabels] = useState<Label[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
+  const [labelsLookup, setLabelsLookup] = useState<Lookup>('loading');
+  const [membersLookup, setMembersLookup] = useState<Lookup>('loading');
+
+  const loadLabels = useCallback(async () => {
+    setLabelsLookup('loading');
+    const answer = await read<Label[] | { labels?: Label[] }>(api.get('/api/tasks/labels'));
+    if (answer.ok) setLabels(Array.isArray(answer.data) ? answer.data : (answer.data.labels || []));
+    setLabelsLookup(answer.ok ? 'ok' : { refused: answer.refused });
+  }, []);
+
+  const loadMembers = useCallback(async () => {
+    setMembersLookup('loading');
+    const answer = await read<Member[] | { members?: Member[] }>(api.get('/api/members'));
+    if (answer.ok) setMembers(Array.isArray(answer.data) ? answer.data : (answer.data.members || []));
+    setMembersLookup(answer.ok ? 'ok' : { refused: answer.refused });
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [list, labelsData, m] = await Promise.all([
+    const [list] = await Promise.all([
       read<WorkflowRule[]>(api.get('/api/workflows')),
-      read<Label[] | { labels?: Label[] }>(api.get('/api/tasks/labels')),
-      read<Member[] | { members?: Member[] }>(api.get('/api/members')),
+      loadLabels(),
+      loadMembers(),
     ]);
     setLoadFailed(list.ok ? null : { refused: list.refused });
     if (list.ok) setRules(list.data);
-    if (labelsData.ok) setLabels(Array.isArray(labelsData.data) ? labelsData.data : (labelsData.data.labels || []));
-    if (m.ok) setMembers(Array.isArray(m.data) ? m.data : (m.data.members || []));
     setLoading(false);
-  }, []);
+  }, [loadLabels, loadMembers]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -98,8 +115,13 @@ export default function TaskRulesPage() {
     });
   };
 
+  // A chosen action whose list has not come would be left out of the rule without a word.
+  const lookupMissing = (selectedActions.has('add_label') && labelsLookup !== 'ok')
+    || ((selectedActions.has('assign_to') || selectedActions.has('notify')) && membersLookup !== 'ok');
+  const firstOption = (lookup: Lookup, pick: string) => (lookup === 'ok' ? pick : lookup === 'loading' ? 'Loading...' : 'Not loaded');
+
   const handleCreate = async () => {
-    if (!name.trim() || selectedActions.size === 0) return;
+    if (!name.trim() || selectedActions.size === 0 || lookupMissing) return;
     const actions: Array<Record<string, unknown>> = [];
     for (const kind of selectedActions) {
       if (kind === 'add_comment') {
@@ -224,31 +246,38 @@ export default function TaskRulesPage() {
               <ActionRow label="Assign to user" enabled={selectedActions.has('assign_to')}
                 onToggle={() => toggleAction('assign_to')}>
                 <select value={assignToUserId} onChange={(e) => setAssignToUserId(e.target.value)}
-                  disabled={!selectedActions.has('assign_to')}
+                  disabled={!selectedActions.has('assign_to') || membersLookup !== 'ok'}
                   className="deft-input w-full">
-                  <option value="">Pick a user...</option>
+                  <option value="">{firstOption(membersLookup, 'Pick a user...')}</option>
                   {members.map((m) => <option key={m.id} value={m.id}>{m.name || m.email}</option>)}
                 </select>
               </ActionRow>
               <ActionRow label="Add label" enabled={selectedActions.has('add_label')}
                 onToggle={() => toggleAction('add_label')}>
                 <select value={labelId} onChange={(e) => setLabelId(e.target.value)}
-                  disabled={!selectedActions.has('add_label')}
+                  disabled={!selectedActions.has('add_label') || labelsLookup !== 'ok'}
                   className="deft-input w-full">
-                  <option value="">Pick a label...</option>
+                  <option value="">{firstOption(labelsLookup, 'Pick a label...')}</option>
                   {labels.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
                 </select>
               </ActionRow>
               <ActionRow label="Notify user" enabled={selectedActions.has('notify')}
                 onToggle={() => toggleAction('notify')}>
                 <select value={notifyUserId} onChange={(e) => setNotifyUserId(e.target.value)}
-                  disabled={!selectedActions.has('notify')}
+                  disabled={!selectedActions.has('notify') || membersLookup !== 'ok'}
                   className="deft-input w-full">
-                  <option value="">Pick a user...</option>
+                  <option value="">{firstOption(membersLookup, 'Pick a user...')}</option>
                   {members.map((m) => <option key={m.id} value={m.id}>{m.name || m.email}</option>)}
                 </select>
               </ActionRow>
             </div>
+
+            {typeof membersLookup === 'object' && (
+              <LoadFailed what="people" refused={membersLookup.refused} onRetry={() => void loadMembers()} className="mt-3" />
+            )}
+            {typeof labelsLookup === 'object' && (
+              <LoadFailed what="labels" refused={labelsLookup.refused} onRetry={() => void loadLabels()} className="mt-3" />
+            )}
 
             <div className="flex justify-end gap-2 mt-4">
               <button onClick={() => { resetForm(); setCreating(false); }}
@@ -256,7 +285,7 @@ export default function TaskRulesPage() {
                 Cancel
               </button>
               <button onClick={handleCreate}
-                disabled={!name.trim() || selectedActions.size === 0}
+                disabled={!name.trim() || selectedActions.size === 0 || lookupMissing}
                 className="deft-btn deft-btn-primary">
                 Create task rule
               </button>

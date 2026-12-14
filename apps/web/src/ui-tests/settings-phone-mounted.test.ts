@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
-// Settings on a phone (170), in a browser, with long names: Tool connections, an agent's Developer page, Governance and
-// the question before a person is removed.
+// Settings on a phone (170), in a browser, with long names: Tool connections, an agent's Developer page, Governance, Tags
+// and the question before a person is removed (also at the desktop widths, where its card is narrow).
 // What is looked at is where things end up: nothing runs off the side or is squeezed, and buttons take 44 px.
 // settings-screens.test.ts holds what the pages say and do.
 const web = fileURLToPath(new URL('../..', import.meta.url));
@@ -19,8 +19,12 @@ const ORIGIN = 'http://127.0.0.1';
 // fixtures
 const LONG = 'Donaudampfschifffahrtsgesellschaftskapitaen';
 const URL_LONG = 'https://deft.example.test/api/mcp/v1/' + LONG + LONG;
+const TOOL = 'search_every_issue_in_the_' + LONG;
+const SERVER = { id: 'c1', name: 'Zapier for the ' + LONG + ' team', transport: 'sse', url: URL_LONG, is_active: true, tools_cache: [{ name: TOOL, description: 'Send' }], last_connected_at: null,
+  connection_error: 'Could not reach ' + URL_LONG, default_trust_tier: 'quick', created_at: '2026-12-01T00:00:00Z' };
 const CONNECTIONS = {
-  '/api/mcp-connections': [{ id: 'c1', name: 'Zapier for the ' + LONG + ' team', transport: 'sse', url: URL_LONG, is_active: true, tools_cache: [{ name: 'send', description: 'Send' }], last_connected_at: null, last_error: null, default_trust_tier: 'quick', created_at: '2026-12-01T00:00:00Z' }],
+  '/api/mcp-connections': [SERVER],
+  '/api/mcp-connections/c1': { ...SERVER, tool_overrides: [] },
 };
 const DEVELOPER = {
   '/api/agent-employees/e1/developer': {
@@ -42,11 +46,17 @@ const GOVERNANCE = {
   '/api/agent-employees': [{ id: 'e1', user_id: 'u-e1', name: 'Forge of the ' + LONG, slug: 'forge', is_active: true, is_byoa: true, trust_level: 'standard',
     max_daily_actions: 50, daily_action_count: 0, avatar_url: null, pending_action_count: 3, recent_turn_count_24h: 12, last_heartbeat_at: null,
     trigger_subscriptions: ['cron:standup', 'task.status_changed'], unhealthy: true, daily_cost_cents: 0, daily_budget_cents: 10000 }],
+  '/api/agent-employees/e1/turns': { turns: [{ id: 'n1', trigger_kind: 'mention', space_id: null, input_messages_json: [], tool_calls_json: [], raw_reply_text: 'Done', latency_ms: 12, model_name: null, tokens_in: 1, tokens_out: 1, result: 'success', error: null, created_at: '2026-12-01T00:00:00Z' }] },
+  '/api/agent-employees/e1/turns/n1/receipt': { action_id: 'a1' },
+};
+const TAGS = {
+  '/api/tags': [{ id: 't1', name: LONG + LONG, color: 'teal', count: 3 }],
+  '/api/tags/t1/entities': [],
 };
 const person = (id = '', name = '', extra = {}) => ({ id, name, email: id + '@example.test', kind: 'human', avatar_url: null, title: null, profile_summary: null, expertise_tags: [], timezone: 'UTC',
   status_emoji: null, status_text: null, last_seen_at: null, email_verified: true, role: 'member', is_active: true, joined_at: '2026-12-01T00:00:00Z', lifecycle_status: 'active',
   pending_invite_id: null, pending_invite_expires_at: null, stats: { assigned_tasks_open: 4, spaces: 13, wiki_pages: 0, active_mcp_tokens: 0, active_oauth_grants: 0 }, agent: null, ...extra });
-const JONAH = person('u-j', 'Jonah Becker');
+const JONAH = person('u-j', 'Jonah Becker' + LONG);
 const PEOPLE = {
   '/api/members/directory': { members: [JONAH, person('u-k', 'Katharina ' + LONG, { title: 'Head of ' + LONG })], invites: [], summary: { active: 2, pending: 0, inactive: 0, agents: 0 } },
   '/api/members/u-j/detail': { member: JONAH, spaces: [], open_tasks: [], led_projects: [], pending_invites: [], mcp_tokens: [], oauth_grants: [] },
@@ -65,7 +75,8 @@ import Connections from './src/app/(app)/settings/integrations/page';
 import Developer from './src/app/(app)/settings/agent-employees/[id]/developer/page';
 import Governance from './src/app/(app)/settings/agent/page';
 import People from './src/app/(app)/settings/members/page';
-const PAGES = { connections: Connections, developer: Developer, governance: Governance, people: People };
+import Tags from './src/app/(app)/settings/tags/page';
+const PAGES = { connections: Connections, developer: Developer, governance: Governance, people: People, tags: Tags };
 createRoot(document.getElementById('root')).render(createElement(PAGES[window.__page]));`;
 
 let css = '';
@@ -121,6 +132,16 @@ async function open(t: any, name: string, data: object, width: number) {
 }
 
 const box = async (locator: any) => (await locator.boundingBox())!;
+/** What sticks out of the Remove question, and whether the question sticks out of the card it is in. */
+const outsideQuestion = (question: any) => question.evaluate((box: HTMLElement) => {
+  const card = box.parentElement!.getBoundingClientRect();
+  const own = box.getBoundingClientRect();
+  const out = [...box.querySelectorAll('*')].filter((el) => !(el instanceof SVGElement) && el.tagName !== 'OPTION')
+    .filter((el) => { const rect = el.getBoundingClientRect(); return rect.width > 0 && (rect.right > own.right + 0.5 || rect.left < own.left - 0.5); })
+    .map((el) => (el.textContent || el.tagName).trim().slice(0, 40));
+  return own.right > card.right + 0.5 ? [`the question, by ${Math.round(own.right - card.right)} px`, ...out] : out;
+});
+
 /** Buttons and button-like links that stick out of the screen, or whose words do not fit inside them. */
 const broken = (page: any) => page.evaluate(() => [...document.querySelectorAll('button, a.deft-btn, a.deft-control')].flatMap((el) => {
   const rect = el.getBoundingClientRect();
@@ -192,15 +213,65 @@ for (const width of [320, 360, 390]) {
     await page.getByRole('button', { name: 'Remove', exact: true }).click();
     const question = page.getByTestId('remove-question');
     await page.getByTestId('offboarding-replacement-select').waitFor();
-    const outside = await question.evaluate((box: HTMLElement) => {
-      const card = box.closest('aside')!.getBoundingClientRect();
-      const own = box.getBoundingClientRect();
-      const out = [...box.querySelectorAll('*')].filter((el) => !(el instanceof SVGElement) && el.tagName !== 'OPTION')
-        .filter((el) => { const rect = el.getBoundingClientRect(); return rect.width > 0 && (rect.right > own.right + 0.5 || rect.left < own.left - 0.5); })
-        .map((el) => (el.textContent || el.tagName).trim().slice(0, 40));
-      return own.right > card.right + 0.5 ? ['the question itself', ...out] : out;
+    assert.deepEqual(await outsideQuestion(question), []);
+    for (const choice of ['offboarding-drive-hand-over', 'offboarding-drive-freeze']) {
+      const label = await box(page.getByTestId(choice).locator('xpath=..'));
+      assert.ok(label.height >= 44, `${choice} is ${label.height} px tall`);
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${width} px, an open server: the tool’s name keeps the width and the approval choice is under it`, async (t) => {
+    const { page, errors } = await open(t, 'connections', CONNECTIONS, width);
+    await page.locator('button[aria-expanded]').click();
+    const toolName = page.locator('span[title^="search_every_issue"]');
+    await toolName.waitFor();
+    const name = await box(toolName);
+    const choice = await box(page.getByRole('combobox', { name: /^Approval for/ }));
+    assert.ok(name.width >= 120, `the name has ${name.width} px`);
+    assert.ok(choice.y >= name.y + name.height - 0.5, 'the choice is on its own line');
+    assert.ok(choice.x + choice.width <= width + 0.5, 'and inside the screen');
+    const reason = page.getByText(/^Could not reach/);
+    assert.ok(await reason.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1), 'a long address in the reason wraps');
+    assert.deepEqual(await broken(page), []);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${width} px, Tags: the heading of a long tag wraps and keeps its count`, async (t) => {
+    const { page, errors } = await open(t, 'tags', TAGS, width);
+    await page.locator('button[aria-pressed="false"]').filter({ hasText: '#' }).click();
+    const heading = page.locator('h3.deft-section-title');
+    await heading.waitFor();
+    const outside = await heading.evaluate((el: HTMLElement) => {
+      const card = el.closest('.deft-soft-card')!.getBoundingClientRect();
+      return [el, el.nextElementSibling!].filter((part) => part.getBoundingClientRect().right > card.right + 0.5 || part.getBoundingClientRect().width === 0).map((part) => part.textContent);
     });
     assert.deepEqual(outside, []);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${width} px, Governance: a receipt opened from the drawer lies over it`, async (t) => {
+    const { page, errors } = await open(t, 'governance', GOVERNANCE, width);
+    await page.getByTestId('employee-row-forge').locator('button').first().click();
+    await page.locator('button[aria-expanded="false"]').filter({ hasText: 'mention' }).click();
+    await page.getByTestId('turn-view-receipt-n1').click();
+    const close = page.getByTestId('receipt-close');
+    await close.waitFor();
+    assert.ok(await close.evaluate((el: HTMLElement) => {
+      const rect = el.getBoundingClientRect();
+      return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === el;
+    }), 'its Close is on top');
+    assert.ok(await close.evaluate((el: HTMLElement) => document.activeElement === el), 'and has the keyboard');
+    assert.deepEqual(errors, []);
+  });
+}
+
+for (const width of [1024, 1280, 1440]) {
+  test(`${width} px, People: the question before someone is removed stays inside its card`, async (t) => {
+    const { page, errors } = await open(t, 'people', PEOPLE, width);
+    await page.getByRole('button', { name: 'Remove', exact: true }).click();
+    await page.getByTestId('offboarding-replacement-select').waitFor();
+    assert.deepEqual(await outsideQuestion(page.getByTestId('remove-question')), []);
     assert.deepEqual(errors, []);
   });
 }

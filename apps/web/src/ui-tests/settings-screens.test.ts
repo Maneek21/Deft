@@ -79,7 +79,8 @@ test('a task priority in Teams takes the priority colours', () => {
 
 // ── The real pages ──────────────────────────────────────────────
 
-type Reply = { status?: number; body: unknown };
+/** `wait`: the answer is held back until this is let go. */
+type Reply = { status?: number; body: unknown; wait?: Promise<unknown> };
 type Call = { method: string; path: string; body?: unknown };
 
 const bundles = new Map<string, Promise<string>>();
@@ -115,6 +116,7 @@ function bundle(page: string, named = 'default'): Promise<string> {
           export * from ${JSON.stringify(src('lib/api.ts'))};
           const send = async (method, path, body) => {
             const reply = window.__api(method, path, body);
+            if (reply.wait) await reply.wait;
             if (reply.status === 0) throw new TypeError('Failed to fetch');
             const status = reply.status ?? 200;
             return { ok: status < 300, status, json: async () => reply.body, text: async () => JSON.stringify(reply.body) };
@@ -393,3 +395,254 @@ for (const [what, file, list, row, clicks] of REFUSALS) {
     assert.ok(page.button(clicks[0]!), 'it is still listed');
   });
 }
+
+// ── Second round ───────────────────────────────────────────────
+
+const held = () => {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  return { wait, release };
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+/** Types into a React field. */
+function fill(page: { window: any }, field: any, value: string) {
+  Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+  field.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+}
+const key = (page: { window: any }, on: any, name: string) => {
+  const event = new page.window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+  on.dispatchEvent(event);
+  return event;
+};
+
+const INTEGRATIONS = 'app/(app)/settings/integrations/page.tsx';
+const server = (extra: object = {}) => ({
+  id: 'c1', name: 'Zapier MCP', transport: 'sse', server_url: 'http://x.test/sse', is_active: true, last_connected_at: null,
+  connection_error: null, tools_cache: [{ name: 'search_issues' }], default_trust_tier: 'quick', ...extra,
+});
+
+test('the tool server box has a Close button in its header', async () => {
+  const page = await show(INTEGRATIONS, { api: () => undefined });
+  await page.click('Add tool server');
+  const dialog: any = await page.until('the box', () => page.document.querySelector('[role="dialog"]'));
+  await page.click('Close', dialog);
+  await page.until('the box closes', () => !page.document.querySelector('[role="dialog"]'));
+});
+
+for (const [what, button, at_, words] of [
+  ['test', 'Test', '/api/mcp-connections/c1/test', 'Could not test the connection.'],
+  ['refresh', 'Refresh tools', '/api/mcp-connections/c1/refresh-tools', 'Could not refresh the tools.'],
+] as const) {
+  test(`a ${what} that fails leaves the saved reason on the card`, async () => {
+    let reason: string | null = null;
+    const page = await show(INTEGRATIONS, {
+      api: (_method, at) => {
+        if (at === at_) {
+          reason = 'Connection refused by host';
+          return { status: 502, body: { success: false, error: reason } };
+        }
+        return at === '/api/mcp-connections' ? { body: [server({ connection_error: reason })] } : undefined;
+      },
+    });
+    await page.click(button);
+    await page.until('the reason on the card', () => page.all('div').some((element) => element.textContent === 'Connection refused by host'));
+    assert.ok(page.text().includes(`${words} Connection refused by host`), 'and the message says what failed');
+  });
+}
+
+test('a server’s tools have no switches until its own settings have come', async () => {
+  const gate = held();
+  const page = await show(INTEGRATIONS, {
+    api: (_method, at) => at === '/api/mcp-connections' ? { body: [server()] }
+      : at === '/api/mcp-connections/c1' ? { wait: gate.wait, body: server({ tool_overrides: [{ id: 'o1', tool_name: 'search_issues', is_disabled: true, trust_tier_override: null }] }) } : undefined,
+  });
+  await page.click(/^Zapier MCP/);
+  await page.until('the wait', () => page.text().includes('Loading...'));
+  assert.equal(page.all('[role="switch"]').length, 0, 'nothing bound to defaults');
+  gate.release();
+  const toggle: any = await page.until('the switch', () => page.document.querySelector('[role="switch"]'));
+  assert.equal(toggle.getAttribute('aria-checked'), 'false', 'as it was saved');
+});
+
+test('a server whose detail fails says so instead of showing switches', async () => {
+  const page = await show(INTEGRATIONS, {
+    api: (_method, at) => at === '/api/mcp-connections' ? { body: [server()] } : at === '/api/mcp-connections/c1' ? { status: 500, body: {} } : undefined,
+  });
+  await page.click(/^Zapier MCP/);
+  await page.until('the failure', () => page.text().includes('Could not load this server’s tools.'));
+  assert.equal(page.all('[role="switch"]').length, 0);
+});
+
+const TEAMS = 'app/(app)/settings/teams/page.tsx';
+const team = (id: string, name: string) => ({
+  id, name, handle: id, type: 'function', visibility: 'org', is_archived: false, member_count: 0, resource_count: 0,
+  description: null, color: null, lead_user_id: null, avatar_url: null, default_space_id: null, current_user_role: null,
+});
+const teamDetail = (id: string, name: string) => ({ team: team(id, name), lead: null, members: [], resources: [], summary: { member_count: 0, agent_count: 0 } });
+const TWO_TEAMS = [team('ta', 'Alpha'), team('tb', 'Beta')];
+
+for (const [how, late] of [['answers', { body: teamDetail('ta', 'Alpha') }], ['fails', { status: 500, body: {} }]] as const) {
+  test(`teams: when the first team ${how} last, the chosen one stays on screen`, async () => {
+    const gate = held();
+    const page = await show(TEAMS, {
+      api: (_method, at) => at === '/api/teams' ? { body: TWO_TEAMS }
+        : at === '/api/teams/ta' ? { ...late, wait: gate.wait }
+          : at === '/api/teams/tb' ? { body: teamDetail('tb', 'Beta') }
+            : at.endsWith('/dashboard') ? { status: 500, body: {} } : undefined,
+    });
+    await page.click(/Beta/);
+    const heading = () => page.all('h3[title]').map((element) => element.textContent);
+    await page.until('Beta', () => heading().includes('Beta'));
+    gate.release();
+    await settle();
+    assert.deepEqual(heading(), ['Beta']);
+    assert.doesNotMatch(page.text(), /Could not load this team\./);
+  });
+}
+
+test('teams: a list that did not come is not “everyone” or “none”', async () => {
+  const page = await show(TEAMS, {
+    api: (_method, at) => at === '/api/teams' ? { body: TWO_TEAMS }
+      : at === '/api/teams/ta' ? { body: teamDetail('ta', 'Alpha') }
+        : at === '/api/members' ? { status: 500, body: {} }
+          : at === '/api/projects' ? { status: 403, body: {} }
+            : at.endsWith('/dashboard') ? { status: 500, body: {} } : undefined,
+  });
+  await page.until('the failures', () => page.text().includes('Could not load people.') && page.text().includes('You don’t have access to projects.'));
+  assert.ok(page.text().includes('Could not load this team’s figures.'));
+  assert.doesNotMatch(page.text(), /Everyone is on this team|No available projects/);
+});
+
+const GROUPS = 'app/(app)/settings/groups/page.tsx';
+const person = (id: string, name: string) => ({ user_id: id, name, email: `${id}@example.test` });
+
+test('mention groups: members still on their way are not “no members”', async () => {
+  const gate = held();
+  const page = await show(GROUPS, {
+    api: (_method, at) => at === '/api/groups' ? { body: [GROUP] } : at === '/api/groups/g1' ? { wait: gate.wait, status: 500, body: {} } : undefined,
+  });
+  await page.click(/Press crew@press/);
+  await page.until('the wait', () => page.text().includes('Loading members…'));
+  assert.doesNotMatch(page.text(), /No members yet/);
+  gate.release();
+  await page.until('the failure', () => page.text().includes('Could not load the members.'));
+  assert.doesNotMatch(page.text(), /No members yet|Loading members/);
+});
+
+test('mention groups: the members stay after one is removed and the list is read again', async () => {
+  let members = [person('u1', 'Ada'), person('u2', 'Bo')];
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'DELETE') {
+        members = members.slice(1);
+        return { body: {} };
+      }
+      return at === '/api/groups' ? { body: [{ ...GROUP, member_count: members.length }] } : at === '/api/groups/g1' ? { body: { ...GROUP, members } } : undefined;
+    },
+  });
+  await page.click(/Press crew@press/);
+  await page.click('Remove Ada');
+  await page.until('the new count', () => page.text().includes('1 members') || page.text().includes('1 member'));
+  await settle();
+  assert.ok(page.button('Remove Bo'), 'Bo is still listed');
+  assert.doesNotMatch(page.text(), /No members yet/);
+});
+
+test('task rules: a rule is not saved while the people it needs have not come', async () => {
+  const page = await show('app/(app)/settings/workflows/page.tsx', {
+    api: (_method, at) => at === '/api/members' ? { status: 500, body: {} } : undefined,
+  });
+  await page.click('New task rule');
+  await page.until('the failure', () => page.text().includes('Could not load people.'));
+  fill(page, page.document.querySelector('input[placeholder^="e.g."]'), 'Ship it');
+  const boxes = page.all('input[type="checkbox"]');
+  boxes[0].click(); // Add a comment: needs no list
+  await page.until('it can be saved', () => !page.button('Create task rule')!.disabled);
+  boxes[1].click(); // Assign to user: needs the people
+  await page.until('it cannot', () => page.button('Create task rule')!.disabled);
+});
+
+for (const [status, says] of [[500, 'Could not load this agent.'], [403, 'You don’t have access to this agent.']] as const) {
+  test(`agent access: a ${status} is said once, with no “Loading” under it`, async () => {
+    const page = await show('app/(app)/settings/agent-employees/[id]/access/page.tsx', {
+      params: { id: 'e1' },
+      api: (_method, at) => at === '/api/agent-employees/e1' ? { status, body: {} } : undefined,
+    });
+    await page.until('the failure', () => page.text().includes(says));
+    assert.doesNotMatch(page.text(), /Loading|HTTP/);
+  });
+}
+
+/** A 403 on a list or a panel is “no access”, never “could not load” and never “none”. */
+for (const [what, file, failing, says, never] of [
+  ['the calendar feed address', 'app/(app)/settings/calendar/page.tsx', '/api/ics/my-feed-url', 'You don’t have access to your calendar feed address.', /Failed to load feed/],
+  ['the People directory', 'app/(app)/settings/members/page.tsx', '/api/members/directory', 'You don’t have access to people.', /Could not load people|No people match/],
+  ['the agents list', 'app/(app)/settings/agent-employees/page.tsx', '/api/agent-employees', 'You don’t have access to agent employees.', /Could not load agent employees|No agent employees yet/],
+  ['the template library', 'app/(app)/settings/library/page.tsx', '/api/task-templates', 'You don’t have access to templates.', /Failed to load|No templates available/],
+] as const) {
+  test(`${what}: a 403 says so`, async () => {
+    const page = await show(file, { api: (_method, at) => at === failing ? { status: 403, body: { error: 'Forbidden' } } : undefined });
+    await page.until('the refusal', () => page.text().includes(says));
+    assert.doesNotMatch(page.text(), never);
+  });
+}
+
+/** A list read again and not answered keeps its rows and says so; refused, the rows go. */
+const PROJECTS = [{ id: 'p1', name: 'Atlas', prefix: 'ATL', color: null, deleted_at: '2026-12-01T00:00:00Z' }, { id: 'p2', name: 'Borealis', prefix: 'BOR', color: null, deleted_at: '2026-12-01T00:00:00Z' }];
+const AGAIN: Array<[string, string, string, unknown[], (page: Awaited<ReturnType<typeof show>>) => Promise<void>, string]> = [
+  ['deleted projects', 'app/(app)/settings/projects/page.tsx', '/api/projects/recently-deleted', PROJECTS, async (page) => page.click(/Restore/), 'Borealis'],
+  ['tool servers', INTEGRATIONS, '/api/mcp-connections', [server()], async (page) => page.click('Test'), 'Zapier MCP'],
+  ['teams', TEAMS, '/api/teams', TWO_TEAMS, async (page) => { (await page.until('the box', () => page.document.querySelector('input[type="checkbox"]')) as any).click(); }, 'Beta'],
+  ['tags', 'app/(app)/settings/tags/page.tsx', '/api/tags', [{ id: 't1', name: 'launch', color: '#6366f1', count: 1 }], async (page) => {
+    await page.click(/New Tag/);
+    fill(page, page.document.querySelector('[aria-label="Tag name"]'), 'urgent');
+    await page.click('Create');
+  }, 'launch'],
+];
+for (const [what, file, list, rows, again, stays] of AGAIN) {
+  for (const status of [500, 403]) {
+    test(`${what}: read again and ${status === 403 ? 'refused, the rows go' : 'failed, the rows stay under a notice'}`, async () => {
+      // Teams reads its list twice as it opens, so the trouble starts only once the rows are up.
+      let broken = false;
+      const page = await show(file, {
+        api: (method, at) => at === list && method === 'GET' ? (broken ? { status, body: {} } : { body: rows })
+          : method !== 'GET' ? { body: {} } : at.startsWith('/api/teams/') ? { status: 500, body: {} } : undefined,
+      });
+      await page.until('the rows', () => page.text().includes(stays));
+      await settle();
+      broken = true;
+      await again(page);
+      const says = status === 403 ? `You don’t have access to ${what}.` : `Could not load ${what}.`;
+      await page.until('the notice', () => page.text().includes(says));
+      assert.equal(page.text().includes(stays), status !== 403);
+    });
+  }
+}
+
+test('a receipt opened from an agent’s drawer holds the keyboard, takes Escape first and gives the focus back', async () => {
+  const turn = { id: 'n1', trigger_kind: 'mention', space_id: null, input_messages_json: [], tool_calls_json: [], raw_reply_text: 'Done', latency_ms: 12, model_name: null, tokens_in: 1, tokens_out: 1, result: 'success', error: null, created_at: '2026-12-01T00:00:00Z' };
+  const page = await show('app/(app)/settings/agent/page.tsx', {
+    api: (_method, at) => at === '/api/agent-employees' ? { body: [agent('e1', 'Forge')] }
+      : at === '/api/agent-employees/e1/turns' ? { body: { turns: [turn] } }
+        : at === '/api/agent-employees/e1/turns/n1/receipt' ? { body: { action_id: 'a1' } }
+          : at === '/api/agent/actions/a1/receipt' ? { status: 404, body: {} } : undefined,
+  });
+  await page.until('the agent', () => page.document.querySelector('[data-testid="employee-row-e1"] button'));
+  (page.document.querySelector('[data-testid="employee-row-e1"] button') as any).click();
+  const open: any = await page.until('the turn', () => page.all('button[aria-expanded="false"]').find((element) => element.textContent.includes('mention')));
+  open.click();
+  const view: any = await page.until('the receipt button', () => page.document.querySelector('[data-testid="turn-view-receipt-n1"]'));
+  view.focus();
+  view.click();
+  const box: any = await page.until('the receipt', () => page.document.querySelector('[aria-label="Signed audit receipt"]'));
+  const active = () => page.document.activeElement as any;
+  await page.until('focus in the receipt', () => box.contains(active()));
+  assert.match(box.className, /z-\[60\]/, 'it lies over the drawer');
+  assert.ok(key(page, active(), 'Tab').defaultPrevented, 'Tab stays in the receipt');
+  assert.ok(box.contains(active()));
+  key(page, active(), 'Escape');
+  await page.until('the receipt closes', () => !page.document.querySelector('[aria-label="Signed audit receipt"]'));
+  assert.ok(page.document.querySelector('[data-testid="drawer-close"]'), 'the drawer is still open');
+  // The focus is given back just after the box has gone.
+  await page.until('the focus is back', () => active() === view);
+});

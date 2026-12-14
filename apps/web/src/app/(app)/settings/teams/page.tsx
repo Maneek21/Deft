@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -170,6 +170,32 @@ const RESOURCE_SINGULAR_LABELS: Record<string, string> = {
 const LINKABLE_RESOURCE_TYPES = ['project', 'space', 'wiki_page', 'agent_employee'] as const;
 const TEAM_ROLES = ['lead', 'member', 'viewer'] as const;
 
+/** A list a picker is filled from. Until it has come, an empty picker is not "there are none". */
+type Lookup = 'loading' | 'ok' | { refused: boolean };
+
+const RESOURCE_SOURCES: Record<(typeof LINKABLE_RESOURCE_TYPES)[number], { url: string; rows: (data: any) => any[]; option: (row: any) => ResourceOption }> = {
+  project: {
+    url: '/api/projects',
+    rows: (data) => (Array.isArray(data) ? data : data.projects ?? []),
+    option: (row) => ({ id: row.id, label: row.name, hint: row.prefix }),
+  },
+  space: {
+    url: '/api/spaces',
+    rows: (data) => (Array.isArray(data) ? data : data.spaces ?? []),
+    option: (row) => ({ id: row.id, label: row.name, hint: row.type }),
+  },
+  wiki_page: {
+    url: '/api/wiki?limit=100',
+    rows: (data) => (Array.isArray(data) ? data : data.pages ?? data.items ?? []),
+    option: (row) => ({ id: row.id, label: row.title || row.name || row.slug, hint: row.kind || row.slug }),
+  },
+  agent_employee: {
+    url: '/api/agent-employees',
+    rows: (data) => (Array.isArray(data) ? data : data.agents ?? data.employees ?? []),
+    option: (row) => ({ id: row.id, label: row.name || row.slug, hint: row.runtime_kind || row.role }),
+  },
+};
+
 const STATUS_LABELS: Record<string, string> = {
   backlog: 'Backlog',
   todo: 'To do',
@@ -281,8 +307,16 @@ export default function TeamsSettingsPage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [members, setMembers] = useState<SimpleMember[]>([]);
+  const [membersLookup, setMembersLookup] = useState<Lookup>('loading');
+  const [resourceLookups, setResourceLookups] = useState<Partial<Record<string, Lookup>>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<TeamDetail | null>(null);
+  const [loadedDetail, setLoadedDetail] = useState<TeamDetail | null>(null);
+  // Only the chosen team is shown and acted on. An answer for another one may still be on its way.
+  const detail = loadedDetail && loadedDetail.team.id === selectedId ? loadedDetail : null;
+  const chosenTeam = useRef<string | null>(null);
+  chosenTeam.current = selectedId;
+  const detailRequest = useRef(0);
+  const [figuresFailed, setFiguresFailed] = useState<{ refused: boolean } | null>(null);
   const [dashboard, setDashboard] = useState<TeamDashboard | null>(null);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -320,55 +354,51 @@ export default function TeamsSettingsPage() {
     ),
   );
 
-  async function loadTeams(preferredId?: string | null) {
+  async function loadTeams(preferredId?: string) {
     setLoading(true);
     const answer = await read<Team[]>(api.get(`/api/teams${showArchived ? '?include_archived=true' : ''}`));
     setLoadFailed(answer.ok ? null : { refused: answer.refused });
     if (answer.ok) {
       const rows = answer.data;
       setTeams(rows);
-      const nextId = preferredId && rows.some((team) => team.id === preferredId)
-        ? preferredId
-        : rows[0]?.id ?? null;
-      setSelectedId(nextId);
+      // The team on screen stays chosen, unless another was asked for or it has left the list.
+      const listed = (id: string | null | undefined) => (id && rows.some((team) => team.id === id) ? id : null);
+      setSelectedId((current) => listed(preferredId) ?? listed(current) ?? rows[0]?.id ?? null);
+    } else if (answer.refused) {
+      setTeams([]);
+      setSelectedId(null);
     }
     setLoading(false);
   }
 
   async function loadMembers() {
+    setMembersLookup('loading');
     const answer = await read<SimpleMember[]>(api.get('/api/members'));
     if (answer.ok) setMembers(answer.data);
+    setMembersLookup(answer.ok ? 'ok' : { refused: answer.refused });
   }
 
-  async function loadResourceOptions() {
-    const [projectsData, spacesData, wikiData, agentsData] = await Promise.all([
-      api.get('/api/projects'),
-      api.get('/api/spaces'),
-      api.get('/api/wiki?limit=100'),
-      api.get('/api/agent-employees'),
-    ].map(async (request) => {
-      const answer = await read<any>(request);
-      return answer.ok ? answer.data : [];
-    }));
-
-    const projectRows = Array.isArray(projectsData) ? projectsData : projectsData.projects ?? [];
-    const spaceRows = Array.isArray(spacesData) ? spacesData : spacesData.spaces ?? [];
-    const wikiRows = Array.isArray(wikiData) ? wikiData : wikiData.pages ?? wikiData.items ?? [];
-    const agentRows = Array.isArray(agentsData) ? agentsData : agentsData.agents ?? agentsData.employees ?? [];
-
-    setResourceOptions({
-      project: projectRows.map((row: any) => ({ id: row.id, label: row.name, hint: row.prefix })).filter((row: ResourceOption) => row.id && row.label),
-      space: spaceRows.map((row: any) => ({ id: row.id, label: row.name, hint: row.type })).filter((row: ResourceOption) => row.id && row.label),
-      wiki_page: wikiRows.map((row: any) => ({ id: row.id, label: row.title || row.name || row.slug, hint: row.kind || row.slug })).filter((row: ResourceOption) => row.id && row.label),
-      agent_employee: agentRows.map((row: any) => ({ id: row.id, label: row.name || row.slug, hint: row.runtime_kind || row.role })).filter((row: ResourceOption) => row.id && row.label),
-    });
+  async function loadResource(type: (typeof LINKABLE_RESOURCE_TYPES)[number]) {
+    const source = RESOURCE_SOURCES[type];
+    setResourceLookups((prev) => ({ ...prev, [type]: 'loading' }));
+    const answer = await read<any>(api.get(source.url));
+    if (answer.ok) {
+      const options = source.rows(answer.data).map(source.option).filter((row) => row.id && row.label);
+      setResourceOptions((prev) => ({ ...prev, [type]: options }));
+    }
+    setResourceLookups((prev) => ({ ...prev, [type]: answer.ok ? 'ok' : { refused: answer.refused } }));
   }
 
   async function loadTeamDetail(teamId: string | null) {
+    // A reload asked for by something done to a team that is no longer chosen is dropped.
+    if (teamId && teamId !== chosenTeam.current) return;
+    const request = ++detailRequest.current;
     if (!teamId) {
-      setDetail(null);
+      setLoadedDetail(null);
       setDashboard(null);
       setDetailFailed(null);
+      setFiguresFailed(null);
+      setDetailLoading(false);
       return;
     }
     setDetailLoading(true);
@@ -378,20 +408,22 @@ export default function TeamsSettingsPage() {
       // Overdue and due soon are the viewer's days, as on the dashboard.
       read<any>(api.get(`/api/teams/${teamId}/dashboard?tz=${encodeURIComponent(getUserTimezone())}`)),
     ]);
-    setDetail(team.ok ? team.data : null);
+    if (request !== detailRequest.current) return;
+    setLoadedDetail(team.ok ? team.data : null);
     setDetailFailed(team.ok ? null : { refused: team.refused });
     setDashboard(figures.ok ? figures.data : null);
+    setFiguresFailed(figures.ok ? null : { refused: figures.refused });
     setDetailLoading(false);
   }
 
   useEffect(() => {
     loadTeams();
     loadMembers();
-    loadResourceOptions();
+    LINKABLE_RESOURCE_TYPES.forEach((type) => void loadResource(type));
   }, []);
 
   useEffect(() => {
-    loadTeams(selectedId);
+    loadTeams();
   }, [showArchived]);
 
   useEffect(() => {
@@ -424,6 +456,7 @@ export default function TeamsSettingsPage() {
     return members.filter((member) => !existing.has(member.id));
   }, [members, detail]);
 
+  const resourceLookup: Lookup = resourceLookups[resourceForm.resource_type] ?? 'loading';
   const availableResources = useMemo(() => {
     const existing = new Set(detail?.resources.map((resource) => `${resource.resource_type}:${resource.resource_id}`) ?? []);
     return (resourceOptions[resourceForm.resource_type] ?? []).filter((option) => !existing.has(`${resourceForm.resource_type}:${option.id}`));
@@ -441,7 +474,7 @@ export default function TeamsSettingsPage() {
 
   async function refreshSelectedTeam() {
     if (!selectedId) return;
-    await Promise.all([loadTeamDetail(selectedId), loadTeams(selectedId)]);
+    await Promise.all([loadTeamDetail(selectedId), loadTeams()]);
   }
 
   async function handleCreate(e: React.FormEvent) {
@@ -570,13 +603,15 @@ export default function TeamsSettingsPage() {
       if (!res.ok) throw new Error(data.error || `Failed to ${verb} team`);
 
       if (isArchived && !showArchived) {
-        setDetail(null);
-        setDashboard(null);
-        await loadTeams(null);
+        if (chosenTeam.current === selectedId) {
+          setLoadedDetail(null);
+          setDashboard(null);
+        }
+        await loadTeams();
         return;
       }
 
-      await Promise.all([loadTeams(selectedId), loadTeamDetail(selectedId)]);
+      await Promise.all([loadTeams(), loadTeamDetail(selectedId)]);
       setArchiveConfirm(null);
     } catch (err: any) {
       setActionError(err.message);
@@ -669,6 +704,7 @@ export default function TeamsSettingsPage() {
                   {members.map((member) => (
                     <option key={member.id} value={member.id}>{member.name}</option>
                   ))}
+                  {members.length === 0 && membersLookup === 'loading' && <option disabled value="loading">Loading people...</option>}
                 </select>
                 <button
                   type="submit"
@@ -679,6 +715,9 @@ export default function TeamsSettingsPage() {
                 </button>
               </div>
             </div>
+            {typeof membersLookup === 'object' && (
+              <LoadFailed what="people" refused={membersLookup.refused} onRetry={() => void loadMembers()} className="mt-2" />
+            )}
           </form>
         )}
 
@@ -701,10 +740,13 @@ export default function TeamsSettingsPage() {
             </div>
 
             <div>
+              {!loading && loadFailed && teams.length > 0 && (
+                <LoadFailed what="teams" refused={loadFailed.refused} onRetry={() => void loadTeams()} className="m-3" />
+              )}
               {loading ? (
                 <div className="p-6 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Loading teams...</div>
               ) : loadFailed && teams.length === 0 ? (
-                <LoadFailed what="teams" refused={loadFailed.refused} onRetry={() => void loadTeams(selectedId)} className="m-3" />
+                <LoadFailed what="teams" refused={loadFailed.refused} onRetry={() => void loadTeams()} className="m-3" />
               ) : filteredTeams.length === 0 ? (
                 <div className="p-6 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No teams match this view.</div>
               ) : filteredTeams.map((team) => {
@@ -831,6 +873,10 @@ export default function TeamsSettingsPage() {
                   </div>
                 </div>
 
+                {figuresFailed && (
+                  <LoadFailed what="this team’s figures" refused={figuresFailed.refused} onRetry={() => void loadTeamDetail(selectedId)} />
+                )}
+
                 <div className="grid gap-3 md:grid-cols-4">
                   <MetricCard icon={AlertTriangle} label="Overdue" value={dashboard?.attention.overdue_tasks ?? '—'} tone={!dashboard ? 'neutral' : dashboard.attention.overdue_tasks > 0 ? 'warning' : 'success'} />
                   <MetricCard icon={Clock} label="Due soon" value={dashboard?.attention.due_soon_tasks ?? '—'} />
@@ -880,7 +926,7 @@ export default function TeamsSettingsPage() {
                         </div>
                         <div className="space-y-2">
                           {Object.entries(dashboard?.workload.by_status ?? {}).length === 0 ? (
-                            <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{dashboard ? 'Link a project to this team to populate workload.' : 'Could not load the workload.'}</p>
+                            <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{dashboard ? 'Link a project to this team to populate workload.' : 'Not loaded.'}</p>
                           ) : Object.entries(dashboard?.workload.by_status ?? {}).map(([status, count]) => (
                             <div key={status} className="flex items-center justify-between gap-3 rounded-md px-3 py-2" style={{ background: 'var(--surface)' }}>
                               <span className="text-[12px] font-medium" style={{ color: 'var(--on-surface)' }}>{STATUS_LABELS[status] ?? status}</span>
@@ -895,7 +941,7 @@ export default function TeamsSettingsPage() {
                       <SectionTitle icon={CircleDot} title="Needs Attention" eyebrow="Manager view" />
                       <div className="space-y-2">
                         {(dashboard?.attention.top_tasks ?? []).length === 0 ? (
-                          <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{dashboard ? 'No linked task needs attention right now.' : 'Could not load these tasks.'}</p>
+                          <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{dashboard ? 'No linked task needs attention right now.' : 'Not loaded.'}</p>
                         ) : dashboard!.attention.top_tasks.map((task) => (
                           <div key={task.id} className="rounded-md p-3" style={{ background: 'var(--surface)' }}>
                             <div className="flex flex-wrap items-center gap-2">
@@ -916,6 +962,9 @@ export default function TeamsSettingsPage() {
                   <div className="space-y-4">
                     <div className="deft-soft-card p-4">
                       <SectionTitle icon={Users} title="Roster" eyebrow="People and agents" />
+                      {canManageSelectedTeam && typeof membersLookup === 'object' && (
+                        <LoadFailed what="people" refused={membersLookup.refused} onRetry={() => void loadMembers()} className="mb-3" />
+                      )}
                       {canManageSelectedTeam && (
                         <form onSubmit={handleAddMember} className="mb-3 grid gap-2 rounded-lg p-2 sm:grid-cols-[minmax(0,1fr)_100px_auto]" style={{ background: 'var(--surface)' }}>
                           <select
@@ -926,7 +975,7 @@ export default function TeamsSettingsPage() {
                             disabled={availableMembers.length === 0}
                           >
                             {availableMembers.length === 0 ? (
-                              <option value="">Everyone is on this team</option>
+                              <option value="">{membersLookup === 'ok' ? 'Everyone is on this team' : membersLookup === 'loading' ? 'Loading...' : 'People not loaded'}</option>
                             ) : availableMembers.map((member) => (
                               <option key={member.id} value={member.id}>{member.name}</option>
                             ))}
@@ -1009,6 +1058,14 @@ export default function TeamsSettingsPage() {
                       <p className="mb-3 text-[12px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
                         Teams organize context. They do not grant private space access; restricted links stay hidden until you are a member of that space.
                       </p>
+                      {canManageSelectedTeam && typeof resourceLookup === 'object' && (
+                        <LoadFailed
+                          what={resourceForm.resource_type === 'wiki_page' ? 'wiki pages' : resourceLabel(resourceForm.resource_type).toLowerCase()}
+                          refused={resourceLookup.refused}
+                          onRetry={() => void loadResource(resourceForm.resource_type)}
+                          className="mb-3"
+                        />
+                      )}
                       {canManageSelectedTeam && (
                         <form onSubmit={handleLinkResource} className="mb-3 grid gap-2 rounded-lg p-2" style={{ background: 'var(--surface)' }}>
                           <div className="grid gap-2 sm:grid-cols-[120px_minmax(0,1fr)]">
@@ -1028,7 +1085,11 @@ export default function TeamsSettingsPage() {
                               disabled={availableResources.length === 0}
                             >
                               {availableResources.length === 0 ? (
-                                <option value="">No available {resourceLabel(resourceForm.resource_type).toLowerCase()}</option>
+                                <option value="">
+                                  {resourceLookup === 'ok'
+                                    ? `No available ${resourceLabel(resourceForm.resource_type).toLowerCase()}`
+                                    : resourceLookup === 'loading' ? 'Loading...' : 'Not loaded'}
+                                </option>
                               ) : availableResources.map((resource) => (
                                 <option key={resource.id} value={resource.id}>
                                   {resource.label}{resource.hint ? ` - ${resource.hint}` : ''}

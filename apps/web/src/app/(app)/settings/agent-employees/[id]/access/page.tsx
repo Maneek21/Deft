@@ -13,6 +13,7 @@ import { useAuth } from '@/lib/auth-context';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { accessModeOf, accessSaveBody, fetchChannelChoices, type AccessMode, type ChannelChoice } from '@/lib/agent-posting-only';
 import { EmployeeAccessForm } from '@/components/agent-employee-access-form';
+import { LoadFailed } from '@/components/load-failed';
 
 // The Settings pages' own colours (globals.css and settings.module.css); the app defines no Tailwind theme
 // colours, so its theme-colour utility classes draw nothing.
@@ -48,13 +49,20 @@ export default function EmployeeAccessPage() {
   const [err, setErr] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [channelsFailed, setChannelsFailed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setErr(null);
+    setLoadFailed(null);
     try {
       const res = await api.fetch(`/api/agent-employees/${employeeId}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        // Someone who may no longer see the employee keeps nothing of it on screen.
+        if (res.status === 403) setEmployee(null);
+        setLoadFailed({ refused: res.status === 403 });
+        return;
+      }
       const row = (await res.json()) as Employee;
       setEmployee(row);
       setMode(accessModeOf(row.disabled_tools));
@@ -69,8 +77,8 @@ export default function EmployeeAccessPage() {
           setErr((e as Error).message);
         }
       }
-    } catch (e) {
-      setErr((e as Error).message);
+    } catch {
+      setLoadFailed({ refused: false });
     } finally {
       setLoading(false);
     }
@@ -131,8 +139,11 @@ export default function EmployeeAccessPage() {
             <span>{err}</span>
           </div>
         )}
+        {loadFailed && (
+          <LoadFailed what="this agent" refused={loadFailed.refused} onRetry={() => void load()} className="mb-3" />
+        )}
         {saved && <div role="status" className="mb-3 rounded-lg px-3 py-1.5 text-xs" style={SAVED_BOX}>Saved.</div>}
-        {loading || !employee ? (
+        {loadFailed && !employee ? null : loading || !employee ? (
           <div className="flex items-center gap-2 rounded-xl p-3 text-sm" style={{ ...CARD, color: 'var(--muted)' }}>
             <Loader2 className="size-4 animate-spin" /> Loading…
           </div>

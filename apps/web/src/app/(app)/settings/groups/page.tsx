@@ -53,6 +53,9 @@ function normalizeMembers(value: any): Member[] {
 export default function GroupsPage() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
+  // Who can be added, and who is in an opened group: until they have come, neither is "no one".
+  const [people, setPeople] = useState<'loading' | 'ok' | { refused: boolean }>('loading');
+  const [membersFailed, setMembersFailed] = useState<Record<string, { refused: boolean } | undefined>>({});
   const [creating, setCreating] = useState(false);
   const [expandedGroupId, setExpandedGroupId] = useState<string | null>(null);
   const [memberPicker, setMemberPicker] = useState<Record<string, string>>({});
@@ -69,19 +72,37 @@ export default function GroupsPage() {
   async function loadGroups() {
     const answer = await read<any>(api.get('/api/groups'));
     setLoadFailed(answer.ok ? null : { refused: answer.refused });
-    if (answer.ok) setGroups(Array.isArray(answer.data) ? answer.data : answer.data.groups ?? answer.data.data ?? []);
+    if (answer.ok) {
+      const rows: Group[] = Array.isArray(answer.data) ? answer.data : answer.data.groups ?? answer.data.data ?? [];
+      // The list carries counts only: what has been read about a group's members stays.
+      setGroups((prev) => rows.map((row) => ({ ...row, members: row.members ?? prev.find((group) => group.id === row.id)?.members })));
+    } else if (answer.refused) {
+      setGroups([]);
+    }
   }
 
   async function loadGroupDetails(groupId: string) {
+    setMembersFailed((prev) => ({ ...prev, [groupId]: undefined }));
     const answer = await read<Group>(api.get(`/api/groups/${groupId}`));
-    if (answer.ok) setGroups((prev) => prev.map((group) => group.id === groupId ? answer.data : group));
-    else failed('Could not load the members.', answer.reason);
+    if (answer.ok) {
+      setGroups((prev) => prev.map((group) => group.id === groupId ? answer.data : group));
+      return;
+    }
+    setMembersFailed((prev) => ({ ...prev, [groupId]: { refused: answer.refused } }));
+    // Members read before stay, unless this person may no longer see them.
+    if (answer.refused) setGroups((prev) => prev.map((group) => group.id === groupId ? { ...group, members: undefined } : group));
+  }
+
+  async function loadPeople() {
+    setPeople('loading');
+    const answer = await read<unknown>(api.get('/api/members'));
+    if (answer.ok) setMembers(normalizeMembers(answer.data));
+    setPeople(answer.ok ? 'ok' : { refused: answer.refused });
   }
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [, people] = await Promise.all([loadGroups(), read<unknown>(api.get('/api/members'))]);
-    setMembers(normalizeMembers(people.ok ? people.data : []));
+    await Promise.all([loadGroups(), loadPeople()]);
     setLoading(false);
   }, []);
 
@@ -261,13 +282,21 @@ export default function GroupsPage() {
 
                 {expanded && (
                   <div className="border-t border-[var(--ghost-border)] p-3">
+                    {membersFailed[group.id] && (
+                      <LoadFailed what="the members" refused={membersFailed[group.id]!.refused} onRetry={() => void loadGroupDetails(group.id)} className="mb-3" />
+                    )}
+                    {typeof people === 'object' && (
+                      <LoadFailed what="people" refused={people.refused} onRetry={() => void loadPeople()} className="mb-3" />
+                    )}
                     <div className="mb-3 flex flex-col gap-2 sm:flex-row">
                       <select
+                        aria-label="Add a member"
+                        disabled={!group.members || people !== 'ok'}
                         value={memberPicker[group.id] ?? ''}
                         onChange={(event) => setMemberPicker((prev) => ({ ...prev, [group.id]: event.target.value }))}
                         className="deft-input min-w-0 flex-1"
                       >
-                        <option value="">Add a member</option>
+                        <option value="">{people === 'loading' ? 'Loading people...' : people === 'ok' ? 'Add a member' : 'People not loaded'}</option>
                         {addableMembers.map((member) => (
                           <option key={member.id} value={member.id}>{member.name} - {member.email}</option>
                         ))}
@@ -291,8 +320,11 @@ export default function GroupsPage() {
                           </button>
                         </div>
                       ))}
-                      {(group.members ?? []).length === 0 && (
+                      {group.members?.length === 0 && (
                         <span className="text-[0.75rem] text-[var(--on-surface-variant)]">No members yet.</span>
+                      )}
+                      {!group.members && !membersFailed[group.id] && (
+                        <span role="status" className="text-[0.75rem] text-[var(--on-surface-variant)]">Loading members…</span>
                       )}
                     </div>
                   </div>

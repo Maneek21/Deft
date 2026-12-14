@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useId } from 'react';
 import { api } from '@/lib/api';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, X } from 'lucide-react';
 import { AppDialog } from '@/components/overlay-primitives';
 
 type McpConnection = {
@@ -175,6 +175,11 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
 
   return (
     <AppDialog
+      headerActions={
+        <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button flex-shrink-0">
+          <X size={16} />
+        </button>
+      }
       onClose={onClose}
       title={isEdit ? 'Edit MCP Connection' : 'Add MCP Server'}
       width={512}

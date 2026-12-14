@@ -12,7 +12,7 @@ import { useToast } from '@/components/toast';
 
 const fetcher = async (url: string) => {
   const res = await api.get(url);
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  if (!res.ok) throw Object.assign(new Error(`${res.status} ${res.statusText}`), { status: res.status });
   return res.json();
 };
 
@@ -471,10 +471,12 @@ export default function LibraryPage() {
     ? skillsData
     : (skillsData?.skills ?? []);
 
-  const { data: templatesData, error: templatesErr } = useSWR<{
+  const { data: templatesData, error: templatesErr, mutate: reloadTemplates } = useSWR<{
     templates: Template[];
   }>('/api/task-templates', fetcher);
-  const templates: Template[] = templatesData?.templates ?? [];
+  // Someone who may no longer see the templates keeps none of them on screen.
+  const templatesRefused = (templatesErr as { status?: number } | undefined)?.status === 403;
+  const templates: Template[] = templatesRefused ? [] : templatesData?.templates ?? [];
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
@@ -575,16 +577,14 @@ export default function LibraryPage() {
             </div>
           </div>
           {templatesErr && (
-            <p className="text-[13px]" style={{ color: 'var(--danger)' }}>
-              Failed to load templates.
-            </p>
+            <LoadFailed what="templates" refused={templatesRefused} onRetry={() => void reloadTemplates()} />
           )}
           {!templatesData && !templatesErr && (
             <div className="flex items-center justify-center py-12">
               <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
             </div>
           )}
-          {templatesData && templates.length === 0 && (
+          {!templatesErr && templatesData && templates.length === 0 && (
             <div className="text-center py-12">
               <FileStack size={24} style={{ color: 'var(--text-tertiary)', margin: '0 auto 8px' }} />
               <p className="text-[13px]" style={{ color: 'var(--text-tertiary)' }}>
