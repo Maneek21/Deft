@@ -1,14 +1,14 @@
 {
-  "asked_at": "2026-12-14T20:53:53.814Z",
+  "asked_at": "2026-12-14T20:54:22.321Z",
   "jobs": [
     {
-      "name": "t4-work",
+      "name": "t4-rest",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "852d909f1ed65b70117ea7fca84c9bd87f1a1bdd",
       "pages": [
-        "all-tasks",
-        "all-calendar",
-        "my-tasks"
+        "all-knowledge",
+        "all-sign-in",
+        "controls"
       ],
       "modes": [
         "light",
