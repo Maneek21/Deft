@@ -1,0 +1,132 @@
+// Frozen reference from origin/master (6690aa1c384affc16d79bd8d2bb15c92ee82d46c).
+// Refreshed from master: includes #913's splitNativeMentionSegments and leading-">" label guard.
+export type AgentMentionIdentity = {
+  userId: string;
+  name: string;
+  slug: string;
+};
+import { stripNativeMentionAtoms } from '@deft/shared';
+import { BROADCAST_HANDLES, isLeadingSignLabel } from '../../src/lib/mentions.js';
+
+export type PlainAgentMentionResolution = {
+  content: string;
+  resolvedUserIds: string[];
+  ambiguousAliases: string[];
+};
+
+/** A plain mention token: `@` plus a maximal run of these characters. */
+const TOKEN = /^[a-z0-9_-]+$/;
+
+/** The exact handles an agent answers to: its slug, and its display name
+ * when the whole name is one token. */
+function aliasesForAgent(agent: AgentMentionIdentity) {
+  return Array.from(new Set(
+    [agent.slug, agent.name].map((value) => value.trim().toLowerCase()).filter((value) => TOKEN.test(value) && !BROADCAST_HANDLES.includes(value)),
+  ));
+}
+
+function splitNativeMentionSegments(content: string): string[] {
+  const starts = /<span\b|\[\[deft:(?:person|task|wiki_page):/gi;
+  const kinds = /data-deft-ref-kind/gi;
+  const closes = /<\/span>/gi;
+  const segments: string[] = [];
+  let cursor = 0;
+  let bracket = -1;
+  let kind = -1;
+  let close = -1;
+  let tokenBracket = -1;
+  // Candidate offsets only advance, so delimiter searches can reuse the next
+  // match even when an incomplete atom leaves more candidates in the segment.
+  for (let match = starts.exec(content); match; match = starts.exec(content)) {
+    const start = starts.lastIndex;
+    let end: number;
+    if (match[0][0] === '<') {
+      if (bracket < start) {
+        const next = content.indexOf('>', start);
+        bracket = next === -1 ? content.length : next;
+      }
+      if (bracket === content.length) continue;
+      if (kind < start) {
+        kinds.lastIndex = start;
+        kind = kinds.exec(content)?.index ?? content.length;
+      }
+      if (kind >= bracket) continue;
+      if (close <= bracket) {
+        closes.lastIndex = bracket + 1;
+        close = closes.exec(content)?.index ?? content.length;
+      }
+      if (close === content.length) continue;
+      end = close + '</span>'.length;
+    } else {
+      if (tokenBracket < start) {
+        const next = content.indexOf(']', start);
+        tokenBracket = next === -1 ? content.length : next;
+      }
+      if (tokenBracket === start || !content.startsWith(']]', tokenBracket)) continue;
+      end = tokenBracket + 2;
+    }
+    segments.push(content.slice(cursor, match.index), content.slice(match.index, end));
+    starts.lastIndex = end;
+    cursor = end;
+  }
+  segments.push(content.slice(cursor));
+  return segments;
+}
+
+/**
+ * Turn exact, unambiguous plain-text agent handles into the canonical mention
+ * marker used by chat. A token resolves only when, case-insensitively, it
+ * equals one agent's slug or one-token display name and no other participant
+ * (another agent, or a `competingTokens` entry) owns the same token; anything
+ * else stays plain text. Native identity atoms are left as-is.
+ */
+export function frozenNormalizePlainAgentMentions(
+  content: string,
+  agents: AgentMentionIdentity[],
+  competingTokens: string[] = [],
+): PlainAgentMentionResolution {
+  const ownersByAlias = new Map<string, Set<string>>();
+  const agentByUserId = new Map<string, AgentMentionIdentity>();
+  const addOwner = (alias: string, owner: string) => {
+    const owners = ownersByAlias.get(alias) ?? new Set<string>();
+    owners.add(owner);
+    ownersByAlias.set(alias, owners);
+  };
+  for (const agent of agents) {
+    agentByUserId.set(agent.userId, agent);
+    for (const alias of aliasesForAgent(agent)) addOwner(alias, agent.userId);
+  }
+  for (const token of competingTokens) {
+    const alias = token.trim().toLowerCase();
+    if (ownersByAlias.has(alias)) addOwner(alias, `competitor:${alias}`);
+  }
+
+  // Odd segments are native identity atoms and are never rewritten.
+  const segments = splitNativeMentionSegments(content);
+  const resolvedUserIds = new Set<string>();
+  const ambiguousAliases = new Set<string>();
+  const normalized = segments.map((segment, index) => {
+    if (index % 2 === 1 || stripNativeMentionAtoms(segment) === '') return segment;
+    return segment.replace(/(?<![a-z0-9_])@([a-z0-9_-]+)/gi, (match, token: string, offset: number) => {
+      const owners = ownersByAlias.get(token.toLowerCase());
+      if (!owners) return match;
+      if (owners.size !== 1) {
+        ambiguousAliases.add(token.toLowerCase());
+        return match;
+      }
+      const agent = agentByUserId.get(Array.from(owners)[0]!)!;
+      resolvedUserIds.add(agent.userId);
+      // Keep the exact handle as the label if the display name would look
+      // like an empty marker. The recipient is already known here.
+      const label = agent.name.startsWith('>') && !isLeadingSignLabel(agent.name, segment, offset + match.length)
+        ? token : agent.name;
+      return `<@${agent.userId}|${label}>`;
+    });
+  }).join('');
+
+  return {
+    content: normalized,
+    resolvedUserIds: Array.from(resolvedUserIds),
+    ambiguousAliases: Array.from(ambiguousAliases),
+  };
+}
