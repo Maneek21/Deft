@@ -41,7 +41,7 @@ const safe = (() => {
 })();
 
 // A hosted signup also writes the two-step tables (the owner gets an enrol-only challenge).
-const TABLES = ['users', 'orgs', 'org_members', 'spaces', 'space_members', 'onboarding_state', 'web_sessions', 'user_two_step', 'two_step_challenges'];
+const TABLES = ['users', 'orgs', 'org_members', 'spaces', 'space_members', 'onboarding_state', 'web_sessions', 'user_two_step', 'two_step_challenges', 'user_appearance'];
 const HOSTED_KEYS = ['DEFT_HOSTED', 'DEFT_SETUP_TOKEN_SHA256', 'DEFT_SETUP_TOKEN_EXPIRES_AT'] as const;
 type HostedEnv = Partial<Record<(typeof HOSTED_KEYS)[number], string>>;
 
@@ -188,6 +188,30 @@ test('first-workspace signup: setup token in hosted mode, one workspace under co
     assert.equal(second.json.code, 'SINGLE_ORG_LIMIT');
     assert.equal(await orgCount(), 1);
     assert.equal(await humanCount(), 1);
+  });
+
+  // 170: a new account starts on "match my device", so only people who were here before are asked about dark.
+  await t.test('a new account starts on match my device', async () => {
+    await freshInstall({});
+    const first = await signup(person());
+    assert.equal(first.status, 201, first.text);
+    const looks = await admin.query(`SELECT user_id, mode, accent, rev FROM "${schema}".user_appearance`);
+    assert.deepEqual(looks.rows, [{ user_id: first.json.user.id, mode: 'system', accent: null, rev: 1 }]);
+  });
+
+  await t.test('sign-up still works when the look cannot be saved', async () => {
+    await freshInstall({});
+    await admin.query(`ALTER TABLE "${schema}".user_appearance RENAME TO user_appearance_kept`);
+    await admin.query(`CREATE TABLE "${schema}".user_appearance (broken integer)`);
+    try {
+      const res = await signup(person());
+      assert.equal(res.status, 201, res.text);
+      assert.ok(res.json.accessToken && res.json.refreshToken, 'a session is issued');
+      assert.equal(await ownerCount(), 1);
+    } finally {
+      await admin.query(`DROP TABLE "${schema}".user_appearance`);
+      await admin.query(`ALTER TABLE "${schema}".user_appearance_kept RENAME TO user_appearance`);
+    }
   });
 
   // A mistyped switch ("1", "TRUE", …) or a setup-token setting without

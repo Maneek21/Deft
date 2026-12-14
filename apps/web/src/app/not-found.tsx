@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { Logo } from '@/components/brand/logo';
+import { DefaultHighlight } from '@/components/theme-provider';
 
 export default function NotFound() {
   return (
@@ -7,6 +8,7 @@ export default function NotFound() {
       className="min-h-screen flex flex-col items-center justify-center gap-8 p-4"
       style={{ background: 'var(--surface-lowest)' }}
     >
+      <DefaultHighlight />
       <Logo variant="wordmark" className="h-10 w-auto" priority />
 
       <div className="text-center space-y-2">
