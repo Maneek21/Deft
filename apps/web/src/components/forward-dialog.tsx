@@ -1,13 +1,37 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { Hash, Lock, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
+import { chatPlace, type ChatPlace, type PlacePerson } from '@/lib/chat-place';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { AppDialog } from './overlay-primitives';
 import { ChatLoadError } from './chat-load-error';
+import { PersonAvatar } from './person-avatar';
 import { useToast } from './toast';
 
-type Target = { id: string; name: string };
+type Target = ChatPlace;
+
+/** One person's picture, or two small ones for a group message, as in the sidebar. */
+function Faces({ people, deftyUserId }: { people: PlacePerson[]; deftyUserId: string | null }) {
+  const shown = people.slice(0, people.length > 2 ? 1 : 2);
+  return (
+    <span className="relative h-6 w-6 flex-shrink-0" aria-hidden="true">
+      {shown.map((person, index) => (
+        <PersonAvatar key={person.id} name={person.name} avatarUrl={person.avatar_url} kind={person.kind} isDefty={person.id === deftyUserId}
+          size={people.length === 1 ? 24 : 16} className={people.length === 1 ? '' : `absolute ${index === 0 ? 'left-0 top-0' : 'bottom-0 right-0'}`} />
+      ))}
+      {people.length > 2 && (
+        <span className="absolute bottom-0 right-0 flex h-4 min-w-4 items-center justify-center rounded-full text-[11px] font-medium leading-none"
+          style={{ background: 'var(--surface-container-highest)', color: 'var(--on-surface-variant)' }}>
+          +{people.length - 1}
+        </span>
+      )}
+    </span>
+  );
+}
 
 /** Sends one message on to another chat. It closes once the server has the message; until then the choice stays. */
 export function ForwardDialog({ messageId, spaces, onClose }: {
@@ -16,6 +40,10 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
   onClose: () => void;
 }) {
   const toast = useToast();
+  const { user } = useAuth();
+  const { orgMembers } = useChatContext();
+  const deftyUserId = useDeftyUserId();
+  const said = (target: Target) => chatPlace(target, user, orgMembers).said;
   const [chosen, setChosen] = useState<Target | null>(null);
   const [state, setState] = useState<'idle' | 'sending' | 'failed'>('idle');
   // State is a render late: this stops a second click of the same moment.
@@ -38,8 +66,8 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
       accepted = (await api.post('/api/messages/forward', { message_id: messageId, target_space_id: target.id })).ok;
     } catch { /* no answer: told below, like a refusal */ }
     sending.current = false;
-    if (accepted) toast({ message: `Forwarded to #${target.name}` });
-    else if (!open.current) toast({ tone: 'error', message: `The message was not forwarded to #${target.name}.` });
+    if (accepted) toast({ message: `Forwarded to ${said(target)}` });
+    else if (!open.current) toast({ tone: 'error', message: `The message was not forwarded to ${said(target)}.` });
     if (!open.current) return;
     if (accepted) onClose();
     else setState('failed');
@@ -59,15 +87,25 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
     >
       <div className="-mx-2">
         {state !== 'idle' && chosen && (state === 'failed'
-          ? <ChatLoadError message={`The message was not forwarded to #${chosen.name}.`} onRetry={() => { void forward(chosen); }} />
-          : <p role="status" className="px-3 pb-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Forwarding to #{chosen.name}…</p>)}
-        {spaces.map((space, index) => (
+          ? <ChatLoadError message={`The message was not forwarded to ${said(chosen)}.`} onRetry={() => { void forward(chosen); }} />
+          : <p role="status" className="px-3 pb-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Forwarding to {said(chosen)}…</p>)}
+        {spaces.map((space, index) => {
+          const { people, label } = chatPlace(space, user, orgMembers);
+          return (
           <button key={space.id} ref={index === 0 ? first : undefined} type="button" aria-pressed={chosen?.id === space.id} data-selected={chosen?.id === space.id || undefined}
             aria-disabled={state === 'sending' || undefined} onClick={() => { void forward(space); }}
-            className="deft-list-row flex w-full items-center px-3 py-2 text-left text-[14px]">
-            <span className="min-w-0 flex-1 truncate"># {space.name}</span>
+            className="deft-list-row flex w-full items-center gap-2.5 px-3 py-2 text-left text-[14px]">
+            {people ? <Faces people={people} deftyUserId={deftyUserId} /> : (
+              <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center" style={{ color: 'var(--on-surface-variant)' }}>
+                {space.type === 'private'
+                  ? <Lock size={16} strokeWidth={1.5} aria-label="Private channel" role="img" />
+                  : <Hash size={16} strokeWidth={1.5} aria-hidden="true" />}
+              </span>
+            )}
+            <span className="min-w-0 flex-1 truncate">{label}</span>
           </button>
-        ))}
+          );
+        })}
         {spaces.length === 0 && (
           <p className="px-3 py-4 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>There is no other chat to forward to.</p>
         )}

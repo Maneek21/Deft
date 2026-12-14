@@ -1537,6 +1537,8 @@ export function SpaceChat({
         return others.length ? others.join(', ') : spaceName;
       })()
     : spaceName;
+  // In a sentence: "#" is for a channel only.
+  const here = isDm ? displayName : `#${spaceName}`;
 
   return (
     <FileDropZone onUploadComplete={handleFileUploadComplete} uploadFiles={uploadFiles}>
@@ -2501,15 +2503,15 @@ export function SpaceChat({
 
               case 'mute': {
                 const response = await levels.save(spaceId, currentSpace, { muted: true }, refreshSpaces);
-                if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
-                say(`#${spaceName} muted`);
+                if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute ${here}`));
+                say(`${here} muted`);
                 break;
               }
 
               case 'unmute': {
                 const response = await levels.save(spaceId, currentSpace, { muted: false }, refreshSpaces);
-                if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
-                say(`#${spaceName} unmuted`);
+                if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute ${here}`));
+                say(`${here} unmuted`);
                 break;
               }
 

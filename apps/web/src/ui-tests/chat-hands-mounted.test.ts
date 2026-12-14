@@ -155,6 +155,11 @@ test('the earlier versions of a message stay on the screen, and close with Escap
       await history.getByText('Thanx').waitFor();
       const box = await history.boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= (phone ? 390 : 1440) && box.y >= 0 && box.y + box.height <= 844, JSON.stringify(box));
+      // Nothing lies over it, the message box least of all.
+      assert.equal(await history.getByText('Thanx').evaluate((words) => {
+        const at = words.getBoundingClientRect();
+        return words.contains(document.elementFromPoint(at.x + 2, at.y + at.height / 2));
+      }), true);
       await page.keyboard.press('Escape');
       await history.waitFor({ state: 'detached' });
       await edited.click();

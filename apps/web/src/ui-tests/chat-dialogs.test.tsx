@@ -35,7 +35,7 @@ before(async () => {
       function Page({ name }) {
         const [open, setOpen] = useState(true);
         const Shown = all[name];
-        return <ChatContext.Provider value={{ refreshSpaces: none, spaces: [{ id: 's1', name: 'launch', can_rename: window.__creator !== false }], setActiveSpaceId: (id) => { window.went = id; } }}>
+        return <ChatContext.Provider value={{ refreshSpaces: none, orgMembers: window.__people ?? [], spaces: [{ id: 's1', name: 'launch', can_rename: window.__creator !== false }], setActiveSpaceId: (id) => { window.went = id; } }}>
           {open && <Shown onClose={() => setOpen(false)} onOpenSpace={(id) => { window.went = id; }} />}
         </ChatContext.Provider>;
       }
@@ -193,13 +193,35 @@ test('the members panel: someone else can be removed, and an agent joins only af
 });
 
 test('170: Forward can be closed with a button, and takes the focus even when there is no chat to forward to', async (t) => {
-  for (const [spaces, focus] of [[undefined, '# orchard'], [[], 'Close']] as const) {
+  for (const [spaces, focus] of [[undefined, 'orchard'], [[], 'Close']] as const) {
     const f = await open(t, 'Forward', {}, spaces ? { __spaces: spaces } : {});
     const focused = () => { const at = f.window.document.activeElement; return at?.getAttribute('aria-label') ?? at?.textContent; };
     await f.until(() => focused() === focus, `the focus is on ${focus}`);
     f.button('Close').click();
     await f.until(() => !f.dialog(), 'it closes');
   }
+});
+
+test('170: Forward writes "#" or a lock for a channel, and a direct message by the other people in it', async (t) => {
+  const answers: Record<string, Answer> = { 'POST /api/messages/forward': { status: 500, body: {} } };
+  const f = await open(t, 'Forward', answers, {
+    __people: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human' }, { id: 'u-rahul', name: 'Rahul Mehta', kind: 'human' }, { id: 'u-forge', name: 'Forge', kind: 'agent' }],
+    __spaces: [
+      { id: 'a', name: 'orchard', type: 'public' }, { id: 'b', name: 'pricing', type: 'private' },
+      { id: 'c', name: 'Priya Shah, Rahul Mehta', type: 'dm', member_ids: ['u-priya', 'u-rahul'] },
+      { id: 'd', name: 'Priya Shah, Rahul Mehta, Forge', type: 'group_dm', member_ids: ['u-priya', 'u-rahul', 'u-forge'] },
+      // Someone this screen does not know: the stored name, without the reader's own.
+      { id: 'e', name: 'Priya Shah, Mei Tan', type: 'dm', member_ids: ['u-priya', 'u-mei'] },
+    ],
+  });
+  const rows = f.buttons().filter((button) => button.hasAttribute('aria-pressed'));
+  assert.deepEqual(rows.map((row) => row.querySelector('.truncate').textContent), ['orchard', 'pricing', 'Rahul Mehta', 'Rahul Mehta, Forge', 'Mei Tan']);
+  assert.equal(f.text().includes('#') || f.text().includes('Priya'), false);
+  assert.deepEqual(rows.map((row) => row.querySelectorAll('[aria-label="Private channel"]').length), [0, 1, 0, 0, 0]);
+  assert.deepEqual(rows.map((row) => row.querySelectorAll('[data-avatar]').length), [0, 0, 1, 2, 1]);
+  rows[2].click();
+  await f.until(() => f.dialog().querySelector('[role="alert"]'), 'says it failed');
+  assert.equal(f.dialog().querySelector('[role="alert"] span').textContent, 'The message was not forwarded to Rahul Mehta.');
 });
 
 test('170: only the channel\'s creator is offered to remove someone, and it asks first', async (t) => {

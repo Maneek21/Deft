@@ -308,7 +308,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
     <AppDialog
       onClose={onClose}
       title="Members"
-      description={`#${spaceName}${membersLoaded ? ` · ${members.length} ${members.length === 1 ? 'member' : 'members'}` : ''}`}
+      description={[isDmLike ? null : `#${spaceName}`, membersLoaded ? `${members.length} ${members.length === 1 ? 'member' : 'members'}` : null].filter(Boolean).join(' · ') || undefined}
       headerActions={(
         <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button">
           <X size={16} strokeWidth={1.5} />
