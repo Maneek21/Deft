@@ -5,6 +5,7 @@ import { useDashboardData } from '../lib/data-provider';
 import { bucketMyWorkTasks, MY_WORK_STATUSES } from '../lib/dashboard-helpers';
 import { PRI_COLOR, PRI_LABEL, statusLabel } from '../lib/shared';
 import { formatDueDate } from '@/lib/due-date';
+import { StatusMark } from '@/components/status-mark';
 
 function MyWorkWidget(_props: WidgetProps) {
   const { core, coreError } = useDashboardData();
@@ -22,16 +23,13 @@ function MyWorkWidget(_props: WidgetProps) {
       <div className="my-work-grid">
       {MY_WORK_STATUSES.map(status => {
         const items = kanban[status] || [];
-        const dot = status === 'in_progress' ? 'var(--status-amber)'
-          : status === 'in_review' ? 'var(--status-blue)'
-          : 'var(--text-tertiary)';
         return (
           <div key={status} style={{ minWidth: 0 }}>
             <div style={{
               display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10,
               paddingBottom: 8, borderBottom: '1px solid var(--border-default)',
             }}>
-              <span style={{ width: 6, height: 6, borderRadius: 99, background: dot }} />
+              <StatusMark status={status} size={11} decorative />
               <span style={{
                 fontSize: 11, fontWeight: 700, letterSpacing: '0.1em',
                 textTransform: 'uppercase', color: 'var(--text-secondary)',

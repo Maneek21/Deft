@@ -7,8 +7,9 @@ import { legacyNotesHref } from '@/lib/legacy-notes-redirect';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Plus, X, Loader2, Tag as TagIcon, MessageSquare, CheckSquare, Mic,
-  FileText, Circle, CheckCircle2, ArrowRight,
+  FileText, ArrowRight,
 } from 'lucide-react';
+import { StatusMark } from '@/components/status-mark';
 
 type Tag = {
   id: string;
@@ -42,15 +43,6 @@ const ENTITY_ICONS: Record<string, typeof MessageSquare> = {
   task: CheckSquare,
   clip: Mic,
   daily_note: FileText,
-};
-
-const STATUS_COLORS: Record<string, string> = {
-  backlog: 'var(--muted)',
-  todo: 'var(--foreground-secondary)',
-  in_progress: 'var(--accent)',
-  in_review: '#8B5CF6',
-  done: 'var(--status-green)',
-  cancelled: 'var(--status-red)',
 };
 
 export default function TagsPage() {
@@ -265,18 +257,13 @@ export default function TagsPage() {
                   <div>
                     {entities.map(entity => {
                       const Icon = ENTITY_ICONS[entity.entity_type] || TagIcon;
-                      const statusColor = entity.status ? STATUS_COLORS[entity.status] : undefined;
                       return (
                         <div key={entity.id}
                           onClick={() => navigateToEntity(entity)}
                           className="flex items-center gap-3 px-4 py-2.5 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
                           style={{ borderBottom: '1px solid var(--border)' }}>
                           {entity.entity_type === 'task' && entity.status ? (
-                            entity.status === 'done' ? (
-                              <CheckCircle2 size={15} style={{ color: 'var(--status-green)' }} />
-                            ) : (
-                              <Circle size={15} style={{ color: statusColor || 'var(--muted)' }} />
-                            )
+                            <StatusMark status={entity.status} size={15} />
                           ) : (
                             <Icon size={15} style={{ color: 'var(--muted)' }} />
                           )}
