@@ -144,7 +144,7 @@ test('every Tailwind shadow name draws one of the three shadows', async () => {
   const theme = /@theme \{([^}]*)\}/.exec(plain)?.[1] ?? '';
   const mapped = Object.fromEntries([...theme.matchAll(/--shadow(?:-([\w]+))?:\s*var\(--shadow-(\w+)\);/g)].map((m) => [m[1] ?? '', m[2]]));
   assert.deepEqual(mapped, { '': 'card', ...names });
-  // What the build makes of it, for a name a list uses.
-  const built = await appStyles(['src/components/editor', 'src/components/calendar']);
+  // What the build makes of it. The names stand here, so that no screen has to use them: 'shadow-xl' 'shadow-2xl'
+  const built = await appStyles(['src/ui-tests/type-scale.test.ts']);
   for (const [name, shadow] of [['xl', 'pop'], ['2xl', 'dialog']]) assert.match(built, new RegExp(`\\.shadow-${name} \\{\\s*--tw-shadow: var\\(--shadow-${shadow}\\);`), name);
 });

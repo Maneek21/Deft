@@ -89,9 +89,15 @@ export function DocumentMoveDialog({ documentId, scope, currentDriveId, onMoved,
     >
       <div className="flex min-w-0 flex-col gap-3">
         {drives.error && !drives.data ? (
-          <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Could not load your drives.</p>
+          <div role="alert" className="flex flex-wrap items-center gap-3 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+            <span>Could not load your drives.</span>
+            <button type="button" onClick={() => { void drives.mutate(); }} className="deft-btn deft-btn-secondary deft-btn-sm">Try again</button>
+          </div>
         ) : !drives.data ? (
-          <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
+          <div role="status" aria-label="Loading your drives" className="flex flex-col gap-3">
+            <div aria-hidden="true" className="skeleton h-9 w-full" />
+            <div aria-hidden="true" className="skeleton h-9 w-full" />
+          </div>
         ) : targets.length === 0 ? (
           <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>There is no drive you can move this document into.</p>
         ) : (
@@ -112,6 +118,14 @@ export function DocumentMoveDialog({ documentId, scope, currentDriveId, onMoved,
               <div className={label} style={{ color: 'var(--on-surface-variant)' }}>
                 <span aria-hidden>Folder</span>
                 <MenuSelect value={folderId} options={folderOptions} onChange={setFolderId} ariaLabel="Folder" disabled={busy || !tree.data} />
+              </div>
+            )}
+            {chosen && tree.error && !tree.data && (
+              <div role="alert" className="flex flex-wrap items-center gap-3 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+                <span className="min-w-0 flex-1 basis-52">Couldn&apos;t load the folders of this drive. You can still move the document to the top of it.</span>
+                <button type="button" onClick={() => { void tree.mutate(); }} disabled={tree.isValidating} className="deft-btn deft-btn-secondary deft-btn-sm">
+                  {tree.isValidating ? 'Trying…' : 'Try again'}
+                </button>
               </div>
             )}
           </>

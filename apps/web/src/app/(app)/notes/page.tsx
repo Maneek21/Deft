@@ -23,7 +23,7 @@ function LegacyNotesRedirect() {
     return () => { cancelled = true; };
   }, [query, router]);
 
-  return <div className="p-6 text-[13px]" style={{ color: 'var(--text-secondary)' }} role="status">Opening…</div>;
+  return <div className="p-6 text-[13px]" style={{ color: 'var(--on-surface-variant)' }} role="status">Opening…</div>;
 }
 
 export default function NotesRedirectPage() {

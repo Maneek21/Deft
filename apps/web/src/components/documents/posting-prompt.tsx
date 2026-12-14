@@ -62,8 +62,7 @@ export function PostingPrompt({
       <div className="mt-1.5 flex w-full max-w-[520px] min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-[12px]"
         style={{ background: 'var(--accent-muted)', color: 'var(--on-surface)' }} data-testid="posting-prompt-shared">
         <span className="min-w-0 flex-1">Shared with {place}.</span>
-        <button type="button" onClick={onClose} aria-label="Close" className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md"
-          style={{ color: 'var(--on-surface-variant)' }}>
+        <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button flex-shrink-0">
           <X size={14} />
         </button>
       </div>
@@ -95,9 +94,9 @@ export function PostingPrompt({
 
   return (
     <div className="mt-1.5 flex w-full max-w-[520px] min-w-0 flex-col gap-2 rounded-lg px-3 py-2.5"
-      style={{ background: 'var(--surface-container)', border: '1px dashed var(--outline-variant)' }}
+      style={{ background: 'var(--surface-container-low)', border: '1px dashed var(--outline-variant)' }}
       data-testid="posting-prompt" role="status">
-      <div className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--outline)' }}>Only visible to you</div>
+      <div className="deft-label">Only visible to you</div>
       <p className="break-words text-[13px]" style={{ color: 'var(--on-surface)' }}>
         <b>{counts.lead}</b>{counts.guests}.
       </p>
@@ -111,7 +110,7 @@ export function PostingPrompt({
           Don&apos;t share
         </button>
       </div>
-      {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--status-red)' }}>{error}</p>}
+      {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{error}</p>}
     </div>
   );
 }

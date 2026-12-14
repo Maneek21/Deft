@@ -61,13 +61,7 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
   if (items.length === 0) {
     return (
       <div
-        className="rounded-lg overflow-hidden"
-        style={{
-          background: 'var(--surface-container)',
-          border: '1px solid var(--outline-variant)',
-          boxShadow: '0 8px 32px rgba(0,0,0,0.15)',
-          minWidth: 280,
-        }}
+        className="deft-menu-surface min-w-[280px] overflow-hidden p-1"
       >
         <div className="px-3 py-2 text-[12px]" style={{ color: 'var(--outline)' }}>
           No matching commands
@@ -79,19 +73,12 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
   let flatIndex = 0;
   return (
     <div
-      className="rounded-lg overflow-y-auto max-h-[320px]"
-      style={{
-        background: 'var(--surface-container)',
-        border: '1px solid var(--outline-variant)',
-        boxShadow: '0 8px 32px rgba(0,0,0,0.15)',
-        minWidth: 280,
-      }}
+      className="deft-menu-surface min-w-[280px] overflow-y-auto p-1 max-h-[320px]"
     >
       {Object.entries(grouped).map(([group, cmds]) => (
         <div key={group}>
           <div
-            className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider"
-            style={{ color: 'var(--outline)' }}
+            className="deft-label px-2.5 pb-1 pt-1.5"
           >
             {group === 'ai'
               ? 'AI Actions'
@@ -111,7 +98,7 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
                 ref={el => { itemRefs.current[myIndex] = el; }}
                 onClick={() => selectItem(myIndex)}
                 onMouseEnter={() => setSelectedIndex(myIndex)}
-                className={`w-full text-left px-3 py-2 flex items-center gap-3 font-medium transition-colors ${isSelected ? 'deft-option-chosen' : ''}`}
+                className={`deft-menu-item flex w-full items-center gap-3 px-2.5 py-1.5 text-left font-medium ${isSelected ? 'deft-option-chosen' : ''}`}
               >
                 <Icon
                   size={16}
@@ -122,7 +109,7 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
                   <div className="text-[13px]" style={{ color: 'var(--on-surface)' }}>
                     {cmd.getLabel?.() || cmd.label}
                   </div>
-                  <div className="text-[11px] font-normal" style={{ color: 'var(--outline)' }}>
+                  <div className="text-[12px] font-normal" style={{ color: 'var(--outline)' }}>
                     {cmd.description}
                   </div>
                 </div>
