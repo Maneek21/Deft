@@ -1,25 +1,23 @@
 {
-  "asked_at": "2026-12-14T13:30:52.859Z",
+  "asked_at": "2026-12-14T13:31:25.443Z",
   "jobs": [
     {
-      "name": "signin-2",
+      "name": "knowledge-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "fbec0a444e8d0efa1f7e58152da3b810693d9dac",
+      "after": "0bccf93fbb1e2acc7833666e7692f566c1f7591e",
       "pages": [
-        "sign-in",
-        "sign-in-wrong",
-        "sign-up",
-        "forgot-password",
-        "reset-password",
-        "reset-password-form",
-        "invite",
-        "welcome",
-        "setup-ai",
-        "two-step-setup",
-        "oauth-authorize",
-        "setup",
-        "license",
-        "not-found"
+        "knowledge",
+        "knowledge-page",
+        "knowledge-graph",
+        "knowledge-activity",
+        "knowledge-stats",
+        "knowledge-doctor",
+        "knowledge-new",
+        "knowledge-decisions",
+        "knowledge-reverse",
+        "chat-knowledge-panel",
+        "skills",
+        "skill"
       ],
       "modes": [
         "light",
