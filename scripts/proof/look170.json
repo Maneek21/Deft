@@ -1,12 +1,30 @@
 {
-  "asked_at": "2026-12-14T13:57:59.860Z",
+  "asked_at": "2026-12-14T13:58:31.489Z",
   "jobs": [
     {
-      "name": "tasks-2",
+      "name": "apps-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "f424c171c78c4599be5e9dea9f7bf2e6bf6ddd56",
+      "after": "bfac44864feaba4e036a2e38a49b166955210cbf",
       "pages": [
-        "all-tasks"
+        "apps",
+        "app-record-list",
+        "app-record",
+        "settings-modules",
+        "modules",
+        "app-detail",
+        "app-screen",
+        "app-resource",
+        "app-resource-share",
+        "app-resource-mcp",
+        "app-attachment",
+        "app-source",
+        "app-source-email",
+        "app-action-batch",
+        "app-connection-callback",
+        "app-operator",
+        "private-app",
+        "private-app-sharing",
+        "private-shared"
       ],
       "modes": [
         "light",
