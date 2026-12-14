@@ -93,15 +93,13 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     let focused: GraphNode | null = null;
     let zoom = 1;
 
-    // What is pressed: at least 44 px, unseen. It is one layer behind every drawn circle, so that no page's press area
-    // lies over another page's circle. Each is pressed, pointed at and dragged as its page is.
-    const presses = g.append('g')
-      .attr('aria-hidden', 'true')
-      .selectAll('circle')
-      .data(simNodes)
-      .enter()
-      .append('circle')
-      .attr('data-hit', '')
+    // What is pressed, unseen and behind every drawn circle, so that a circle under the pointer always wins: each
+    // page's 44 px circle, and over those the places of the names. Each is pressed, pointed at and dragged as its page is.
+    const behind = g.append('g').attr('aria-hidden', 'true');
+    const presses = behind.selectAll('circle').data(simNodes).enter().append('circle').attr('data-hit', '');
+    const nameSpots = behind.selectAll('rect').data(simNodes).enter().append('rect').attr('data-name-spot', '');
+    const spots = behind.selectAll<SVGElement, GraphNode>('circle, rect');
+    spots
       .attr('fill', 'transparent')
       .attr('cursor', 'pointer')
       .on('click', (_event, d) => openRef.current(d.slug))
@@ -180,9 +178,9 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .attr('stroke-dasharray', '3,3')
       .attr('vector-effect', 'non-scaling-stroke');
 
-    // The names lie above every circle, so that no circle hides one. Each is pressed, pointed at and dragged as its
-    // page is; the page's own element carries the name for a screen reader. Their size is set against the zoom, so that
-    // on screen it is always 12 px; the edge in the card's colour keeps a name readable where it lies over a line.
+    // The names are drawn above every circle, so that no circle hides one; what is pressed for a name lies behind the
+    // circles (above). The page's own element carries the name for a screen reader. Their size is set against the zoom,
+    // so that on screen it is always 12 px; the edge in the card's colour keeps a name readable where it lies over a line.
     const names = g.append('g')
       .attr('aria-hidden', 'true')
       .selectAll('text')
@@ -190,14 +188,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .enter()
       .append('text')
       .attr('data-name', '')
-      .attr('cursor', 'pointer')
-      // A circle drawn under the name wins: only the name of the page with the most links can lie over one.
-      .on('click', (event: MouseEvent, d) => {
-        const under = document.elementsFromPoint(event.clientX, event.clientY).find(el => el.hasAttribute('data-mark'));
-        openRef.current((under ? (select(under).datum() as GraphNode) : d).slug);
-      })
-      .on('mouseenter', (_event, d) => { nodeGroup.filter(n => n === d).dispatch('mouseenter'); })
-      .on('mouseleave', (_event, d) => { nodeGroup.filter(n => n === d).dispatch('mouseleave'); })
+      .attr('pointer-events', 'none')
       .text(d => d.title.length > 20 ? d.title.slice(0, 18) + '...' : d.title)
       .attr('text-anchor', 'middle')
       .attr('font-size', 12)
@@ -211,9 +202,9 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
 
     /** Draws the names that have room, and the one that is pointed at or has the focus. */
     function showNames() {
-      // A name shown only while its page is pointed at or has the focus may lie over another page: it takes no press.
-      names.attr('display', d => (d.named || d === pointed || d === focused ? null : 'none'))
-        .attr('pointer-events', d => (d.named ? null : 'none'));
+      names.attr('display', d => (d.named || d === pointed || d === focused ? null : 'none'));
+      // A name shown only while its page is pointed at or has the focus may lie over another page: it is not pressed.
+      nameSpots.attr('display', d => (d.named ? null : 'none'));
     }
 
     /**
@@ -245,6 +236,11 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       nodeGroup.select('[data-focus-ring]').attr('r', d => (onScreen(d, zoom) + 8) / zoom);
       nodeGroup.select('[data-low]').attr('r', d => (onScreen(d, zoom) + 4) / zoom);
       presses.attr('r', d => Math.max(onScreen(d, zoom), PRESS) / zoom);
+      nameSpots
+        .attr('x', d => -d.wide! / 2 / zoom)
+        .attr('y', d => (onScreen(d, zoom) + 2) / zoom)
+        .attr('width', d => d.wide! / zoom)
+        .attr('height', 16 / zoom);
       names.attr('font-size', 12 / zoom).attr('dy', d => (onScreen(d, zoom) + 14) / zoom);
       giveNames();
     }
@@ -292,12 +288,13 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
 
     // Drag behavior
     const dragBehavior = d3Drag<SVGGElement, GraphNode>()
-      .on('start', (event, d) => {
-        if (!event.active) simulation.alphaTarget(0.3).restart();
+      .on('start', (_event, d) => {
         d.fx = d.x;
         d.fy = d.y;
       })
       .on('drag', (event, d) => {
+        // The layout moves again only once a page is really dragged: a press must not shift what it is aimed at.
+        if (simulation.alphaTarget() === 0) simulation.alphaTarget(0.3).restart();
         d.fx = event.x;
         d.fy = event.y;
       })
@@ -308,8 +305,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       });
 
     nodeGroup.call(dragBehavior as any);
-    presses.call(dragBehavior as any);
-    names.call(dragBehavior as any);
+    spots.call(dragBehavior as any);
 
     const draw = () => {
       link
@@ -319,7 +315,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
         .attr('y2', d => (d.target as GraphNode).y!);
 
       nodeGroup.attr('transform', d => `translate(${d.x},${d.y})`);
-      presses.attr('transform', d => `translate(${d.x},${d.y})`);
+      spots.attr('transform', d => `translate(${d.x},${d.y})`);
       names.attr('transform', d => `translate(${d.x},${d.y})`);
     };
 

@@ -629,12 +629,55 @@ test('360 px: among 200 pages a press on the visible centre of each one opens th
     const r = el.querySelector('circle')!.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   }));
+  const covered = centres.flatMap((c, i) => (centres.some((o, j) => j !== i && Math.hypot(o.x - c.x, o.y - c.y) < 7) ? [i] : []));
+  assert.deepEqual(covered, [], 'no page\'s centre lies under another page\'s circle');
+  const places = () => page.locator('svg [role="button"]').evaluateAll((found: Element[]) => found.map((el) => el.getAttribute('transform')));
+  const before = await places();
   // Each press stands alone: taps this quick would else be taken as double presses, which zoom the drawing.
   await page.evaluate(() => { document.addEventListener('dblclick', (e) => e.stopPropagation(), true); });
   for (const { x, y } of centres) await page.touchscreen.tap(x, y);
+  const moved = (await places()).filter((place: string | null, i: number) => place !== before[i]).length;
+  assert.equal(moved, 0, 'a press moves no page');
   const opened: string[] = await page.evaluate(() => (window as any).__opened ?? []);
   assert.equal(opened.length, centres.length, 'every press opened a page');
   const wrong = opened.flatMap((slug, i) => (slug === `n-${i}` ? [] : [`${i} opened ${slug}`]));
   assert.deepEqual(wrong, []);
   assert.deepEqual(errors, []);
 });
+
+test('360 px: where the hub’s name lies over another circle, hover, press and drag all mean that circle’s page', async (t) => {
+  const { page, errors } = await open(t, '/graph', { width: 360, height: 800, answers: (_m, url) => (url.pathname === '/api/wiki/graph' ? { body: hub(200, 150) } : undefined) });
+  await page.locator('svg [role="button"]').nth(199).waitFor();
+  // Two spots on the hub's name: the centre of a circle that lies under it, and a place where no circle does.
+  const spots: { under: number; on: { x: number; y: number }; bare: { x: number; y: number } | null } = await page.evaluate(() => {
+    const marks = [...document.querySelectorAll('svg [data-mark]')].map((el) => el.getBoundingClientRect());
+    const name = document.querySelector('svg [data-name]')!.getBoundingClientRect();
+    const under = marks.findIndex((r, i) => i > 0 && r.left + r.width / 2 > name.left + 1 && r.left + r.width / 2 < name.right - 1 && r.top + r.height / 2 > name.top + 1 && r.top + r.height / 2 < name.bottom - 1);
+    let bare = null;
+    for (let x = name.left + 2; !bare && x < name.right - 2; x += 1) {
+      for (const y of [name.top + 3, name.top + name.height / 2, name.bottom - 3]) {
+        if (!bare && marks.every((r) => Math.hypot(r.left + r.width / 2 - x, r.top + r.height / 2 - y) > r.width / 2 + 1.5)) bare = { x, y };
+      }
+    }
+    return { under, on: under < 0 ? { x: 0, y: 0 } : { x: marks[under]!.left + marks[under]!.width / 2, y: marks[under]!.top + marks[under]!.height / 2 }, bare };
+  });
+  assert.ok(spots.under > 0 && spots.bare, 'the hub\'s name lies over a circle, and beside it');
+  await page.evaluate(() => { document.addEventListener('dblclick', (e) => e.stopPropagation(), true); });
+  for (const [at, meant] of [[spots.bare!, 0], [spots.on, spots.under]] as const) {
+    await page.mouse.move(at.x, at.y);
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('svg [data-mark]')].findIndex((el) => el.getAttribute('stroke-width') === '3')), meant, 'hover');
+    await page.mouse.down();
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => (window as any).__opened.at(-1)), `n-${meant}`, 'press');
+  }
+  // Last, as dragging moves the drawing: the page under the pointer goes with it.
+  await page.mouse.down();
+  await page.mouse.move(spots.on.x + 40, spots.on.y + 40, { steps: 4 });
+  await page.waitForTimeout(500);
+  const dragged = await box(page.locator('svg [data-mark]').nth(spots.under));
+  await page.mouse.up();
+  const off = Math.hypot(dragged.x + dragged.width / 2 - spots.on.x - 40, dragged.y + dragged.height / 2 - spots.on.y - 40);
+  assert.ok(off < 3, `the dragged page is ${off}px from the pointer`);
+  assert.deepEqual(errors, []);
+});
+
