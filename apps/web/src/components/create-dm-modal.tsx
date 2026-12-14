@@ -35,12 +35,14 @@ function normalizeMember(member: ApiMember): Member {
 function MemberRow({
   member,
   isAgent,
+  isDefty,
   selected,
   onToggle,
   disabled,
 }: {
   member: Member;
   isAgent: boolean;
+  isDefty?: boolean;
   selected: boolean;
   onToggle: (m: Member) => void;
   disabled: boolean;
@@ -58,7 +60,7 @@ function MemberRow({
         if (!selected) (e.currentTarget as HTMLElement).style.background = 'transparent';
       }}
     >
-      <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} size={32} fontSize={12} />
+      <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={isDefty} size={32} fontSize={12} />
       <span
         className="text-[13px] font-medium flex-1"
         style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
@@ -79,7 +81,7 @@ function MemberRow({
 }
 
 export function CreateDmModal({ onClose, initialSelected = [] }: Props) {
-  const { user } = useAuth();
+  const { user, org } = useAuth();
   const { refreshSpaces, setActiveSpaceId } = useChatContext();
   const [members, setMembers] = useState<Member[]>([]);
   const [selected, setSelected] = useState<Member[]>(initialSelected);
@@ -286,6 +288,7 @@ export function CreateDmModal({ onClose, initialSelected = [] }: Props) {
                       key={member.id}
                       member={member}
                       isAgent
+                      isDefty={member.id === org?.defty_user_id}
                       selected={isSelected(member.id)}
                       onToggle={toggle}
                       disabled={submitting}

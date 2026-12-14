@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { agentActions, messages, orgMembers } from '@deft/db/schema';
+import { agentActions, messages, orgMembers, users } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { db } from './db.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
@@ -354,12 +354,16 @@ export async function emitCurrentMessageToSpaceViewers(
 export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
   orgId: string; spaceId: string; event: string; message: DetailMessage & Record<string, unknown>;
 }): Promise<void> {
+  // The sender's kind comes from the stored sender, so a live message says who
+  // wrote it (a person, an agent or a channel webhook) the way a read does.
   const liveSnapshot = async () => {
-    const [current] = await db.select().from(messages).where(and(
-      eq(messages.id, input.message.id), eq(messages.org_id, input.orgId),
-      eq(messages.space_id, input.spaceId), eq(messages.is_deleted, false),
-    )).limit(1);
-    return current;
+    const [current] = await db.select({ message: messages, user_kind: users.kind }).from(messages)
+      .innerJoin(users, eq(users.id, messages.user_id))
+      .where(and(
+        eq(messages.id, input.message.id), eq(messages.org_id, input.orgId),
+        eq(messages.space_id, input.spaceId), eq(messages.is_deleted, false),
+      )).limit(1);
+    return current ? { ...current.message, user_kind: current.user_kind } : undefined;
   };
   const source = await liveSnapshot();
   if (!source) return;
