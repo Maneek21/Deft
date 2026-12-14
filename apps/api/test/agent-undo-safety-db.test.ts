@@ -285,13 +285,26 @@ test('an action that finishes while its undo waits is undone only by someone who
 test('a refusal names an agent only for a task this person can open', skip, async () => {
   const created = await createdTask('with a part out of sight');
   await f.client.query(`UPDATE tasks SET assignee_id=$2, created_by=$3, metadata='{"visibility":"restricted"}' WHERE id=$1`, [created.child, forge, f.adminId]);
-  await refused(created.id, /^Already handed to an agent\.$/, created, 'a part out of sight');
+  // The project's lead opens all of its tasks, so this person is not the lead here.
+  await f.client.query('UPDATE projects SET lead_id=NULL WHERE org_id=$1', [f.orgId]);
+  try {
+    await refused(created.id, /^Already handed to an agent\.$/, created, 'a part out of sight');
+  } finally {
+    await f.client.query('UPDATE projects SET lead_id=$2 WHERE org_id=$1', [f.orgId, f.requesterId]);
+  }
+  await refused(created.id, /^Already handed to Forge\.$/, created, 'the same part, for the lead who opens it');
   // A recorded id that is no part of the task says nothing about who has that task, and stays.
   const [task, other] = [await f.insertTask({ title: 'on its own' }), await f.insertTask({ title: 'not its part', assigneeId: forge })];
   const id = await f.insertAction({ action: 'create_task', params: {}, result: { task_id: task, subtasks: [{ id: other }] }, afterState: { id: task, status: 'todo' } });
   const answer = await undo(id);
   assert.equal(answer.status, 200, await answer.clone().text());
   assert.equal((await f.client.query('SELECT is_deleted FROM tasks WHERE id=$1', [other])).rows[0].is_deleted, false);
+});
+
+test('a refusal names nobody once the task the agent had is deleted', skip, async () => {
+  const created = await createdTask('with a deleted part');
+  await f.client.query('UPDATE tasks SET assignee_id=$2, is_deleted=true WHERE id=$1', [created.child, forge]);
+  await refused(created.id, /^Already handed to an agent\.$/, { tasks: [created.parent] }, 'a deleted part');
 });
 
 test('a refusal does not name an agent this person cannot see', skip, async () => {

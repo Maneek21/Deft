@@ -265,14 +265,14 @@ async function handedToAgent(
   return { ...conflict('Already handed to an agent.'), agent_id: agent.id, task_id: given.find((task) => task.assignee_id === agent.id)!.id };
 }
 
-/** The refusal in words for this reader: an agent of this workspace is named only to someone who can see it and open its task. */
+/** The refusal in words for this reader: an agent of this workspace is named only to someone who can see it and open its task, while that task is there. */
 export async function undoRefusalText(viewer: Viewer, refused: { message: string; agent_id?: string; task_id?: string }): Promise<string> {
   if (!refused.agent_id || !refused.task_id) return refused.message;
   const [agent] = await db.select({ name: users.name }).from(users)
     .innerJoin(agentEmployees, and(eq(agentEmployees.user_id, users.id), eq(agentEmployees.org_id, viewer.org_id)))
     .where(eq(users.id, refused.agent_id)).limit(1);
   const [task] = await db.select({ id: tasks.id }).from(tasks).innerJoin(projects, eq(projects.id, tasks.project_id))
-    .where(and(eq(tasks.id, refused.task_id), eq(tasks.org_id, viewer.org_id), visibleTaskCondition(viewer.id))).limit(1);
+    .where(and(eq(tasks.id, refused.task_id), eq(tasks.org_id, viewer.org_id), eq(tasks.is_deleted, false), eq(projects.is_deleted, false), visibleTaskCondition(viewer.id))).limit(1);
   const visible = await visiblePersonIds(await peopleViewer(viewer.org_id, viewer.id));
   const name = task && canSeePerson(visible, refused.agent_id) ? agent?.name?.trim() : null;
   return name ? `Already handed to ${name}.` : refused.message;
