@@ -1,27 +1,22 @@
 {
-  "asked_at": "2026-12-14T18:58:29.517Z",
+  "asked_at": "2026-12-14T19:06:45.744Z",
   "jobs": [
     {
-      "name": "darker-hl-2",
-      "before": "f48648e802fa0dc6e18a7705153006f8e9a513e9",
-      "after": "8304509ab17152ac6e073a05aa5e98168c392e96",
+      "name": "calendar-6b",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "43d5adce083b9548a6e38706e707502a8d1ebedc",
       "pages": [
-        "chat",
-        "appearance"
+        "calendar-same-time"
       ],
       "modes": [
+        "light",
         "dark"
       ],
       "devices": [
         "laptop"
       ],
       "accents": [
-        "violet",
-        "moss",
-        "blue",
-        "plum",
-        "teal",
-        "graphite"
+        "violet"
       ],
       "as": [
         "owner"
