@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test, { before } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+// Search opens with the keyboard already in its field, and Escape closes it wherever the keyboard is. The real search
+// button and palette, in a page without a browser.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { build } = require('esbuild');
+const { Window } = createRequire(path.join(web, '../../packages/doc-schema/package.json'))('happy-dom');
+
+const ENTRY = `import { createElement, Fragment } from 'react';
+import { createRoot } from 'react-dom/client';
+import { CommandPalette } from '@/components/command-palette';
+import { SearchButton } from '@/components/search-button';
+createRoot(document.getElementById('root')).render(createElement(Fragment, null, createElement(SearchButton, { variant: 'field' }), createElement(CommandPalette)));`;
+
+let code = '';
+before(async () => {
+  const result = await build({
+    stdin: { contents: ENTRY, resolveDir: web, loader: 'tsx' },
+    bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
+    banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
+    define: { 'process.env.NODE_ENV': '"test"' },
+    alias: {
+      'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'),
+      '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'),
+      '@/lib/socket': path.join(web, 'test/mounted/deft-socket.ts'),
+      '@/lib/auth-context': path.join(web, 'test/mounted/deft-auth.tsx'),
+      '@': path.join(web, 'src'),
+    },
+  });
+  code = result.outputFiles[0].text;
+});
+
+test('search has the keyboard as soon as it shows, and Escape closes it from anywhere', async (t) => {
+  const window = new Window({ url: 'http://127.0.0.1/tasks', settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
+  t.after(() => window.happyDOM.close());
+  const document = window.document;
+  document.body.innerHTML = '<div id="root"></div>';
+  window.console.timeStamp = () => {};
+  window.eval(code);
+  const until = async (what: string, check: () => unknown) => {
+    for (const start = Date.now(); !check();) {
+      assert.ok(Date.now() - start < 5000, what);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  const field = () => document.querySelector('input[placeholder="Search anything..."]');
+  const press = (key: string, target: any = document.activeElement ?? document.body) => {
+    const event = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event;
+  };
+  const search = () => document.querySelector('button[aria-label="Search tasks"]');
+  await until('the search button', search);
+  // The palette listens once it is mounted.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  // The moment it is there: a key pressed at once must land in the field.
+  search().focus();
+  search().click();
+  for (let turn = 0; !field(); turn += 1) { assert.ok(turn < 1000, 'it opens'); await new Promise((resolve) => setImmediate(resolve)); }
+  assert.ok(document.activeElement === field(), 'the keyboard is in the field, with no gap');
+  press('Escape');
+  await until('Escape from the field closes it', () => !field());
+
+  for (const where of ['the page', 'the button that opened it', 'the ESC button'] as const) {
+    search().click();
+    await until('it opens', field);
+    const target = where === 'the page' ? document.body : where === 'the ESC button' ? field().parentElement.querySelector('button') : search();
+    field().blur();
+    if (target !== document.body) target.focus();
+    assert.ok(press('Escape', target).defaultPrevented, `${where}: Escape is taken`);
+    await until(`Escape from ${where} closes it`, () => !field());
+  }
+
+  // Closed, it leaves Escape to the rest of the app.
+  assert.equal(press('Escape', document.body).defaultPrevented, false);
+});
+
+test('Escape leaves a command that asks for words first, then search, wherever the keyboard is', async (t) => {
+  const window = new Window({ url: 'http://127.0.0.1/tasks', settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
+  t.after(() => window.happyDOM.close());
+  const document = window.document;
+  document.body.innerHTML = '<div id="root"></div>';
+  window.console.timeStamp = () => {};
+  window.eval(code);
+  const until = async (what: string, check: () => unknown) => {
+    for (const start = Date.now(); !check();) {
+      assert.ok(Date.now() - start < 5000, what);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  const field = (hint: string) => document.querySelector(`input[placeholder="${hint}"]`);
+  const escape = () => document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await until('the search button', () => document.querySelector('button[aria-label="Search tasks"]'));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  document.querySelector('button[aria-label="Search tasks"]').click();
+  await until('it opens', () => field('Search anything...'));
+  const input = field('Search anything...');
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, '/set status');
+  input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await until('the command is listed', () => document.body.textContent.includes('Set status'));
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await until('it asks for the words', () => field('e.g. 🍕 Lunch'));
+  escape();
+  await until('back in the list of commands', () => field('Search anything...')?.value === '/');
+  escape();
+  await until('closed', () => !document.querySelector('input'));
+});

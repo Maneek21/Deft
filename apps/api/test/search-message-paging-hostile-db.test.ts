@@ -272,11 +272,12 @@ test('first page: at most 10; messages_next_cursor is null at exactly 10, a curs
   assert.deepEqual(none.body.messages, []);
   assert.equal(none.body.messages_next_cursor, null);
 
-  // Each message carries what it carried before, and nothing about the cursor.
+  // Each message carries what it carried before and its sender's kind (170), and nothing about the cursor.
   const [first] = r11.body.messages;
-  assert.deepEqual(Object.keys(first).sort(), ['content', 'created_at', 'id', 'space_id', 'space_name', 'user_name']);
+  assert.deepEqual(Object.keys(first).sort(), ['content', 'created_at', 'id', 'space_id', 'space_name', 'user_kind', 'user_name']);
   assert.ok(!Number.isNaN(Date.parse(first.created_at)));
   assert.equal(first.user_name, 'Ben Ortiz');
+  assert.equal(first.user_kind, 'human');
 });
 
 test('first page and /messages?limit=10 agree: the same ten and the same next cursor; a limit=1 walk from it ends where a full walk ends', async (t) => {

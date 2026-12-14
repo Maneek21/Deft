@@ -31,7 +31,7 @@ import { PersonalDriveNote } from './personal-drive-note';
 import { PersonAvatar } from '@/components/person-avatar';
 import { AIBadge } from '@/components/ai-badge';
 import { useAgentStates } from '@/hooks/use-agent-states';
-import { agentStateLabel } from '@/lib/agent-state';
+import { currentAgentState } from '@/lib/agent-state';
 import { read } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
 
@@ -335,7 +335,7 @@ export default function MembersPage() {
   const [members, setMembers] = useState<DirectoryMember[]>([]);
   // The directory says paused and stopped; the agents' own list adds over budget.
   const agentStates = useAgentStates(members.some((member) => member.agent));
-  const agentStateOf = (member: DirectoryMember) => agentStates.get(member.id) ?? (member.agent ? agentStateLabel(member.agent) : null);
+  const agentStateOf = (member: DirectoryMember) => (member.agent ? currentAgentState(agentStates, member.id, member.agent) : null);
   const [invites, setInvites] = useState<InviteRow[]>([]);
   const [summary, setSummary] = useState<DirectoryResponse['summary']>({ active: 0, pending: 0, inactive: 0, agents: 0 });
   const [selectedId, setSelectedId] = useState<string | null>(null);
