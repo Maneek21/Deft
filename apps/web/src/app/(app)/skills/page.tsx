@@ -3,16 +3,10 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
-import {
-  Loader2,
-  Sparkles,
-  Store,
-  Building2,
-  GitFork,
-  Eye,
-} from 'lucide-react';
+import { Loader2, Package, Store, Building2, GitFork, Eye, RefreshCw } from 'lucide-react';
 import { PageHeader } from '@/components/page-header';
-import { TabStrip } from '@/components/tab-strip';
+import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
+import { Callout } from '@/components/controls/callout';
 
 type SourceTab = 'bundled' | 'marketplace' | 'org';
 
@@ -46,8 +40,8 @@ const SOURCE_LABEL: Record<SourceTab, string> = {
   org: 'Your org',
 };
 
-const SOURCE_ICON: Record<SourceTab, typeof Sparkles> = {
-  bundled: Sparkles,
+const SOURCE_ICON: Record<SourceTab, typeof Package> = {
+  bundled: Package,
   marketplace: Store,
   org: Building2,
 };
@@ -64,39 +58,28 @@ function estimatedTokens(skill: Pick<Skill, 'agent_config'>): number {
   return Math.round(promptLen / 4 + toolCount * 50);
 }
 
-function sourceBadgeStyle(src: SourceTab) {
-  const bg =
-    src === 'bundled'
-      ? 'var(--status-neutral-bg)'
-      : src === 'marketplace'
-        ? 'rgba(59,130,246,0.12)'
-        : 'rgba(16,185,129,0.12)';
-  const color =
-    src === 'bundled'
-      ? 'var(--status-neutral-fg)'
-      : src === 'marketplace'
-        ? '#3B82F6'
-        : '#10B981';
-  return { background: bg, color };
-}
-
 export default function SkillsPage() {
   const [tab, setTab] = useState<SourceTab>('bundled');
   const [skills, setSkills] = useState<Skill[]>([]);
-  const [statsById, setStatsById] = useState<Record<string, SkillStats>>({});
+  // null: the count was asked for and did not come.
+  const [statsById, setStatsById] = useState<Record<string, SkillStats | null>>({});
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const [forking, setForking] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [forkError, setForkError] = useState<{ id: string; message: string } | null>(null);
 
   const loadSkills = useCallback(async () => {
     setLoading(true);
+    setLoadFailed(false);
     try {
       const res = await api.get('/api/skills');
       if (res.ok) {
         const all: Skill[] = await res.json();
         setSkills(all);
-      }
+      } else setLoadFailed(true);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -125,7 +108,7 @@ export default function SkillsPage() {
           } catch {
             /* swallow */
           }
-          return [s.id, { installed_on_agents: 0, attached_to_projects: 0 }] as const;
+          return [s.id, null] as const;
         }),
       );
       if (cancelled) return;
@@ -142,7 +125,7 @@ export default function SkillsPage() {
 
   const handleFork = async (skill: Skill) => {
     setForking(skill.id);
-    setActionError(null);
+    setForkError(null);
     try {
       const res = await api.post('/api/skills', {
         name: `${skill.name} (fork)`,
@@ -154,11 +137,13 @@ export default function SkillsPage() {
       });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
-        setActionError(j?.error ?? 'Fork failed');
+        setForkError({ id: skill.id, message: j?.error ?? 'Fork failed' });
         return;
       }
       await loadSkills();
       setTab('org');
+    } catch {
+      setForkError({ id: skill.id, message: 'Fork failed' });
     } finally {
       setForking(null);
     }
@@ -168,153 +153,128 @@ export default function SkillsPage() {
     <div className="flex-1 flex flex-col overflow-hidden">
       <PageHeader
         title="Skills"
-        description="Browse agent skills and fork them for your organization."
-        secondary={
-          <TabStrip>
-            {(Object.keys(SOURCE_LABEL) as SourceTab[]).map((t) => {
+        note="Browse agent skills and fork them for your organization."
+        tabs={
+          <SegmentedTabs
+            showZero
+            label="Where skills come from"
+            items={(Object.keys(SOURCE_LABEL) as SourceTab[]).map((t) => {
               const Icon = SOURCE_ICON[t];
-              const active = tab === t;
-              const count = skills.filter((s) => s.source === t).length;
-              return (
-                <button
-                  key={t}
-                  onClick={() => setTab(t)}
-                  className="flex items-center gap-2 px-3 py-2 text-sm border-b-2 flex-shrink-0"
-                  style={{
-                    borderColor: active ? 'var(--accent)' : 'transparent',
-                    color: active ? 'var(--foreground)' : 'var(--foreground-secondary)',
-                  }}
-                >
-                  <Icon className="w-4 h-4" />
-                  {SOURCE_LABEL[t]}
-                  <span
-                    className="text-xs px-1.5 py-0.5 rounded"
-                    style={{
-                      background: 'var(--surface-container)',
-                      color: 'var(--foreground-secondary)',
-                    }}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
+              return {
+                id: t,
+                label: SOURCE_LABEL[t],
+                // The icons leave on a phone, so that all three names and their counts fit.
+                icon: <Icon size={14} className="max-sm:hidden" aria-hidden="true" />,
+                count: loading || loadFailed ? undefined : skills.filter((s) => s.source === t).length,
+              };
             })}
-          </TabStrip>
+            value={tab}
+            onChange={setTab}
+            panelId="skills-list"
+            className="max-w-full max-sm:[&_.deft-tab]:px-2.5"
+          />
         }
-        compact
       />
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto p-6">
+      <div id="skills-list" role="tabpanel" aria-labelledby={segmentedTabId('skills-list', tab)} className="flex-1 overflow-y-auto px-4 pb-6 pt-1 md:px-6">
         {loading ? (
-          <div className="flex items-center justify-center py-20">
-            <Loader2 className="w-6 h-6 animate-spin" />
+          <div className="flex items-center justify-center py-20" role="status" aria-label="Loading skills">
+            <Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--outline)' }} />
           </div>
+        ) : loadFailed ? (
+          <Callout tone="error" action={<button type="button" onClick={() => void loadSkills()} className="deft-btn deft-btn-secondary deft-btn-sm"><RefreshCw size={12} aria-hidden="true" /> Retry</button>}>
+            Skills could not be loaded.
+          </Callout>
         ) : visible.length === 0 ? (
           <div
-            className="text-center py-20 text-sm"
-            style={{ color: 'var(--foreground-secondary)' }}
+            className="text-center py-20 text-[14px]"
+            style={{ color: 'var(--on-surface-variant)' }}
           >
             {tab === 'marketplace'
               ? 'No marketplace skills yet.'
               : tab === 'org'
                 ? 'Your org has no custom skills yet.'
                 : 'No bundled skills found.'}
+            <p className="mt-1 text-[12px]" style={{ color: 'var(--outline)' }}>
+              {tab === 'org' ? 'Fork a bundled skill to make it your own.'
+                : tab === 'marketplace' ? 'The bundled skills are ready to fork.'
+                : 'Look under Marketplace and Your org.'}
+            </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
             {visible.map((skill) => {
-              const stats =
-                statsById[skill.id] ?? {
-                  installed_on_agents: 0,
-                  attached_to_projects: 0,
-                };
+              const stats = statsById[skill.id];
               const tokens = estimatedTokens(skill);
               return (
-                <div
-                  key={skill.id}
-                  className="rounded-lg p-4 flex flex-col gap-3"
-                  style={{
-                    background: 'var(--surface-container)',
-                    border: '1px solid var(--border-default)',
-                  }}
-                >
+                <div key={skill.id} data-skill-card className="deft-soft-card flex flex-col gap-3 p-4">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
                       <div
-                        className="w-10 h-10 rounded-lg flex items-center justify-center text-lg flex-shrink-0"
-                        style={{ background: 'var(--surface)' }}
+                        aria-hidden="true"
+                        className="w-10 h-10 rounded-[var(--radius-md)] flex items-center justify-center text-[16px] flex-shrink-0"
+                        style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
                       >
                         {skill.icon || skill.name.slice(0, 1).toUpperCase()}
                       </div>
                       <div className="min-w-0">
-                        <div className="font-semibold text-sm">{skill.name}</div>
-                        <div
-                          className="text-xs mt-0.5"
-                          style={{ color: 'var(--foreground-secondary)' }}
-                        >
+                        <div className="text-[14px] font-semibold [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{skill.name}</div>
+                        <div className="deft-num mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--outline)' }}>
                           v{skill.version} · /{skill.slug}
                         </div>
                       </div>
                     </div>
-                    <span
-                      className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded font-semibold"
-                      style={sourceBadgeStyle(skill.source)}
-                    >
-                      {skill.source}
-                    </span>
+                    <span className="deft-chip">{SOURCE_LABEL[skill.source]}</span>
                   </div>
 
                   <p
-                    className="text-xs line-clamp-3 min-h-[48px]"
-                    style={{ color: 'var(--foreground-secondary)' }}
+                    className="text-[13px] line-clamp-3 min-h-[54px]"
+                    style={{ color: 'var(--on-surface-variant)' }}
                   >
                     {skill.description || 'No description.'}
                   </p>
 
-                  <div
-                    className="flex items-center gap-3 text-xs"
-                    style={{ color: 'var(--foreground-secondary)' }}
-                  >
-                    <span>
-                      Installed on <b>{stats.installed_on_agents}</b> agent
-                      {stats.installed_on_agents === 1 ? '' : 's'}
-                    </span>
+                  <div className="deft-num text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {stats === undefined ? (
+                      'Checking installs…'
+                    ) : stats === null ? (
+                      'Install count could not be loaded'
+                    ) : (
+                      <>
+                        Installed on <b>{stats.installed_on_agents}</b> agent
+                        {stats.installed_on_agents === 1 ? '' : 's'}
+                      </>
+                    )}
                   </div>
 
                   {tokens > 0 && (
-                    <div
-                      className="text-[11px]"
-                      style={{ color: 'var(--foreground-secondary)' }}
-                    >
+                    <div className="deft-label deft-num">
                       ~{tokens} tokens per invocation
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2 mt-auto">
+                  {forkError?.id === skill.id && (
+                    <p role="alert" className="mt-auto text-right text-[12px]" style={{ color: 'var(--error)' }}>{forkError.message}</p>
+                  )}
+
+                  <div className={`flex items-center gap-2 ${forkError?.id === skill.id ? '' : 'mt-auto'}`}>
                     <Link
                       href={`/skills/${encodeURIComponent(skill.slug)}`}
-                      className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium"
-                      style={{
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border-default)',
-                      }}
+                      className="deft-btn deft-btn-secondary deft-btn-sm"
                     >
-                      <Eye className="w-3 h-3" />
+                      <Eye size={12} aria-hidden="true" />
                       View
                     </Link>
                     {skill.source !== 'org' && (
                       <button
+                        type="button"
                         onClick={() => handleFork(skill)}
                         disabled={forking === skill.id}
-                        className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium ml-auto"
-                        style={{
-                          background: 'var(--surface)',
-                          border: '1px solid var(--border-default)',
-                          opacity: forking === skill.id ? 0.6 : 1,
-                        }}
+                        aria-busy={forking === skill.id}
+                        className="deft-btn deft-btn-secondary deft-btn-sm ml-auto"
                       >
-                        <GitFork className="w-3 h-3" />
+                        <GitFork size={12} aria-hidden="true" />
                         Fork
                       </button>
                     )}
@@ -322,17 +282,6 @@ export default function SkillsPage() {
                 </div>
               );
             })}
-          </div>
-        )}
-        {actionError && (
-          <div
-            className="fixed bottom-6 right-6 px-4 py-3 rounded-lg text-sm"
-            style={{
-              background: 'var(--danger-fill)',
-              color: 'white',
-            }}
-          >
-            {actionError}
           </div>
         )}
       </div>
