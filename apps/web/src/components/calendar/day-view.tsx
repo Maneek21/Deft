@@ -4,8 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventSourceColor, isAllDayEvent } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
-import { MapPin, ExternalLink, CheckCircle2, Circle } from 'lucide-react';
+import { MapPin, ExternalLink } from 'lucide-react';
 import Link from 'next/link';
+import { StatusMark } from '@/components/status-mark';
+import { priorityVisual } from '@/lib/task-visuals';
 
 const ROW_HEIGHT = 60;
 /** Room above the first hour shown for its label, which sits 6 px above the hour line and is 15 px tall. */
@@ -51,10 +53,6 @@ function eventFill(color: string) {
     borderLeft: `4px solid ${color}`,
   };
 }
-
-const PRIORITY_COLORS: Record<string, string> = {
-  p0: 'var(--status-red)', p1: 'var(--status-amber)', p2: 'var(--status-blue)', p3: 'var(--status-gray)',
-};
 
 export function DayView({
   anchor, bucket, onSlotClick, onEventClick, onShowDayList,
@@ -182,13 +180,14 @@ export function DayView({
           {shownTasks.map((t) => (
             <Link key={t.id} href={`/tasks?task=${t.project_prefix}-${t.number}`}
               className="flex min-w-0 items-center gap-2 py-1 hover:opacity-80" style={allDayRowStyle}>
-              {t.status === 'done'
-                ? <CheckCircle2 size={12} className="flex-shrink-0" style={{ color: 'var(--status-green)' }} />
-                : <Circle size={12} className="flex-shrink-0" style={{ color: PRIORITY_COLORS[t.priority] || 'var(--text-tertiary)' }} />}
+              <StatusMark status={t.status} />
               <span className="min-w-0 truncate text-[12px]" style={{
                 color: 'var(--text-primary)',
                 textDecoration: t.status === 'done' ? 'line-through' : 'none',
               }}>{t.title}</span>
+              <span className="flex-shrink-0 text-[11px] font-semibold" style={{ color: priorityVisual(t.priority).fg }}>
+                {priorityVisual(t.priority).label}
+              </span>
               <span className="text-[9px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
                 {t.project_prefix}-{t.number}
               </span>
@@ -236,7 +235,7 @@ export function DayView({
         <div ref={columnRef} className="flex-1 min-w-0 relative border-l"
           style={{ borderColor: 'var(--border-default)', height: 24 * ROW_HEIGHT }}>
           {HOURS.map((h) => (
-            <div key={h} className="absolute w-full cursor-pointer hover:bg-[rgba(99,102,241,0.03)]"
+            <div key={h} className="absolute w-full cursor-pointer hover:bg-[var(--bg-hover)]"
               style={{ top: h * ROW_HEIGHT, height: ROW_HEIGHT, borderTop: '1px solid var(--border-default)' }}
               onClick={(e) => { if (e.target === e.currentTarget && onSlotClick) onSlotClick(dateKey, h); }}
             />
