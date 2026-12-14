@@ -37,16 +37,22 @@ type ApprovalRow = {
   connected_tool?: unknown;
   content_withheld?: unknown;
   content_redacted?: unknown;
+  proposer?: unknown;
   target?: unknown;
 };
 type ApprovalItem = ApprovalRow & { approval?: ApprovalRow | null };
 
 const LEVELS: readonly unknown[] = ['card', 'open', 'confirm'] satisfies ApprovalReviewLevel[];
 
+/** Whether the response says everything the level stands on. A null target is an answer; an absent one is not. */
+const saysEverything = (approval: ApprovalRow): boolean => LEVELS.includes(approval.review_level)
+  && typeof approval.connected_tool === 'boolean' && typeof approval.content_withheld === 'boolean'
+  && typeof approval.proposer === 'string' && approval.target !== undefined;
+
 /**
  * The card's action, with everything the response said about it. A response
- * that does not say how carefully to read the action is read the most
- * carefully.
+ * that leaves out how carefully to read the action, or a fact that decides
+ * it, is read the most carefully.
  */
 export function actionFromApproval(item: ApprovalItem): ApprovalAction {
   const approval: ApprovalRow = item.approval ?? item;
@@ -57,7 +63,7 @@ export function actionFromApproval(item: ApprovalItem): ApprovalAction {
     action,
     params: (approval.params !== null && typeof approval.params === 'object' ? approval.params : {}) as Record<string, any>,
     created_at: approval.created_at ?? item.created_at,
-    review_level: LEVELS.includes(approval.review_level) ? approval.review_level as ApprovalReviewLevel : 'confirm',
+    review_level: saysEverything(approval) ? approval.review_level as ApprovalReviewLevel : 'confirm',
     connected_tool: typeof approval.connected_tool === 'boolean' ? approval.connected_tool : action.startsWith('mcp__'),
     content_withheld: approval.content_withheld === true,
     content_redacted: approval.content_redacted === true,
