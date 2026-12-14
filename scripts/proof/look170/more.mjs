@@ -12,6 +12,8 @@ import { McpClient } from '../lib/mcp.mjs';
 import { people, PASSWORD } from '../people.mjs';
 import { sql, pinStandup } from '../lib/clock.mjs';
 import { storyTime } from './time.mjs';
+import { longContent } from './long.mjs';
+import { installApp } from './app.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = arg('base');
@@ -85,6 +87,10 @@ await step('a mention group, a task rule and a team', async () => {
 });
 await step('an agent in the company drive', () => nadia.post(`/api/drives/${state.ids.drives.company}/members`, { principal_type: 'user', principal_id: scout.userId, role: 'edit' }));
 
+// ---- long and full content, and an App with a screen ----
+const long = await longContent({ nadia, state, sql, lit, step });
+const app = await installApp({ nadia, sql, step });
+
 // ---- Defty ----
 await step('a Defty answer', async () => {
   const defty = state.ids.defty ?? sql("SELECT id FROM users WHERE email = 'deft-agent@system.local' LIMIT 1;");
@@ -129,6 +135,7 @@ const vars = {
   skill: one('SELECT slug FROM skills WHERE org_id IS NULL ORDER BY slug LIMIT 1;'),
   wiki: one('SELECT slug FROM wiki_pages WHERE is_deleted = false ORDER BY slug LIMIT 1;') ?? one('SELECT slug FROM wiki_pages ORDER BY slug LIMIT 1;'),
   contact: Object.values(state.ids.contacts)[0]?.contactId,
+  ...long, ...app,
 };
 state.sessions = { ...state.sessions, nadia: nadia.toJSON() };
 delete state.password;

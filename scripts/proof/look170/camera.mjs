@@ -7,7 +7,7 @@ import { PEOPLE } from './pages.mjs';
 const phone = (width, height) => ({ viewport: { width, height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 export const DEVICES = {
   laptop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 },
-  phone: phone(390, 844), w360: phone(360, 780), w768: phone(768, 1024),
+  phone: phone(390, 844), small: phone(360, 780), w360: phone(360, 780), w768: phone(768, 1024),
   w1280: { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 },
 };
 export const pause = (ms) => new Promise((r) => setTimeout(r, ms));

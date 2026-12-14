@@ -71,7 +71,9 @@ runner. Pages are named in `routes170.json`, one row per page file of the app.
 A row in `routes170.json` can also open a state: `do` (click, hover, focus, fill,
 press, see), `fail` and `late` (one answer fails or comes late), `storage`, and
 `answers` (a made-up reply, for a state the company is not in; its note says so).
-`group` names a set of rows. A job chooses `as` (owner, member, guest), `devices`
+`group` names a set of rows: `long` holds long and full content (`long.mjs`), and
+`apps-installed` the pages of a small made-up App with one screen and private records
+(`app-package.mjs`, installed by `app.mjs` inside the throwaway stack). A job chooses `as` (owner, member, guest), `devices`
 and `accents`, and can be another `kind`:
 
 - `sweep`: `sweep.mjs` walks the `layouts` group at 360, 390, 768, 1280 and 1440,

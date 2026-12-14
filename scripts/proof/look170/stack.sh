@@ -89,7 +89,9 @@ start)
   # While pictures are taken no background job runs, so nothing changes between two pictures.
   # Both sides start at the same second of the same day.
   [ "$4" = seed ] || sudo date -u -s '2026-12-14 16:30:00' > /dev/null
-  quiet=(); [ "$4" = seed ] || [ "${5:-}" = live ] || quiet=(-e DEFT_WORKER_POLL_INTERVAL_MS=2000000000)
+  # Only while the company is made does the app look for private App records to fetch.
+  quiet=(); [ "$4" != seed ] || quiet=(-e DEFT_APP_RESOURCE_SYNC_SCHEDULER_ENABLED=true)
+  [ "$4" = seed ] || [ "${5:-}" = live ] || quiet=(-e DEFT_WORKER_POLL_INTERVAL_MS=2000000000)
   docker run -d --name deft --network host --env-file "$PRIVATE/app.env" -e "DATABASE_URL=$(db_url "$3")" "${quiet[@]}" \
     -v "$uploads:/app/apps/api/uploads" -v "$PRIVATE/cert.pem:/certs/cert.pem:ro" "$2" > /dev/null
   for attempt in $(seq 1 150); do
