@@ -64,7 +64,7 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-grid-scroll th,.deft-experience .ex-grid-scroll td { border-bottom:1px solid var(--border-default); padding:7px 8px; text-align:left }
 .deft-experience .ex-grid-scroll th { background:var(--surface-container-low); color:var(--on-surface-variant); font-size:12px; white-space:nowrap }
 .deft-experience .ex-grid-scroll tr[aria-selected=true] { background:var(--accent-subtle) }
-.deft-experience input:not([type="checkbox"]):not([type="radio"]),.deft-experience textarea { width:100%; min-width:80px; padding:10px 12px; border:1px solid var(--input-border); border-radius:var(--radius-md); color:var(--on-surface); background:transparent; font:inherit }
+.deft-experience :where(input:not([type="checkbox"]):not([type="radio"]),textarea) { width:100%; min-width:80px; padding:10px 12px; border:1px solid var(--input-border); border-radius:var(--radius-md); color:var(--on-surface); background:transparent; font:inherit }
 .deft-experience input[type="checkbox"],.deft-experience input[type="radio"] { width:auto; min-width:0; margin:0 }
 .deft-experience input:focus,.deft-experience textarea:focus { outline:2px solid var(--primary-container); border-color:var(--primary-container); background:var(--surface) }
 .deft-experience .ex-grid-scroll td input:not([type="checkbox"]):not([type="radio"]) { border-color:transparent; background:transparent }
@@ -124,7 +124,6 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-field-search .ex-field-label,.deft-experience .ex-field-body .ex-field-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .deft-experience .ex-field-search .ex-icon { position:absolute; left:12px; top:14px; color:var(--on-surface-variant) }
 .deft-experience .ex-field-search input { padding-left:38px; border-radius:999px; border-color:var(--input-border); background:var(--surface-container-low); font-size:13px }
-.deft-experience .ex-field.ex-field-search input { padding-left:38px }
 .deft-experience .ex-field-inline label { display:flex; align-items:center; gap:16px; font-weight:400; font-size:13px }
 .deft-experience .ex-field-inline .ex-field-label { flex:0 0 56px }
 .deft-experience .ex-field-inline input { border:0; border-bottom:1px solid var(--input-border); border-radius:0; padding:12px 0; background:transparent }

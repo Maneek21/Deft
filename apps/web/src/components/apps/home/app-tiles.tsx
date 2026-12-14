@@ -20,7 +20,7 @@ const TONES: Record<Tone, { background: string; color: string }> = {
 };
 
 /** Each state has a shape as well as its colour, the same shapes a task's status uses. */
-const SHAPES: Record<Tone, LucideIcon> = {
+export const STATE_SHAPES: Record<Tone, LucideIcon> = {
   on: statusVisual('done').icon,
   off: statusVisual('todo').icon,
   review: statusVisual('in_review').icon,
@@ -28,7 +28,7 @@ const SHAPES: Record<Tone, LucideIcon> = {
 };
 
 export function StatusPill({ tone, children }: { tone: Tone; children: ReactNode }) {
-  const Shape = SHAPES[tone];
+  const Shape = STATE_SHAPES[tone];
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium" style={TONES[tone]}>
       <Shape size={12} aria-hidden />

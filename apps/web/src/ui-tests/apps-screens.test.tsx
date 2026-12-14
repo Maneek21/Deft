@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { ModuleAppTile, PackageAppTile, StatusPill } from '@/components/apps/home/app-tiles';
+import { AppInstallationStatus } from '@/components/apps/app-management-summary';
 import { ModuleStatusBadge } from '@/components/modules/module-primitives';
 import { ModuleCollectionNav } from '@/components/modules/module-collection-nav';
 import { clearExperienceView, renderExperienceView, EXPERIENCE_RENDERER_CSS } from '@/lib/app-experience-renderer';
@@ -264,4 +265,12 @@ test('every tile state has a shape of its own beside its word', () => {
   });
   assert.equal(new Set(shapes).size, 4, shapes.join(' | '));
   assert.deepEqual(shapes.filter((shape) => shape.startsWith('none')), []);
+});
+
+test('an installed package says its state with a shape and the fixed status colours', () => {
+  for (const [state, pair] of [['active', 'done'], ['disabled', 'neutral'], ['failed', 'blocked'], ['staged', 'review']] as const) {
+    const html = render(<AppInstallationStatus state={state} />);
+    assert.match(html, new RegExp(`color:var\\(--status-${pair}-fg\\)`), state);
+    assert.match(html, /<svg[^>]*aria-hidden="true"/, state);
+  }
 });

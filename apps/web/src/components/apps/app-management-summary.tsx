@@ -1,12 +1,18 @@
 import Link from 'next/link';
 import type { AppInstallation } from '@/lib/apps';
+import { STATE_SHAPES } from './home/app-tiles';
+
+const INSTALLATION_STATES = {
+  active: { shape: 'on', pair: 'done', text: 'Enabled · approved for use' },
+  disabled: { shape: 'off', pair: 'neutral', text: 'Disabled · app access is paused' },
+  failed: { shape: 'failed', pair: 'blocked', text: 'Needs attention · setup did not finish' },
+  staged: { shape: 'review', pair: 'review', text: 'Needs review · approve access before use' },
+} as const;
 
 export function AppInstallationStatus({ state }: { state: AppInstallation['state'] }) {
-  const text = state === 'active' ? 'Enabled · approved for use'
-    : state === 'disabled' ? 'Disabled · app access is paused'
-      : state === 'failed' ? 'Needs attention · setup did not finish'
-        : 'Needs review · approve access before use';
-  return <p role="status" className="mt-2 text-sm font-medium" style={{ color: state === 'active' ? 'var(--status-green)' : 'var(--on-surface-variant)' }}>{text}</p>;
+  const { shape, pair, text } = INSTALLATION_STATES[state];
+  const Shape = STATE_SHAPES[shape];
+  return <p role="status" className="mt-2 flex items-start gap-1.5 text-sm font-medium" style={{ color: `var(--status-${pair}-fg)` }}><Shape size={14} className="mt-[3px] shrink-0" aria-hidden />{text}</p>;
 }
 
 export function UpgradeTrustState({ trusted }: { trusted: boolean | null }) {

@@ -346,7 +346,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
             : <>
               {(installedModules.error || (APPS_ENABLED && error) || bundledModules.error) && <p role="alert" className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-[0.75rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>
                 Some apps did not load, so this list may be incomplete.
-                <button type="button" onClick={retry} className="font-semibold underline underline-offset-2">Try again</button>
+                <button type="button" onClick={retry} className="font-semibold underline underline-offset-2 max-[720px]:min-h-11 pointer-coarse:min-h-11">Try again</button>
               </p>}
               {home.total > 4 && <AppsSearch value={query} onChange={setQuery} />}
               <AppsHomeLists home={home} query={query} canManage={canManage} busyKey={busy} handlers={{
@@ -400,7 +400,7 @@ function AppCard({ app, canManage, busy, onActivate, onEnable, onDisable, onChoo
     {runtime && <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
       {app.state === 'active' && (app.manifest.schema_version === '4' || app.manifest.schema_version === '5' || app.manifest.schema_version === '6' || app.manifest.schema_version === '7') && app.manifest.experiences.map((experience) =>
         <Link key={experience.key} className="deft-btn deft-btn-secondary" href={`/apps/${encodeURIComponent(app.id)}/${encodeURIComponent(experience.key)}`}>Open {experience.label}</Link>)}
-      {canManage && APP_RESOURCE_SYNC_ENABLED && app.state === 'active' && (app.manifest.schema_version === '5' || app.manifest.schema_version === '7') && app.manifest.sync_descriptors.length > 0 && <Link className="deft-btn deft-btn-secondary" style={{ minHeight: 44 }} href="/settings/apps/private-resources">Manage connections</Link>}
+      {canManage && APP_RESOURCE_SYNC_ENABLED && app.state === 'active' && (app.manifest.schema_version === '5' || app.manifest.schema_version === '7') && app.manifest.sync_descriptors.length > 0 && <Link className="deft-btn deft-btn-secondary" href="/settings/apps/private-resources">Manage connections</Link>}
     </div>}
     {canManage && APP_RESOURCE_SYNC_ENABLED && ['staged', 'disabled'].includes(app.state) && app.manifest.schema_version === '5' && app.manifest.runtime_actions.length === 0 && app.manifest.sync_descriptors.length > 0 && <ResourceAppReview app={app} />}
     {canManage && APP_ATTACHMENT_BROKER_ENABLED && ['staged', 'disabled'].includes(app.state) && app.manifest.schema_version === '7' && <AttachmentAppReview app={app} />}

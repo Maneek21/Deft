@@ -49,7 +49,7 @@ export function BuildYourOwnPanel({
             href={BUILD_YOUR_FIRST_APP_URL}
             target="_blank"
             rel="noreferrer"
-            className="mt-2 inline-flex min-h-11 items-center gap-1 text-[0.8125rem] font-medium md:min-h-0"
+            className="mt-2 inline-flex min-h-11 items-center gap-1 text-[0.8125rem] font-medium md:min-h-0 pointer-coarse:min-h-11!"
             style={{ color: 'var(--primary)' }}
           >
             How to write an app file <ArrowUpRight size={13} aria-hidden />
