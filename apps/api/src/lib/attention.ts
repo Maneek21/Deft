@@ -27,6 +27,7 @@ import { publicSpaceVisibleSql } from './space-visibility.js';
 import { visibleDocumentIdSql, visibleDocumentIdViewOrEditSql } from './document-access.js';
 import { sheetsEnabled } from './sheets-enabled.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
+import { isDestructiveAction } from './agent-approval.js';
 import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
 import { actionReviewerCandidateSql, loadActionReviewers } from './agent-action-requester.js';
 import {
@@ -631,8 +632,7 @@ export function approvalToAttentionDraft(action: AgentAction, userId: string): A
   const sourceSpaceId = metadataString(params, 'source_space_id', 'origin_space_id', 'space_id')
     ?? action.conversation_id;
   const sourceMessageId = metadataString(params, 'source_message_id') ?? action.message_id;
-  const destructive = /(?:delete|remove|revoke|archive)/i.test(action.action)
-    || ['delete', 'remove', 'revoke'].includes(metadataString(params, 'mode') ?? '');
+  const destructive = isDestructiveAction(action.action, action.params);
   const link = sourceSpaceId
     ? `/chat?space=${encodeURIComponent(sourceSpaceId)}${sourceMessageId ? `&message=${encodeURIComponent(sourceMessageId)}` : ''}`
     : `/inbox?lane=needs_you&action=${encodeURIComponent(action.id)}`;

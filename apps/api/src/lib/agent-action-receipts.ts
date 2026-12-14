@@ -1,0 +1,282 @@
+// The receipt of an agent's action: who approved it, when it ran, who undid
+// it, and whether it can be undone now. Also the one check of what an undo
+// would throw away, which the undo route runs on locked rows and a receipt
+// runs without locks, so the screen offers Undo only where the route would
+// accept it.
+import { and, eq, inArray, like, sql } from 'drizzle-orm';
+import { actionReceipts as signedReceipts, agentActions, agentEmployees, auditLog, messages, taskComments, tasks, users } from '@deft/db/schema';
+import { approvalProposer } from './approval-review-facts.js';
+import { canUndoAgentAction } from './agent-action-visibility.js';
+import { db } from './db.js';
+import { HIDDEN_PERSON_NAME } from './document-versions.js';
+import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
+
+// ── What can be undone ──
+
+export type UndoKind = 'create_task' | 'update_task_status' | 'assign_task' | 'post_message';
+
+/** Action names undo can reverse, mapped to the reversal that applies. */
+const UNDO_KIND_BY_ACTION: Readonly<Record<string, UndoKind>> = {
+  create_task: 'create_task',
+  update_task_status: 'update_task_status',
+  // Stored under their own names, but executed (and reversed) as a status change.
+  close_task: 'update_task_status',
+  reopen_task: 'update_task_status',
+  assign_task: 'assign_task',
+  post_message: 'post_message',
+};
+
+export function undoKindOf(action: string): UndoKind | undefined {
+  return Object.hasOwn(UNDO_KIND_BY_ACTION, action) ? UNDO_KIND_BY_ACTION[action] : undefined;
+}
+
+/** How long the screen offers Undo. The route's own check is the same at any age. */
+export const UNDO_OFFER_MS = 5 * 60_000;
+
+/** What can be told from the action alone; `checkUndo` and `canUndoAgentAction` decide the rest. */
+export function undoIsOffered(row: Parameters<typeof approvalProposer>[0] & {
+  approval_status: string | null; executed_at: Date | null; undone_at: Date | null; error: string | null;
+}, now: number): boolean {
+  return undoKindOf(row.action) !== undefined
+    && approvalProposer(row) === 'defty'
+    && row.approval_status === 'approved' && row.executed_at !== null && !row.error && row.undone_at === null
+    && now - row.executed_at.getTime() < UNDO_OFFER_MS;
+}
+
+// ── What an undo would throw away ──
+
+type Executor = Pick<typeof db, 'select'>;
+type UndoRow = { org_id: string; result: unknown; before_state: unknown; after_state: unknown };
+type UndoRefused = { ok: false; status: 409; code: 'UNDO_CONFLICT' | 'UNDO_NOT_APPLICABLE'; message: string };
+/** `ids`: the records the undo changes, the action's own one first. */
+export type UndoCheck = { ok: true; ids: [string, ...string[]] } | UndoRefused;
+
+const conflict = (message: string): UndoRefused => ({ ok: false, status: 409, code: 'UNDO_CONFLICT', message });
+const NOTHING_RECORDED: UndoRefused = {
+  ok: false, status: 409, code: 'UNDO_NOT_APPLICABLE',
+  message: 'This action did not record what it changed, so it cannot be undone.',
+};
+
+const record = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const idIn = (value: unknown): string | null => typeof value === 'string' && value.length > 0 ? value : null;
+
+/**
+ * Whether undoing the action would throw away anything that came after it.
+ * Pass the undo's own transaction with `lock`: the rows it would change are
+ * then locked before they are read, so what is checked is what is changed.
+ */
+export async function checkUndo(executor: Executor, kind: UndoKind, action: UndoRow, lock = false): Promise<UndoCheck> {
+  const before = record(action.before_state);
+  const result = record(action.result);
+  const orgId = action.org_id;
+  switch (kind) {
+    case 'create_task':
+      return checkCreatedTask(executor, orgId, result, lock);
+    case 'post_message':
+      return checkPost(executor, orgId, idIn(result.message_id), lock);
+    case 'update_task_status': {
+      const taskId = idIn(before.task_id) ?? idIn(result.task_id);
+      if (!taskId || !before.status) return NOTHING_RECORDED;
+      const written = record(action.after_state).status;
+      if (typeof written !== 'string') return conflict('This action did not record the status it set, so it cannot be undone safely.');
+      const [task] = await tasksById(executor, orgId, [taskId], lock);
+      return task?.status === written
+        ? { ok: true, ids: [taskId] }
+        : conflict('The task status has changed since this action. Undo would overwrite that change.');
+    }
+    case 'assign_task': {
+      const taskId = idIn(before.task_id) ?? idIn(result.task_id);
+      if (!taskId) return NOTHING_RECORDED;
+      const after = record(action.after_state);
+      if (!('assignee_id' in after)) return conflict('This action did not record the assignee it set, so it cannot be undone safely.');
+      const written = idIn(after.assignee_id);
+      const [task] = await tasksById(executor, orgId, [taskId], lock);
+      const agent = await agentAmong(executor, [written]);
+      if (agent) return handedTo(agent);
+      return task && task.assignee_id === written
+        ? { ok: true, ids: [taskId] }
+        : conflict('The task has been reassigned since this action. Undo would overwrite that change.');
+    }
+  }
+}
+
+async function checkCreatedTask(executor: Executor, orgId: string, result: Record<string, unknown>, lock: boolean): Promise<UndoCheck> {
+  const taskId = idIn(result.task_id);
+  if (!taskId) return NOTHING_RECORDED;
+  const recorded = (Array.isArray(result.subtasks) ? result.subtasks : [])
+    .map((subtask) => idIn(record(subtask).id ?? record(subtask).task_id))
+    .filter((id): id is string => id !== null && id !== taskId);
+  const made = await tasksById(executor, orgId, [taskId, ...recorded], lock);
+  const task = made.find((row) => row.id === taskId);
+  if (!task || task.is_deleted) return conflict('The task was already deleted.');
+  const agent = await agentAmong(executor, made.map((row) => row.assignee_id));
+  if (agent) return handedTo(agent);
+
+  const ids = made.map((row) => row.id);
+  const [comment] = await executor.select({ id: taskComments.id }).from(taskComments)
+    .where(and(inArray(taskComments.task_id, ids), eq(taskComments.org_id, orgId), eq(taskComments.is_deleted, false))).limit(1);
+  if (comment) return conflict('Someone has commented on this task since. Undo would remove the comment.');
+  const children = await executor.select({ id: tasks.id }).from(tasks)
+    .where(and(inArray(tasks.parent_task_id, ids), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)));
+  if (children.some((child) => !ids.includes(child.id))) {
+    return conflict('A subtask has been added to this task since. Undo would leave it without its task.');
+  }
+  // A new task has both times equal, and every later change moves one of
+  // them, also a change that writes no activity (repeat, dates, order).
+  if (made.some((row) => row.changed)) return conflict('This task has changed since it was made. Undo would throw that work away.');
+  // Only subtasks still under this task go with it: an id that is not one is never touched.
+  return { ok: true, ids: [taskId, ...made.filter((row) => row.parent_task_id === taskId && !row.is_deleted).map((row) => row.id)] };
+}
+
+async function checkPost(executor: Executor, orgId: string, messageId: string | null, lock: boolean): Promise<UndoCheck> {
+  if (!messageId) return NOTHING_RECORDED;
+  const query = executor.select({ is_deleted: messages.is_deleted, edited_at: messages.edited_at }).from(messages)
+    .where(and(eq(messages.id, messageId), eq(messages.org_id, orgId)));
+  const [message] = await (lock ? query.for('update') : query);
+  if (!message || message.is_deleted) return conflict('The message was already deleted.');
+  if (message.edited_at) return conflict('This post has been edited since. Undo would throw the edit away.');
+  const [reply] = await executor.select({ id: messages.id }).from(messages)
+    .where(and(eq(messages.parent_id, messageId), eq(messages.org_id, orgId), eq(messages.is_deleted, false))).limit(1);
+  if (reply) return conflict('Someone has replied to this post. Undo would remove what they answered.');
+  return { ok: true, ids: [messageId] };
+}
+
+/** In id order, so two undos that lock the same tasks wait for each other rather than deadlock. */
+function tasksById(executor: Executor, orgId: string, taskIds: readonly string[], lock: boolean) {
+  const query = executor.select({
+    id: tasks.id,
+    parent_task_id: tasks.parent_task_id,
+    status: tasks.status,
+    assignee_id: tasks.assignee_id,
+    is_deleted: tasks.is_deleted,
+    // In the database: a JavaScript date drops what is below a millisecond.
+    changed: sql<boolean>`${tasks.updated_at} IS DISTINCT FROM ${tasks.created_at}`,
+  }).from(tasks).where(and(inArray(tasks.id, [...taskIds]), eq(tasks.org_id, orgId))).orderBy(tasks.id);
+  return lock ? query.for('update') : query;
+}
+
+/** The first of these people who is an agent that is sent the tasks it is given (lib/dispatch-agent-task.ts). */
+async function agentAmong(executor: Executor, userIds: ReadonlyArray<string | null>): Promise<string | null> {
+  const ids = userIds.filter((id): id is string => id !== null);
+  if (ids.length === 0) return null;
+  const [agent] = await executor.select({ name: users.name }).from(users)
+    .where(and(inArray(users.id, ids), eq(users.is_agent, true), sql`${users.agent_employee_id} IS NOT NULL`)).limit(1);
+  return agent ? agent.name?.trim() || 'an agent' : null;
+}
+
+/** The agent may have started, and Deft cannot take back what it did. */
+const handedTo = (agent: string) => conflict(`Already handed to ${agent}.`);
+
+// ── The receipt ──
+
+export type ActionReceipt = {
+  /** Null when it ran without approval. */
+  approved_by_name: string | null;
+  executed_at: string | null;
+  undone_at: string | null;
+  /** Null also for an undo from before its name was kept. */
+  undone_by_name: string | null;
+  can_undo: boolean;
+  /** When the screen stops offering Undo. Null unless `can_undo`. */
+  undo_until: string | null;
+};
+
+type Viewer = { id: string; org_id: string; role?: string };
+
+/**
+ * The receipt of each of these actions, for this reader, read from the stored
+ * action by its id. The caller decides which actions the reader may see; an
+ * action outside the reader's workspace is absent.
+ */
+export async function agentActionReceipts(viewer: Viewer, actionIds: readonly string[]): Promise<Map<string, ActionReceipt>> {
+  const ids = [...new Set(actionIds)];
+  if (ids.length === 0) return new Map();
+  const rows = await db.select({
+    action: agentActions,
+    employee: { slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa },
+  })
+    .from(agentActions)
+    .leftJoin(agentEmployees, and(eq(agentEmployees.id, agentActions.agent_employee_id), eq(agentEmployees.org_id, agentActions.org_id)))
+    .where(and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id)));
+  const actions = rows.map((row) => ({ ...row.action, employee: row.employee }));
+
+  const approvers = await approversOf(viewer.org_id, actions);
+  const undoers = await undoersOf(viewer.org_id, actions);
+  const nameOf = await namesFor(viewer, [...approvers.values(), ...undoers.values()]);
+  const now = Date.now();
+  const undoable = new Set<string>();
+  // Few: only what Defty did in the last five minutes is looked at.
+  for (const action of actions) {
+    const kind = undoKindOf(action.action);
+    if (kind && undoIsOffered(action, now)
+      && await canUndoAgentAction(viewer, { ...action, action: kind })
+      && (await checkUndo(db, kind, action)).ok) undoable.add(action.id);
+  }
+  return new Map(actions.map((action): [string, ActionReceipt] => {
+    const canUndo = undoable.has(action.id);
+    return [action.id, {
+      approved_by_name: nameOf(approvers.get(action.id)),
+      executed_at: action.executed_at?.toISOString() ?? null,
+      undone_at: action.undone_at?.toISOString() ?? null,
+      undone_by_name: nameOf(undoers.get(action.id)),
+      can_undo: canUndo,
+      undo_until: canUndo ? new Date(action.executed_at!.getTime() + UNDO_OFFER_MS).toISOString() : null,
+    }];
+  }));
+}
+
+/** Each row with its receipt, for a route about to answer. */
+export async function withActionReceipts<T extends { id: string }>(
+  viewer: Viewer, rows: readonly T[],
+): Promise<Array<T & { receipt: ActionReceipt | null }>> {
+  const receipts = await agentActionReceipts(viewer, rows.map((row) => row.id));
+  return rows.map((row) => ({ ...row, receipt: receipts.get(row.id) ?? null }));
+}
+
+/** Who approved each action: the person on the row, else on its signed receipt. */
+async function approversOf(
+  orgId: string, actions: ReadonlyArray<{ id: string; approval_status: string | null; approved_by_user_id: string | null }>,
+): Promise<Map<string, string>> {
+  const approved = actions.filter((action) => action.approval_status === 'approved');
+  const approvers = new Map(approved.flatMap((action) => action.approved_by_user_id ? [[action.id, action.approved_by_user_id] as const] : []));
+  const left = approved.filter((action) => !approvers.has(action.id)).map((action) => action.id);
+  if (left.length === 0) return approvers;
+  const signed = await db.select({ action_id: signedReceipts.action_id, approver_id: signedReceipts.approver_id }).from(signedReceipts)
+    .where(and(inArray(signedReceipts.action_id, left), eq(signedReceipts.org_id, orgId), eq(signedReceipts.decision, 'approved')));
+  for (const receipt of signed) if (receipt.approver_id) approvers.set(receipt.action_id, receipt.approver_id);
+  return approvers;
+}
+
+/** Who undid each action, from the audit entry written with the undo: the action itself keeps only when. */
+async function undoersOf(
+  orgId: string, actions: ReadonlyArray<{ id: string; undone_at: Date | null; result: unknown; before_state: unknown }>,
+): Promise<Map<string, string>> {
+  const undone = actions.filter((action) => action.undone_at !== null);
+  const entities = [...new Set(undone.flatMap((action) =>
+    [record(action.before_state).task_id, record(action.result).task_id, record(action.result).message_id].map(idIn)))]
+    .filter((id): id is string => id !== null);
+  if (entities.length === 0) return new Map();
+  const actionId = sql<string>`${auditLog.metadata}->>'action_id'`;
+  const entries = await db.select({ action_id: actionId, actor_id: auditLog.actor_id }).from(auditLog)
+    .where(and(
+      // By the thing that was undone, which is indexed.
+      inArray(auditLog.entity_type, ['task', 'message']),
+      inArray(auditLog.entity_id, entities),
+      eq(auditLog.org_id, orgId),
+      eq(auditLog.actor_type, 'user'),
+      like(auditLog.action, 'undo\\_%'),
+      inArray(actionId, undone.map((action) => action.id)),
+    ));
+  return new Map(entries.map((entry) => [entry.action_id, entry.actor_id]));
+}
+
+/** A person's name as this reader may read it. */
+async function namesFor(viewer: Viewer, personIds: readonly string[]): Promise<(id: string | undefined) => string | null> {
+  const ids = [...new Set(personIds)];
+  if (ids.length === 0) return () => null;
+  const visible = await visiblePersonIds(await peopleViewer(viewer.org_id, viewer.id));
+  const people = await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, ids));
+  const names = new Map(people.map((person) => [person.id, person.name?.trim()]));
+  return (id) => id === undefined ? null : canSeePerson(visible, id) ? names.get(id) || 'Someone' : HIDDEN_PERSON_NAME;
+}

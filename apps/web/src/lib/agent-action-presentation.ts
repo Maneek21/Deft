@@ -1,6 +1,7 @@
 import { stripHtml } from '@/lib/strip-html';
 import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-copy';
 import { formatDueDate } from '@/lib/due-date';
+import type { ApprovalTarget } from '@/lib/approval-action';
 
 export type AgentActionForPresentation = {
   action: string;
@@ -10,6 +11,8 @@ export type AgentActionForPresentation = {
   employee_name?: string | null;
   proposer?: 'employee' | 'defty' | string | null;
   created_at?: string;
+  /** Where it lands, as the server says. Absent from a server that does not say. */
+  target?: ApprovalTarget | null;
 };
 
 export type ApprovalIconName =
@@ -565,8 +568,24 @@ type MessageDirectory = {
   orgMembers: readonly { id: string; name: string }[];
 };
 
-function getMessageTarget(params: Record<string, any>, directory?: MessageDirectory) {
-  const spaceId = getNestedStringParam(params, ['resolved_space_id', 'target.space_id', 'space_id']);
+/**
+ * Where a message goes, in words. The server's answer is the only one read
+ * when it gives one: it follows the same order the post does, so the card
+ * can't name a different room. An older server gives none, and then the params
+ * are read in that order.
+ */
+function getMessageTarget(action: AgentActionForPresentation, directory?: MessageDirectory) {
+  const { params, target } = action;
+  if (target !== undefined) {
+    const name = cleanText(target?.name);
+    if (!target || !name) return target?.kind === 'thread' ? 'thread' : 'chat';
+    if (target.kind !== 'space' && target.kind !== 'thread') return name;
+    const destination = target.direct ? name : `#${name}`;
+    return target.kind === 'thread' ? `a thread in ${destination}` : destination;
+  }
+  const spaceId = getNestedStringParam(params, action.action === 'post_message' || action.action === 'message_post'
+    ? ['space_id', 'resolved_space_id']
+    : ['resolved_space_id', 'target.space_id', 'space_id']);
   const space = spaceId ? directory?.spaces.find((item) => item.id === spaceId) : undefined;
   const userId = getNestedStringParam(params, ['target.user_id', 'user_id']);
   const member = userId ? directory?.orgMembers.find((item) => item.id === userId) : undefined;
@@ -587,6 +606,7 @@ export function getAgentActionProposerName(action: AgentActionForPresentation): 
   if (action.proposer === 'user') return 'Workspace user';
   if (action.proposer === 'employee') return employee || 'Connected agent';
   if (action.proposer === 'defty') return 'Defty';
+  if (action.proposer === 'unknown') return 'An agent';
   return action.source === 'mcp' ? employee || 'Connected agent' : 'Defty';
 }
 
@@ -733,7 +753,7 @@ export function getAgentActionPresentation(action: AgentActionForPresentation, d
   }
 
   if (kind === 'message') {
-    const target = getMessageTarget(params, directory);
+    const target = getMessageTarget(action, directory);
     pushChip(chips, target, 'message');
     pushChip(chips, age, 'clock');
     return {
