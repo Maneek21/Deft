@@ -1054,10 +1054,6 @@ export function Sidebar({
           />
         </div>
       </div>
-      {statusModalOpen && <StatusModal onClose={() => setStatusModalOpen(false)} />}
-      {savedOpen && <SavedMessages onClose={() => setSavedOpen(false)} />}
-      {support?.report && <ReportProblemDialog open={helpOpen} onClose={() => setHelpOpen(false)} />}
-      {!support?.report && support?.contact_email && <GetHelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} email={support.contact_email} />}
     </>
   );
 
@@ -1133,6 +1129,11 @@ export function Sidebar({
       >
         {collapsed && !mobileOpen ? collapsedContent : sidebarContent}
       </aside>
+      {/* Outside the menu's own content, so folding it, or turning a phone, never takes away what was typed in them. */}
+      {statusModalOpen && <StatusModal onClose={() => setStatusModalOpen(false)} />}
+      {savedOpen && <SavedMessages onClose={() => setSavedOpen(false)} />}
+      {support?.report && <ReportProblemDialog open={helpOpen} onClose={() => setHelpOpen(false)} />}
+      {!support?.report && support?.contact_email && <GetHelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} email={support.contact_email} />}
       {createSpaceOpen && typeof document !== 'undefined' && createPortal(
         <CreateSpaceModal onClose={() => setCreateSpaceOpen(false)} />,
         document.body
@@ -1182,6 +1183,7 @@ function StatusModal({ onClose }: { onClose: () => void }) {
     <AppDialog
       onClose={onClose}
       title="Set your status"
+      headerActions={<button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button -mr-2 flex-shrink-0"><X size={16} strokeWidth={1.5} /></button>}
       width={360}
       initialFocusRef={textRef}
       footer={(
