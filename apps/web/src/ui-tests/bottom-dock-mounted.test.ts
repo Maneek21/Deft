@@ -100,6 +100,8 @@ const SHAPES: Shape[] = [{ width: 1440, height: 900 }, { width: 390, height: 844
 async function open(shape: Shape, { thread = false, home = false } = {}) {
   const phone = shape.width < 768;
   const context = await browser.newContext({ viewport: shape, ...(phone ? { userAgent: IPHONE } : {}), reducedMotion: 'reduce' });
+  // tsx wraps named functions in this helper, also the ones sent to the page.
+  await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
