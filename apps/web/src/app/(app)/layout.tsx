@@ -789,7 +789,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             />
           </div>
           {/* The page's panel: inset on the ground from 1024 px, the whole screen below. */}
-          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col lg:my-2.5 lg:mr-2.5 lg:rounded-[var(--radius-2xl)] lg:shadow-[0_0_0_1px_var(--ghost-border),var(--shadow-card)]" style={{ background: 'var(--background)' }}>
+          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col lg:my-2.5 lg:mr-2.5 deft-page-panel lg:shadow-[0_0_0_1px_var(--ghost-border),var(--shadow-card)]" style={{ background: 'var(--background)' }}>
             <div data-print-hide="" className="print:hidden">
               <PausedBannerHost />
               <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
