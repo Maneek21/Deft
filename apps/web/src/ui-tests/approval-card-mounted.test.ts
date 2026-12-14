@@ -24,11 +24,13 @@ import { createRoot } from 'react-dom/client';
 import { AuthContext } from './src/lib/auth-context';
 import { ChatContext } from './src/lib/chat-context';
 import { AgentActionCard } from './src/components/agent-action-card';
+import { setActiveSessionCacheScope } from './src/lib/session-cache';
+setActiveSessionCacheScope('org:u1:s:0');
 window.__approved = 0; window.__dismissed = 0;
 window.__mount = (action, variant) => createRoot(document.getElementById('root')).render(
-  createElement(AuthContext.Provider, { value: {} }, createElement(ChatContext.Provider, { value: { spaces: [], orgMembers: [] } },
+  createElement(AuthContext.Provider, { value: { user: { id: 'u1', name: 'Nadia' }, org: { id: 'org' }, sessionCacheScope: 'org:u1:s:0' } }, createElement(ChatContext.Provider, { value: { spaces: [], orgMembers: [] } },
     createElement('main', { style: { padding: 12 } }, createElement(AgentActionCard, { action, variant,
-      onApprove: () => { window.__approved += 1; return { status: 'approved', success: true }; },
+      onApprove: () => { window.__approved += 1; window.__sent = JSON.stringify(action.params); return { status: 'approved', success: true }; },
       onReject: () => { window.__dismissed += 1; return { status: 'rejected' }; } })))));`;
 
 let css = '';
@@ -64,10 +66,13 @@ const invoice = (extra: Record<string, unknown> = {}) => post('', { action: 'mcp
   params: { to: 'ap@example.test', amount: 1200 }, ...extra });
 const LINES = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of the plan`).join('\n');
 
+const TASK = '986c32e8-6818-4c7a-90e3-20a616df5f3d';
+const answerTask = (route: any, answer: { status: number; body: unknown } | 'broken') => answer === 'broken' ? route.abort()
+  : route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
 const NOT_FOUND = () => ({ status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } });
 const FOUND = (body: unknown) => () => ({ status: 200, body });
 
-async function open(t: any, action: Record<string, unknown>, variant: 'compact' | 'review', width: number, whole: () => { status: number; body: unknown } = NOT_FOUND) {
+async function open(t: any, action: Record<string, unknown>, variant: 'compact' | 'review', width: number, whole: () => { status: number; body: unknown } = NOT_FOUND, task: () => { status: number; body: unknown } | 'broken' = NOT_FOUND) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width === 390 });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -79,6 +84,7 @@ async function open(t: any, action: Record<string, unknown>, variant: 'compact' 
     ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) })
     : new URL(route.request().url()).pathname === '/api/agent/actions/a1'
       ? route.fulfill({ status: whole().status, contentType: 'application/json', body: JSON.stringify(whole().body) })
+    : new URL(route.request().url()).pathname === `/api/tasks/${TASK}` ? answerTask(route, task())
     : route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Not found","code":"NOT_FOUND"}' }));
   await page.goto('http://127.0.0.1/page');
   await page.addScriptTag({ content: js });
@@ -277,6 +283,30 @@ test('a page for readers the server does not know goes to the whole workspace, s
   assert.match(await box.innerText(), /Everyone in the workspace will see it\./);
   assert.equal(await approved(page), 0);
 });
+
+for (const [name, answer, words] of [
+  ['named', FOUND({ id: TASK, number: 11, project_prefix: 'BCN', title: 'Press embargo list', is_deleted: false }), 'Scout wants to comment on BCN-11, Press embargo list, in Beacon'],
+  ['not found', NOT_FOUND, 'Scout wants to comment on a task in Beacon'],
+  ['refused', () => ({ status: 403, body: { error: 'No', code: 'FORBIDDEN' } }), 'Scout wants to comment on a task in Beacon'],
+  ['failed', () => ({ status: 500, body: { error: 'No', code: 'INTERNAL_ERROR' } }), 'Scout wants to comment on a task in Beacon'],
+  ['not reached', () => 'broken' as const, 'Scout wants to comment on a task in Beacon'],
+] as const) {
+  test(`a comment on a task known by its raw id, ${name}: the id is only under Details, and is what is sent`, async (t) => {
+    const params = { task_id: TASK, patch: { comment: 'Pricing answers are still missing.' }, summary: 'Add the missing answers', requested_by_agent: 'scout' };
+    const { page, card, errors } = await open(t, post('', { action: 'task_update', params, proposer: 'employee', employee_name: 'Scout', target: { kind: 'project', id: 'p', name: 'Beacon' } }), 'compact', 390, NOT_FOUND, answer);
+    await card.getByText(words, { exact: true }).waitFor();
+    await page.waitForTimeout(300);
+    assert.doesNotMatch(await card.innerText(), /986c32e8|Requested by/);
+    assert.ok((await card.innerText()).includes(words));
+    await press(page, 'Details').click();
+    await card.getByText(`Task ID: ${TASK}`).waitFor();
+    await card.getByText('Requested by agent scout').waitFor();
+    await press(page, 'Post comment').click();
+    await page.waitForFunction(() => (window as any).__approved === 1);
+    assert.equal(await page.evaluate(() => (window as any).__sent), JSON.stringify(params));
+    assert.deepEqual(errors, []);
+  });
+}
 
 test('touch: every button of the card is at least 44 px, compact and full', async (t) => {
   const { page, card } = await open(t, post(LINES), 'compact', 390);

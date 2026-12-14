@@ -5,12 +5,13 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {contentText as details} from '../ui-tests/approval-content-text';
 import {actionFromApproval} from '../lib/approval-action';
+import {taskIdFields} from '../lib/agent-task-review-labels';
 const cardText=readFileSync(new URL('./agent-action-card.tsx',import.meta.url),'utf8');
 const card=ts.createSourceFile('card.tsx',cardText,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-test('canonical task_update nested comment is visible with exact target and literal text',()=>{
+test('canonical task_update nested comment is visible with literal text, and the raw id of its task is left to Details',()=>{
  const comment='Approved handoff <script>alert(1)</script> & follow-up';
  const actual=details('task_update',{task_id:'2830d2be-e981-4b79-8241-42d5f07a3fb9',patch:{comment},summary:'Separate rationale'});
- assert.match(actual,/Task: 2830d2be-e981-4b79-8241-42d5f07a3fb9/);assert.ok(actual.includes(comment));
+ assert.doesNotMatch(actual,/2830d2be/);assert.deepEqual(taskIdFields({action:'task_update',params:{task_id:'2830d2be-e981-4b79-8241-42d5f07a3fb9',patch:{comment}}}).map(field=>field.id),['2830d2be-e981-4b79-8241-42d5f07a3fb9']);assert.ok(actual.includes(comment));
 });
 test('Inbox projection carries canonical proposer and source to shared card',()=>{
  const source=readFileSync(new URL('../app/(app)/inbox/page.tsx',import.meta.url),'utf8');
