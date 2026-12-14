@@ -3,9 +3,9 @@
 // would throw away, which the undo route runs on locked rows and a receipt
 // runs without locks, so the screen offers Undo only where the route would
 // accept it.
-import { and, eq, exists, gte, inArray, like, ne, not, or, sql } from 'drizzle-orm';
+import { and, eq, exists, gte, inArray, isNull, like, ne, not, or, sql } from 'drizzle-orm';
 import {
-  actionReceipts as signedReceipts, agentActions, agentEmployees, auditLog, messages, taskActivity, taskAssignees,
+  actionReceipts as signedReceipts, agentActions, agentEmployees, auditLog, crossReferences, files, messages, projects, taskActivity, taskAssignees,
   taskAttachments, taskComments, taskLabels, taskReactions, taskRelationships, tasks, taskWatchers, users, wikiCitations,
 } from '@deft/db/schema';
 import { taskDocumentLinks } from '@deft/db/documents';
@@ -14,6 +14,7 @@ import { canUndoAgentAction } from './agent-action-visibility.js';
 import { db } from './db.js';
 import { HIDDEN_PERSON_NAME } from './document-versions.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
+import { visibleTaskCondition } from './task-visibility.js';
 
 // ── What can be undone ──
 
@@ -71,8 +72,9 @@ type UndoRefused = {
   ok: false; status: 409; code: 'UNDO_CONFLICT' | 'UNDO_NOT_APPLICABLE';
   /** Names nobody. For a reader, use `undoRefusalText`. */
   message: string;
-  /** The agent that already has the task. */
+  /** The agent that already has the task, and the task. */
   agent_id?: string;
+  task_id?: string;
 };
 /** `ids`: the records the undo changes, the action's own one first. */
 export type UndoCheck = { ok: true; ids: [string, ...string[]] } | UndoRefused;
@@ -121,8 +123,8 @@ export async function checkUndo(executor: Executor, kind: UndoKind, action: Undo
       if (!('assignee_id' in after)) return conflict('This action did not record the assignee it set, so it cannot be undone safely.');
       const written = idIn(after.assignee_id);
       const [task] = await tasksById(executor, orgId, [taskId], lock);
-      const agent = await agentAmong(executor, [written]);
-      if (agent) return handedTo(agent);
+      const handed = await handedToAgent(executor, [{ id: taskId, assignee_id: written }]);
+      if (handed) return handed;
       if (!task || task.is_deleted) return conflict('The task was already deleted.');
       const history = await fieldSince(executor, action, taskId, ['assignee', 'assignee_id']);
       if (history === 'unknown') return NO_HISTORY;
@@ -165,8 +167,9 @@ async function checkCreatedTask(
   const made = await tasksById(executor, orgId, [taskId, ...recorded], lock);
   const task = made.find((row) => row.id === taskId);
   if (!task || task.is_deleted) return conflict('The task was already deleted.');
-  const agent = await agentAmong(executor, made.map((row) => row.assignee_id));
-  if (agent) return handedTo(agent);
+  // Only what would go with it: a recorded id that is no part of this task is not this action's to speak of.
+  const handed = await handedToAgent(executor, made.filter((row) => row.id === taskId || row.parent_task_id === taskId));
+  if (handed) return handed;
 
   // Undo takes the task with every part it was made with, so a part somebody already deleted is theirs to keep deleted.
   if (made.some((row) => row.is_deleted)) return conflict('A subtask of this task has been deleted since.');
@@ -182,7 +185,9 @@ async function checkCreatedTask(
   }
   // Labels, people, files and links are kept beside the task and do not move
   // its times. The action adds none, only links between its own tasks, which
-  // carry the time of the transaction that made them all.
+  // carry the time of the transaction that made them all, and the one app
+  // record it was asked to link, which its result names.
+  const ownRecord = idIn(record(result.linked_record).edge_id);
   const ownLink = and(
     inArray(taskRelationships.source_task_id, ids), inArray(taskRelationships.target_task_id, ids), eq(taskRelationships.created_at, tasks.created_at),
   )!;
@@ -191,6 +196,12 @@ async function checkCreatedTask(
     exists(executor.select({ one: sql`1` }).from(taskAssignees).where(eq(taskAssignees.task_id, tasks.id))),
     exists(executor.select({ one: sql`1` }).from(taskWatchers).where(eq(taskWatchers.task_id, tasks.id))),
     exists(executor.select({ one: sql`1` }).from(taskAttachments).where(eq(taskAttachments.task_id, tasks.id))),
+    // A file from before a task kept its list of files names the task itself.
+    exists(executor.select({ one: sql`1` }).from(files).where(and(eq(files.task_id, tasks.id), eq(files.org_id, orgId)))),
+    exists(executor.select({ one: sql`1` }).from(crossReferences).where(and(
+      eq(crossReferences.target_type, 'task'), eq(crossReferences.target_id, tasks.id), eq(crossReferences.org_id, orgId),
+      ownRecord ? ne(crossReferences.id, ownRecord) : undefined,
+    ))),
     exists(executor.select({ one: sql`1` }).from(taskReactions).where(eq(taskReactions.task_id, tasks.id))),
     exists(executor.select({ one: sql`1` }).from(taskDocumentLinks).where(eq(taskDocumentLinks.task_id, tasks.id))),
     exists(executor.select({ one: sql`1` }).from(wikiCitations).where(and(eq(wikiCitations.source_type, 'task'), eq(wikiCitations.source_id, tasks.id)))),
@@ -238,29 +249,38 @@ function tasksById(executor: Executor, orgId: string, taskIds: readonly string[]
   return lock ? query.for('update') : query;
 }
 
-/** The first of these people who is an agent that is sent the tasks it is given (lib/dispatch-agent-task.ts). */
-async function agentAmong(executor: Executor, userIds: ReadonlyArray<string | null>): Promise<string | null> {
-  const ids = userIds.filter((id): id is string => id !== null);
+/**
+ * The refusal when one of these tasks is with an agent that is sent the tasks
+ * it is given (lib/dispatch-agent-task.ts). The agent may have started, and
+ * Deft cannot take back what it did.
+ */
+async function handedToAgent(
+  executor: Executor, given: ReadonlyArray<{ id: string; assignee_id: string | null }>,
+): Promise<UndoRefused | null> {
+  const ids = given.flatMap((task) => task.assignee_id ? [task.assignee_id] : []);
   if (ids.length === 0) return null;
   const [agent] = await executor.select({ id: users.id }).from(users)
     .where(and(inArray(users.id, ids), eq(users.is_agent, true), sql`${users.agent_employee_id} IS NOT NULL`)).limit(1);
-  return agent?.id ?? null;
+  if (!agent) return null;
+  return { ...conflict('Already handed to an agent.'), agent_id: agent.id, task_id: given.find((task) => task.assignee_id === agent.id)!.id };
 }
 
-/** The agent may have started, and Deft cannot take back what it did. */
-const handedTo = (agentId: string): UndoRefused => ({ ...conflict('Already handed to an agent.'), agent_id: agentId });
-
-/** The refusal in words for this reader: an agent is named only to someone who can see it. */
-export async function undoRefusalText(viewer: Viewer, refused: { message: string; agent_id?: string }): Promise<string> {
-  if (!refused.agent_id) return refused.message;
-  const [agent] = await db.select({ name: users.name }).from(users).where(eq(users.id, refused.agent_id)).limit(1);
+/** The refusal in words for this reader: an agent of this workspace is named only to someone who can see it and open its task. */
+export async function undoRefusalText(viewer: Viewer, refused: { message: string; agent_id?: string; task_id?: string }): Promise<string> {
+  if (!refused.agent_id || !refused.task_id) return refused.message;
+  const [agent] = await db.select({ name: users.name }).from(users)
+    .innerJoin(agentEmployees, and(eq(agentEmployees.user_id, users.id), eq(agentEmployees.org_id, viewer.org_id)))
+    .where(eq(users.id, refused.agent_id)).limit(1);
+  const [task] = await db.select({ id: tasks.id }).from(tasks).innerJoin(projects, eq(projects.id, tasks.project_id))
+    .where(and(eq(tasks.id, refused.task_id), eq(tasks.org_id, viewer.org_id), visibleTaskCondition(viewer.id))).limit(1);
   const visible = await visiblePersonIds(await peopleViewer(viewer.org_id, viewer.id));
-  const name = canSeePerson(visible, refused.agent_id) ? agent?.name?.trim() : null;
+  const name = task && canSeePerson(visible, refused.agent_id) ? agent?.name?.trim() : null;
   return name ? `Already handed to ${name}.` : refused.message;
 }
 
 // ── The receipt ──
 
+/** What was done. Null in an answer when the action failed: its row says why. */
 export type ActionReceipt = {
   /** Null when it ran without approval, or nobody was recorded. */
   approved_by_name: string | null;
@@ -280,7 +300,8 @@ type Viewer = { id: string; org_id: string; role?: string };
 /**
  * The receipt of each of these actions, for this reader, read from the stored
  * action by its id. The caller decides which actions the reader may see; an
- * action outside the reader's workspace is absent.
+ * action outside the reader's workspace is absent. So is one that failed: a
+ * receipt says that something was done.
  */
 export async function agentActionReceipts(viewer: Viewer, actionIds: readonly string[]): Promise<Map<string, ActionReceipt>> {
   const ids = [...new Set(actionIds)];
@@ -291,7 +312,7 @@ export async function agentActionReceipts(viewer: Viewer, actionIds: readonly st
   })
     .from(agentActions)
     .leftJoin(agentEmployees, and(eq(agentEmployees.id, agentActions.agent_employee_id), eq(agentEmployees.org_id, agentActions.org_id)))
-    .where(and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id)));
+    .where(and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id), isNull(agentActions.error)));
   const actions = rows.map((row) => ({ ...row.action, employee: row.employee }));
 
   const { approvers, approved } = await approversOf(viewer.org_id, actions);
