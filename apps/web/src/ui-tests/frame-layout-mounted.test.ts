@@ -443,7 +443,7 @@ test('a page that names itself gets one line at the top of the panel; other page
   near((await box(plain.page.locator('#page'))).y, 10, 'the page starts at the top of the panel');
 });
 
-for (const [theme, raised] of [['light', 'rgb(255, 255, 255)'], ['dark', 'rgb(52, 49, 44)']] as const) test(`${theme}: the open place and the open space are raised rows, heavier, with a coloured icon`, async (t) => {
+for (const [theme, raised] of [['light', 'rgb(255, 255, 255)'], ['dark', 'rgb(42, 39, 35)']] as const) test(`${theme}: the open place and the open space are raised rows, heavier, with a coloured icon`, async (t) => {
   const { page } = await open(t, { theme });
   const rows = page.locator('aside a[aria-current="page"]');
   await page.waitForFunction(() => document.querySelectorAll('aside a[aria-current="page"]').length === 2);
