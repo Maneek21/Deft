@@ -2,9 +2,11 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import useSWR from 'swr';
-import { Loader2, Layers, FileStack, X, ChevronRight, CheckCircle2, Sparkles } from 'lucide-react';
+import { Loader2, Layers, FileStack, X, ChevronRight, Sparkles } from 'lucide-react';
 import { api } from '@/lib/api';
 import { PageHeader } from '@/components/page-header';
+import { AppDialog } from '@/components/overlay-primitives';
+import { useToast } from '@/components/toast';
 
 const fetcher = async (url: string) => {
   const res = await api.get(url);
@@ -52,76 +54,34 @@ type Project = {
   prefix?: string;
 };
 
-// ─── Toast ────────────────────────────────────────────────────────────────────
-
-function Toast({ message, onDismiss }: { message: string; onDismiss: () => void }) {
-  useEffect(() => {
-    const timer = setTimeout(onDismiss, 4000);
-    return () => clearTimeout(timer);
-  }, [onDismiss]);
-
-  return (
-    <div
-      className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[200] flex items-center gap-2 px-4 py-2.5 rounded-lg text-[13px] font-medium text-white shadow-lg"
-      style={{ background: 'var(--accent-fill)', fontFamily: 'var(--font-body)' }}
-    >
-      <CheckCircle2 size={15} />
-      {message}
-    </div>
-  );
-}
-
 // ─── Skill Detail Modal ───────────────────────────────────────────────────────
 
 function SkillDetailModal({ skill, onClose }: { skill: Skill; onClose: () => void }) {
-  useEffect(() => {
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
-    }
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
-  }, [onClose]);
-
   const cfg = skill.agent_config;
 
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center"
-      style={{ background: 'rgba(0,0,0,0.5)' }}
-      onClick={onClose}
+    <AppDialog
+      onClose={onClose}
+      title={skill.name}
+      width={520}
+      footer={
+        <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+          Installing skills on agents is coming soon.
+        </p>
+      }
+      headerActions={
+        <button onClick={onClose} aria-label="Close" className="deft-icon-button flex-shrink-0">
+          <X size={16} />
+        </button>
+      }
     >
-      <div
-        className="w-[calc(100vw-2rem)] max-w-[520px] max-h-[85vh] flex flex-col rounded-xl"
-        style={{
-          background: 'var(--card-bg)',
-          border: '1px solid var(--border)',
-          boxShadow: 'var(--shadow-lg)',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div
-          className="flex items-start justify-between px-5 py-4 flex-shrink-0"
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
-          <div className="flex-1 min-w-0 pr-3">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2
-                className="text-[15px] font-semibold"
-                style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-              >
-                {skill.name}
-              </h2>
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
               <span
-                className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full"
-                style={{
-                  background: 'var(--surface-container)',
-                  color: 'var(--text-tertiary)',
-                  border: '1px solid var(--border-default)',
-                }}
-              >
-                {skill.source}
-              </span>
+                  className="deft-count text-[11px]"
+                >
+                  {skill.source}
+                </span>
               {skill.version && (
                 <span
                   className="text-[10px] font-medium"
@@ -130,31 +90,20 @@ function SkillDetailModal({ skill, onClose }: { skill: Skill; onClose: () => voi
                   v{skill.version}
                 </span>
               )}
-            </div>
+          </div>
             <div
               className="text-[11px] mt-0.5"
               style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}
             >
               {skill.slug}
             </div>
-          </div>
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            className="p-1 rounded-md flex-shrink-0"
-            style={{ color: 'var(--muted)' }}
-          >
-            <X size={16} />
-          </button>
         </div>
-
-        {/* Body */}
-        <div className="overflow-y-auto flex-1 px-5 py-4 space-y-4">
+        <div className="space-y-4 pt-3">
           {/* Description */}
           {skill.description && (
             <div>
               <div
-                className="text-[11px] font-semibold uppercase tracking-wide mb-1"
+                className="text-[11px] font-semibold mb-1"
                 style={{ color: 'var(--text-tertiary)' }}
               >
                 Description
@@ -169,7 +118,7 @@ function SkillDetailModal({ skill, onClose }: { skill: Skill; onClose: () => voi
           {cfg?.tools && cfg.tools.length > 0 && (
             <div>
               <div
-                className="text-[11px] font-semibold uppercase tracking-wide mb-1"
+                className="text-[11px] font-semibold mb-1"
                 style={{ color: 'var(--text-tertiary)' }}
               >
                 Tools ({cfg.tools.length})
@@ -197,7 +146,7 @@ function SkillDetailModal({ skill, onClose }: { skill: Skill; onClose: () => voi
           {cfg?.capability_packs && cfg.capability_packs.length > 0 && (
             <div>
               <div
-                className="text-[11px] font-semibold uppercase tracking-wide mb-1"
+                className="text-[11px] font-semibold mb-1"
                 style={{ color: 'var(--text-tertiary)' }}
               >
                 Capability Packs
@@ -225,7 +174,7 @@ function SkillDetailModal({ skill, onClose }: { skill: Skill; onClose: () => voi
           {cfg?.triggers && cfg.triggers.length > 0 && (
             <div>
               <div
-                className="text-[11px] font-semibold uppercase tracking-wide mb-1"
+                className="text-[11px] font-semibold mb-1"
                 style={{ color: 'var(--text-tertiary)' }}
               >
                 Triggers
@@ -247,7 +196,7 @@ function SkillDetailModal({ skill, onClose }: { skill: Skill; onClose: () => voi
           {cfg?.system_prompt_addition && (
             <div>
               <div
-                className="text-[11px] font-semibold uppercase tracking-wide mb-1"
+                className="text-[11px] font-semibold mb-1"
                 style={{ color: 'var(--text-tertiary)' }}
               >
                 System Prompt Addition
@@ -275,17 +224,7 @@ function SkillDetailModal({ skill, onClose }: { skill: Skill; onClose: () => voi
           )}
         </div>
 
-        {/* Footer note — install on agent is coming soon */}
-        <div
-          className="px-5 py-3 flex-shrink-0"
-          style={{ borderTop: '1px solid var(--border)' }}
-        >
-          <p className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-            Installing skills on agents is coming soon.
-          </p>
-        </div>
-      </div>
-    </div>
+    </AppDialog>
   );
 }
 
@@ -305,14 +244,6 @@ function TemplateDetailModal({
   const [showPicker, setShowPicker] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
-
-  useEffect(() => {
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
-    }
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
-  }, [onClose]);
 
   const loadProjects = useCallback(async () => {
     if (projects.length > 0) return;
@@ -352,41 +283,104 @@ function TemplateDetailModal({
   const tasks = template.tasks ?? [];
 
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center"
-      style={{ background: 'rgba(0,0,0,0.5)' }}
-      onClick={onClose}
-    >
-      <div
-        className="w-[calc(100vw-2rem)] max-w-[520px] max-h-[85vh] flex flex-col rounded-xl"
-        style={{
-          background: 'var(--card-bg)',
-          border: '1px solid var(--border)',
-          boxShadow: 'var(--shadow-lg)',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div
-          className="flex items-start justify-between px-5 py-4 flex-shrink-0"
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
-          <div className="flex-1 min-w-0 pr-3">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2
-                className="text-[15px] font-semibold"
-                style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
+    <AppDialog
+      onClose={onClose}
+      title={template.name}
+      width={520}
+      footer={
+        <>
+          {applyError && (
+            <p className="text-[12px] mb-2" style={{ color: 'var(--danger)' }}>
+              {applyError}
+            </p>
+          )}
+
+          {!showPicker ? (
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
               >
-                {template.name}
-              </h2>
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await loadProjects();
+                  setShowPicker(true);
+                }}
+                className="deft-btn deft-btn-primary deft-btn-sm"
+              >
+                Apply to project
+              </button>
+            </div>
+          ) : (
+            <div>
+              <div
+                className="text-[11px] font-semibold mb-2"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
+                Pick a project
+              </div>
+              {projectsLoading ? (
+                <div className="flex items-center gap-2 py-2">
+                  <Loader2 size={14} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
+                  <span className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+                    Loading projects…
+                  </span>
+                </div>
+              ) : projects.length === 0 ? (
+                <p className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+                  No projects found.
+                </p>
+              ) : (
+                <div className="space-y-1 max-h-40 overflow-y-auto">
+                  {projects.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={applying}
+                      onClick={() => applyToProject(p.id, p.name)}
+                      className="deft-list-row w-full text-left text-[13px] disabled:opacity-60"
+                    >
+                      {p.prefix && (
+                        <span
+                          className="text-[10px] font-medium mr-1.5"
+                          style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}
+                        >
+                          [{p.prefix}]
+                        </span>
+                      )}
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex justify-end mt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPicker(false)}
+                  className="deft-btn deft-btn-ghost deft-btn-sm"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      }
+      headerActions={
+        <button onClick={onClose} aria-label="Close" className="deft-icon-button flex-shrink-0">
+          <X size={16} />
+        </button>
+      }
+    >
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
               {template.source && (
                 <span
-                  className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full"
-                  style={{
-                    background: 'var(--surface-container)',
-                    color: 'var(--text-tertiary)',
-                    border: '1px solid var(--border-default)',
-                  }}
+                  className="deft-count text-[11px]"
                 >
                   {template.source}
                 </span>
@@ -397,20 +391,9 @@ function TemplateDetailModal({
               >
                 {tasks.length} task{tasks.length !== 1 ? 's' : ''}
               </span>
-            </div>
           </div>
-          <button
-            onClick={onClose}
-            aria-label="Close"
-            className="p-1 rounded-md flex-shrink-0"
-            style={{ color: 'var(--muted)' }}
-          >
-            <X size={16} />
-          </button>
         </div>
-
-        {/* Body */}
-        <div className="overflow-y-auto flex-1 px-5 py-4 space-y-4">
+        <div className="space-y-4 pt-3">
           {template.description && (
             <p className="text-[13px]" style={{ color: 'var(--foreground-secondary)' }}>
               {template.description}
@@ -420,7 +403,7 @@ function TemplateDetailModal({
           {tasks.length > 0 && (
             <div>
               <div
-                className="text-[11px] font-semibold uppercase tracking-wide mb-2"
+                className="text-[11px] font-semibold mb-2"
                 style={{ color: 'var(--text-tertiary)' }}
               >
                 Tasks
@@ -466,112 +449,7 @@ function TemplateDetailModal({
           )}
         </div>
 
-        {/* Footer */}
-        <div
-          className="px-5 py-3 flex-shrink-0"
-          style={{ borderTop: '1px solid var(--border)' }}
-        >
-          {applyError && (
-            <p className="text-[12px] mb-2" style={{ color: 'var(--danger)' }}>
-              {applyError}
-            </p>
-          )}
-
-          {!showPicker ? (
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3 py-1.5 rounded-md text-[12px] font-medium"
-                style={{
-                  color: 'var(--foreground-secondary)',
-                  border: '1px solid var(--border)',
-                  fontFamily: 'var(--font-heading)',
-                }}
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await loadProjects();
-                  setShowPicker(true);
-                }}
-                className="px-3 py-1.5 rounded-md text-[12px] font-medium text-white"
-                style={{ background: 'var(--accent-fill)', fontFamily: 'var(--font-heading)' }}
-              >
-                Apply to project
-              </button>
-            </div>
-          ) : (
-            <div>
-              <div
-                className="text-[11px] font-semibold uppercase tracking-wide mb-2"
-                style={{ color: 'var(--text-tertiary)' }}
-              >
-                Pick a project
-              </div>
-              {projectsLoading ? (
-                <div className="flex items-center gap-2 py-2">
-                  <Loader2 size={14} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
-                  <span className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                    Loading projects…
-                  </span>
-                </div>
-              ) : projects.length === 0 ? (
-                <p className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                  No projects found.
-                </p>
-              ) : (
-                <div className="space-y-1 max-h-40 overflow-y-auto">
-                  {projects.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      disabled={applying}
-                      onClick={() => applyToProject(p.id, p.name)}
-                      className="w-full text-left px-3 py-2 rounded-lg text-[13px] transition-colors"
-                      style={{
-                        color: 'var(--foreground)',
-                        border: '1px solid var(--border)',
-                        fontFamily: 'var(--font-body)',
-                        opacity: applying ? 0.6 : 1,
-                      }}
-                      onMouseEnter={(e) => {
-                        if (!applying) e.currentTarget.style.background = 'var(--hover-tint)';
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.background = 'transparent';
-                      }}
-                    >
-                      {p.prefix && (
-                        <span
-                          className="text-[10px] font-medium mr-1.5"
-                          style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}
-                        >
-                          [{p.prefix}]
-                        </span>
-                      )}
-                      {p.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <div className="flex justify-end mt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPicker(false)}
-                  className="px-3 py-1.5 rounded-md text-[12px]"
-                  style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-body)' }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
+    </AppDialog>
   );
 }
 
@@ -581,7 +459,7 @@ export default function LibraryPage() {
   const [tab] = useState<'skills' | 'templates'>('templates');
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
   const [selectedTemplate, setSelectedTemplate] = useState<Template | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toast = useToast();
 
   // /api/skills returns a plain array; /api/task-templates returns { templates: [...] }.
   const { data: skillsData, error: skillsErr } = useSWR<Skill[] | { skills: Skill[] }>(
@@ -608,7 +486,7 @@ export default function LibraryPage() {
       {tab === 'skills' && (
         <div className="flex-1 overflow-y-auto space-y-2 px-4 md:px-6 pb-4">
           {skillsErr && (
-            <p className="text-[13px]" style={{ color: '#EF4444' }}>
+            <p className="text-[13px]" style={{ color: 'var(--danger)' }}>
               Failed to load skills.
             </p>
           )}
@@ -630,17 +508,7 @@ export default function LibraryPage() {
               key={s.id}
               type="button"
               onClick={() => setSelectedSkill(s)}
-              className="w-full text-left p-4 rounded-lg transition-colors"
-              style={{
-                background: 'var(--surface-container-low)',
-                border: '1px solid var(--border-default)',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = 'var(--accent)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = 'var(--border-default)';
-              }}
+              className="deft-soft-card w-full text-left p-4"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex-1 min-w-0">
@@ -651,7 +519,7 @@ export default function LibraryPage() {
                     {s.name}
                   </div>
                   <div
-                    className="text-[10px] font-semibold uppercase tracking-wide mt-0.5"
+                    className="text-[10px] font-semibold mt-0.5"
                     style={{ color: 'var(--text-tertiary)' }}
                   >
                     {s.source ?? ((s as any).org_id ? 'org' : 'bundled')}
@@ -663,7 +531,7 @@ export default function LibraryPage() {
                     background:
                       s.source === 'bundled' || !(s as any).org_id
                         ? 'var(--surface-container)'
-                        : 'rgba(124,107,79,0.12)',
+                        : 'var(--surface-container-high)',
                     color:
                       s.source === 'bundled' || !(s as any).org_id
                         ? 'var(--text-tertiary)'
@@ -691,8 +559,7 @@ export default function LibraryPage() {
       {tab === 'templates' && (
         <div className="flex-1 overflow-y-auto space-y-2 px-4 md:px-6 pb-4">
           <div
-            className="rounded-xl p-4 mb-3"
-            style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}
+            className="deft-soft-card p-4 mb-3"
           >
             <div className="flex items-start gap-3">
               <Sparkles size={16} strokeWidth={1.75} className="mt-0.5" style={{ color: 'var(--accent)' }} />
@@ -707,7 +574,7 @@ export default function LibraryPage() {
             </div>
           </div>
           {templatesErr && (
-            <p className="text-[13px]" style={{ color: '#EF4444' }}>
+            <p className="text-[13px]" style={{ color: 'var(--danger)' }}>
               Failed to load templates.
             </p>
           )}
@@ -729,17 +596,7 @@ export default function LibraryPage() {
               key={t.id}
               type="button"
               onClick={() => setSelectedTemplate(t)}
-              className="w-full text-left p-4 rounded-lg transition-colors"
-              style={{
-                background: 'var(--surface-container-low)',
-                border: '1px solid var(--border-default)',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = 'var(--accent)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = 'var(--border-default)';
-              }}
+              className="deft-soft-card w-full text-left p-4"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex-1 min-w-0">
@@ -750,7 +607,7 @@ export default function LibraryPage() {
                     {t.name}
                   </div>
                   <div
-                    className="text-[10px] font-semibold uppercase tracking-wide mt-0.5"
+                    className="text-[10px] font-semibold mt-0.5"
                     style={{ color: 'var(--text-tertiary)' }}
                   >
                     {t.source ?? (t.org_id ? 'org' : 'bundled')}
@@ -786,12 +643,9 @@ export default function LibraryPage() {
         <TemplateDetailModal
           template={selectedTemplate}
           onClose={() => setSelectedTemplate(null)}
-          onApplied={(msg) => setToastMsg(msg)}
+          onApplied={(msg) => toast({ message: msg })}
         />
       )}
-
-      {/* Toast */}
-      {toastMsg && <Toast message={toastMsg} onDismiss={() => setToastMsg(null)} />}
     </div>
   );
 }
