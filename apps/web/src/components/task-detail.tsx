@@ -61,6 +61,8 @@ import { createCoalescedRefresh, createSnapshotGuard, progressAfterRead, progres
 import { useProjectResolvedConfig, priorityLabel, priorityFullLabel, type CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { dueDateKey, formatDueDate } from '@/lib/due-date';
+import { StatusMark } from '@/components/status-mark';
+import { PRIORITY_VISUALS, priorityVisual } from '@/lib/task-visuals';
 
 // Register built-in slash menu commands (idempotent).
 registerBuiltInCommands();
@@ -260,20 +262,11 @@ const STATUS_OPTIONS = [
 ];
 
 const PRIORITY_OPTIONS = [
-  { value: 'p0', label: 'P0 — Urgent', color: '#DC2626' },
-  { value: 'p1', label: 'P1 — High', color: '#F59E0B' },
-  { value: 'p2', label: 'P2 — Medium', color: '#3B82F6' },
-  { value: 'p3', label: 'P3 — Low', color: '#6B7280' },
+  { value: 'p0', label: 'P0 — Urgent', color: PRIORITY_VISUALS.p0.fg },
+  { value: 'p1', label: 'P1 — High', color: PRIORITY_VISUALS.p1.fg },
+  { value: 'p2', label: 'P2 — Medium', color: PRIORITY_VISUALS.p2.fg },
+  { value: 'p3', label: 'P3 — Low', color: PRIORITY_VISUALS.p3.fg },
 ];
-
-const STATUS_COLORS: Record<string, string> = {
-  backlog: 'var(--muted)',
-  todo: 'var(--foreground-secondary)',
-  in_progress: 'var(--accent)',
-  in_review: '#8B5CF6',
-  done: 'var(--success)',
-  cancelled: 'var(--danger)',
-};
 
 function formatAgentRuntimeKind(kind?: string | null): string {
   if (!kind) return 'custom MCP';
@@ -1359,8 +1352,8 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     resolvedConfig && resolvedConfig.statuses && resolvedConfig.statuses.length > 0
       ? [...resolvedConfig.statuses]
           .sort((a, b) => a.order - b.order)
-          .map((s) => ({ value: s.id, label: s.label, color: s.color }))
-      : STATUS_OPTIONS.map((s) => ({ value: s.value, label: s.label, color: STATUS_COLORS[s.value] ?? 'var(--muted)' }));
+          .map((s) => ({ value: s.id, label: s.label }))
+      : STATUS_OPTIONS.map((s) => ({ value: s.value, label: s.label }));
   const currentStatusOption = resolvedStatusOptions.find((s) => s.value === task.status);
   const selectableStatusOptions = resolvedStatusOptions.filter((option) =>
     option.value === task.status || !resolvedConfig?.allowed_transitions
@@ -1548,7 +1541,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
                 onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
               >
-                <div className="w-2 h-2 rounded-full" style={{ background: currentStatusOption?.color || 'var(--muted)' }} />
+                <StatusMark status={task.status} decorative />
                 {currentStatusOption?.label ?? statusLabel(task.status)}
                 <ChevronDown size={12} style={{ color: 'var(--muted)' }} />
               </button>
@@ -1569,7 +1562,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
                       onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
                     >
-                      <div className="w-2 h-2 rounded-full" style={{ background: opt.color || 'var(--muted)' }} />
+                      <StatusMark status={opt.value} decorative />
                       {opt.label}
                     </button>
                   ))}
@@ -2418,16 +2411,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       {subtask.title}
                     </button>
 
-                    {/* Priority dot */}
-                    <div
-                      className="w-2 h-2 rounded-full flex-shrink-0"
-                      style={{
-                        background:
-                          subtask.priority === 'p0' ? '#DC2626' :
-                          subtask.priority === 'p1' ? '#F59E0B' :
-                          subtask.priority === 'p2' ? '#3B82F6' : '#6B7280',
-                      }}
-                    />
+                    {/* Priority */}
+                    <span
+                      className="flex-shrink-0 text-[11px] font-semibold"
+                      style={{ color: priorityVisual(subtask.priority).fg }}
+                    >
+                      {priorityVisual(subtask.priority).label}
+                    </span>
 
                     {/* Assignee avatar */}
                     <select aria-label={`Status of ${subtask.title}`} value={subtask.status} disabled={!!subtaskSaving}
@@ -2586,10 +2576,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       >
                         {dep.title}
                       </button>
-                      <div
-                        className="w-2 h-2 rounded-full flex-shrink-0"
-                        style={{ background: STATUS_COLORS[dep.status] || 'var(--muted)' }}
-                      />
+                      <StatusMark status={dep.status} />
                       <button
                         onClick={() => handleRemoveDependency(dep.relationship_id)}
                         className="opacity-0 group-hover/dep:opacity-100 p-0.5 rounded"
@@ -2637,10 +2624,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       >
                         {dep.title}
                       </button>
-                      <div
-                        className="w-2 h-2 rounded-full flex-shrink-0"
-                        style={{ background: STATUS_COLORS[dep.status] || 'var(--muted)' }}
-                      />
+                      <StatusMark status={dep.status} />
                       <button
                         onClick={() => handleRemoveDependency(dep.relationship_id)}
                         className="opacity-0 group-hover/dep:opacity-100 p-0.5 rounded"
@@ -2688,10 +2672,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       >
                         {dep.title}
                       </button>
-                      <div
-                        className="w-2 h-2 rounded-full flex-shrink-0"
-                        style={{ background: STATUS_COLORS[dep.status] || 'var(--muted)' }}
-                      />
+                      <StatusMark status={dep.status} />
                       <button
                         onClick={() => handleRemoveDependency(dep.relationship_id)}
                         className="opacity-0 group-hover/dep:opacity-100 p-0.5 rounded"
@@ -2781,10 +2762,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                           {r.project_prefix}-{r.number}
                         </span>
                         <span className="truncate">{r.title}</span>
-                        <div
-                          className="w-2 h-2 rounded-full flex-shrink-0 ml-auto"
-                          style={{ background: STATUS_COLORS[r.status] || 'var(--muted)' }}
-                        />
+                        <StatusMark status={r.status} className="ml-auto" />
                       </button>
                     ))}
                   </div>
@@ -2977,7 +2955,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 )}
                 {activity.map((a) => {
                   const dotColor = a.field === 'status' ? '#3B82F6'
-                    : a.field === 'assignee_id' ? '#8B5CF6'
+                    : a.field === 'assignee_id' ? 'var(--primary)'
                     : a.field === 'priority' ? '#F97316'
                     : a.field === 'comment' ? '#22C55E'
                     : 'var(--muted)';

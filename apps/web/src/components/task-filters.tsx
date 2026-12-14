@@ -18,6 +18,7 @@ import {
   TASK_TABLE_COLUMNS,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
+import { PRIORITY_VISUALS } from '@/lib/task-visuals';
 
 export type Filters = {
   assigneeIds: string[];
@@ -45,13 +46,6 @@ type Member = { id: string; name: string; email: string | null; avatar_url: stri
 type Label = { id: string; name: string; color: string };
 type SavedView = { id: string; name: string; config: unknown; user_id: string; is_shared: boolean };
 
-const PRIORITY_COLORS: Record<string, string> = {
-  p0: '#DC2626',
-  p1: '#F59E0B',
-  p2: '#3B82F6',
-  p3: '#6B7280',
-};
-
 const DEFAULT_STATUS_OPTIONS = (Object.keys(STATUS_LABELS) as (keyof typeof STATUS_LABELS)[]).map(value => ({
   value: value as string,
   label: statusLabel(value),
@@ -70,7 +64,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
   const PRIORITY_OPTIONS = (['p0', 'p1', 'p2', 'p3'] as CanonicalPriority[]).map((value) => ({
     value,
     label: priorityFullLabel(value, priorityVocab),
-    color: PRIORITY_COLORS[value],
+    color: PRIORITY_VISUALS[value].fg,
   }));
   const STATUS_OPTIONS = statuses && statuses.length > 0
     ? [...statuses].sort((a, b) => a.order - b.order).map((s) => ({ value: s.id, label: s.label }))
@@ -288,8 +282,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                     <div
                       className="w-3.5 h-3.5 rounded border flex items-center justify-center flex-shrink-0"
                       style={{
-                        borderColor: filters.assigneeIds.includes(m.id) ? 'var(--accent)' : 'var(--border)',
-                        background: filters.assigneeIds.includes(m.id) ? 'var(--accent)' : 'transparent',
+                        borderColor: filters.assigneeIds.includes(m.id) ? 'var(--primary-container)' : 'var(--input-border)',
+                        background: filters.assigneeIds.includes(m.id) ? 'var(--accent-fill)' : 'transparent',
                       }}
                     >
                       {filters.assigneeIds.includes(m.id) && (
@@ -324,8 +318,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                     <div
                       className="w-3.5 h-3.5 rounded border flex items-center justify-center flex-shrink-0"
                       style={{
-                        borderColor: filters.priorities.includes(opt.value) ? 'var(--accent)' : 'var(--border)',
-                        background: filters.priorities.includes(opt.value) ? 'var(--accent)' : 'transparent',
+                        borderColor: filters.priorities.includes(opt.value) ? 'var(--primary-container)' : 'var(--input-border)',
+                        background: filters.priorities.includes(opt.value) ? 'var(--accent-fill)' : 'transparent',
                       }}
                     >
                       {filters.priorities.includes(opt.value) && (
@@ -361,8 +355,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                     <div
                       className="w-3.5 h-3.5 rounded border flex items-center justify-center flex-shrink-0"
                       style={{
-                        borderColor: filters.status.includes(opt.value) ? 'var(--accent)' : 'var(--border)',
-                        background: filters.status.includes(opt.value) ? 'var(--accent)' : 'transparent',
+                        borderColor: filters.status.includes(opt.value) ? 'var(--primary-container)' : 'var(--input-border)',
+                        background: filters.status.includes(opt.value) ? 'var(--accent-fill)' : 'transparent',
                       }}
                     >
                       {filters.status.includes(opt.value) && (
@@ -400,8 +394,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                           <div
                             className="w-3.5 h-3.5 rounded border flex items-center justify-center flex-shrink-0"
                             style={{
-                              borderColor: filters.labels.includes(l.id) ? 'var(--accent)' : 'var(--border)',
-                              background: filters.labels.includes(l.id) ? 'var(--accent)' : 'transparent',
+                              borderColor: filters.labels.includes(l.id) ? 'var(--primary-container)' : 'var(--input-border)',
+                              background: filters.labels.includes(l.id) ? 'var(--accent-fill)' : 'transparent',
                             }}
                           >
                             {filters.labels.includes(l.id) && (
@@ -617,8 +611,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                     <div
                       className="w-3.5 h-3.5 rounded border flex items-center justify-center"
                       style={{
-                        borderColor: filters.assigneeIds.includes(m.id) ? 'var(--accent)' : 'var(--border)',
-                        background: filters.assigneeIds.includes(m.id) ? 'var(--accent)' : 'transparent',
+                        borderColor: filters.assigneeIds.includes(m.id) ? 'var(--primary-container)' : 'var(--input-border)',
+                        background: filters.assigneeIds.includes(m.id) ? 'var(--accent-fill)' : 'transparent',
                       }}
                     >
                       {filters.assigneeIds.includes(m.id) && (
@@ -677,8 +671,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                   <div
                     className="w-3.5 h-3.5 rounded border flex items-center justify-center"
                     style={{
-                      borderColor: filters.priorities.includes(opt.value) ? 'var(--accent)' : 'var(--border)',
-                      background: filters.priorities.includes(opt.value) ? 'var(--accent)' : 'transparent',
+                      borderColor: filters.priorities.includes(opt.value) ? 'var(--primary-container)' : 'var(--input-border)',
+                      background: filters.priorities.includes(opt.value) ? 'var(--accent-fill)' : 'transparent',
                     }}
                   >
                     {filters.priorities.includes(opt.value) && (
@@ -737,8 +731,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                   <div
                     className="w-3.5 h-3.5 rounded border flex items-center justify-center"
                     style={{
-                      borderColor: filters.status.includes(opt.value) ? 'var(--accent)' : 'var(--border)',
-                      background: filters.status.includes(opt.value) ? 'var(--accent)' : 'transparent',
+                      borderColor: filters.status.includes(opt.value) ? 'var(--primary-container)' : 'var(--input-border)',
+                      background: filters.status.includes(opt.value) ? 'var(--accent-fill)' : 'transparent',
                     }}
                   >
                     {filters.status.includes(opt.value) && (
@@ -814,8 +808,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                           <div
                             className="w-3.5 h-3.5 rounded border flex items-center justify-center flex-shrink-0"
                             style={{
-                              borderColor: filters.labels.includes(l.id) ? 'var(--accent)' : 'var(--border)',
-                              background: filters.labels.includes(l.id) ? 'var(--accent)' : 'transparent',
+                              borderColor: filters.labels.includes(l.id) ? 'var(--primary-container)' : 'var(--input-border)',
+                              background: filters.labels.includes(l.id) ? 'var(--accent-fill)' : 'transparent',
                             }}
                           >
                             {filters.labels.includes(l.id) && (
