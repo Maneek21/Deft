@@ -433,7 +433,7 @@ export default function ProfileSettingsPage() {
             </div>
           </section>
 
-          <aside className="space-y-5">
+          <aside className="min-w-0 space-y-5">
             <div className="deft-soft-card p-5">
               <h2 className="mb-3 deft-section-title">
                 Preview

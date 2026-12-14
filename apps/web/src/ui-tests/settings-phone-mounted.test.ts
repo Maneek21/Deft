@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
-// Settings on a phone (170), in a browser, with long names: Tool connections, an agent's Developer page, Governance, Tags
+// Settings on a phone (170), in a browser, with long names: Tool connections, an agent's Developer page, Governance, Tags, Profile
 // and the question before a person is removed (also at the desktop widths, where its card is narrow).
 // What is looked at is where things end up: nothing runs off the side or is squeezed, and buttons take 44 px.
 // settings-screens.test.ts holds what the pages say and do.
@@ -67,6 +67,7 @@ const PEOPLE = {
     counts: { spaces: 13, hidden_spaces: 2, teams: 1, groups: 0, primary_open_tasks: 4, secondary_task_assignments: 0, led_projects: 0, led_teams: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0 },
   },
 };
+const ME = { '/me': { title: 'Product designer for the status page, the first week and everything a customer sees', show_read_receipts: true } };
 // end fixtures
 
 const ENTRY = `import { createElement } from 'react';
@@ -75,8 +76,9 @@ import Connections from './src/app/(app)/settings/integrations/page';
 import Developer from './src/app/(app)/settings/agent-employees/[id]/developer/page';
 import Governance from './src/app/(app)/settings/agent/page';
 import People from './src/app/(app)/settings/members/page';
+import Profile from './src/app/(app)/settings/profile/page';
 import Tags from './src/app/(app)/settings/tags/page';
-const PAGES = { connections: Connections, developer: Developer, governance: Governance, people: People, tags: Tags };
+const PAGES = { connections: Connections, developer: Developer, governance: Governance, people: People, profile: Profile, tags: Tags };
 createRoot(document.getElementById('root')).render(createElement(PAGES[window.__page]));`;
 
 let css = '';
@@ -97,7 +99,7 @@ before(async () => {
       b.onResolve({ filter: /^@\/lib\/auth-context$/ }, () => ({ path: 'session', namespace: 'session' }));
       b.onLoad({ filter: /.*/, namespace: 'session' }, () => ({ loader: 'js', contents: `
         export function useAuth() {
-          return { user: { id: 'u-me', name: 'Ines Okafor', email: 'ines@example.test', role: 'owner', avatar_url: null, timezone: 'UTC' },
+          return { user: { id: 'u-me', name: 'Ines Okafor', email: 'ines@example.test', role: 'owner', avatar_url: null, timezone: 'UTC', ...window.__data['/me'] },
             org: { id: 'o1', name: 'Northwind', slug: 'northwind', defty_user_id: 'u-defty' }, paused: null, loading: false,
             sessionCacheScope: 'settings-phone', replaceUser() {}, refreshUser: async () => {}, logout: async () => {},
             sessionTicket: () => ({ generation: 0, identity: null }), adoptSession: () => true };
@@ -241,6 +243,15 @@ for (const width of [320, 360, 390]) {
     const reason = page.getByText(/^Could not reach/);
     assert.ok(await reason.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1), 'a long address in the reason wraps');
     assert.deepEqual(await broken(page), []);
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${width} px, Profile: a long title in the preview leaves every card and field inside the screen`, async (t) => {
+    const { page, errors } = await open(t, 'profile', ME, width);
+    await page.getByText(ME['/me'].title).waitFor();
+    const outside = await page.evaluate(() => [...document.querySelectorAll('.deft-soft-card, input, textarea')]
+      .filter((el) => el.getBoundingClientRect().right > window.innerWidth + 0.5).map((el) => el.tagName));
+    assert.deepEqual(outside, []);
     assert.deepEqual(errors, []);
   });
 
