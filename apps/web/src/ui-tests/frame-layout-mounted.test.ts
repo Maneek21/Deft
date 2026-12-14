@@ -241,7 +241,11 @@ for (const [width, height] of [[844, 390], [800, 320]] as const) test(`${width} 
 });
 
 for (const width of [390, 360]) test(`${width} px: in search nothing is smaller than 11 px, and everything to press is 44 px`, async (t) => {
-  const { page } = await open(t, { width, height: 844, touch: true });
+  const search = {
+    people: [{ id: 'u-1', name: 'Person 01' }],
+    modules: [{ id: 'm-1', title: 'A plan', module_name: 'Contacts', collection_name: 'People', url: '/modules/contacts' }],
+  };
+  const { page } = await open(t, { width, height: 844, touch: true, data: { search } });
   await searchOf(page).click();
   const field = page.getByPlaceholder('Search anything...');
   await field.waitFor();
@@ -249,13 +253,18 @@ for (const width of [390, 360]) test(`${width} px: in search nothing is smaller 
     const all = [...el.closest('.fixed')!.querySelectorAll('*')].filter((part) => part.getClientRects().length > 0);
     return {
       text: Math.min(...all.filter((part) => [...part.childNodes].some((node) => node.nodeType === 3 && node.textContent!.trim())).map((part) => parseFloat(getComputedStyle(part).fontSize))),
-      buttons: all.filter((part) => part.tagName === 'BUTTON').map((part) => [part.textContent!.trim(), Math.round(part.getBoundingClientRect().width), Math.round(part.getBoundingClientRect().height)] as const),
+      buttons: all.filter((part) => part.tagName === 'BUTTON').map((part) => ({ name: part.textContent!.trim(), width: Math.round(part.getBoundingClientRect().width), height: Math.round(part.getBoundingClientRect().height) })),
     };
   });
-  const look = await measure();
-  assert.ok(look.text >= 11, `the smallest text is ${look.text} px`);
-  assert.ok(look.buttons.length > 5);
-  assert.deepEqual(look.buttons.filter(([, w, h]) => w < 44 || h < 44), []);
+  // Its commands, then what it finds; the first button is always the one that closes it.
+  for (const [typed, row, rows] of [['/', 'Toggle dark mode', 6], ['plan', 'A plan', 2]] as const) {
+    await field.fill(typed);
+    await page.getByRole('button', { name: row }).waitFor();
+    const look: { text: number; buttons: Array<{ name: string; width: number; height: number }> } = await measure();
+    assert.ok(look.text >= 11, `${typed}: the smallest text is ${look.text} px`);
+    assert.ok(look.buttons.length > rows, `${typed}: ${look.buttons.length} buttons`);
+    assert.deepEqual(look.buttons.filter((button) => button.width < 44 || button.height < 44), [], typed);
+  }
 });
 
 test('by mouse: Mark seen keeps the keyboard in the list, and a window opened from a card lies over it and can be used', async (t) => {
