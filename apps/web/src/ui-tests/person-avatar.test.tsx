@@ -19,7 +19,7 @@ import { messageSender } from '@/lib/message-sender';
 type Props = Parameters<typeof PersonAvatar>[0];
 const draw = (props: Props) => renderToStaticMarkup(createElement(PersonAvatar, props));
 /** The letters a reader sees. */
-const letters = (html: string) => html.replace(/<[^>]*>/g, '');
+const letters = (html: string) => [...html.matchAll(/>([^<]+)</g)].map((match) => match[1]).join('');
 const SLASH = /<path d="([^"]+)"/.exec(renderToStaticMarkup(createElement(BrandSlash)))![1]!;
 const hasSlash = (html: string) => html.includes(SLASH);
 const radius = (html: string) => /rounded-(full|\[\d+px\])/.exec(html)?.[1];
