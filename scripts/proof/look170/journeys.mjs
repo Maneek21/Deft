@@ -81,16 +81,25 @@ const journeys = {
       const card = async (name, tries) => {
         for (let i = 0; i < tries; i += 1) {
           const box = page.locator('div, section, article').filter({ hasText: title }).filter({ has: page.getByRole('button', { name }) }).last();
-          if (await box.count() && await box.getByRole('button', { name: /^(Approve|Undo)/ }).count() === 1) return box.getByRole('button', { name }).elementHandle();
+          if (await box.count() && await box.getByRole('button', { name: /^(Approve|Review|Create task|Undo)/ }).count() === 1) return box.getByRole('button', { name }).elementHandle();
           await pause(500);
         }
         return null;
       };
       const made = async () => { const a = await nadia.get(`/api/projects/${state.ids.projects.launch}/tasks`); return (a.tasks ?? a).some((t) => t.title === title); };
-      const approve = await card(/^Approve/, 30);
+      let approve = await card(/^(Approve|Review|Create task)/, 30);
       if (!approve) throw new Error('the card for this question did not show');
       await approve.scrollIntoViewIfNeeded();
       await pause(2500);
+      // An action raised to full review opens in full first; then the button says what it does.
+      if (/^Review/.test(await approve.innerText())) {
+        note.read_in_full = true;
+        await press(page, approve);
+        approve = await card(/^(Approve|Create task)/, 16);
+        if (!approve) throw new Error('the full card has no button to approve');
+        await approve.scrollIntoViewIfNeeded();
+        await pause(2500);
+      }
       await press(page, approve);
       note.task_made = await eventually(async () => { if (!await made()) throw new Error('not yet'); return true; }, { tries: 15, waitMs: 1000 }).catch(() => false);
       await pause(3500);
