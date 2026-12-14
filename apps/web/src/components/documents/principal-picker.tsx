@@ -16,6 +16,7 @@ import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEve
 import useSWR from 'swr';
 import { Hash, X } from 'lucide-react';
 import { PersonAvatar } from '@/components/person-avatar';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { fetchScopedJson, membersKey, spacesKey, type SessionScope } from './document-keys';
 
 export type PrincipalCandidate = { type: 'user' | 'space'; id: string; label: string };
@@ -52,6 +53,7 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
   const [query, setQuery] = useState(initialQuery);
   const [active, setActive] = useState(0);
   const [focusAfter, setFocusAfter] = useState<'chip' | 'input' | null>(null);
+  const deftyUserId = useDeftyUserId();
   const inputRef = useRef<HTMLInputElement>(null);
   const chipRef = useRef<HTMLButtonElement>(null);
   const listId = useId();
@@ -110,7 +112,7 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
     const person = picked.type === 'user' ? avatars.get(picked.id) : undefined;
     return (
       <div className="flex min-w-0 items-center gap-2 rounded-[10px] pl-2.5 text-[13px]" style={field}>
-        {picked.type === 'space' ? <HashTile size={24} /> : <PersonAvatar name={picked.label} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} size={24} />}
+        {picked.type === 'space' ? <HashTile size={24} /> : <PersonAvatar name={picked.label} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} isDefty={picked.id === deftyUserId} size={24} />}
         <span className="min-w-0 flex-1 truncate">{picked.label}</span>
         <button ref={chipRef} type="button" onClick={() => { onPick(null); setFocusAfter('input'); }} aria-label="Choose someone else"
           className="deft-control deft-control-md inline-flex items-center justify-center rounded-[10px]" style={{ color: 'var(--on-surface-variant)' }}>
@@ -158,7 +160,7 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
               >
                 {candidate.type === 'space'
                   ? <HashTile size={24} />
-                  : <PersonAvatar name={candidate.label} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} size={24} />}
+                  : <PersonAvatar name={candidate.label} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} isDefty={candidate.id === deftyUserId} size={24} />}
                 <span data-principal-name="true" className="min-w-0 flex-1 truncate">{candidate.label}</span>
                 <span className="flex-shrink-0 text-[12px]" style={{ color: 'var(--outline)' }}>{candidate.type === 'space' ? 'Chat' : 'Person'}</span>
               </li>
