@@ -1706,6 +1706,36 @@ test('DOCS-UI verify V20: at 390×844 with touch the breadcrumb link, the title 
   }
 });
 
+test('170: the title shows once: on the page, and in the bar only after the page has scrolled past it', async () => {
+  const browser = await launch();
+  try {
+    const texts = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: useful workspace context that wraps onto more than one line.`);
+    for (const width of [1280, 390]) {
+      const { doc } = serverDoc(texts);
+      const { tab, errors } = await open(browser, width, {
+        height: 844, touch: width === 390,
+        document: { live: true, content_json: undefined },
+        collab: { mode: 'sync', doc },
+        ready: texts[39]!,
+      });
+      await tab.addStyleTag({ content: '#root { height: 100vh; }' });
+      await tab.waitForFunction(() => { const main = document.querySelector('main')!; return main.scrollHeight > main.clientHeight + 200; });
+      const inBar = tab.getByRole('navigation', { name: 'Breadcrumb' }).locator('[aria-current="page"]');
+      const barWidth = () => inBar.evaluate((el: HTMLElement) => el.getBoundingClientRect().width);
+      assert.equal(await inBar.count(), 1, `${width}: the bar always names the document for a screen reader`);
+      assert.ok(await barWidth() <= 1.5, `${width}: at the top the bar shows no title`);
+      await tab.locator('main').evaluate((el: HTMLElement) => { el.scrollTop = el.scrollHeight; });
+      await tab.waitForFunction(() => document.querySelector('nav[aria-label="Breadcrumb"] [aria-current="page"]')!.getBoundingClientRect().width > 20);
+      await tab.locator('main').evaluate((el: HTMLElement) => { el.scrollTop = 0; });
+      await tab.waitForFunction(() => document.querySelector('nav[aria-label="Breadcrumb"] [aria-current="page"]')!.getBoundingClientRect().width <= 1.5);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('DOCS-UI verify V20: at 1280 px the breadcrumb, the title field and the formatting buttons keep their desktop sizes', async () => {
   const browser = await launch();
   try {
