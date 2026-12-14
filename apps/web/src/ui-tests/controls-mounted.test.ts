@@ -21,6 +21,8 @@ import { RecordPath } from './src/components/record-key';
 import { PageHeader } from './src/components/page-header';
 import { ConfirmDangerous } from './src/components/confirm-dangerous';
 import { OverflowMenu } from './src/components/overflow-menu';
+import { MenuSelect } from './src/components/controls/menu-select';
+import { ChevronDown } from 'lucide-react';
 const VIEWS = [{ id: 'all', label: 'Everything waiting for you', count: 12 }, { id: 'hi', label: 'आपकी स्वीकृति की प्रतीक्षा में' }, { id: 'long', label: '${LONG}' }, { id: 'done', label: 'Finished by somebody else' }, { id: 'old', label: 'Archived conversations', count: 3 }];
 const icon = <svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="currentColor"/></svg>;
 function Harness() {
@@ -34,10 +36,15 @@ function Harness() {
  <div><button className="deft-list-row" data-selected={true}>Chosen row</button><button className="deft-list-row" data-selected={false}>Other row</button></div>
  <button className="deft-pill" data-active={true} style={{ background: 'var(--accent-fill)', color: 'white' }}>Filter on</button>
  <button className="deft-pill" data-active={false}>Filter off</button>
+ <div style={{ display: 'flex', gap: 8 }}>{[true, false].map(on => <React.Fragment key={String(on)}>
+  <button className="deft-pill" data-active={on ? 'true' : undefined} data-drawn={on}>Owner<ChevronDown size={12} aria-hidden="true"/></button>
+  <span data-shared={on}><MenuSelect variant="filter" active={on} ariaLabel={on ? 'Chosen owner' : 'Any owner'} value="a" options={[{ value: 'a', label: 'Owner' }, { value: 'b', label: 'Me' }]} onChange={() => {}}/></span></React.Fragment>)}</div>
  <button className="deft-chip">Chip</button>
  <button className="deft-btn deft-btn-secondary">Secondary</button><button className="deft-btn deft-btn-ghost deft-btn-sm">Small</button>
  <button className="deft-btn deft-btn-primary" aria-busy="true">Saving</button>
  <button className="deft-icon-button" aria-label="Icon">{icon}</button>
+ <button className="deft-icon-button" aria-label="Star" aria-pressed="true" aria-busy="true">{icon}</button>
+ <section aria-label="Short"><PageHeader title="Drives" actions={<button className="deft-btn deft-btn-primary">New drive</button>}/><PageHeader title="Hidden name" note="Hidden note" compact actions={<button className="deft-btn deft-btn-secondary">Import</button>}/></section>
  <label>Name<input className="deft-input"/></label>
  <OverflowMenu label="More" items={[{ label: 'Rename', onClick() {} }, { label: 'Delete', danger: true, onClick() {} }]}/>
  <button className="deft-btn deft-btn-danger" onClick={() => setAsking(true)}>Ask</button>
@@ -51,7 +58,7 @@ let css = '';
 let js = '';
 let browser: any;
 before(async () => {
-  css = await appStyles(['src/components/segmented-tabs.tsx', 'src/components/record-key.tsx', 'src/components/page-header.tsx', 'src/components/confirm-dangerous.tsx', 'src/components/overflow-menu.tsx']);
+  css = await appStyles(['src/components/segmented-tabs.tsx', 'src/components/record-key.tsx', 'src/components/page-header.tsx', 'src/components/confirm-dangerous.tsx', 'src/components/overflow-menu.tsx', 'src/components/controls/menu-select.tsx']);
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: HARNESS },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
@@ -98,6 +105,31 @@ for (const width of [320, 360]) test(`${width} px: long tabs scroll inside their
   await page.waitForFunction(() => (window as any).__views.at(-1) === 'all');
   assert.equal(await page.getByRole('tabpanel').getAttribute('aria-labelledby'), 'panel-tab-all');
   assert.deepEqual(errors, []);
+});
+
+for (const width of [360, 390]) test(`${width} px: a short title and its button share one line; a compact header keeps its actions`, async (t) => {
+  const { page } = await open(t, { width, touch: true });
+  const part = page.getByRole('region', { name: 'Short' });
+  const title = (await part.getByRole('heading', { name: 'Drives' }).boundingBox())!;
+  const button = (await part.getByRole('button', { name: 'New drive' }).boundingBox())!;
+  assert.ok(button.y < title.y + title.height && button.x >= title.x + title.width - 1, JSON.stringify({ title, button }));
+  assert.equal(await part.getByText('Hidden name').isVisible(), false);
+  assert.equal(await part.getByText('Hidden note').isVisible(), false);
+  assert.equal(await part.getByRole('button', { name: 'Import' }).isVisible(), true);
+});
+
+test('a filter made with MenuSelect is the pill of the filter row, on and off; a busy toggle keeps its icon', async (t) => {
+  const { page } = await open(t);
+  for (const on of [true, false]) {
+    const looks = [page.locator(`[data-drawn="${on}"]`), page.locator(`[data-shared="${on}"] > button`)].map(async (pill) => {
+      const box = (await pill.boundingBox())!;
+      return { width: Math.round(box.width), height: Math.round(box.height), ...(await style(pill, 'color', 'background-color', 'border-top-color', 'border-top-left-radius', 'font-size', 'font-weight', 'padding-left', 'column-gap')) };
+    });
+    assert.deepEqual(await looks[1], await looks[0]);
+  }
+  const star = page.getByRole('button', { name: 'Star' });
+  assert.equal(await star.locator('svg').isVisible(), true);
+  assert.equal(await star.evaluate((el: Element) => getComputedStyle(el, '::before').content), 'none');
 });
 
 test('touch: every control is at least 44 px', async (t) => {
@@ -152,14 +184,14 @@ for (const theme of ['light', 'dark'] as const) test(`${theme}: what is chosen i
 test('the keyboard: every control shows the ring', async (t) => {
   const { page } = await open(t);
   const bare: string[] = [];
-  for (let i = 0; i < 20; i += 1) {
+  for (let i = 0; i < 40; i += 1) {
     await page.keyboard.press('Tab');
     const seen = await page.evaluate(() => { const el = document.activeElement!; const s = getComputedStyle(el); return { name: el.textContent || el.getAttribute('aria-label') || el.tagName, field: el.tagName === 'INPUT', outline: `${s.outlineStyle} ${s.outlineWidth}`, shadow: s.boxShadow, body: el === document.body }; });
     if (seen.body) break;
     // A field's ring lies against its edge.
     if (seen.field ? seen.shadow === 'none' : seen.outline !== 'solid 2px') bare.push(`${seen.name}: ${seen.outline}`);
     if (seen.name === 'Ask') break;
-    assert.ok(i < 19, 'the last control was reached');
+    assert.ok(i < 39, 'the last control was reached');
   }
   assert.deepEqual(bare, []);
 });
