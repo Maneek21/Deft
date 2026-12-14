@@ -8,6 +8,8 @@ export type SegmentedTab<T extends string = string> = {
   /** A number after the label. Nothing shows while it is unknown, nor for 0 without `showZero`. */
   count?: number;
   icon?: ReactNode;
+  /** Shows the waiting ring before the label. */
+  busy?: boolean;
 };
 
 /** The id of a view's tab, for the `aria-labelledby` of the panel named in `panelId`. */
@@ -35,8 +37,10 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
 }) {
   const track = useRef<HTMLDivElement>(null);
   const chosen = items.findIndex((item) => item.id === value);
+  const order = items.map((item) => item.id).join('\n');
 
-  // Keeps the open tab in view by moving the track alone: scrollIntoView would also move the page.
+  // Keeps the open tab in view by moving the track alone: scrollIntoView would also move the page. A count that arrives
+  // makes its tab wider, so each tab is watched as well as the track.
   useEffect(() => {
     const list = track.current;
     if (!list) return;
@@ -51,9 +55,9 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
     };
     show();
     const resized = new ResizeObserver(show);
-    resized.observe(list);
+    for (const box of [list, ...list.children]) resized.observe(box);
     return () => resized.disconnect();
-  }, [value, items.length]);
+  }, [value, order]);
 
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -78,6 +82,7 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
           id={panelId ? segmentedTabId(panelId, item.id) : undefined}
           aria-selected={index === chosen}
           aria-controls={panelId && index === chosen ? panelId : undefined}
+          aria-busy={item.busy || undefined}
           tabIndex={index === Math.max(chosen, 0) ? 0 : -1}
           title={item.label.length > 24 ? item.label : undefined}
           onClick={() => { if (item.id !== value) onChange(item.id); }}

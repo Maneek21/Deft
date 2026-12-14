@@ -43,7 +43,7 @@ export function IosInstallHint() {
   return (
     <div
       // Placed by the shell's bottom notice column (components/bottom-notices.tsx).
-      className="rounded-xl p-3"
+      className="flex-shrink-0 rounded-xl p-3"
       style={{
         pointerEvents: 'auto',
         background: 'var(--surface-container-highest)',

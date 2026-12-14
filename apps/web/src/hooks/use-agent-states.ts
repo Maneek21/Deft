@@ -4,9 +4,9 @@ import { useMemo } from 'react';
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { agentStatesByUser, type AgentStateFacts, type AgentStateLabel } from '@/lib/agent-state';
+import { agentStatesByUser, type AgentStateFacts, type AgentStates } from '@/lib/agent-state';
 
-const NONE: ReadonlyMap<string, AgentStateLabel> = new Map();
+const NONE: AgentStates = new Map();
 const REFRESH_MS = 60_000;
 
 /**
@@ -15,7 +15,7 @@ const REFRESH_MS = 60_000;
  * (a connected agent is on the screen), and one read serves every caller. If the
  * first read fails, nothing is said rather than something guessed.
  */
-export function useAgentStates(wanted: boolean): ReadonlyMap<string, AgentStateLabel> {
+export function useAgentStates(wanted: boolean): AgentStates {
   const { sessionCacheScope } = useAuth();
   const { data } = useSWR(
     wanted && sessionCacheScope ? ['agent-states', sessionCacheScope] : null,

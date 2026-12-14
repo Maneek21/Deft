@@ -70,7 +70,8 @@ export function HuddleRingToast({
 }) {
   return (
     <div
-      className="fixed left-4 right-4 top-4 z-[70] flex flex-col gap-2 sm:left-auto sm:w-[360px]"
+      // Placed, with the error below, by the bottom notice column (components/bottom-notices.tsx).
+      className="pointer-events-auto flex flex-shrink-0 flex-col gap-2"
       role="region"
       aria-label="Huddle invitations"
       aria-live="polite"
@@ -221,7 +222,7 @@ export function HuddleErrorToast({
   return (
     <div
       key={error.id}
-      className="fixed bottom-4 left-4 right-4 z-[72] rounded-xl p-3 sm:left-auto sm:w-[360px]"
+      className="pointer-events-auto flex-shrink-0 rounded-xl p-3"
       style={{
         background: 'var(--surface-container-highest, #1e1e2e)',
         border: '1px solid var(--status-red, #ef4444)',

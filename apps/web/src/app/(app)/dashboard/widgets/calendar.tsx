@@ -1,10 +1,11 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { CheckCircle2, Circle, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
-import { PRI_COLOR } from '../lib/shared';
+import { PriorityTag } from '../lib/shared';
+import { StatusMark } from '@/components/status-mark';
 import { formatCalendarDayAriaLabel, formatCalendarDayHeading } from '../lib/dashboard-helpers';
 import {
   CalTask, CalEvent, CalNote, DayBucket, toDateKey, buildMonthGrid,
@@ -162,10 +163,9 @@ function CalendarWidget(_props: WidgetProps) {
             {selectedBucket.tasks.map(t => (
               <Link key={t.id} href={`/tasks?task=${t.project_prefix}-${t.number}`}
                 style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, textDecoration: 'none' }}>
-                {t.status === 'done'
-                  ? <CheckCircle2 size={12} style={{ color: 'var(--status-green)' }} />
-                  : <Circle size={12} style={{ color: PRI_COLOR[t.priority] || 'var(--text-tertiary)' }} />}
+                <StatusMark status={t.status} />
                 <span style={{ color: 'var(--text-primary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.title}</span>
+                <PriorityTag priority={t.priority} />
               </Link>
             ))}
             {selectedBucket.notes.map(n => (

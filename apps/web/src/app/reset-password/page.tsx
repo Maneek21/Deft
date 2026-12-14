@@ -129,7 +129,7 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
             <form onSubmit={handleSubmit} className="flex flex-col gap-4">
               {error && (
                 <div className="px-4 py-3 text-[0.8125rem] rounded-lg"
-                  style={{ background: 'rgba(147,0,10,0.3)', color: 'var(--error)' }}>
+                  style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
                   {error}
                 </div>
               )}
