@@ -93,6 +93,8 @@ before(async () => {
 after(async () => {
   if (seeded && client) {
     await client.query('DELETE FROM job_queue WHERE org_id=$1', [orgId]);
+    // The posted message tells the others about itself.
+    for (const table of ['attention_events', 'attention_items', 'notifications']) await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
     await client.query('DELETE FROM messages WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM channel_hooks WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM space_members WHERE space_id=$1', [spaceId]);

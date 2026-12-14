@@ -9,7 +9,6 @@ import { useRouter } from 'next/navigation';
 import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
-import { sanitizeHtml } from '@/lib/sanitize';
 import { htmlToText, stripHtml } from '@/lib/strip-html';
 import { api } from '@/lib/api';
 import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
@@ -27,43 +26,54 @@ import { Toggle, ToggleSummary, ToggleContent } from '@/lib/editor/blocks/toggle
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
 import { TagPicker } from './tag-picker';
 import { LabelPicker } from './label-picker';
-import { TaskReactionBar } from './task-card-unified';
+import { PriorityTag, TaskReactionBar } from './task-card-unified';
+import { TaskFieldMenu } from './task-field-menu';
+import ConfirmDialog from './confirm-dialog';
+import { EmptyState } from './empty-state';
+import { AppMenu } from './overlay-primitives';
+import { RecordKey } from './record-key';
+import { SegmentedTabs, segmentedTabId, type SegmentedTab } from './segmented-tabs';
 import { TaskModuleRecordLinks } from './task-module-record-links';
 import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
 import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
 import { useEditorNames } from './documents/space-docs-tab';
 import { ProtectedDownload } from './protected-file';
 import {
-  X,
-  ChevronDown,
-  ChevronUp,
-  ChevronLeft,
   ArrowLeft,
   Calendar,
-  Tag,
-  User,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
+  CircleAlert,
+  CircleCheck,
+  CircleDot,
+  Copy,
   ExternalLink,
+  Hash,
+  Link2,
+  ListChecks,
   Loader2,
   MoreHorizontal,
-  Plus,
-  Check,
-  Lock,
-  Link2,
-  Search,
-  ListChecks,
-  Hash,
+  OctagonMinus,
   Paperclip,
-  Upload,
-  Trash2,
+  Plus,
   Repeat,
+  Search,
+  Tag,
+  Trash2,
+  Upload,
+  User,
+  X,
 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { createCoalescedRefresh, createSnapshotGuard, progressAfterRead, progressFromEvent, TERMINAL_AGENT_PROGRESS_STATUSES, type TaskAgentProgressEvent } from '@/lib/task-agent-progress';
-import { useProjectResolvedConfig, priorityLabel, priorityFullLabel, type CanonicalPriority } from '@/hooks/use-project-resolved-config';
+import { useProjectResolvedConfig, priorityFullLabel, type CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { dueDateKey, formatDueDate } from '@/lib/due-date';
 import { StatusMark } from '@/components/status-mark';
-import { PRIORITY_VISUALS, priorityVisual } from '@/lib/task-visuals';
+import { taskDue } from '@/lib/task-due';
+import { priorityVisual } from '@/lib/task-visuals';
 
 // Register built-in slash menu commands (idempotent).
 registerBuiltInCommands();
@@ -142,6 +152,9 @@ type Subtask = {
   sort_order: number;
   parent_task_id: string | null;
 };
+
+/** Parts of the panel that are read on their own. */
+type TaskSection = 'attachments' | 'dependencies' | 'references' | 'activity';
 
 type ParentTask = {
   id: string;
@@ -262,12 +275,91 @@ const STATUS_OPTIONS = [
   { value: 'cancelled', label: statusLabel('cancelled') },
 ];
 
-const PRIORITY_OPTIONS = [
-  { value: 'p0', label: 'P0 — Urgent', color: PRIORITY_VISUALS.p0.fg },
-  { value: 'p1', label: 'P1 — High', color: PRIORITY_VISUALS.p1.fg },
-  { value: 'p2', label: 'P2 — Medium', color: PRIORITY_VISUALS.p2.fg },
-  { value: 'p3', label: 'P3 — Low', color: PRIORITY_VISUALS.p3.fg },
-];
+const PRIORITY_OPTIONS = ['p0', 'p1', 'p2', 'p3'];
+
+const TASK_SECTION_PANEL_ID = 'task-section';
+const SECTION_TITLE = 'flex min-w-0 items-center gap-1.5 text-[13px] font-semibold leading-5 text-[var(--on-surface)]';
+const QUIET = 'text-[13px] leading-5 text-[var(--outline)]';
+/** A field's value: plain text until it is pointed at, so the fields read as a list of facts. */
+const FIELD_BUTTON = 'deft-btn deft-btn-ghost -ml-2 justify-start gap-1.5 px-2 text-[13px] font-normal text-[var(--on-surface)]';
+const EDITOR_BOX = 'overflow-hidden rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] focus-within:border-[var(--primary-container)]';
+
+/** The fixed status pairs, for what an agent says about its work. */
+function toneStyle(tone: 'neutral' | 'progress' | 'review' | 'done' | 'blocked'): React.CSSProperties {
+  return { background: `var(--status-${tone}-bg)`, color: `var(--status-${tone}-fg)` };
+}
+
+/**
+ * The open task: the whole screen on a phone. Beside the list where the list keeps 640 px; where it would not, the panel
+ * lies over it. The width asked is the tasks page's own (its root is the container), not the window's.
+ */
+function PanelFrame({ isMobile, children }: { isMobile: boolean; children: React.ReactNode }) {
+  return (
+    <section
+      aria-label="Task"
+      className={isMobile
+        ? 'fixed inset-0 z-50 flex flex-col overflow-hidden bg-[var(--surface-container)]'
+        : 'absolute inset-y-0 right-0 z-30 flex w-[450px] max-w-full flex-shrink-0 flex-col overflow-hidden border-l border-[var(--ghost-border)] bg-[var(--surface-container)] shadow-[var(--shadow-pop)] @min-[1090px]:relative @min-[1090px]:shadow-none'}
+    >
+      {children}
+    </section>
+  );
+}
+
+function FieldLabel({ icon, children }: { icon?: React.ReactNode; children: React.ReactNode }) {
+  return <span className="deft-label flex items-center gap-1.5">{icon}{children}</span>;
+}
+
+function PriorityDot({ priority }: { priority: string }) {
+  return <span aria-hidden="true" className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: priorityVisual(priority).fg }} />;
+}
+
+/** A part of the task that did not load. It is never shown as empty. */
+function SectionProblem({ what, text = `${what} could not load.`, onRetry }: { what?: string; text?: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] bg-[var(--surface-container-low)] px-3 py-2 text-[13px] leading-5 text-[var(--on-surface-variant)]">
+      {text}
+      <button type="button" onClick={onRetry} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>
+    </div>
+  );
+}
+
+function DependencyList({ title, blocking = false, rows, onOpen, onRemove }: {
+  title: string;
+  blocking?: boolean;
+  rows: DependencyTask[];
+  onOpen?: (taskId: string) => void;
+  onRemove: (relationshipId: string) => void;
+}) {
+  if (rows.length === 0) return null;
+  return (
+    <div className="mb-3">
+      <p className={`deft-label mb-1 flex items-center gap-1.5${blocking ? ' text-[var(--status-blocked-fg)]' : ''}`}>
+        {blocking && <OctagonMinus size={12} aria-hidden="true" />}
+        {title}
+      </p>
+      <ul className="-mx-2">
+        {rows.map((dep) => (
+          <li key={dep.relationship_id} className="group/dep flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] px-2 hover:bg-[var(--bg-hover)]">
+            <RecordKey value={`${dep.project_prefix}-${dep.number}`} />
+            <button type="button" onClick={() => onOpen?.(dep.task_id)} title={dep.title} className="min-w-0 flex-1 truncate text-left text-[13px] leading-5 text-[var(--on-surface)]">
+              {dep.title}
+            </button>
+            <StatusMark status={dep.status} size={14} />
+            <button
+              type="button"
+              aria-label={`Remove ${dep.project_prefix}-${dep.number}`}
+              onClick={() => onRemove(dep.relationship_id)}
+              className="deft-icon-button opacity-0 focus-visible:opacity-100 group-focus-within/dep:opacity-100 group-hover/dep:opacity-100 [@media(hover:none)]:opacity-100"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 function formatAgentRuntimeKind(kind?: string | null): string {
   if (!kind) return 'custom MCP';
@@ -332,23 +424,8 @@ function CustomFieldRow({
   onChange: (v: any) => void | Promise<void>;
   members: { id: string; name: string; avatar_url: string | null }[];
 }) {
-  const labelCell = (
-    <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-      {field.label}
-    </span>
-  );
-
-  const inputStyle: React.CSSProperties = {
-    background: 'transparent',
-    border: '1px solid var(--border)',
-    color: 'var(--foreground)',
-    fontFamily: 'var(--font-body)',
-    borderRadius: '6px',
-    padding: '4px 8px',
-    fontSize: '13px',
-    outline: 'none',
-    width: '100%',
-  };
+  const labelCell = <FieldLabel>{field.label}</FieldLabel>;
+  const input = { className: 'deft-input min-h-8 px-2 text-[13px]', 'aria-label': field.label };
 
   let inputCell: React.ReactNode;
 
@@ -359,7 +436,7 @@ function CustomFieldRow({
           defaultValue={value ?? ''}
           onBlur={(e) => onChange(e.target.value || null)}
           rows={3}
-          style={{ ...inputStyle, resize: 'vertical' }}
+          {...input}
           placeholder="—"
         />
       );
@@ -369,7 +446,7 @@ function CustomFieldRow({
         <select
           value={value ?? ''}
           onChange={(e) => onChange(e.target.value || null)}
-          style={inputStyle}
+          {...input}
         >
           <option value="">—</option>
           {(field.options ?? []).map((opt) => (
@@ -386,7 +463,7 @@ function CustomFieldRow({
           type="date"
           value={value ? String(value).slice(0, 10) : ''}
           onChange={(e) => onChange(e.target.value || null)}
-          style={inputStyle}
+          {...input}
         />
       );
       break;
@@ -405,7 +482,7 @@ function CustomFieldRow({
               if (!Number.isNaN(n)) onChange(n);
             }
           }}
-          style={inputStyle}
+          {...input}
           placeholder={field.type === 'currency' ? '0' : '—'}
         />
       );
@@ -416,7 +493,7 @@ function CustomFieldRow({
           type="url"
           defaultValue={value ?? ''}
           onBlur={(e) => onChange(e.target.value || null)}
-          style={inputStyle}
+          {...input}
           placeholder="https://…"
         />
       );
@@ -426,7 +503,7 @@ function CustomFieldRow({
         <select
           value={value ?? ''}
           onChange={(e) => onChange(e.target.value || null)}
-          style={inputStyle}
+          {...input}
         >
           <option value="">Unassigned</option>
           {members.map((m) => (
@@ -444,7 +521,7 @@ function CustomFieldRow({
           type="text"
           defaultValue={value ?? ''}
           onBlur={(e) => onChange(e.target.value || null)}
-          style={inputStyle}
+          {...input}
           placeholder="—"
         />
       );
@@ -530,38 +607,17 @@ function DescriptionDiff({ oldValue, newValue }: { oldValue: string | null; newV
   const dels = diff.filter((d) => d.op === 'del').length;
   return (
     <div className="mt-1">
-      <button
-        onClick={() => setExpanded((v) => !v)}
-        className="text-[11px] font-medium px-1.5 py-0.5 rounded inline-flex items-center gap-1"
-        style={{
-          color: 'var(--muted)',
-          background: 'var(--surface-container-high)',
-          fontFamily: 'var(--font-heading)',
-        }}
-      >
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} className="deft-chip">
         {expanded ? 'Hide diff' : 'Show diff'}
-        <span style={{ color: 'var(--success)' }}>+{adds}</span>
-        <span style={{ color: 'var(--danger)' }}>-{dels}</span>
+        <span className="text-[var(--status-done-fg)]">+{adds}</span>
+        <span className="text-[var(--status-blocked-fg)]">-{dels}</span>
       </button>
       {expanded && (
-        <pre
-          className="mt-1 rounded-md p-2 overflow-x-auto text-[11px] leading-relaxed"
-          style={{
-            background: 'var(--surface-container-low)',
-            border: '1px solid var(--border)',
-            fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, monospace)',
-            whiteSpace: 'pre-wrap',
-          }}
-        >
+        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap rounded-[var(--radius-md)] bg-[var(--surface-container-low)] p-2 font-mono text-[12px] leading-[18px] text-[var(--on-surface-variant)]">
           {diff.map((d, idx) => {
             const marker = d.op === 'add' ? '+' : d.op === 'del' ? '-' : ' ';
-            const color = d.op === 'add' ? 'var(--success)' : d.op === 'del' ? 'var(--danger)' : 'var(--foreground-secondary)';
-            const bg =
-              d.op === 'add' ? 'rgba(34, 197, 94, 0.08)'
-              : d.op === 'del' ? 'rgba(220, 38, 38, 0.08)'
-              : 'transparent';
             return (
-              <div key={idx} style={{ color, background: bg, padding: '0 4px' }}>
+              <div key={idx} className="px-1" style={d.op === 'add' ? toneStyle('done') : d.op === 'del' ? toneStyle('blocked') : undefined}>
                 {marker} {d.text}
               </div>
             );
@@ -608,15 +664,7 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
   }, [value, editor]);
 
   return (
-    <div
-      className="rounded-md min-h-[100px] text-[13px]"
-      style={{
-        border: '1px solid var(--border)',
-        color: 'var(--foreground)',
-        fontFamily: 'var(--font-body)',
-        lineHeight: '1.6',
-      }}
-    >
+    <div className={`${EDITOR_BOX} min-h-[100px] text-[14px] text-[var(--on-surface)]`}>
       <EditorContent editor={editor} />
     </div>
   );
@@ -660,10 +708,6 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const activeTab: TabKey = shownTaskTab(requestedTab, linkedDocsEnabled);
   const linkedDocs = useLinkedDocuments(linkedDocsEnabled ? sessionCacheScope : null, 'task', taskId);
   const linkedDocNames = useEditorNames(linkedDocsEnabled ? sessionCacheScope : null);
-  const activeTabRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [activeTab, loading]);
   const handleTabChange = useCallback((tab: TabKey) => {
     setActiveTab(tab);
     if (typeof window !== 'undefined') {
@@ -709,17 +753,17 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     ],
     editorProps: { attributes: { class: 'deft-editor', 'aria-label': 'Add a comment', 'aria-multiline': 'true' } },
   });
-  const [openDropdown, setOpenDropdown] = useState<string | null>(null);
   const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null }[]>([]);
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
   /** An agent is drawn as a square: told by its id, as tasks and comments carry no kind. */
-  const senderOf = (userId: string | null | undefined) => {
+  const senderOf = (userId: string | null | undefined): { isDefty: boolean; kind?: string } => {
     const isDefty = Boolean(org?.defty_user_id) && userId === org?.defty_user_id;
     return { isDefty, kind: isDefty || agentEmployees.some((employee) => employee.user_id === userId) ? 'agent' : undefined };
   };
   const [agentHandoffBusy, setAgentHandoffBusy] = useState(false);
   const [agentHandoffMessage, setAgentHandoffMessage] = useState<string | null>(null);
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
+  const detailMenuRef = useRef<HTMLButtonElement>(null);
   const [isMobile, setIsMobile] = useState(false);
   const [metadataExpanded, setMetadataExpanded] = useState(false);
   useEffect(() => {
@@ -777,6 +821,10 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   }>({ status: 'idle' });
   const pendingUploadRef = useRef<File | null>(null);
   const uploadXhrRef = useRef<XMLHttpRequest | null>(null);
+
+  /** A part that failed to load says so; it is never shown as empty. */
+  const [sections, setSections] = useState<Record<TaskSection, 'loading' | 'ready' | 'error'>>({ attachments: 'loading', dependencies: 'loading', references: 'loading', activity: 'loading' });
+  const [largeFile, setLargeFile] = useState<File | null>(null);
 
   // References state (backlinks)
   const [references, setReferences] = useState<TaskReference[]>([]);
@@ -891,9 +939,38 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     setLoading(false);
   }, [taskId, rememberSavedDescription]);
 
+  // The task whose read has ended, well or not: with no task to show by then, the panel says so and offers Retry.
+  const [settledTaskId, setSettledTaskId] = useState<string | null>(null);
+  const openTask = useCallback(async () => {
+    await loadTask().catch(() => { if (activeTaskId.current === taskId) setLoading(false); });
+    if (activeTaskId.current === taskId) setSettledTaskId(taskId);
+  }, [loadTask, taskId]);
+
   useEffect(() => {
-    loadTask();
-  }, [loadTask]);
+    void openTask();
+  }, [openTask]);
+
+  // Another task: nothing of the last one stays in the parts that load on their own.
+  useEffect(() => {
+    setAttachments([]);
+    setDependencies({ blocks: [], blocked_by: [], relates_to: [] });
+    setReferences([]);
+    setActivity([]);
+  }, [taskId]);
+
+  const readSection = useCallback(async (section: TaskSection, apply: (data: any) => void) => {
+    const settle = (state: 'ready' | 'error') => setSections((current) => ({ ...current, [section]: state }));
+    setSections((current) => ({ ...current, [section]: 'loading' }));
+    try {
+      const res = await api.get(`/api/tasks/${taskId}/${section}`);
+      const data = res.ok ? await res.json() : null;
+      if (activeTaskId.current !== taskId) return;
+      if (res.ok) apply(data);
+      settle(res.ok ? 'ready' : 'error');
+    } catch {
+      if (activeTaskId.current === taskId) settle('error');
+    }
+  }, [taskId]);
 
   // Step text comes from the task read, which only readers of the task get;
   // progress events carry state only. A burst of events refreshes it once at a time.
@@ -980,30 +1057,21 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   }, [loadTaskTags]);
 
   // Load attachments
+  const loadAttachments = useCallback(() => readSection('attachments', setAttachments), [readSection]);
+
   useEffect(() => {
-    api.get(`/api/tasks/${taskId}/attachments`).then(async (res) => {
-      if (res.ok) setAttachments(await res.json());
-    }).catch(() => {});
-  }, [taskId]);
+    void loadAttachments();
+  }, [loadAttachments]);
 
   // Load dependencies
-  const loadDependencies = useCallback(async () => {
-    const res = await api.get(`/api/tasks/${taskId}/dependencies`);
-    if (res.ok) setDependencies(await res.json());
-  }, [taskId]);
+  const loadDependencies = useCallback(() => readSection('dependencies', setDependencies), [readSection]);
 
   useEffect(() => {
     loadDependencies();
   }, [loadDependencies]);
 
   // Load references (backlinks)
-  const loadReferences = useCallback(async () => {
-    const res = await api.get(`/api/tasks/${taskId}/references`);
-    if (res.ok) {
-      const data = await res.json();
-      setReferences(data.references || []);
-    }
-  }, [taskId]);
+  const loadReferences = useCallback(() => readSection('references', (data) => setReferences(data.references || [])), [readSection]);
 
   useEffect(() => {
     loadReferences();
@@ -1046,10 +1114,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     }
   }, [activeTab, comments]);
 
-  const loadActivity = useCallback(async () => {
-    const res = await api.get(`/api/tasks/${taskId}/activity`);
-    if (res.ok) setActivity(await res.json());
-  }, [taskId]);
+  const loadActivity = useCallback(() => readSection('activity', setActivity), [readSection]);
 
   // Subtask handlers
   const handleAddSubtask = async () => {
@@ -1181,7 +1246,6 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   };
 
   const handleFieldUpdate = async (field: string, value: string | null) => {
-    setOpenDropdown(null);
     if (!task) return;
     const res = await api.patch(`/api/tasks/${taskId}`, { [field]: value });
     if (res.ok) {
@@ -1313,11 +1377,8 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
 
   const startUpload = useCallback((file: File) => {
     if (file.size > LARGE_FILE_BYTES) {
-      const mb = (file.size / (1024 * 1024)).toFixed(1);
-      const ok = typeof window !== 'undefined'
-        ? window.confirm(`"${file.name}" is ${mb}MB — larger than 10MB. Upload anyway?`)
-        : true;
-      if (!ok) return;
+      setLargeFile(file);
+      return;
     }
     performUpload(file);
   }, [performUpload, LARGE_FILE_BYTES]);
@@ -1334,26 +1395,36 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     };
   }, []);
 
-  if (loading || !task) {
+  // Nothing to show for this task: still on its way, or the read failed.
+  if (loading || !task || task.id !== taskId) {
+    const failed = settledTaskId === taskId && !loading;
     return (
-      <div
-        className={isMobile
-          ? "fixed inset-0 z-50 flex items-center justify-center"
-          : "w-[450px] flex-shrink-0 flex items-center justify-center"
-        }
-        style={{ borderLeft: isMobile ? 'none' : '1px solid var(--border)', background: 'var(--card-bg)' }}
-      >
-        <Loader2 size={20} className="animate-spin" style={{ color: 'var(--muted)' }} />
-      </div>
+      <PanelFrame isMobile={isMobile}>
+        <div className="flex h-[52px] flex-shrink-0 items-center justify-end border-b border-[var(--ghost-border)] px-4">
+          <button type="button" onClick={onClose} aria-label="Close task" className="deft-icon-button"><X size={16} aria-hidden="true" /></button>
+        </div>
+        {failed ? (
+          <div role="alert" className="min-h-0 flex-1">
+            <EmptyState
+              icon={<CircleAlert size={20} aria-hidden="true" />}
+              title="This task could not load"
+              description="It may have been deleted, or you may not have access to it. Check your connection and try again."
+              action={{ label: 'Retry', onClick: () => void openTask() }}
+            />
+          </div>
+        ) : (
+          <div role="status" aria-label="Loading the task" className="flex flex-1 items-center justify-center text-[var(--outline)]">
+            <Loader2 size={20} className="animate-spin" aria-hidden="true" />
+          </div>
+        )}
+      </PanelFrame>
     );
   }
 
-  const priorityInfo = PRIORITY_OPTIONS.find((p) => p.value === task.priority);
   const hidePrefixIds = resolvedConfig?.hide_prefix_ids ?? false;
   const taskPrefix = branchNameKey(task.project_prefix, projectPrefix);
-  const priorityDisplay = priorityInfo
-    ? { ...priorityInfo, label: priorityFullLabel(task.priority as CanonicalPriority, resolvedConfig?.priority_vocab) }
-    : undefined;
+  const priorityText = PRIORITY_OPTIONS.includes(task.priority) ? priorityFullLabel(task.priority as CanonicalPriority, resolvedConfig?.priority_vocab) : task.priority;
+  const due = taskDue(task.due_date, task.status);
   const resolvedStatusOptions =
     resolvedConfig && resolvedConfig.statuses && resolvedConfig.statuses.length > 0
       ? [...resolvedConfig.statuses]
@@ -1367,127 +1438,89 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const assignedAgent = task.assignee_id
     ? agentEmployees.find((employee) => employee.user_id === task.assignee_id)
     : null;
+  const people = members.filter((m) => !agentEmployees.some((e) => e.user_id === m.id));
+  const dependencyCount = dependencies.blocks.length + dependencies.blocked_by.length + dependencies.relates_to.length;
+  const tabs = ([
+    { id: 'description', label: 'Description' },
+    { id: 'subtasks', label: task.parent_task_id ? 'Parent' : 'Subtasks', count: task.parent_task_id ? undefined : subtasks.length },
+    { id: 'dependencies', label: 'Dependencies', count: sections.dependencies === 'error' ? undefined : dependencyCount },
+    { id: 'comments', label: 'Comments', count: comments.length },
+    { id: 'activity', label: 'Activity' },
+    { id: 'attachments', label: 'Attachments', count: sections.attachments === 'error' ? undefined : attachments.length },
+    ...(linkedDocsEnabled ? [{ id: 'docs' as const, label: 'Linked docs', count: linkedDocs.hasMore ? undefined : linkedDocs.docs.length }] : []),
+    { id: 'references', label: 'References', count: visibleReferenceCount },
+  ] satisfies SegmentedTab<TabKey>[]);
 
   return (
     <>
       <AILoadingListener />
-      {/* Click-away for dropdowns */}
-      {openDropdown && (
-        <div className="fixed inset-0 z-10" onClick={() => setOpenDropdown(null)} />
-      )}
-
-      <div
-        className={isMobile
-          ? "fixed inset-0 z-50 flex flex-col overflow-hidden"
-          : "w-[450px] flex-shrink-0 flex flex-col h-full overflow-hidden"
-        }
-        style={{
-          borderLeft: isMobile ? 'none' : '1px solid var(--border)',
-          background: 'var(--card-bg)',
-        }}
-      >
+      <PanelFrame isMobile={isMobile}>
         {/* Header */}
-        <div
-          className="flex items-center justify-between px-5 h-[52px] flex-shrink-0"
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
-          <div className="flex items-center gap-2">
+        <div className="flex h-[52px] flex-shrink-0 items-center justify-between gap-2 border-b border-[var(--ghost-border)] pl-5 pr-4">
+          <div className="flex min-w-0 items-center gap-2">
             {isMobile && (
-              <button
-                onClick={onClose}
-                aria-label="Back to tasks"
-                className="p-1 rounded-md mr-1"
-                style={{ color: 'var(--muted)' }}
-              >
-                <ArrowLeft size={18} strokeWidth={1.5} />
+              <button type="button" onClick={onClose} aria-label="Back to tasks" className="deft-icon-button -ml-2">
+                <ArrowLeft size={18} aria-hidden="true" />
               </button>
             )}
             {!hidePrefixIds && (
-              <span
-                className="text-[12px] font-semibold"
-                style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-              >
-                {taskPrefix}-{task.number}
-              </span>
+              <RecordKey value={`${taskPrefix}-${task.number}`} />
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-shrink-0 items-center gap-1">
             {taskPrefix && (
               <CopyBranchNameButton prefix={taskPrefix} number={task.number} title={task.title} />
             )}
             {task.source_message_id && (
               <button
+                type="button"
                 onClick={() => {
                   if (sourceMessageHref) router.push(sourceMessageHref);
                 }}
-                className="p-1.5 rounded-md"
-                style={{ color: 'var(--muted)' }}
+                className="deft-icon-button"
+                aria-label="View capture source"
                 title="View capture source"
                 disabled={!sourceMessageHref}
               >
-                <ExternalLink size={14} />
+                <ExternalLink size={16} aria-hidden="true" />
               </button>
             )}
-            <div className="relative">
-              <button
-                onClick={() => setDetailMenuOpen(!detailMenuOpen)}
-                aria-label="Task options"
-                aria-expanded={detailMenuOpen}
-                className="p-1.5 rounded-md"
-                style={{ color: 'var(--muted)', transition: 'color 150ms' }}
-                onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--foreground)')}
-                onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--muted)')}
-              >
-                <MoreHorizontal size={16} />
-              </button>
-              {detailMenuOpen && (
-                <>
-                  <div className="fixed inset-0 z-10" onClick={() => setDetailMenuOpen(false)} />
-                  <div className="absolute right-0 top-full mt-1 w-36 rounded-lg py-1 z-20"
-                    style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-md)' }}>
-                    <button className="w-full text-left px-3 py-1.5 text-[12px]"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                      onClick={() => { setDetailMenuOpen(false); onDuplicate?.(taskId); }}>Duplicate</button>
-                    <button className="w-full text-left px-3 py-1.5 text-[12px]"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                      onClick={() => {
-                        setDetailMenuOpen(false);
-                        const url = `${window.location.origin}/tasks?task=${taskPrefix}-${task.number}`;
-                        navigator.clipboard.writeText(url);
-                      }}>Copy link</button>
-                    <button className="w-full text-left px-3 py-1.5 text-[12px]"
-                      style={{ color: 'var(--danger)', fontFamily: 'var(--font-body)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                      onClick={() => { setDetailMenuOpen(false); onDelete?.(taskId); }}>Delete</button>
-                  </div>
-                </>
-              )}
-            </div>
-            <button
-              onClick={onClose}
-              aria-label="Close task"
-              className="p-1.5 rounded-md"
-              style={{ color: 'var(--muted)', transition: 'color 150ms' }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--foreground)')}
-              onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--muted)')}
-            >
-              <X size={16} />
+            <button ref={detailMenuRef} type="button" onClick={() => setDetailMenuOpen((open) => !open)} aria-label="Task options" aria-haspopup="menu" aria-expanded={detailMenuOpen} className="deft-icon-button">
+              <MoreHorizontal size={16} aria-hidden="true" />
+            </button>
+            <AppMenu
+              open={detailMenuOpen}
+              onClose={() => setDetailMenuOpen(false)}
+              anchorRef={detailMenuRef}
+              width={176}
+              ariaLabel="Task options"
+              items={[
+                { label: 'Duplicate', icon: <Copy size={14} aria-hidden="true" />, onSelect: () => onDuplicate?.(taskId) },
+                {
+                  label: 'Copy link',
+                  icon: <Link2 size={14} aria-hidden="true" />,
+                  onSelect: () => {
+                    const url = `${window.location.origin}/tasks?task=${taskPrefix}-${task.number}`;
+                    navigator.clipboard.writeText(url);
+                  },
+                },
+                { label: 'Delete', icon: <Trash2 size={14} aria-hidden="true" />, danger: true, separatorBefore: true, onSelect: () => onDelete?.(taskId) },
+              ]}
+            />
+            <button type="button" onClick={onClose} aria-label="Close task" className="deft-icon-button">
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto">
           {/* Title */}
-          <div className="px-5 pt-5 pb-3">
+          <div className="px-5 pb-3 pt-4">
             {editingTitle ? (
               <input
                 ref={titleRef}
                 value={titleValue}
+                aria-label="Task title"
                 onChange={(e) => handleTitleChange(e.target.value)}
                 onBlur={() => setEditingTitle(false)}
                 onKeyDown={(e) => {
@@ -1498,253 +1531,120 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                   }
                   if (e.key === 'Enter') setEditingTitle(false);
                 }}
-                className="w-full text-[18px] font-semibold bg-transparent outline-none"
-                style={{
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-heading)',
-                  letterSpacing: '-0.01em',
-                }}
+                className="-mx-2 w-[calc(100%+1rem)] rounded-[var(--radius-sm)] bg-transparent px-2 text-[18px] font-semibold leading-6 text-[var(--on-surface)]"
                 autoFocus
               />
             ) : (
               <h2
+                tabIndex={0}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); setEditingTitle(true); } }}
                 onClick={() => {
                   setEditingTitle(true);
                   setTimeout(() => titleRef.current?.focus(), 0);
                 }}
-                className="text-[18px] font-semibold cursor-text"
-                style={{
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-heading)',
-                  letterSpacing: '-0.01em',
-                }}
+                className="cursor-text rounded-[var(--radius-sm)] text-[18px] font-semibold leading-6 text-[var(--on-surface)] [overflow-wrap:anywhere]"
               >
                 {task.title}
               </h2>
             )}
             {/* Task 6.3 — reaction bar sits under the title so it stays
                 visible regardless of which tab is active. */}
-            <div className="mt-2">
-              <TaskReactionBar taskId={taskId} />
-            </div>
+            <TaskReactionBar taskId={taskId} />
           </div>
 
           {/* Fields grid */}
-          <div className="px-5 pb-4 grid grid-cols-[100px_1fr] gap-y-2.5 items-center">
-            {/* Status */}
-            <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-              Status
-            </span>
-            <div className="relative">
-              <button
-                onClick={() => setOpenDropdown(openDropdown === 'status' ? null : 'status')}
-                className="flex items-center gap-2 px-2 py-1 rounded-md text-[13px]"
-                style={{
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-body)',
-                  transition: 'background 150ms',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-              >
-                <StatusMark status={task.status} decorative />
-                {currentStatusOption?.label ?? statusLabel(task.status)}
-                <ChevronDown size={12} style={{ color: 'var(--muted)' }} />
-              </button>
-              {openDropdown === 'status' && (
-                <div
-                  className="absolute top-full left-0 mt-1 w-44 rounded-lg py-1 z-20"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                >
-                  {selectableStatusOptions.map((opt) => (
-                    <button
-                      key={opt.value}
-                      onClick={() => handleFieldUpdate('status', opt.value)}
-                      className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[13px]"
-                      style={{
-                        color: task.status === opt.value ? 'var(--accent)' : 'var(--foreground)',
-                        fontFamily: 'var(--font-body)',
-                      }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <StatusMark status={opt.value} decorative />
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+          <div className="grid grid-cols-[104px_minmax(0,1fr)] items-center gap-y-1.5 px-5 pb-4">
+            <FieldLabel>Status</FieldLabel>
+            <TaskFieldMenu
+              label="Status"
+              className={FIELD_BUTTON}
+              value={{
+                text: currentStatusOption?.label ?? statusLabel(task.status),
+                show: <><StatusMark status={task.status} size={14} decorative /><span className="min-w-0 truncate">{currentStatusOption?.label ?? statusLabel(task.status)}</span></>,
+              }}
+              items={selectableStatusOptions.map((opt) => ({
+                label: opt.label,
+                icon: <StatusMark status={opt.value} size={14} decorative />,
+                checked: task.status === opt.value,
+                onSelect: () => void handleFieldUpdate('status', opt.value),
+              }))}
+            />
 
-            {/* Priority */}
-            <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-              Priority
-            </span>
-            <div className="relative">
-              <button
-                onClick={() => setOpenDropdown(openDropdown === 'priority' ? null : 'priority')}
-                className="flex items-center gap-2 px-2 py-1 rounded-md text-[13px]"
-                style={{
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-body)',
-                  transition: 'background 150ms',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-              >
-                <div className="w-2 h-2 rounded-full" style={{ background: priorityInfo?.color }} />
-                {priorityDisplay?.label}
-                <ChevronDown size={12} style={{ color: 'var(--muted)' }} />
-              </button>
-              {openDropdown === 'priority' && (
-                <div
-                  className="absolute top-full left-0 mt-1 w-48 rounded-lg py-1 z-20"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                >
-                  {PRIORITY_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      onClick={() => handleFieldUpdate('priority', opt.value)}
-                      className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[13px]"
-                      style={{
-                        color: task.priority === opt.value ? 'var(--accent)' : 'var(--foreground)',
-                        fontFamily: 'var(--font-body)',
-                      }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <div className="w-2 h-2 rounded-full" style={{ background: opt.color }} />
-                      {priorityFullLabel(opt.value as CanonicalPriority, resolvedConfig?.priority_vocab)}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <FieldLabel>Priority</FieldLabel>
+            <TaskFieldMenu
+              label="Priority"
+              className={FIELD_BUTTON}
+              value={{ text: priorityText, show: <><PriorityDot priority={task.priority} /><span className="min-w-0 truncate">{priorityText}</span></> }}
+              items={PRIORITY_OPTIONS.map((opt) => ({
+                label: priorityFullLabel(opt as CanonicalPriority, resolvedConfig?.priority_vocab),
+                icon: <PriorityDot priority={opt} />,
+                checked: task.priority === opt,
+                onSelect: () => void handleFieldUpdate('priority', opt),
+              }))}
+            />
 
             {/* Assignee (primary) */}
-            <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-              <User size={12} className="inline mr-1" />
-              Assignee
-            </span>
-            <div className="relative">
-              <button
-                onClick={() => setOpenDropdown(openDropdown === 'assignee' ? null : 'assignee')}
-                className="flex items-center gap-2 px-2 py-1 rounded-md text-[13px]"
-                style={{
-                  color: task.assignee_name ? 'var(--foreground)' : 'var(--muted)',
-                  fontFamily: 'var(--font-body)',
-                  transition: 'background 150ms',
+            <FieldLabel icon={<User size={13} aria-hidden="true" />}>Assignee</FieldLabel>
+            <div className="min-w-0">
+              <TaskFieldMenu
+                label="Assignee"
+                width={240}
+                className={`${FIELD_BUTTON} ${task.assignee_name ? '' : 'text-[var(--outline)]'}`}
+                value={{
+                  text: 'Unassigned',
+                  show: task.assignee_name
+                    ? <><PersonAvatar {...senderOf(task.assignee_id)} name={task.assignee_name} avatarUrl={task.assignee_avatar} size={20} /><span className="min-w-0 truncate">{task.assignee_name}</span></>
+                    : undefined,
                 }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-              >
-                {task.assignee_name ? (
-                  <>
-                    <PersonAvatar {...senderOf(task.assignee_id)} name={task.assignee_name} avatarUrl={task.assignee_avatar} size={20} fontSize={10} />
-                    {task.assignee_name}
-                  </>
-                ) : (
-                  'Unassigned'
-                )}
-                <ChevronDown size={12} style={{ color: 'var(--muted)' }} />
-              </button>
+                items={[
+                  { label: 'Unassigned', checked: !task.assignee_id, onSelect: () => void handleFieldUpdate('assignee_id', null) },
+                  ...people.map((m) => ({
+                    label: m.name,
+                    icon: <PersonAvatar {...senderOf(m.id)} name={m.name} avatarUrl={m.avatar_url} size={20} />,
+                    checked: task.assignee_id === m.id,
+                    onSelect: () => void handleFieldUpdate('assignee_id', m.id),
+                  })),
+                  ...agentEmployees.map((emp, index) => ({
+                    label: emp.name,
+                    icon: <PersonAvatar name={emp.name} avatarUrl={emp.avatar_url} kind="agent" size={20} />,
+                    after: <AIBadge />,
+                    heading: index === 0 ? 'AI Agents' : undefined,
+                    checked: task.assignee_id === emp.user_id,
+                    onSelect: () => void handleFieldUpdate('assignee_id', emp.user_id),
+                  })),
+                ]}
+              />
               {/* Phase 0.3 — summarize primary + additional assignees */}
               {(task.additional_assignees?.length ?? 0) > 0 && (
-                <div
-                  className="text-[11px] mt-1 px-2"
-                  style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}
-                >
+                <p className="mt-0.5 text-[12px] leading-4 text-[var(--outline)]">
                   Primary: {task.assignee_name || 'Unassigned'}
                   {' • '}
                   Additional:{' '}
                   {task.additional_assignees!
                     .map((a) => a.user_name || 'Unknown')
                     .join(', ')}
-                </div>
-              )}
-              {openDropdown === 'assignee' && (
-                <div
-                  className="absolute top-full left-0 mt-1 w-52 rounded-lg py-1 z-20"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                >
-                  <button
-                    onClick={() => handleFieldUpdate('assignee_id', null)}
-                    className="w-full text-left px-3 py-1.5 text-[13px]"
-                    style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                  >
-                    Unassigned
-                  </button>
-                  {members
-                    .filter((m) => !agentEmployees.some((e) => e.user_id === m.id))
-                    .map((m) => (
-                    <button
-                      key={m.id}
-                      onClick={() => handleFieldUpdate('assignee_id', m.id)}
-                      className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[13px]"
-                      style={{
-                        color: task.assignee_id === m.id ? 'var(--accent)' : 'var(--foreground)',
-                        fontFamily: 'var(--font-body)',
-                      }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <PersonAvatar {...senderOf(m.id)} name={m.name} avatarUrl={m.avatar_url} size={20} fontSize={10} />
-                      {m.name}
-                    </button>
-                  ))}
-                  {agentEmployees.length > 0 && (
-                    <>
-                      <div className="my-1" style={{ borderTop: '1px solid var(--border)' }} />
-                      <div className="px-3 py-1 text-[11px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-                        AI Agents
-                      </div>
-                      {agentEmployees.map((emp) => (
-                        <button
-                          key={emp.user_id}
-                          onClick={() => handleFieldUpdate('assignee_id', emp.user_id)}
-                          className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[13px]"
-                          style={{
-                            color: task.assignee_id === emp.user_id ? 'var(--accent)' : 'var(--foreground)',
-                            fontFamily: 'var(--font-body)',
-                          }}
-                          onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                          onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                        >
-                          <PersonAvatar name={emp.name} avatarUrl={emp.avatar_url} kind="agent" size={20} fontSize={10} />
-                          {emp.name}
-                          <AIBadge />
-                        </button>
-                      ))}
-                    </>
-                  )}
-                </div>
+                </p>
               )}
             </div>
 
             {/* Due Date */}
-            <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-              <Calendar size={12} className="inline mr-1" />
-              Due date
-            </span>
-            <div className="flex items-center gap-1 relative">
+            <FieldLabel icon={<Calendar size={13} aria-hidden="true" />}>Due date</FieldLabel>
+            <div className="relative flex min-w-0 items-center gap-1">
               <button
                 type="button"
-                aria-label={task.due_date ? `Due date: ${formatDueDate(task.due_date)}` : 'Set due date'}
-                className="text-[13px] px-2 py-1 cursor-pointer rounded-md"
-                style={{
-                  color: task.due_date ? 'var(--foreground)' : 'var(--muted)',
-                  fontFamily: 'var(--font-body)',
-                }}
+                aria-label={task.due_date ? `Due date: ${formatDueDate(task.due_date)}${due?.badge ? ` · ${due.badge}` : ''}` : 'Set due date'}
+                className={`${FIELD_BUTTON} deft-num`}
+                style={{ color: due ? (due.badge ? due.color : undefined) : 'var(--outline)' }}
                 onClick={() => {
                   dueDateInputRef.current?.showPicker?.();
                   dueDateInputRef.current?.click();
                 }}
               >
+                {due?.overdue && <OctagonMinus size={13} aria-hidden="true" className="flex-shrink-0" />}
                 {task.due_date
                   ? formatDueDate(task.due_date)
                   : 'Set due date'}
+                {due?.badge && <span className="font-medium">· {due.badge}</span>}
               </button>
               <input
                 ref={dueDateInputRef}
@@ -1753,16 +1653,11 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 onChange={(e) => handleFieldUpdate('due_date', e.target.value || null)}
                 className="w-0 h-0 opacity-0 absolute"
                 tabIndex={-1}
+                aria-hidden="true"
               />
               {task.due_date && (
-                <button
-                  type="button"
-                  aria-label="Clear due date"
-                  className="px-1 py-1 rounded-md text-[13px]"
-                  style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}
-                  onClick={() => handleFieldUpdate('due_date', null)}
-                >
-                  ×
+                <button type="button" aria-label="Clear due date" className="deft-icon-button" onClick={() => handleFieldUpdate('due_date', null)}>
+                  <X size={14} aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -1771,42 +1666,26 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             {(!isMobile || metadataExpanded) && (
               <>
                 {/* Estimation */}
-                <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-                  Size
-                </span>
-                <div className="flex gap-1 flex-wrap">
-                  {['XS', 'S', 'M', 'L', 'XL'].map(size => (
-                    <button key={size} onClick={() => handleFieldUpdate('estimation', size.toLowerCase())}
-                      className="px-2 py-0.5 rounded text-[10px] font-medium transition-colors"
-                      style={{
-                        background: task.estimation === size.toLowerCase() ? 'var(--accent-fill)' : 'var(--surface-container-low)',
-                        color: task.estimation === size.toLowerCase() ? 'white' : 'var(--muted)',
-                        fontFamily: 'var(--font-heading)',
-                      }}>
+                <FieldLabel>Size</FieldLabel>
+                <div role="group" aria-label="Size" className="flex min-h-8 flex-wrap items-center gap-1">
+                  {['XS', 'S', 'M', 'L', 'XL'].map((size) => (
+                    <button key={size} type="button" aria-pressed={task.estimation === size.toLowerCase()} onClick={() => handleFieldUpdate('estimation', size.toLowerCase())} className="deft-chip min-w-8 justify-center px-2">
                       {size}
                     </button>
                   ))}
                   {task.estimation && (
-                    <button onClick={() => handleFieldUpdate('estimation', null)}
-                      className="px-1 py-0.5 rounded text-[10px]"
-                      style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                      ×
+                    <button type="button" aria-label="Clear size" onClick={() => handleFieldUpdate('estimation', null)} className="deft-icon-button">
+                      <X size={14} aria-hidden="true" />
                     </button>
                   )}
                 </div>
 
                 {/* Start Date */}
-                <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-                  <Calendar size={12} className="inline mr-1" />
-                  Start date
-                </span>
-                <div className="flex items-center gap-1 relative">
-                  <span
-                    className="text-[13px] px-2 py-1 cursor-pointer rounded-md"
-                    style={{
-                      color: task.start_date ? 'var(--foreground)' : 'var(--muted)',
-                      fontFamily: 'var(--font-body)',
-                    }}
+                <FieldLabel icon={<Calendar size={13} aria-hidden="true" />}>Start date</FieldLabel>
+                <div className="relative flex min-w-0 items-center gap-1">
+                  <button
+                    type="button"
+                    className={`${FIELD_BUTTON} deft-num ${task.start_date ? '' : 'text-[var(--outline)]'}`}
                     onClick={() => {
                       startDateInputRef.current?.showPicker?.();
                       startDateInputRef.current?.click();
@@ -1815,7 +1694,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     {task.start_date
                       ? new Date(task.start_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
                       : 'Set start date'}
-                  </span>
+                  </button>
                   <input
                     ref={startDateInputRef}
                     type="date"
@@ -1823,6 +1702,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     onChange={(e) => handleFieldUpdate('start_date', e.target.value || null)}
                     className="w-0 h-0 opacity-0 absolute"
                     tabIndex={-1}
+                    aria-hidden="true"
                   />
                 </div>
 
@@ -1830,19 +1710,12 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     PATCH; the completion spawner on the API reads this to
                     generate the next occurrence when status transitions to
                     done/cancelled. */}
-                <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-                  <Repeat size={12} className="inline mr-1" />
-                  Repeats
-                </span>
+                <FieldLabel icon={<Repeat size={13} aria-hidden="true" />}>Repeats</FieldLabel>
                 <select
+                  aria-label="Repeats"
                   value={task.recurrence ?? ''}
                   onChange={(e) => handleFieldUpdate('recurrence', e.target.value || null)}
-                  className="text-[13px] px-2 py-1 rounded-md bg-transparent"
-                  style={{
-                    color: task.recurrence ? 'var(--foreground)' : 'var(--muted)',
-                    fontFamily: 'var(--font-body)',
-                    border: '1px solid var(--border)',
-                  }}
+                  className="deft-input min-h-8 w-fit px-2 text-[13px]"
                 >
                   <option value="">None</option>
                   <option value="daily">Daily</option>
@@ -1852,19 +1725,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 </select>
 
                 {/* Created date */}
-                <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-                  <Calendar size={12} className="inline mr-1" />
-                  Created
-                </span>
-                <span className="text-[13px]" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}>
+                <FieldLabel icon={<Calendar size={13} aria-hidden="true" />}>Created</FieldLabel>
+                <span className="deft-num flex min-h-8 items-center text-[13px] text-[var(--on-surface)]">
                   {new Date(task.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
                 </span>
 
                 {/* Labels */}
-                <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-                  <Tag size={12} className="inline mr-1" />
-                  Labels
-                </span>
+                <FieldLabel icon={<Tag size={13} aria-hidden="true" />}>Labels</FieldLabel>
                 <LabelPicker
                   taskId={taskId}
                   appliedLabels={task.labels}
@@ -1901,10 +1768,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 })}
 
                 {/* Tags */}
-                <span className="text-[12px] font-medium" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-                  <Hash size={12} className="inline mr-1" />
-                  Tags
-                </span>
+                <FieldLabel icon={<Hash size={13} aria-hidden="true" />}>Tags</FieldLabel>
                 <TagPicker
                   entityType="task"
                   entityId={taskId}
@@ -1916,69 +1780,44 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
           </div>
 
           {assignedAgent && (
-            <div
-              className="mx-5 mb-3 rounded-md p-3"
-              style={{
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                fontFamily: 'var(--font-body)',
-              }}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[12px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
-                    Agent handoff
-                  </div>
-                  <div className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-[11px]" style={{ color: 'var(--muted)' }}>
-                    <span>{formatAgentRuntimeKind(assignedAgent.runtime_kind)}</span>
-                    <span>/</span>
-                    <span>{assignedAgent.wake_mode || 'manual'}</span>
-                    <span>/</span>
-                    <span>{assignedAgent.certification_status || 'uncertified'}</span>
-                    <span>/</span>
-                    <span>{assignedAgent.pending_action_count ?? 0} pending</span>
-                  </div>
-                  <div className="mt-1 text-[11px]" style={{ color: assignedAgent.unhealthy ? 'var(--danger)' : 'var(--muted)' }}>
-                    {assignedAgent.unhealthy
-                      ? `Unhealthy: ${assignedAgent.unhealthy_reason || 'runtime needs attention'}`
-                      : `Last MCP contact: ${formatRuntimeContact(assignedAgent.last_mcp_call_at || assignedAgent.last_heartbeat_at)}`}
-                  </div>
-                  {agentHandoffMessage && (
-                    <div className="mt-2 text-[11px]" style={{ color: agentHandoffMessage.startsWith('Queued') ? 'var(--success)' : 'var(--danger)' }}>
-                      {agentHandoffMessage}
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleAgentHandoff}
-                  disabled={agentHandoffBusy || assignedAgent.unhealthy}
-                  className="px-2.5 py-1.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 flex-shrink-0 disabled:opacity-60"
-                  style={{
-                    background: 'var(--accent-fill)',
-                    color: 'white',
-                    fontFamily: 'var(--font-heading)',
-                  }}
-                >
-                  {agentHandoffBusy && <Loader2 size={11} className="animate-spin" />}
-                  Check now
-                </button>
+            <div className="mx-5 mb-3 flex items-start justify-between gap-3 rounded-[var(--radius-lg)] bg-[var(--surface-container-low)] p-3">
+              <div className="min-w-0">
+                <p className="text-[13px] font-semibold leading-5 text-[var(--on-surface)]">Agent handoff</p>
+                <p className="mt-0.5 text-[12px] leading-4 text-[var(--on-surface-variant)]">
+                  {[
+                    formatAgentRuntimeKind(assignedAgent.runtime_kind),
+                    assignedAgent.wake_mode || 'manual',
+                    assignedAgent.certification_status || 'uncertified',
+                    `${assignedAgent.pending_action_count ?? 0} pending`,
+                  ].join(' · ')}
+                </p>
+                <p className="mt-0.5 text-[12px] leading-4" style={{ color: assignedAgent.unhealthy ? 'var(--danger)' : 'var(--on-surface-variant)' }}>
+                  {assignedAgent.unhealthy
+                    ? `Unhealthy: ${assignedAgent.unhealthy_reason || 'runtime needs attention'}`
+                    : `Last MCP contact: ${formatRuntimeContact(assignedAgent.last_mcp_call_at || assignedAgent.last_heartbeat_at)}`}
+                </p>
+                {agentHandoffMessage && (
+                  <p role="status" className="mt-1.5 text-[12px] leading-4" style={{ color: agentHandoffMessage.startsWith('Queued') ? 'var(--status-done-fg)' : 'var(--danger)' }}>
+                    {agentHandoffMessage}
+                  </p>
+                )}
               </div>
+              <button type="button" onClick={handleAgentHandoff} disabled={agentHandoffBusy || assignedAgent.unhealthy} aria-busy={agentHandoffBusy} className="deft-btn deft-btn-secondary deft-btn-sm flex-shrink-0">
+                Check now
+              </button>
             </div>
           )}
 
           {/* Mobile expand/collapse toggle */}
           {isMobile && (
-            <button
-              onClick={() => setMetadataExpanded(!metadataExpanded)}
-              className="w-full text-center py-1.5 text-[11px] font-medium"
-              style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-            >
-              {metadataExpanded
-                ? <><ChevronUp size={11} className="inline" /> Less details</>
-                : <><ChevronDown size={11} className="inline" /> More details</>
-              }
-            </button>
+            <div className="px-5 pb-2">
+              <button type="button" aria-expanded={metadataExpanded} onClick={() => setMetadataExpanded(!metadataExpanded)} className="deft-btn deft-btn-ghost w-full">
+                {metadataExpanded
+                  ? <><ChevronUp size={14} aria-hidden="true" /> Less details</>
+                  : <><ChevronDown size={14} aria-hidden="true" /> More details</>
+                }
+              </button>
+            </div>
           )}
 
           {/* Task 3.10 — live agent progress strip */}
@@ -1993,23 +1832,12 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             const isDone = agentProgress.status === 'completed';
             const isQueued = ['queued', 'pending', 'delivered', 'acknowledged'].includes(agentProgress.status);
             const needsHuman = agentProgress.status === 'needs_human' || agentProgress.status === 'blocked' || agentProgress.status === 'approval_pending';
-            const bg = isFailed ? '#fef2f2' : isDone ? '#f0fdf4' : needsHuman ? '#fffbeb' : isQueued ? 'var(--surface)' : 'var(--muted-bg, #f3f4f6)';
-            const fg = isFailed ? '#991b1b' : isDone ? '#166534' : needsHuman ? '#92400e' : 'var(--foreground)';
-            const border = isFailed ? '#fecaca' : isDone ? '#bbf7d0' : needsHuman ? '#fde68a' : 'var(--border)';
+            const tone = isFailed ? 'blocked' : isDone ? 'done' : needsHuman ? 'review' : isQueued ? 'neutral' : 'progress';
+            const Mark = isFailed ? CircleAlert : isDone ? CircleCheck : needsHuman ? CircleAlert : CircleDot;
             return (
-              <div
-                className="mx-5 mb-3 px-3 py-2 rounded-md text-[12px] flex items-center gap-2"
-                style={{
-                  background: bg,
-                  color: fg,
-                  border: `1px solid ${border}`,
-                  fontFamily: 'var(--font-body)',
-                }}
-              >
-                <span aria-hidden className="inline-block">
-                  {isFailed ? '!' : isDone ? '✓' : '•'}
-                </span>
-                <span className="flex-1 truncate">
+              <div className="mx-5 mb-3 flex items-start gap-2 rounded-[var(--radius-md)] px-3 py-2 text-[13px] leading-5" style={toneStyle(tone)}>
+                <Mark size={14} aria-hidden="true" className="mt-[3px] flex-shrink-0" />
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                   {isFailed ? (
                     <>
                       <strong>{agentLabel}</strong> hit an error:{' '}
@@ -2034,7 +1862,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     </>
                   )}
                   {agentProgress.details_hidden && (
-                    <span className="ml-1" style={{ color: 'var(--muted)' }} data-testid="agent-progress-hidden">
+                    <span className="ml-1" data-testid="agent-progress-hidden">
                       {HIDDEN_DETAILS_TEXT}
                     </span>
                   )}
@@ -2063,37 +1891,29 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               effects?.module_mutations.count ? `${effects.module_mutations.count} app record change${effects.module_mutations.count === 1 ? '' : 's'}` : null,
               effects?.action_receipts.count ? `${effects.action_receipts.count} signed receipt${effects.action_receipts.count === 1 ? '' : 's'}` : null,
             ].filter((value): value is string => Boolean(value));
+            const tone = failed ? 'blocked' : needsHuman ? 'review' : 'done';
+            const Mark = failed || needsHuman ? CircleAlert : CircleCheck;
             return (
-              <section
-                className="mx-5 mb-3 rounded-lg px-3 py-3"
-                style={{
-                  background: failed ? '#fef2f2' : needsHuman ? '#fffbeb' : '#f0fdf4',
-                  border: `1px solid ${failed ? '#fecaca' : needsHuman ? '#fde68a' : '#bbf7d0'}`,
-                }}
-                aria-label="Agent work outcome"
-              >
+              <section className="mx-5 mb-3 rounded-[var(--radius-lg)] bg-[var(--surface-container-low)] p-3" aria-label="Agent work outcome">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-[12px] font-semibold" style={{ color: failed ? '#991b1b' : needsHuman ? '#92400e' : '#166534' }}>
+                    <p className="flex w-fit items-center gap-1.5 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[13px] font-semibold leading-5" style={toneStyle(tone)}>
+                      <Mark size={14} aria-hidden="true" className="flex-shrink-0" />
                       {title}
                     </p>
-                    <p className="mt-0.5 text-[11px]" style={{ color: 'var(--foreground-secondary)' }}>
+                    <p className="mt-1 text-[13px] leading-5 text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
                       {employeeName}{agentOutcome.summary ? ` · ${agentOutcome.summary}` : ''}
                     </p>
                   </div>
                   {agentOutcome.outcome_at && (
-                    <time className="shrink-0 text-[10px]" style={{ color: 'var(--muted)' }}>
+                    <time className="flex-shrink-0 text-[12px] leading-5 text-[var(--outline)]">
                       {new Date(agentOutcome.outcome_at).toLocaleString()}
                     </time>
                   )}
                 </div>
                 {evidence.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Durable work evidence">
-                    {evidence.map((label) => (
-                      <span key={label} className="rounded-full px-2 py-0.5 text-[10px]" style={{ background: 'var(--surface)', color: 'var(--foreground-secondary)', border: '1px solid var(--border)' }}>
-                        {label}
-                      </span>
-                    ))}
+                    {evidence.map((label) => <span key={label} className="deft-chip">{label}</span>)}
                   </div>
                 )}
                 {effects?.module_mutations.artifacts && effects.module_mutations.artifacts.length > 0 && (
@@ -2102,74 +1922,34 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       <a
                         key={artifact.receipt_id}
                         href={`/modules/${encodeURIComponent(artifact.module_slug)}/${encodeURIComponent(artifact.collection_key)}/${encodeURIComponent(artifact.record_id)}`}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium"
-                        style={{ color: 'var(--primary)' }}
+                        className="inline-flex w-fit items-center gap-1.5 text-[13px] font-medium leading-5 text-[var(--primary)] hover:underline"
                       >
-                        <ExternalLink size={11} />
+                        <ExternalLink size={13} aria-hidden="true" />
                         Open {artifact.module_slug} {artifact.operation} artifact
                       </a>
                     ))}
                   </div>
                 )}
-                <div className="mt-2 border-t pt-2 text-[10px]" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
+                <p className="mt-2 border-t border-[var(--ghost-border)] pt-2 text-[12px] leading-4 text-[var(--outline)]">
                   Runtime transport: {agentOutcome.runtime_error ? `degraded · ${agentOutcome.runtime_error}` : agentOutcome.runtime_state.replaceAll('_', ' ')}
-                </div>
+                </p>
               </section>
             );
           })()}
 
           {/* Task 6.1 — tab navigation strip */}
-          <div
-            className="flex px-3 overflow-x-auto"
-            style={{ borderTop: '1px solid var(--border)', borderBottom: '1px solid var(--border)' }}
-          >
-            {([
-              { key: 'description', label: 'Description' },
-              { key: 'subtasks', label: task.parent_task_id ? 'Parent' : 'Subtasks', badge: task.parent_task_id ? undefined : subtasks.length || undefined },
-              { key: 'dependencies', label: 'Dependencies', badge: dependencies.blocks.length + dependencies.blocked_by.length + dependencies.relates_to.length || undefined },
-              { key: 'comments', label: 'Comments', badge: comments.length || undefined },
-              { key: 'activity', label: 'Activity' },
-              { key: 'attachments', label: 'Attachments', badge: attachments.length || undefined },
-              ...(linkedDocsEnabled ? [{ key: 'docs' as const, label: 'Linked docs', badge: linkedDocs.hasMore ? undefined : linkedDocs.docs.length || undefined }] : []),
-              { key: 'references', label: 'References', badge: visibleReferenceCount || undefined },
-            ] as { key: TabKey; label: string; badge?: number }[]).map((t) => (
-              <button
-                key={t.key}
-                ref={activeTab === t.key ? activeTabRef : undefined}
-                aria-pressed={activeTab === t.key}
-                onClick={() => handleTabChange(t.key)}
-                className="flex items-center gap-1.5 px-3 py-2.5 text-[12px] font-medium whitespace-nowrap"
-                style={{
-                  color: activeTab === t.key ? 'var(--accent)' : 'var(--muted)',
-                  borderBottom: activeTab === t.key ? '2px solid var(--accent)' : '2px solid transparent',
-                  fontFamily: 'var(--font-heading)',
-                  transition: 'color 150ms',
-                }}
-              >
-                {t.label}
-                {typeof t.badge === 'number' && t.badge > 0 && (
-                  <span
-                    className="text-[10px] font-medium px-1.5 py-0.5 rounded-full"
-                    style={{ background: 'var(--surface-container-high)', color: 'var(--muted)' }}
-                  >
-                    {t.badge}
-                  </span>
-                )}
-              </button>
-            ))}
+          <div className="border-t border-[var(--ghost-border)] px-4 pt-3">
+            <SegmentedTabs label="Task sections" items={tabs} value={activeTab} onChange={handleTabChange} panelId={TASK_SECTION_PANEL_ID} />
           </div>
 
+          <div id={TASK_SECTION_PANEL_ID} role="tabpanel" aria-labelledby={segmentedTabId(TASK_SECTION_PANEL_ID, activeTab)} className="px-5 pb-6 pt-4">
+          {saveNotice && <p role="status" className="mb-3 text-[12px] leading-4 text-[var(--on-surface-variant)]">{saveNotice}</p>}
+
           {/* Description tab */}
-          {saveNotice && <p role="status" className="px-5 py-2 text-xs">{saveNotice}</p>}
           {activeTab === 'description' && (
-          <div className="px-5 pb-4" style={{ paddingTop: '16px' }}>
-            <h3
-              className="text-[12px] font-semibold mb-2 uppercase tracking-wide"
-              style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-            >
-              Description
-            </h3>
-            {appSourceHref && <p className="mb-3 text-sm"><a href={appSourceHref} className="font-medium hover:underline">Open original source (requires access)</a></p>}
+          <div>
+            <h3 className={`mb-2 ${SECTION_TITLE}`}>Description</h3>
+            {appSourceHref && <p className="mb-3 text-[13px] leading-5"><a href={appSourceHref} className="font-medium text-[var(--primary)] hover:underline">Open original source (requires access)</a></p>}
             <DescriptionEditor
               key={taskId}
               value={descValue}
@@ -2189,57 +1969,34 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               }}
             />
             {mentionsEnabled && (
-              <p className="mt-2 text-xs text-[var(--foreground-secondary)]">
+              <p className="mt-2 text-[12px] leading-4 text-[var(--on-surface-variant)]">
                 To notify someone, type @ and choose them from the list. A typed name alone won’t notify them.
               </p>
             )}
-            {['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice) && <button onClick={() => void flushDescription()}>Save description</button>}
+            {['Description not yet saved', 'Description not saved. Try again before leaving.'].includes(saveNotice) && <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm mt-2" onClick={() => void flushDescription()}>Save description</button>}
             {/* Fix 4: quick comment entry point always visible on description tab */}
-            <div
-              className="mt-4 pt-3"
-              style={{ borderTop: '1px solid var(--border)' }}
-            >
-              <button
-                onClick={() => handleTabChange('comments')}
-                className="w-full text-left px-3 py-2 rounded-lg text-[13px]"
-                style={{
-                  background: 'var(--surface-container-low)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--muted)',
-                  fontFamily: 'var(--font-body)',
-                }}
-              >
-                Add a comment...{comments.length > 0 ? ` (${comments.length})` : ''}
-              </button>
-            </div>
+            <button type="button" onClick={() => handleTabChange('comments')} className="deft-input mt-4 text-left text-[var(--outline)]">
+              Add a comment...{comments.length > 0 ? ` (${comments.length})` : ''}
+            </button>
           </div>
           )}
 
           {/* Linked docs tab */}
           {activeTab === 'docs' && linkedDocsEnabled && (
-            <div className="px-5 pb-4" style={{ paddingTop: '16px' }}>
-              <LinkedDocuments sessionScope={sessionCacheScope} kind="task" id={taskId} state={linkedDocs} names={linkedDocNames} />
-            </div>
+            <LinkedDocuments sessionScope={sessionCacheScope} kind="task" id={taskId} state={linkedDocs} names={linkedDocNames} />
           )}
 
           {/* Attachments tab */}
           {activeTab === 'attachments' && (
-          <div className="px-5 pb-4" style={{ paddingTop: '16px' }}>
-            <div className="flex items-center justify-between mb-2">
-              <h3 className="text-[12px] font-semibold uppercase tracking-wide flex items-center gap-1.5"
-                style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-                <Paperclip size={13} />
+          <div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className={SECTION_TITLE}>
+                <Paperclip size={14} aria-hidden="true" />
                 Attachments
-                {attachments.length > 0 && (
-                  <span className="text-[11px] font-normal ml-1" style={{ color: 'var(--muted)' }}>
-                    {attachments.length}
-                  </span>
-                )}
+                {sections.attachments !== 'error' && attachments.length > 0 && <span className="deft-count">{attachments.length}</span>}
               </h3>
-              <button onClick={() => attachFileRef.current?.click()}
-                className="text-[11px] font-medium flex items-center gap-1 px-1.5 py-0.5 rounded"
-                style={{ color: 'var(--accent)', fontFamily: 'var(--font-heading)' }}>
-                <Upload size={11} /> Add file
+              <button type="button" onClick={() => attachFileRef.current?.click()} className="deft-btn deft-btn-ghost deft-btn-sm">
+                <Upload size={14} aria-hidden="true" /> Add file
               </button>
               <input ref={attachFileRef} type="file" className="hidden" onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -2250,195 +2007,142 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             </div>
             {/* Task 6.5 — upload progress / error strip */}
             {uploadState.status === 'uploading' && (
-              <div className="mb-2 px-2 py-1.5 rounded-md" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)' }}>
-                <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}>
-                  <Loader2 size={11} className="animate-spin" style={{ color: 'var(--accent)' }} />
-                  <span className="flex-1 truncate">{uploadState.filename}</span>
-                  <span style={{ color: 'var(--muted)' }}>{uploadState.progress ?? 0}%</span>
+              <div role="status" className="mb-2 rounded-[var(--radius-md)] bg-[var(--surface-container-low)] px-3 py-2">
+                <div className="flex items-center gap-2 text-[13px] leading-5 text-[var(--on-surface)]">
+                  <Loader2 size={14} className="flex-shrink-0 animate-spin text-[var(--primary)]" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{uploadState.filename}</span>
+                  <span className="deft-num text-[12px] text-[var(--outline)]">{uploadState.progress ?? 0}%</span>
                 </div>
-                <div className="h-1 mt-1 rounded-full overflow-hidden" style={{ background: 'var(--border)' }}>
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${uploadState.progress ?? 0}%`,
-                      background: 'var(--accent)',
-                      transition: 'width 150ms',
-                    }}
-                  />
+                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-[var(--surface-container-highest)]">
+                  <div className="h-full rounded-full bg-[var(--primary-container)] transition-[width]" style={{ width: `${uploadState.progress ?? 0}%` }} />
                 </div>
               </div>
             )}
             {uploadState.status === 'error' && (
-              <div
-                className="mb-2 px-2 py-1.5 rounded-md flex items-center gap-2 text-[11px]"
-                style={{
-                  background: 'rgba(220, 38, 38, 0.08)',
-                  border: '1px solid rgba(220, 38, 38, 0.3)',
-                  color: 'var(--danger)',
-                  fontFamily: 'var(--font-body)',
-                }}
-              >
-                <span className="flex-1 truncate">
+              <div role="alert" className="mb-2 flex items-center gap-2 rounded-[var(--radius-md)] px-3 py-1.5 text-[13px] leading-5" style={toneStyle('blocked')}>
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                   {uploadState.filename ? `"${uploadState.filename}" — ` : ''}
                   {uploadState.error || 'Upload failed'}
                 </span>
-                <button
-                  onClick={retryUpload}
-                  className="px-2 py-0.5 rounded font-medium"
-                  style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
-                >
-                  Retry
-                </button>
-                <button
-                  onClick={() => { pendingUploadRef.current = null; setUploadState({ status: 'idle' }); }}
-                  className="p-0.5 rounded"
-                  style={{ color: 'var(--muted)' }}
-                  title="Dismiss"
-                >
-                  <X size={11} />
+                <button type="button" onClick={retryUpload} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>
+                <button type="button" onClick={() => { pendingUploadRef.current = null; setUploadState({ status: 'idle' }); }} className="deft-icon-button" aria-label="Dismiss" title="Dismiss">
+                  <X size={14} aria-hidden="true" />
                 </button>
               </div>
             )}
-            {attachments.length > 0 ? (
-              <div className="space-y-1.5">
+            {sections.attachments === 'error' ? (
+              <SectionProblem what="Attachments" onRetry={() => void loadAttachments()} />
+            ) : attachments.length > 0 ? (
+              <ul className="-mx-2">
                 {attachments.map((file) => (
-                  <div key={file.id} className="flex items-center gap-2 px-2 py-1.5 rounded-md"
-                    style={{ background: 'var(--surface-container-highest)' }}>
-                    <Paperclip size={12} style={{ color: 'var(--muted)' }} />
+                  <li key={file.id} className="flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] px-2 hover:bg-[var(--bg-hover)]">
+                    <Paperclip size={14} aria-hidden="true" className="flex-shrink-0 text-[var(--outline)]" />
                     <ProtectedDownload file={{ id: file.id, name: file.filename }}
-                      className="text-[12px] flex-1 truncate hover:underline"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}>
+                      className="min-w-0 flex-1 truncate text-left text-[13px] leading-5 text-[var(--on-surface)] hover:underline">
                       {file.filename}
                     </ProtectedDownload>
-                    <span className="text-[10px] flex-shrink-0" style={{ color: 'var(--muted)' }}>
+                    <span className="deft-num flex-shrink-0 text-[12px] text-[var(--outline)]">
                       {file.size_bytes < 1024 ? `${file.size_bytes} B` : file.size_bytes < 1048576 ? `${(file.size_bytes / 1024).toFixed(1)} KB` : `${(file.size_bytes / 1048576).toFixed(1)} MB`}
                     </span>
-                    <button onClick={async () => {
+                    <button type="button" aria-label={`Remove ${file.filename}`} onClick={async () => {
                       await api.delete(`/api/files/${file.id}`);
                       setAttachments(prev => prev.filter(f => f.id !== file.id));
-                    }} className="p-0.5 rounded hover:opacity-70" style={{ color: 'var(--muted)' }}>
-                      <Trash2 size={11} />
+                    }} className="deft-icon-button">
+                      <Trash2 size={14} aria-hidden="true" />
                     </button>
-                  </div>
+                  </li>
                 ))}
-              </div>
+              </ul>
             ) : (
-              <p className="text-[11px]" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                No attachments yet
-              </p>
+              <p className={QUIET}>{sections.attachments === 'loading' ? 'Loading attachments...' : 'No attachments yet'}</p>
             )}
           </div>
           )}
 
           {/* Subtasks tab (only for non-subtasks) */}
           {activeTab === 'subtasks' && !task.parent_task_id && (
-            <div className="px-5 pb-4" style={{ paddingTop: '16px' }}>
-              <div className="flex items-center justify-between mb-2">
-                <h3
-                  className="text-[12px] font-semibold uppercase tracking-wide flex items-center gap-1.5"
-                  style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-                >
-                  <ListChecks size={13} />
+            <div>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h3 className={SECTION_TITLE}>
+                  <ListChecks size={14} aria-hidden="true" />
                   Subtasks
                   {subtasks.length > 0 && (
-                    <span className="text-[11px] font-normal ml-1" style={{ color: 'var(--muted)' }}>
+                    <span className="deft-num text-[12px] font-normal text-[var(--outline)]">
                       {subtasks.filter((s) => s.status === 'done').length}/{subtasks.length}
                     </span>
                   )}
                 </h3>
-                <button
-                  onClick={() => setAddingSubtask(true)}
-                  className="text-[11px] font-medium flex items-center gap-1 px-1.5 py-0.5 rounded"
-                  style={{
-                    color: 'var(--accent)',
-                    fontFamily: 'var(--font-heading)',
-                    transition: 'background 150ms',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                >
-                  <Plus size={12} />
+                <button type="button" onClick={() => setAddingSubtask(true)} className="deft-btn deft-btn-ghost deft-btn-sm">
+                  <Plus size={14} aria-hidden="true" />
                   Add
                 </button>
               </div>
 
               {/* Subtask progress bar */}
               {subtasks.length > 0 && (
-                <div className="mb-2">
-                  <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--border)' }}>
-                    <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${(subtasks.filter((s) => s.status === 'done').length / subtasks.length) * 100}%`,
-                        background: subtasks.every((s) => s.status === 'done') ? 'var(--success)' : 'var(--accent)',
-                        transition: 'width 200ms',
-                      }}
-                    />
-                  </div>
+                <div className="mb-2 h-1 overflow-hidden rounded-full bg-[var(--surface-container-highest)]">
+                  <div
+                    className="h-full rounded-full transition-[width]"
+                    style={{
+                      width: `${(subtasks.filter((s) => s.status === 'done').length / subtasks.length) * 100}%`,
+                      background: subtasks.every((s) => s.status === 'done') ? 'var(--status-done-fg)' : 'var(--primary-container)',
+                    }}
+                  />
                 </div>
               )}
 
               {/* Subtask list */}
-              <div className="flex flex-col gap-0.5">
+              <div className="-mx-2 flex flex-col">
                 {subtasks.map((subtask) => (
-                  <div
-                    key={subtask.id}
-                    className="flex items-center gap-2 px-2 py-1.5 rounded-md group/subtask"
-                    style={{ transition: 'background 100ms' }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                  >
+                  <div key={subtask.id} className="flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] px-2 hover:bg-[var(--bg-hover)]">
                     {/* Checkbox */}
                     <button
+                      type="button"
                       onClick={() => handleToggleSubtaskStatus(subtask)}
                       aria-label={subtask.status === 'done' ? `Reopen ${subtask.title}` : `Complete ${subtask.title}`}
                       title="Use the status menu to follow the task workflow"
                       disabled={!!subtaskSaving || !(resolvedConfig?.allowed_transitions?.[subtask.status] ?? []).includes(subtask.status === 'done' ? 'in_progress' : 'done')}
-                      className="w-4 h-4 rounded flex items-center justify-center flex-shrink-0"
-                      style={{
-                        border: subtask.status === 'done' ? 'none' : '1.5px solid var(--border)',
-                        background: subtask.status === 'done' ? 'var(--success)' : 'transparent',
-                        transition: 'all 150ms',
-                      }}
+                      className="deft-control -mx-1 flex h-7 w-7 flex-shrink-0 items-center justify-center"
                     >
-                      {subtask.status === 'done' && <Check size={10} strokeWidth={3} style={{ color: 'white' }} />}
+                      <span
+                        aria-hidden="true"
+                        className="flex h-[18px] w-[18px] items-center justify-center rounded-[var(--radius-sm)] border-[1.5px]"
+                        style={subtask.status === 'done'
+                          ? { borderColor: 'var(--primary-container)', background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }
+                          : { borderColor: 'var(--input-border)' }}
+                      >
+                        {subtask.status === 'done' && <Check size={12} strokeWidth={3} />}
+                      </span>
                     </button>
 
                     {/* Title - clickable to navigate */}
                     <button
+                      type="button"
                       onClick={() => onTaskNavigate?.(subtask.id)}
-                      className="flex-1 text-left text-[13px] truncate"
-                      style={{
-                        color: subtask.status === 'done' ? 'var(--muted)' : 'var(--foreground)',
-                        fontFamily: 'var(--font-body)',
-                        textDecoration: subtask.status === 'done' ? 'line-through' : 'none',
-                      }}
+                      title={subtask.title}
+                      className={`min-w-0 flex-1 truncate text-left text-[13px] leading-5 ${subtask.status === 'done' ? 'text-[var(--outline)] line-through' : 'text-[var(--on-surface)]'}`}
                     >
                       {subtask.title}
                     </button>
 
-                    {/* Priority */}
-                    <span
-                      className="flex-shrink-0 text-[11px] font-semibold"
-                      style={{ color: priorityVisual(subtask.priority).fg }}
-                    >
-                      {priorityVisual(subtask.priority).label}
-                    </span>
+                    <PriorityTag priority={subtask.priority} />
 
-                    {/* Assignee avatar */}
-                    <select aria-label={`Status of ${subtask.title}`} value={subtask.status} disabled={!!subtaskSaving}
+                    <span className="relative flex-shrink-0">
+                    <StatusMark status={subtask.status} size={12} decorative className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" />
+                    <select aria-label={`Status of ${subtask.title}`} value={subtask.status} disabled={!!subtaskSaving} className="deft-input min-h-7 w-[122px] pl-6 pr-1 text-[12px]"
                       onChange={(event) => void handleToggleSubtaskStatus(subtask, event.target.value)}>
                       {[subtask.status, ...(resolvedConfig?.allowed_transitions?.[subtask.status] ?? [])].map((status) =>
                         <option key={status} value={status}>{statusLabel(status)}</option>)}
                     </select>
+                    </span>
                     {subtask.assignee_name && (
                       <PersonAvatar
                         {...senderOf(subtask.assignee_id)}
                         name={subtask.assignee_name}
                         avatarUrl={subtask.assignee_avatar}
-                        size={16}
-                        fontSize={8}
+                        size={20}
                         title={subtask.assignee_name}
+                        ariaLabel={`Assigned to ${subtask.assignee_name}`}
                       />
                     )}
                   </div>
@@ -2447,8 +2151,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
 
               {/* Inline add subtask */}
               {addingSubtask && (
-                <div className="flex items-center gap-2 mt-1 px-2">
-                  <div className="w-4 h-4 rounded flex-shrink-0" style={{ border: '1.5px solid var(--border)' }} />
+                <div className="mt-1 flex items-center gap-2">
                   <input
                     autoFocus
                     value={newSubtaskTitle}
@@ -2469,253 +2172,74 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                         setNewSubtaskTitle('');
                       }
                     }}
+                    aria-label="Subtask title"
                     placeholder="Subtask title..."
-                    className="flex-1 text-[13px] bg-transparent outline-none"
-                    style={{
-                      color: 'var(--foreground)',
-                      fontFamily: 'var(--font-body)',
-                    }}
+                    className="deft-input min-h-8 flex-1 text-[13px]"
                     disabled={creatingSubtask}
                   />
                   {creatingSubtask ? (
-                    <Loader2 size={12} className="animate-spin" style={{ color: 'var(--muted)' }} />
+                    <Loader2 size={14} className="animate-spin text-[var(--outline)]" aria-label="Adding the subtask" />
                   ) : newSubtaskTitle.trim() ? (
                     <button
+                      type="button"
                       onClick={(e) => { e.preventDefault(); handleAddSubtask(); }}
-                      className="flex-shrink-0 p-1 rounded"
-                      style={{ color: 'var(--accent)' }}
+                      className="deft-icon-button"
+                      aria-label="Add subtask"
                       title="Add subtask"
                     >
-                      <Plus size={14} />
+                      <Plus size={16} aria-hidden="true" />
                     </button>
                   ) : null}
                 </div>
               )}
 
-              {subtasks.length === 0 && !addingSubtask && (
-                <p className="text-[12px] px-2" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                  No subtasks yet
-                </p>
-              )}
+              {subtasks.length === 0 && !addingSubtask && <p className={QUIET}>No subtasks yet</p>}
             </div>
           )}
 
           {/* Parent task breadcrumb (if this is a subtask) — lives on the
               "subtasks" tab, where we relabel the tab to "Parent". */}
           {activeTab === 'subtasks' && parentTask && (
-            <div className="px-5 pb-3" style={{ paddingTop: '12px' }}>
-              <button
-                onClick={() => onTaskNavigate?.(parentTask.id)}
-                className="flex items-center gap-1.5 text-[12px] font-medium px-2 py-1 rounded-md"
-                style={{
-                  color: 'var(--accent)',
-                  fontFamily: 'var(--font-heading)',
-                  transition: 'background 150ms',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-              >
-                <ChevronLeft size={14} />
-                Back to {parentTask.project_prefix}-{parentTask.number}: {parentTask.title}
-              </button>
-            </div>
+            <button type="button" onClick={() => onTaskNavigate?.(parentTask.id)} className="deft-btn deft-btn-ghost -ml-3 h-auto max-w-full justify-start py-1.5 text-left">
+              <ChevronLeft size={14} aria-hidden="true" className="flex-shrink-0" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">Back to {parentTask.project_prefix}-{parentTask.number}: {parentTask.title}</span>
+            </button>
           )}
 
           {/* Dependencies tab */}
           {activeTab === 'dependencies' && (
-          <div className="px-5 pb-4" style={{ paddingTop: '16px' }}>
-            <div className="flex items-center justify-between mb-2">
-              <h3
-                className="text-[12px] font-semibold uppercase tracking-wide flex items-center gap-1.5"
-                style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-              >
-                <Link2 size={13} />
+          <div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className={SECTION_TITLE}>
+                <Link2 size={14} aria-hidden="true" />
                 Dependencies
               </h3>
-              <button
-                onClick={() => setAddingDependency(true)}
-                className="text-[11px] font-medium flex items-center gap-1 px-1.5 py-0.5 rounded"
-                style={{
-                  color: 'var(--accent)',
-                  fontFamily: 'var(--font-heading)',
-                  transition: 'background 150ms',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-              >
-                <Plus size={12} />
+              <button type="button" onClick={() => setAddingDependency(true)} className="deft-btn deft-btn-ghost deft-btn-sm">
+                <Plus size={14} aria-hidden="true" />
                 Add
               </button>
             </div>
 
-            {/* Blocked by list */}
-            {dependencies.blocked_by.length > 0 && (
-              <div className="mb-2">
-                <span
-                  className="text-[10px] font-semibold uppercase tracking-wider mb-1 block"
-                  style={{ color: 'var(--danger)', fontFamily: 'var(--font-heading)' }}
-                >
-                  Blocked by
-                </span>
-                <div className="flex flex-col gap-0.5">
-                  {dependencies.blocked_by.map((dep) => (
-                    <div
-                      key={dep.relationship_id}
-                      className="flex items-center gap-2 px-2 py-1.5 rounded-md group/dep"
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <Lock size={11} style={{ color: 'var(--danger)' }} className="flex-shrink-0" />
-                      <span
-                        className="text-[11px] font-medium px-1.5 py-0.5 rounded"
-                        style={{
-                          background: 'var(--surface)',
-                          color: 'var(--muted)',
-                          fontFamily: 'var(--font-heading)',
-                        }}
-                      >
-                        {dep.project_prefix}-{dep.number}
-                      </span>
-                      <button
-                        onClick={() => onTaskNavigate?.(dep.task_id)}
-                        className="flex-1 text-left text-[12px] truncate"
-                        style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      >
-                        {dep.title}
-                      </button>
-                      <StatusMark status={dep.status} />
-                      <button
-                        onClick={() => handleRemoveDependency(dep.relationship_id)}
-                        className="opacity-0 group-hover/dep:opacity-100 p-0.5 rounded"
-                        style={{ color: 'var(--muted)', transition: 'opacity 150ms' }}
-                      >
-                        <X size={10} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Blocks list */}
-            {dependencies.blocks.length > 0 && (
-              <div className="mb-2">
-                <span
-                  className="text-[10px] font-semibold uppercase tracking-wider mb-1 block"
-                  style={{ color: 'var(--accent)', fontFamily: 'var(--font-heading)' }}
-                >
-                  Blocks
-                </span>
-                <div className="flex flex-col gap-0.5">
-                  {dependencies.blocks.map((dep) => (
-                    <div
-                      key={dep.relationship_id}
-                      className="flex items-center gap-2 px-2 py-1.5 rounded-md group/dep"
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <span
-                        className="text-[11px] font-medium px-1.5 py-0.5 rounded"
-                        style={{
-                          background: 'var(--surface)',
-                          color: 'var(--muted)',
-                          fontFamily: 'var(--font-heading)',
-                        }}
-                      >
-                        {dep.project_prefix}-{dep.number}
-                      </span>
-                      <button
-                        onClick={() => onTaskNavigate?.(dep.task_id)}
-                        className="flex-1 text-left text-[12px] truncate"
-                        style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      >
-                        {dep.title}
-                      </button>
-                      <StatusMark status={dep.status} />
-                      <button
-                        onClick={() => handleRemoveDependency(dep.relationship_id)}
-                        className="opacity-0 group-hover/dep:opacity-100 p-0.5 rounded"
-                        style={{ color: 'var(--muted)', transition: 'opacity 150ms' }}
-                      >
-                        <X size={10} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Relates to list */}
-            {dependencies.relates_to.length > 0 && (
-              <div className="mb-2">
-                <span
-                  className="text-[10px] font-semibold uppercase tracking-wider mb-1 block"
-                  style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-heading)' }}
-                >
-                  Related
-                </span>
-                <div className="flex flex-col gap-0.5">
-                  {dependencies.relates_to.map((dep) => (
-                    <div
-                      key={dep.relationship_id}
-                      className="flex items-center gap-2 px-2 py-1.5 rounded-md group/dep"
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <span
-                        className="text-[11px] font-medium px-1.5 py-0.5 rounded"
-                        style={{
-                          background: 'var(--surface)',
-                          color: 'var(--muted)',
-                          fontFamily: 'var(--font-heading)',
-                        }}
-                      >
-                        {dep.project_prefix}-{dep.number}
-                      </span>
-                      <button
-                        onClick={() => onTaskNavigate?.(dep.task_id)}
-                        className="flex-1 text-left text-[12px] truncate"
-                        style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      >
-                        {dep.title}
-                      </button>
-                      <StatusMark status={dep.status} />
-                      <button
-                        onClick={() => handleRemoveDependency(dep.relationship_id)}
-                        className="opacity-0 group-hover/dep:opacity-100 p-0.5 rounded"
-                        style={{ color: 'var(--muted)', transition: 'opacity 150ms' }}
-                      >
-                        <X size={10} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {dependencies.blocks.length === 0 && dependencies.blocked_by.length === 0 && dependencies.relates_to.length === 0 && !addingDependency && (
-              <p className="text-[12px] px-2" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                No dependencies
-              </p>
+            {sections.dependencies === 'error' ? (
+              <SectionProblem what="Dependencies" onRetry={() => void loadDependencies()} />
+            ) : (
+              <>
+                <DependencyList title="Blocked by" blocking rows={dependencies.blocked_by} onOpen={onTaskNavigate} onRemove={handleRemoveDependency} />
+                <DependencyList title="Blocks" rows={dependencies.blocks} onOpen={onTaskNavigate} onRemove={handleRemoveDependency} />
+                <DependencyList title="Related" rows={dependencies.relates_to} onOpen={onTaskNavigate} onRemove={handleRemoveDependency} />
+                {dependencyCount === 0 && !addingDependency && (
+                  <p className={QUIET}>{sections.dependencies === 'loading' ? 'Loading dependencies...' : 'No dependencies'}</p>
+                )}
+              </>
             )}
 
             {/* Add dependency inline */}
             {addingDependency && (
-              <div className="mt-2 rounded-lg p-3" style={{ border: '1px solid var(--border)', background: 'var(--surface)' }}>
+              <div className="mt-2 rounded-[var(--radius-lg)] bg-[var(--surface-container-low)] p-3">
                 {/* Type selector */}
-                <div className="flex items-center gap-1 mb-2">
+                <div role="group" aria-label="Kind of link" className="mb-2 flex flex-wrap items-center gap-1">
                   {(['blocked_by', 'blocks', 'relates_to'] as const).map((t) => (
-                    <button
-                      key={t}
-                      onClick={() => setDepType(t)}
-                      className="text-[11px] font-medium px-2 py-1 rounded"
-                      style={{
-                        background: depType === t ? 'var(--accent-subtle)' : 'transparent',
-                        color: depType === t ? 'var(--accent)' : 'var(--muted)',
-                        fontFamily: 'var(--font-heading)',
-                        transition: 'all 150ms',
-                      }}
-                    >
+                    <button key={t} type="button" aria-pressed={depType === t} onClick={() => setDepType(t)} className="deft-chip">
                       {t === 'blocked_by' ? 'Blocked by' : t === 'blocks' ? 'Blocks' : 'Relates to'}
                     </button>
                   ))}
@@ -2723,7 +2247,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
 
                 {/* Search input */}
                 <div className="relative">
-                  <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2" style={{ color: 'var(--muted)' }} />
+                  <Search size={14} aria-hidden="true" className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--outline)]" />
                   <input
                     autoFocus
                     value={depSearchQuery}
@@ -2736,63 +2260,39 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                         setDepSearchResults([]);
                       }
                     }}
+                    aria-label="Search tasks by title or ID"
                     placeholder="Search tasks by title or ID..."
-                    className="w-full text-[12px] bg-transparent outline-none pl-7 pr-2 py-1.5 rounded"
-                    style={{
-                      color: 'var(--foreground)',
-                      fontFamily: 'var(--font-body)',
-                      border: '1px solid var(--border)',
-                    }}
+                    className="deft-input pl-8 text-[13px]"
                   />
                 </div>
 
                 {/* Search results */}
                 {depSearchResults.length > 0 && (
-                  <div className="mt-1 flex flex-col gap-0.5 max-h-32 overflow-y-auto">
+                  <div className="mt-1 max-h-44 overflow-y-auto">
                     {depSearchResults.map((r) => (
-                      <button
-                        key={r.id}
-                        onClick={() => handleAddDependency(r.id)}
-                        className="w-full text-left flex items-center gap-2 px-2 py-1.5 rounded text-[12px]"
-                        style={{
-                          color: 'var(--foreground)',
-                          fontFamily: 'var(--font-body)',
-                          transition: 'background 100ms',
-                        }}
-                        onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                        onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                      >
-                        <span
-                          className="text-[10px] font-medium px-1 py-0.5 rounded"
-                          style={{ background: 'var(--surface)', color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-                        >
-                          {r.project_prefix}-{r.number}
-                        </span>
-                        <span className="truncate">{r.title}</span>
-                        <StatusMark status={r.status} className="ml-auto" />
+                      <button key={r.id} type="button" onClick={() => handleAddDependency(r.id)} title={r.title} className="deft-menu-item flex w-full items-center gap-2 px-2 py-1.5 text-left text-[13px]">
+                        <RecordKey value={`${r.project_prefix}-${r.number}`} />
+                        <span className="min-w-0 flex-1 truncate">{r.title}</span>
+                        <StatusMark status={r.status} size={14} />
                       </button>
                     ))}
                   </div>
                 )}
 
                 {searchingDeps && (
-                  <div className="flex items-center justify-center py-2">
-                    <Loader2 size={12} className="animate-spin" style={{ color: 'var(--muted)' }} />
+                  <div role="status" aria-label="Searching" className="flex items-center justify-center py-2 text-[var(--outline)]">
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
                   </div>
                 )}
 
                 {depSearchQuery.length >= 2 && depSearchResults.length === 0 && !searchingDeps && (
-                  <p className="text-[11px] py-2 text-center" style={{ color: 'var(--muted)' }}>
+                  <p className={`${QUIET} py-2 text-center`}>
                     No matching tasks found
                   </p>
                 )}
 
-                <div className="flex justify-end mt-2">
-                  <button
-                    onClick={() => { setAddingDependency(false); setDepSearchQuery(''); setDepSearchResults([]); }}
-                    className="text-[11px] font-medium px-2 py-1 rounded"
-                    style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-                  >
+                <div className="mt-2 flex justify-end">
+                  <button type="button" onClick={() => { setAddingDependency(false); setDepSearchQuery(''); setDepSearchResults([]); }} className="deft-btn deft-btn-ghost deft-btn-sm">
                     Cancel
                   </button>
                 </div>
@@ -2803,11 +2303,10 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
 
           {/* References tab */}
           {activeTab === 'references' && (
-            <div className="px-5 pb-4" style={{ paddingTop: '16px' }}>
+            <div>
               <NativeMentionBacklinks kind="task" id={taskId} />
-              <h3 className="text-[12px] font-semibold mb-2 uppercase tracking-wide flex items-center gap-1.5"
-                style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>
-                <Link2 size={12} />
+              <h3 className={`mb-2 ${SECTION_TITLE}`}>
+                <Link2 size={14} aria-hidden="true" />
                 {visibleReferenceCount === 0
                   ? 'Other references'
                   : `${visibleReferenceCount} other reference${visibleReferenceCount !== 1 ? 's' : ''}`}
@@ -2819,58 +2318,55 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                   onCountChange={setModuleReferenceCount}
                 />
               )}
-              {visibleReferenceCount === 0 ? (
-                <p className="mt-2 px-2 text-[12px]" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
+              {sections.references === 'error' && <div className="mt-2"><SectionProblem what="References" onRetry={() => void loadReferences()} /></div>}
+              {visibleReferenceCount === 0 ? (sections.references !== 'error' && (
+                <p className={`mt-2 ${QUIET}`}>
                   No other references are linked to this task yet.
                 </p>
-              ) : (
-                <div className="mt-2 space-y-1.5">
+              )) : (
+                <div className="-mx-2 mt-2">
                   {sourceMessage && (
-                    <div
+                    <button
+                      type="button"
                       onClick={() => {
                         if (sourceMessageHref) {
                           router.push(sourceMessageHref);
                         }
                       }}
-                      className="flex items-start gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-[var(--bg-hover)] transition-colors min-w-0"
-                      style={{ background: 'var(--surface-container)' }}
+                      className="flex min-h-11 w-full min-w-0 items-start gap-2.5 rounded-[var(--radius-md)] px-3 py-2 text-left hover:bg-[var(--bg-hover)]"
                     >
                       <PersonAvatar
+                        {...senderOf(sourceMessage.user_id)}
                         name={sourceMessage.author_name}
                         avatarUrl={sourceMessage.author_avatar}
                         size={24}
-                        fontSize={9}
                         className="mt-0.5"
                       />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
-                          <span className="text-[12px] font-medium" style={{ color: 'var(--foreground)' }}>
+                      <span className="min-w-0 flex-1">
+                        <span className="mb-0.5 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[13px] font-medium leading-5 text-[var(--on-surface)]">
                             Work capture source
                           </span>
-                          <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded"
-                            style={{ background: 'var(--bg-active)', color: 'var(--primary)' }}>
-                            <ExternalLink size={9} />
+                          <span className="deft-chip">
+                            <ExternalLink size={12} aria-hidden="true" />
                             Chat receipt
                           </span>
                           {sourceMessage.space_name && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded"
-                              style={{ background: 'var(--surface-container-high)', color: 'var(--muted)' }}>
-                              #{sourceMessage.space_name}
-                            </span>
+                            <span className="deft-chip"><span className="min-w-0 truncate">#{sourceMessage.space_name}</span></span>
                           )}
                           {sourceMessage.author_name && (
-                            <span className="text-[10px]" style={{ color: 'var(--muted)' }}>
+                            <span className="text-[12px] leading-4 text-[var(--outline)]">
                               by {sourceMessage.author_name}
                             </span>
                           )}
-                        </div>
+                        </span>
                         {sourceMessagePreview && (
-                          <p className="text-[11px] line-clamp-2 break-words [overflow-wrap:anywhere]" style={{ color: 'var(--muted)', lineHeight: '1.4' }}>
+                          <span className="line-clamp-2 text-[12px] leading-4 text-[var(--outline)] break-words [overflow-wrap:anywhere]">
                             {sourceMessagePreview}
-                          </p>
+                          </span>
                         )}
-                      </div>
-                    </div>
+                      </span>
+                    </button>
                   )}
                   {references.map(ref => (
                     <TaskReferenceItem key={ref.id} reference={ref} onOpen={(href) => router.push(href)} />
@@ -2882,25 +2378,21 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
 
           {/* Comments tab */}
           {activeTab === 'comments' && (
-            <div className="px-5 py-3">
-                <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-4">
                   {(commentStatus !== 'loaded' || comments.length === 0) && (
-                    <p className="text-[13px] py-4 text-center" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                      {commentStatus === 'loading' ? 'Loading comments...' : commentStatus === 'error' ? 'Comments could not be loaded.' : 'No comments yet'}
-                    </p>
+                    commentStatus === 'error'
+                      ? <SectionProblem text="Comments could not be loaded." onRetry={() => void loadComments()} />
+                      : <p className={`${QUIET} py-2`}>{commentStatus === 'loading' ? 'Loading comments...' : 'No comments yet'}</p>
                   )}
                   {comments.map((c) => (
                     <div key={c.id} id={`task-comment-${c.id}`} className="flex gap-2.5">
-                      <PersonAvatar {...senderOf(c.user_id)} name={c.user_name} avatarUrl={c.user_avatar} size={24} fontSize={10} className="mt-0.5" />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="text-[12px] font-semibold"
-                            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-                          >
+                      <PersonAvatar {...senderOf(c.user_id)} name={c.user_name} avatarUrl={c.user_avatar} size={24} className="mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline gap-x-2">
+                          <span className="text-[13px] font-semibold leading-5 text-[var(--on-surface)]">
                             {c.user_name}
                           </span>
-                          <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                          <span className="deft-num text-[12px] leading-4 text-[var(--outline)]">
                             {new Date(c.created_at).toLocaleDateString('en-US', {
                               month: 'short',
                               day: 'numeric',
@@ -2909,63 +2401,52 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                             })}
                           </span>
                         </div>
-                        <div className="deft-editor text-[13px] mt-0.5"><NativeMentionContent html={c.content} /></div>
+                        <div className="deft-editor mt-0.5 text-[14px]"><NativeMentionContent html={c.content} /></div>
                       </div>
                     </div>
                   ))}
 
                   {/* Add comment */}
-                  <div className="flex gap-2 mt-2">
-                    <PersonAvatar name={user?.name} avatarUrl={user?.avatar_url} size={24} fontSize={10} className="mt-1" />
-                    <div className="flex-1">
+                  <div className="flex gap-2.5">
+                    <PersonAvatar name={user?.name} avatarUrl={user?.avatar_url} size={24} className="mt-1" />
+                    <div className="min-w-0 flex-1">
                       <div
-                        className="rounded-lg overflow-hidden"
-                        style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)' }}
+                        className={EDITOR_BOX}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                             handleAddComment();
                           }
                         }}
                       >
-                        <div className="px-3 py-2 min-h-[80px] max-h-[200px] overflow-y-auto">
+                        <div className="max-h-[200px] min-h-[80px] overflow-y-auto px-3 py-2">
                           <EditorContent editor={commentEditor} />
                         </div>
                       </div>
-                      <div className="flex justify-end mt-1.5">
-                        <button
-                          onClick={handleAddComment}
-                          disabled={!newComment.trim() || submittingComment}
-                          className="text-[12px] font-medium px-3 py-1 rounded-md text-white disabled:opacity-50"
-                          style={{
-                            background: 'var(--accent-fill)',
-                            fontFamily: 'var(--font-heading)',
-                            transition: 'opacity 150ms',
-                          }}
-                        >
+                      <div className="mt-2 flex justify-end">
+                        <button type="button" onClick={handleAddComment} disabled={!newComment.trim() || submittingComment} aria-busy={submittingComment} className="deft-btn deft-btn-primary">
                           {submittingComment ? 'Sending...' : 'Comment'}
                         </button>
                       </div>
                     </div>
                   </div>
                 </div>
-            </div>
           )}
 
           {/* Activity tab */}
           {activeTab === 'activity' && (
-            <div className="px-5 py-3">
-              <div className="flex flex-col gap-2.5">
-                {activity.length === 0 && (
-                  <p className="text-[13px] py-4 text-center" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                    No activity yet
-                  </p>
+              <div className="flex flex-col gap-3">
+                {sections.activity === 'error' ? (
+                  <SectionProblem what="Activity" onRetry={() => void loadActivity()} />
+                ) : activity.length === 0 && (
+                  <p className={`${QUIET} py-2`}>{sections.activity === 'loading' ? 'Loading activity...' : 'No activity yet'}</p>
                 )}
-                {activity.map((a) => {
-                  const dotColor = a.field === 'status' ? '#3B82F6'
+                {sections.activity !== 'error' && activity.map((a) => {
+                  // The fixed status colours and the highlight: the words say what changed, the dot only groups it.
+                  const dotColor = a.field === 'status' ? 'var(--status-progress-fg)'
                     : a.field === 'assignee_id' ? 'var(--primary)'
-                    : a.field === 'priority' ? '#F97316'
-                    : a.field === 'comment' ? '#22C55E'
-                    : 'var(--muted)';
+                    : a.field === 'priority' ? 'var(--status-review-fg)'
+                    : a.field === 'comment' ? 'var(--status-done-fg)'
+                    : 'var(--outline)';
                   const isDescription = a.field === 'description';
                   // Task 6.2 — inline old → new with strikethrough on the
                   // outgoing value. Description rows get a collapsible
@@ -2976,25 +2457,22 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                   const isAgentProgress = a.action === 'agent_progress';
                   const actorName = a.agent_employee_name ?? a.user_name ?? 'Agent employee';
                   return (
-                  <div key={a.id} className="flex items-start gap-2.5 text-[12px]">
-                    <div
-                      className="w-1.5 h-1.5 rounded-full mt-1.5 flex-shrink-0"
-                      style={{ background: dotColor }}
-                    />
-                    <div className="flex-1 min-w-0">
-                      <span style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)', fontWeight: 600 }}>
+                  <div key={a.id} className="flex items-start gap-2.5 text-[13px] leading-5 [overflow-wrap:anywhere]">
+                    <span aria-hidden="true" className="mt-[7px] h-1.5 w-1.5 flex-shrink-0 rounded-full" style={{ background: dotColor }} />
+                    <div className="min-w-0 flex-1">
+                      <span className="font-semibold text-[var(--on-surface)]">
                         {actorName}{a.agent_employee_name ? ' (AI)' : ''}
                       </span>{' '}
-                      <span style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}>
+                      <span className="text-[var(--on-surface-variant)]">
                         {isAgentProgress ? (
                           <>
                             reported {a.old_value?.replaceAll('_', ' ') ?? 'progress'}: {' '}
-                            <span style={{ color: 'var(--foreground)', fontWeight: 500 }}>{a.new_value}</span>
+                            <span className="font-medium text-[var(--on-surface)]">{a.new_value}</span>
                           </>
                         ) : isAgentHandoff ? (
                           <>
                             queued work for{' '}
-                            <span style={{ color: 'var(--foreground)', fontWeight: 500 }}>
+                            <span className="font-medium text-[var(--on-surface)]">
                               {newLabel}
                             </span>
                           </>
@@ -3004,11 +2482,11 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                         {!!a.field && !isDescription && !isAgentHandoff && !isAgentProgress && (
                           <>
                             {': '}
-                            <span style={{ color: 'var(--muted)', textDecoration: 'line-through', textDecorationColor: 'var(--muted)' }}>
+                            <span className="text-[var(--outline)] line-through">
                               {oldLabel}
                             </span>
                             {' → '}
-                            <span style={{ color: 'var(--foreground)', fontWeight: 500 }}>
+                            <span className="font-medium text-[var(--on-surface)]">
                               {newLabel}
                             </span>
                           </>
@@ -3017,7 +2495,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       {isDescription && (
                         <DescriptionDiff oldValue={a.old_value} newValue={a.new_value} />
                       )}
-                      <div className="mt-0.5" style={{ color: 'var(--muted)' }}>
+                      <div className="deft-num text-[12px] leading-4 text-[var(--outline)]">
                         {new Date(a.created_at).toLocaleDateString('en-US', {
                           month: 'short',
                           day: 'numeric',
@@ -3030,10 +2508,20 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                   );
                 })}
               </div>
-            </div>
           )}
+          </div>
         </div>
-      </div>
+      </PanelFrame>
+
+      {largeFile && (
+        <ConfirmDialog
+          title="Upload a large file?"
+          message={`"${largeFile.name}" is ${(largeFile.size / (1024 * 1024)).toFixed(1)}MB — larger than 10MB. Upload anyway?`}
+          confirmLabel="Upload"
+          onConfirm={() => { const file = largeFile; setLargeFile(null); performUpload(file); }}
+          onCancel={() => setLargeFile(null)}
+        />
+      )}
     </>
   );
 }

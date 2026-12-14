@@ -621,12 +621,13 @@ export async function taskCreate(
   }
   // With no project the task could only fail after someone approved it, so the
   // agent hears about it now and nothing reaches the Inbox.
-  if (!args.project_id && !(await defaultTaskProjectId(ctx.org_id, projectAccess))) {
-    return errorResult(noTaskProjectMessage(projectAccess));
-  }
+  const projectId = args.project_id || await defaultTaskProjectId(ctx.org_id, projectAccess);
+  if (!projectId) return errorResult(noTaskProjectMessage(projectAccess));
 
   if (!shouldAutoExecute('task_create', ctx.trust_level)) {
-    return queueAction('task_create', args as Record<string, unknown>, ctx, cited.messageId);
+    // The project the card names is the one the task lands in, also when the
+    // default changes before someone approves it. Access is checked again then.
+    return queueAction('task_create', { ...args, project_id: projectId } as Record<string, unknown>, ctx, cited.messageId);
   }
 
   return executeTaskCreate(args, ctx);

@@ -10,6 +10,7 @@ import {
   videoLimitMessage,
   type CallConnection,
 } from '@/lib/huddle-call';
+import { CALL_BOTTOM, useCallDock } from '@/lib/bottom-dock';
 import { PersonAvatar } from './person-avatar';
 
 type HuddleMember = {
@@ -88,6 +89,15 @@ export function HuddleOverlayView({
     anyVideo: participants.some(p => videoFor(p.user_id) !== null),
     onToggleMute, onToggleCamera, onLeave,
   };
+  // The strip stands above the message box, and alerts above whichever of these is on screen.
+  const sheet = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const phoneStrip = useRef<HTMLDivElement>(null);
+  const laptopStrip = useRef<HTMLDivElement>(null);
+  useCallDock(sheet);
+  useCallDock(panel);
+  useCallDock(phoneStrip);
+  useCallDock(laptopStrip);
 
   return (
     <>
@@ -104,6 +114,7 @@ export function HuddleOverlayView({
 
           {/* Mobile sheet — slides up from bottom, ~75vh tall (taller with video) */}
           <div
+            ref={sheet}
             data-huddle-view="sheet-phone"
             className="md:hidden fixed left-0 right-0 bottom-0 z-[61] rounded-t-2xl flex flex-col"
             style={{
@@ -122,25 +133,29 @@ export function HuddleOverlayView({
         </>
       )}
 
-      {/* Desktop expanded panel — anchored above compact bar at bottom-left */}
+      {/* Desktop expanded panel — stands on the compact bar, in the notice column's place */}
       {expanded && (
-        <div data-huddle-view="panel-laptop" className="hidden md:block fixed z-[60]" style={{ bottom: 16 + 56, left: 16 }}>
+        <div
+          ref={panel}
+          data-huddle-view="panel-laptop"
+          className="hidden md:block fixed right-4 z-[60] overflow-y-auto rounded-xl"
+          style={{ bottom: `calc(${CALL_BOTTOM} + 56px)`, maxHeight: `calc(100dvh - ${CALL_BOTTOM} - 56px - 16px)`, boxShadow: '0 16px 48px rgba(0,0,0,0.4)' }}
+        >
           <ExpandedPanelDesktop call={call} onMinimize={onToggleExpanded} />
         </div>
       )}
 
-      {/* Compact bar — desktop floats bottom-left, mobile sticks above the
-          composer (full-width with gutters). The mobile bar is hidden while
+      {/* Compact bar — above the open message box (lib/bottom-dock.ts): on the
+          right on a computer, full-width with gutters on a phone. The mobile bar is hidden while
           the sheet is open since the sheet itself includes a header with
           duration + minimize. */}
       {!expanded && (
         <div
+          ref={phoneStrip}
           data-huddle-view="compact-phone"
           className="md:hidden fixed left-0 right-0 z-[60]"
           style={{
-            // Sit above the composer (typical composer height ~64px) plus the
-            // safe-area inset so it doesn't overlap the home indicator.
-            bottom: 'calc(env(safe-area-inset-bottom, 0px) + 72px)',
+            bottom: CALL_BOTTOM,
             paddingLeft: 'max(env(safe-area-inset-left, 0px), 8px)',
             paddingRight: 'max(env(safe-area-inset-right, 0px), 8px)',
           }}
@@ -149,7 +164,7 @@ export function HuddleOverlayView({
         </div>
       )}
 
-      <div data-huddle-view="compact-laptop" className="hidden md:block fixed z-[60]" style={{ bottom: 16, left: 16 }}>
+      <div ref={laptopStrip} data-huddle-view="compact-laptop" className="hidden md:block fixed right-4 z-[60]" style={{ bottom: CALL_BOTTOM }}>
         <CompactBarDesktop call={call} expanded={expanded} onToggleExpanded={onToggleExpanded} />
       </div>
 
@@ -429,7 +444,8 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
                     </div>
                   )}
                 </div>
-                <span className="text-[12px] truncate max-w-full text-center font-medium"
+                {/* The avatar says the whole name, muted and speaking. */}
+                <span aria-hidden className="text-[12px] truncate max-w-full text-center font-medium"
                   style={{ color: speaking ? '#22c55e' : 'var(--text-primary)' }}>
                   {name.split(' ')[0]}
                 </span>
@@ -628,7 +644,6 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
       style={{
         background: 'var(--surface-container-highest, #1e1e2e)',
         border: '1px solid var(--border-default)',
-        boxShadow: '0 16px 48px rgba(0,0,0,0.4)',
         width: call.anyVideo ? 400 : 320,
         animation: 'huddleSlideUp 150ms ease-out',
       }}
@@ -678,7 +693,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
                     </div>
                   )}
                 </div>
-                <span className="text-[10px] truncate max-w-[72px] text-center"
+                <span aria-hidden className="text-[10px] truncate max-w-[72px] text-center"
                   style={{ color: speaking ? '#22c55e' : 'var(--text-secondary)' }}>
                   {name.split(' ')[0]}
                 </span>

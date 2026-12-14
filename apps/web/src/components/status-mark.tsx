@@ -15,7 +15,9 @@ type Props = {
 export function StatusMark({ status, size = 12, label = false, decorative = false, className }: Props) {
   const visual = statusVisual(status);
   const Icon = visual.icon;
-  const named = !label && !decorative;
+  // A missing status has no word to give, so its shape is decoration.
+  const silent = decorative || (!label && !visual.label);
+  const named = !label && !silent;
   return (
     <span
       className={`inline-flex flex-shrink-0 items-center gap-1${className ? ` ${className}` : ''}`}
@@ -23,7 +25,7 @@ export function StatusMark({ status, size = 12, label = false, decorative = fals
       role={named ? 'img' : undefined}
       aria-label={named ? visual.label : undefined}
       title={named ? visual.label : undefined}
-      aria-hidden={decorative || undefined}
+      aria-hidden={silent || undefined}
     >
       <Icon size={size} aria-hidden="true" />
       {label && <span>{visual.label}</span>}

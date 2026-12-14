@@ -443,6 +443,7 @@ export default function AgentEmployeesPage() {
                     className="absolute inset-0 rounded-full transition-colors"
                     style={{
                       background: emp.is_active ? 'var(--accent-fill)' : 'var(--border)',
+                      boxShadow: `inset 0 0 0 1px var(${emp.is_active ? '--primary-container' : '--input-border'})`,
                     }}
                   />
                   <div
@@ -460,7 +461,7 @@ export default function AgentEmployeesPage() {
                     <button
                       onClick={() => handleDelete(emp.id)}
                       className="text-[11px] px-2 py-0.5 rounded"
-                      style={{ background: 'var(--error)', color: 'white' }}
+                      style={{ background: 'var(--danger-fill)', color: 'white' }}
                     >
                       Confirm
                     </button>

@@ -1,114 +1,90 @@
 'use client';
 
 import { useDroppable } from '@dnd-kit/core';
-import { Plus, ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronsRightLeft, Plus } from 'lucide-react';
 import { StatusMark } from '@/components/status-mark';
 
 type Props = {
   id: string;
   label: string;
   count: number;
-  onAdd: () => void;
+  onAdd?: () => void;
   children: React.ReactNode;
-  collapsible?: boolean;
-  collapsed?: boolean;
-  onToggleCollapse?: () => void;
+  folded: boolean;
+  onToggleFold: () => void;
 };
 
-export function BoardColumn({
-  id,
-  label,
-  count,
-  onAdd,
-  children,
-  collapsible = false,
-  collapsed = false,
-  onToggleCollapse,
-}: Props) {
+const MARK = 'flex-shrink-0 [&_svg]:[stroke-width:2.2]';
+const TOOL = 'flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] hover:text-[var(--on-surface)] max-md:h-11 max-md:w-11 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11';
+
+/**
+ * One status on the board: 180 to 320px wide, sharing the room with the others, or folded to a 44px strip with its name
+ * and count. The strip still takes a dropped card.
+ */
+export function BoardColumn({ id, label, count, onAdd, children, folded, onToggleFold }: Props) {
   const { setNodeRef, isOver } = useDroppable({ id });
-  const isCollapsed = collapsible && collapsed;
+
+  if (folded) {
+    return (
+      <button
+        ref={setNodeRef}
+        type="button"
+        data-column={id}
+        data-folded="true"
+        onClick={onToggleFold}
+        aria-expanded={false}
+        aria-label={`Open ${label}, ${count} ${count === 1 ? 'task' : 'tasks'}`}
+        className="flex min-h-[160px] w-11 flex-shrink-0 flex-col items-center gap-2.5 rounded-[var(--radius-md)] py-2 text-[12px] font-semibold leading-4 hover:bg-[var(--surface-container-high)]"
+        style={{
+          background: isOver ? 'var(--accent-subtle)' : 'var(--surface-container-highest)',
+          color: 'var(--on-surface-variant)',
+          boxShadow: isOver ? 'inset 0 0 0 2px var(--primary-container)' : undefined,
+        }}
+      >
+        <StatusMark status={id} size={15} decorative className={MARK} />
+        <span className="[writing-mode:vertical-rl]">{label}</span>
+        <span className="deft-num text-[11px]">{count}</span>
+      </button>
+    );
+  }
 
   return (
-    <div
-      className="flex flex-col w-[280px] min-w-[280px] rounded-lg"
-      style={{
-        background: isOver ? 'var(--accent-subtle)' : 'var(--surface)',
-        transition: 'background 150ms',
-      }}
+    <section
+      ref={setNodeRef}
+      data-column={id}
+      aria-label={`${label}, ${count} ${count === 1 ? 'task' : 'tasks'}`}
+      className="flex min-w-[180px] max-w-[320px] flex-[1_1_180px] flex-col rounded-[var(--radius-xl)]"
+      style={{ background: isOver ? 'var(--surface-container-high)' : undefined }}
     >
-      {/* Column header */}
-      <div className="flex items-center justify-between px-3 py-2.5 flex-shrink-0">
-        <button
-          type="button"
-          onClick={collapsible ? onToggleCollapse : undefined}
-          className="flex items-center gap-2 flex-1 min-w-0 text-left"
-          style={{
-            cursor: collapsible ? 'pointer' : 'default',
-            background: 'transparent',
-            border: 'none',
-            padding: 0,
-          }}
-          aria-expanded={collapsible ? !isCollapsed : undefined}
-          aria-label={collapsible ? `${isCollapsed ? 'Expand' : 'Collapse'} ${label} column` : undefined}
-        >
-          {collapsible && (
-            <span
-              className="flex-shrink-0"
-              style={{ color: 'var(--muted)' }}
-            >
-              {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-            </span>
+      <div className="mb-2 flex min-h-7 flex-shrink-0 items-center">
+        <StatusMark status={id} size={15} decorative className={`mr-2 ${MARK}${id === 'in_progress' ? ' status-pulse' : ''}`} />
+        <h3 className="min-w-0 truncate text-[13px] font-semibold leading-[18px]" style={{ color: 'var(--on-surface)' }} title={label}>
+          {label}
+        </h3>
+        <span className="deft-num ml-2 flex-shrink-0 text-[11px] font-semibold leading-4" style={{ color: 'var(--outline)' }}>
+          {count}
+        </span>
+        <div className="ml-auto flex flex-shrink-0 items-center">
+          {onAdd && (
+            <button type="button" onClick={onAdd} aria-label={`Add task to ${label}`} title={`Add task to ${label}`} className={`${TOOL} max-md:hidden`}>
+              <Plus size={15} aria-hidden="true" />
+            </button>
           )}
-          <StatusMark status={id} decorative className={id === 'in_progress' ? 'status-pulse' : undefined} />
-          <span
-            className="text-[12px] font-semibold uppercase tracking-wide"
-            style={{
-              color: 'var(--foreground-secondary)',
-              fontFamily: 'var(--font-heading)',
-            }}
-          >
-            {label}
-          </span>
-          <span
-            className="text-[11px] font-medium px-1.5 py-0.5 rounded-full"
-            style={{
-              color: 'var(--muted)',
-              background: 'var(--hover-tint)',
-            }}
-          >
-            {count}
-          </span>
-        </button>
-        <button
-          onClick={onAdd}
-          aria-label={`Add task to ${label}`}
-          title={`Add task to ${label}`}
-          className="p-1 rounded-md"
-          style={{ color: 'var(--muted)', transition: 'color 150ms' }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--foreground)')}
-          onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--muted)')}
-        >
-          <Plus size={14} />
-        </button>
+          <button type="button" onClick={onToggleFold} aria-expanded aria-label={`Fold ${label}`} title={`Fold ${label}`} className={TOOL}>
+            <ChevronsRightLeft size={15} aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
-      {/* Scrollable card list (hidden when collapsed) */}
-      {!isCollapsed && (
-        <div
-          ref={setNodeRef}
-          className="flex-1 overflow-y-auto px-2 pb-2 flex flex-col gap-1.5 min-h-[60px]"
-        >
-          {count === 0 && (
-            <p
-              className="text-[11px] text-center py-3"
-              style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}
-            >
-              No tasks
-            </p>
-          )}
-          {children}
-        </div>
-      )}
-    </div>
+      {/* The list's own edge is 8px outside the cards, so their shadows are not cut. */}
+      <div className="-mx-2 flex min-h-[60px] flex-1 flex-col gap-2 overflow-y-auto px-2 pb-4">
+        {count === 0 && (
+          <p className="py-3 text-center text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
+            No tasks
+          </p>
+        )}
+        {children}
+      </div>
+    </section>
   );
 }

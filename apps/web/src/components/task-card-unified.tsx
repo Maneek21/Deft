@@ -22,16 +22,22 @@
  * reads the fields each variant actually needs.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { GripVertical, MoreHorizontal, Calendar, Check, Lock, ListChecks, Smile } from 'lucide-react';
+import { Copy, GripVertical, Link2, ListChecks, MoreHorizontal, OctagonMinus, Repeat, SmilePlus, Trash2 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { api } from '@/lib/api';
-import { dueDateAsLocalDay, dueDayOffset } from '@/lib/due-date';
+import { taskDue, type TaskDue } from '@/lib/task-due';
+import { Checkbox } from '@/components/controls/checkbox';
+import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
+import { PersonAvatar } from '@/components/person-avatar';
+import { RecordKey } from '@/components/record-key';
 import { StatusMark } from '@/components/status-mark';
-import { PRIORITY_VISUALS, statusVisual } from '@/lib/task-visuals';
+import { TaskLabelChip } from '@/components/task-label-chip';
+import { TaskPeople } from '@/components/task-people';
+import { priorityVisual } from '@/lib/task-visuals';
 
 // Canonical engineering statuses; kept as a named export so older callers
 // still get auto-complete, but skill-driven configs (Sales pipeline etc.)
@@ -64,7 +70,10 @@ export type UnifiedTask = {
   assignee_id?: string | null;
   assignee_name?: string | null;
   assignee_avatar?: string | null;
-  additional_assignees?: { user_id: string; user_name: string | null; user_avatar: string | null }[];
+  /** From the members list: an agent is shown as a square. */
+  assignee_kind?: string | null;
+  assignee_is_defty?: boolean;
+  additional_assignees?: { user_id: string; user_name: string | null; user_avatar: string | null; user_kind?: string | null; user_is_defty?: boolean }[];
   due_date?: string | null;
   start_date?: string | null;
   sort_order?: number;
@@ -160,34 +169,30 @@ export type TaskCardUnifiedProps =
 
 // ── Shared formatting helpers ────────────────────────────────────────────────
 
-type DueInfo = { text: string; color: string; badge?: string; badgeBg?: string };
+const OPEN_CARD = { background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' };
+const CHOSEN_CARD = { background: 'var(--bg-active)', borderColor: 'var(--primary-container)' };
 
-function formatDueDate(dateStr: string | null | undefined, status?: string): DueInfo | null {
-  // A due date is a calendar date: the same date in every time zone (lib/due-date.ts).
-  const date = dueDateAsLocalDay(dateStr);
-  const diffDays = dueDayOffset(dateStr);
-  if (!date || diffDays === null) return null;
-  const now = new Date();
-
-  const isDone = status === 'done' || status === 'cancelled';
-  const sameYear = date.getFullYear() === now.getFullYear();
-  const dateText = sameYear
-    ? date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-    : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-
-  if (isDone) return { text: dateText, color: 'var(--muted)' };
-  if (diffDays < 0) {
-    return { text: dateText, color: 'var(--danger)', badge: 'Overdue', badgeBg: 'rgba(220, 38, 38, 0.12)' };
-  }
-  if (diffDays === 0) {
-    return { text: 'Due today', color: '#F59E0B', badge: 'Due today', badgeBg: 'rgba(245, 158, 11, 0.12)' };
-  }
-  if (diffDays === 1) return { text: 'Due tomorrow', color: 'var(--muted)' };
-  return { text: dateText, color: 'var(--muted)' };
+/** P0 to P3: the label always shows beside its colour. */
+export function PriorityTag({ priority }: { priority: string }) {
+  const visual = priorityVisual(priority);
+  return (
+    <span className="inline-flex h-[18px] flex-shrink-0 items-center rounded-[var(--radius-sm)] px-1.5 text-[11px] font-semibold leading-none" style={{ background: visual.bg, color: visual.fg }}>
+      {visual.label}
+    </span>
+  );
 }
 
-function assigneeInitial(task: UnifiedTask): string | null {
-  return task.assignee_name?.charAt(0).toUpperCase() || null;
+function DueText({ due }: { due: TaskDue }) {
+  return (
+    <span
+      className={`deft-num inline-flex min-w-0 items-center gap-1 text-[12px] leading-4${due.badge ? ' rounded-[var(--radius-sm)] px-1.5 py-0.5 font-medium' : ''}`}
+      style={{ color: due.color, background: due.badgeBg }}
+      title={`Due ${due.date}`}
+    >
+      {due.overdue && <OctagonMinus size={12} aria-hidden="true" className="flex-shrink-0" />}
+      <span className="min-w-0 truncate">{due.badge ?? due.text}</span>
+    </span>
+  );
 }
 
 // ── Main component ───────────────────────────────────────────────────────────
@@ -227,6 +232,7 @@ function BoardVariant({
   onToggleSelect,
 }: BoardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLButtonElement>(null);
   const {
     attributes,
     listeners,
@@ -244,28 +250,10 @@ function BoardVariant({
     opacity: isDragging ? 0.4 : 1,
   };
 
-  const priority = PRIORITY_VISUALS[task.priority];
-  const initial = assigneeInitial(task);
-  const dueInfo = formatDueDate(task.due_date, task.status);
+  const due = taskDue(task.due_date, task.status);
+  const recordKey = `${projectPrefix || task.project_prefix}-${task.number}`;
 
-  const handleDuplicate = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setMenuOpen(false);
-    onDuplicate?.(task.id);
-  };
-
-  const handleCopyLink = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setMenuOpen(false);
-    const url = `${window.location.origin}/tasks?task=${task.project_prefix}-${task.number}`;
-    navigator.clipboard.writeText(url);
-  };
-
-  const handleDelete = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setMenuOpen(false);
-    onDelete?.(task.id);
-  };
+  const copyLink = () => navigator.clipboard.writeText(`${window.location.origin}/tasks?task=${task.project_prefix}-${task.number}`);
 
   const handleCardClick = () => {
     if (selectionMode && onToggleSelect) {
@@ -275,293 +263,141 @@ function BoardVariant({
     }
   };
 
-  const showChecked = selectionMode && isChecked;
+  const chosen = (selectionMode && isChecked) || isSelected;
   const subtaskCount = task.subtask_count ?? 0;
   const subtaskDone = task.subtask_done_count ?? 0;
   const labels = task.labels ?? [];
+  const hasPeople = Boolean(task.assignee_name) || (task.additional_assignees?.length ?? 0) > 0;
 
   return (
     <div
       ref={setNodeRef}
+      data-task-card={task.id}
       style={{
         ...style,
-        background: showChecked ? 'var(--accent-subtle)' : isSelected ? 'var(--accent-subtle)' : 'var(--card-bg)',
-        border: `1px solid ${showChecked ? 'var(--accent)' : isSelected ? 'var(--accent)' : 'var(--border)'}`,
-        boxShadow: isDragOverlay ? 'var(--shadow-lg)' : 'none',
-        transition: 'box-shadow 150ms, border-color 150ms',
-        cursor: 'pointer',
+        ...(chosen ? CHOSEN_CARD : OPEN_CARD),
+        boxShadow: isDragOverlay ? 'var(--shadow-pop)' : 'var(--shadow-card)',
       }}
-      className="rounded-lg p-3 group relative card-lift"
+      className="group relative flex cursor-pointer flex-col gap-2 rounded-[var(--radius-xl)] border px-3.5 py-3 hover:!border-[var(--input-border)]"
       onClick={handleCardClick}
-      onMouseEnter={(e) => {
-        if (!isSelected) e.currentTarget.style.boxShadow = 'var(--shadow-sm)';
-      }}
-      onMouseLeave={(e) => {
-        if (!isDragOverlay) e.currentTarget.style.boxShadow = 'none';
-        setMenuOpen(false);
-      }}
     >
-      {/* Hover menu */}
-      <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
-        <div className="relative">
-          <button
-            type="button"
-            aria-label="Task actions"
-            aria-expanded={menuOpen}
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenuOpen(!menuOpen);
-            }}
-            className="p-1 rounded-md"
-            style={{ background: 'var(--card-bg)', color: 'var(--muted)', boxShadow: 'var(--shadow-sm)' }}
-          >
-            <MoreHorizontal size={14} />
-          </button>
-          {menuOpen && (
-            <div
-              className="absolute right-0 top-full mt-1 w-36 rounded-lg py-1 z-20"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-md)' }}
-            >
-              <button
-                className="w-full text-left px-3 py-1.5 text-[12px]"
-                style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                onClick={handleDuplicate}
-              >
-                Duplicate
-              </button>
-              <button
-                className="w-full text-left px-3 py-1.5 text-[12px]"
-                style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                onClick={handleCopyLink}
-              >
-                Copy link
-              </button>
-              <button
-                className="w-full text-left px-3 py-1.5 text-[12px]"
-                style={{ color: 'var(--danger)', fontFamily: 'var(--font-body)' }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                onClick={handleDelete}
-              >
-                Delete
-              </button>
-            </div>
-          )}
+      {/* Drag handle: in the card's own left margin, so nothing moves when it shows. */}
+      {!selectionMode && (
+        <div
+          {...attributes}
+          {...listeners}
+          aria-label="Drag to move task"
+          className="absolute left-0 top-3 flex max-md:hidden h-[18px] w-3.5 cursor-grab items-center justify-center rounded-[var(--radius-sm)] text-[var(--outline)] opacity-0 focus-visible:opacity-100 active:cursor-grabbing group-hover:opacity-100"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <GripVertical size={13} aria-hidden="true" />
         </div>
+      )}
+
+      <div className="absolute right-2 top-2 z-[1]" onClick={(e) => e.stopPropagation()}>
+        <button
+          ref={menuRef}
+          type="button"
+          aria-label="Task actions"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+          className={`flex h-7 w-7 items-center justify-center rounded-full border border-[var(--ghost-border)] bg-[var(--surface-container)] text-[var(--on-surface-variant)] shadow-[var(--shadow-card)] hover:text-[var(--on-surface)] focus-visible:opacity-100 ${menuOpen ? 'opacity-100' : 'pointer-events-none opacity-0 focus-visible:pointer-events-auto group-hover:pointer-events-auto group-hover:opacity-100'}`}
+        >
+          <MoreHorizontal size={15} aria-hidden="true" />
+        </button>
+        <AppMenu
+          open={menuOpen}
+          onClose={() => setMenuOpen(false)}
+          anchorRef={menuRef}
+          width={180}
+          ariaLabel="Task actions"
+          items={[
+            { label: 'Duplicate', icon: <Copy size={14} />, onSelect: () => onDuplicate?.(task.id) },
+            { label: 'Copy link', icon: <Link2 size={14} />, onSelect: copyLink },
+            { label: 'Delete', icon: <Trash2 size={14} />, danger: true, onSelect: () => onDelete?.(task.id) },
+          ]}
+        />
       </div>
 
-      <div className="flex items-start gap-2">
-        {/* Selection checkbox */}
+      {/* Top row: key on the left; estimate and priority on the right. */}
+      <div className="flex min-h-[18px] items-center gap-1.5">
         {selectionMode && (
-          <div
-            className="mt-0.5 flex-shrink-0 w-4 h-4 rounded border flex items-center justify-center cursor-pointer"
-            style={{
-              borderColor: isChecked ? 'var(--primary-container)' : 'var(--input-border)',
-              background: isChecked ? 'var(--accent-fill)' : 'transparent',
-              transition: 'all 150ms',
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleSelect?.(task.id);
-            }}
-          >
-            {isChecked && <Check size={10} strokeWidth={3} style={{ color: 'white' }} />}
-          </div>
+          <span className="-my-2 -ml-1 flex" onClick={(e) => e.stopPropagation()}>
+            <Checkbox checked={Boolean(isChecked)} onChange={() => onToggleSelect?.(task.id)} ariaLabel={`Select ${recordKey}`} />
+          </span>
         )}
-
-        {/* Drag handle */}
-        {!selectionMode && (
-          <div
-            {...attributes}
-            {...listeners}
-            aria-label="Drag to move task"
-            className="mt-0.5 opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing flex-shrink-0"
-            style={{ color: 'var(--muted)', transition: 'opacity 150ms' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <GripVertical size={14} />
-          </div>
-        )}
-
-        <div className="flex-1 min-w-0">
-          {/* Top row: task ID + priority + estimation */}
-          <div className="flex items-center justify-between mb-1">
-            {!hidePrefixIds && (
-              <span
-                className="text-[11px] font-medium"
-                style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-              >
-                {projectPrefix || task.project_prefix}-{task.number}
-              </span>
-            )}
-            <div className="flex items-center gap-1.5 ml-auto">
-              {task.estimation && (
-                <span
-                  className="text-[9px] font-medium px-1.5 py-0.5 rounded"
-                  style={{ background: 'var(--surface-container-high)', color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-                >
-                  {task.estimation.toUpperCase()}
-                </span>
-              )}
-              <span
-                className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
-                style={{ background: priority.bg, color: priority.fg, fontFamily: 'var(--font-heading)' }}
-              >
-                {priority.label}
-              </span>
-            </div>
-          </div>
-
-          {/* Title */}
-          <p
-            className="text-[13px] font-medium leading-snug break-words [overflow-wrap:anywhere]"
-            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-          >
-            {task.title}
-          </p>
-
-          {/* Labels + Task 4.12 recurring chip */}
-          {(labels.length > 0 || task.recurrence) && (
-            <div className="flex flex-wrap gap-1 mt-1.5">
-              {labels.map((label) => (
-                <span
-                  key={label.id}
-                  className="text-[10px] font-medium px-1.5 py-0.5 rounded-full"
-                  style={{ background: `${label.color}20`, color: label.color }}
-                >
-                  {label.name}
-                </span>
-              ))}
-              {task.recurrence && (
-                <span
-                  className="text-[10px] font-medium px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5"
-                  style={{ background: 'var(--surface-container-low)', color: 'var(--muted)' }}
-                  title={`Repeats ${task.recurrence}`}
-                >
-                  {'\u21BB'} Recurring
-                </span>
-              )}
-            </div>
+        {!hidePrefixIds && <RecordKey value={recordKey} />}
+        <span className="ml-auto flex flex-shrink-0 items-center gap-1.5">
+          {task.estimation && (
+            <span className="text-[11px] font-medium leading-4 text-[var(--outline)]" title={`Estimate: ${task.estimation.toUpperCase()}`}>
+              {task.estimation.toUpperCase()}
+            </span>
           )}
+          <PriorityTag priority={task.priority} />
+        </span>
+      </div>
 
-          {/* Subtask progress */}
-          {subtaskCount > 0 && (
-            <div className="flex items-center gap-1.5 mt-1.5">
-              <ListChecks size={12} style={{ color: 'var(--muted)' }} />
-              <div className="flex items-center gap-1.5 flex-1">
-                <div
-                  className="flex-1 h-1 rounded-full overflow-hidden"
-                  style={{ background: 'var(--border)' }}
-                >
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${(subtaskDone / subtaskCount) * 100}%`,
-                      background: subtaskDone === subtaskCount ? 'var(--success)' : 'var(--accent)',
-                      transition: 'width 200ms',
-                    }}
-                  />
-                </div>
-                <span
-                  className="text-[10px] font-medium whitespace-nowrap"
-                  style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-                >
-                  {subtaskDone}/{subtaskCount}
-                </span>
-              </div>
-            </div>
-          )}
+      {/* Title */}
+      <button
+        type="button"
+        className="m-0 block w-full rounded-[var(--radius-sm)] text-left text-[14px] font-semibold leading-5 text-[var(--on-surface)] [overflow-wrap:anywhere]"
+        aria-pressed={selectionMode ? Boolean(isChecked) : undefined}
+        onClick={(e) => { e.stopPropagation(); handleCardClick(); }}
+        aria-label={`Open ${recordKey}: ${task.title}`}
+      >
+        {task.title}
+      </button>
 
-          {/* Blocked indicator */}
-          {task.is_blocked && (
-            <div
-              className="flex items-center gap-1 mt-1.5 text-[10px] font-medium px-1.5 py-0.5 rounded"
-              style={{
-                background: 'rgba(220, 38, 38, 0.1)',
-                color: 'var(--danger)',
-                fontFamily: 'var(--font-heading)',
-              }}
-              title={task.blocked_by_label || 'Blocked'}
-            >
-              <Lock size={10} />
-              {task.blocked_by_label || 'Blocked'}
-            </div>
-          )}
-
-          {/* Due date */}
-          {dueInfo && (
-            <div className="flex items-center gap-1 text-[11px] mt-1.5">
-              {dueInfo.badge ? (
-                <span
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium"
-                  style={{ background: dueInfo.badgeBg, color: dueInfo.color }}
-                >
-                  <Calendar size={10} strokeWidth={1.5} />
-                  {dueInfo.badge}
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1" style={{ color: dueInfo.color }}>
-                  <Calendar size={11} strokeWidth={1.5} />
-                  {dueInfo.text}
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* Bottom row: primary assignee + secondary avatars + overflow */}
-          <div className="flex items-center justify-end mt-2">
-            {(() => {
-              const extras = task.additional_assignees ?? [];
-              const shownExtras = extras.slice(0, 2);
-              const overflow = extras.length - shownExtras.length;
-              return (
-                <div className="flex items-center -space-x-1.5">
-                  {shownExtras.map((a) => (
-                    <div
-                      key={a.user_id}
-                      className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-medium text-white flex-shrink-0"
-                      style={{ background: 'var(--muted)', border: '1.5px solid var(--card-bg)' }}
-                      title={a.user_name || ''}
-                    >
-                      {(a.user_name || '?').charAt(0).toUpperCase()}
-                    </div>
-                  ))}
-                  {overflow > 0 && (
-                    <div
-                      className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-medium flex-shrink-0"
-                      style={{ background: 'var(--surface-container-high)', color: 'var(--muted)', border: '1.5px solid var(--card-bg)' }}
-                      title={`+${overflow} more`}
-                    >
-                      +{overflow}
-                    </div>
-                  )}
-                  {initial && (
-                    <div
-                      className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-medium text-white flex-shrink-0"
-                      style={{ background: 'var(--accent-fill)', border: '1.5px solid var(--card-bg)' }}
-                      title={`Primary: ${task.assignee_name || ''}`}
-                    >
-                      {initial}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-          </div>
-
-          {/* Task 6.3 — reaction bar. Only rendered when the caller
-              pre-hydrates with `initialReactions` so we avoid a network
-              round-trip per card on the board. Task detail renders the
-              full (non-compact) bar below. */}
-          {task.reactions !== undefined && (
-            <TaskReactionBar taskId={task.id} initialReactions={task.reactions} compact />
+      {(labels.length > 0 || task.recurrence) && (
+        <div className="flex flex-wrap gap-1">
+          {labels.map((label) => <TaskLabelChip key={label.id} name={label.name} color={label.color} />)}
+          {task.recurrence && (
+            <span className="deft-chip px-2 py-0" title={`Repeats ${task.recurrence}`}>
+              <Repeat size={11} aria-hidden="true" />
+              Recurring
+            </span>
           )}
         </div>
-      </div>
+      )}
+
+      {subtaskCount > 0 && (
+        <div className="flex items-center gap-1.5 text-[var(--outline)]" title={`${subtaskDone} of ${subtaskCount} subtasks done`}>
+          <ListChecks size={13} aria-hidden="true" className="flex-shrink-0" />
+          <div className="h-1 flex-1 overflow-hidden rounded-full bg-[var(--surface-container-highest)]">
+            <div
+              className="h-full rounded-full transition-[width] duration-200"
+              style={{ width: `${(subtaskDone / subtaskCount) * 100}%`, background: subtaskDone === subtaskCount ? 'var(--status-done-fg)' : 'var(--primary-container)' }}
+            />
+          </div>
+          <span className="deft-num whitespace-nowrap text-[11px] font-medium leading-4">{subtaskDone}/{subtaskCount}</span>
+        </div>
+      )}
+
+      {task.is_blocked && (
+        <div
+          className="flex min-w-0 items-center gap-1 self-start rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[12px] font-medium leading-4"
+          style={{ background: 'var(--status-blocked-bg)', color: 'var(--status-blocked-fg)', maxWidth: '100%' }}
+          title={task.blocked_by_label || 'Blocked'}
+        >
+          <OctagonMinus size={12} aria-hidden="true" className="flex-shrink-0" />
+          <span className="truncate">{task.blocked_by_label || 'Blocked'}</span>
+        </div>
+      )}
+
+      {/* Bottom row: when it is due, and who is on it. */}
+      {(due || hasPeople) && (
+        <div className="flex min-h-[22px] items-center justify-between gap-2">
+          {due ? <DueText due={due} /> : <span />}
+          <TaskPeople task={task} />
+        </div>
+      )}
+
+      {/* Reactions show only when the caller loaded them with the tasks, so a board never asks per card. */}
+      {task.reactions !== undefined && (
+        <div onClick={(e) => e.stopPropagation()}>
+          <TaskReactionBar taskId={task.id} initialReactions={task.reactions} compact />
+        </div>
+      )}
     </div>
   );
 }
@@ -578,10 +414,9 @@ function ListVariant({
   isChecked,
   onToggleSelect,
 }: ListProps) {
-  const priority = PRIORITY_VISUALS[task.priority];
-  const dueInfo = formatDueDate(task.due_date, task.status);
-  const label = statusLabel(task.status);
-  const checked = selectionMode && isChecked;
+  const due = taskDue(task.due_date, task.status);
+  const chosen = (selectionMode && isChecked) || isSelected;
+  const recordKey = `${projectPrefix || task.project_prefix}-${task.number}`;
 
   const handleClick = () => {
     if (selectionMode && onToggleSelect) {
@@ -594,69 +429,35 @@ function ListVariant({
   return (
     <div
       onClick={handleClick}
-      className="rounded-lg p-3 cursor-pointer"
-      style={{
-        background: checked || isSelected ? 'var(--accent-subtle)' : 'var(--card-bg)',
-        border: `1px solid ${checked || isSelected ? 'var(--accent)' : 'var(--border)'}`,
-        transition: 'all 150ms',
-      }}
+      className="flex cursor-pointer items-start gap-2 rounded-[var(--radius-xl)] border px-3.5 py-3"
+      style={{ ...(chosen ? CHOSEN_CARD : OPEN_CARD), boxShadow: 'var(--shadow-card)' }}
     >
-      <div className="flex items-start gap-2">
-        {selectionMode && (
-          <div
-            className="mt-0.5 flex-shrink-0 w-5 h-5 md:w-4 md:h-4 min-w-[20px] min-h-[20px] rounded border flex items-center justify-center"
-            style={{
-              borderColor: isChecked ? 'var(--primary-container)' : 'var(--input-border)',
-              background: isChecked ? 'var(--accent-fill)' : 'transparent',
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleSelect?.(task.id);
-            }}
-          >
-            {isChecked && <Check size={10} strokeWidth={3} style={{ color: 'white' }} />}
-          </div>
-        )}
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 mb-1">
-            <span
-              className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
-              style={{ background: priority.bg, color: priority.fg, fontFamily: 'var(--font-heading)' }}
-            >
-              {priority.label}
+      {selectionMode && (
+        <span className="-m-2 flex flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+          <Checkbox checked={Boolean(isChecked)} onChange={() => onToggleSelect?.(task.id)} ariaLabel={`Select ${recordKey}`} />
+        </span>
+      )}
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          {!hidePrefixIds ? <RecordKey value={recordKey} /> : <span />}
+          <PriorityTag priority={task.priority} />
+        </div>
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); handleClick(); }}
+          className="m-0 block w-full rounded-[var(--radius-sm)] text-left text-[14px] font-semibold leading-5 text-[var(--on-surface)] [overflow-wrap:anywhere]"
+        >
+          {task.title}
+        </button>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-4 text-[var(--outline)]">
+          <StatusMark status={task.status} size={13} label />
+          {due && <DueText due={due} />}
+          {task.assignee_name && (
+            <span className="ml-auto flex min-w-0 items-center gap-1.5">
+              <span className="truncate">{task.assignee_name}</span>
+              <TaskPeople task={task} />
             </span>
-            {!hidePrefixIds && (
-              <span
-                className="text-[11px] font-medium"
-                style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-              >
-                {projectPrefix || task.project_prefix}-{task.number}
-              </span>
-            )}
-          </div>
-          <p
-            className="text-[13px] font-medium leading-snug mb-1.5 break-words"
-            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)', overflowWrap: 'anywhere' }}
-          >
-            {task.title}
-          </p>
-          <div className="flex items-center gap-2 flex-wrap text-[11px]" style={{ color: 'var(--muted)' }}>
-            {task.assignee_name && <span>{task.assignee_name}</span>}
-            {task.assignee_name && <span style={{ color: 'var(--border)' }}>·</span>}
-            <span className="flex items-center gap-1">
-              <StatusMark status={task.status} size={11} decorative />
-              {label}
-            </span>
-            {dueInfo && (
-              <>
-                <span style={{ color: 'var(--border)' }}>·</span>
-                <span className="flex items-center gap-1" style={{ color: dueInfo.color }}>
-                  <Calendar size={10} strokeWidth={1.5} />
-                  {dueInfo.text}
-                </span>
-              </>
-            )}
-          </div>
+          )}
         </div>
       </div>
     </div>
@@ -673,28 +474,22 @@ function ChatVariant({ task, projectPrefix, onClick, hidePrefixIds, asLink = tru
   const body = (
     <>
       {!hidePrefixIds && (
-        <span className="font-mono text-[11px] opacity-70">
-          {prefix}-{task.number}
-        </span>
+        <RecordKey value={`${prefix}-${task.number}`} />
       )}
       <span className="truncate max-w-[180px]">{task.title}</span>
       <span
-        className="text-[10px] font-medium px-1 py-0.5 rounded flex items-center gap-1 flex-shrink-0"
-        style={{ background: 'var(--card-bg)', color: statusVisual(task.status).fg }}
+        className="flex flex-shrink-0 items-center gap-1 text-[11px] font-medium"
+        style={{ color: 'var(--on-surface-variant)' }}
       >
-        <StatusMark status={task.status} size={10} decorative />
+        <StatusMark status={task.status} size={11} decorative />
         {statusText}
       </span>
     </>
   );
 
   const sharedClass =
-    'inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[12px] font-medium align-baseline';
-  const sharedStyle = {
-    background: 'var(--accent-subtle)',
-    color: 'var(--accent)',
-    textDecoration: 'none' as const,
-  };
+    'inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border px-1.5 py-0.5 text-[12px] font-medium align-baseline no-underline';
+  const sharedStyle = { background: 'var(--surface-container)', borderColor: 'var(--ghost-border)', color: 'var(--on-surface)' };
 
   if (!asLink) {
     return (
@@ -708,7 +503,7 @@ function ChatVariant({ task, projectPrefix, onClick, hidePrefixIds, asLink = tru
     <Link
       href={href}
       onClick={onClick}
-      className={`${sharedClass} hover:opacity-80 cursor-pointer`}
+      className={`${sharedClass} cursor-pointer hover:bg-[var(--bg-hover)]`}
       style={sharedStyle}
     >
       {body}
@@ -720,33 +515,18 @@ function ChatVariant({ task, projectPrefix, onClick, hidePrefixIds, asLink = tru
 
 function CalendarVariant({ task, projectPrefix, onClick, hidePrefixIds }: CalendarProps) {
   const prefix = projectPrefix || task.project_prefix;
-  const initial = assigneeInitial(task);
 
   return (
     <button
       type="button"
       onClick={onClick}
-      className="flex items-center gap-1.5 w-full text-left px-1.5 py-0.5 rounded text-[11px] truncate transition hover:brightness-90"
-      style={{ background: 'var(--accent-subtle)' }}
+      title={task.title}
+      className="flex w-full items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-1.5 py-0.5 text-left text-[12px] leading-4 text-[var(--on-surface)] hover:border-[var(--input-border)]"
     >
-      <div className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ background: 'var(--accent)' }} />
-      {!hidePrefixIds && (
-        <span className="text-[9px] font-mono flex-shrink-0" style={{ color: 'var(--muted)' }}>
-          {prefix}-{task.number}
-        </span>
-      )}
-      <span className="truncate flex-1" style={{ color: 'var(--foreground)' }}>
-        {task.title}
-      </span>
-      {initial && (
-        <div
-          className="w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-medium text-white flex-shrink-0"
-          style={{ background: 'var(--accent-fill)' }}
-          title={task.assignee_name || ''}
-        >
-          {initial}
-        </div>
-      )}
+      <StatusMark status={task.status} size={12} />
+      {!hidePrefixIds && <RecordKey value={`${prefix}-${task.number}`} />}
+      <span className="min-w-0 flex-1 truncate">{task.title}</span>
+      {task.assignee_name && <PersonAvatar name={task.assignee_name} avatarUrl={task.assignee_avatar} kind={task.assignee_kind} isDefty={task.assignee_is_defty} size={18} />}
     </button>
   );
 }
@@ -754,54 +534,29 @@ function CalendarVariant({ task, projectPrefix, onClick, hidePrefixIds }: Calend
 // ── Dashboard variant — widget list row ─────────────────────────────────────
 
 function DashboardVariant({ task, projectPrefix, onClick, hidePrefixIds, isOverdue }: DashboardProps) {
-  const priority = PRIORITY_VISUALS[task.priority];
   const prefix = projectPrefix || task.project_prefix;
-  const dueInfo = formatDueDate(task.due_date, task.status);
+  const due = taskDue(task.due_date, task.status);
 
   // Rendered as a div rather than a button so callers can wrap in a <Link>
   // (dashboard widgets are routed to the task page).
   return (
     <div
       onClick={onClick}
-      className="flex items-center gap-2 px-2 py-1.5 rounded-lg -mx-2 w-full text-left"
-      style={{ cursor: onClick ? 'pointer' : undefined }}
-      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+      className={`-mx-2 flex w-full items-center gap-2 rounded-[var(--radius-md)] px-2 py-1.5 text-left hover:bg-[var(--bg-hover)]${onClick ? ' cursor-pointer' : ''}`}
     >
-      {!hidePrefixIds && (
-        <span className="text-[10px] font-mono flex-shrink-0" style={{ color: 'var(--muted)' }}>
-          {prefix}-{task.number}
-        </span>
-      )}
-      <span
-        className="text-[12px] font-medium flex-1 truncate"
-        style={{ color: isOverdue ? 'var(--danger)' : 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-      >
+      {!hidePrefixIds && <RecordKey value={`${prefix}-${task.number}`} />}
+      <span className="min-w-0 flex-1 truncate text-[13px] font-medium" style={{ color: isOverdue ? 'var(--status-blocked-fg)' : 'var(--on-surface)' }}>
         {task.title}
       </span>
-      <span
-        className="text-[9px] px-1.5 py-0.5 rounded font-medium flex-shrink-0"
-        style={{ background: priority.bg, color: priority.fg, fontFamily: 'var(--font-heading)' }}
-      >
-        {priority.label}
-      </span>
-      {task.assignee_name && (
-        <div
-          className="w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-medium text-white flex-shrink-0"
-          style={{ background: 'var(--accent-fill)' }}
-          title={task.assignee_name}
-        >
-          {task.assignee_name.charAt(0).toUpperCase()}
-        </div>
-      )}
+      <PriorityTag priority={task.priority} />
+      {task.assignee_name && <PersonAvatar name={task.assignee_name} avatarUrl={task.assignee_avatar} kind={task.assignee_kind} isDefty={task.assignee_is_defty} size={18} />}
       {isOverdue ? (
-        <span className="text-[9px] font-medium flex-shrink-0" style={{ color: 'var(--danger)' }}>
+        <span className="inline-flex flex-shrink-0 items-center gap-1 text-[12px] font-medium" style={{ color: 'var(--status-blocked-fg)' }}>
+          <OctagonMinus size={12} aria-hidden="true" />
           overdue
         </span>
-      ) : dueInfo ? (
-        <span className="text-[10px] flex-shrink-0" style={{ color: dueInfo.color }}>
-          {dueInfo.text}
-        </span>
+      ) : due ? (
+        <span className="flex-shrink-0 text-[12px]" style={{ color: due.color }}>{due.text}</span>
       ) : null}
     </div>
   );
@@ -810,38 +565,16 @@ function DashboardVariant({ task, projectPrefix, onClick, hidePrefixIds, isOverd
 // ── Notification variant — row with title + due + View button ───────────────
 
 function NotificationVariant({ task, onClick, onView }: NotificationProps) {
-  const dueInfo = formatDueDate(task.due_date, task.status);
+  const due = taskDue(task.due_date, task.status);
 
   return (
-    <div
-      className="flex items-center gap-2 w-full"
-      onClick={onClick}
-      style={{ cursor: onClick ? 'pointer' : 'default' }}
-    >
-      <div className="flex-1 min-w-0">
-        <p
-          className="text-[13px] leading-snug truncate"
-          style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-        >
-          {task.title}
-        </p>
-        {dueInfo && (
-          <p className="text-[11px] mt-0.5 flex items-center gap-1" style={{ color: dueInfo.color }}>
-            <Calendar size={10} strokeWidth={1.5} />
-            {dueInfo.text}
-          </p>
-        )}
+    <div className={`flex w-full items-center gap-2${onClick ? ' cursor-pointer' : ''}`} onClick={onClick}>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[13px] leading-[18px] text-[var(--on-surface)]">{task.title}</p>
+        {due && <p className="mt-0.5 text-[12px] leading-4" style={{ color: due.color }}>{due.text}</p>}
       </div>
       {onView && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onView();
-          }}
-          className="text-[11px] font-medium px-2 py-1 rounded-md flex-shrink-0"
-          style={{ background: 'var(--accent-subtle)', color: 'var(--accent)', fontFamily: 'var(--font-body)' }}
-        >
+        <button type="button" onClick={(e) => { e.stopPropagation(); onView(); }} className="deft-btn deft-btn-secondary deft-btn-sm">
           View
         </button>
       )}
@@ -879,6 +612,7 @@ export function TaskReactionBar({
   const [reactions, setReactions] = useState<ReactionSummary[]>(initialReactions ?? []);
   const [loaded, setLoaded] = useState(initialReactions !== undefined);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (initialReactions !== undefined) return;
@@ -932,75 +666,55 @@ export function TaskReactionBar({
       {reactions.map((r) => (
         <button
           key={r.emoji}
+          type="button"
+          aria-pressed={r.mine}
+          aria-label={`${r.emoji} ${r.count}`}
           onClick={(e) => { e.stopPropagation(); toggle(r.emoji); }}
-          className="inline-flex items-center gap-1 text-[11px] font-medium px-1.5 py-0.5 rounded-full"
-          style={{
-            background: r.mine ? 'var(--accent-subtle)' : 'var(--surface-container-high)',
-            color: r.mine ? 'var(--accent)' : 'var(--foreground)',
-            border: `1px solid ${r.mine ? 'var(--accent)' : 'transparent'}`,
-            fontFamily: 'var(--font-body)',
-            transition: 'background 150ms',
-          }}
+          className="deft-chip px-2 py-0"
           title={r.mine ? 'Remove reaction' : 'Add reaction'}
         >
           <span>{r.emoji}</span>
-          <span>{r.count}</span>
+          <span className="deft-num">{r.count}</span>
         </button>
       ))}
       {/* Predefined quick-reacts shown only when not already present */}
       {!compact && quickExtras.map((emoji) => (
         <button
           key={emoji}
+          type="button"
           onClick={(e) => { e.stopPropagation(); toggle(emoji); }}
-          className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full opacity-60 hover:opacity-100"
-          style={{ background: 'transparent', transition: 'opacity 150ms' }}
+          className="deft-chip border-transparent bg-transparent px-2 py-0"
           title={`React with ${emoji}`}
         >
           {emoji}
         </button>
       ))}
-      <div className="relative">
-        <button
-          onClick={(e) => { e.stopPropagation(); setPickerOpen((v) => !v); }}
-          className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full"
-          style={{
-            color: 'var(--muted)',
-            background: 'var(--surface-container-low)',
-            transition: 'background 150ms',
-          }}
-          title="Add reaction"
-        >
-          <Smile size={11} />
-          <span>+</span>
-        </button>
-        {pickerOpen && (
-          <>
-            <div className="fixed inset-0 z-10" onClick={(e) => { e.stopPropagation(); setPickerOpen(false); }} />
-            <div
-              className="absolute bottom-full mb-1 left-0 rounded-lg p-1.5 z-20 flex flex-wrap gap-1 w-[180px]"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-md)' }}
-              onClick={(e) => e.stopPropagation()}
+      <button
+        ref={pickerRef}
+        type="button"
+        onClick={(e) => { e.stopPropagation(); setPickerOpen((v) => !v); }}
+        aria-label="Add reaction"
+        aria-expanded={pickerOpen}
+        className="deft-chip min-h-5 px-2 py-0"
+        title="Add reaction"
+      >
+        <SmilePlus size={13} aria-hidden="true" />
+      </button>
+      <AnchoredOverlay open={pickerOpen} onClose={() => setPickerOpen(false)} anchorRef={pickerRef} width={204} align="start" side="top" ariaLabel="Add reaction">
+        <div className="flex flex-wrap gap-1 px-1.5" onClick={(e) => e.stopPropagation()}>
+          {PICKER_REACTIONS.map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              aria-label={`React with ${emoji}`}
+              onClick={() => { toggle(emoji); setPickerOpen(false); }}
+              className="deft-icon-button h-11 w-11 text-[18px]"
             >
-              {PICKER_REACTIONS.map((emoji) => (
-                <button
-                  key={emoji}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggle(emoji);
-                    setPickerOpen(false);
-                  }}
-                  className="w-7 h-7 rounded text-[14px] flex items-center justify-center"
-                  style={{ transition: 'background 100ms' }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                >
-                  {emoji}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
+              {emoji}
+            </button>
+          ))}
+        </div>
+      </AnchoredOverlay>
     </div>
   );
 }

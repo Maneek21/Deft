@@ -1,13 +1,15 @@
 'use client';
 
-import { useMemo, useState, useEffect } from 'react';
+import { useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import {
   DndContext,
   DragOverlay,
   closestCorners,
+  pointerWithin,
   PointerSensor,
   useSensor,
   useSensors,
+  type CollisionDetection,
   type DragStartEvent,
   type DragEndEvent,
   type DragOverEvent,
@@ -18,8 +20,8 @@ import {
 } from '@dnd-kit/sortable';
 import { TaskCard } from './task-card';
 import { BoardColumn } from './board-column';
-import { statusLabel } from '@/lib/task-status-labels';
 import { pickMobileColumn } from '@/lib/task-board-mobile';
+import { boardDrop, readFoldedColumns, setFoldedColumn, writeFoldedColumns } from '@/lib/task-board-columns';
 import type { ResolvedStatus } from '@/hooks/use-project-resolved-config';
 import { TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
 
@@ -61,7 +63,8 @@ type Props = {
   onTaskClick: (task: Task) => void;
   onStatusChange: (taskId: string, newStatus: string) => void;
   onReorder: (taskId: string, newSortOrder: number) => void;
-  onColumnAdd: (status: string) => void;
+  /** Left out where a task cannot be added, and then no column offers it. */
+  onColumnAdd?: (status: string) => void;
   selectedTaskId: string | null;
   onDuplicate?: (taskId: string) => void;
   onDelete?: (taskId: string) => void;
@@ -79,7 +82,13 @@ type Props = {
 
 const FALLBACK_COLUMNS: ResolvedStatus[] = TASK_STATUS_COLUMNS;
 
-const CANCELLED_COLLAPSED_KEY = 'tasks:cancelled-collapsed';
+function browserStorage(): Storage | null {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
 
 export function TaskBoard({
   tasks,
@@ -105,16 +114,8 @@ export function TaskBoard({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [pendingStatus, setPendingStatus] = useState<Record<string, string>>({});
   const [isMobile, setIsMobile] = useState(false);
-  // The phone board's column: the one the user picked, while it exists;
-  // otherwise one with tasks (lib/task-board-mobile.ts), not an empty
-  // In progress.
-  const [mobileChoice, setMobileColumn] = useState<string | null>(null);
-  const [cancelledCollapsed, setCancelledCollapsed] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
-    const stored = window.localStorage.getItem(CANCELLED_COLLAPSED_KEY);
-    if (stored === null) return true;
-    return stored === 'true';
-  });
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => readFoldedColumns(browserStorage()));
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
@@ -123,14 +124,11 @@ export function TaskBoard({
     return () => window.removeEventListener('resize', check);
   }, []);
 
-  function toggleCancelledCollapsed() {
-    setCancelledCollapsed((prev) => {
-      const next = !prev;
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(CANCELLED_COLLAPSED_KEY, String(next));
-      }
-      return next;
-    });
+  function toggleColumn(id: string) {
+    // Read again first: My Tasks shows one board per project, and each remembers the same columns.
+    const next = setFoldedColumn(readFoldedColumns(browserStorage()), id, !folded.has(id));
+    setFolded(next);
+    writeFoldedColumns(browserStorage(), next);
   }
 
   const sensors = useSensors(
@@ -154,12 +152,25 @@ export function TaskBoard({
     return map;
   }, [tasks, pendingStatus]);
 
-  const mobileColumn = mobileChoice && COLUMNS.some((c) => c.id === mobileChoice)
-    ? mobileChoice
-    : pickMobileColumn(
-      COLUMNS.map((c) => c.id),
-      Object.fromEntries(COLUMNS.map((c) => [c.id, columnTasks[c.id]?.length ?? 0])),
-    );
+  // A phone shows two columns at a time, so the board opens on one that has tasks (lib/task-board-mobile.ts), not on an
+  // empty one. Once, when the first tasks are in: after that the person's own scrolling stands.
+  const openedRef = useRef(false);
+  useEffect(() => {
+    const board = scrollRef.current;
+    if (!isMobile || openedRef.current || tasks.length === 0 || !board) return;
+    openedRef.current = true;
+    const id = pickMobileColumn(COLUMNS.map((c) => c.id), Object.fromEntries(COLUMNS.map((c) => [c.id, columnTasks[c.id]?.length ?? 0])));
+    const column = board.querySelector<HTMLElement>(`[data-column="${CSS.escape(id)}"]`);
+    if (column) board.scrollLeft += column.getBoundingClientRect().left - board.getBoundingClientRect().left - 16;
+  }, [COLUMNS, columnTasks, isMobile, tasks.length]);
+
+  // A folded column is a narrow, tall strip: measured by its corners it always loses to the card beside it, so the
+  // pointer being over it is what counts.
+  const collisionDetection = useCallback<CollisionDetection>((args) => {
+    const strips = pointerWithin(args).filter((hit) => folded.has(String(hit.id)));
+    if (strips.length > 0) return strips;
+    return closestCorners({ ...args, droppableContainers: args.droppableContainers.filter((c) => !folded.has(String(c.id))) });
+  }, [folded]);
 
   const activeTask = activeId ? tasks.find((t) => t?.id === activeId) : null;
 
@@ -186,7 +197,8 @@ export function TaskBoard({
       ? (over.id as string)
       : findColumn(over.id as string);
 
-    if (activeCol && overCol && activeCol !== overCol) {
+    // Over a folded column the card stays where it is: its strip lights up, and the drop moves it.
+    if (activeCol && overCol && activeCol !== overCol && !folded.has(overCol)) {
       // Use local pending state for visual column move during drag (no API call yet)
       setPendingStatus((prev) => ({ ...prev, [active.id as string]: overCol }));
     }
@@ -195,7 +207,6 @@ export function TaskBoard({
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
     const draggedId = active.id as string;
-    const newStatus = pendingStatus[draggedId];
 
     // Clear drag state in a single update
     setActiveId(null);
@@ -207,101 +218,35 @@ export function TaskBoard({
 
     if (!over) return;
 
-    const overCol = COLUMNS.find((c) => c.id === over.id)
-      ? (over.id as string)
-      : findColumn(over.id as string);
-
-    if (!overCol) return;
-
-    // Commit the status change (single call, not duplicated from handleDragOver)
-    if (newStatus && newStatus !== tasks.find((t) => t?.id === draggedId)?.status) {
-      onStatusChange(draggedId, newStatus);
-    }
-
-    // Calculate new sort order
-    const colItems = columnTasks[overCol] || [];
-    const overIndex = colItems.findIndex((t) => t.id === over.id);
-    if (overIndex >= 0) {
-      const prevOrder = overIndex > 0 ? colItems[overIndex - 1].sort_order : 0;
-      const nextOrder = overIndex < colItems.length - 1 ? colItems[overIndex + 1].sort_order : prevOrder + 2000;
-      const newOrder = Math.floor((prevOrder + nextOrder) / 2);
-      onReorder(draggedId, newOrder);
-    }
-  }
-
-  if (isMobile) {
-    const mobileColTasks = columnTasks[mobileColumn] || [];
-    const mobileColLabel =
-      COLUMNS.find((c) => c.id === mobileColumn)?.label ?? statusLabel(mobileColumn);
-    return (
-      <div className="flex flex-col h-full">
-        {/* Status tabs */}
-        <div className="flex gap-1.5 overflow-x-auto px-4 py-2 flex-shrink-0" style={{ WebkitOverflowScrolling: 'touch' } as React.CSSProperties}>
-          {COLUMNS.map((col) => (
-            <button
-              key={col.id}
-              onClick={() => setMobileColumn(col.id)}
-              className="px-3 py-1.5 rounded-full text-[12px] font-medium whitespace-nowrap flex-shrink-0"
-              style={{
-                background: mobileColumn === col.id ? 'var(--accent-fill)' : 'var(--surface-container, var(--surface))',
-                color: mobileColumn === col.id ? '#fff' : 'var(--on-surface-variant, var(--muted))',
-                fontFamily: 'var(--font-heading)',
-                transition: 'all 150ms',
-              }}
-            >
-              {col.label} ({(columnTasks[col.id] || []).length})
-            </button>
-          ))}
-        </div>
-        {/* Tasks for selected status */}
-        <div className="flex-1 overflow-y-auto px-4 py-2 space-y-2">
-          {mobileColTasks.length === 0 && (
-            <div className="flex items-center justify-center py-12" style={{ color: 'var(--muted)' }}>
-              <p className="text-[13px]" style={{ fontFamily: 'var(--font-body)' }}>No tasks in {mobileColLabel}</p>
-            </div>
-          )}
-          {mobileColTasks.map((task) => (
-            <TaskCard
-              key={task.id}
-              task={task}
-              projectPrefix={projectPrefix}
-              onClick={() => onTaskClick(task)}
-              isSelected={task.id === selectedTaskId}
-              onDuplicate={onDuplicate}
-              onDelete={onDelete}
-              selectionMode={selectionMode}
-              isChecked={selectedTaskIds?.has(task.id)}
-              onToggleSelect={onToggleSelect}
-              hidePrefixIds={hidePrefixIds}
-            />
-          ))}
-        </div>
-      </div>
-    );
+    const { status, sortOrder } = boardDrop({
+      originalStatus: tasks.find((t) => t?.id === draggedId)?.status,
+      overId: String(over.id),
+      columns: columnTasks,
+    });
+    if (status) onStatusChange(draggedId, status);
+    if (sortOrder !== null) onReorder(draggedId, sortOrder);
   }
 
   return (
     <DndContext
       sensors={sensors}
-      collisionDetection={closestCorners}
+      collisionDetection={collisionDetection}
       onDragStart={handleDragStart}
       onDragOver={handleDragOver}
       onDragEnd={handleDragEnd}
     >
-      <div className="flex h-full overflow-x-auto px-4 py-4 gap-3">
+      <div ref={scrollRef} className="flex h-full gap-2.5 overflow-x-auto px-4 pb-1 pt-3.5 md:px-6 md:pt-[18px]">
         {COLUMNS.map((col) => {
           const colItems = columnTasks[col.id];
-          const isCancelled = col.id === 'cancelled';
           return (
             <BoardColumn
               key={col.id}
               id={col.id}
               label={col.label}
               count={colItems.length}
-              onAdd={() => onColumnAdd(col.id)}
-              collapsible={isCancelled}
-              collapsed={isCancelled ? cancelledCollapsed : false}
-              onToggleCollapse={isCancelled ? toggleCancelledCollapsed : undefined}
+              onAdd={onColumnAdd && (() => onColumnAdd(col.id))}
+              folded={folded.has(col.id)}
+              onToggleFold={() => toggleColumn(col.id)}
             >
               <SortableContext
                 items={colItems.map((t) => t.id)}
