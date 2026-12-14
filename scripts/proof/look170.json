@@ -1,18 +1,15 @@
 {
-  "asked_at": "2026-12-14T22:58:17.680Z",
+  "asked_at": "2026-12-14T23:06:55.148Z",
   "jobs": [
     {
-      "name": "t9-drive",
+      "name": "t9-chat",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "32bd43f93cdacd751a356d6fc76c6be67485c793",
+      "after": "952c65530845e792b1d31fbd1e223c059d5a8a3b",
       "pages": [
-        "drive",
-        "drive-folder",
-        "drive-shared",
-        "drive-favorites",
-        "file",
-        "drive-trash",
-        "drive-members"
+        "chat",
+        "chat-dm",
+        "thread",
+        "chat-knowledge-panel"
       ],
       "modes": [
         "light"
