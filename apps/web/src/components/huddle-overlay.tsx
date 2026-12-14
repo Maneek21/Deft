@@ -444,7 +444,8 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
                     </div>
                   )}
                 </div>
-                <span className="text-[12px] truncate max-w-full text-center font-medium"
+                {/* The avatar says the whole name, muted and speaking. */}
+                <span aria-hidden className="text-[12px] truncate max-w-full text-center font-medium"
                   style={{ color: speaking ? '#22c55e' : 'var(--text-primary)' }}>
                   {name.split(' ')[0]}
                 </span>
@@ -692,7 +693,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
                     </div>
                   )}
                 </div>
-                <span className="text-[10px] truncate max-w-[72px] text-center"
+                <span aria-hidden className="text-[10px] truncate max-w-[72px] text-center"
                   style={{ color: speaking ? '#22c55e' : 'var(--text-secondary)' }}>
                   {name.split(' ')[0]}
                 </span>
