@@ -8,7 +8,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { TOOL_APPROVAL_TIERS } from '../src/lib/agent-approval.js';
+import { HELD_AS_DESTRUCTIVE, TOOL_APPROVAL_TIERS } from '../src/lib/agent-approval.js';
+import { proposerWithoutEmployee } from '../src/lib/direct-action-receipt.js';
 import {
   DEFTY_ACTION_SOURCES,
   approvalContentWithheld,
@@ -55,6 +56,12 @@ test('an action held above its own tier is opened; one at its own tier is decide
   assert.equal(approvalReviewLevel(row('constructor', { approval_tier: 'full' }), undefined), 'open', 'never an inherited name');
   for (const action of ['create_task', 'post_message', 'message_post', 'document_send', 'create_document']) {
     assert.equal(approvalReviewLevel(row(action), undefined), 'card', action);
+  }
+});
+
+test('an action Deft has no entry for is never decided on the card', () => {
+  for (const action of ['something_new', 'add_task_comment', 'constructor']) for (const approval_tier of ['quick', 'auto', 'anything']) {
+    assert.equal(approvalReviewLevel(row(action, { approval_tier }), undefined), 'confirm', `${action}, ${approval_tier}`);
   }
 });
 
@@ -214,12 +221,28 @@ test('a post goes to the room its executor posts to', () => {
   assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { space_id: 'asked' }, resolved_space_id: 'resolved' } })), { kind: 'space', id: 'resolved' });
   assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { space_id: 'asked' } } })), { kind: 'space', id: 'asked' });
   assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { thread_id: 'm1' }, resolved_space_id: 'r', parent_id: 'm1' } })), { kind: 'thread', message_id: 'm1', space_id: 'r' });
-  assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { user_id: 'u' }, resolved_space_id: 'dm' } })), { kind: 'person', id: 'u' });
+  // The person an agent meant is only a claim about the room: whether it is their conversation is looked up.
+  assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { user_id: 'u' }, resolved_space_id: 'dm' } })), { kind: 'space', id: 'dm', person: 'u' });
+  assert.deepEqual(approvalTargetRef(row('send_message', { params: { target: { thread_id: 'm1' }, resolved_space_id: 'r' } })), { kind: 'space', id: 'r' }, 'without parent_id it is posted in the room');
+  for (const target of [{ user_id: 'u' }, { thread_id: 'm1' }]) {
+    assert.deepEqual(approvalTargetRef(row('send_message', { params: { target } })), { kind: 'unknown', of: 'space' }, 'no room: it cannot be sent');
+  }
   assert.deepEqual(approvalTargetRef(row('message_post', { params: { space_id: 'room', resolved_space_id: 'other' } })), { kind: 'space', id: 'room' });
   assert.deepEqual(approvalTargetRef(row('post_thread_reply', { params: { parent_message_id: 'm1', space_id: 'claimed' } })), { kind: 'thread', message_id: 'm1', space_id: null });
   assert.deepEqual(approvalTargetRef(row('document_send', { params: { resolved_space_id: 'room', space_id: 'room' } })), { kind: 'space', id: 'room' });
   assert.deepEqual(approvalTargetRef(row('document_send', { params: { resolved_space_id: 'room', thread_id: 'm1' } })), { kind: 'thread', message_id: 'm1', space_id: 'room' });
+  assert.deepEqual(approvalTargetRef(row('document_send', { params: { resolved_space_id: 'room', parent_id: 'm1' } })), { kind: 'thread', message_id: 'm1', space_id: 'room' }, 'the thread it was asked for in');
+  assert.deepEqual(approvalTargetRef(row('document_send', { params: { resolved_space_id: 'room', thread_id: 'm2', parent_id: 'm1' } })), { kind: 'thread', message_id: 'm1', space_id: 'room' }, 'the first message of the thread');
   assert.deepEqual(approvalTargetRef(row('document_send', { params: { resolved_space_id: null, target_user_id: 'u', user_id: 'u' } })), { kind: 'person', id: 'u' });
+});
+
+test('a finished action names the room it wrote in, whatever the name means today', () => {
+  const finished = (action: string, params: unknown, extra: Record<string, unknown>) =>
+    approvalTargetRef(row(action, { params, executed_at: new Date(), ...extra }));
+  assert.deepEqual(finished('post_message', { space_name: 'general' }, { result: { message_id: 'm', space_id: 'then' } }), { kind: 'space', id: 'then' });
+  assert.deepEqual(finished('add_knowledge', { space_name: 'general' }, { after_state: { space_id: 'then' }, result: { space: 'general' } }), { kind: 'space', id: 'then' });
+  assert.deepEqual(finished('send_message', { space_id: 'x', content: 'Hi' }, { result: { space_id: 'then' } }), { kind: 'space', id: 'then' }, 'one that ran on its own');
+  assert.deepEqual(approvalTargetRef(row('post_message', { params: { space_name: 'general' }, result: { space_id: 'then' } })), { kind: 'space_name', name: 'general' }, 'it has not run');
 });
 
 test('a new task goes to its project, and a place nobody named is said to be unknown', () => {
@@ -272,6 +295,7 @@ test('every action in the tier table says where it lands, or makes nothing', () 
   }
   assert.equal(approvalTargetRef(row('mcp__x__send_invoice', { params: { space_id: 's' } })), null, 'a connected tool sends outside Deft');
   assert.equal(approvalTargetRef(row('task_update', { params: { task_id: 't1', patch: { status: 'done' } } })), null);
+  assert.deepEqual(approvalTargetRef(row('add_task_comment', { params: { task_id: 't1', comment: 'Ship it' } })), { kind: 'task', identifier: 't1' }, 'its older name');
 });
 
 // ── A draft kept for the person who asked ──
@@ -281,4 +305,15 @@ test('a draft is withheld from everyone but the person who asked', () => {
   assert.equal(approvalContentWithheld(draft, 'asker'), false);
   assert.equal(approvalContentWithheld(draft, 'admin'), true);
   assert.equal(approvalContentWithheld(row('create_task', { params: { title: 'Open' } }), 'admin'), false);
+  const toWiki = row('note_to_wiki', { params: { note_id: 'n', resolved_note_title: 'Pay review' } });
+  assert.equal(approvalContentWithheld(toWiki, 'asker'), false);
+  assert.equal(approvalContentWithheld(toWiki, 'admin'), true, 'its title is removed');
+  assert.equal(approvalContentWithheld(row('note_to_wiki', { params: { note_id: 'n' } }), 'admin'), false, 'nothing was removed');
+});
+
+test('a receipt names Defty only for what Defty writes', () => {
+  assert.equal(proposerWithoutEmployee('native'), 'defty');
+  assert.equal(proposerWithoutEmployee('mention'), 'defty');
+  assert.equal(proposerWithoutEmployee('mcp_api'), 'user');
+  for (const source of [null, 'heartbeat', 'something new']) assert.equal(proposerWithoutEmployee(source), 'unknown', String(source));
 });
