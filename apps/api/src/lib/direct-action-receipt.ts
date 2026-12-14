@@ -3,6 +3,7 @@ import { actionReceipts, agentActions, agentPlans } from '@deft/db/schema';
 import { db } from './db.js';
 import { generateReceipt, type ReceiptDecision, type ReceiptProposer } from './receipts.js';
 import type { PlanStep } from './agent-plans.js';
+import { DEFTY_ACTION_SOURCES } from './approval-review-facts.js';
 
 /** Sources whose calls are made by a person with their own credential. */
 const PERSON_SOURCES: ReadonlySet<string> = new Set([
@@ -11,12 +12,22 @@ const PERSON_SOURCES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Who a receipt names when no agent employee is on the action: Defty only for
+ * the sources Defty writes, and nobody for one that proves nothing.
+ */
+export function proposerWithoutEmployee(source: string | null): ReceiptProposer {
+  if (source !== null && PERSON_SOURCES.has(source)) return 'user';
+  return source !== null && DEFTY_ACTION_SOURCES.includes(source) ? 'defty' : 'unknown';
+}
+
+/**
  * C11: a native action run directly or automatically (agent runner, plans,
  * the MCP call route) leaves a signed receipt, as an action approved on the
  * web does. The receipt names who actually acted:
  *
  * - proposer: the agent employee when there is one; otherwise the person
- *   behind a personal-token or legacy API-key call ("user"); otherwise Defty.
+ *   behind a personal-token or legacy API-key call ("user"); otherwise Defty,
+ *   when its source is one Defty writes.
  * - decision: "approved" with the stored approver when the row has one; a
  *   step of an approved plan is "approved" by the person who approved the
  *   plan (null for a plan approved before that was recorded); anything else
@@ -74,14 +85,8 @@ export async function recordDirectActionReceipt(input: {
       approverId = typeof recorded === 'string' && recorded ? recorded : null;
     }
 
-    let proposer: ReceiptProposer = 'defty';
-    let proposerId: string = input.userId;
-    if (input.agentEmployeeId) {
-      proposer = 'employee';
-      proposerId = input.agentEmployeeId;
-    } else if (row.source && PERSON_SOURCES.has(row.source)) {
-      proposer = 'user';
-    }
+    const proposer = input.agentEmployeeId ? 'employee' : proposerWithoutEmployee(row.source);
+    const proposerId = input.agentEmployeeId ?? input.userId;
 
     const { terminalHistoryParams } = await import('./agent-action-execution-lease.js');
     await generateReceipt({

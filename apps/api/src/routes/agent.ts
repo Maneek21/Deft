@@ -56,8 +56,9 @@ import {
   sanitizeModuleActionParamsForReceipt,
   hasHumanMcpBulkProvenance,
 } from '../lib/agent-approval-resolver.js';
-import { checkUndo, undoKindOf, withActionReceipts } from '../lib/agent-action-receipts.js';
+import { checkUndo, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
 import { approvalReviewFacts, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
+import { proposerWithoutEmployee } from '../lib/direct-action-receipt.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -1346,10 +1347,16 @@ agentRoutes.post('/actions/:id/approve', async (c) => {
   const actionId = c.req.param('id');
   const response = await approveActionAsReviewer(c, user, actionId);
   if (!response.ok) return response;
-  // What the card needs to say once it is approved, with the answer.
-  const [receipted] = await withActionReceipts(user, [{ id: actionId }]);
-  const facts = (await approvalReviewFacts(user, [actionId])).get(actionId);
-  return c.json({ ...await response.json() as Record<string, unknown>, ...facts, receipt: receipted?.receipt ?? null }, response.status as 200 | 202);
+  // What the card needs to say once it is approved, with the answer. The
+  // action is done: when this cannot be read, the answer goes without it.
+  try {
+    const [receipted] = await withActionReceipts(user, [{ id: actionId }]);
+    const facts = (await approvalReviewFacts(user, [actionId])).get(actionId);
+    return c.json({ ...await response.clone().json() as Record<string, unknown>, ...facts, receipt: receipted?.receipt ?? null }, response.status as 200 | 202);
+  } catch {
+    console.warn('[approve] The receipt could not be read');
+    return response;
+  }
 });
 
 /** Approve an action for `user`: the web approve route and the personal MCP tool. */
@@ -1951,7 +1958,7 @@ export async function rejectActionAsReviewer(
       orgId: action.org_id,
       employeeId: action.agent_employee_id ?? null,
       // A person's own bulk create is signed as theirs, as on the approve path.
-      proposer: hasHumanMcpBulkProvenance(action) ? 'user' : action.agent_employee_id ? 'employee' : 'defty',
+      proposer: hasHumanMcpBulkProvenance(action) ? 'user' : action.agent_employee_id ? 'employee' : proposerWithoutEmployee(action.source),
       proposerId: action.agent_employee_id ?? action.user_id,
       approverId: user.id,
       decision: 'rejected',
@@ -1984,8 +1991,8 @@ export async function rejectActionAsReviewer(
 }
 
 class UndoRefusal extends Error {
-  constructor(readonly status: 400 | 409, readonly code: string, message: string) {
-    super(message);
+  constructor(readonly refused: { status: 400 | 409; code: string; message: string; agent_id?: string }) {
+    super(refused.message);
   }
 }
 
@@ -2032,29 +2039,18 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
     .limit(1);
   // close_task / reopen_task are stored under their own names but executed
   // (and reversed) as a status change.
-  const undoKind = action ? undoKindOf(action.action) : undefined;
+  const targetKind = action ? undoKindOf(action.action) : undefined;
   // Only the requester or an owner/admin who can still see the target may
   // undo; anyone else gets the same answer as for a missing action.
-  if (!action || !(await canUndoAgentAction(user, { ...action, action: undoKind ?? action.action }))) {
+  if (!action || !(await canUndoAgentAction(user, { ...action, action: targetKind ?? action.action }))) {
     return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   }
-  if (!undoKind) {
-    return c.json({ error: 'This action cannot be undone.', code: 'UNDO_UNSUPPORTED' }, 400);
-  }
-  if (action.undone_at) {
-    return c.json({ error: 'Already undone', code: 'ALREADY_UNDONE' }, 400);
-  }
-  if (action.approval_status !== 'approved' || !action.executed_at || action.error) {
-    return c.json({ error: 'This action did not complete, so there is nothing to undo.', code: 'UNDO_NOT_APPLICABLE' }, 409);
-  }
 
-  const beforeState = action.before_state as Record<string, any> | null;
-  const afterState = action.after_state as Record<string, any> | null;
-
-  // The undone_at stamp, the check, the reversal and the audit entry commit
+  // The undone_at stamp, the checks, the reversal and the audit entry commit
   // together. The stamp is a conditional claim, so two undos cannot both run,
-  // and the check locks what it reads: an undo never throws away what came
-  // after the action (lib/agent-action-receipts.ts).
+  // and it holds the action's row: the checks read that row, not the one read
+  // above, and lock what they read. An undo never throws away what came after
+  // the action (lib/agent-action-receipts.ts).
   let sent: () => void;
   try {
     sent = await db.transaction(async (tx) => {
@@ -2066,11 +2062,21 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
           eq(agentActions.org_id, user.org_id),
           isNull(agentActions.undone_at),
         ))
-        .returning({ id: agentActions.id });
-      if (!claimed) throw new UndoRefusal(400, 'ALREADY_UNDONE', 'Already undone');
+        .returning();
+      if (!claimed) throw new UndoRefusal({ status: 400, code: 'ALREADY_UNDONE', message: 'Already undone' });
 
-      const check = await checkUndo(tx, undoKind, action, true);
-      if (!check.ok) throw new UndoRefusal(check.status, check.code, check.message);
+      const [employee] = claimed.agent_employee_id
+        ? await tx.select({ slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa })
+          .from(agentEmployees)
+          .where(and(eq(agentEmployees.id, claimed.agent_employee_id), eq(agentEmployees.org_id, user.org_id)))
+        : [];
+      const undoable = undoKindFor({ ...claimed, undone_at: null, employee });
+      if (!undoable.ok) throw new UndoRefusal(undoable);
+      const undoKind = undoable.kind;
+      const check = await checkUndo(tx, undoKind, claimed, true);
+      if (!check.ok) throw new UndoRefusal(check);
+      const beforeState = claimed.before_state as Record<string, any> | null;
+      const afterState = claimed.after_state as Record<string, any> | null;
       const [targetId, ...subtaskIds] = check.ids;
       const logUndo = (entityType: 'task' | 'message', undoneState: unknown, metadata: Record<string, unknown> = {}) => logAuditEvent({
         orgId: user.org_id,
@@ -2145,7 +2151,7 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
     });
   } catch (err) {
     if (err instanceof UndoRefusal) {
-      return c.json({ error: err.message, code: err.code }, err.status);
+      return c.json({ error: await undoRefusalText(user, err.refused), code: err.refused.code }, err.refused.status);
     }
     console.error('[undo] Failed to reverse action:');
     return c.json({ error: 'Failed to undo action', code: 'UNDO_FAILED' }, 500);

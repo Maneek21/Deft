@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { UNDO_OFFER_MS, undoIsOffered } from '../src/lib/agent-action-receipts.js';
+import { db } from '../src/lib/db.js';
+import { generateReceipt } from '../src/lib/receipts.js';
 import { durabilityDatabaseUrl, setupDurabilityFixture, type DurabilityFixture } from './fixtures/agent-action-durability-fixture.js';
 
 const skip = { skip: !durabilityDatabaseUrl };
@@ -41,7 +43,7 @@ test("Undo is offered for Defty's own finished action, for five minutes", () => 
   })) assert.equal(undoIsOffered({ ...done, ...change }, NOW), false, label);
 });
 
-type Receipt = { approved_by_name: string | null; executed_at: string | null; undone_at: string | null; undone_by_name: string | null; can_undo: boolean; undo_until: string | null };
+type Receipt = { approved_by_name: string | null; ran_without_approval: boolean; executed_at: string | null; undone_at: string | null; undone_by_name: string | null; can_undo: boolean; undo_until: string | null };
 type Settled = { id: string; message_id: string | null; content_redacted?: true; params: Record<string, unknown>; receipt: Receipt; review_level: string };
 
 async function settled(viewer: string, query = ''): Promise<Settled[]> {
@@ -94,7 +96,17 @@ test("everyone who can read the room gets a connected agent's receipt, without U
 });
 
 test('an action that ran without approval names nobody', skip, async () => {
-  assert.equal((await receiptOf((await post('Ran on its own', null)).id)).approved_by_name, null);
+  const { id } = await post('Ran on its own', null);
+  const alone = await receiptOf(id);
+  assert.equal(alone.approved_by_name, null);
+  assert.equal(alone.ran_without_approval, true);
+  const approved = await receiptOf((await post('Approved')).id);
+  assert.equal(approved.ran_without_approval, false);
+  // A step of an approved plan from before its approver was kept: signed as approved, by nobody named.
+  await generateReceipt({ actionId: id, orgId: f.orgId, proposer: 'defty', proposerId: f.requesterId, approverId: null, decision: 'approved', actionName: 'post_message', actionParams: {} });
+  const unnamed = await receiptOf(id);
+  assert.equal(unnamed.approved_by_name, null);
+  assert.equal(unnamed.ran_without_approval, false);
 });
 
 test('Undo is not offered once it would be refused', skip, async () => {
@@ -172,4 +184,27 @@ test('approving answers with the receipt', skip, async () => {
   assert.equal(body.receipt.approved_by_name, 'Asha');
   assert.equal(body.receipt.can_undo, true);
   assert.ok(body.receipt.executed_at && body.receipt.undo_until);
+});
+
+test('an approval that worked is answered as it worked, also when its receipt cannot be read', skip, async () => {
+  const id = await f.insertAction({ action: 'post_message', params: { space_id: f.spaceId, content: 'Out already' }, status: 'pending', executed: false, messageId: message });
+  const read = db.select;
+  let failed = 0;
+  // Only the receipt reads an action together with its agent in this shape.
+  db.select = ((fields?: Record<string, unknown>) => {
+    if (fields && 'employee' in fields && 'action' in fields && Object.keys(fields).length === 2) { failed += 1; throw new Error('the connection is gone'); }
+    return (read as (fields?: unknown) => unknown).call(db, fields);
+  }) as typeof db.select;
+  try {
+    const response = await f.as(f.requesterId, `/api/agent/actions/${id}/approve`, { method: 'POST' });
+    const body = await response.json() as Record<string, unknown>;
+    assert.equal(failed, 1);
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal('receipt' in body, false);
+    assert.equal('review_level' in body, false);
+  } finally {
+    db.select = read;
+  }
+  const { rows } = await f.client.query(`SELECT count(*)::int AS n FROM messages WHERE org_id=$1 AND content='Out already'`, [f.orgId]);
+  assert.equal(rows[0].n, 1);
 });
