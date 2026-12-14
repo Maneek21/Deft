@@ -15,6 +15,9 @@ export type SaveStatus = 'idle' | 'saving' | 'saved' | 'unsaved' | 'paused';
 /** Who is signed in on this page, and the sign-in it belongs to. */
 let session: { userId: string; anchor: string; busy: boolean } | null = null;
 let status: SaveStatus = 'idle';
+/** What the server said the account has, for the one-time question. Null until it has said. */
+export type SignedInLook = { userId: string; account: Appearance };
+let seen: SignedInLook | null = null;
 /** Counts this page's choices, to notice one made while a request was out. */
 let choices = 0;
 const listeners = new Set<() => void>();
@@ -103,12 +106,15 @@ export function adoptAppearanceFor(userId: string, account: Appearance | null | 
   sessionHeldBy(userId);
   if (session?.userId !== userId || !isSameWebSession(session.anchor, anchor)) {
     session = { userId, anchor, busy: false };
+    seen = null;
     setStatus('idle');
     window.addEventListener('online', backOnline);
   }
   if (account === undefined) return;
   const entry = readLook();
   const look = account ?? { mode: null, accent: null, rev: 0 };
+  seen = { userId, account: look };
+  setStatus(status);
   // With no entry at all, a colour in the browser has no owner: it counts as this person's.
   if (entry?.userId !== userId) take(userId, look, !entry);
   else if (entry.unsaved) void send();
@@ -151,6 +157,10 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+export function useSignedInLook(): SignedInLook | null {
+  return useSyncExternalStore(subscribe, () => seen, () => null);
+}
+
 export function useSaveAppearance() {
   const current = useSyncExternalStore(subscribe, appearanceStatus, (): SaveStatus => 'idle');
   return { save: saveAppearance, status: current, retry: retryAppearance };
@@ -158,6 +168,7 @@ export function useSaveAppearance() {
 
 function forget() {
   session = null;
+  seen = null;
   setStatus('idle');
 }
 onSessionEnd(forget);
