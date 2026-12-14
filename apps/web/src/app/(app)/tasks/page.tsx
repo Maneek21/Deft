@@ -691,11 +691,12 @@ export default function TasksPage() {
       && isSameWebSession(session, api.getAccessToken());
     const selectTask = (task: Task) => {
       if (!current()) return;
-      const project = projects.find((p) => p.id === task.project_id);
-      if (project && !isMyTasksView) setSelectedProject(project);
-      setSelectedTask(task);
       setLinkNotice(null);
-      if (project && !isMyTasksView && currentProjectId !== project.id) setQuery({ project: project.id });
+      // First the address names the project, then the task opens in it. Opened before that, it would be cleared again,
+      // because the address still names no project.
+      const project = projects.find((p) => p.id === task.project_id);
+      if (project && !isMyTasksView && currentProjectId !== project.id) { setQuery({ project: project.id }); return; }
+      setSelectedTask(task);
     };
     const unresolved = (kind: 'missing' | 'failed') => { if (current()) setLinkNotice({ address: linkAddress, kind }); };
     const notRead = (res: Response) => unresolved(res.status === 404 || res.status === 403 ? 'missing' : 'failed');

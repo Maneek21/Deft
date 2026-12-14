@@ -46,8 +46,8 @@ const task = (number: number, title: string, status: string) => ({
 const TASKS = [task(4, 'Saddle stitch and trim', 'todo'), task(3, 'Print run on Press 2', 'in_progress'), task(7, 'Spot-check colour against the proof', 'in_review')];
 
 // What the server answers. `failing` holds the paths that answer 500 until the test clears them, `refused` another refusal
-// or 'network-error', `answers` what a test
-// sets itself. The table sends one page at a time when the test gives `pages`, by the cursor that asks for each.
+// or 'network-error', `answers` what a test sets itself.
+// The table sends one page at a time when the test gives `pages`, by the cursor that asks for each.
 const SERVER = `(() => { const data = window.__deftTestData; return (method, bare, full) => {
   if (data.failing.includes(method + ' ' + bare)) return { status: 500, body: { error: 'Unavailable' } };
   if (method + ' ' + bare in data.refused) return data.refused[method + ' ' + bare];
@@ -55,6 +55,7 @@ const SERVER = `(() => { const data = window.__deftTestData; return (method, bar
   if (bare === '/api/tasks/table') return { body: data.pages ? data.pages[new URLSearchParams(full.split('?')[1]).get('cursor') ?? 'first'] : { data: data.tasks, total: data.tasks.length, next_cursor: null } };
   const one = data.tasks.find((t) => bare === '/api/tasks/' + t.id);
   if (one) return { body: method === 'PATCH' ? { ...one, ...window.__deftLastPatch, expected_updated_at: undefined } : one };
+  if (bare === '/api/native-mentions/backlinks') return { body: { backlinks: [], limited: false } };
   if (method !== 'GET') return { body: {} };
   if (bare === '/api/projects') return { body: data.projects };
   if (bare === '/api/projects/p1/tasks' || bare === '/api/tasks/my') return { body: data.tasks };
@@ -147,6 +148,8 @@ test('a folded column is a 44 px strip that takes a dropped card and opens with 
   await page.mouse.move(to.x + to.width / 2, to.y + 200, { steps: 12 });
   await page.mouse.up();
   await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'cancelled');
+  // The drag library swallows every click for 50 ms after a drop, also the one the keyboard makes.
+  await page.waitForTimeout(150);
   await strip.focus();
   await page.keyboard.press('Enter');
   await column(page, 'cancelled').getByRole('button', { name: 'Fold Cancelled' }).waitFor();
@@ -501,7 +504,8 @@ test('two rows of the table, one by a press and one by Space, get one change aft
   await bar.getByText('2 selected').waitFor();
   await bar.getByRole('button', { name: 'More' }).click();
   const more = page.getByRole('dialog', { name: 'More changes' });
-  for (const field of ['Due date', 'Start date', 'Estimate']) assert.equal(await more.getByLabel(field, { exact: true }).count(), 1, field);
+  await more.waitFor();
+  for (const field of ['Due date', 'Start date', 'Estimate']) assert.equal(await more.getByRole('group', { name: field, exact: true }).count(), 1, field);
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Due date');
   await page.keyboard.press('Escape');
   await more.waitFor({ state: 'detached' });
