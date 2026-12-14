@@ -369,8 +369,8 @@ test('a row or column menu opened while a cell is being edited keeps the edit fi
   }
 });
 
-test('"Select range" ends with Copy, Cut, Paste and Clear, so the next tap moves and Paste lands there', async (t) => {
-  for (const ending of ['Copy', 'Cut', 'Paste', 'Clear']) {
+test('"Select range" ends with Copy, Cut, Paste, Clear and Select all, so the next tap moves and Paste lands there', async (t) => {
+  for (const ending of ['Copy', 'Cut', 'Paste', 'Clear', 'Select all']) {
     const { ydoc, at } = sheet();
     const clipboard: Clipboard = { text: 'x' };
     await mounted(t, editor(ydoc), clipboard, async (page) => {
@@ -583,6 +583,13 @@ test("the delete question's Cancel has an edge, and New folder and Upload take t
   const page = read('app/(app)/drive/[driveId]/page.tsx');
   assert.match(page, /aria-label="New folder"[\s\S]{0,200}className="deft-btn deft-btn-secondary deft-control-md px-3"/);
   assert.match(renderToStaticMarkup(createElement(DriveUploadButton, { onFiles: () => {} })), /class="deft-btn deft-btn-secondary deft-control-md px-3"/);
+});
+
+test("Drive home's row lines are inside their rows, so a tap on the last pixel still opens the row", () => {
+  const source = read('components/drive/drive-home-list.tsx');
+  const row = /<tr key=\{[^>]*?className="([^"]*)"/.exec(source)![1]!;
+  assert.doesNotMatch(row, /(^| )(last:)?border-b/, row);
+  assert.match(source, /before:pointer-events-none before:absolute before:inset-x-0 before:bottom-0 before:h-px before:bg-\[var\(--ghost-border\)\]/);
 });
 
 test('every choice dot and tick in Drive and Sheets is the highlight colour', () => {

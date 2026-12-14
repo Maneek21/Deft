@@ -57,12 +57,14 @@ export function HomeItemTable({ label, items, drives, favorites }: {
           </tr>
         </thead>
         <tbody>
-          {items.map((item) => {
+          {items.map((item, index) => {
             const location = itemLocation(item, drives);
             const edited = formatRelative(item.editedAt);
             return (
-              <tr key={`${item.kind}:${item.id}`} data-home-row="" className="relative border-b border-[var(--ghost-border)] last:border-b-0 hover:bg-[var(--bg-hover)]">
-                <td className="min-w-0 px-1 py-1.5">
+              <tr key={`${item.kind}:${item.id}`} data-home-row="" className="relative hover:bg-[var(--bg-hover)]">
+                {/* The hairline lets taps through: a real border would take the row's last pixel from its link.
+                    It hangs on the first cell and spans the row, which holds it. */}
+                <td className={`min-w-0 px-1 py-1.5${index < items.length - 1 ? ' before:pointer-events-none before:absolute before:inset-x-0 before:bottom-0 before:h-px before:bg-[var(--ghost-border)]' : ''}`}>
                   <div className="flex min-h-[32px] min-w-0 items-center gap-2">
                     <ItemIcon item={item} />
                     <div className="min-w-0 flex-1">

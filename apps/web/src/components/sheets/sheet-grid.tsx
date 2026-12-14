@@ -537,6 +537,7 @@ export function SheetGrid({
 
   const selectAll = useCallback(() => {
     if (visibleRowIndices.length === 0 || snapshot.cols.length === 0) return;
+    setRangeMode(false);
     setSelection({ anchorRow: 0, anchorCol: 0, focusRow: visibleRowIndices.length - 1, focusCol: snapshot.cols.length - 1 });
   }, [visibleRowIndices.length, snapshot.cols.length, setSelection]);
 

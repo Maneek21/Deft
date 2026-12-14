@@ -1746,7 +1746,7 @@ test('Drive Home (g): at 390×844 with touch each Recent row takes its own tap, 
           nameTap: document.elementFromPoint(box.x + 12, midY)?.closest('a[data-home-open]') === link,
           blankTap: document.elementFromPoint(starBox.x - 8, midY)?.closest('a[data-home-open]') === link,
           topEdge: document.elementFromPoint(box.x + box.width / 2, box.y + 2)?.closest('tr') === row,
-          bottomEdge: document.elementFromPoint(box.x + box.width / 2, box.bottom - 2)?.closest('tr') === row,
+          bottomEdge: document.elementFromPoint(box.x + 12, box.bottom - 0.5)?.closest('a[data-home-open]') === link,
           starTap: document.elementFromPoint(starBox.x + starBox.width / 2, starBox.y + starBox.height / 2)?.closest('[data-star]') === star,
         };
       });
