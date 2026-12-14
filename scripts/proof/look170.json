@@ -1,128 +1,16 @@
 {
-  "asked_at": "2026-12-14T13:44:09.851Z",
+  "asked_at": "2026-12-14T13:57:59.860Z",
   "jobs": [
     {
-      "name": "try-states",
+      "name": "tasks-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "f424c171c",
+      "after": "f424c171c78c4599be5e9dea9f7bf2e6bf6ddd56",
       "pages": [
-        "controls",
-        "all-tasks",
-        "all-drive",
-        "all-knowledge",
-        "all-calendar",
-        "members-invite",
-        "agents-row-menu"
+        "all-tasks"
       ],
       "modes": [
-        "light"
-      ],
-      "devices": [
-        "laptop",
-        "phone"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ]
-    },
-    {
-      "name": "try-more",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "2fe1fff38",
-      "pages": [
-        "all-sign-in",
-        "appearance",
-        "keep-dark",
-        "two-step-setting-up",
-        "two-step-on",
-        "members-bulk-invite",
-        "tool-add",
-        "mention-group-delete",
-        "task-rule-new",
-        "task-rule-delete",
-        "teams",
-        "agent-save-template",
-        "mention-groups"
-      ],
-      "modes": [
-        "light"
-      ],
-      "devices": [
-        "laptop",
-        "phone"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ]
-    },
-    {
-      "name": "try-accents",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "2fe1fff38",
-      "pages": [
-        "appearance"
-      ],
-      "modes": [
-        "light"
-      ],
-      "devices": [
-        "laptop"
-      ],
-      "accents": [
-        "violet",
-        "moss",
-        "blue",
-        "plum",
-        "teal",
-        "graphite"
-      ],
-      "as": [
-        "owner"
-      ]
-    },
-    {
-      "name": "try-people",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "2fe1fff38",
-      "pages": [
-        "chat",
-        "tasks",
-        "drive-folder",
-        "settings",
-        "doc"
-      ],
-      "modes": [
-        "light"
-      ],
-      "devices": [
-        "w360",
-        "w768",
-        "w1280"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner",
-        "member",
-        "guest"
-      ]
-    },
-    {
-      "name": "try-sweep",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "2fe1fff38",
-      "pages": [
-        "layouts"
-      ],
-      "modes": [
-        "light"
+        "light",
+        "dark"
       ],
       "devices": [
         "laptop",
@@ -134,54 +22,7 @@
       "as": [
         "owner"
       ],
-      "kind": "sweep",
-      "content": "hard"
-    },
-    {
-      "name": "try-theme",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "2fe1fff38",
-      "pages": [
-        "appearance"
-      ],
-      "modes": [
-        "light"
-      ],
-      "devices": [
-        "laptop",
-        "phone"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ],
-      "kind": "video",
-      "journey": "theme"
-    },
-    {
-      "name": "try-approval",
-      "before": "53b3840e2",
-      "after": "53b3840e2",
-      "pages": [
-        "chat"
-      ],
-      "modes": [
-        "light"
-      ],
-      "devices": [
-        "laptop",
-        "phone"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ],
-      "kind": "video",
-      "journey": "approval"
+      "kind": "pictures"
     }
   ]
 }
