@@ -324,6 +324,9 @@ test('a task an agent already has is not undone', skip, async () => {
   assert.equal(receipts.get(assigned)?.handed_to_name, 'Forge');
   assert.equal(receipts.get(assigned)?.can_undo, false);
   assert.equal(receipts.get(toPerson)?.handed_to_name, null);
+  await f.client.query(`UPDATE tasks SET created_by=$2, metadata='{"visibility":"restricted"}' WHERE id=$1`, [task, f.adminId]);
+  const unseen = await agentActionReceipts({ id: f.requesterId, org_id: f.orgId, role: 'member' }, [assigned]);
+  assert.equal(unseen.get(assigned)?.handed_to_name, 'an agent', 'to someone who cannot open the task');
 });
 
 test('a post that was edited or answered is not undone', skip, async () => {

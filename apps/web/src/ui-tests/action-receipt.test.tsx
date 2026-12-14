@@ -97,7 +97,7 @@ test('the card turns into the receipt, keeps the words of a suggested edit, and 
   assert.match(card(edit), /^Suggested edit accepted\. Nadia approved, /);
   const direct = { ...edit, receipt: receipt({ can_undo: false, approved_by_name: null, ran_without_approval: true }) };
   assert.match(card(direct), /^Defty changed a document\. Ran without approval, /);
-  assert.match(card(posted({ error: 'The channel is archived.' })), /did not complete.*The channel is archived\./, 'a failure is not a receipt');
+  assert.match(card(posted({ error: 'The channel is archived.', receipt: null })), /did not complete.*The channel is archived\./, 'a failure is not a receipt');
 });
 
 test('a room puts each receipt under its message, oldest first, with what the server said about it', () => {

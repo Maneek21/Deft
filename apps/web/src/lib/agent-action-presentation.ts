@@ -630,17 +630,14 @@ function getMessageTarget(action: AgentActionForPresentation, directory?: Messag
   return 'chat';
 }
 
-/** Sources only Defty writes with, for a server that does not say who proposed an action (apps/api approval-review-facts.ts). */
-const DEFTY_SOURCES = new Set(['native', 'plan', 'mention', 'defty_capture', 'action_compiler', 'document_edit_exception', 'memory_capture', 'background']);
-
+/** Who proposed it, as the server says. Without its word, an agent: never Defty, whatever the source. */
 export function getAgentActionProposerName(action: AgentActionForPresentation): string {
   const employee = cleanText(action.employee_name);
   if (action.proposer === 'user') return cleanText(action.requested_by_name) || 'Workspace user';
   if (action.proposer === 'employee') return employee || 'Connected agent';
   if (action.proposer === 'defty') return 'Defty';
   if (action.proposer === 'unknown') return 'An agent';
-  if (action.source === 'mcp') return employee || 'Connected agent';
-  return action.source && (DEFTY_SOURCES.has(action.source) || action.source.startsWith('deterministic_')) ? 'Defty' : employee || 'An agent';
+  return employee || (action.source === 'mcp' ? 'Connected agent' : 'An agent');
 }
 
 const TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
