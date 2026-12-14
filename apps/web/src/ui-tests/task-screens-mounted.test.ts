@@ -706,6 +706,76 @@ test('a task that went away is not brought back by an answer that was slower, on
   }
 });
 
+test('a change that answers after the task closed or was opened again changes nothing', async (t) => {
+  for (const since of ['closed', 'opened again']) {
+    const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4' });
+    const panel = panelOf(page);
+    const status = panel.getByRole('group', { name: 'Status', exact: true }).getByRole('button');
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    if (since === 'opened again') {
+      await panel.getByRole('tab', { name: /^Comments/ }).click();
+      await panel.getByRole('textbox', { name: 'Add a comment' }).click();
+      await page.keyboard.type('Half a thought');
+    }
+    await hold(page, 'PATCH /api/tasks/t4');
+    await status.click();
+    await page.getByRole('dialog', { name: 'Status' }).getByRole('button', { name: 'In Progress' }).click();
+    await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'in_progress');
+    await page.evaluate(() => { (window as any).__deftHold = undefined; });
+    await refuseTask(page);
+    if (since === 'closed') await panel.waitFor({ state: 'detached' });
+    else await panel.getByText('This task is no longer available').waitFor();
+    await works(page);
+    if (since === 'opened again') {
+      await panel.getByRole('button', { name: 'Retry' }).click();
+      await heading(page, 'Saddle stitch and trim').waitFor();
+    }
+    // A panel that opened for a moment would read the task again.
+    const reads = await sent(page, 'GET', '/api/tasks/t4');
+    await letGo(page);
+    await page.waitForTimeout(400);
+    assert.equal(await sent(page, 'GET', '/api/tasks/t4'), reads, since);
+    assert.equal(await panel.count(), since === 'closed' ? 0 : 1);
+    if (since === 'opened again') assert.match(await status.textContent(), /To Do/);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('on a phone held sideways the notice, Retry and two long drafts are all in reach below Close', async (t) => {
+  // The description is not saved, so it is still a draft when the task goes away.
+  const { page } = await open(t, { width: 740, at: '/tasks?project=p1&view=board&task=FEST-4', failing: ['PATCH /api/tasks/t4'] });
+  const panel = panelOf(page);
+  const long = 'The cover goes on the heavier stock and the inside pages on the lighter one. '.repeat(30);
+  const write = async (name: string, end: string) => {
+    await panel.getByRole('textbox', { name }).click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText(long);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type(end);
+  };
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  await write('Add a comment', 'End of the comment');
+  await panel.getByRole('tab', { name: /^Description/ }).click();
+  await write('Task description', 'End of the description');
+  await refuseTask(page);
+  await panel.getByText('This task is no longer available').waitFor();
+  await page.setViewportSize({ width: 740, height: 360 });
+  const close = await box(panel.getByRole('button', { name: 'Close task' }));
+  await page.mouse.move(370, 200);
+  // Down to the end and up again, with the wheel alone.
+  for (const [part, step] of [[panel.getByText('End of the description'), 120], [panel.getByText('End of the comment'), 120], [panel.getByRole('button', { name: 'Retry' }), -120], [panel.getByText('This task is no longer available'), -120]] as const) {
+    const inReach = () => part.evaluate((el: Element) => { const r = el.getBoundingClientRect(); return r.top >= 52 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); });
+    let reached = await inReach();
+    for (let turn = 0; turn < 60 && !reached; turn += 1) {
+      await page.mouse.wheel(0, step);
+      await page.waitForTimeout(50);
+      reached = await inReach();
+    }
+    assert.ok(reached, await part.textContent());
+  }
+  assert.deepEqual(await box(panel.getByRole('button', { name: 'Close task' })), close, 'Close stays where it is');
+});
+
 test('a description that is being written when the task goes away stays to be copied, and nothing else of the task', async (t) => {
   const assigned = { ...task(4, 'Saddle stitch and trim', 'todo'), assignee_id: 'u-mei', assignee_name: 'Mei Lin Zhang', assignee: { id: 'u-mei', name: 'Mei Lin Zhang', avatar_url: null } };
   const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', tasks: [assigned, TASKS[1]], answers: {
