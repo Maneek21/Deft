@@ -24,7 +24,7 @@ function UnreadWidget(_props: WidgetProps) {
       {core.unread_spaces.slice(0, 6).map(s => (
         <Link key={s.space_id} href={`/chat?space=${encodeURIComponent(s.space_id)}`} className={`${HOME_ROW} ${HOME_ROW_LINK}`}>
           {s.space_type === 'dm' ? (
-            <PersonAvatar name={s.space_name} size={22} />
+            <PersonAvatar name={s.space_name} kind={s.dm_kind} size={22} />
           ) : (
             <span className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[var(--radius-sm)] bg-[var(--surface-container-high)] text-[var(--on-surface-variant)]">
               <Hash size={13} aria-hidden="true" />

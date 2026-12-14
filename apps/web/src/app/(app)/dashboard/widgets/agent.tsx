@@ -1,8 +1,10 @@
 'use client';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
+import { HeaderSlot } from '../lib/header-slot';
 import { ActionReceipt } from '@/components/action-receipt';
 import { actionFromApproval } from '@/lib/approval-action';
 import { fmtAgentAction, HOME_NOTE, HOME_ROW } from '../lib/shared';
@@ -13,6 +15,8 @@ import { formatRelativeCompact } from '@/lib/time';
 function AgentWidget(_props: WidgetProps) {
   const { agentActivity, agentLoading, agentError, agentEmployees } = useDashboardData();
   const [employeeFilter, setEmployeeFilter] = useState('all');
+  // The filter stands small beside the card's title.
+  const slot = useContext(HeaderSlot);
 
   if (agentLoading) {
     return <p className={HOME_NOTE}>Loading recent actions…</p>;
@@ -29,18 +33,20 @@ function AgentWidget(_props: WidgetProps) {
     employeeFilter === 'all' || a.agent_employee_id === employeeFilter
   );
 
+  const filter = agentEmployees.length > 0 && (
+    <select
+      aria-label="Filter by agent"
+      value={employeeFilter}
+      onChange={e => setEmployeeFilter(e.target.value)}
+      className={slot ? 'deft-input -my-3 w-auto! max-w-[9rem] min-h-7! px-2! text-[12px]! max-md:min-h-11! pointer-coarse:min-h-11!' : 'deft-input'}>
+      <option value="all">All agents</option>
+      {agentEmployees.map(emp => (<option key={emp.id} value={emp.id}>{emp.name}</option>))}
+    </select>
+  );
+
   return (
     <div className="flex flex-col gap-2">
-      {agentEmployees.length > 0 && (
-        <select
-          aria-label="Filter by agent"
-          value={employeeFilter}
-          onChange={e => setEmployeeFilter(e.target.value)}
-          className="deft-input">
-          <option value="all">All agents</option>
-          {agentEmployees.map(emp => (<option key={emp.id} value={emp.id}>{emp.name}</option>))}
-        </select>
-      )}
+      {filter && (slot ? createPortal(filter, slot) : filter)}
       {filtered.length === 0 ? (
         <p className={HOME_NOTE}>No recent actions.</p>
       ) : (
@@ -58,12 +64,12 @@ function AgentWidget(_props: WidgetProps) {
             return (
               <div key={a.id} className={`${HOME_ROW} items-start py-2`}>
                 <span className={`inline-flex shrink-0${isPending ? ' status-pulse' : ''}`}>
-                  <PersonAvatar name={who} kind={byPerson ? undefined : 'agent'} isDefty={!byPerson && who === 'Defty'} size={22} />
+                  <PersonAvatar name={who} kind={byPerson ? undefined : 'agent'} isDefty={a.proposer === 'defty'} size={22} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="m-0 truncate text-[13px] leading-[18px]">{fmtAgentAction(a)}</p>
                   <p className="m-0 text-[12px] leading-4 text-[var(--on-surface-variant)]">
-                    {a.approval_status === 'pending' ? 'Awaiting approval · ' : ''}
+                    {who} · {a.approval_status === 'pending' ? 'Awaiting approval · ' : ''}
                     {formatRelativeCompact(a.executed_at || a.created_at)}
                   </p>
                   {a.approval_status === 'pending' && a.viewer_can_review && (

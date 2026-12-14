@@ -70,6 +70,15 @@ export function findFirstFreeSlot(
   return { x: 0, y: maxY };
 }
 
+/**
+ * The dashboard is loaded once, and the approvals queue is asked again every few seconds. A request the queue no
+ * longer holds was decided, here or elsewhere, so its row goes. `ids` is null until the queue has answered.
+ */
+export function withoutDecided(core: DashboardCore | null, ids: readonly string[] | null | undefined): DashboardCore | null {
+  if (!core?.attention || !ids) return core;
+  return { ...core, attention: core.attention.filter((item) => item.kind !== 'agent_approval' || !item.action_id || ids.includes(item.action_id)) };
+}
+
 /** Whether an approval the viewer can review is waiting (attention kind agent_approval). */
 /**
  * Approvals waiting for the viewer: the reviewer-gated pending queue (the

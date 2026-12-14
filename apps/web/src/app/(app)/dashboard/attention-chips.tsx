@@ -2,8 +2,9 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, BookOpen, CircleMinus } from 'lucide-react';
+import { AlertTriangle, BookOpen, OctagonMinus } from 'lucide-react';
 import { PersonAvatar } from '@/components/person-avatar';
+import { getAgentActionProposerName } from '@/lib/agent-action-presentation';
 import { StatusMark } from '@/components/status-mark';
 import { attentionChipKeys } from './lib/attention-chip-key';
 import { formatAttentionTitle } from './lib/dashboard-helpers';
@@ -19,8 +20,22 @@ function mark(item: DashboardAttention, task: Task | undefined, action: Dashboar
   }
   if (item.kind === 'agent_error') return <AlertTriangle size={15} aria-hidden="true" className="shrink-0 text-[var(--danger)]" />;
   if (task) return <StatusMark status={task.status} size={15} />;
-  if (item.kind === 'overdue_task') return <CircleMinus size={15} aria-hidden="true" className="shrink-0 text-[var(--status-blocked-fg)]" />;
+  if (item.kind === 'overdue_task') return <OctagonMinus size={15} aria-hidden="true" className="shrink-0 text-[var(--status-blocked-fg)]" />;
   return <BookOpen size={15} aria-hidden="true" className="shrink-0 text-[var(--outline)]" />;
+}
+
+/**
+ * The row's words. Who asks is named from what the server says about the request, the same one the picture shows:
+ * the title the dashboard sends calls every asker without an employee name "Agent".
+ */
+function words(item: DashboardAttention, action: DashboardAgentActivity | undefined): string {
+  const title = formatAttentionTitle(item);
+  const match = item.kind === 'agent_approval' || item.kind === 'agent_error' ? /^(.+?)( (?:needs approval|action failed)(?::.*)?)$/.exec(title) : null;
+  if (!match) return title;
+  const [, said, rest] = match as unknown as [string, string, string];
+  const named = said === 'Agent' ? null : said;
+  const who = action?.proposer ? getAgentActionProposerName({ ...action, params: {}, employee_name: action.employee_name || named }) : named ?? 'An agent';
+  return `${who}${rest}`;
 }
 
 /** What the end of a row says: overdue, what to do about a request, or what kind of thing it is. */
@@ -48,13 +63,21 @@ export function AttentionChips({ items, tasks = [], activity = [] }: {
   return (
     <div aria-label="Workspace attention" className="flex min-w-0 flex-col">
       {items.map((item, position) => {
-        const displayTitle = formatAttentionTitle(item);
         const task = item.task_id ? tasks.find((candidate) => candidate.id === item.task_id) : undefined;
         const action = item.action_id ? activity.find((candidate) => candidate.id === item.action_id) : undefined;
+        const displayTitle = words(item, action);
+        const title = <span data-row-title className="line-clamp-2 min-w-0 flex-1 break-words">{displayTitle}</span>;
+        // A request that wants the whole of it read says so in words, not by a colour alone.
+        const full = item.kind === 'agent_approval' && item.severity === 'critical';
         const row = (
           <>
             {mark(item, task, action)}
-            <span data-row-title className="line-clamp-2 min-w-0 flex-1 break-words">{displayTitle}</span>
+            {full ? (
+              <span className="min-w-0 flex-1">
+                {title}
+                <span className="block text-[12px] font-semibold leading-4 text-[var(--status-blocked-fg)]">Full review</span>
+              </span>
+            ) : title}
             {task && <PriorityTag priority={task.priority} />}
             {end(item)}
           </>

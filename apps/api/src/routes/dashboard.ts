@@ -220,6 +220,16 @@ dashboardRoutes.get('/', async (c) => {
       return tb - ta;
     });
 
+    // In a direct message the card draws the other one, so it is told what that is: an agent or a person.
+    const directIds = unreadSpaces.filter((space) => space.space_type === 'dm').map((space) => space.space_id);
+    const others = directIds.length > 0
+      ? await db.select({ space_id: spaceMembers.space_id, kind: users.kind })
+          .from(spaceMembers)
+          .innerJoin(users, eq(spaceMembers.user_id, users.id))
+          .where(and(inArray(spaceMembers.space_id, directIds), sql`${spaceMembers.user_id} != ${user.id}`))
+      : [];
+    const directKind = new Map(others.map((other) => [other.space_id, other.kind]));
+
     // 6. Recent activity (last 15 items relevant to me)
     const recentActivity = await db.select({
       id: taskActivity.id,
@@ -229,6 +239,7 @@ dashboardRoutes.get('/', async (c) => {
       new_value: taskActivity.new_value,
       created_at: taskActivity.created_at,
       user_name: users.name,
+      user_kind: users.kind,
       task_id: taskActivity.task_id,
     })
       .from(taskActivity)
@@ -469,7 +480,7 @@ dashboardRoutes.get('/', async (c) => {
       overdue,
       in_progress: inProgress,
       my_work: myWork,
-      unread_spaces: unreadSpaces.slice(0, 8),
+      unread_spaces: unreadSpaces.slice(0, 8).map((space) => ({ ...space, dm_kind: directKind.get(space.space_id) })),
       recent_activity: activity,
       projects: projectStats,
       unread_notifications: notifCount?.count || 0,

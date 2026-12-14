@@ -49,7 +49,8 @@ export function AddWidgetDrawer({
 
   const placedIds = new Set(layout.placements.map(p => p.widgetId));
   const available = allWidgets()
-    .filter(w => !placedIds.has(w.id))
+    // A fixed card is never offered: where a saved layout has none, it already stands above the grid.
+    .filter(w => !placedIds.has(w.id) && !w.fixed)
     .filter(w => !w.visibleWhen || w.visibleWhen(ctx));
 
   const byCategory = available.reduce<Record<string, typeof available>>((acc, w) => {

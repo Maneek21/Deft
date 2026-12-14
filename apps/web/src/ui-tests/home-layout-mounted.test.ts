@@ -43,6 +43,15 @@ const HOME = {
   '/api/agent/actions/pending': [],
 };
 
+const LAYOUT_KEY = 'dashboard4:layout:u-priya';
+/** A layout as release 169 saved it for a member: no Needs you, a narrow Calendar, the person's own order below 768 px. */
+const place = (instanceId: string, x: number, y: number, w: number, h: number) => ({ instanceId, widgetId: `deft.${instanceId}`, x, y, w, h });
+const SAVED_169 = JSON.stringify({
+  version: 2,
+  placements: [place('today', 0, 0, 8, 4), place('calendar', 8, 0, 4, 6), place('unread', 0, 4, 4, 4), place('agent', 4, 4, 4, 4)],
+  responsiveLayouts: { sm: [{ i: 'unread', x: 0, y: 0, w: 6, h: 4 }, { i: 'today', x: 0, y: 4, w: 6, h: 4 }], xxs: [{ i: 'unread', x: 0, y: 0, w: 2, h: 4 }, { i: 'today', x: 0, y: 4, w: 2, h: 4 }] },
+});
+
 /** The script to run in a page that has a #root. */
 async function homeScript(): Promise<string> {
   const result = await build({
@@ -77,7 +86,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, width: number, height: number) {
+async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown> } = {}) {
   const touch = width < 768;
   const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => session.close());
@@ -89,8 +98,12 @@ async function open(t: any, width: number, height: number) {
     ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }) : route.abort());
   await page.goto(`${ORIGIN}/dashboard`);
   await page.evaluate((data: any) => { (window as any).__deftTestData = data; }, { spaces: SPACES, people: PEOPLE });
-  await page.evaluate(`window.__deftApiOverride = (() => { const home = ${JSON.stringify(HOME)}; const rest = ${SERVER};
-    return (method, bare, full) => method === 'GET' && bare in home ? { body: home[bare] } : rest(method, bare, full); })()`);
+  // While this is set the approvals queue answers with an error.
+  await page.evaluate((value: boolean) => { (window as any).__deftDown = value; }, down);
+  if (saved) await page.evaluate(([key, value]: string[]) => localStorage.setItem(key!, value!), [LAYOUT_KEY, saved]);
+  await page.evaluate(`window.__deftApiOverride = (() => { const home = ${JSON.stringify({ ...HOME, ...answers })}; const rest = ${SERVER};
+    return (method, bare, full) => window.__deftDown && bare === '/api/agent/actions/pending' ? { status: 502, body: {} }
+      : method === 'GET' && bare in home ? { body: home[bare] } : rest(method, bare, full); })()`);
   await page.addScriptTag({ content: js });
   await page.locator('.widget-shell button[aria-pressed]').first().waitFor();
   await page.getByText('No recent actions.').waitFor();
@@ -128,7 +141,7 @@ test('there is air above the date, under it, and between a card’s title and wh
   near((await box(page.locator('p.lede'))).y - (date.y + date.height), 16, 'from the date to the sentence');
   for (const title of ['My work', 'Agent', 'My insights']) {
     const head = await box(card(page, title).locator(':scope > header'));
-    near((await box(body(page, title))).y - (head.y + head.height), 14, `under “${title}”`);
+    near((await box(body(page, title).locator(':scope > *').first())).y - (head.y + head.height), 14, `under “${title}”`);
   }
 });
 
@@ -141,10 +154,48 @@ test('390 px: every card is as tall as what is in it, and a long list scrolls in
   assert.ok(await hidden(page, 'My work') > 100, 'and scrolls inside');
   assert.ok(await hidden(page, 'Calendar') <= 1, 'the month is whole here too');
   assert.ok((await box(card(page, 'Calendar').locator('button[aria-pressed]').first())).height >= 44, 'a day is a touch target');
-  const view = card(page, 'My work').getByRole('link', { name: 'View →' });
+  const view = card(page, 'My work').getByRole('link', { name: 'View My work' });
   assert.ok((await box(view)).height >= 44, '“View” is a touch target');
   const title = await box(card(page, 'My work').getByRole('heading'));
-  near((await box(body(page, 'My work'))).y - (title.y + title.height), 14, 'and the title is no further from its rows for it');
+  near((await box(body(page, 'My work').locator(':scope > *').first())).y - (title.y + title.height), 14, 'and the title is no further from its rows for it');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways scroll');
   assert.deepEqual(errors, []);
+});
+
+test('a layout saved by 169 is shown as it was saved, with what needs the person above it, and is not rewritten', async (t) => {
+  const { page, errors } = await open(t, 1440, 900, { saved: SAVED_169, answers: { '/api/agent/actions/pending': [{ id: 'a' }] } });
+  await page.getByRole('heading', { name: 'Needs you' }).waitFor();
+  const calendar = await box(card(page, 'Calendar'));
+  const today = await box(card(page, 'Today'));
+  near(calendar.y, today.y, 'the calendar stays beside Today');
+  near(calendar.height, 6 * 72 - 12, 'and keeps its height');
+  assert.ok((await box(page.getByRole('heading', { name: 'Needs you' }))).y < today.y, 'the card stands above the grid');
+  assert.ok(await hidden(page, 'Calendar') <= 1, 'the month fits the narrow card too');
+  await page.waitForTimeout(500);
+  assert.equal(await page.evaluate((key: string) => localStorage.getItem(key), LAYOUT_KEY), SAVED_169);
+  assert.deepEqual(errors, []);
+});
+
+test('the keyboard stays on the card when Retry goes, and on the next card when one is removed', async (t) => {
+  const { page } = await open(t, 1440, 900, { down: true });
+  const retry = page.getByRole('button', { name: 'Retry' });
+  await retry.waitFor();
+  await retry.focus();
+  await page.evaluate('window.__deftDown = false');
+  await page.keyboard.press('Enter');
+  await retry.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Needs you');
+
+  await page.getByRole('button', { name: 'Customize dashboard' }).click();
+  const remove = page.getByRole('button', { name: 'Remove Today widget' });
+  await remove.focus();
+  await page.keyboard.press('Enter');
+  await remove.waitFor({ state: 'detached' });
+  assert.match(await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? ''), /^Remove .+ widget$/);
+});
+
+test('“Ask Defty” says when it cannot open the chat', async (t) => {
+  const { page } = await open(t, 1440, 900);
+  await page.getByRole('button', { name: 'Ask Defty' }).click();
+  await page.getByRole('alert').filter({ hasText: 'Could not open a chat with Defty.' }).waitFor();
 });

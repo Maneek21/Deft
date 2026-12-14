@@ -12,6 +12,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   formatAttentionTitle,
   hasWaitingApproval,
+  withoutDecided,
   heroLedeState,
   waitingApprovalCount,
   humanizeAgentActionName,
@@ -109,8 +110,8 @@ test('the home page does not call the inbox empty while an approval waits', () =
   assert.equal(heroLedeState(null, null, 2), 'error');
   const page = readFileSync(new URL('../src/app/(app)/dashboard/page.tsx', import.meta.url), 'utf8');
   assert.match(page, /usePendingApprovals\(\)/);
-  assert.match(page, /heroLedeState\(core, coreError, pendingApprovals\)/);
-  assert.match(page, /hasWaitingApproval\(core, pendingApprovals\) && \(/);
+  assert.match(page, /heroLedeState\(settled, coreError, pendingApprovals\)/);
+  assert.match(page, /hasWaitingApproval\(settled, pendingApprovals\) && \(/);
   assert.match(page, /href="\/inbox\?tab=approvals"/);
 });
 
@@ -128,7 +129,7 @@ test('Home waits for the approval queue before calling the inbox empty', () => {
   function message(isLoading: boolean, data: { id: string }[], error?: Error) {
     return renderToStaticMarkup(vm.runInNewContext(script, {
       React, Link: 'a', SENTENCE_LINK: '', core: core(), coreError: null,
-      heroLedeState, hasWaitingApproval, waitingApprovalCount,
+      heroLedeState, hasWaitingApproval, waitingApprovalCount, withoutDecided, badge: 0,
       useSWR: () => ({ data, isLoading, error }),
     }));
   }

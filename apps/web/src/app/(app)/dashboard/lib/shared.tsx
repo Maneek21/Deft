@@ -6,7 +6,7 @@
  * display utilities, not part of the widget contract.
  */
 import type { Activity, AgentActivity } from './facade';
-import { CheckCircle2, CircleMinus, MessageSquare, FileText, CalendarDays, Zap } from 'lucide-react';
+import { OctagonMinus } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { agentActivityCopy } from '@/lib/agent-activity-copy';
 import { PRIORITY_VISUALS, priorityVisual } from '@/lib/task-visuals';
@@ -31,7 +31,7 @@ export function HomePill({ tone, children }: { tone: 'blocked'; children: string
       className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-semibold leading-4"
       style={{ color: `var(--status-${tone}-fg)`, background: `var(--status-${tone}-bg)` }}
     >
-      <CircleMinus size={12} aria-hidden="true" />
+      <OctagonMinus size={12} aria-hidden="true" />
       {children}
     </span>
   );
@@ -71,14 +71,6 @@ export function fmtActivityParts(a: Activity): { who: string; verb: string; task
 
 export function fmtAgentAction(a: AgentActivity): string {
   return agentActivityCopy(a);
-}
-
-export function agentActionIcon(action: string) {
-  if (action.includes('task')) return <CheckCircle2 size={11} />;
-  if (action.includes('message')) return <MessageSquare size={11} />;
-  if (action.includes('knowledge') || action.includes('wiki')) return <FileText size={11} />;
-  if (action.includes('calendar')) return <CalendarDays size={11} />;
-  return <Zap size={11} />;
 }
 
 export { statusLabel };

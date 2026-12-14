@@ -1,25 +1,33 @@
 'use client';
+import { useId } from 'react';
 import Link from 'next/link';
 import { Inbox } from 'lucide-react';
 import { usePendingApprovals } from '@/hooks/use-pending-approvals';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
+import type { DashboardAttention } from '../lib/facade';
 import { AttentionChips } from '../attention-chips';
-import { hasWaitingApproval, waitingApprovalCount } from '../lib/dashboard-helpers';
+import { waitingApprovalCount, withoutDecided } from '../lib/dashboard-helpers';
 import { HOME_NOTE, HOME_ROW, HOME_ROW_LINK } from '../lib/shared';
+import { useKeptFocus } from '../lib/use-kept-focus';
 
-/** What needs the person today, and whether there is anything to show at all. */
+/** What needs the person today, the recent decisions, and whether there is anything to show at all. */
 function useNeedsYou() {
   const { core, coreError } = useDashboardData();
-  const { count, failed, retry } = usePendingApprovals();
-  const data = coreError ? null : core;
-  const items = data?.attention?.slice(0, 3) ?? [];
+  const { count, ids, denied, isLoading, failed, retry } = usePendingApprovals();
+  const data = coreError ? null : withoutDecided(core, ids);
+  const attention = data?.attention ?? [];
+  // A decision asks nothing of the person, so it stands under its own name.
+  const items = attention.filter((item) => item.kind !== 'recent_decision').slice(0, 3);
+  const decisions = attention.filter((item) => item.kind === 'recent_decision').slice(0, 3);
+  const waiting = waitingApprovalCount(data, count);
+  const listed = items.filter((item) => item.kind === 'agent_approval').length;
   // An approval older than the recent list, or one the three rows left out, still gets a row.
-  const unlisted = hasWaitingApproval(data, count) && !items.some((item) => item.kind === 'agent_approval');
-  const tasks = data?.overdue ?? [];
+  const unlisted = waiting > 0 && listed === 0;
+  const more = listed > 0 ? Math.max(0, waiting - listed) : 0;
   return {
-    core: data, coreFailed: Boolean(coreError) || !core, items, tasks, unlisted,
-    waiting: waitingApprovalCount(data, count), failed, retry,
+    core: data, coreFailed: Boolean(coreError) || !core, items, decisions, tasks: data?.overdue ?? [], unlisted, more,
+    waiting, failed, denied, loading: isLoading, retry,
     any: items.length > 0 || unlisted || failed,
   };
 }
@@ -37,6 +45,12 @@ function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
           <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Review</span>
         </Link>
       )}
+      {needs.more > 0 && (
+        <Link href="/inbox?tab=approvals" aria-label={`${needs.more} more approvals`}
+          className="block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">
+          {needs.more} more
+        </Link>
+      )}
       {needs.failed && (
         <div role="alert" className={HOME_ROW}>
           <span className="min-w-0 flex-1">Couldn’t load approvals.</span>
@@ -47,13 +61,39 @@ function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
   );
 }
 
+/** The three newest decisions, quietly. `titled` is false where the card around them already says what they are. */
+function Decisions({ items, titled = true }: { items: DashboardAttention[]; titled?: boolean }) {
+  const id = useId();
+  if (items.length === 0) return null;
+  return (
+    <div>
+      {titled && <p id={id} className="deft-label m-0 mt-1">Recent decisions</p>}
+      <ul aria-labelledby={titled ? id : undefined} className="m-0 list-none p-0">
+        {items.map((item) => (
+          <li key={item.wiki_page_id ?? item.href}>
+            <Link href={item.href ?? '/knowledge'} title={item.title}
+              className="block truncate py-1 text-[13px] leading-4 text-[var(--on-surface)] no-underline hover:bg-[var(--bg-hover)] focus-visible:-outline-offset-2 max-md:min-h-11 max-md:content-center pointer-coarse:min-h-11 pointer-coarse:content-center">
+              {item.title}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function NeedsYouWidget(_props: WidgetProps) {
   const needs = useNeedsYou();
+  const keptFocus = useKeptFocus();
   return (
-    <>
+    <div {...keptFocus}>
       {needs.coreFailed && <p role="alert" className={HOME_NOTE}>Couldn’t load what needs you.</p>}
-      {needs.any ? <Rows needs={needs} /> : !needs.coreFailed && <p className={HOME_NOTE}>Nothing needs you right now.</p>}
-    </>
+      {needs.denied && <p className={HOME_NOTE}>You don’t have access to approvals.</p>}
+      {needs.any ? <Rows needs={needs} /> : !needs.coreFailed && (needs.loading
+        ? <p role="status" className={HOME_NOTE}>Loading…</p>
+        : <p className={HOME_NOTE}>Nothing needs you right now.</p>)}
+      <Decisions items={needs.decisions} />
+    </div>
   );
 }
 
@@ -64,11 +104,13 @@ function NeedsYouWidget(_props: WidgetProps) {
  */
 export function NeedsYouCard() {
   const needs = useNeedsYou();
-  if (!needs.any) return null;
+  const keptFocus = useKeptFocus();
+  if (!needs.any && needs.decisions.length === 0) return null;
   return (
-    <section aria-labelledby="home-needs-you" className="deft-soft-card mb-3 px-[18px] pb-4 pt-4">
-      <h2 id="home-needs-you" className="deft-section-title m-0 mb-3.5 text-[var(--on-surface)]">Needs you</h2>
-      <Rows needs={needs} />
+    <section {...keptFocus} aria-labelledby="home-needs-you" className="deft-soft-card mb-3 px-[18px] pb-4 pt-4">
+      <h2 id="home-needs-you" className="deft-section-title m-0 mb-3.5 text-[var(--on-surface)]">{needs.any ? 'Needs you' : 'Recent decisions'}</h2>
+      {needs.any && <Rows needs={needs} />}
+      <Decisions items={needs.decisions} titled={needs.any} />
     </section>
   );
 }
@@ -77,7 +119,7 @@ export const needsYouDefinition: WidgetDefinition = {
   apiVersion: 1,
   id: 'deft.needs-you',
   title: 'Needs you',
-  description: 'Overdue tasks, approvals and recent decisions.',
+  description: 'Overdue tasks and approvals, with recent decisions.',
   icon: Inbox,
   category: 'work',
   defaultSize: { w: 6, h: 4 },

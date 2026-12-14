@@ -24,7 +24,7 @@ function ActivityWidget(_props: WidgetProps) {
         const { who, verb, task } = fmtActivityParts(a);
         return (
           <div key={a.id} className={HOME_ROW}>
-            <PersonAvatar name={a.user_name ?? who} size={22} />
+            <PersonAvatar name={a.user_name ?? who} kind={a.user_kind} size={22} />
             <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--on-surface-variant)]">
               <span className="font-medium text-[var(--on-surface)]">{who}</span>
               {' '}{verb}{' '}

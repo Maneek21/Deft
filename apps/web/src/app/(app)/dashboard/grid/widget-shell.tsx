@@ -8,7 +8,8 @@
  * swapped for a remove button.
  */
 import Link from 'next/link';
-import { Component, type ReactNode } from 'react';
+import { HeaderSlot } from '../lib/header-slot';
+import { Component, useState, type ReactNode } from 'react';
 import { GripVertical, X } from 'lucide-react';
 
 export class WidgetErrorBoundary extends Component<
@@ -57,6 +58,7 @@ export type WidgetShellProps = {
 export function WidgetShell({
   title, count, href, children, editMode = false, onRemove, fit = false,
 }: WidgetShellProps) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   return (
     <div
       className={`widget-shell deft-soft-card flex min-h-0 w-full flex-col overflow-hidden px-[18px] pb-4 pt-4 ${fit ? 'max-h-[480px]' : 'h-full'}`}
@@ -71,6 +73,7 @@ export function WidgetShell({
         )}
         <h3 className="deft-section-title m-0 min-w-0 truncate text-[var(--on-surface)]">{title}</h3>
         {typeof count === 'number' && count > 0 && <span className="deft-count">{count}</span>}
+        {!editMode && <span ref={setSlot} className="flex min-w-0 items-center" />}
         <span className="flex-1" />
         {editMode ? (
           onRemove && (
@@ -88,6 +91,7 @@ export function WidgetShell({
         ) : href ? (
           <Link
             href={href}
+            aria-label={`View ${title}`}
             className="dash-touch-target -my-3 shrink-0 text-[12px] font-medium leading-4 text-[var(--outline)] no-underline hover:text-[var(--on-surface)]"
           >
             View →
@@ -95,13 +99,17 @@ export function WidgetShell({
         ) : null}
       </header>
       <div
-        className="min-h-0 flex-1 overflow-auto"
+        // The margin and padding leave the focus ring of a control at the edge inside the scroll area.
+        className="-m-1 min-h-0 flex-1 overflow-auto p-1"
+        inert={editMode || undefined}
         style={{
           pointerEvents: editMode ? 'none' : undefined,
           opacity: editMode ? 0.7 : 1,
         }}
       >
-        <WidgetErrorBoundary>{children}</WidgetErrorBoundary>
+        <HeaderSlot.Provider value={editMode ? null : slot}>
+          <WidgetErrorBoundary>{children}</WidgetErrorBoundary>
+        </HeaderSlot.Provider>
       </div>
     </div>
   );

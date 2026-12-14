@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Users, X } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps, WidgetContext } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
@@ -78,11 +79,13 @@ function TeamWidget(_props: WidgetProps) {
         {teamHealth.healthCards.map(c => {
           const dot = c.status === 'green' ? 'var(--status-green)' :
             c.status === 'yellow' ? 'var(--status-amber)' : 'var(--status-red)';
+          const health = TEAM_LEGEND[c.status === 'green' ? 0 : c.status === 'yellow' ? 1 : 2].label;
           return (
             <div key={c.userId} className={HOME_ROW}>
               <PersonAvatar name={c.name} size={22} />
               <span className="min-w-0 flex-1 truncate">{c.name}</span>
               <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} />
+              <span className="deft-label">{health}</span>
               <span className="deft-label deft-num">
                 {c.activeTasks}t
               </span>
@@ -107,8 +110,9 @@ function TeamWidget(_props: WidgetProps) {
         )}
       </div>
 
-      {prepModal && (
-        <div className="deft-scrim fixed inset-0 z-50 grid place-items-center"
+      {/* Over the page, not inside the card, which would cut it off. */}
+      {prepModal && createPortal(
+        <div className="deft-scrim fixed inset-0 z-[90] grid place-items-center"
           onClick={e => { if (e.target === e.currentTarget) closePrep(); }}>
           <div
             ref={prepPanelRef}
@@ -119,7 +123,7 @@ function TeamWidget(_props: WidgetProps) {
             className="max-h-[90vh] w-[calc(100vw-2rem)] max-w-[520px] overflow-y-auto rounded-[var(--radius-2xl)] border border-[var(--ghost-border)] bg-[var(--surface-container)] p-5 shadow-[var(--shadow-dialog)] outline-none"
           >
             <div className="mb-3.5 flex items-center justify-between">
-              <h3 id={prepTitleId} className="deft-section-title m-0 text-[var(--on-surface)]">
+              <h3 id={prepTitleId} className="deft-section-title m-0 min-w-0 text-[var(--on-surface)] [overflow-wrap:anywhere]">
                 1:1 Prep — {modalReportName}
               </h3>
               <button
@@ -160,7 +164,8 @@ function TeamWidget(_props: WidgetProps) {
               </div>
             )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

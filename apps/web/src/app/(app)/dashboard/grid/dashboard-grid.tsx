@@ -150,7 +150,8 @@ export function DashboardGrid({
   }, [placements, layout.responsiveLayouts]);
 
   const handleChange = (_current: Layout, all: ResponsiveLayouts) => {
-    if (!onLayoutChange) return;
+    // The grid reports on mount and on resizing too; only what a person arranged is saved.
+    if (!onLayoutChange || !editMode) return;
     const lgEntries = all.lg ?? [];
     const byId = new Map(lgEntries.map(n => [n.i, n]));
     const nextPlacements = layout.placements.map(p => {
@@ -175,6 +176,21 @@ export function DashboardGrid({
 
   const { dragConfig, resizeConfig } = dashboardGridInteractionConfig(editMode);
 
+  // After a card is removed the keyboard goes to the next card's remove button, or to Add widget.
+  const removedAt = useRef<number | null>(null);
+  useEffect(() => {
+    const at = removedAt.current;
+    if (at === null) return;
+    removedAt.current = null;
+    const buttons = containerRef.current?.querySelectorAll<HTMLElement>('button[aria-label^="Remove "]');
+    const next = buttons?.length ? buttons[Math.min(at, buttons.length - 1)] : document.querySelector<HTMLElement>('[data-add-widget]');
+    next?.focus();
+  }, [placements]);
+  const remove = (instanceId: string) => {
+    removedAt.current = placements.filter((p) => !getWidget(p.widgetId)!.fixed).findIndex((p) => p.instanceId === instanceId);
+    onRemove!(instanceId);
+  };
+
   /** `fit`: in one column the card takes the height of what is in it. */
   const card = (p: WidgetPlacement, fit: boolean) => {
     const def = getWidget(p.widgetId)!;
@@ -186,7 +202,7 @@ export function DashboardGrid({
         href={hrefResolved || undefined}
         editMode={editMode}
         fit={fit}
-        onRemove={onRemove && !def.fixed ? () => onRemove(p.instanceId) : undefined}
+        onRemove={onRemove && !def.fixed ? () => remove(p.instanceId) : undefined}
       >
         <Component
           instanceId={p.instanceId}

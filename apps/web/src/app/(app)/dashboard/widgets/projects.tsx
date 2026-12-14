@@ -39,7 +39,7 @@ function ProjectsWidget(_props: WidgetProps) {
         // The colour a person picked paints the bar; the figures are text, and stay readable.
         const color = p.color || 'var(--accent)';
         return (
-          <Link key={p.id} href={`/tasks?project=${p.id}`} className="block text-[var(--on-surface)] no-underline hover:bg-[var(--bg-hover)]">
+          <Link key={p.id} href={`/tasks?project=${p.id}`} className="block text-[var(--on-surface)] no-underline hover:bg-[var(--bg-hover)] max-md:min-h-11 pointer-coarse:min-h-11">
             <div className="mb-1 flex items-baseline gap-2.5">
               <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{p.name}</span>
               <span className="deft-label deft-num">{p.done_tasks}/{p.total_tasks}</span>

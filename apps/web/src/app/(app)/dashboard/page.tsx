@@ -33,11 +33,13 @@ import {
   heroLedeState,
   isGuestRole,
   waitingApprovalCount,
+  withoutDecided,
 } from './lib/dashboard-helpers';
+import { useInboxCount } from '@/hooks/use-inbox-count';
 import { usePendingApprovals } from '@/hooks/use-pending-approvals';
 import type { BreakpointLayoutEntry, DashboardLayout } from './lib/widget-types';
 import { registerBuiltInWidgets } from './widgets';
-import { StarterCards } from './starter-cards';
+import { DEFTY_OPEN_ERROR, StarterCards } from './starter-cards';
 import { NeedsYouCard } from './widgets/needs-you';
 
 registerBuiltInWidgets();
@@ -64,7 +66,7 @@ function renderSimpleMarkdown(text: string): string {
 }
 
 /** A link inside the sentence under the date. */
-const SENTENCE_LINK = 'text-[var(--on-surface-variant)] underline decoration-[var(--outline-variant)] underline-offset-[3px] hover:text-[var(--on-surface)]';
+const SENTENCE_LINK = 'text-[var(--on-surface-variant)] underline decoration-[var(--outline-variant)] underline-offset-[3px] hover:text-[var(--on-surface)] max-md:py-3.5 pointer-coarse:py-3.5';
 
 /** Home opens with the date, one sentence about what is waiting, and the things most often started. */
 function Hero({
@@ -78,13 +80,31 @@ function Hero({
   const { core, coreError, refreshCore } = useDashboardData();
   const [retrying, setRetrying] = useState(false);
 
+  const [askingDefty, setAskingDefty] = useState(false);
+  const [deftyError, setDeftyError] = useState<string | null>(null);
+  // The bell's own number: the day is not called clear while it shows one.
+  const { count: badge } = useInboxCount();
+
+  const askDefty = async () => {
+    if (askingDefty) return;
+    setAskingDefty(true);
+    setDeftyError(null);
+    try {
+      if (!(await openDeftyDm(api, openDmWith))) setDeftyError(DEFTY_OPEN_ERROR);
+    } finally {
+      setAskingDefty(false);
+    }
+  };
+
   const totalUnread = core?.unread_spaces.reduce((s, u) => s + u.unread_count, 0) ?? 0;
   const overdueN = core?.overdue.length ?? 0;
   const dueTodayN = core?.due_today.length ?? 0;
   const inProgressN = core?.in_progress.length ?? 0;
-  const { count: pendingApprovals, isLoading: approvalsLoading, failed: approvalsFailed } = usePendingApprovals();
-  const ledeState = heroLedeState(core, coreError, pendingApprovals);
-  const waiting = waitingApprovalCount(core, pendingApprovals);
+  const { count: pendingApprovals, ids, isLoading: approvalsLoading, failed: approvalsFailed } = usePendingApprovals();
+  // A request decided since the page loaded is not waiting any more.
+  const settled = withoutDecided(core, ids);
+  const ledeState = heroLedeState(settled, coreError, pendingApprovals);
+  const waiting = waitingApprovalCount(settled, pendingApprovals);
   const tasksAre = (n: number) => (n === 1 ? 'One task is' : `${n} tasks are`);
   const spaces = core?.unread_spaces.length ?? 0;
 
@@ -114,34 +134,45 @@ function Hero({
               {retrying ? 'Retrying…' : 'Retry'}
             </button>
           </span>
-        ) : ledeState === 'empty' ? (
-          // Nothing to name. It is only said once the approvals are known to be none.
-          !approvalsLoading && !approvalsFailed && <>A clear slate today: nothing is waiting on you.</>
         ) : (
           <>
-            {/* What needs the person comes first, and only what is there is named. */}
-            {hasWaitingApproval(core, pendingApprovals) && (
+            {approvalsFailed && <span role="alert">Could not load approvals.{' '}</span>}
+            {ledeState === 'empty' && badge === 0 ? (
+              // Nothing to name. It is only said once the approvals are known to be none.
+              !approvalsLoading && !approvalsFailed && <>A clear slate today: nothing is waiting on you.</>
+            ) : ledeState === 'empty' ? (
               <>
-                <Link href="/inbox?tab=approvals" className={SENTENCE_LINK}>
-                  {waiting === 1 ? 'One thing needs you.' : `${waiting} things need you.`}
-                </Link>{' '}
+                <Link href="/inbox" className={SENTENCE_LINK}>
+                  {badge}{' '}unread notification{badge === 1 ? '' : 's'}
+                </Link>.
               </>
-            )}
-            {overdueN > 0 && (
+            ) : (
               <>
-                {tasksAre(overdueN)}{' '}
-                <Link href="/tasks?view=my&dueDate=overdue" className={SENTENCE_LINK}>overdue</Link>.{' '}
-              </>
-            )}
-            {dueTodayN > 0 && <>{tasksAre(dueTodayN)}{' '}due today.{' '}</>}
-            {inProgressN > 0 && <>{tasksAre(inProgressN)}{' '}in progress.{' '}</>}
-            {totalUnread > 0 && (
-              <>
-                Across the workspace,{' '}
-                <Link href="/chat" className={SENTENCE_LINK}>
-                  {totalUnread}{' '}unread message{totalUnread === 1 ? '' : 's'}
-                </Link>{' '}
-                across {spaces} space{spaces === 1 ? '' : 's'}.
+                {/* What needs the person comes first, and only what is there is named. */}
+                {!approvalsFailed && hasWaitingApproval(settled, pendingApprovals) && (
+                  <>
+                    <Link href="/inbox?tab=approvals" className={SENTENCE_LINK}>
+                      {waiting === 1 ? 'One thing needs you.' : `${waiting} things need you.`}
+                    </Link>{' '}
+                  </>
+                )}
+                {overdueN > 0 && (
+                  <>
+                    {tasksAre(overdueN)}{' '}
+                    <Link href="/tasks?view=my&dueDate=overdue" className={SENTENCE_LINK}>overdue</Link>.{' '}
+                  </>
+                )}
+                {dueTodayN > 0 && <>{tasksAre(dueTodayN)}{' '}due today.{' '}</>}
+                {inProgressN > 0 && <>{tasksAre(inProgressN)}{' '}in progress.{' '}</>}
+                {totalUnread > 0 && (
+                  <>
+                    Across the workspace,{' '}
+                    <Link href="/chat" className={SENTENCE_LINK}>
+                      {totalUnread}{' '}unread message{totalUnread === 1 ? '' : 's'}
+                    </Link>{' '}
+                    across {spaces} space{spaces === 1 ? '' : 's'}.
+                  </>
+                )}
               </>
             )}
           </>
@@ -154,7 +185,7 @@ function Hero({
           New task
         </Link>
         <Link href="/chat" className="deft-btn deft-btn-secondary">Message</Link>
-        <button type="button" onClick={() => { void openDeftyDm(api, openDmWith); }} className="deft-btn deft-btn-secondary">
+        <button type="button" onClick={() => { void askDefty(); }} disabled={askingDefty} aria-busy={askingDefty || undefined} className="deft-btn deft-btn-secondary">
           Ask Defty
         </button>
         {!isGuest && (
@@ -179,6 +210,7 @@ function Hero({
           {editMode && <Check size={14} aria-hidden="true" />}
           {editMode ? 'Done' : 'Customize'}
         </button>
+        {deftyError && <p role="alert" className="m-0 basis-full text-[13px] text-[var(--on-surface-variant)]">{deftyError}</p>}
       </div>
     </header>
   );
@@ -201,7 +233,7 @@ function EditBar({
         Drag the header of a widget to move it. Grab the bottom-right corner to resize.
       </span>
       <span className="flex-1" />
-      <button ref={addButtonRef} type="button" onClick={onAdd} className="deft-btn deft-btn-primary dash-touch-target">
+      <button ref={addButtonRef} data-add-widget type="button" onClick={onAdd} className="deft-btn deft-btn-primary dash-touch-target">
         <Plus size={14} aria-hidden="true" />
         Add widget
       </button>
