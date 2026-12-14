@@ -253,7 +253,7 @@ export default function SignupPage() {
           <p>
             Already have an account?{' '}
             <Link href="/login" className="underline underline-offset-4"
-              style={{ color: 'var(--primary)', textDecorationColor: 'rgba(200,191,255,0.4)' }}>
+              style={{ color: 'var(--primary)', textDecorationColor: 'color-mix(in srgb, var(--primary) 40%, transparent)' }}>
               Sign in
             </Link>
           </p>

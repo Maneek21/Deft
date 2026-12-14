@@ -224,24 +224,19 @@ function handleFocusTrap(event: ReactKeyboardEvent, panel: HTMLElement | null) {
   }
 }
 
+/** Dims the page behind a dialog or a sheet. */
 export function AppBackdrop({
   onClose,
   className = '',
-  subtle = false,
 }: {
   onClose?: () => void;
   className?: string;
-  subtle?: boolean;
 }) {
   return (
     <div
       aria-hidden
-      className={`fixed inset-0 ${className}`}
+      className={`deft-scrim fixed inset-0 ${className}`}
       onClick={onClose}
-      style={{
-        background: subtle ? 'rgba(0,0,0,0.28)' : 'rgba(0,0,0,0.52)',
-        backdropFilter: 'blur(5px)',
-      }}
     />
   );
 }
@@ -314,7 +309,7 @@ export function AppDialog({
   return createPortal(
     <OverlayParentContext.Provider value={layer}>
     <div className={`fixed inset-0 z-[100] flex ${presentation === 'editor' ? `items-stretch justify-center sm:p-6 ${placement === 'center' ? 'sm:items-center' : 'sm:items-end sm:justify-end'}` : 'items-center justify-center px-4 py-6'}`}>
-      <AppBackdrop onClose={onClose} subtle={presentation === 'editor'} />
+      <AppBackdrop onClose={onClose} />
       <div
         ref={panelRef}
         role="dialog"
@@ -326,8 +321,8 @@ export function AppDialog({
           maxWidth: presentation === 'editor' ? undefined : width,
           '--dialog-width': `${width}px`,
           background: 'var(--surface-container)',
-          border: '1px solid var(--outline-variant)',
-          boxShadow: 'var(--glass-shadow)',
+          border: '1px solid var(--ghost-border)',
+          boxShadow: 'var(--shadow-dialog)',
         } as CSSProperties}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => handleFocusTrap(event, panelRef.current)}
@@ -336,7 +331,7 @@ export function AppDialog({
           <div className="relative flex-shrink-0 px-5 pt-5">
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
             {title && (
-              <h2 id={titleId} title={titleHint} className="min-w-0 text-[0.9375rem] font-semibold" style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}>
+              <h2 id={titleId} title={titleHint} className="deft-section-title min-w-0 [overflow-wrap:anywhere]" style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}>
                 {title}
               </h2>
             )}
@@ -403,7 +398,7 @@ export function AppBottomSheet({
   return createPortal(
     <OverlayParentContext.Provider value={layer}>
     <div className={`fixed inset-0 ${raised ? 'z-[110]' : 'z-[90]'} flex items-end ${mobileOnly ? 'md:hidden' : ''}`}>
-      <AppBackdrop onClose={onClose} subtle />
+      <AppBackdrop onClose={onClose} />
       <div
         ref={panelRef}
         role="dialog"
@@ -412,8 +407,8 @@ export function AppBottomSheet({
         className="relative max-h-[82vh] w-full overflow-hidden rounded-t-2xl outline-none"
         style={{
           background: 'var(--surface-container)',
-          borderTop: '1px solid var(--outline-variant)',
-          boxShadow: '0 -18px 44px rgba(0,0,0,0.38)',
+          borderTop: '1px solid var(--ghost-border)',
+          boxShadow: 'var(--shadow-dialog)',
           paddingBottom: 'max(env(safe-area-inset-bottom), 12px)',
         }}
         onKeyDown={(event) => handleFocusTrap(event, panelRef.current)}
@@ -596,7 +591,7 @@ export function AppMenu({
   const content = useMemo(() => (
     <div ref={focusMenu} role={isMobile ? 'menu' : undefined} aria-label={isMobile ? ariaLabel : undefined}>
       {header && (
-        <div className="px-3 py-2" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
+        <div className="px-3 py-2" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
           {header}
         </div>
       )}
@@ -609,7 +604,7 @@ export function AppMenu({
         const descriptionId = `${menuId}-item-${index}-description`;
         return (
         <Fragment key={index}>
-        {item.separatorBefore && <div role="separator" className="my-1 h-px" style={{ background: 'var(--outline-variant)' }}/>}
+        {item.separatorBefore && <div role="separator" className="my-1 h-px" style={{ background: 'var(--ghost-border)' }}/>}
         {item.description && <span id={descriptionId} hidden>{item.description}</span>}
         <button
           type="button"
@@ -633,7 +628,7 @@ export function AppMenu({
             const next=event.key==='Home'?0:event.key==='End'?enabled.length-1:(current+step+enabled.length)%enabled.length;
             enabled[next]?.focus();
           }}
-          className="deft-menu-item deft-control mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-2 text-left text-[0.8125rem] outline-none disabled:cursor-not-allowed disabled:opacity-45"
+          className="deft-menu-item deft-control mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-2 text-left text-[0.8125rem]"
           style={item.danger ? { color: 'var(--danger)' } : undefined}
         >
           {(item.checked !== undefined || item.icon) && <span className={item.checked !== undefined ? 'flex w-[14px] shrink-0 items-center justify-center' : 'flex-shrink-0'}>{item.checked ? <Check size={14} aria-hidden="true"/> : item.icon}</span>}

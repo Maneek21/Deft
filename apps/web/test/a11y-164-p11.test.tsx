@@ -42,24 +42,35 @@ function token(body: string, name: string): string | undefined {
 test('023: a fill token for white-text buttons clears 4.5:1 against white in both themes', () => {
   const css = read('app/globals.css');
   for (const selector of [':root', '.light']) {
-    const fill = token(block(css, selector), '--accent-fill');
-    assert.ok(fill && /^#[0-9a-fA-F]{6}$/.test(fill), `${selector} defines --accent-fill as a colour: ${fill}`);
+    // Since 170 the fill is the highlight a person picked; ui-tests/highlight.test.ts measures all six.
+    assert.equal(token(block(css, ':root'), '--accent-fill'), 'var(--hl-fill)');
+    const fill = token(block(css, selector), '--hl-fill');
+    assert.ok(fill && /^#[0-9a-fA-F]{6}$/.test(fill), `${selector} defines --hl-fill as a colour: ${fill}`);
     assert.ok(contrast(fill, '#FFFFFF') >= 4.5, `${selector} --accent-fill ${fill} is ${contrast(fill, '#FFFFFF').toFixed(2)}:1 against white`);
   }
 });
 
-test('023: --primary-container and --accent keep their values (accent is used as text on dark surfaces)', () => {
+test('023: --accent is a text colour that reads on the main panel in both themes, never the fill', () => {
   const css = read('app/globals.css');
-  assert.equal(token(block(css, ':root'), '--primary-container'), '#9080FA');
-  assert.equal(token(block(css, ':root'), '--accent'), 'var(--primary-container)');
-  assert.equal(token(block(css, '.light'), '--primary-container'), '#7C6BF0');
+  assert.equal(token(block(css, ':root'), '--accent'), 'var(--hl-text)');
+  assert.equal(token(block(css, ':root'), '--primary-container'), 'var(--hl-ring)');
+  for (const selector of [':root', '.light']) {
+    const text = token(block(css, selector), '--hl-text')!;
+    const panel = token(block(css, selector), '--surface')!;
+    assert.ok(contrast(text, panel) >= 4.5, `${selector} --hl-text ${text} is ${contrast(text, panel).toFixed(2)}:1 on ${panel}`);
+  }
 });
 
-test('023: the active pill (white text) fills with the new token', () => {
+test('023: a filter that is on is highlight text on the soft fill; white text sits on --accent-fill', () => {
   const css = read('app/globals.css');
-  const rule = css.slice(css.indexOf('.deft-pill[data-active="true"]'), css.indexOf('}', css.indexOf('.deft-pill[data-active="true"]')));
-  assert.match(rule, /color:\s*#fff/);
-  assert.match(rule, /background:\s*var\(--accent-fill\)/);
+  const rule = (selector: string) => css.slice(css.indexOf(selector), css.indexOf('}', css.indexOf(selector)));
+  assert.match(rule('.deft-pill[data-active="true"]'), /color:\s*var\(--primary\) !important/);
+  assert.match(rule('.deft-pill[data-active="true"]'), /background:\s*var\(--bg-active\) !important/);
+  // The main button, and its older name.
+  for (const main of ['.deft-btn-primary {', '.deft-pill-active,']) {
+    assert.match(rule(main), /color:\s*var\(--on-primary-container\)/, main);
+    assert.match(rule(main), /background:\s*var\(--accent-fill\)/, main);
+  }
 });
 
 test('023: no pill fades on hover (a filled pill would drop below 4.5:1)', () => {
@@ -78,7 +89,7 @@ const WHITE = new Set(['white', '#fff', '#ffffff', 'var(--on-primary-container)'
 const isWhite = (v: string) => WHITE.has(v) || /^var\(--(on-primary-container|text-inverse)\s*,/.test(v);
 // Custom properties in globals.css that alias the purple, like
 // --avatar-bg: var(--primary-container), count as the purple too.
-const aliases = [...read('app/globals.css').matchAll(/(--[\w-]+):\s*var\(--(?:accent|primary-container)\)\s*;/g)].map((m) => m[1]);
+const aliases = [...read('app/globals.css').matchAll(/(--[\w-]+):\s*var\(--(?:accent|primary-container|hl-text|hl-ring)\)\s*;/g)].map((m) => m[1]);
 const PURPLE_NAMES = ['accent', 'primary-container', ...aliases.map((a) => a.slice(2))].join('|');
 const isPurple = (v: string) => new RegExp(`^var\\(--(${PURPLE_NAMES})\\s*(,.*)?\\)$`).test(v);
 const isFill = (v: string) => isPurple(v) || /^var\(--accent-fill\s*(,.*)?\)$/.test(v);
@@ -129,13 +140,8 @@ function scan(file: string): { purple: string[]; fading: string[] } {
         if (attr && ts.isJsxAttributes(attr)) {
           const cls = attr.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === 'className');
           const classText = cls ? cls.getText(sf) : '';
-          // .deft-pill-active, and a .deft-pill while data-active, set white text (globals.css).
+          // .deft-pill-active sets white text. A .deft-pill while data-active does not (170), and no inline style beats it.
           if (/\btext-white\b|\bdeft-pill-active\b/.test(classText)) fg = [{ when: '*', value: 'white' }];
-          else if (/\bdeft-pill\b/.test(classText)) {
-            const active = attr.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === 'data-active');
-            const expr = active && ts.isJsxAttribute(active) && active.initializer && ts.isJsxExpression(active.initializer) ? active.initializer.expression : undefined;
-            if (expr) fg = [{ when: `${expr.getText(sf)}?`, value: 'white' }];
-          }
         }
       }
       const site = `${path.relative(src, file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
@@ -194,9 +200,9 @@ test('023: the white-on-purple scan catches the shapes it is meant to', () => {
     "const d = <b style={{ background: 'var(--primary-container, var(--accent))', color: '#fff' }} />;",
     "const e = { background: 'var(--primary-container)', color: 'var(--on-primary-container, #fff)' };",
     "const f = <b className=\"deft-pill deft-pill-active\" style={{ background: 'var(--accent)' }} />;",
-    "const g = <b className=\"deft-pill\" data-active={sel} style={{ background: sel ? 'var(--accent)' : 'transparent' }} />;",
+    "const g = <b className=\"px-2 text-white\" style={{ background: sel ? 'var(--accent)' : 'transparent' }} />;",
     // Different conditions may both hold, so these count.
-    "const h = <b className=\"deft-pill\" data-active={sel} style={{ background: other ? 'var(--accent)' : 'transparent' }} />;",
+    "const h = <b style={{ background: other ? 'var(--accent)' : 'transparent', color: sel ? '#fff' : 'var(--muted)' }} />;",
     "const i = <b style={{ background: x ? 'var(--accent)' : 'none', color: y ? 'white' : 'var(--text)' }} />;",
     "const j = <b className=\"text-white\" style={{ background: team.color || 'var(--accent)' }} />;",
     "const k = <b style={{ background: a ? (b ? 'var(--accent)' : 'none') : 'none', color: '#fff' }} />;",
@@ -214,7 +220,7 @@ test('023: the white-on-purple scan catches the shapes it is meant to', () => {
 
 test('023: purple aliases in globals.css count as the purple (--avatar-bg was one)', () => {
   // Every alias of the purple is either --accent itself or reaches the scan.
-  assert.deepEqual(aliases.filter((a) => a !== '--accent'), [], 'aliases of the purple besides --accent');
+  assert.deepEqual([...aliases].sort(), ['--accent', '--input-focus', '--primary', '--primary-container'], 'every alias of the highlight text or ring colour is known');
   assert.ok(isPurple('var(--accent)') && !isPurple('var(--accent-fill)'));
 });
 

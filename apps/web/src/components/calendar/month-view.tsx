@@ -178,11 +178,11 @@ function DroppableDay({ dateKey, inMonth, isToday, isSelected, onClick, onDouble
       style={{
         opacity: inMonth ? 1 : 0.3,
         background: isOver
-          ? 'var(--accent-muted, rgba(99,102,241,0.12))'
+          ? 'var(--accent-muted)'
           : isSelected
             ? 'var(--bg-active)'
             : isToday
-              ? 'var(--accent-muted, rgba(99,102,241,0.06))'
+              ? 'var(--accent-muted)'
               : 'transparent',
         borderRight: '1px solid var(--border-default)',
         borderBottom: '1px solid var(--border-default)',

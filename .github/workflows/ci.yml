@@ -431,6 +431,8 @@ jobs:
           apps/web/test/web-destinations.test.mjs
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
+      - name: Test the shared look
+        run: pnpm --filter @deft/web exec tsx --test "src/ui-tests/**/*.test.{ts,tsx}"
       - name: Test public space preview reads
         run: node --test apps/web/test/public-space-preview-mounted.test.mjs
       - name: Test thread composer Send hit target

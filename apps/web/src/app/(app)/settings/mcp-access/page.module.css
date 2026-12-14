@@ -1,7 +1,7 @@
 .page {
   /* Local contrast: the workspace ghost border is too faint for form controls. */
   --border-default: color-mix(in srgb, var(--text-primary) 17%, transparent);
-  --connection-action: #7056dc;
+  --connection-action: var(--accent-fill);
   color: var(--text-primary);
 }
 

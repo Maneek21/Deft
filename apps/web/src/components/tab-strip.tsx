@@ -8,7 +8,8 @@ type Props = HTMLAttributes<HTMLDivElement> & {
 
 /**
  * Horizontally-scrollable strip with a right-edge mask-fade affordance.
- * Use for tab bars, chip rows, or any chrome where mobile users would otherwise miss off-screen content.
+ * Use for rows of filters and chips, or any chrome where mobile users would otherwise miss off-screen content.
+ * A switch between views is SegmentedTabs, which keeps its open tab in view.
  * It has no role of its own: a caller whose children are role="tab" passes
  * role="tablist" (a tablist without tabs fails WCAG, 164 P11).
  */
@@ -21,7 +22,8 @@ export function TabStrip({ children, fade = true, className = '', ...rest }: Pro
     : undefined;
   return (
     <div
-      className={`flex gap-1.5 overflow-x-auto overflow-y-hidden no-scrollbar ${className}`}
+      // The 4 px edge is room for a focus ring, which the strip would cut off.
+      className={`flex gap-1.5 overflow-x-auto overflow-y-hidden no-scrollbar ${fade ? '-m-1 p-1 ' : ''}${className}`}
       style={fadeStyle}
       {...rest}
     >
