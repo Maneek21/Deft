@@ -764,6 +764,7 @@ export function Sidebar({
     try {
       await saveStatus(next ? DO_NOT_DISTURB : NO_STATUS, () => api.patch('/api/users/dnd', { enabled: next }));
     } catch {
+      setMobileOpen(false); // On a phone the open menu would lie over the message.
       toast({ tone: 'error', message: `Do Not Disturb could not be turned ${next ? 'on' : 'off'}. Try again.` });
     } finally {
       setAskedDnd(null);
@@ -774,6 +775,7 @@ export function Sidebar({
     try {
       await saveStatus(NO_STATUS, () => api.delete('/api/users/status'));
     } catch {
+      setMobileOpen(false);
       toast({ tone: 'error', message: 'Your status could not be cleared. Try again.' });
     }
   };
@@ -1084,10 +1086,11 @@ export function Sidebar({
 
   return (
     <>
-      {/* Mobile overlay */}
+      {/* On a phone the open menu and its dimmed ground are on the windows' layer, over the notices at the bottom (z 70).
+          A window opened from the menu hangs later on the page, so it lies over the menu. */}
       {mobileOpen && (
         <div
-          className="deft-scrim md:hidden fixed inset-0 z-[60]"
+          className="deft-scrim md:hidden fixed inset-0 z-[80]"
           onClick={() => setMobileOpen(false)}
         />
       )}
@@ -1099,7 +1102,7 @@ export function Sidebar({
         aria-modal={mobileOpen ? 'true' : undefined}
         aria-label={mobileOpen ? 'Navigation' : undefined}
         className={`
-          fixed md:relative z-[70] md:z-auto
+          fixed md:relative z-[80] md:z-auto
           h-dvh md:h-full flex flex-col
           md:translate-x-0
           ${mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full md:visible md:translate-x-0'}

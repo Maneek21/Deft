@@ -84,7 +84,7 @@ export async function frameScript(): Promise<string> {
   const result = await build({
     stdin: { contents: ENTRY, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
-    banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
+    banner: { js: 'var process = { env: { NODE_ENV: "test" } }; window.__deftLiveUser = true;' },
     define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
     alias: {
       'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'),

@@ -334,6 +334,33 @@ for (const width of [390, 360]) test(`${width} px: the bar stays, and the menu d
   assert.deepEqual(errors, []);
 });
 
+test('on a phone the open menu and its dimmed ground lie over the notices at the bottom, which are back when it closes', async (t) => {
+  const { page } = await open(t, { width: 390, height: 844, touch: true });
+  await page.evaluate(() => {
+    const notice = document.createElement('div');
+    notice.id = 'a-notice';
+    notice.style.cssText = 'height:96px;flex:none;pointer-events:auto;background:var(--surface-container-low)';
+    document.getElementById('deft-bottom-notices')!.append(notice);
+  });
+  // At its left end is the menu's foot, at its right end the dimmed page.
+  const onTop = () => page.evaluate(() => {
+    const notice = document.getElementById('a-notice')!;
+    const r = notice.getBoundingClientRect();
+    return [r.left + 30, r.right - 30].map((x) => document.elementFromPoint(x, r.top + r.height / 2) === notice);
+  });
+  assert.deepEqual(await onTop(), [true, true]);
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  const drawer = page.getByRole('dialog', { name: 'Navigation' });
+  await drawer.waitFor();
+  await page.waitForTimeout(350);
+  assert.deepEqual(await onTop(), [false, false]);
+  const more = drawer.getByRole('button', { name: 'More options' });
+  assert.ok(await more.evaluate((el: Element) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); }), "the person's row can be pressed");
+  await drawer.getByRole('button', { name: 'Close navigation' }).click();
+  await page.waitForTimeout(350);
+  assert.deepEqual(await onTop(), [true, true]);
+});
+
 test('a page that names itself gets one line at the top of the panel; other pages get none', async (t) => {
   const named = await open(t, { at: '/settings/apps', context: 'Settings · Apps' });
   const line = named.page.getByText('Settings · Apps', { exact: true });
