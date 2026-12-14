@@ -31,7 +31,59 @@ function getFocusable(container: HTMLElement | null): HTMLElement[] {
     container.querySelectorAll<HTMLElement>(
       'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
     ),
-  ).filter((el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true');
+  ).filter((el) => el.getAttribute('aria-hidden') !== 'true' && reachedByTab(el));
+}
+
+/** What Tab stops at: not the closed tabs of a tab list, not what is hidden, one of a group of radio buttons. */
+function reachedByTab(el: HTMLElement): boolean {
+  if (el.tabIndex < 0 || el.closest('[inert]')) return false;
+  if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true })) return false;
+  if (!(el instanceof HTMLInputElement) || el.type !== 'radio' || !el.name || el.checked) return true;
+  const group = (el.form ?? document).querySelectorAll<HTMLInputElement>('input[type="radio"]:checked');
+  return ![...group].some((other) => other.name === el.name && other.form === el.form);
+}
+
+/** What opened each open overlay, by its [data-overlay] element. */
+const openedBy = new WeakMap<Element, () => HTMLElement | null>();
+
+/**
+ * What opens a dialog now, nearest first: the focused control, then what opened the menu or sheet that control is in, for
+ * when that has closed by the time the dialog does.
+ */
+function currentOpeners(): HTMLElement[] {
+  const chain: HTMLElement[] = [];
+  let next: Element | null = document.activeElement;
+  while (next instanceof HTMLElement && next !== document.body && !chain.includes(next)) {
+    chain.push(next);
+    const overlay: Element | null = next.closest('[data-overlay]');
+    next = (overlay && openedBy.get(overlay)?.()) ?? null;
+  }
+  return chain;
+}
+const stillThere = (openers: HTMLElement[]) => openers.find((el) => el.isConnected) ?? null;
+
+/**
+ * After a dialog or a sheet closed: the focus goes back to what opened it. Is that gone (a deleted row), then to the
+ * page's title, or into the dialog that is still open below. A focus that has already moved elsewhere stays there.
+ */
+function restoreFocus(openers: HTMLElement[], panel: HTMLElement | null) {
+  const active = document.activeElement;
+  if (active && active !== document.body && !panel?.contains(active)) return;
+  if (openers.length === 0) return;
+  const opener = stillThere(openers);
+  if (opener) {
+    opener.focus();
+    return;
+  }
+  const below = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].filter((el) => el !== panel).at(-1);
+  if (below) {
+    getFocusable(below)[0]?.focus();
+    return;
+  }
+  const title = [...document.querySelectorAll<HTMLElement>('h1')].find((el) => el.getClientRects().length > 0);
+  if (!title) return;
+  if (!title.hasAttribute('tabindex')) title.setAttribute('tabindex', '-1');
+  title.focus({ preventScroll: true });
 }
 
 export function useBodyScrollLock(open: boolean) {
@@ -284,9 +336,9 @@ export function AppDialog({
 
   useEffect(() => {
     if (!mounted || !open) return;
-    const opener = returnFocusRef?.current
-      ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners();
     const panel = panelRef.current;
+    if (panel) openedBy.set(panel, () => stillThere(openers));
     const focusFrame = requestAnimationFrame(() => {
       if (initialFocusRef?.current) {
         initialFocusRef.current.focus();
@@ -296,11 +348,7 @@ export function AppDialog({
     });
     return () => {
       cancelAnimationFrame(focusFrame);
-      // Closing or unmounting removes the focused dialog control. Restore the
-      // opener, but leave an intentional focus change elsewhere alone.
-      if (opener?.isConnected && (document.activeElement === document.body || panel?.contains(document.activeElement))) {
-        opener.focus();
-      }
+      restoreFocus(openers, panel);
     };
   }, [initialFocusRef, mounted, open, returnFocusRef]);
 
@@ -312,6 +360,7 @@ export function AppDialog({
       <AppBackdrop onClose={onClose} />
       <div
         ref={panelRef}
+        data-overlay=""
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
@@ -338,13 +387,13 @@ export function AppDialog({
             {headerActions && <div className="ml-auto flex min-w-0 items-center gap-1">{headerActions}</div>}
             </div>
             {description && (
-              <p id={descriptionId} className="mt-2 text-[0.8125rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
+              <p id={descriptionId} className="mt-2 text-[0.8125rem] leading-relaxed [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
                 {description}
               </p>
             )}
           </div>
         )}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto break-words px-5 py-4">{children}</div>
         {footer && (
           <div className="flex-shrink-0 px-5 pb-5 pt-1">
             {footer}
@@ -366,6 +415,7 @@ export function AppBottomSheet({
   mobileOnly = false,
   raised = false,
   titleHidden = false,
+  returnFocusRef,
 }: {
   open: boolean;
   onClose: () => void;
@@ -380,6 +430,8 @@ export function AppBottomSheet({
    * (DOCS-UI polish3 P18: the document panel's selected tab).
    */
   titleHidden?: boolean;
+  /** Where the focus goes when it closes, if not to the control that had it when it opened. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const mounted = useMounted();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -389,9 +441,16 @@ export function AppBottomSheet({
   const layer = useOverlayDismiss({ open, onClose, refs: [panelRef], closeOnOutside: false });
 
   useEffect(() => {
-    if (!open) return;
-    requestAnimationFrame(() => getFocusable(panelRef.current)[0]?.focus());
-  }, [open]);
+    if (!mounted || !open) return;
+    const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners();
+    const panel = panelRef.current;
+    if (panel) openedBy.set(panel, () => stillThere(openers));
+    const focusFrame = requestAnimationFrame(() => getFocusable(panelRef.current)[0]?.focus());
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      restoreFocus(openers, panel);
+    };
+  }, [mounted, open, returnFocusRef]);
 
   if (!mounted || !open) return null;
 
@@ -401,6 +460,7 @@ export function AppBottomSheet({
       <AppBackdrop onClose={onClose} />
       <div
         ref={panelRef}
+        data-overlay=""
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
@@ -415,11 +475,11 @@ export function AppBottomSheet({
       >
         <div className="mx-auto mt-2 h-1 w-10 rounded-full" style={{ background: 'var(--outline-variant)' }} />
         {title && (
-          <div id={titleId} className={titleHidden ? 'sr-only' : 'px-4 pb-2 pt-3 text-[0.8125rem] font-semibold'} style={{ color: 'var(--on-surface-variant)' }}>
+          <div id={titleId} className={titleHidden ? 'sr-only' : 'px-4 pb-2 pt-3 text-[0.8125rem] font-semibold [overflow-wrap:anywhere]'} style={{ color: 'var(--on-surface-variant)' }}>
             {title}
           </div>
         )}
-        <div className="max-h-[60vh] overflow-y-auto px-2 pb-2">{children}</div>
+        <div className="max-h-[60vh] overflow-y-auto break-words px-2 pb-2">{children}</div>
         {footer && <div className="px-4 pb-2 pt-2">{footer}</div>}
       </div>
     </div>
@@ -523,11 +583,14 @@ export function AnchoredOverlay({
     };
   }, [open, updatePosition, viewportRef, mounted]);
 
+  useEffect(() => { if (panelRef.current) openedBy.set(panelRef.current, () => anchorRef.current); });
+
   if (!mounted || !open || !style) return null;
 
   return createPortal(
     <div
       ref={panelRef}
+      data-overlay=""
       role={role}
       aria-label={ariaLabel}
       className="deft-menu-surface z-[95] overflow-y-auto py-1.5 outline-none"
@@ -548,6 +611,8 @@ export type AppMenuItem = {
   danger?: boolean;
   disabled?: boolean;
   checked?: boolean;
+  /** Shows the waiting ring on the item. */
+  busy?: boolean;
   description?: string;
   separatorBefore?: boolean;
 };
@@ -585,11 +650,13 @@ export function AppMenu({
   }, []);
 
   const focusMenu=useCallback((element:HTMLDivElement|null)=>{
-    if(element)requestAnimationFrame(()=>{if(element.isConnected)itemRefs.current.find(item=>item&&!item.disabled)?.focus();});
-  },[]);
+    if(!element)return;
+    openedBy.set(element,()=>anchorRef.current);
+    requestAnimationFrame(()=>{if(element.isConnected)itemRefs.current.find(item=>item&&!item.disabled)?.focus();});
+  },[anchorRef]);
 
   const content = useMemo(() => (
-    <div ref={focusMenu} role={isMobile ? 'menu' : undefined} aria-label={isMobile ? ariaLabel : undefined}>
+    <div ref={focusMenu} data-overlay="" role={isMobile ? 'menu' : undefined} aria-label={isMobile ? ariaLabel : undefined}>
       {header && (
         <div className="px-3 py-2" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
           {header}
@@ -620,6 +687,9 @@ export function AppMenu({
             onClose();
           }}
           onKeyDown={(event) => {
+            // Tab leaves the menu: it closes, and the browser moves on from its button. The trap of a dialog around the
+            // menu sees this event after us, with the focus on that button.
+            if(event.key==='Tab'){anchorRef.current?.focus();onClose();return;}
             if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
             event.preventDefault();
             const enabled=itemRefs.current.filter((item):item is HTMLButtonElement=>!!item&&!item.disabled);
@@ -629,24 +699,25 @@ export function AppMenu({
             enabled[next]?.focus();
           }}
           className="deft-menu-item deft-control mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-2 text-left text-[0.8125rem]"
-          style={item.danger ? { color: 'var(--danger)' } : undefined}
+          aria-busy={item.busy || undefined}
+          style={item.danger && !item.disabled ? { color: 'var(--danger)' } : undefined}
         >
           {(item.checked !== undefined || item.icon) && <span className={item.checked !== undefined ? 'flex w-[14px] shrink-0 items-center justify-center' : 'flex-shrink-0'}>{item.checked ? <Check size={14} aria-hidden="true"/> : item.icon}</span>}
           <span className="min-w-0 flex-1">
-            <span id={item.description ? labelId : undefined} className="block truncate">{item.label}</span>
+            <span id={item.description ? labelId : undefined} className="block">{item.label}</span>
             {item.description && <span aria-hidden="true" data-description={item.description}
-              className="block text-[12px] after:content-[attr(data-description)]" style={{ color: 'var(--on-surface-variant)' }}/>}
+              className="block text-[12px] font-normal after:content-[attr(data-description)]" style={{ color: 'var(--on-surface-variant)' }}/>}
           </span>
         </button>
         </Fragment>
         );
       })}
     </div>
-  ), [ariaLabel, focusMenu, header, isMobile, items, menuId, onClose]);
+  ), [anchorRef, ariaLabel, focusMenu, header, isMobile, items, menuId, onClose]);
 
   if (isMobile) {
     return (
-      <AppBottomSheet open={open} onClose={onClose} title={ariaLabel} raised={raised}>
+      <AppBottomSheet open={open} onClose={onClose} title={ariaLabel} raised={raised} returnFocusRef={anchorRef}>
         {content}
       </AppBottomSheet>
     );
