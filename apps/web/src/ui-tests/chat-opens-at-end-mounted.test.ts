@@ -47,7 +47,8 @@ before(async () => {
     },
   });
   js = result.outputFiles[0].text;
-  css = await appStyles(['src/components', 'src/app/(app)/chat']);
+  // In the app the frame gives the page its height; without one the list would grow and never scroll.
+  css = `${await appStyles(['src/components', 'src/app/(app)/chat'])}\n#root{height:100dvh}`;
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(() => browser?.close());
