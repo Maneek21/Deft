@@ -2093,7 +2093,7 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
       switch (undoKind) {
         case 'create_task': {
           // Subtasks this action created go with their parent.
-          await tx.update(tasks).set({ is_deleted: true })
+          await tx.update(tasks).set({ is_deleted: true, updated_at: new Date() })
             .where(and(inArray(tasks.id, check.ids), eq(tasks.org_id, user.org_id)));
           await tx.insert(taskActivity).values(check.ids.map((id) => ({
             org_id: user.org_id,
@@ -2106,7 +2106,7 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
         }
 
         case 'update_task_status': {
-          await tx.update(tasks).set({ status: beforeState?.status })
+          await tx.update(tasks).set({ status: beforeState?.status, updated_at: new Date() })
             .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
           await tx.insert(taskActivity).values({
             org_id: user.org_id,
@@ -2123,7 +2123,7 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
 
         case 'assign_task': {
           const oldAssigneeId = beforeState?.assignee_id ?? null;
-          await tx.update(tasks).set({ assignee_id: oldAssigneeId })
+          await tx.update(tasks).set({ assignee_id: oldAssigneeId, updated_at: new Date() })
             .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
           await tx.insert(taskActivity).values({
             org_id: user.org_id,

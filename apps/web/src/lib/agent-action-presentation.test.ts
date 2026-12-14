@@ -329,3 +329,11 @@ test('a note_to_wiki card does not print the stored title field among its parame
   const named = getAgentActionPresentation({ action: 'note_to_wiki', params: { note_id: 'doc-1', type: 'procedure', resolved_note_title: 'Studio lease terms 2027' } });
   assert.match(named.summary ?? '', /^A copy of "Studio lease terms 2027", as it is now, becomes a new Knowledge page\./);
 });
+
+test('an app record proposed by nobody we can name is never said to be from Defty', () => {
+  for (const action of ['module_record_create', 'module_record_update', 'module_record_bulk_create']) {
+    const presentation = getAgentActionPresentation({ action, params: { module_name: 'Contacts' }, proposer: 'unknown' });
+    assert.match(presentation.headline, /^An agent /, action);
+    assert.doesNotMatch(`${presentation.headline} ${presentation.sourceLabel}`, /Defty/, action);
+  }
+});

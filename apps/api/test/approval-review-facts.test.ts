@@ -59,6 +59,12 @@ test('an action held above its own tier is opened; one at its own tier is decide
   }
 });
 
+test('an action Deft has no entry for is never decided on the card', () => {
+  for (const action of ['something_new', 'add_task_comment', 'constructor']) for (const approval_tier of ['quick', 'auto', 'anything']) {
+    assert.equal(approvalReviewLevel(row(action, { approval_tier }), undefined), 'confirm', `${action}, ${approval_tier}`);
+  }
+});
+
 test('only a tool of a connection is a connected tool', () => {
   assert.equal(isConnectedToolAction(row('mcp__x__send_invoice')), true);
   assert.equal(isConnectedToolAction(row('send_invoice', { mcp_connection_id: 'conn' })), true);
