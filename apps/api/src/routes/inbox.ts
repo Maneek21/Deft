@@ -17,7 +17,7 @@ import {
 } from '@deft/db/schema';
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
-import { hasHumanMcpBulkProvenance } from '../lib/module-record-bulk-create.js';
+import { approvalReviewFacts, type ApprovalProposer, type ApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { actionRequesterIdSql } from '../lib/agent-action-requester.js';
 import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
 import { ordinaryPendingApprovalSql, specialApprovalActionSql } from '../lib/pending-approval-audience.js';
@@ -55,7 +55,6 @@ export type InboxItem = {
     employee_name: string | null;
     employee_slug: string | null;
     employee_avatar: string | null;
-    proposer: 'employee' | 'defty' | 'user';
     /** D-003: params replaced by a placeholder (lib/module-action-visibility.ts). */
     content_redacted?: true;
     /**
@@ -64,9 +63,18 @@ export type InboxItem = {
      */
     viewer_can_approve?: boolean;
     viewer_can_reject?: boolean;
-  };
+  } & Partial<ApprovalReviewFacts>;
   dm?: { space_id: string; unread_count: number; last_message_preview: string | null };
 };
+
+/** Who proposes what. An action nobody is known to have proposed is never put down to Defty. */
+function approvalTitle(proposer: ApprovalProposer, employeeName: string | null, action: string): string {
+  const who = proposer === 'user' ? 'Workspace user'
+    : proposer === 'defty' ? 'Defty'
+    : proposer === 'employee' ? employeeName ?? 'Agent'
+    : 'An agent';
+  return `${who} proposes: ${action}`;
+}
 
 /**
  * Every notification type, the labels only upgrade SQL adds included
@@ -307,18 +315,10 @@ inboxRoutes.get('/', async (c) => {
       || new Date(r.created_at as unknown as string).getTime() < new Date(cursor).getTime());
     const approvalItems: InboxItem[] = listedApprovalRows.map((r) => {
       const isCapture = r.action_source === 'defty_capture';
-      // A bulk import a person proposed with their own MCP token is theirs.
-      const byPerson = hasHumanMcpBulkProvenance({
-        action: r.action, source: r.action_source, agent_employee_id: r.agent_employee_id, params: r.params,
-      });
       return {
         id: `approval:${r.id}`,
         kind: isCapture ? 'work_capture' : 'pending_approval',
-        title: byPerson
-          ? `Workspace user proposes: ${r.action}`
-          : isCapture || !r.agent_employee_id
-            ? `Defty proposes: ${r.action}`
-            : `${r.employee_name ?? 'Agent'} proposes: ${r.action}`,
+        title: approvalTitle('unknown', null, r.action), // who proposed it is added to this page's approvals, below
         body: null,
         link: `/inbox?tab=${isCapture ? 'captures' : 'approvals'}&action=${r.id}`,
         created_at: (r.created_at instanceof Date ? r.created_at : new Date(r.created_at as unknown as string)).toISOString(),
@@ -334,7 +334,6 @@ inboxRoutes.get('/', async (c) => {
           employee_name: r.employee_name,
           employee_slug: r.employee_slug,
           employee_avatar: r.employee_avatar,
-          proposer: byPerson ? 'user' : isCapture || !r.agent_employee_id ? 'defty' : 'employee',
           ...(r.content_redacted ? { content_redacted: true as const } : {}),
         },
       };
@@ -357,7 +356,11 @@ inboxRoutes.get('/', async (c) => {
     // is absent when only the App Run approval path can tell.
     const pageApprovals = items.flatMap((item) => item.approval ? [item.approval] : []);
     const reviewAuthority = await viewerReviewAuthority(user, pageApprovals.map((approval) => approval.action_id));
-    for (const approval of pageApprovals) Object.assign(approval, reviewAuthority.get(approval.action_id));
+    const facts = await approvalReviewFacts(user, pageApprovals.map((approval) => approval.action_id));
+    for (const approval of pageApprovals) Object.assign(approval, facts.get(approval.action_id), reviewAuthority.get(approval.action_id));
+    for (const item of items) {
+      if (item.approval) item.title = approvalTitle(item.approval.proposer ?? 'unknown', item.approval.employee_name, item.approval.action);
+    }
     const lastItem = items[items.length - 1];
     const nextCursor = items.length === limit && lastItem ? lastItem.created_at : null;
     // Recheck the page's notifications last, after the other queries above.

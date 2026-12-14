@@ -9,6 +9,7 @@ import { AccessRequestActions, ClosedAccessRequest, accessRequestIdOf, useClosed
 import { AttentionRow } from '@/components/attention-row';
 import { fetchScopedJson, membersKey, spacesKey } from '@/components/documents/document-keys';
 import { useAttention, type AttentionLane } from '@/hooks/use-attention';
+import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { accessRequestRow } from '@/lib/access-requests';
 import { sharedWithYouRow } from '@/lib/shared-with-you';
@@ -248,22 +249,7 @@ export default function InboxPage() {
             ))}
             {items.map((item) => {
               if (item.kind === 'approval' && item.approval) {
-                const action: AgentAction = {
-                  id: item.approval.id,
-                  has_receipt: item.approval.has_receipt,
-                  action: item.approval.action,
-                  proposer: item.approval.proposer,
-                  source: item.approval.source,
-                  params: item.approval.params,
-                  result: item.approval.result,
-                  error: item.approval.error,
-                  approval_status: item.approval.approval_status,
-                  approval_tier: item.approval.approval_tier,
-                  created_at: item.created_at,
-                  employee_name: item.approval.employee_name,
-                  viewer_can_approve: item.approval.viewer_can_approve,
-                  viewer_can_reject: item.approval.viewer_can_reject,
-                };
+                const action: AgentAction = actionFromApproval(item);
                 const linked = action.id === linkedActionId;
                 return (
                   <div

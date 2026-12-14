@@ -777,7 +777,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     >
       <AppHeaderProvider>
         <ExperienceNavigationProvider>
-        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
+        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--surface-lowest)' }}>
           <div data-print-hide="" className="flex shrink-0 print:hidden">
             <Sidebar
               spaces={spaces}
@@ -788,7 +788,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               setMobileOpen={setMobileMenuOpen}
             />
           </div>
-          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
+          {/* The page's panel: inset on the ground from 1024 px, the whole screen below. */}
+          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col lg:my-2.5 lg:mr-2.5 lg:rounded-[var(--radius-2xl)] lg:shadow-[0_0_0_1px_var(--ghost-border),var(--shadow-card)]" style={{ background: 'var(--background)' }}>
             <div data-print-hide="" className="print:hidden">
               <PausedBannerHost />
               <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
