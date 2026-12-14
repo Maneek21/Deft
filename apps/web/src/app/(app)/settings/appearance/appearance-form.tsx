@@ -56,7 +56,7 @@ function Group({ id, title, children }: { id: string; title: string; children: R
 
 function StatusChip({ status }: { status: 'in_progress' | 'done' }) {
   return (
-    <span className="rounded-full px-2.5 py-0.5 text-[12px] font-semibold" style={{ background: TASK_STATUS_VISUALS[status].bg }}>
+    <span className="deft-chip" style={{ background: TASK_STATUS_VISUALS[status].bg, borderColor: 'transparent' }}>
       <StatusMark status={status} label />
     </span>
   );
@@ -104,7 +104,7 @@ export function AppearanceForm() {
             <span className="text-[13px] text-[var(--accent)] underline underline-offset-2">A link</span>
             <span className="flex items-center gap-2.5 rounded-[10px] bg-[var(--raised-bg)] px-3 py-1.5 text-[13px] font-semibold shadow-[var(--shadow-card)]">
               Selected row
-              <span className="min-w-[18px] rounded-full bg-[var(--accent-fill)] px-[5px] py-px text-center text-[11px] leading-4 text-[var(--on-primary-container)]">3</span>
+              <span className="deft-count" style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }}>3</span>
             </span>
             <StatusChip status="in_progress" />
             <StatusChip status="done" />
