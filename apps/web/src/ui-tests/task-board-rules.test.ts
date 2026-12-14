@@ -71,6 +71,12 @@ test('a card dropped on a card takes its place, and keeps its status in its own 
   assert.deepEqual(drop('a', 'nowhere'), { status: null, sortOrder: null });
 });
 
+test('between two cards that follow each other there is room', () => {
+  const close = { todo: [{ id: 'a', sort_order: 1 }, { id: 'b', sort_order: 2 }, { id: 'c', sort_order: 3 }] };
+  assert.deepEqual(boardDrop({ draggedId: 'a', originalStatus: 'todo', overId: 'b', columns: close }), { status: null, sortOrder: 2.5 });
+  assert.deepEqual(boardDrop({ draggedId: 'c', originalStatus: 'todo', overId: 'b', columns: close }), { status: null, sortOrder: 1.5 });
+});
+
 test('a card let go over itself keeps its order', () => {
   assert.deepEqual(boardDrop({ draggedId: 'b', originalStatus: 'todo', overId: 'b', columns }), { status: null, sortOrder: null });
   // Shown in its new column while it is dragged, and let go there.

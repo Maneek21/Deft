@@ -304,7 +304,8 @@ function TimelineRow({
           );
         })}
         {geometry.visible ? (
-          // The bar opens the task; its two ends, beside it and not inside it, change the dates. By touch it is 44px to press.
+          // The bar opens the task, where its dates are changed by keyboard and by touch. Its two ends, beside it and not
+          // inside it, are grips for the mouse. By touch the bar is 44px to press.
           <div
             ref={setNodeRef}
             className={`absolute z-10 top-[9px] h-[26px] ${TOUCH}`}
@@ -368,15 +369,16 @@ function TimelineRow({
   );
 }
 
+/** A grip for the mouse only: it does nothing by keyboard, so neither the keyboard nor a screen reader meets it. */
 function ResizeHandle({ taskId, edge, color }: { taskId: string; edge: 'start' | 'end'; color: string }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: `${edge}:${taskId}` });
+  const { listeners, setNodeRef, transform, isDragging } = useDraggable({ id: `${edge}:${taskId}` });
   return (
-    <button
+    <span
       ref={setNodeRef}
-      type="button"
-      {...attributes}
+      aria-hidden="true"
+      data-grip={edge}
       {...listeners}
-      className={`absolute inset-y-0 z-20 my-auto h-[26px] w-2 cursor-ew-resize opacity-0 transition-opacity hover:opacity-100 focus:opacity-100 ${edge === 'start' ? 'left-0' : 'right-0'}`}
+      className={`absolute inset-y-0 z-20 my-auto h-[26px] w-2 cursor-ew-resize opacity-0 transition-opacity hover:opacity-100 [@media(pointer:coarse)]:hidden ${edge === 'start' ? 'left-0' : 'right-0'}`}
       style={{
         background: color,
         borderRadius: edge === 'start' ? 'var(--radius-sm) 0 0 var(--radius-sm)' : '0 var(--radius-sm) var(--radius-sm) 0',
@@ -384,7 +386,6 @@ function ResizeHandle({ taskId, edge, color }: { taskId: string; edge: 'start' |
         transform: transform ? `translate3d(${transform.x}px, 0, 0)` : undefined,
       }}
       title={`Drag to change ${edge === 'start' ? 'start' : 'due'} date`}
-      aria-label={`Change ${edge === 'start' ? 'start' : 'due'} date`}
     />
   );
 }

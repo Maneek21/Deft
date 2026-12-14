@@ -27,7 +27,7 @@ export function TaskModuleRecordLinks({
 }: {
   taskId: string;
   canEdit: boolean;
-  /** How many there are, or null while nobody knows: they are still read, or the read failed. */
+  /** How many there are, or null while nobody knows: they are still read, the read failed, or there are more pages. */
   onCountChange?: (count: number | null) => void;
 }) {
   const [links, setLinks] = useState<TaskModuleRecordLink[]>([]);
@@ -78,7 +78,7 @@ export function TaskModuleRecordLinks({
       linksRef.current = next;
       setLinks(next);
       setNextOffset(page.nextOffset);
-      onCountChange?.(next.length);
+      onCountChange?.(page.nextOffset === null ? next.length : null);
     } catch (reason) {
       if (sequence !== loadSequence.current) return;
       setError(reason instanceof Error ? reason.message : 'Unable to load app records.');
@@ -184,7 +184,7 @@ export function TaskModuleRecordLinks({
       const next = links.filter((candidate) => candidate.edgeId !== link.edgeId);
       linksRef.current = next;
       setLinks(next);
-      onCountChange?.(next.length);
+      onCountChange?.(nextOffset === null ? next.length : null);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to remove the link.');
     } finally {

@@ -26,9 +26,11 @@ import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { api } from '@/lib/api';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
+import { deliver } from '@/lib/socket';
 import { Toasts } from '@/components/toast';
 import TasksPage from ${JSON.stringify(path.join(web, 'src/app/(app)/tasks/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
+window.__deftDeliver = deliver;
 // The page drops an answer that is not for the session that asked, so the token has to name one.
 api.getAccessToken = () => ${JSON.stringify(TOKEN)};
 localStorage.setItem('deft-access-token', api.getAccessToken());
@@ -47,24 +49,35 @@ const TASKS = [task(4, 'Saddle stitch and trim', 'todo'), task(3, 'Print run on 
 
 // What the server answers. `failing` holds the paths that answer 500 until the test clears them, `refused` another refusal
 // or 'network-error', `answers` what a test sets itself.
-// The table sends one page at a time when the test gives `pages`, by the cursor that asks for each.
-const SERVER = `(() => { const data = window.__deftTestData; return (method, bare, full) => {
+// The table sends one page at a time when the test gives `pages`, by the cursor that asks for each; `records` does that
+// for app records, by their offset. `unlisted` are tasks no list holds (subtasks): a read and a search find them.
+// `projectsLater` is what the projects are from the second read on, or null when that read fails. An answer named in
+// __deftHold waits for its promise.
+const SERVER = `(() => { const data = window.__deftTestData; const all = [...data.tasks, ...data.unlisted]; let projectReads = 0; const answer = (method, bare, full) => {
   if (data.failing.includes(method + ' ' + bare)) return { status: 500, body: { error: 'Unavailable' } };
   if (method + ' ' + bare in data.refused) return data.refused[method + ' ' + bare];
   if (method + ' ' + bare in data.answers) return { body: data.answers[method + ' ' + bare] };
   if (bare === '/api/tasks/table') return { body: data.pages ? data.pages[new URLSearchParams(full.split('?')[1]).get('cursor') ?? 'first'] : { data: data.tasks, total: data.tasks.length, next_cursor: null } };
-  const one = data.tasks.find((t) => bare === '/api/tasks/' + t.id);
+  if (bare === '/api/tasks/search') { const key = new URLSearchParams(full.split('?')[1]).get('q'); return { body: all.filter((t) => t.project_prefix + '-' + t.number === key) }; }
+  if (data.records && bare.endsWith('/module-records')) return { body: data.records[new URLSearchParams(full.split('?')[1]).get('offset')] };
+  const one = all.find((t) => bare === '/api/tasks/' + t.id);
   if (one) return { body: method === 'PATCH' ? { ...one, ...window.__deftLastPatch, expected_updated_at: undefined } : one };
   if (bare === '/api/native-mentions/backlinks') return { body: { backlinks: [], limited: false } };
   if (method !== 'GET') return { body: {} };
-  if (bare === '/api/projects') return { body: data.projects };
-  if (bare === '/api/projects/p1/tasks' || bare === '/api/tasks/my') return { body: data.tasks };
+  if (bare === '/api/projects') {
+    projectReads += 1;
+    if (data.projectsLater === undefined || projectReads === 1) return { body: data.projects };
+    data.saidBefore = document.body.textContent.includes('not here');
+    return data.projectsLater ? { body: data.projectsLater } : { status: 500, body: { error: 'Unavailable' } };
+  }
+  if (bare === '/api/projects/p1/tasks' || bare === '/api/tasks/my') return { body: [...data.tasks] };
   if (bare === '/api/projects/p1/velocity') return { body: { average: 0 } };
   if (bare.endsWith('/dependencies')) return { body: { blocks: [], blocked_by: [], relates_to: [] } };
   if (bare.endsWith('/references')) return { body: { references: [] } };
   if (bare.endsWith('/module-records')) return { body: { links: [], total: 0, limit: 25, offset: 0, next_offset: null } };
   if (bare.startsWith('/api/')) return { body: [] };
-  return undefined; }; })()`;
+  return undefined; };
+  return (method, bare, full) => { const held = window.__deftHold?.[method + ' ' + bare]; return held ? held.then(() => answer(method, bare, full)) : answer(method, bare, full); }; })()`;
 
 let css = '';
 let js = '';
@@ -94,8 +107,8 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown> };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, pages }: Options = {}) {
+type Options = { at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater }: Options = {}) {
   const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height: 800 } });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -108,12 +121,17 @@ async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190,
   await page.evaluate((data: any) => {
     (window as any).__deftTestData = data;
     localStorage.setItem('tasks:folded-columns', JSON.stringify(data.folded));
-  }, { width, folded, projects, failing, tasks, refused, answers, pages });
+  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater });
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
   await page.addScriptTag({ content: js });
   return { page, errors };
 }
 const works = (page: any) => page.evaluate(() => { Object.assign((window as any).__deftTestData, { failing: [], refused: {} }); });
+/** Keeps one answer back until `letGo`. */
+const hold = (page: any, request: string) => page.evaluate((key: string) => { (window as any).__deftHold = { [key]: new Promise((resolve) => { (window as any).__deftLetGo = resolve; }) }; }, request);
+const letGo = (page: any) => page.evaluate(() => { (window as any).__deftHold = undefined; (window as any).__deftLetGo(); });
+const sent = (page: any, method: string, path: string): Promise<number> => page.evaluate(([m, p]: string[]) => (window as any).__deftApiCalls.filter((c: any) => c.method === m && c.path.split('?')[0] === p).length, [method, path]);
+const NOT_HERE = 'This project or task is not here';
 const column = (page: any, id: string) => page.locator(`[data-column="${id}"]`);
 const box = async (locator: any) => { const b = await locator.boundingBox(); assert.ok(b, 'it is on screen'); return b as { x: number; y: number; width: number; height: number }; };
 const STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'cancelled'];
@@ -369,11 +387,14 @@ test('a project that is not here ends in a plain line with a way on', async (t) 
     const { page } = await open(t, { at });
     await page.getByText('This project or task is not here, or you may not have access').waitFor();
     assert.equal(await page.getByRole('status', { name: 'Loading tasks' }).count(), 0);
+    // C has no project to add to: nothing opens now, and nothing with the next project.
+    await page.keyboard.press('c');
     await page.getByRole('button', { name: 'Choose a project' }).click();
     const chooser = page.getByRole('dialog', { name: 'Choose a project' });
     await page.waitForFunction(() => document.activeElement?.textContent?.includes('Harbor Lit Fest'));
     await chooser.getByRole('button', { name: /Harbor Lit Fest/ }).press('Enter');
     await page.locator('[data-task-card="t4"]').first().waitFor();
+    assert.equal(await page.getByRole('dialog', { name: 'New task' }).count(), 0);
     assert.equal(await page.getByText('This project or task is not here').count(), 0);
   }
 });
@@ -515,9 +536,17 @@ test('two rows of the table, one by a press and one by Space, get one change aft
   await page.getByRole('menuitem', { name: 'Done' }).click();
   await page.getByText('Move them to Done for 2 selected tasks?').waitFor();
   assert.equal(await page.evaluate(() => (window as any).__deftLastPatch), undefined, 'nothing is sent before the answer');
-  await page.getByRole('button', { name: 'Apply change' }).click();
-  await page.waitForFunction(() => (window as any).__deftLastPatch !== undefined);
+  await hold(page, 'PATCH /api/tasks/bulk');
+  const apply = page.getByRole('button', { name: 'Apply change' });
+  await apply.click();
+  await apply.click();
+  // While it runs the question stays.
+  await page.keyboard.press('Escape');
+  assert.equal(await apply.count(), 1);
   assert.deepEqual(await page.evaluate(() => (window as any).__deftLastPatch), { task_ids: ['t4', 't3'], updates: { status: 'done' } });
+  await letGo(page);
+  await apply.waitFor({ state: 'detached' });
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/bulk'), 1);
 });
 
 /** Writes a comment on FEST-4 that the server does not take, and checks that its words stay and the button is free. */
@@ -551,4 +580,194 @@ test('a comment that is too long shows the sentence of the server', async (t) =>
   const { panel } = await refusedComment(t, { refused: { 'POST /api/tasks/t4/comments': { status: 413, body: { error: sentence, code: 'TEXT_TOO_LONG' } } } }, sentence);
   assert.equal(await panel.getByText(NOT_SAVED).count(), 0);
   assert.equal(await panel.getByRole('button', { name: 'Retry' }).count(), 0, 'the same words would be refused again');
+});
+
+test('a comment the server explains is shown its sentence without Retry; a bare refusal offers Retry', async (t) => {
+  const sentence = 'A comment can mention up to 50 things.';
+  const explained = await refusedComment(t, { refused: { 'POST /api/tasks/t4/comments': { status: 400, body: { error: sentence, code: 'NATIVE_MENTION_LIMIT' } } } }, sentence);
+  assert.equal(await explained.panel.getByRole('button', { name: 'Retry' }).count(), 0);
+  const bare = await refusedComment(t, { refused: { 'POST /api/tasks/t4/comments': { status: 400, body: { error: 'Invalid input', code: 'VALIDATION_ERROR' } } } }, NOT_SAVED);
+  assert.equal(await bare.panel.getByRole('button', { name: 'Retry' }).count(), 1);
+});
+
+test('what is typed while a comment is on its way stays when it arrives, also after Retry', async (t) => {
+  const { page, panel } = await refusedComment(t, { refused: { 'POST /api/tasks/t4/comments': { status: 500, body: { error: 'Unavailable' } } } }, NOT_SAVED);
+  await works(page);
+  await hold(page, 'POST /api/tasks/t4/comments');
+  await panel.getByRole('button', { name: 'Retry' }).click();
+  const words = panel.getByRole('textbox', { name: 'Add a comment' });
+  await words.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(' and trim it');
+  await letGo(page);
+  await page.waitForFunction(() => document.querySelector('[aria-label="Add a comment"]')?.textContent?.trim() === 'and trim it');
+  await panel.getByRole('button', { name: 'Comment', exact: true }).waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Comment', exact: true }).isEnabled(), true);
+  assert.equal(await sent(page, 'POST', '/api/tasks/t4/comments'), 2);
+});
+
+test('a comment that fails after another task was opened, or the task was closed, says so', async (t) => {
+  for (const leave of ['another', 'closed']) {
+    const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', refused: { 'POST /api/tasks/t4/comments': { status: 500, body: { error: 'Unavailable' } } } });
+    await panelOf(page).getByRole('tab', { name: /^Comments/ }).click();
+    await panelOf(page).getByRole('textbox', { name: 'Add a comment' }).click();
+    await page.keyboard.type('Use the coated stock');
+    await hold(page, 'POST /api/tasks/t4/comments');
+    await panelOf(page).getByRole('button', { name: 'Comment', exact: true }).click();
+    if (leave === 'another') {
+      await goTo(page, '/tasks?project=p1&view=board&task=FEST-3');
+      await heading(page, 'Print run on Press 2').waitFor();
+    } else {
+      await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+      await panelOf(page).waitFor({ state: 'detached' });
+    }
+    await letGo(page);
+    await page.getByText('Your comment on FEST-4 was not saved.').waitFor();
+    assert.equal(await page.getByText(NOT_SAVED).count(), 0);
+  }
+});
+
+test('a subtask opens from its parent and by a link, and stays open with a half-written comment when the list is read again', async (t) => {
+  const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
+  const parent = { ...task(4, 'Saddle stitch and trim', 'todo'), subtasks: [child] };
+  for (const at of ['/tasks?project=p1&view=board&task=FEST-4', '/tasks?project=p1&view=board&task=FEST-9', '/tasks?view=board&task=FEST-9']) {
+    const { page, errors } = await open(t, { at, tasks: [parent, TASKS[1]], unlisted: [child] });
+    if (at.endsWith('FEST-4')) {
+      await panelOf(page).getByRole('tab', { name: /^Subtasks/ }).click();
+      await panelOf(page).getByRole('button', { name: 'Fold the cover', exact: true }).click();
+    }
+    await heading(page, 'Fold the cover').waitFor();
+    await page.waitForFunction(() => new URLSearchParams(location.search).get('task') === 'FEST-9');
+    await page.locator('[data-task-card="t3"]').first().waitFor();
+    await panelOf(page).getByRole('tab', { name: /^Comments/ }).click();
+    await panelOf(page).getByRole('textbox', { name: 'Add a comment' }).click();
+    await page.keyboard.type('Half a thought');
+    const reads = await sent(page, 'GET', '/api/projects/p1/tasks');
+    await page.evaluate(() => { (window as any).__deftDeliver('task:created', { id: 't50', project_id: 'p1' }); });
+    await page.waitForFunction((before: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === '/api/projects/p1/tasks').length > before, reads);
+    await page.waitForTimeout(150);
+    assert.match(await panelOf(page).getByRole('textbox', { name: 'Add a comment' }).textContent(), /Half a thought/);
+    assert.equal(await heading(page, 'Fold the cover').count(), 1);
+    assert.equal(await page.getByText(NOT_HERE).count(), 0);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a task of another project opens from a dependency, and its project with it', async (t) => {
+  const beacon = { ...PROJECT, id: 'p2', name: 'Beacon', prefix: 'BCN' };
+  const other = { ...task(1, 'Book the hall', 'todo'), id: 'b1', project_id: 'p2', project_prefix: 'BCN', project_name: 'Beacon', parent_task_id: 'b0' };
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4#dependencies', projects: [PROJECT, beacon], unlisted: [other], answers: {
+    'GET /api/tasks/t4/dependencies': { blocks: [], relates_to: [], blocked_by: [{ relationship_id: 'd1', task_id: 'b1', number: 1, title: 'Book the hall', status: 'todo', priority: 'p2', assignee_name: null, project_prefix: 'BCN' }] },
+  } });
+  await panelOf(page).getByRole('button', { name: /Book the hall/ }).first().click();
+  await heading(page, 'Book the hall').waitFor();
+  await page.waitForFunction(() => new URLSearchParams(location.search).get('project') === 'p2');
+  await page.getByRole('heading', { level: 1 }).getByText('Beacon').waitFor();
+  assert.equal(await heading(page, 'Book the hall').count(), 1);
+  assert.equal(await page.getByText(NOT_HERE).count(), 0);
+});
+
+test('a project made a moment ago opens: the projects are read once more before anything is said', async (t) => {
+  const beacon = { ...PROJECT, id: 'p2', name: 'Beacon', prefix: 'BCN' };
+  const { page } = await open(t, { at: '/tasks?project=p2&view=board', projectsLater: [PROJECT, beacon] });
+  await page.getByRole('heading', { level: 1 }).getByText('Beacon').waitFor();
+  await column(page, 'todo').waitFor();
+  assert.equal(await page.evaluate(() => (window as any).__deftTestData.saidBefore), false);
+  assert.equal(await page.getByText(NOT_HERE).count(), 0);
+  assert.equal(await sent(page, 'GET', '/api/projects'), 2);
+
+  // That second read fails: it says so, and Retry reads again.
+  const failed = (await open(t, { at: '/tasks?project=p2&view=board', projectsLater: null })).page;
+  await failed.getByText('The project in this link could not load').waitFor();
+  assert.equal(await failed.getByText(NOT_HERE).count(), 0);
+  await failed.evaluate((projects: unknown[]) => { (window as any).__deftTestData.projectsLater = projects; }, [PROJECT, beacon]);
+  await failed.getByRole('button', { name: 'Retry' }).click();
+  await failed.getByRole('heading', { level: 1 }).getByText('Beacon').waitFor();
+});
+
+test('a drop on a card in another column is one change, and one that fails puts both back', async (t) => {
+  const { page } = await open(t, {});
+  const drop = async () => {
+    const card = page.locator('[data-task-card="t4"]').first();
+    await card.hover();
+    const [own, grip, target] = [await box(card), await box(card.getByLabel('Drag to move task')), await box(page.locator('[data-task-card="t3"]').first())];
+    const [dx, dy] = [grip.x + grip.width / 2 - own.x, grip.y + grip.height / 2 - own.y];
+    await page.mouse.move(own.x + dx, own.y + dy);
+    await page.mouse.down();
+    await page.mouse.move(own.x + dx + 20, own.y + dy + 10, { steps: 4 });
+    await page.mouse.move(target.x + dx, target.y + dy, { steps: 12 });
+    await page.mouse.move(target.x + dx, target.y + dy - 2, { steps: 2 });
+    await page.mouse.up();
+  };
+  await page.locator('[data-task-card="t4"]').first().waitFor();
+  await page.evaluate(() => { (window as any).__deftTestData.refused = { 'PATCH /api/tasks/t4': { status: 500, body: { error: 'Unavailable' } } }; });
+  await drop();
+  await page.getByText('Update failed. Your previous value was restored.').waitFor();
+  assert.equal(await column(page, 'todo').locator('[data-task-card="t4"]').count(), 1);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+  await works(page);
+  await page.waitForTimeout(150);
+  await drop();
+  await column(page, 'in_progress').locator('[data-task-card="t4"]').waitFor();
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 2);
+  const { status, sort_order: place, expected_updated_at: version } = await page.evaluate(() => (window as any).__deftLastPatch);
+  assert.deepEqual([status, typeof place, version], ['in_progress', 'number', '2026-12-01T09:00:00.000Z']);
+  assert.ok(place < 3, 'it stands before the card it was dropped on');
+});
+
+test('the row of statuses on a phone names the first open column of an empty board, and none when all are folded', async (t) => {
+  for (const [folded, chosen] of [[[], 'Backlog, 0 tasks'], [['backlog', 'todo'], 'In Progress, 0 tasks'], [STATUSES, null]] as const) {
+    const { page } = await open(t, { width: 390, tasks: [], folded: [...folded] });
+    const row = page.getByRole('group', { name: 'Statuses' });
+    await row.getByRole('button', { name: 'Backlog, 0 tasks' }).waitFor();
+    if (chosen) await row.getByRole('button', { name: chosen, pressed: true }).waitFor();
+    assert.equal(await row.getByRole('button', { pressed: true }).count(), chosen ? 1 : 0, folded.join());
+  }
+});
+
+test('an assigned task in a narrow day beside an open task keeps a title to read', async (t) => {
+  const now = new Date();
+  const due = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-10`;
+  const tasks = [20, 21].map((number) => ({ ...task(number, `Proofread part ${number}`, 'todo'), assignee_id: 'u-priya', assignee_name: 'Priya Shah', assignee_kind: 'human', due_date: due }));
+  // 1090 px is the narrowest page with the task beside the list, 1216 px the page on a 1280 px screen with the menu folded.
+  for (const width of [1090, 1216]) {
+    const { page } = await open(t, { width, at: '/tasks?project=p1&view=calendar&task=FEST-20', tasks });
+    await heading(page, 'Proofread part 20').waitFor();
+    const chips = page.locator('[aria-roledescription="draggable"]');
+    await chips.first().waitFor();
+    const titles: number[] = await chips.evaluateAll((all: Element[]) => all.map((chip) => chip.querySelector('button > .truncate')!.getBoundingClientRect().width));
+    assert.equal(titles.length, 2);
+    assert.ok(titles.every((wide) => wide >= 45), `${width}: ${titles.join()}`);
+    assert.equal(await page.getByRole('img', { name: 'Assigned to Priya Shah' }).count() > 0, true, 'who has it is still read');
+  }
+});
+
+test('the open project is in view when a long list of projects opens', async (t) => {
+  const projects = Array.from({ length: 40 }, (_, index) => ({ ...PROJECT, id: `p${index + 1}`, name: `Project ${index + 1}`, prefix: `P${index + 1}` }));
+  const { page } = await open(t, { at: '/tasks?project=p40&view=board', projects });
+  await page.getByRole('heading', { level: 1 }).getByRole('button', { name: 'Project 40' }).click();
+  await page.getByRole('dialog', { name: 'Choose a project' }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent?.includes('Project 40') && document.activeElement.closest('[role="dialog"]'));
+  const seen = await page.evaluate(() => { const item = document.activeElement!.getBoundingClientRect(); const list = document.activeElement!.closest('[role="dialog"]')!; const view = list.getBoundingClientRect(); return { scrolls: list.scrollHeight > list.clientHeight, inside: item.top >= view.top && item.bottom <= view.bottom }; });
+  assert.deepEqual(seen, { scrolls: true, inside: true });
+});
+
+test('References shows no number while app records have another page', async (t) => {
+  const link = (id: string) => ({ edge_id: `e-${id}`, resource_id: `module_record:${id}`, record_id: id, module_slug: 'crm', module_name: 'Customers', collection_key: 'people', collection_name: 'People', title: `Record ${id}`, url: `/apps/crm/${id}`, created_at: '2026-12-01T09:00:00.000Z' });
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4#references', records: {
+    0: { links: [link('a')], total: 2, limit: 25, offset: 0, next_offset: 25 }, 25: { links: [link('b')], total: 2, limit: 25, offset: 25, next_offset: null },
+  } });
+  const panel = panelOf(page);
+  const tab = panel.getByRole('tab', { name: /^References/ });
+  const more = panel.getByRole('button', { name: /^Load more records/ });
+  await more.waitFor();
+  assert.doesNotMatch(await tab.textContent(), /\d/);
+  await page.evaluate(() => { (window as any).__deftTestData.failing = ['GET /api/tasks/t4/module-records']; });
+  await more.click();
+  await panel.getByRole('alert').waitFor();
+  assert.doesNotMatch(await tab.textContent(), /\d/);
+  await works(page);
+  await more.click();
+  await panel.getByRole('heading', { name: '2 other references' }).waitFor();
+  assert.match(await tab.textContent(), /2/);
 });

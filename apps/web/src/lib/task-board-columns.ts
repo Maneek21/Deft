@@ -84,7 +84,8 @@ export function boardDrop({ draggedId, originalStatus, overId, columns }: {
     const after = others[place]?.sort_order;
     sortOrder = before === undefined ? after! - STEP
       : after === undefined ? before + STEP
-        : Math.floor((before + after) / 2);
+        // Places may be fractions, so there is room between two that follow each other.
+        : (before + after) / 2;
   }
   return { status: column === originalStatus ? null : column, sortOrder };
 }

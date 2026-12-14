@@ -62,8 +62,8 @@ type Props = {
   tasks: Task[];
   projectPrefix: string;
   onTaskClick: (task: Task) => void;
-  onStatusChange: (taskId: string, newStatus: string) => void;
-  onReorder: (taskId: string, newSortOrder: number) => void;
+  /** A drop: the new status, the new place, or both in one change. */
+  onMove: (taskId: string, to: { status?: string; sort_order?: number }) => void;
   /** Left out where a task cannot be added, and then no column offers it. */
   onColumnAdd?: (status: string) => void;
   selectedTaskId: string | null;
@@ -131,8 +131,7 @@ export function TaskBoard({
   tasks,
   projectPrefix,
   onTaskClick,
-  onStatusChange,
-  onReorder,
+  onMove,
   onColumnAdd,
   selectedTaskId,
   onDuplicate,
@@ -201,18 +200,21 @@ export function TaskBoard({
     if (board && column) board.scrollLeft += column.getBoundingClientRect().left - board.getBoundingClientRect().left - 16;
   }, []);
 
-  /** Open is the column that was asked for while it is wholly in view, else the first one that is. */
+  /**
+   * Open is the column that was asked for while it is wholly in view, else the first one that is. A folded column is never
+   * open; with all of them folded, none is.
+   */
   const readOpenColumn = useCallback(() => {
     const board = scrollRef.current;
     if (!board) return;
     const view = board.getBoundingClientRect();
-    const whole = [...board.querySelectorAll<HTMLElement>('[data-column]:not([data-folded])')].filter((column) => {
-      const box = column.getBoundingClientRect();
-      return box.left >= view.left - 1 && box.right <= view.right + 1;
-    }).map((column) => column.dataset.column!);
+    const unfolded = [...board.querySelectorAll<HTMLElement>('[data-column]:not([data-folded])')]
+      .map((column) => ({ id: column.dataset.column!, box: column.getBoundingClientRect() }));
+    const whole = unfolded.filter(({ box }) => box.left >= view.left - 1 && box.right <= view.right + 1).map(({ id }) => id);
+    const partly = unfolded.filter(({ box }) => box.left < view.right && box.right > view.left).map(({ id }) => id);
     if (askedColumn.current && whole.includes(askedColumn.current)) { setOpenColumn(askedColumn.current); return; }
     askedColumn.current = null;
-    if (whole[0]) setOpenColumn(whole[0]);
+    setOpenColumn((now) => whole[0] ?? (now && partly.includes(now) ? now : partly[0] ?? null));
   }, []);
 
   function openOnPhone(id: string) {
@@ -223,7 +225,7 @@ export function TaskBoard({
   }
   // After the column is drawn: it may have been folded.
   useEffect(() => { if (asked) scrollToColumn(asked.id); }, [asked, scrollToColumn]);
-  useEffect(() => { if (isMobile && openedRef.current) readOpenColumn(); }, [folded, isMobile, readOpenColumn]);
+  useEffect(() => { if (isMobile) readOpenColumn(); }, [folded, isMobile, readOpenColumn]);
 
   // A phone shows two columns at a time, so the board opens on one that has tasks (lib/task-board-mobile.ts), not on an
   // empty one. Once, when the first tasks are in: after that the person's own scrolling stands.
@@ -231,11 +233,13 @@ export function TaskBoard({
     const board = scrollRef.current;
     if (!isMobile || openedRef.current || tasks.length === 0 || !board) return;
     openedRef.current = true;
-    const id = pickMobileColumn(COLUMNS.map((c) => c.id), Object.fromEntries(COLUMNS.map((c) => [c.id, columnTasks[c.id]?.length ?? 0])));
+    const unfolded = COLUMNS.map((c) => c.id).filter((id) => !folded.has(id));
+    if (unfolded.length === 0) return;
+    const id = pickMobileColumn(unfolded, Object.fromEntries(COLUMNS.map((c) => [c.id, columnTasks[c.id]?.length ?? 0])));
     askedColumn.current = id;
     setOpenColumn(id);
     scrollToColumn(id);
-  }, [COLUMNS, columnTasks, isMobile, tasks.length, scrollToColumn]);
+  }, [COLUMNS, columnTasks, folded, isMobile, tasks.length, scrollToColumn]);
 
   // A folded column is a narrow, tall strip: measured by its corners it always loses to the card beside it, so the
   // pointer being over it is what counts.
@@ -296,8 +300,7 @@ export function TaskBoard({
       overId: String(over.id),
       columns: columnTasks,
     });
-    if (status) onStatusChange(draggedId, status);
-    if (sortOrder !== null) onReorder(draggedId, sortOrder);
+    if (status || sortOrder !== null) onMove(draggedId, { ...(status ? { status } : {}), ...(sortOrder !== null ? { sort_order: sortOrder } : {}) });
   }
 
   return (

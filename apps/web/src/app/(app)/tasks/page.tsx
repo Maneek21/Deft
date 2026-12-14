@@ -101,9 +101,25 @@ type Project = {
   done_tasks: number;
 };
 
-type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation'>> & {
+type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
 };
+
+/** What the read of one task answers, as a row of the list. */
+function taskFromDetail(detail: any, projects: Project[]): Task {
+  const subtasks: Task[] = Array.isArray(detail.subtasks) ? detail.subtasks : [];
+  return {
+    ...detail,
+    assignee_name: detail.assignee?.name ?? detail.assignee_name ?? null,
+    assignee_avatar: detail.assignee?.avatar_url ?? detail.assignee_avatar ?? null,
+    assignee_kind: detail.assignee_kind ?? detail.assignee?.kind ?? null,
+    creator_name: detail.creator?.name ?? detail.creator_name ?? null,
+    project_color: projects.find((project) => project.id === detail.project_id)?.color ?? null,
+    labels: detail.labels ?? [],
+    subtask_count: subtasks.length,
+    subtask_done_count: subtasks.filter((task) => task.status === 'done').length,
+  };
+}
 
 /** One page of the table: where it starts, and the starts of the pages before it. */
 type TablePageAt = { cursor: string | null; trail: Array<string | null> };
@@ -137,6 +153,8 @@ export default function TasksPage() {
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const selectedTaskRef = useRef(selectedTask);
+  selectedTaskRef.current = selectedTask;
 
   // Fix 1: derive view from URL (falls back to 'board')
   type View = TaskSurfaceView;
@@ -175,8 +193,11 @@ export default function TasksPage() {
   }));
   const [loading, setLoading] = useState(true);
   // A failed read is an error with a Retry, never an empty workspace or an empty board.
-  const [projectsFailed, setProjectsFailed] = useState(false);
   const [projectsAttempt, setProjectsAttempt] = useState(0);
+  /** The last read of the projects that ended, and whether it brought them. */
+  const [projectsRead, setProjectsRead] = useState({ attempt: -1, ok: true });
+  /** The project an address names that was not in the list, and the read that was asked for because of it. */
+  const projectsAsked = useRef<{ name: string; attempt: number } | null>(null);
   const [taskLoad, setTaskLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
@@ -285,7 +306,7 @@ export default function TasksPage() {
       } catch { /* no connection: shown as the same error */ }
       if (!active || !isSameWebSession(session, api.getAccessToken())) return;
       if (data) setProjects(data);
-      setProjectsFailed(!data);
+      setProjectsRead({ attempt: projectsAttempt, ok: data !== null });
       setLoading(false);
     }
     void loadProjects();
@@ -304,13 +325,25 @@ export default function TasksPage() {
     // An unresolved/unavailable task or explicit project must never select an
     // unrelated first project. UUID task links resolve through their own read.
     if (!urlProject) {
-      setSelectedProject(null); setSelectedTask(null); setTasks([]);
-      if (!taskParam) setLinkNotice({ address: linkAddress, kind: 'missing' });
+      setSelectedProject(null); setTasks([]);
+      // The task this address names may have opened while the projects were read.
+      setSelectedTask((open) => (open && taskParam && (taskParam === `${open.project_prefix}-${open.number}` || taskParam.endsWith(open.id)) ? open : null));
+      // The project can be newer than the list that was read here, so the list is read once more before anything is said.
+      const named = currentProjectId ?? taskPrefix;
+      if (named && projectsAsked.current?.name !== named) {
+        projectsAsked.current = { name: named, attempt: projectsAttempt + 1 };
+        setProjectsAttempt(projectsAttempt + 1);
+        setTaskLoad('loading');
+        return;
+      }
+      const answered = projectsRead.attempt >= (projectsAsked.current?.attempt ?? 0);
+      if (!taskParam && answered) setLinkNotice({ address: linkAddress, kind: projectsRead.ok ? 'missing' : 'failed' });
       return;
     }
     if (urlProject.id !== selectedProject?.id) {
       setSelectedProject(urlProject);
-      setSelectedTask(null);
+      // A task that was opened from another project's task stays open.
+      setSelectedTask((open) => (open?.project_id === urlProject.id ? open : null));
       setTasks([]);
       setTaskLoad('loading');
     }
@@ -320,7 +353,7 @@ export default function TasksPage() {
     // router navigation that read the session again (164 SPEED-003).
     // Choosing a project still navigates with the router.
     if (!currentProjectId) window.history.replaceState(null, '', taskSurfaceHref(searchParams, { project: urlProject.id }));
-  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id, linkAddress]);
+  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id, linkAddress, linkAttempt, projectsAttempt, projectsRead]);
 
   // Load tasks when project changes (or for My Tasks view)
   const taskLoadSeqRef = useRef(0);
@@ -531,22 +564,29 @@ export default function TasksPage() {
     });
   };
 
+  // One answer, one request: until it ends the question takes no second press, and does not close.
+  const bulkRunning = useRef(false);
   const runPendingBulkAction = async () => {
-    if (!pendingBulkAction) return;
-    const ids = Array.from(selectedTaskIds);
-    const res = pendingBulkAction.danger
-      ? await api.post('/api/tasks/bulk-delete', { task_ids: ids })
-      : await api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates });
-    if (res.ok) {
-      setSelectedTaskIds(new Set());
-      setSelectionMode(false);
-      await loadTasks();
-      toast({ message: pendingBulkAction.success });
-    } else {
-      const error = await res.json().catch(() => null) as { error?: string } | null;
-      toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
+    if (!pendingBulkAction || bulkRunning.current) return;
+    bulkRunning.current = true;
+    try {
+      const ids = Array.from(selectedTaskIds);
+      const res = await (pendingBulkAction.danger
+        ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
+        : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
+      if (res?.ok) {
+        setSelectedTaskIds(new Set());
+        setSelectionMode(false);
+        await loadTasks();
+        toast({ message: pendingBulkAction.success });
+      } else {
+        const error = await res?.json().catch(() => null) as { error?: string } | null | undefined;
+        toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
+      }
+    } finally {
+      bulkRunning.current = false;
+      setPendingBulkAction(null);
     }
-    setPendingBulkAction(null);
   };
 
   const handleBulkStatusChange = (status: string) => {
@@ -652,7 +692,8 @@ export default function TasksPage() {
       // An open dialog or menu has the keyboard: Escape closes it, not the task behind it.
       if (e.defaultPrevented || document.querySelector('[role="dialog"][aria-modal="true"], .deft-menu-surface')) return;
       if (e.key === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (isEditing) return;
+        // Without an open project there is nothing to add to: the form would wait and open with the next one.
+        if (isEditing || !selectedProject) return;
         e.preventDefault();
         setQuickCreateStatus(undefined);
         setQuickCreateDueDate(undefined);
@@ -676,7 +717,7 @@ export default function TasksPage() {
     }
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [closeTaskDetail, selectedTask, selectionMode, selectedTaskIds]);
+  }, [closeTaskDetail, selectedProject, selectedTask, selectionMode, selectedTaskIds]);
 
   // Resolve the selected task under the current URL/session only. A resolved
   // project becomes explicit so close/view/reload retain the same task scope.
@@ -702,47 +743,38 @@ export default function TasksPage() {
     const notRead = (res: Response) => unresolved(res.status === 404 || res.status === 403 ? 'missing' : 'failed');
     const rawTaskId = taskParam.startsWith('task:') ? taskParam.slice('task:'.length) : taskParam;
     const looksLikeId = /^[0-9a-fA-F-]{20,}$/.test(rawTaskId) && !rawTaskId.includes('--');
-    const existing = tasks.find((task) => looksLikeId ? task.id === rawTaskId
-      : `${task.project_prefix}-${task.number}` === taskParam);
+    const isNamed = (task: Task) => looksLikeId ? task.id === rawTaskId
+      : `${task.project_prefix}-${task.number}` === taskParam;
+    // The list does not hold every task (subtasks, other pages): one that is open already stays open when the list is
+    // read again, with what is being written in it.
+    const open = selectedTaskRef.current;
+    const existing = tasks.find(isNamed) ?? (open && isNamed(open) ? open : undefined);
     if (existing) selectTask(existing);
     else {
       setSelectedTask(null);
       const resolve = async () => {
-        if (looksLikeId) {
-          const res = await api.get(`/api/tasks/${rawTaskId}`);
+        let id = rawTaskId;
+        if (!looksLikeId) {
+          const prefix = taskParam.match(/^(.+)-\d+$/)?.[1];
+          if (!prefix) return unresolved('missing');
+          const project = projects.find((p) => p.prefix === prefix);
+          if (project && !isMyTasksView && currentProjectId !== project.id) {
+            if (current()) setQuery({ project: project.id });
+            return;
+          }
+          // Search knows every task this person can open, also the subtasks no list holds.
+          const res = await api.get(`/api/tasks/search?q=${encodeURIComponent(taskParam)}`);
           if (!res.ok) return notRead(res);
+          const found: Array<{ id: string; number: number; project_prefix: string }> = await res.json();
           if (!current()) return;
-          const detail = await res.json();
-          if (!current()) return;
-          const project = projects.find((p) => p.id === detail.project_id);
-          selectTask({
-            ...detail,
-            assignee_name: detail.assignee?.name ?? detail.assignee_name ?? null,
-            assignee_avatar: detail.assignee?.avatar_url ?? detail.assignee_avatar ?? null,
-            assignee_kind: detail.assignee_kind ?? detail.assignee?.kind ?? null,
-            creator_name: detail.creator?.name ?? detail.creator_name ?? null,
-            project_color: project?.color ?? null,
-            labels: detail.labels ?? [],
-            subtask_count: Array.isArray(detail.subtasks) ? detail.subtasks.length : 0,
-            subtask_done_count: Array.isArray(detail.subtasks) ? detail.subtasks.filter((task: Task) => task.status === 'done').length : 0,
-          });
-          return;
+          const task = found.find((row) => `${row.project_prefix}-${row.number}` === taskParam);
+          if (!task) return unresolved('missing');
+          id = task.id;
         }
-        const identifier = taskParam.match(/^(.+)-(\d+)$/);
-        const project = identifier && projects.find((p) => p.prefix === identifier[1]);
-        if (!project || !identifier) return unresolved('missing');
-        if (!isMyTasksView && currentProjectId !== project.id) {
-          if (current()) setQuery({ project: project.id });
-          return;
-        }
-        const res = await api.get(`/api/projects/${project.id}/tasks`);
+        const res = await api.get(`/api/tasks/${id}`);
         if (!res.ok) return notRead(res);
-        if (!current()) return;
-        const allTasks: Task[] = await res.json();
-        if (!current()) return;
-        const task = allTasks.find((candidate) => candidate.project_id === project.id && candidate.number === Number(identifier[2]));
-        if (task) selectTask(task);
-        else unresolved('missing');
+        const detail = await res.json();
+        selectTask(taskFromDetail(detail, projects));
       };
       resolve().catch(() => unresolved('failed'));
     }
@@ -826,9 +858,9 @@ export default function TasksPage() {
     const res = await api.patch(`/api/tasks/${taskId}`, {
       ...patch,
       expected_updated_at: previousTask.updated_at,
-    });
+    }).catch(() => null);
 
-    if (res.ok) {
+    if (res?.ok) {
       const updated = await res.json();
       setTasks((prev) => prev.map((task) => task.id === taskId ? { ...optimistic, ...updated } : task));
       if (selectedTask?.id === taskId) {
@@ -842,7 +874,7 @@ export default function TasksPage() {
 
     let code = '';
     try {
-      const body = await res.json();
+      const body = await res?.json();
       code = typeof body?.code === 'string' ? body.code : '';
     } catch {}
 
@@ -851,17 +883,6 @@ export default function TasksPage() {
       : { message: 'Update failed. Your previous value was restored.', tone: 'error' });
     if (code === 'TASK_STALE') await loadTasks();
     return false;
-  };
-
-  const handleStatusChange = async (taskId: string, newStatus: string) => {
-    await handleTaskPatch(taskId, { status: newStatus });
-  };
-
-  const handleReorder = async (taskId: string, newSortOrder: number) => {
-    setTasks((prev) =>
-      prev.map((t) => (t.id === taskId ? { ...t, sort_order: newSortOrder } : t))
-    );
-    await api.patch(`/api/tasks/${taskId}`, { sort_order: newSortOrder });
   };
 
   const handleTaskClick = (task: Task) => {
@@ -998,7 +1019,7 @@ export default function TasksPage() {
     );
   }
 
-  if (projectsFailed && projects.length === 0 && !isMyTasksView) {
+  if (!projectsRead.ok && projects.length === 0 && !isMyTasksView) {
     return (
       <div role="alert" className="h-full">
         <EmptyState
@@ -1041,7 +1062,7 @@ export default function TasksPage() {
     || Boolean(filters.projectId || filters.dueDate || filters.dateFrom || filters.dateTo);
   // No project is open: the address names none that can be, or an open task belongs to one that is not in the list.
   const noProject = !isMyTasksView && !selectedProject && (linkProblem !== null || selectedTask !== null);
-  const retryLink = () => { setLinkNotice(null); setLinkAttempt((attempt) => attempt + 1); };
+  const retryLink = () => { projectsAsked.current = null; setLinkNotice(null); setLinkAttempt((attempt) => attempt + 1); };
   const note = noProject ? '' : taskLoad === 'error' ? 'Tasks could not load'
     : taskLoad === 'loading' ? 'Loading tasks'
       : `${taskCountNote(filteredTasks, total)}${filtered ? ', filtered' : ''}`;
@@ -1234,7 +1255,7 @@ export default function TasksPage() {
               {linkProblem === 'failed' ? (
                 <EmptyState
                   icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />}
-                  title="The task in this link could not load"
+                  title={`The ${searchParams.get('task') ? 'task' : 'project'} in this link could not load`}
                   description="Nothing is lost. Check your connection and try again."
                   action={{ label: 'Retry', onClick: retryLink }}
                 />
@@ -1283,8 +1304,7 @@ export default function TasksPage() {
                       tasks={group.tasks}
                       projectPrefix={group.prefix}
                       onTaskClick={handleTaskClick}
-                      onStatusChange={handleStatusChange}
-                      onReorder={handleReorder}
+                      onMove={handleTaskPatch}
                       selectedTaskId={selectedTask?.id || null}
                       onDuplicate={handleDuplicate}
                       onDelete={handleDeleteTask}
@@ -1321,8 +1341,7 @@ export default function TasksPage() {
                 tasks={filteredTasks}
                 projectPrefix={selectedProject?.prefix || ''}
                 onTaskClick={handleTaskClick}
-                onStatusChange={handleStatusChange}
-                onReorder={handleReorder}
+                onMove={handleTaskPatch}
                 onColumnAdd={handleColumnAdd}
                 selectedTaskId={selectedTask?.id || null}
                 onDuplicate={handleDuplicate}
@@ -1410,43 +1429,13 @@ export default function TasksPage() {
           onTaskNavigate={async (navTaskId: string) => {
             // Navigate to another task in the detail panel (subtask, parent, dependency)
             const res = await api.get(`/api/tasks/${navTaskId}`);
-            if (res.ok) {
-              const data = await res.json();
-              // Build a minimal Task object for selectedTask
-              const navTask: Task = {
-                id: data.id,
-                number: data.number,
-                title: data.title,
-                description: data.description,
-                status: data.status,
-                priority: data.priority,
-                assignee_id: data.assignee?.id || null,
-                assignee_name: data.assignee?.name || null,
-                assignee_avatar: data.assignee?.avatar_url || null,
-                assignee_kind: data.assignee?.kind ?? null,
-                created_by: data.created_by,
-                creator_name: data.creator?.name || null,
-                due_date: data.due_date,
-                start_date: data.start_date || null,
-                sort_order: data.sort_order,
-                source_message_id: data.source_message_id,
-                is_deleted: data.is_deleted,
-                project_id: data.project_id,
-                project_prefix: data.project_prefix,
-                project_name: data.project_name,
-                project_color: null,
-                labels: data.labels || [],
-                parent_task_id: data.parent_task_id || null,
-                subtask_count: data.subtasks?.length || 0,
-                subtask_done_count: data.subtasks?.filter((s: any) => s.status === 'done').length || 0,
-                created_at: data.created_at,
-                updated_at: data.updated_at,
-              };
-              setSelectedTask(navTask);
-              const params = new URLSearchParams(searchParams.toString());
-              params.set('task', data.project_prefix + '-' + data.number);
-              router.push('/tasks?' + params.toString(), { scroll: false });
-            }
+            if (!res.ok) return;
+            const next = taskFromDetail(await res.json(), projects);
+            setSelectedTask(next);
+            const params = new URLSearchParams(searchParams.toString());
+            params.set('task', next.project_prefix + '-' + next.number);
+            if (!isMyTasksView && projects.some((project) => project.id === next.project_id)) params.set('project', next.project_id);
+            router.push('/tasks?' + params.toString(), { scroll: false });
           }}
         />
       )}
@@ -1526,7 +1515,7 @@ export default function TasksPage() {
           confirmLabel={pendingBulkAction.confirmLabel}
           danger={pendingBulkAction.danger}
           onConfirm={() => void runPendingBulkAction()}
-          onCancel={() => setPendingBulkAction(null)}
+          onCancel={() => { if (!bulkRunning.current) setPendingBulkAction(null); }}
         />
       )}
 

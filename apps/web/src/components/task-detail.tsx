@@ -10,12 +10,13 @@ import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
 import { htmlToText, stripHtml } from '@/lib/strip-html';
-import { api } from '@/lib/api';
+import { api, isSameWebSession } from '@/lib/api';
 import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
+import { removeSent } from '@/lib/editor/remove-sent';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerAICommands } from '@/lib/editor/ai-commands';
 import { AILoadingListener } from '@/components/editor/ai-loading-listener';
@@ -785,6 +786,8 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const commentIdentityRef = useRef<TaskCommentIdentity | null>(null);
+  const panelOpen = useRef(true);
+  useEffect(() => { panelOpen.current = true; return () => { panelOpen.current = false; }; }, []);
   const commentIdentity = taskCommentIdentity(commentIdentityRef.current, taskId, sessionCacheScope);
   commentIdentityRef.current = commentIdentity;
   const [commentState, setCommentState] = useState<{ identity: TaskCommentIdentity | null; rows: Comment[]; status: 'loading' | 'loaded' | 'error' }>({ identity: null, rows: [], status: 'loading' });
@@ -1369,10 +1372,12 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   };
 
   const handleAddComment = async () => {
+    const sent = commentEditor?.state.doc;
     const html = commentEditor?.getHTML() ?? '';
     const text = commentEditor?.getText() ?? '';
     if (!text.trim() || submittingComment) return;
     const submittedIdentity = commentIdentity;
+    const session = api.getAccessToken();
     setSubmittingComment(true);
     setCommentProblem(null);
     let problem: typeof commentProblem = { text: 'Your comment was not saved. What you wrote is still here.', retry: true };
@@ -1381,14 +1386,21 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
       if (res.ok) problem = null;
       else {
         const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
-        // The server says how long it may be; sending the same words again would not help.
-        if (body?.code === 'TEXT_TOO_LONG' && typeof body.error === 'string') problem = { text: body.error, retry: false };
+        // The server says what is wrong with it; sending the same words again would not help.
+        if ((res.status === 400 || res.status === 413) && typeof body?.error === 'string' && body.error !== 'Invalid input') {
+          problem = { text: body.error, retry: false };
+        }
       }
     } catch { /* no connection: not saved */ }
-    if (commentIdentityRef.current !== submittedIdentity) return;
+    if (!panelOpen.current || commentIdentityRef.current !== submittedIdentity) {
+      if (problem && isSameWebSession(session, api.getAccessToken())) {
+        toastRef.current({ message: `Your comment on ${task?.project_prefix || projectPrefix}-${task?.number} was not saved.${problem.retry ? '' : ` ${problem.text}`}`, tone: 'error' });
+      }
+      return;
+    }
     if (!problem) {
-      commentEditor?.commands.clearContent();
-      setNewComment('');
+      // What was typed while it was on its way stays.
+      if (commentEditor && sent) commentEditor.view.dispatch(removeSent(commentEditor.state.tr, sent));
       loadComments();
     }
     setCommentProblem(problem);

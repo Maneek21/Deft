@@ -103,8 +103,11 @@ test('the timeline says the status of every bar in words', () => {
   const bar = /<div role="button"[^>]*>/.exec(html)?.[0] ?? '';
   assert.match(bar, /aria-label="FEST-4 Saddle stitch and trim · In Progress · Dec 1 – Dec 9"/);
   assert.doesNotMatch(bar, /opacity/);
-  // Its two ends are buttons beside it, not inside it.
-  const opener = html.slice(html.indexOf(bar), html.indexOf('aria-label="Change start date'));
+  // Its two ends are beside it, not inside it. They are grips for the mouse: neither the keyboard nor a screen reader meets them.
+  const grips = html.match(/<span[^>]*data-grip="(?:start|end)"[^>]*>/g) ?? [];
+  assert.equal(grips.length, 2);
+  for (const grip of grips) assert.ok(grip.includes('aria-hidden="true"') && !/tabindex|role=/i.test(grip), grip);
+  const opener = html.slice(html.indexOf(bar), html.indexOf(grips[0]));
   assert.equal((opener.match(/<div/g) ?? []).length, (opener.match(/<\/div>/g) ?? []).length);
 });
 

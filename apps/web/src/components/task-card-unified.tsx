@@ -526,19 +526,19 @@ function CalendarVariant({ task, projectPrefix, onClick, hidePrefixIds }: Calend
   const recordKey = `${projectPrefix || task.project_prefix}-${task.number}`;
 
   return (
-    // The title keeps its room: in a narrow day the key is only read and shown on hover.
+    // The title keeps its room: the narrower the day, the more of the rest is only read (key, then face, then priority).
     <div className="@container">
       <button
         type="button"
         onClick={onClick}
         title={hidePrefixIds ? task.title : `${recordKey} ${task.title}`}
-        className="flex w-full items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-1.5 py-0.5 text-left text-[12px] leading-4 text-[var(--on-surface)] hover:border-[var(--input-border)]"
+        className="flex w-full items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-1 py-0.5 text-left text-[12px] @min-[110px]:gap-1.5 @min-[110px]:px-1.5 leading-4 text-[var(--on-surface)] hover:border-[var(--input-border)]"
       >
         <StatusMark status={task.status} size={12} />
         {!hidePrefixIds && <span className="sr-only flex-shrink-0 @min-[220px]:not-sr-only"><RecordKey value={recordKey} /></span>}
         <span className="min-w-0 flex-1 truncate">{task.title}</span>
-        <PriorityTag priority={task.priority} />
-        <LoneFace task={task} />
+        <span className="sr-only flex-shrink-0 @min-[110px]:not-sr-only"><PriorityTag priority={task.priority} /></span>
+        <span className="sr-only flex-shrink-0 @min-[140px]:not-sr-only"><LoneFace task={task} /></span>
       </button>
     </div>
   );
