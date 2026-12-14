@@ -3,7 +3,7 @@
   --border: color-mix(in srgb, var(--text-primary) 17%, transparent);
   --border-default: var(--border);
   --border-strong: color-mix(in srgb, var(--text-primary) 28%, transparent);
-  --settings-action: #7056dc;
+  --settings-action: var(--accent-fill);
 }
 
 .settings :is(button, a, input, textarea, select, summary):focus-visible {

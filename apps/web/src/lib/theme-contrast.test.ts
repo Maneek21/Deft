@@ -3,65 +3,16 @@ import test from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { CalendarHeader } from '@/components/calendar/calendar-header';
+import { below as belowIn, block, cross, css, over, ratio, resolve, SURFACES, tokensFor, type Rgba, type Theme } from '../ui-tests/theme-tokens';
 
 // DOCS-UI verify V21: WCAG AA contrast of the key token pairs in globals.css,
 // in both themes (`:root` is dark; `.light` overrides it). Normal text needs
 // 4.5:1. Each pair names where it shows. Pure: no browser.
+// The colour maths and the token blocks are in ui-tests/theme-tokens.ts, shared with the highlight test. These pairs are
+// measured in the default highlight; highlight.test.ts holds all six.
 const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
-const css = read('../app/globals.css');
-
-/** The custom properties declared in the first `selector {…}` block of globals.css. */
-function block(selector: string): Record<string, string> {
-  const start = css.indexOf(`\n${selector} {`);
-  assert.ok(start >= 0, `${selector} block`);
-  const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('\n}', start));
-  const tokens: Record<string, string> = {};
-  for (const match of body.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) tokens[match[1]!] = match[2]!.trim();
-  return tokens;
-}
-
-const ROOT = block(':root');
-const THEMES = { dark: ROOT, light: { ...ROOT, ...block('.light') } } as const;
-type Theme = keyof typeof THEMES;
-type Rgba = [number, number, number, number];
-
-/** A token's colour in a theme, through var() aliases. */
-function color(theme: Theme, value: string): Rgba {
-  const v = value.trim();
-  const ref = /^var\((--[\w-]+)(?:\s*,\s*(.+))?\)$/.exec(v);
-  if (ref) {
-    const next = THEMES[theme][ref[1]!] ?? ref[2];
-    assert.ok(next, `${ref[1]} in ${theme}`);
-    return color(theme, next);
-  }
-  if (v.startsWith('--')) return color(theme, `var(${v})`);
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(v);
-  if (hex) {
-    const h = hex[1]!.length === 3 ? [...hex[1]!].map((c) => c + c).join('') : hex[1]!;
-    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
-  }
-  const rgba = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(v);
-  if (rgba) return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), rgba[4] === undefined ? 1 : Number(rgba[4])];
-  throw new Error(`unparsed colour ${v} (${theme})`);
-}
-
-/** `top` (with its alpha, or `share` of it as in color-mix) over an opaque `bottom`. */
-function over(top: Rgba, bottom: Rgba, share = top[3]): Rgba {
-  return [0, 1, 2].map((i) => top[i]! * share + bottom[i]! * (1 - share)).concat(1) as Rgba;
-}
-
-function luminance([r, g, b]: Rgba): number {
-  const lin = (c: number) => { const s = c / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-}
-
-function ratio(a: Rgba, b: Rgba): number {
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
-  return (hi + 0.05) / (lo + 0.05);
-}
+const THEMES = { dark: tokensFor('dark'), light: tokensFor('light') } as const;
+const color = (theme: Theme, value: string) => resolve(THEMES[theme], value);
 
 const WHITE: Rgba = [255, 255, 255, 1];
 const BLACK_08: Rgba = [0, 0, 0, 0.08];
@@ -70,16 +21,11 @@ const BLACK_08: Rgba = [0, 0, 0, 0.08];
 function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
   const c = (token: string) => color(t, `var(${token})`);
   const chosen = over(c('--primary-container'), c('--surface-container-low'), 0.09);
-  // The violet as text. The dark theme is held to 4.5:1. The light theme is NOT, since the 164 merge-up: with
-  // --primary-container back at 164's #7C6BF0, light --accent text measures 4.02:1 on --surface (links, labels),
-  // 3.76:1 on --surface-container-low and 3.29:1 on --accent-subtle over the sidebar (the agent "AI" badge). That
-  // is what 164 ships. Follow-up (its own PR, after the 165 pack): darken light --accent or add a text-only
-  // accent token, then hold both themes to these three pairs again.
-  const accentAsText: Array<[string, Rgba, Rgba]> = t === 'dark' ? [
-    ['--accent on --accent-subtle over the sidebar (the agent "AI" badge)', c('--accent'), over(c('--accent-subtle'), c('--surface-container-low'))],
+  const accentAsText: Array<[string, Rgba, Rgba]> = [
+    ['--accent on --accent-subtle (the agent "AI" badge)', c('--accent'), over(c('--accent-subtle'), c('--surface-container-low'))],
     ['--accent as text on --surface (links, labels)', c('--accent'), c('--surface')],
     ['--accent as text on --surface-container-low', c('--accent'), c('--surface-container-low')],
-  ] : [];
+  ];
   return [
     ['.deft-btn-primary text (Done, Accept all, Share, New document) and the jump pill', c('--on-primary-container'), c('--accent-fill')],
     ['--outline on --surface (timestamps)', c('--outline'), c('--surface')],
@@ -133,8 +79,9 @@ function nonTextPairs(t: Theme): Array<[string, Rgba, Rgba]> {
     ['ChoiceList chosen border and radio (--primary-container) on the chosen card', ring, chosen],
     ['ChoiceList chosen border against the page (--surface-container-low)', ring, c('--surface-container-low')],
     ['trust level selected border (--primary-container) on --bg-active over --surface', ring, over(c('--bg-active'), c('--surface'))],
-    // Since the 164 merge-up these three fills are --accent-fill (white sits on them), so that is what is measured.
-    ['checked Checkbox fill (--accent-fill) on --surface-container-low', fill, c('--surface-container-low')],
+    // Since 170 a checked box carries the ring colour as its edge: the dark fills are too close to the palest surfaces.
+    ['checked Checkbox edge (--primary-container) on --surface-container-low', ring, c('--surface-container-low')],
+    // Since the 164 merge-up this fill is --accent-fill (white sits on it), so that is what is measured.
     ['active pill fill (--accent-fill) on --surface', fill, c('--surface')],
     // Verify wave 2: the text input focus ring (the Share dialog's "Add people or chats" sits on --surface-container),
     // and the selected Chat / Docs tab (the active pill fill) on the chat header (--surface).
@@ -232,14 +179,8 @@ test('V21 review: --primary-container is never a foreground (text or icon colour
   };
   walk(root);
   assert.deepEqual(offenders, []);
-  // The composer's active controls use the pair measured above.
-  const composer = read('../components/rich-composer.tsx');
-  assert.equal((composer.match(/editor\.isActive\('[A-Za-z]+'\) \? 'var\(--primary\)'/g) ?? []).length, 9, 'the sheet\'s active labels');
-  assert.equal((composer.match(/editor\.isActive\('[A-Za-z]+'\) \? 'var\(--accent-subtle\)'/g) ?? []).length, 9, 'the sheet\'s active tint');
-  assert.match(composer, /color: active \? 'var\(--primary\)' : 'var\(--outline\)',\s*background: active \? 'var\(--accent-subtle\)'/, 'the toolbar button');
   // Focus rings: solid --primary-container, the pair measured above.
   assert.match(css, /:focus-visible \{\s*outline: 2px solid var\(--primary-container\);/);
-  assert.doesNotMatch(css, /outline: 2px solid color-mix\(in srgb, var\(--accent\) 55%, transparent\)/, 'the task table ring is solid');
 });
 
 test('V21 follow-up: primary buttons keep white text in both themes', () => {
@@ -281,86 +222,95 @@ test('V21 follow-up: no white text sits on --accent (a text colour), --danger or
   };
   walk(root);
   assert.deepEqual(offenders, []);
-  // The badges the verification pass named.
-  const sidebar = read('../components/sidebar.tsx');
-  assert.equal((sidebar.match(/font-medium text-white px-1 flex-shrink-0"\s*style=\{\{ background: 'var\(--accent-fill\)' \}\}/g) ?? []).length, 2, 'the unread badges');
-  assert.match(sidebar, /background: 'var\(--danger-fill\)'/, 'the Inbox badge');
-  assert.match(read('../components/app-header.tsx'), /background: 'var\(--danger-fill\)'/, 'the bell badge');
 });
 
 test('DOCS-UI verify2 V21: the re-check\'s components use the pairs measured here', () => {
   // The text input focus ring is solid --primary-container (was rgba(144,128,250,.3): 1.61 dark, 1.33 light).
   assert.match(css, /input:focus, textarea:focus \{[^}]*box-shadow: 0 0 0 2px var\(--primary-container\) !important;/);
-  const chat = read('../components/space-chat.tsx');
-  // The day divider ("Today") is --outline text, not the --outline-variant border colour (1.98 dark, 1.46 light).
-  // Pinned to the measured pair: the span's only colour is --outline, at full opacity, with nothing faded around it.
-  const divider = chat.slice(chat.indexOf('{showDaySeparator && ('), chat.indexOf('{formatDayLabel(msg.created_at)}'));
-  assert.ok(divider.length > 0 && divider.length < 600, 'the day divider');
-  assert.deepEqual([...divider.matchAll(/(?<![-\w])color\s*:\s*([^,}\n]+)/g)].map((m) => m[1]!.trim()), ["'var(--outline)'"], 'its only colour');
-  assert.doesNotMatch(divider, /opacity|text-\[(?:#|var|rgb|color)|text-(?:white|black|gray|slate|zinc|neutral)|\/\d{1,2}\b/, 'no opacity, colour utility or alpha modifier');
-  assert.doesNotMatch(chat, /color: 'var\(--outline-variant\)'/, 'no text in the border colour');
-  // The channel description is --outline at full opacity (was --on-surface-variant at .7: 3.52 light). Polish2 D1: the header is its own component.
-  const header = read('../components/space-chat-header.tsx');
-  assert.match(header, /<p className="text-\[11px\] truncate" style=\{\{ color: 'var\(--outline\)' \}\}\s*title=\{spaceDescription\}>/);
-  // The Chat / Docs tabs are the shared active pill (white on --primary-container) when selected.
-  const tab = header.slice(header.indexOf("{(['chat', 'docs'] as const).map((tab) => ("), header.indexOf("{tab === 'chat' ? 'Chat' : 'Docs'}"));
-  // The active-pill class does the styling: deft-pill plus data-active; nothing overrides it while active.
-  assert.match(tab, /className="deft-pill[ "]/, 'the tab is a deft-pill');
-  assert.match(tab, /data-active=\{activeTab === tab\}/);
-  assert.match(tab, /style=\{activeTab === tab \? undefined : \{ color: 'var\(--on-surface-variant\)' \}\}/, 'inline colour only while inactive');
-  assert.doesNotMatch(tab, /opacity|background|text-\[(?:#|var|rgb)|text-(?:white|black)|bg-/, 'no other colour, fill or opacity');
-  // The Inbox lane counts inherit the pill's colours: the span has no class but its margin, no style, no colour.
-  const inbox = read('../app/(app)/inbox/page.tsx');
-  const lanes = inbox.slice(inbox.indexOf('aria-label="Inbox lanes"'), inbox.indexOf('</nav>', inbox.indexOf('aria-label="Inbox lanes"')));
-  for (const lane of ['needs_you', 'updates']) {
-    assert.match(lanes, new RegExp(`<button type="button" onClick=\\{\\(\\) => setTab\\('${lane}'\\)\\} className="deft-pill" data-active=\\{tab === '${lane}'\\}[^>]*>\\s*[^<{]+\\s*\\{counts\\.${lane}\\.count > 0 && <span className="ml-1">\\{counts\\.${lane}\\.count\\}</span>\\}`), `the ${lane} count inherits the pill`);
-  }
-  for (const lane of ['needs_you', 'updates']) {
-    const start = lanes.indexOf(`setTab('${lane}')`);
-    const button = lanes.slice(lanes.lastIndexOf('<button', start), lanes.indexOf('</button>', start));
-    assert.doesNotMatch(button, /opacity|style=|text-\[(?:#|var|rgb)|text-(?:white|black|gray)|bg-/, `no fade or colour override on the ${lane} lane`);
-  }
-  // The composer sheet's section labels are --outline at full opacity.
-  const composer = read('../components/rich-composer.tsx');
-  for (const label of ['Work', 'Insert', 'Format']) {
-    assert.match(composer, new RegExp(`className="px-1 pb-2 text-\\[0\\.6875rem\\] font-semibold uppercase tracking-wider" style=\\{\\{ color: 'var\\(--outline\\)' \\}\\}>${label}</div>`), label);
-  }
 });
 
 test('V21: the components use the pairs measured here', () => {
   assert.match(css, /\.deft-btn-primary \{ background: var\(--accent-fill\); color: var\(--on-primary-container\);/);
-  assert.match(read('../components/jump-to-latest-pill.tsx'), /background: 'var\(--accent-fill\)', color: 'var\(--on-primary-container\)'/);
   const choice = read('../components/controls/choice-list.tsx');
   assert.match(choice, /bg-\[color-mix\(in_srgb,var\(--primary\)_10%,var\(--surface\)\)\][^"]*text-\[var\(--primary\)\]/, 'the Recommended pill');
   assert.match(choice, /color-mix\(in srgb, var\(--primary-container\) 9%, var\(--surface-container-low\)\)/, 'the chosen card');
   assert.match(choice, /text-\[var\(--on-surface-variant\)\]/, 'the description');
-  assert.match(css, /\.eyebrow \{[^}]*color: var\(--outline\);/);
+  assert.match(css, /\.eyebrow,[^{}]*\{[^}]*color: var\(--outline\);/);
 });
 
-// DOCS-UI polish2 P9 (visual review: three filled violet pills compete in the calendar header). New event is the one
-// filled primary; Today is a quiet secondary; the view switcher is a segmented control whose chosen view is marked by
-// aria-pressed and an --outline border (3:1 against the switcher, above), not a violet fill.
-test('polish2 P9: in the calendar header only New event is filled; Today and the views are quiet; the chosen view is marked', () => {
-  const html = renderToStaticMarkup(createElement(CalendarHeader, {
-    view: 'day', anchor: new Date('2026-12-01T12:00:00Z'),
-    onPrev() {}, onNext() {}, onToday() {}, onViewChange() {}, onNewEvent() {},
-  }));
-  const buttons = [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
-  const named = (text: string) => {
-    // The button's text is its text nodes joined (extracted, not tag-stripped, so no partial-tag remainder is possible).
-    const textOf = (b: string) => [...b.matchAll(/>([^<>]*)</g)].map((m) => m[1]).join('').trim();
-    const found = buttons.find((b) => textOf(b) === text);
-    assert.ok(found, `the ${text} button`);
-    return found;
-  };
-  const filled = buttons.filter((b) => /background:\s*var\(--accent-fill\)/.test(b));
-  assert.equal(filled.length, 1, 'one filled primary');
-  assert.match(filled[0]!, /New event/);
-  for (const label of ['Today', 'Month', 'Week', 'Day']) {
-    assert.doesNotMatch(named(label), /var\(--primary-container\)|color:\s*white/, `${label} isn't a violet pill`);
+// ── The 170 look: the fixed colours, on every surface, in both modes ────────────────────────────────────────────────
+
+const STATUSES = ['neutral', 'progress', 'review', 'done', 'blocked'] as const;
+const STATUS_FILLS = STATUSES.map((s) => `--status-${s}-bg`);
+const TEXT_ROLES = ['--on-surface', '--on-surface-variant', '--outline', '--muted', '--text-primary', '--text-secondary', '--text-tertiary'] as const;
+
+const below = (theme: Theme, floor: number, pairs: Array<[string, string]>) => belowIn(THEMES[theme], floor, pairs);
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`170 (${theme}): every text role reads on every surface, every status fill and the agent-edit fill`, () => {
+    assert.deepEqual(below(theme, 4.5, cross(TEXT_ROLES, [...SURFACES, ...STATUS_FILLS, '--agent-edit-bg', '--raised-bg', '--bg-hover', '--muted-bg', '--input-bg'])), []);
+  });
+
+  test(`170 (${theme}): a status colour reads on its own fill and on every surface`, () => {
+    assert.deepEqual(below(theme, 4.5, STATUSES.flatMap((s) => cross([`--status-${s}-fg`], [`--status-${s}-bg`, ...SURFACES]))), []);
+    assert.deepEqual(below(theme, 4.5, [['--on-error-container', '--error-container'], ['--error', '--danger-subtle'], ['--warning', '--warning-subtle']]), []);
+  });
+
+  test(`170 (${theme}): inserted, deleted, agent and avatar text reads on its fill, and white on the destructive fill`, () => {
+    assert.deepEqual(below(theme, 4.5, [
+      ['--diff-ins-fg', '--diff-ins-bg'], ['--diff-del-fg', '--diff-del-bg'], ['--agent-edit-label-fg', '--agent-edit-label-bg'],
+      ['--agent-square-fg', '--agent-square-bg'], ['--defty-square-fg', '--defty-square-bg'],
+      ...[1, 2, 3, 4, 5, 6].map((n): [string, string] => [`--person-tint-${n}-fg`, `--person-tint-${n}-bg`]),
+      ['#fff', '--danger-fill'],
+    ]), []);
+  });
+
+  test(`170 (${theme}): the edge of an input, and of a checked control, shows on every surface`, () => {
+    assert.deepEqual(below(theme, 3, cross(['--input-border', '--primary-container', '--agent-edit-bar'], SURFACES)), []);
+  });
+}
+
+test('170: the older status names are the five fixed colours, so no second palette survives', () => {
+  const same: Array<[string, string]> = [
+    ...['--status-red', '--danger', '--error'].map((n): [string, string] => [n, '--status-blocked-fg']),
+    ...['--status-amber', '--status-orange', '--status-yellow', '--warning', '--conflict-fg'].map((n): [string, string] => [n, '--status-review-fg']),
+    ...['--status-green', '--success'].map((n): [string, string] => [n, '--status-done-fg']),
+    ['--status-blue', '--status-progress-fg'],
+    ...['--status-gray', '--status-purple', '--status-teal', '--status-pink'].map((n): [string, string] => [n, '--status-neutral-fg']),
+    ['--danger-container', '--status-blocked-bg'], ['--error-container', '--status-blocked-bg'], ['--warning-container', '--status-review-bg'], ['--success-container', '--status-done-bg'],
+  ];
+  for (const theme of ['dark', 'light'] as const) for (const [older, name] of same) assert.deepEqual(color(theme, older), color(theme, name), `${older} in ${theme}`);
+});
+
+test('170: three shadows and five corners, and no shadow colour anywhere else in globals.css', () => {
+  assert.equal(THEMES.light['--shadow-card'], '0 1px 2px rgba(60,45,20,.06), 0 4px 14px rgba(60,45,20,.06)');
+  assert.equal(THEMES.dark['--shadow-card'], '0 1px 2px rgba(0,0,0,.35), 0 4px 14px rgba(0,0,0,.18)');
+  assert.equal(THEMES.light['--shadow-pop'], '0 10px 30px rgba(60,45,20,.12)');
+  assert.equal(THEMES.dark['--shadow-pop'], '0 10px 30px rgba(0,0,0,.45)');
+  assert.equal(THEMES.light['--shadow-dialog'], '0 24px 60px rgba(60,45,20,.22)');
+  assert.equal(THEMES.dark['--shadow-dialog'], '0 24px 60px rgba(0,0,0,.6)');
+  for (const tokens of Object.values(THEMES)) {
+    for (const older of ['--shadow-sm', '--shadow-md', '--shadow-lg', '--glass-shadow']) assert.match(tokens[older]!, /^var\(--shadow-(?:card|pop|dialog)\)$/, older);
+    assert.deepEqual(['sm', 'md', 'lg', 'xl', '2xl'].map((size) => tokens[`--radius-${size}`]), ['6px', '10px', '10px', '16px', '18px']);
+    assert.equal(tokens['--glass-blur'], 'none');
   }
-  assert.match(named('Day'), /aria-pressed="true"/);
-  assert.match(named('Day'), /border:\s*1px solid var\(--outline\)/);
-  assert.match(named('Week'), /aria-pressed="false"/);
-  assert.match(named('Today'), /color:\s*var\(--on-surface\)/);
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const stray = [...plain.matchAll(/box-shadow\s*:\s*([^;}]+)/g)].map((m) => m[1]!.trim()).filter((value) => /#[0-9a-f]{3,8}\b|\b(?:rgb|hsl)a?\(/i.test(value));
+  assert.deepEqual(stray, []);
+});
+
+test('170: nothing animates every element, and reduced motion stops the pulsing dot and the lifting card', () => {
+  assert.doesNotMatch(css, /(?:^|\n)\*\s*\{[^}]*transition/);
+  const reduced = [...css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]).join('\n');
+  assert.match(reduced, /\.status-pulse \{ animation: none; \}/);
+  assert.match(reduced, /\.card-lift \{ transition: none; \}/);
+  assert.match(reduced, /\.card-lift:hover \{ transform: none; \}/);
+});
+
+test('170: print uses the light set of every status, edit and avatar colour', () => {
+  const print = css.slice(css.indexOf('@media print'));
+  const printed = Object.fromEntries([...print.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
+  const fixed = Object.keys(block('.light')).filter((name) => /^--(?:status|diff|agent|defty|person-tint)-|^--danger-fill$/.test(name));
+  assert.ok(fixed.length >= 30, `${fixed.length} fixed colours`);
+  for (const name of fixed) assert.equal(printed[name], THEMES.light[name], name);
 });

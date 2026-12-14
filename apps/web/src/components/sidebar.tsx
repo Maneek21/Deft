@@ -461,6 +461,7 @@ function ChatSidebarContent({
               <button
                 key={employee.id}
                 onClick={() => openDmWith(employee.user_id)}
+                title={agentConnectionStatus(employee).label}
                 className="deft-control deft-control-sm w-full text-left px-2 flex items-center gap-2"
                 style={{
                   background: 'transparent',
@@ -475,7 +476,6 @@ function ChatSidebarContent({
                   avatarUrl={employee.avatar_url}
                   kind="agent"
                   size={24}
-                  title={`${employee.name}: ${agentConnectionStatus(employee).label}`}
                 />
                 <span className="truncate flex-1">{employee.name}</span>
                 {(employee.pending_action_count ?? 0) > 0 && (

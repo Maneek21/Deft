@@ -232,7 +232,7 @@ export function EventDetailModal({
           {/* Meeting prep brief */}
           {briefText && (
             <div className="rounded-lg p-3"
-              style={{ background: 'var(--accent-muted, rgba(99,102,241,0.08))', border: '1px solid var(--accent-muted, rgba(99,102,241,0.15))' }}>
+              style={{ background: 'var(--accent-muted)', border: '1px solid var(--accent-muted)' }}>
               <div className="flex items-center gap-1.5 mb-2">
                 <FileText size={12} style={{ color: 'var(--accent)' }} />
                 <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--accent)' }}>

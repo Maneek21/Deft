@@ -90,7 +90,7 @@ const STATUS_TONES = {
   amber: { color: '#f59e0b', background: 'rgba(245,158,11,0.12)', border: 'rgba(245,158,11,0.28)' },
   red: { color: '#ef4444', background: 'rgba(239,68,68,0.10)', border: 'rgba(239,68,68,0.22)' },
   gray: { color: '#9ca3af', background: 'rgba(156,163,175,0.10)', border: 'rgba(156,163,175,0.22)' },
-  purple: { color: '#8b5cf6', background: 'rgba(139,92,246,0.11)', border: 'rgba(139,92,246,0.24)' },
+  purple: { color: 'var(--status-neutral-fg)', background: 'var(--status-neutral-bg)', border: 'var(--ghost-border)' },
 } as const;
 
 function FleetMetric({ icon: Icon, label, value, tone = 'default' }: {
@@ -442,7 +442,7 @@ export default function AgentEmployeesPage() {
                   <div
                     className="absolute inset-0 rounded-full transition-colors"
                     style={{
-                      background: emp.is_active ? 'var(--accent)' : 'var(--border)',
+                      background: emp.is_active ? 'var(--accent-fill)' : 'var(--border)',
                     }}
                   />
                   <div
