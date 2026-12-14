@@ -70,7 +70,7 @@ export function IosInstallHint() {
           type="button"
           onClick={dismiss}
           aria-label="Dismiss"
-          className="rounded-full p-1"
+          className="deft-control -mr-2 -mt-2 flex flex-shrink-0 items-center justify-center rounded-full p-1"
           style={{ color: 'var(--muted)' }}
         >
           <X size={14} />

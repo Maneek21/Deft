@@ -43,6 +43,7 @@ import { useChatContext } from '@/lib/chat-context';
 import { PersonAvatar } from './person-avatar';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
+import { CALL_ROOM } from '@/lib/bottom-dock';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
@@ -926,7 +927,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             {replies.map((reply) => (
               <div key={reply.id}>{renderMessage(reply)}</div>
             ))}
-            <div ref={repliesEndRef} />
+            <div ref={repliesEndRef} className={CALL_ROOM} />
           </>
         )}
         </div>
