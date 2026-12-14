@@ -8,6 +8,7 @@ import jwt from 'jsonwebtoken';
 import { eq, and } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { db } from '../lib/db.js';
+import { logRouteFailure } from '../lib/log-metadata.js';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   users,
@@ -18,6 +19,7 @@ import {
   onboardingState,
   type UserNotificationPreferences,
 } from '@deft/db/schema';
+import { appearanceUpdateSchema, loadAppearance, saveAppearance, startNewAccountLook } from '../lib/user-appearance.js';
 import { env } from '../lib/env.js';
 import { countOrgs, lockFirstWorkspaceCreation, SINGLE_ORG_ERROR } from '../lib/single-org-guard.js';
 import { isHostedMode } from '../lib/hosted-mode.js';
@@ -226,6 +228,7 @@ authRoutes.post('/signup', async (c) => {
     return c.json({ error: 'Email already registered', code: 'EMAIL_EXISTS' }, 409);
   }
   const { user, org } = created;
+  await startNewAccountLook(user.id);
 
   // Phase 1 invariant — ensure Defty system user has an org_members row in
   // every org — plus Defty's internal employee row, without which @-mention
@@ -402,10 +405,18 @@ authRoutes.get('/me', async (c) => {
     const [defty] = await db.select({ id: users.id }).from(users)
       .where(and(eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent'))).limit(1);
 
+    // A look that cannot be read is no reason to fail the sign-in check.
+    const appearance = await loadAppearance(user.id).catch((error: unknown) => {
+      // Without this line a missing table would look like "nobody chose anything". The database code is on the cause.
+      console.error('[auth] the look-up of a saved look failed:', logRouteFailure('GET', '/api/auth/me', error));
+      // Left out, not null: null says nothing is saved, and the page would ask about dark by mistake.
+      return undefined;
+    });
+
     // A paused install tells its signed-in people why, so the app can say so.
     const paused = pausedNotice();
     return c.json({
-      user: { ...user, role: membership.role },
+      user: { ...user, role: membership.role, appearance },
       org: org ? { ...org, defty_user_id: defty?.id ?? null } : org,
       ...(paused ? { paused } : {}),
     });
@@ -415,6 +426,43 @@ authRoutes.get('/me', async (c) => {
       return c.json({ error: err.message, code: err.code }, err.status as 403);
     }
     return c.json({ error: 'Invalid token', code: 'INVALID_TOKEN' }, 401);
+  }
+});
+
+// PATCH /api/auth/me/appearance — the caller's mode and highlight. It belongs
+// to their account, so anyone signed in may save it, guests included.
+authRoutes.patch('/me/appearance', async (c) => {
+  const authHeader = c.req.header('Authorization');
+  if (!authHeader?.startsWith('Bearer ')) {
+    return c.json({ error: 'Unauthorized', code: 'NO_TOKEN' }, 401);
+  }
+
+  let userId: string;
+  try {
+    // verifyWebAccess checks the session, the membership and two-step verification.
+    userId = (await verifyWebAccess(authHeader.slice(7))).id;
+  } catch (err) {
+    if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
+    if (err instanceof OrgMembershipError) {
+      return c.json({ error: err.message, code: err.code }, err.status as 403);
+    }
+    return c.json({ error: 'Invalid token', code: 'INVALID_TOKEN' }, 401);
+  }
+
+  const parsed = appearanceUpdateSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+  }
+
+  // Outside the check above: a failed save must not read as a bad session.
+  try {
+    const saved = await saveAppearance(userId, parsed.data);
+    if (saved) return c.json(saved);
+    const current = await loadAppearance(userId) ?? { mode: null, accent: null, rev: 0 };
+    return c.json({ error: 'Your look was changed somewhere else', code: 'STALE', appearance: current }, 409);
+  } catch (err) {
+    if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
+    throw err;
   }
 });
 

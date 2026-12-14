@@ -2,10 +2,9 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
-import { statusLabel } from '@/lib/task-status-labels';
+import { priorityVisual } from '@/lib/task-visuals';
 import { RecordKey } from './record-key';
 import { StatusMark } from './status-mark';
-import { PriorityTag } from './task-card-unified';
 
 type TaskResult = {
   id: string;
@@ -68,7 +67,7 @@ export function TaskAutocomplete({ query, onSelect, onClose, anchorRef, onResult
   if (results.length === 0) return null;
 
   // Position above the anchor
-  let style: React.CSSProperties = { position: 'fixed', zIndex: 9999 };
+  let style: React.CSSProperties = { position: 'fixed', zIndex: 110 };
   if (anchorRef?.current) {
     const rect = anchorRef.current.getBoundingClientRect();
     style.bottom = window.innerHeight - rect.top + 4;
@@ -76,19 +75,17 @@ export function TaskAutocomplete({ query, onSelect, onClose, anchorRef, onResult
   }
 
   return (
-    <div ref={ref} style={style}
-      className="deft-menu-surface max-h-[300px] w-[360px] max-w-[calc(100vw-1rem)] overflow-y-auto py-1.5">
+    <div ref={ref} style={style} className="deft-menu-surface max-h-[300px] w-[360px] max-w-[calc(100vw-1rem)] overflow-y-auto p-1">
       {results.map((task, i) => (
         <button key={task.id} onClick={() => onSelect(task)}
-          className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-2 text-left text-[13px]"
-          style={{ background: i === selectedIndex ? 'var(--bg-active)' : undefined }}>
+          type="button"
+          className={`deft-menu-item flex w-full items-center gap-2 px-2 py-1 text-left !text-[var(--on-surface)]${i === selectedIndex ? ' deft-option-chosen' : ''}`}>
           <RecordKey value={`${task.project_prefix}-${task.number}`} />
-          <span className="min-w-0 flex-1 truncate">{task.title}</span>
-          <span className="flex flex-shrink-0 items-center gap-1 text-[12px] text-[var(--outline)]">
-            <StatusMark status={task.status} decorative />
-            {statusLabel(task.status)}
+          <span className="min-w-0 flex-1 truncate text-[13px]">
+            {task.title}
           </span>
-          <PriorityTag priority={task.priority} />
+          <StatusMark status={task.status} label className="text-[12px]" />
+          <span className="flex-shrink-0 text-[12px] font-semibold" style={{ color: priorityVisual(task.priority).fg }}>{priorityVisual(task.priority).label}</span>
         </button>
       ))}
     </div>

@@ -316,7 +316,8 @@ export default function TasksPage() {
   // Sync selectedProject when URL changes
   useEffect(() => {
     if (isMyTasksView) { setSelectedProject(null); return; }
-    if (projects.length === 0) return;
+    // Without any project only an address that names one goes on: it can be the first, made a moment ago in the side menu.
+    if (projects.length === 0 && (!currentProjectId || projectsRead.attempt < 0 || !projectsRead.ok)) return;
     const taskParam = searchParams.get('task');
     const taskPrefix = taskParam?.match(/^(.+)-\d+$/)?.[1];
     const urlProject = currentProjectId
@@ -1423,6 +1424,7 @@ export default function TasksPage() {
         <TaskDetail
           taskId={selectedTask.id}
           projectPrefix={isMyTasksView ? selectedTask.project_prefix : selectedProject?.prefix || ''}
+          unlisted={tasks.some((task) => task.id === selectedTask.id) ? undefined : tasks}
           onClose={closeTaskDetail}
           onUpdated={handleTaskUpdated}
           onDuplicate={handleDuplicate}

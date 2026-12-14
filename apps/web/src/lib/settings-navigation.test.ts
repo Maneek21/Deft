@@ -14,7 +14,7 @@ test('OAuth consent names the settings page where members can revoke access', ()
 test('members and guests see personal settings without admin destinations', () => {
   for (const role of ['member', 'guest'] as const) {
     const items = getSettingsNavGroups(role).flatMap((group) => group.items);
-    assert.deepEqual(items.map((item) => item.href), ['/settings', '/settings/profile', '/settings/documents', '/settings/mcp-access', '/settings/calendar', '/license']);
+    assert.deepEqual(items.map((item) => item.href), ['/settings', '/settings/profile', '/settings/documents', '/settings/appearance', '/settings/mcp-access', '/settings/calendar', '/license']);
   }
 });
 
@@ -52,6 +52,15 @@ test('Documents is in Your account after Profile for every role; Drives is in Wo
       const workspace = groups.find((group) => group.label === 'Workspace')!.items.map((item) => item.href);
       assert.equal(workspace[workspace.indexOf('/settings/members') + 1], '/settings/drives', `${role}: Drives after People`);
     }
+  }
+});
+
+test('Appearance is in Your account after Documents, for every role, guests included', () => {
+  for (const role of ['member', 'guest', 'admin', 'owner'] as const) {
+    const account = getSettingsNavGroups(role).find((group) => group.label === 'Your account')!;
+    const hrefs = account.items.map((item) => item.href);
+    assert.equal(hrefs[hrefs.indexOf('/settings/documents') + 1], '/settings/appearance', role);
+    assert.equal(account.items.find((item) => item.href === '/settings/appearance')?.name, 'Appearance');
   }
 });
 
