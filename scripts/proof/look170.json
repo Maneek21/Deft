@@ -1,16 +1,21 @@
 {
-  "asked_at": "2026-12-14T14:37:31.060Z",
+  "asked_at": "2026-12-14T14:41:12.250Z",
   "jobs": [
     {
-      "name": "controls-2",
+      "name": "try-fixed",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "2c0dec5760e455ac585ca861b82cab04855249d8",
+      "after": "f424c171c78c4599be5e9dea9f7bf2e6bf6ddd56",
       "pages": [
-        "controls"
+        "control-select",
+        "tasks-selected",
+        "tasks-selected-more",
+        "two-step-on",
+        "two-step-setting-up",
+        "control-remove-member",
+        "drive-members"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
       ],
       "devices": [
         "laptop",
@@ -21,8 +26,52 @@
       ],
       "as": [
         "owner"
+      ]
+    },
+    {
+      "name": "try-film",
+      "before": "034d39e0c72d8c16e3868c9082bb8407eb1b1edb",
+      "after": "034d39e0c72d8c16e3868c9082bb8407eb1b1edb",
+      "pages": [
+        "chat"
       ],
-      "kind": "pictures"
+      "kind": "video",
+      "journey": "approval",
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ]
+    },
+    {
+      "name": "try-sweep-2",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "2fe1fff380f3d2cac51e4e19d1b302ed5efb5790",
+      "pages": [
+        "layouts"
+      ],
+      "kind": "sweep",
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ]
     }
   ]
 }
