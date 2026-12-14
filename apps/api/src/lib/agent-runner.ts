@@ -465,6 +465,7 @@ export async function runAgentQuery(params: {
   const allActionTools = new Set([...ACTION_TOOLS]);
   const actionApprovalTiers = new Map<string, ApprovalTier>();
   const mcpConnectionIds = new Map<string, string>();
+  const destructiveTools = new Set<string>();
 
   if (agentEmployeeId) {
     const employeePolicy = await getActiveAgentToolPolicy(orgId, agentEmployeeId);
@@ -487,6 +488,7 @@ export async function runAgentQuery(params: {
         allActionTools.add(t.name);
         actionApprovalTiers.set(t.name, isDestructiveAction(t.name, undefined, t.annotations) ? 'full' : t.approvalTierMapped);
         mcpConnectionIds.set(t.name, t.connectionId);
+        if (isDestructiveAction(t.name, undefined, t.annotations)) destructiveTools.add(t.name);
       }
     });
   } catch (err) {
@@ -913,6 +915,7 @@ export async function runAgentQuery(params: {
       // is no longer registered fails closed in executeToolCall.
       let callIsAction = allActionTools.has(tool.name);
       let callApprovalTier = actionApprovalTiers.get(tool.name);
+      let heldAsDestructive = destructiveTools.has(tool.name);
       if (agentEmployeeId && tool.name.startsWith('mcp__') && !callIsAction) {
         const liveTool = (await getMCPToolsForAgent(orgId, agentEmployeeId).catch(() => []))
           .find((candidate) => candidate.name === tool.name);
@@ -922,6 +925,7 @@ export async function runAgentQuery(params: {
           // A destructive call never inherits an auto tier: route it to full
           // review so no trust level auto-executes it.
           callApprovalTier = destructiveCall ? 'full' : liveTool.approvalTierMapped;
+          heldAsDestructive = destructiveCall;
           mcpConnectionIds.set(tool.name, liveTool.connectionId);
           if (!destructiveCall) {
             // A tool-level reclassification holds for the rest of the turn; a
@@ -1104,6 +1108,7 @@ export async function runAgentQuery(params: {
             params: pendingParams,
             tool_use_id: tool.id,
             approval_tier: approvalTier,
+            ...(heldAsDestructive ? { held_as_destructive: true } : {}),
             agent_employee_id: agentEmployeeId ?? null,
             mcp_connection_id: mcpConnectionIds.get(tool.name) ?? null,
           });
