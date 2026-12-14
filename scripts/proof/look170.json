@@ -1,14 +1,12 @@
 {
-  "asked_at": "2026-12-14T18:12:07.668Z",
+  "asked_at": "2026-12-14T18:14:09.799Z",
   "jobs": [
     {
-      "name": "notifications-1",
+      "name": "home-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "e62bc8b01ad791e3ea539e40cca9bd78dbca8862",
+      "after": "be59181a438effb4b2a27e74a61fb00eadc9b17c",
       "pages": [
-        "notifications",
-        "notifications-needs-you",
-        "frame"
+        "home"
       ],
       "modes": [
         "light",
@@ -22,7 +20,8 @@
         "violet"
       ],
       "as": [
-        "owner"
+        "owner",
+        "guest"
       ],
       "kind": "pictures"
     }
