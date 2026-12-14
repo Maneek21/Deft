@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { layoutDayEventsCapped, maxDayColumns, moreEventsLabel } from '@/lib/day-event-layout';
-import { HOUR_LABEL_ROOM, ROW_HEIGHT, boxPlacement, eventSpan, useColumnWidth, useTouchFloor } from './time-columns';
+import { layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreEventsLabel } from '@/lib/day-event-layout';
+import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
 import { CalEvent, DayBucket, buildWeekDates, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, isAllDayEvent, type ItemTint } from '@/lib/calendar';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 
@@ -42,18 +42,18 @@ export function WeekView({
   const dayColumns = week.map((date) => {
     const key = toDateKey(date);
     const bucket = buckets.get(key);
-    const allDay: { id: string; title: string; type: 'event' | 'task' | 'note'; tint: ItemTint }[] = [];
+    const allDay: { id: string; title: string; type: 'event' | 'task' | 'note'; tint: ItemTint; event?: CalEvent }[] = [];
     const timed: TimedItem[] = [];
 
     if (bucket) {
       for (const e of bucket.events) {
         const tint = getEventTint(e.source);
         if (isAllDayEvent(e)) {
-          allDay.push({ id: e.id, title: e.title, type: 'event', tint });
+          allDay.push({ id: e.id, title: e.title, type: 'event', tint, event: e });
         } else if (e.metadata?.start) {
           timed.push({ id: e.id, title: e.title, ...eventSpan(e.metadata), tint, event: e });
         } else {
-          allDay.push({ id: e.id, title: e.title, type: 'event', tint });
+          allDay.push({ id: e.id, title: e.title, type: 'event', tint, event: e });
         }
       }
       for (const t of bucket.tasks) {
@@ -79,15 +79,16 @@ export function WeekView({
           const isToday = key === today;
           const isSelected = key === selectedDay;
           return (
-            <div key={i} onClick={() => onSelectDay(key)}
+            <button type="button" key={i} onClick={() => onSelectDay(key)}
               aria-current={isToday ? 'date' : undefined}
+              aria-pressed={isSelected}
               className="relative flex-1 min-w-0 text-center py-2 cursor-pointer transition-colors"
               style={{ background: isSelected ? 'var(--bg-active)' : 'transparent' }}>
               {isSelected && <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5" style={{ background: 'var(--primary-container)' }} />}
-              <div className="deft-label">
+              <span className="deft-label block">
                 {date.toLocaleDateString('en-US', { weekday: 'short' })}
-              </div>
-              <div
+              </span>
+              <span
                 data-today={isToday ? 'true' : undefined}
                 className={`deft-num mx-auto flex h-8 w-8 items-center justify-center rounded-full text-[16px] ${isToday ? 'font-bold forced-colors:outline forced-colors:outline-2' : 'font-semibold'}`}
                 style={{
@@ -96,9 +97,9 @@ export function WeekView({
                   boxShadow: isToday ? 'inset 0 0 0 1px var(--accent-fill-line)' : undefined,
                 }}>
                 {date.getDate()}
-              </div>
+              </span>
               {isToday && <span className="sr-only">Today</span>}
-            </div>
+            </button>
           );
         })}
       </div>
@@ -112,16 +113,29 @@ export function WeekView({
           {dayColumns.map((col, i) => (
             <div key={i} className="flex-1 min-w-0 p-0.5 space-y-0.5 border-l"
               style={{ borderColor: 'var(--ghost-border)', minHeight: ALL_DAY_MIN }}>
-              {col.allDay.slice(0, 3).map((item) => (
-                <div key={item.id} title={item.title} className="truncate rounded-[var(--radius-sm)] px-1 py-0.5 text-[11px] leading-4"
-                  style={{ background: item.tint.bg, borderLeft: `2px solid ${item.tint.fg}`, color: 'var(--on-surface)' }}>
-                  {item.title}
-                </div>
-              ))}
+              {col.allDay.slice(0, 3).map((item) => {
+                const { event } = item;
+                const fill = { background: item.tint.bg, borderLeft: `2px solid ${item.tint.fg}`, color: 'var(--on-surface)' };
+                const shape = 'block w-full truncate rounded-[var(--radius-sm)] px-1 py-0.5 text-[11px] leading-4';
+                return event ? (
+                  <button type="button" key={item.id} data-testid="week-all-day-event" title={item.title}
+                    className={`deft-control text-left cursor-pointer hover:brightness-95 ${shape}`} style={fill}
+                    onClick={() => onEventClick?.(event)}>
+                    {item.title}
+                  </button>
+                ) : (
+                  <div key={item.id} title={item.title} className={shape} style={fill}>
+                    {item.title}
+                  </div>
+                );
+              })}
               {col.allDay.length > 3 && (
-                <span className="px-1 text-[11px]" style={{ color: 'var(--outline)' }}>
+                <button type="button" data-testid="week-all-day-more"
+                  aria-label={moreAllDayLabel(col.allDay.length - 3)} title={moreAllDayLabel(col.allDay.length - 3)}
+                  className="deft-control px-1 text-left text-[11px] cursor-pointer hover:underline" style={{ color: 'var(--outline)' }}
+                  onClick={() => onShowDayList?.(col.key)}>
                   +{col.allDay.length - 3}
-                </span>
+                </button>
               )}
             </div>
           ))}
@@ -171,10 +185,12 @@ export function WeekView({
                 const place = boxes[index];
                 // Folded into a "+N more" box.
                 if (!place) return null;
-                const time = `${formatEventTime(item.event.metadata.start)}${item.event.metadata.end ? ` – ${formatEventTime(item.event.metadata.end)}` : ''}`;
+                const start = formatEventTime(item.event.metadata.start);
+                const time = `${start}${item.event.metadata.end ? ` – ${formatEventTime(item.event.metadata.end)}` : ''}`;
+                const name = eventName(item.title, time, item.event.metadata);
                 return (
-                  <button type="button" key={item.id} data-testid="week-event" title={`${item.title}, ${time}`}
-                    className="absolute z-[1] flex flex-col items-stretch justify-start overflow-hidden rounded-[var(--radius-sm)] px-1 text-left cursor-pointer hover:brightness-95"
+                  <button type="button" key={item.id} data-testid="week-event" aria-label={name} title={name}
+                    className="absolute z-[1] flex flex-col items-stretch justify-start overflow-hidden rounded-[var(--radius-sm)] text-left cursor-pointer hover:brightness-95"
                     style={{
                       top: place.top,
                       height: place.height,
@@ -183,11 +199,20 @@ export function WeekView({
                       borderLeft: `3px solid ${item.tint.fg}`,
                     }}
                     onClick={() => onEventClick?.(item.event)}>
-                    <span className={`text-[11px] font-medium leading-[14px] ${place.height < ONE_TITLE_LINE_BELOW ? 'block truncate' : 'line-clamp-2 pt-0.5 break-words'}`} style={{ color: 'var(--on-surface)' }}>
-                      {item.title}
-                    </span>
-                    <span className="deft-num block truncate text-[11px] leading-[14px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {time}
+                    <span className="@container block w-full min-w-0">
+                      <span className="block pl-1 pr-0.5 @min-[124px]:px-1">
+                        <span data-event-title="" className={`block truncate text-[11px] font-medium leading-[14px] ${place.height < ONE_TITLE_LINE_BELOW ? '' : '@min-[124px]:line-clamp-2 @min-[124px]:whitespace-normal @min-[124px]:break-words @min-[124px]:pt-0.5'}`} style={{ color: 'var(--on-surface)' }}>
+                          {item.title}
+                        </span>
+                        {item.durationMin >= START_TIME_FROM_MIN && (
+                          <span data-event-start="" className="deft-num block whitespace-nowrap text-[11px] leading-[14px] @min-[124px]:hidden" style={{ color: 'var(--on-surface-variant)' }}>
+                            {shortTime(start)}
+                          </span>
+                        )}
+                        <span data-event-time="" className="deft-num hidden truncate text-[11px] leading-[14px] @min-[124px]:block" style={{ color: 'var(--on-surface-variant)' }}>
+                          {time}
+                        </span>
+                      </span>
                     </span>
                   </button>
                 );
@@ -198,7 +223,7 @@ export function WeekView({
                 return (
                   <button key={`more-${box.indices.join('-')}`} type="button" data-testid="week-event-more"
                     aria-label={label} title={label}
-                    className="absolute z-[1] flex items-start justify-center overflow-hidden rounded-[var(--radius-sm)] border px-0.5 py-1 text-center text-[11px] font-semibold leading-tight hover:brightness-95"
+                    className="absolute z-[1] flex items-start justify-center overflow-hidden rounded-[var(--radius-sm)] border px-0 py-1 text-center text-[11px] font-semibold leading-tight hover:brightness-95"
                     style={{
                       top: box.top,
                       height: box.height,

@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
-import { HOUR_LABEL_ROOM, ROW_HEIGHT, boxPlacement, eventSpan, useColumnWidth, useTouchFloor } from './time-columns';
+import { useEffect, useRef, type CSSProperties } from 'react';
+import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
 import { CalEvent, DayBucket, HOURS, calNoteHref, formatHourLabel, toDateKey, getEventTint, isAllDayEvent, plural, type ItemTint } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
@@ -194,7 +194,7 @@ export function DayView({
             </div>
           )}
 
-          {timedEvents.map(({ event: e }, index) => {
+          {timedEvents.map(({ event: e, durationMin }, index) => {
             const startTime = formatEventTime(e.metadata.start);
             const endTime = e.metadata.end ? formatEventTime(e.metadata.end) : null;
             const tint = getEventTint(e.source);
@@ -202,20 +202,32 @@ export function DayView({
             // Folded into a "+N more" box (a group with more events than fit side by side).
             if (!place) return null;
             const timeText = `${startTime}${endTime ? ` – ${endTime}` : ''}`;
+            const name = eventName(e.title, timeText, e.metadata);
+            const shortStart = durationMin >= START_TIME_FROM_MIN ? shortTime(startTime) : null;
+            // A wide box's side padding; a narrow one keeps 4 px beside its edge bar.
+            const wide = place.columns > 2 ? '@min-[136px]:px-1.5' : '@min-[136px]:px-3';
+            const start = shortStart && (
+              <span data-event-start="" className="deft-num block whitespace-nowrap text-[11px] leading-[14px] @min-[136px]:hidden" style={{ color: 'var(--on-surface-variant)' }}>
+                {shortStart}
+              </span>
+            );
             // Polish3 D8 (b): a box too short for the title and the time on two lines reads on one (title · time).
             if (place.height < TWO_LINE_MIN_HEIGHT) {
               return (
-                <button type="button" key={e.id} data-testid="day-event" data-compact=""
-                  className={`absolute flex items-center rounded-[var(--radius-sm)] ${place.columns > 2 ? 'px-1.5' : 'px-3'} overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]`}
+                <button type="button" key={e.id} data-testid="day-event" data-compact="" aria-label={name} title={name}
+                  className="absolute flex items-center rounded-[var(--radius-sm)] overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
                   style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                   onClick={() => onEventClick?.(e)}>
-                  <span className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
-                    <span data-event-title="" className="min-w-0 truncate text-[13px] font-medium leading-[18px]" style={{ color: 'var(--on-surface)' }}>
-                      {e.title}
-                    </span>
-                    <span aria-hidden className="flex-shrink-0 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>·</span>
-                    <span data-event-time="" className="deft-num min-w-0 shrink-[0.25] truncate text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {timeText}
+                  <span className="@container block w-full min-w-0">
+                    <span className={`flex min-w-0 flex-col pl-1 pr-0.5 @min-[136px]:flex-row @min-[136px]:items-baseline @min-[136px]:gap-1.5 @min-[136px]:whitespace-nowrap ${wide}`}>
+                      <span data-event-title="" className="min-w-0 truncate text-[11px] font-medium leading-[14px] @min-[136px]:text-[13px] @min-[136px]:leading-[18px]" style={{ color: 'var(--on-surface)' }}>
+                        {e.title}
+                      </span>
+                      {start}
+                      <span aria-hidden className="hidden flex-shrink-0 text-[11px] @min-[136px]:block" style={{ color: 'var(--on-surface-variant)' }}>·</span>
+                      <span data-event-time="" className="deft-num hidden min-w-0 shrink-[0.25] truncate text-[11px] @min-[136px]:block" style={{ color: 'var(--on-surface-variant)' }}>
+                        {timeText}
+                      </span>
                     </span>
                   </span>
                 </button>
@@ -224,29 +236,34 @@ export function DayView({
             // As many title lines as leave the time its line (12 px of padding, 15 px for the time, 18 px a line).
             const titleLines = Math.max(1, Math.floor((place.height - 27) / 18));
             return (
-              <button type="button" key={e.id} data-testid="day-event"
-                className={`absolute flex flex-col items-stretch justify-start rounded-[var(--radius-sm)] ${place.columns > 2 ? 'px-1.5' : 'px-3'} py-1.5 overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]`}
+              <button type="button" key={e.id} data-testid="day-event" aria-label={name} title={name}
+                className="absolute flex flex-col items-stretch justify-start rounded-[var(--radius-sm)] py-1.5 overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
                 style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                 onClick={() => onEventClick?.(e)}>
-                <span data-event-title="" className="flex-shrink-0 text-[13px] font-medium leading-[18px]"
-                  style={{ color: 'var(--on-surface)', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: titleLines, overflow: 'hidden', overflowWrap: 'anywhere' }}>
-                  {e.title}
-                </span>
-                <span data-event-time="" className="deft-num block flex-shrink-0 truncate text-[11px] leading-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
-                  {timeText}
-                </span>
-                {e.metadata?.location && (
-                  <span className="flex items-center gap-1 text-[11px] mt-0.5"
-                    style={{ color: 'var(--on-surface-variant)' }}>
-                    <MapPin size={11} aria-hidden="true" />
-                    {e.metadata.location}
+                <span className="@container block w-full min-w-0">
+                  <span className={`block pl-1 pr-0.5 ${wide}`}>
+                    <span data-event-title="" className="block truncate text-[11px] font-medium leading-[14px] @min-[136px]:line-clamp-[var(--title-lines)] @min-[136px]:whitespace-normal @min-[136px]:[overflow-wrap:anywhere] @min-[136px]:text-[13px] @min-[136px]:leading-[18px]"
+                      style={{ color: 'var(--on-surface)', '--title-lines': titleLines } as CSSProperties}>
+                      {e.title}
+                    </span>
+                    {start}
+                    <span data-event-time="" className="deft-num hidden truncate text-[11px] leading-[15px] @min-[136px]:block" style={{ color: 'var(--on-surface-variant)' }}>
+                      {timeText}
+                    </span>
+                    {e.metadata?.location && (
+                      <span className="hidden items-center gap-1 text-[11px] mt-0.5 @min-[136px]:flex"
+                        style={{ color: 'var(--on-surface-variant)' }}>
+                        <MapPin size={11} aria-hidden="true" />
+                        {e.metadata.location}
+                      </span>
+                    )}
+                    {e.metadata?.attendees?.length > 0 && (
+                      <span className="hidden text-[11px] mt-0.5 @min-[136px]:block" style={{ color: 'var(--on-surface-variant)' }}>
+                        {plural(e.metadata.attendees.length, 'attendee')}
+                      </span>
+                    )}
                   </span>
-                )}
-                {e.metadata?.attendees?.length > 0 && (
-                  <span className="block text-[11px] mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
-                    {plural(e.metadata.attendees.length, 'attendee')}
-                  </span>
-                )}
+                </span>
               </button>
             );
           })}

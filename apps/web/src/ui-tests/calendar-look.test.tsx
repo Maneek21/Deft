@@ -200,7 +200,7 @@ test('week opens with the first hour label whole', () => {
 
 test('day: a long title is held to the lines that leave room for the time', () => {
   const title = 'A very long planning meeting about the autumn programme and everything around it';
-  const clamp = (end: string) => /-webkit-line-clamp:(\d+)/.exec(
+  const clamp = (end: string) => /--title-lines:(\d+)/.exec(
     renderToStaticMarkup(createElement(DayView, { anchor: today, bucket: bucketOf([event('l', title, at('10:00'), at(end))]) })),
   )?.[1];
   assert.equal(clamp('11:00'), '1');
@@ -215,7 +215,7 @@ test('header: a short day title on a phone, each year once across two years, and
   assert.equal(getTitle('week', day, false), 'Dec 13 – Dec 19, 2026');
   const header = read('../components/calendar/calendar-header.tsx');
   assert.match(header, /max-\[420px\]:\[&_\.deft-tab\]:px-2/);
-  assert.match(header, /max-\[420px\]:\[&_\.basis-60\]:basis-40/);
+  assert.doesNotMatch(header, /basis-60/);
 });
 
 test('one colour per kind: Deft events are the green pair and the mark of events, imported calendars the olive one', () => {
@@ -275,4 +275,30 @@ test('new event: a chosen agent keeps its tag, long addresses wrap, and remove i
 test('month: the task chip has no text under 11px, and tasks keep the blue of Week', () => {
   assert.doesNotMatch(month(), /text-\[9px\]|text-\[10px\]/);
   assert.match(month(), /border-left:2px solid var\(--person-tint-5-fg\)[^>]*>(?:(?!<\/button>)[\s\S])*Print run/);
+});
+
+// Second look.
+
+test('week: an all-day event, the count of more and the date heading are buttons', () => {
+  const holiday = (id: string, title: string) => event(id, title, at('00:00'), at('23:00'), { metadata: { allDay: true, start: at('00:00'), attendees: [] } });
+  const crowd = bucketOf([holiday('a', 'Holiday'), holiday('b', 'Offsite'), holiday('c', 'Fair'), holiday('d', 'Audit')]);
+  const html = renderToStaticMarkup(createElement(WeekView, { anchor: today, buckets: new Map([[todayKey, crowd]]), selectedDay: null, onSelectDay() {} }));
+  assert.match(html, /<button[^>]*data-testid="week-all-day-event"[^>]*>Holiday<\/button>/);
+  assert.match(html, /<button[^>]*data-testid="week-all-day-more"[^>]*aria-label="1 more all-day item"/);
+  assert.match(html, /<button type="button" aria-current="date" aria-pressed="false"/);
+});
+
+test('a narrow box shows the title and a short start; its name keeps the whole story', () => {
+  const meeting = event('m', 'Review', at('10:00'), at('11:00'), { metadata: { start: at('10:00'), end: at('11:00'), location: 'Room 2', attendees: [{ email: 'a@x.test' }, { email: 'b@x.test' }] } });
+  const standup = event('s', 'Standup', at('10:00'), at('10:15'));
+  for (const view of [
+    createElement(WeekView, { anchor: today, buckets: new Map([[todayKey, bucketOf([meeting, standup])]]), selectedDay: null, onSelectDay() {} }),
+    createElement(DayView, { anchor: today, bucket: bucketOf([meeting, standup]) }),
+  ]) {
+    const html = renderToStaticMarkup(view);
+    assert.match(html, /aria-label="Review, 10:00 AM – 11:00 AM, Room 2, 2 attendees"/);
+    assert.match(html, /aria-label="Standup, 10:00 AM – 10:15 AM"/);
+    // One short start, the meeting's: a short event in a narrow box is its title alone.
+    assert.deepEqual([...html.matchAll(/data-event-start=""[^>]*>([^<]*)</g)].map((m) => m[1]), ['10:00']);
+  }
 });

@@ -28,8 +28,7 @@ export function CalendarHeader({
 }) {
   const narrow = useNarrow();
   return (
-    // On the narrowest phones the title may take less room and the tabs less padding, so the header stays two rows.
-    <div className="max-[420px]:[&_.basis-60]:basis-40">
+    // Two rows on a phone: the title beside New, then the views beside Previous, Today and Next (tighter below 420 px).
     <PageHeader
       title={getTitle(view, anchor, narrow)}
       actions={
@@ -65,7 +64,6 @@ export function CalendarHeader({
         </div>
       }
     />
-    </div>
   );
 }
 
