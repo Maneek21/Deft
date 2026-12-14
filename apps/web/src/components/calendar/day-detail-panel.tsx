@@ -137,7 +137,7 @@ export function DayDetailPanel({
                     )}
                     {briefText && (
                       <div className="ml-4 mt-1 rounded-xl p-2 text-[10px] leading-relaxed"
-                        style={{ background: 'var(--accent-muted, rgba(99,102,241,0.08))', color: 'var(--text-secondary)' }}>
+                        style={{ background: 'var(--accent-muted)', color: 'var(--text-secondary)' }}>
                         <div className="mb-1 flex items-center gap-1 text-[9px] font-semibold uppercase tracking-wider"
                           style={{ color: 'var(--accent)' }}>
                           <FileText size={9} /> Meeting prep
