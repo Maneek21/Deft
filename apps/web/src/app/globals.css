@@ -656,6 +656,7 @@ button.deft-soft-card:disabled { opacity: .5; cursor: not-allowed; }
 
 .deft-icon-button {
   display: inline-flex;
+  width: fit-content; /* a column would stretch it to its own width */
   min-width: 2rem;
   min-height: 2rem;
   align-items: center;
@@ -1520,6 +1521,13 @@ textarea.deft-input { padding-block: 7px; }
     overflow: visible !important;
     position: static !important;
     background: #ffffff !important;
+  }
+
+  /* The panel's inset, corner and shadow belong to the screen. */
+  [data-print-shell-main] {
+    margin: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
   }
 
   /* The print layout removes the page gutter. Keep decimal markers inside the page. */

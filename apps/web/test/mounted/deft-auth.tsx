@@ -25,6 +25,8 @@ const user = {
   notification_preferences: null,
   show_read_receipts: true,
   role: 'member' as const,
+  // A test sets this before the page's script runs.
+  ...(typeof window === 'undefined' ? {} : (window as { __deftTestUser?: { status_text?: string } }).__deftTestUser),
 };
 
 export function useAuth(): ReturnType<typeof realUseAuth> {

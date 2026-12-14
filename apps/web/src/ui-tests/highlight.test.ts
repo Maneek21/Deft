@@ -103,16 +103,13 @@ const anyForm = (hexes: string[]) => new RegExp(hexes.map((hex) => {
 const USER_COLOURS = ['components/label-picker.tsx', 'app/(app)/settings/tags/page.tsx', 'components/create-project-modal.tsx', 'components/project-settings-modal.tsx', 'app/(app)/settings/agent-employees/create/page.tsx'];
 /** A set of colours that tells kinds of things apart (knowledge types, record groups, calendar sources). */
 const CATEGORY_COLOURS = ['app/(app)/knowledge/graph.tsx', 'app/(app)/knowledge/page.tsx', 'components/modules/module-record-explorer.tsx', 'lib/calendar.ts'];
-/** Allowed for now; emptied when the status map and the people and agents change are both in. */
-const HELD_STATUS: string[] = [];
-const HELD_CHAT = ['components/space-chat.tsx', 'components/thread-panel.tsx', 'components/rich-composer.tsx', 'components/person-avatar.tsx'];
 /** The App renderer's fill, hover and white text, used together when a page has no tokens. Measured in its own test. */
 const RENDERER = { file: 'lib/app-experience-renderer.ts', values: ['5F4FD1', '5647BC'] };
 
 const lineOf = (text: string, index: number) => text.slice(0, index).split('\n').length;
 
 test('interface code names no violet, and no highlight value, of its own', () => {
-  const allowed = new Set(['app/globals.css', ...USER_COLOURS, ...CATEGORY_COLOURS, ...HELD_STATUS, ...HELD_CHAT]);
+  const allowed = new Set(['app/globals.css', ...USER_COLOURS, ...CATEGORY_COLOURS]);
   const found = files.filter(({ file }) => !allowed.has(file)).flatMap(({ file, text }) => [...text.matchAll(anyForm([...OLD_VIOLETS, ...HIGHLIGHT_VALUES]))]
     .filter((match) => !(file === RENDERER.file && RENDERER.values.includes(match[0].slice(1).toUpperCase())))
     .map((match) => `${file}:${lineOf(text, match.index)} ${match[0]}`));
@@ -137,8 +134,7 @@ function whiteOnText(file: string, text: string): string[] {
 }
 
 test('nothing puts white on --primary or --accent: both are text colours, pale in dark', () => {
-  const held = new Set([...HELD_STATUS, ...HELD_CHAT]);
-  assert.deepEqual(files.filter(({ file }) => file.endsWith('.tsx') && !held.has(file)).flatMap(({ file, text }) => whiteOnText(file, text)), []);
+  assert.deepEqual(files.filter(({ file }) => file.endsWith('.tsx')).flatMap(({ file, text }) => whiteOnText(file, text)), []);
   const probe = [
     "const a = <b style={{ background: on ? 'var(--primary)' : 'none', color: 'white' }} />;",
     "const b = <b style={{ background: 'var(--accent)' }}><Check style={{ color: 'white' }} /></b>;",
