@@ -89,11 +89,14 @@ function Focus() {
  {['words', 'letters', 'short'].map(kind => <React.Fragment key={kind}><button onClick={() => setOpen(kind)}>{'Open ' + kind}</button>
   <AppDialog open={open === kind} onClose={close} title={TITLES[kind]} description={kind === 'short' ? undefined : TITLES[kind].repeat(4)} headerActions={<button className="deft-icon-button" aria-label="Close">{icon}</button>}
    footer={<button className="deft-btn deft-btn-primary">Save</button>}><label>Field<input className="deft-input"/></label></AppDialog></React.Fragment>)}
+ <button onClick={() => setOpen('name')}>New name</button><button onClick={() => setOpen('note')}>New note</button>
+ <AppDialog open={open === 'name'} onClose={close} title="Name"><input autoFocus className="deft-input" aria-label="Its name"/></AppDialog>
+ {open === 'note' && <AppBottomSheet open onClose={close} title="Note"><input autoFocus className="deft-input" aria-label="Its note"/></AppBottomSheet>}
  <button ref={menu} onClick={() => setOpen('menu')}>Open menu</button>
  <ConfirmDangerous open={open === 'trust'} onClose={close} title="Delete Forge?" body="It cannot come back." confirmWord="forge" confirmLabel="Delete" variant="danger"
    onConfirm={async () => { await new Promise(done => { window.__finish = done; }); setRows(['Sheet']); }}/>
  <AppBottomSheet open={open === 'sheet'} onClose={close} title="Row"><button onClick={() => { setRows(['Trust']); close(); }}>Remove the row</button></AppBottomSheet>
- <AppMenu open={open === 'menu'} onClose={() => setOpen(now => now === 'menu' ? '' : now)} anchorRef={menu} ariaLabel="Row menu" items={[{ label: 'Rename', onSelect: () => setOpen('dialog') }]}/>
+ <AppMenu open={open === 'menu'} onClose={() => setOpen(now => now === 'menu' ? '' : now)} anchorRef={menu} ariaLabel="Row menu" items={[{ label: 'Rename', onSelect: () => setOpen('dialog') }, { label: 'Name', onSelect: () => setOpen('name') }]}/>
  <AppDialog open={open === 'dialog'} onClose={close} title="Edit" description={'Change ' + LONG + '?'}><p>{LONG}</p><SegmentedTabs label="Parts" items={[{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }]} value={view} onChange={setView}/>
   <MenuSelect ariaLabel="Trust" value="a" options={[{ value: 'a', label: 'Careful' }, { value: 'b', label: 'Standard' }]} onChange={() => {}}/><button>Last</button><button style={{ display: 'none' }}>Hidden</button></AppDialog>
  </main>;
@@ -110,6 +113,8 @@ function Narrow() {
  <TabStrip data-short><button className="deft-pill">Alone</button></TabStrip>
  <TabStrip data-plain fade={false}><button className="deft-control deft-control-md">Documents</button><button className="deft-control deft-control-md">Members</button></TabStrip>
  <button ref={row} onClick={() => setMenu(true)}>Row menu</button>
+ <section aria-label="Header"><PageHeader title="Recommendations" note="One line." actions={<button className="deft-btn deft-btn-secondary" style={{ width: 150 }}>Read all</button>}/></section>
+ <section aria-label="Wide word"><PageHeader title={LONG} actions={<button className="deft-btn deft-btn-secondary">Open it</button>}/></section>
  <AppMenu open={menu} onClose={() => setMenu(false)} anchorRef={row} ariaLabel={'Actions for ' + 'x'.repeat(200)} items={['Open', 'Rename', 'Move', 'Copy link', 'Share', 'Export', 'History', 'Delete'].map(label => ({ label, onSelect() {} }))}/></main>;
 }
 const Part = { states: States, focus: Focus, narrow: Narrow }[window.__part] || Harness;
@@ -401,6 +406,28 @@ test('a dialog: Tab goes round only what it can reach, a menu inside closes on T
   await active(page, 'Open menu');
 });
 
+test('a dialog or a sheet whose own field takes the focus gives it back to what opened it', async (t) => {
+  const { page } = await open(t, { part: 'focus' });
+  const field = (name: string) => page.waitForFunction((label: string) => document.activeElement?.getAttribute('aria-label') === label, name);
+  for (const [button, name] of [['New name', 'Its name'], ['New note', 'Its note'], ['New name', 'Its name']] as const) {
+    await page.getByRole('button', { name: button }).focus();
+    await page.keyboard.press('Enter');
+    await field(name);
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
+    await active(page, button);
+  }
+  await page.getByRole('button', { name: 'Open menu' }).focus();
+  await page.keyboard.press('Enter');
+  await active(page, 'Rename');
+  await page.keyboard.press('ArrowDown');
+  await active(page, 'Name');
+  await page.keyboard.press('Enter');
+  await field('Its name');
+  await page.keyboard.press('Escape');
+  await active(page, 'Open menu');
+});
+
 for (const kind of ['words', 'letters', 'short']) test(`390 x 700: a dialog titled in ${kind} keeps Close at the top right, and its field and buttons in reach`, async (t) => {
   const { page } = await open(t, { part: 'focus', width: 390, height: 700, touch: true });
   await page.getByRole('button', { name: `Open ${kind}` }).click();
@@ -481,8 +508,7 @@ test('360 px: manual tabs: the arrows move the focus alone, in view, and Enter, 
   await list.getByRole('tab').first().focus();
   await page.keyboard.press('End');
   assert.deepEqual(await state(), { open: 0, focus: 2, stop: '-1,-1,0' });
-  const seen = await list.evaluate((track: Element) => { const [a, b] = [document.activeElement!.getBoundingClientRect(), track.getBoundingClientRect()]; return a.left >= b.left - 0.5 && a.right <= b.right + 0.5; });
-  assert.equal(seen, true, 'the focused tab is in view');
+  await inView(page, 'Places', ':focus');
   await page.keyboard.press('Enter');
   assert.deepEqual(await state(), { open: 2, focus: 2, stop: '-1,-1,0' });
   await page.keyboard.press('ArrowLeft');
@@ -511,6 +537,31 @@ test('360 px: manual tabs: the focused tab stays in view when a count arrives, a
   await active(page, 'After');
   assert.equal(await list.getByRole('tab').first().getAttribute('aria-selected'), 'true');
   await inView(page, 'Places');
+});
+
+test('360 px: End pressed again after a scroll by hand shows the focused tab again', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360, touch: true });
+  for (const name of ['Places', 'Lists']) {
+    const list = page.getByRole('tablist', { name });
+    await list.getByRole('tab').last().focus();
+    await page.keyboard.press('End');
+    await inView(page, name, ':focus');
+    await list.evaluate((track: Element) => { track.scrollLeft = 0; });
+    assert.ok(await list.evaluate((track: Element) => document.activeElement!.getBoundingClientRect().right > track.getBoundingClientRect().right), `${name}: out of view first`);
+    await page.keyboard.press('End');
+    await inView(page, name, ':focus');
+  }
+});
+
+test('360 px: the actions of a page go below its title before a word of it breaks', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360, touch: true });
+  const part = page.getByRole('region', { name: 'Header' });
+  const title = (await part.getByRole('heading').boundingBox())!;
+  const button = (await part.getByRole('button').boundingBox())!;
+  assert.ok(title.height < 40 && button.y >= title.y + title.height, JSON.stringify({ title, button }));
+  const word = (await page.getByRole('region', { name: 'Wide word' }).getByRole('heading').boundingBox())!;
+  assert.ok(word.x + word.width <= 360 && word.height > 40, 'a word wider than the page still wraps');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
 });
 
 for (const theme of ['light', 'dark'] as const) test(`${theme}: the focus ring is whole in a strip, with the fade and without`, async (t) => {

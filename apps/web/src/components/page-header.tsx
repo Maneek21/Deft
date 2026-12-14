@@ -24,9 +24,9 @@ export function PageHeader({ title, description, primary, secondary, compact, no
   return (
     <div className="flex flex-col gap-3 px-4 pb-3 pt-2">
       <div className={`${compact && !actions ? 'hidden md:flex' : 'flex'} flex-wrap items-start justify-between gap-x-4 gap-y-2`}>
-        {/* 128 px before the actions go below: a short title and its one button share a line on a phone. */}
-        <div className={`${compact ? 'hidden md:block ' : ''}min-w-0 max-w-full flex-1 basis-32`}>
-          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">{title}</h1>
+        {/* 128 px, or its longest word, before the actions go below: a short title and its one button share a line on a phone. */}
+        <div className={`${compact ? 'hidden md:block ' : ''}min-w-32 max-w-full flex-1 basis-[min-content]`}>
+          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:break-word]">{title}</h1>
           {note && <p className="mt-1 text-[13px] leading-[18px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">{note}</p>}
         </div>
         {actions && <div className="flex min-h-9 max-w-full flex-wrap items-center gap-2">{actions}</div>}
