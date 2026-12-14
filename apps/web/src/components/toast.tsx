@@ -128,7 +128,7 @@ function ToastCard({ toast, before }: { toast: Toast; before: RefObject<HTMLElem
       style={{
         background: 'var(--surface-container-highest, var(--card-bg))',
         border: `1px solid ${wrong ? 'var(--status-red)' : 'var(--border)'}`,
-        boxShadow: 'var(--shadow-lg)',
+        boxShadow: 'var(--shadow-pop)',
         color: 'var(--on-surface)',
       }}
     >
