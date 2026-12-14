@@ -42,7 +42,11 @@ export function usePassFocusOn(ref: { current: HTMLElement | null }): void {
       const cards = [...document.querySelectorAll<HTMLElement>('[data-approval-card]')].filter((card) => card !== own);
       const panel = own.parentElement?.closest<HTMLElement>('[role="dialog"][tabindex]');
       const next = cards.find((card) => own.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) ?? cards.at(-1) ?? panel;
+<<<<<<< HEAD
       // The bell's list may have caught the focus itself by then (use-keep-focus-in.ts): the next card still takes it.
+=======
+      // The bell takes a lost focus to itself first (use-keep-focus-in.ts); the next card is nearer.
+>>>>>>> origin/approvals/170-card
       setTimeout(() => { if ((focusIsLost() || document.activeElement === panel) && next?.isConnected) next.focus({ preventScroll: false }); }, 0);
     };
   }, [ref]);

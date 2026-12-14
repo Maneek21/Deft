@@ -13,8 +13,11 @@ import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { focusStops, useKeepFocusIn, windowOpen } from '@/hooks/use-keep-focus-in';
 import { SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
+<<<<<<< HEAD
 
 const HELP_ID = 'bell-row-help';
+=======
+>>>>>>> origin/approvals/170-card
 
 /**
  * Opens over the page, beside the side menu (which clips what is inside it, so the panel hangs on the body). On a phone
@@ -128,9 +131,14 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
       role="dialog"
       data-overlay=""
       tabIndex={-1}
+<<<<<<< HEAD
       aria-label="Notifications"
       onClick={pressed}
       className="deft-menu-surface fixed bottom-0 left-0 right-0 z-[85] flex max-h-[70vh] flex-col overflow-hidden outline-none max-md:rounded-b-none max-md:rounded-t-2xl md:bottom-auto md:left-[var(--panel-left)] md:right-auto md:top-[var(--panel-top)] md:max-h-[min(540px,calc(100dvh-var(--panel-top)-12px))] md:w-[min(400px,calc(100vw-var(--panel-left)-12px))]"
+=======
+      aria-label="Needs your attention"
+      className="deft-menu-surface fixed bottom-0 left-0 right-0 z-[85] flex max-h-[70vh] flex-col overflow-hidden outline-none max-md:rounded-b-none max-md:rounded-t-2xl md:bottom-auto md:left-[var(--panel-left)] md:right-auto md:top-[var(--panel-top)] md:max-h-[min(540px,calc(100dvh-var(--panel-top)-12px))] md:w-[min(380px,calc(100vw-var(--panel-left)-12px))]"
+>>>>>>> origin/approvals/170-card
       style={{ '--panel-left': `${place.left}px`, '--panel-top': `${place.top}px`, paddingBottom: 'env(safe-area-inset-bottom)' } as CSSProperties}
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2.5" style={{ borderColor: 'var(--ghost-border)' }}>
@@ -180,6 +188,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
                   variant="compact"
                   onApprove={() => mutateApproval(action, 'approve')}
                   onReject={() => mutateApproval(action, 'reject')}
+                  keepIn="needs_you"
                 />
               </div>
             );

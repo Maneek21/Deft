@@ -289,6 +289,7 @@ export default function InboxPage() {
                 return (
                   <AttentionRow
                     key={item.id}
+<<<<<<< HEAD
                     item={item}
                     {...(item.source_type === 'document_access_request' ? {
                       display: accessRequestRow(item, names),
@@ -304,6 +305,21 @@ export default function InboxPage() {
                     onSnooze={() => run(snooze(item.id, new Date(Date.now() + 60 * 60 * 1000)))}
                     onFeedback={(value) => run(feedback(item.id, value))}
                   />
+=======
+                    id={`approval-${action.id}`}
+                    className="mb-3 rounded-lg"
+                    data-linked={linked || undefined}
+                    aria-current={linked ? 'true' : undefined}
+                    style={linked ? { outline: '2px solid var(--primary)', outlineOffset: 2 } : undefined}
+                  >
+                    <AgentActionCard
+                      action={action}
+                      onApprove={() => handleApprove(action)}
+                      onReject={() => handleReject(action)}
+                      keepIn={tab}
+                    />
+                  </div>
+>>>>>>> origin/approvals/170-card
                 );
               })}
 

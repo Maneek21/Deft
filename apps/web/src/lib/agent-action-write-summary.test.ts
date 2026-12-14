@@ -60,5 +60,5 @@ test('E06: the dashboard agent widget does not approve from a one-line summary',
   const widget = readFileSync(new URL('../app/(app)/dashboard/widgets/agent.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(widget, /approveAgentAction/);
   assert.doesNotMatch(widget, /rejectAgentAction/);
-  assert.match(widget, /href="\/inbox"/);
+  assert.match(widget, /href="\/inbox\?tab=approvals"/);
 });

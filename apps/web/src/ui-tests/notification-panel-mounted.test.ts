@@ -74,7 +74,7 @@ const ran = () => ({ success: true, result: { message_id: 'm9', space_id: 'room-
   receipt: { approved_by_name: 'Nadia', ran_without_approval: false, executed_at: new Date().toISOString(), undone_at: null, undone_by_name: null,
     can_undo: true, undo_until: new Date(Date.now() + 240_000).toISOString(), handed_to_name: null } });
 
-async function open(t: any, approvals: ReturnType<typeof approval>[], width: number) {
+async function open(t: any, approvals: ReturnType<typeof approval>[], width: number, more: Record<string, unknown> = {}) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width === 390 });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -98,6 +98,11 @@ async function open(t: any, approvals: ReturnType<typeof approval>[], width: num
       sent.push(`${decided[2]} ${decided[1]}`);
       left = left.filter((one) => one.id !== decided[1]);
       return json(decided[2] === 'approve' ? ran() : { success: true });
+    }
+    const answer = more[`${route.request().method()} ${url.pathname}`];
+    if (answer) {
+      if (url.pathname.endsWith('/apply')) left = [];
+      return json(answer);
     }
     return json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   });
@@ -188,5 +193,33 @@ test('dismissed, the card leaves the list and the keyboard is on the next one', 
   // With none left the bell itself keeps the keyboard, so Tab goes on inside it.
   await button(panel, 'Dismiss').evaluate((el: HTMLElement) => { el.focus(); el.click(); });
   await panel.getByText('Nothing is waiting on you.').waitFor();
+<<<<<<< HEAD
   await page.waitForFunction(() => document.activeElement?.closest('[role="dialog"]')?.getAttribute('aria-label') === 'Notifications');
+=======
+  await page.waitForFunction(() => document.querySelector('[role="dialog"][aria-label="Needs your attention"]')?.contains(document.activeElement));
+});
+
+test('a suggested edit of which a part is accepted stays with its receipt when the list is read again', async (t) => {
+  const paragraph = (id: string, text: string) => ({ type: 'paragraph', attrs: { id }, content: [{ type: 'text', text }] });
+  const edit = approval('edit', { action: 'edit_document', params: { document_id: 'doc1', suggestion_id: 'sug1', summary: 'Tighten it' }, target: null });
+  const { page, panel, errors } = await open(t, [edit], 1440, {
+    'GET /api/documents/doc1': { document: { id: 'doc1', title: 'Retry policy' } },
+    'GET /api/documents/doc1/suggestions/sug1': { suggestion: { id: 'sug1', status: 'pending', asker: { id: 'u1', name: 'Nadia' }, revision: 4, summary: 'Tighten it',
+      created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      blocks: ['One', 'Two'].map((word) => ({ block_id: word, before: paragraph(word, `Old ${word}`), after: paragraph(word, `New ${word}`), conflict: false })) } },
+    'POST /api/documents/doc1/suggestions/sug1/apply': { status: 'partially_accepted', applied_block_ids: ['One'] },
+    'GET /api/agent/actions/edit': { ...edit, approval_status: 'approved', executed_at: new Date().toISOString(), result: { status: 'partially_accepted', applied_block_ids: ['One'] }, receipt: { ...ran().receipt, can_undo: false, undo_until: null } },
+  });
+  await panel.getByRole('checkbox', { name: 'Include change: New Two', exact: true }).locator('..').click();
+  await button(panel, 'Accept 1 of 2').click();
+  await panel.getByText(/Part of it accepted/).waitFor();
+  await panel.getByText(/Nadia approved/).waitFor();
+  // The list is read again, and the edit is no longer in it. One read in two seconds is all it takes.
+  await page.waitForTimeout(2100);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await panel.getByText('0 open').waitFor();
+  assert.equal(await panel.getByText(/Part of it accepted/).count(), 1);
+  assert.equal(await panel.getByText('Nothing is waiting on you.').count(), 0);
+  assert.deepEqual(errors, []);
+>>>>>>> origin/approvals/170-card
 });
