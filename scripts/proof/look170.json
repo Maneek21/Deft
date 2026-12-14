@@ -1,14 +1,15 @@
 {
-  "asked_at": "2026-12-14T18:48:07.578Z",
+  "asked_at": "2026-12-14T18:49:19.835Z",
   "jobs": [
     {
-      "name": "calendar-6",
+      "name": "apps-4",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "43d5adce083b9548a6e38706e707502a8d1ebedc",
+      "after": "ffdef9885957b4faba7d9f627bccbfeab6b85504",
       "pages": [
-        "calendar-edit",
-        "calendar-new-event",
-        "calendar-day"
+        "apps",
+        "app-record-list",
+        "app-record",
+        "apps-installed"
       ],
       "modes": [
         "light",
