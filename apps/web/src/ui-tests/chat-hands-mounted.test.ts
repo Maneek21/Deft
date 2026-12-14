@@ -282,7 +282,7 @@ test('over the conversation, “Open knowledge panel” puts Knowledge in the pl
       await thread.waitFor({ state: 'detached' });
       await knowledge.last().waitFor();
       // A thread opened now lies on top of Knowledge, and the button says so.
-      await page.locator('[data-message-id="m1"]').hover({ position: { x: 60, y: 10 } });
+      await page.locator('[data-message-id="m1"]').getByRole('button', { name: 'More message actions' }).focus();
       await page.locator('[data-message-id="m1"]').getByRole('button', { name: 'Reply', exact: true }).click();
       await thread.last().waitFor();
       await page.getByRole('button', { name: 'Open knowledge panel' }).click();
