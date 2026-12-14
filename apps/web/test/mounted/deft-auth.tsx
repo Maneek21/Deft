@@ -5,11 +5,12 @@
  */
 'use client';
 
-import { useAuth as realUseAuth } from '../../src/lib/auth-context';
+import { useSyncExternalStore } from 'react';
+import type { useAuth as realUseAuth } from '../../src/lib/auth-context';
 
 export * from '../../src/lib/auth-context';
 
-const user = {
+let user = {
   id: 'u-priya',
   name: 'Priya Shah',
   email: 'priya@deft.test',
@@ -26,12 +27,17 @@ const user = {
   show_read_receipts: true,
   role: 'member' as const,
   // A test sets this before the page's script runs.
-  ...(typeof window === 'undefined' ? {} : (window as { __deftTestUser?: { status_text?: string } }).__deftTestUser),
+  ...(typeof window === 'undefined' ? {} : (window as { __deftTestUser?: { status_text?: string; status_emoji?: string } }).__deftTestUser),
 };
+
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+/** As the app does: a changed person is on every part of the screen. */
+const replaceUser = (next: unknown) => { user = next as typeof user; listeners.forEach((listener) => listener()); };
 
 export function useAuth(): ReturnType<typeof realUseAuth> {
   return {
-    user,
+    user: useSyncExternalStore(subscribe, () => user, () => user),
     org: { id: 'org-1', name: 'Deft', slug: 'deft' },
     paused: null,
     loading: false,
@@ -40,7 +46,7 @@ export function useAuth(): ReturnType<typeof realUseAuth> {
     verifyTwoStep: async () => {},
     signup: async () => {},
     logout: async () => {},
-    replaceUser: () => {},
+    replaceUser,
     refreshUser: async () => {},
     sessionTicket: () => ({ generation: 0, identity: null }),
     adoptSession: () => true,
