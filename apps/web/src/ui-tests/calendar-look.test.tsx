@@ -57,7 +57,7 @@ test('calendar files hold no colour of their own, no size under 11px, no upperca
     assert.deepEqual([...source.matchAll(/text-\[([\d.]+)px\]|fontSize\s*[:=]\s*['"{]?\s*([\d.]+)/g)]
       .map((m) => Number(m[1] ?? m[2])).filter((size) => size < 11), [], `${name}: a size under 11px`);
     assert.doesNotMatch(source, /\buppercase\b|toUpperCase\(\)/, `${name}: uppercase`);
-    assert.doesNotMatch(source, /backdrop-blur|shadow-(?:sm|md|lg|xl|2xl)\b/, `${name}: a shadow or blur of its own`);
+    assert.doesNotMatch(source, /backdrop-blur|shadow-\[(?!var\(--shadow-)/, `${name}: a shadow or blur of its own`);
     assert.doesNotMatch(source, /(?<![\w.])confirm\(|window\.confirm/, `${name}: a browser confirm`);
   }
 });
@@ -119,7 +119,7 @@ test('week: a timed event shows its time, today is named, and the all-day row is
 test('day list: section labels are sentence case, a done task is struck but not faded, and priority is written', () => {
   const html = renderToStaticMarkup(createElement(DayDetailPanel, { dateKey: todayKey, bucket: BUCKET, onClose() {} }));
   for (const label of ['Events', 'Tasks', 'Documents', 'Reminders']) assert.match(html, new RegExp(`class="deft-label"[^>]*>${label}<`));
-  assert.match(html, /text-decoration:\s*line-through/);
+  assert.match(html, /class="[^"]*\bline-through\b[^"]*"[^>]*>Print run</);
   assert.doesNotMatch(html, /opacity:\s*0\.5/);
   assert.match(html, />P0</);
   assert.match(html, /aria-label="Close day details"/);
@@ -272,6 +272,7 @@ test('new event: a chosen agent keeps its tag, long addresses wrap, and remove i
   assert.doesNotMatch(source, /useContext/);
 });
 
-test('month: the task chip has no text under 11px', () => {
+test('month: the task chip has no text under 11px, and tasks keep the blue of Week', () => {
   assert.doesNotMatch(month(), /text-\[9px\]|text-\[10px\]/);
+  assert.match(month(), /border-left:2px solid var\(--person-tint-5-fg\)[^>]*>(?:(?!<\/button>)[\s\S])*Print run/);
 });

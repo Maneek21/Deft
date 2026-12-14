@@ -42,7 +42,7 @@ export function DayDetailPanel({
         onClick={onClose}
       />
       <aside
-        className="fixed inset-x-0 bottom-0 z-50 flex max-h-[82svh] flex-col overflow-hidden rounded-t-[var(--radius-2xl)] border-t shadow-[var(--shadow-dialog)] md:static md:z-auto md:h-full md:max-h-none md:w-[340px] md:flex-shrink-0 md:rounded-none md:border-l md:border-t-0 md:shadow-none"
+        className="fixed inset-x-0 bottom-0 z-50 flex max-h-[82svh] flex-col overflow-hidden rounded-t-[var(--radius-2xl)] border-t shadow-2xl md:static md:z-auto md:h-full md:max-h-none md:w-[340px] md:flex-shrink-0 md:rounded-none md:border-l md:border-t-0 md:shadow-none"
         style={{
           background: 'var(--surface-container-low)',
           borderColor: 'var(--ghost-border)',
@@ -180,10 +180,7 @@ export function DayDetailPanel({
                   className={`${CARD} deft-control flex items-center gap-2`}
                 >
                   <StatusMark status={t.status} />
-                  <span className="min-w-0 flex-1 truncate text-[13px]" style={{
-                    color: t.status === 'done' ? 'var(--outline)' : 'var(--on-surface)',
-                    textDecoration: t.status === 'done' ? 'line-through' : 'none',
-                  }}>
+                  <span className={`min-w-0 flex-1 truncate text-[13px] ${t.status === 'done' ? 'text-[var(--outline)] line-through' : 'text-[var(--on-surface)]'}`}>
                     {t.title}
                   </span>
                   <span className="flex-shrink-0 rounded-[var(--radius-sm)] px-1 text-[11px] font-semibold leading-4"

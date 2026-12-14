@@ -125,10 +125,7 @@ export function DayView({
             <Link key={t.id} href={`/tasks?task=${t.project_prefix}-${t.number}`}
               className="flex min-w-0 items-center gap-2 py-1 hover:opacity-80" style={allDayRowStyle}>
               <StatusMark status={t.status} />
-              <span className="min-w-0 truncate text-[13px]" style={{
-                color: t.status === 'done' ? 'var(--outline)' : 'var(--on-surface)',
-                textDecoration: t.status === 'done' ? 'line-through' : 'none',
-              }}>{t.title}</span>
+              <span className={`min-w-0 truncate text-[13px] ${t.status === 'done' ? 'text-[var(--outline)] line-through' : 'text-[var(--on-surface)]'}`}>{t.title}</span>
               <span className="flex-shrink-0 rounded-[var(--radius-sm)] px-1 text-[11px] font-semibold leading-4"
                 style={{ color: priorityVisual(t.priority).fg, background: priorityVisual(t.priority).bg }}>
                 {priorityVisual(t.priority).label}
