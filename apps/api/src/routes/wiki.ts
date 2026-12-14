@@ -1186,16 +1186,6 @@ wikiRoutes.patch('/:slug', async (c) => {
       return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
     }
 
-    // Snapshot current state before any update
-    await db.insert(wikiPageVersions).values({
-      page_id: existing.id,
-      version: existing.version,
-      title: existing.title,
-      content: existing.content,
-      summary: existing.summary,
-      edited_by: user.id,
-    }).onConflictDoNothing();
-
     const updates: Record<string, any> = {};
     if (parsed.data.title !== undefined) updates.title = parsed.data.title;
     if (parsed.data.summary !== undefined) updates.summary = parsed.data.summary;
@@ -1237,6 +1227,16 @@ wikiRoutes.patch('/:slug', async (c) => {
       if (Object.keys(updates).length > 0) {
         await tx.update(wikiPages).set(updates).where(eq(wikiPages.id, existing.id));
       }
+      // Keep the state from before the save in the history; a refused save leaves none.
+      // The page row is locked by now: always the page first, then its history.
+      await tx.insert(wikiPageVersions).values({
+        page_id: existing.id,
+        version: existing.version,
+        title: existing.title,
+        content: existing.content,
+        summary: existing.summary,
+        edited_by: user.id,
+      }).onConflictDoNothing();
       // A person tagged in the saved page is told without a separate action.
       if (typeof updates.content === 'string') {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },

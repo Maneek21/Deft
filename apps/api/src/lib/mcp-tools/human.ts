@@ -1879,15 +1879,6 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
     };
 
     if (existing?.id) {
-      await db.insert(wikiPageVersions).values({
-        page_id: String(existing.id),
-        version: Number(existing.version ?? 1),
-        title: String(existing.title),
-        content: String(existing.content ?? ''),
-        summary: existing.summary ?? null,
-        edited_by: ctx.user_id,
-      }).onConflictDoNothing();
-
       const page = await db.transaction(async (tx) => {
         if (isKnowledgePageTooLong(content)) {
           // Another save may have made an over-limit page shorter in the meantime.
@@ -1917,6 +1908,15 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
           })
           .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id)))
           .returning();
+        // The page row first, then its history, as every other save does.
+        await tx.insert(wikiPageVersions).values({
+          page_id: String(existing.id),
+          version: Number(existing.version ?? 1),
+          title: String(existing.title),
+          content: String(existing.content ?? ''),
+          summary: existing.summary ?? null,
+          edited_by: ctx.user_id,
+        }).onConflictDoNothing();
         return row;
       });
       if (page === null) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);

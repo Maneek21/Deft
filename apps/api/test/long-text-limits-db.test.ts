@@ -178,7 +178,7 @@ test('a save that waited for another one is measured against the page as it is t
   if (unavailable) return t.skip(unavailable);
   const waiting = async () => {
     await q('SELECT pg_stat_clear_snapshot()');
-    return (await q("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"))[0].n as number;
+    return (await q('SELECT count(*)::int AS n FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))'))[0].n as number;
   };
   // The page is over the limit when the save reads it. While the save waits for
   // the row, another save makes the page short; the waiting one must not make it long again.
@@ -197,6 +197,7 @@ test('a save that waited for another one is measured against the page as it is t
     const said = await answer;
     assert.ok(said.includes(PAGE_REFUSED), `${title}: ${said.slice(0, 200)}`);
     assert.deepEqual(await q('SELECT content FROM wiki_pages WHERE id=$1', [id]), [{ content: 'Made short.' }], title);
+    assert.deepEqual(await q('SELECT id FROM wiki_page_versions WHERE page_id=$1', [id]), [], `${title}: a refused save leaves no history entry`);
   };
   const longPage = async (title: string) => {
     const id = randomUUID(), slug = `raced-${id}`;
