@@ -2,7 +2,8 @@ import { stripHtml } from '@/lib/strip-html';
 import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-copy';
 import { formatDueDate } from '@/lib/due-date';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
-import type { ApprovalTarget } from '@/lib/approval-action';
+import type { ApprovalReviewLevel, ApprovalTarget } from '@/lib/approval-action';
+import { isRawId } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
 
 export type AgentActionForPresentation = {
@@ -18,6 +19,8 @@ export type AgentActionForPresentation = {
   created_at?: string;
   /** Where it lands, as the server says. Absent from a server that does not say. */
   target?: ApprovalTarget | null;
+  /** What the card has looked up for this reader (lib/agent-task-review-labels.ts), by `kind:id`. Never from the proposal. */
+  names?: Record<string, string>;
 };
 
 export type ApprovalIconName =
@@ -211,15 +214,16 @@ export function failedApprovalSnapshot<T extends { id: string }>(action: T, resu
  * reason, done with its receipt, still running, or with an answer nobody could
  * read. One that somebody else had already decided is kept however it ended,
  * with the line that says so. Null when there is nothing to show: it still
- * waits, or was dismissed here.
+ * waits, or was dismissed here. `replaces`: something of it already stands on
+ * the screen ("Running…"), so a dismissal is said too.
  */
-export function settledApprovalSnapshot<T extends { id: string; action?: string; source?: string | null; params?: Record<string, unknown> }>(action: T, answer: unknown) {
+export function settledApprovalSnapshot<T extends { id: string; action?: string; source?: string | null; params?: Record<string, unknown> }>(action: T, answer: unknown, replaces = false) {
   const body = objectValue(answer);
   const note = typeof body?.decision_note === 'string' ? { decision_note: body.decision_note } : {};
   const failed = failedApprovalSnapshot(action, answer);
   if (failed) return { ...failed, ...note };
   if (!body || typeof body.status !== 'string' || body.status === 'pending') return null;
-  if (!['approved', 'executing', 'unknown'].includes(body.status) && !body.decision_note) return null;
+  if (!['approved', 'executing', 'unknown', 'expired', 'undone'].includes(body.status) && !replaces && !body.decision_note) return null;
   return {
     ...action,
     ...note,
@@ -654,16 +658,32 @@ const plural = (count: number, one: string) => `${count || 'some'} ${one}${count
  * nobody can name is left out of the line; the card says so on its own.
  */
 export function approvalRequest(action: AgentActionForPresentation, directory?: MessageDirectory): { headline: string; verb: string } {
-  const { params } = action;
   const who = action.proposer === 'user' ? cleanText(action.requested_by_name) || 'A workspace member' : getAgentActionProposerName(action);
   const [wants, verb] = requestWords(action, directory);
-  return { headline: `${who} wants to ${wants}`, verb: typeof params.__deft_bulk_retry_of_action_id === 'string' ? 'Try again' : verb };
+  return { headline: `${who} wants to ${wants}`, verb: retriesImport(action) ? 'Try again' : verb };
 }
 
-/** Both ends of a dependency, as it names them. */
-function bothTasks(params: Record<string, any>): [string, string] {
-  return [getStringParam(params, ['source_task_identifier', 'source_task_id']) || 'one task',
-    getStringParam(params, ['target_task_identifier', 'target_task_id']) || 'another task'];
+/** Deft's own key on its own import. In a connected tool's input the same name is a field like any other. */
+export const retriesImport = ({ action, params }: Pick<AgentActionForPresentation, 'action' | 'params'>): boolean =>
+  action === 'module_record_bulk_create' && typeof params.__deft_bulk_retry_of_action_id === 'string';
+
+/** Both ends of a dependency, as the proposal has them. */
+const bothEnds = (params: Record<string, any>): [string, string] =>
+  [getStringParam(params, ['source_task_identifier', 'source_task_id']), getStringParam(params, ['target_task_identifier', 'target_task_id'])];
+
+/** The task an action is on: its key, or the raw id. An id the server has settled on goes before words it was found by. */
+function taskActedOn(params: Record<string, any>): string {
+  const given = getTaskIdentity(params);
+  const settled = getStringParam(params, ['resolved_task_id']);
+  return !TASK_KEY.test(given) && isRawId(settled) ? settled : given;
+}
+
+const SAYS_THE_TASK = new Set(['task_update', 'update_task', 'task_transition', 'update_task_status', 'assign_task', 'comment_on_task', 'add_task_comment',
+  'set_due_date', 'set_priority', 'add_label', 'close_task', 'reopen_task']);
+
+/** The raw ids of the tasks that the first line of the card already speaks of, by name or as "a task". */
+export function taskIdsInHeadline({ action, params }: Pick<AgentActionForPresentation, 'action' | 'params'>): string[] {
+  return (SAYS_THE_TASK.has(action) ? [taskActedOn(params)] : action === 'add_dependency' || action === 'remove_dependency' ? bothEnds(params) : []).filter(isRawId);
 }
 
 /** A task update that changes nothing and adds a comment. */
@@ -679,8 +699,11 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
   const name = action.action;
   const place = cleanText(target?.name);
   const into = (preposition: string, fallback = '') => place ? ` ${preposition} ${place}` : fallback ? ` ${preposition} ${fallback}` : '';
-  const key = getTaskIdentity(params);
-  const task = TASK_KEY.test(key) ? key : 'a task';
+  // "BCN-11, Press embargo list," : the comma closes the title inside a sentence, and goes at the end of one (`ended`).
+  const called = (id: string) => { const known = isRawId(id) ? action.names?.[`tasks:${id}`] : ''; return known ? `${truncateApprovalText(known, 120)},` : ''; };
+  const ended = (words: string, ...tasks: string[]) => tasks.some((one) => one.endsWith(',') && words.endsWith(one)) ? words.slice(0, -1) : words;
+  const key = taskActedOn(params);
+  const task = TASK_KEY.test(key) ? key : called(key) || 'a task';
 
   if (action.connected_tool || name.startsWith('mcp__')) {
     const { tool, connection } = humanizeToolName(name);
@@ -703,24 +726,26 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     case 'create_task': case 'task_create':
       return [`create a task${into('in', getNestedStringParam(params, target === undefined ? ['project_name'] : []))}`, 'Create task'];
     case 'task_update': case 'update_task': case 'task_transition':
-      return commentsOnly(action) ? [`comment on ${task}${into('in')}`, 'Post comment'] : [`change ${task}`, 'Update task'];
+      return commentsOnly(action) ? [ended(`comment on ${task}${into('in')}`, task), 'Post comment'] : [ended(`change ${task}${into('in')}`, task), 'Update task'];
     case 'bulk_update_tasks': return [`change ${plural(Array.isArray(params.task_identifiers) ? params.task_identifiers.length : 0, 'task')}`, 'Update tasks'];
-    case 'update_task_status': return [`move ${task}`, 'Update task'];
-    case 'assign_task': return [params.assignee_name ? `assign ${task}` : `clear who has ${task}`, params.assignee_name ? 'Assign task' : 'Clear assignee'];
-    case 'comment_on_task': case 'add_task_comment': return [`comment on ${task}${into('in')}`, 'Post comment'];
+    case 'update_task_status': return [ended(`move ${task}`, task), 'Update task'];
+    case 'assign_task': return [ended(params.assignee_name ? `assign ${task}` : `clear who has ${task}`, task), params.assignee_name ? 'Assign task' : 'Clear assignee'];
+    case 'comment_on_task': case 'add_task_comment': return [ended(`comment on ${task}${into('in')}`, task), 'Post comment'];
     case 'set_due_date': return [params.due_date ? `set when ${task} is due` : `clear when ${task} is due`, params.due_date ? 'Set due date' : 'Clear due date'];
-    case 'set_priority': return [`set the priority of ${task}`, 'Set priority'];
-    case 'add_label': return [`label ${task}`, 'Add label'];
-    case 'close_task': return [`close ${task}`, 'Close task'];
-    case 'reopen_task': return [`reopen ${task}`, 'Reopen task'];
-    case 'add_dependency': {
-      const [one, other] = bothTasks(params);
+    case 'set_priority': return [ended(`set the priority of ${task}`, task), 'Set priority'];
+    case 'add_label': return [ended(`label ${task}`, task), 'Add label'];
+    case 'close_task': return [ended(`close ${task}`, task), 'Close task'];
+    case 'reopen_task': return [ended(`reopen ${task}`, task), 'Reopen task'];
+    case 'add_dependency': case 'remove_dependency': {
+      const [source, target] = bothEnds(params);
+      const one = isRawId(source) ? called(source) || 'one task' : source || 'one task';
+      const other = isRawId(target) ? called(target) || 'another task' : target || 'another task';
+      if (name === 'remove_dependency') return [ended(`unlink ${one} and ${other}`, other), 'Remove dependency'];
       // "blocks": the first has to be finished before the other.
       const words = params.type === 'blocks' ? `make ${other} wait for ${one}` : params.type === 'blocked_by' ? `make ${one} wait for ${other}`
         : params.type === 'duplicates' ? `mark ${one} as a duplicate of ${other}` : `link ${one} with ${other}`;
-      return [words, 'Add dependency'];
+      return [ended(words, one, other), 'Add dependency'];
     }
-    case 'remove_dependency': return [`unlink ${bothTasks(params).join(' and ')}`, 'Remove dependency'];
     case 'workspace_plan_import': return [`import a plan${into('into')}`, 'Import plan'];
     case 'wiki_create': case 'wiki_write': case 'add_knowledge': {
       const kind = params.capture_kind === 'decision_candidate' ? 'decision' : params.capture_kind === 'resource_candidate' ? 'resource' : '';
@@ -790,6 +815,28 @@ export function agentActionDone(action: AgentActionForPresentation & { result?: 
 
 const KNOWLEDGE_ACTIONS = new Set(['wiki_create', 'wiki_write', 'wiki_update', 'memory_update', 'add_knowledge']);
 
+/**
+ * Who a new page is for, as the server takes it (apps/api lib/mcp-tools/wiki-create.ts):
+ * `user` is a page of the agent itself, which the person who asked cannot open
+ * either, and a word the server does not know (`unknown`) is the whole workspace.
+ */
+export function newPageScope({ scope }: Record<string, unknown>): 'org' | 'space' | 'user' | 'unknown' {
+  if (scope === undefined || scope === null || scope === '') return 'org';
+  return scope === 'org' || scope === 'space' || scope === 'user' ? scope : 'unknown';
+}
+
+/** The one who keeps a page of its own, inside a sentence. */
+export function pageKeeper(action: AgentActionForPresentation): string {
+  if (action.proposer === 'user') return cleanText(action.requested_by_name) || 'the person who asked';
+  const name = getAgentActionProposerName(action);
+  return name === 'An agent' || name === 'Connected agent' ? 'the agent' : name;
+}
+
+/** How far the server lets this go without asking again. A page that will be open to more people than its proposal says always asks. */
+export function approvalLevel(action: AgentActionForPresentation & { review_level?: ApprovalReviewLevel }): ApprovalReviewLevel {
+  return action.action === 'wiki_create' && newPageScope(action.params) === 'unknown' ? 'confirm' : action.review_level ?? 'confirm';
+}
+
 /** Who will see it once it is there, as far as the place says. */
 export function approvalAudience(action: AgentActionForPresentation): string {
   const { target } = action;
@@ -803,9 +850,9 @@ export function approvalAudience(action: AgentActionForPresentation): string {
   }
   if (!target || !cleanText(target.name)) return '';
   if (KNOWLEDGE_ACTIONS.has(action.action)) {
-    const scope = cleanText(action.params.scope);
-    if (scope === 'user' || scope === 'private') return `only ${cleanText(action.requested_by_name) || 'the person who asked'} will see it`;
-    if (scope === 'space' || target.kind === 'space') return 'the people in the chat will see it';
+    const scope = action.action === 'wiki_create' ? newPageScope(action.params) : null;
+    if (scope === 'user') return `only ${pageKeeper(action)} will see it`;
+    if (scope === 'space' || (scope !== 'unknown' && target.kind === 'space')) return 'the people in the chat will see it';
     return 'everyone in the workspace will see it';
   }
   if (target.kind === 'space' || target.kind === 'thread') return target.direct ? 'everyone in the conversation will see it' : 'everyone in the channel will see it';

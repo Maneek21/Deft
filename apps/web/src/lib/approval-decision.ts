@@ -109,9 +109,9 @@ export const keptActions = (): readonly KeptAction[] => {
 };
 
 /** Keeps the action as this answer leaves it, for the person who pressed: nothing for anyone else, or for nobody. */
-function keep(scope: string | null, group: string, action: AgentAction, answer: ApprovalAnswer): void {
+function keep(scope: string | null, group: string, action: AgentAction, answer: ApprovalAnswer, replaces = false): void {
   if (scope === null || scope !== getActiveSessionCacheScope()) return;
-  const settled = settledApprovalSnapshot(action, answer);
+  const settled = settledApprovalSnapshot(action, answer, replaces);
   if (!settled) return;
   kept = { scope, entries: [...keptActions().filter((entry) => entry.action.id !== action.id), { group, action: settled }].slice(-KEPT) };
   changed();
@@ -122,7 +122,8 @@ function keep(scope: string | null, group: string, action: AgentAction, answer: 
 function isOpen(action: AgentAction): boolean {
   if (action.status === 'executing' || action.status === 'unknown') return true;
   if (action.status !== 'approved' || !isAppRun(action)) return false;
-  return ['pending', 'running', 'waiting_external'].includes(getAppRunReference(action.params ?? {}, action.result)?.runState ?? '');
+  // Approving only lets the run go: it stays 'pending_approval' until a worker takes it.
+  return ['pending_approval', 'pending', 'running', 'waiting_external'].includes(getAppRunReference(action.params ?? {}, action.result)?.runState ?? '');
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -147,12 +148,23 @@ function settleWith(scope: string | null, id: string, now: ActionNow | 'gone' | 
     return;
   }
   const note = entry.action.decision_note;
-  keep(scope, entry.group, entry.action, { ...answerOf(now), ...(note ? { decision_note: note } : {}) });
+  keep(scope, entry.group, entry.action, { ...answerOf(now), ...(note ? { decision_note: note } : {}) }, true);
 }
 
 async function settle(id: string): Promise<void> {
   const scope = getActiveSessionCacheScope();
   settleWith(scope, id, await readActionNow(id));
+}
+
+/**
+ * A suggested edit of which some changes were accepted on its card. That goes
+ * through the document and not through `decideApproval`, and stays in `group`
+ * like any other decision; its receipt is read from the action. `scope` is who
+ * was signed in when it was pressed.
+ */
+export function keepAcceptedInPart(scope: string | null, group: string, action: AgentAction): void {
+  keep(scope, group, action, { status: 'approved', result: { status: 'partially_accepted' } });
+  if (keptActions().some((entry) => entry.action.id === action.id)) void settle(action.id);
 }
 
 /** "Check again", for an action whose answer could not be read. */
@@ -190,7 +202,7 @@ export async function decideApproval(group: string, action: AgentAction, decisio
   /** Decided, and as far as anyone can tell by this press: then there is nothing to add. */
   const cameThrough = (now: ActionNow): ApprovalAnswer => ({
     ...answerOf(now),
-    ...(now.approval_status === (decision === 'approve' ? 'approved' : 'rejected') && now.decided_by_viewer !== false ? {} : { decision_note: noteOf(now) }),
+    ...(now.approval_status === (decision === 'approve' ? 'approved' : 'rejected') && now.decided_by_viewer !== false ? {} : noted(now)),
   });
   const finish = (answer: ApprovalAnswer): ApprovalAnswer => { keep(scope, group, action, answer); return answer; };
 
@@ -198,7 +210,7 @@ export async function decideApproval(group: string, action: AgentAction, decisio
     const broke = response.status >= 500;
     const now = broke || NO_LONGER_WAITING.includes(body.code) || response.status === 404 ? await reread() : null;
     if (now === null || now === 'gone' || now.approval_status === 'pending') throw new Error(body.error);
-    return finish(broke ? cameThrough(now) : { ...answerOf(now), decision_note: noteOf(now) });
+    return finish(broke ? cameThrough(now) : { ...answerOf(now), ...noted(now) });
   }
 
   const readable = response?.ok === true && body !== null
@@ -221,10 +233,18 @@ export async function decideApproval(group: string, action: AgentAction, decisio
     const now = await reread();
     return finish(now === null || now === 'gone' || now.approval_status === 'pending'
       ? { status: 'unknown', decision_note: DECIDED }
-      : { ...answerOf(now), decision_note: noteOf(now) });
+      : { ...answerOf(now), ...noted(now) });
+  }
+  // Two answers read the same whoever was first: an approval that failed, and a dismissal that says only `rejected`
+  // where this press says `success` (routes/agent.ts). The action says whose it was; what was answered stands.
+  if (status === 'failed' || (decision === 'reject' && typeof body.success !== 'boolean')) {
+    const now = await readActionNow(action.id);
+    samePerson();
+    if (now && now !== 'gone' && now.decided_by_viewer === false && now.approval_status !== 'pending') return finish({ ...body, status: String(status), ...noted(now) });
   }
   return finish({ ...body, status: String(status) });
 }
 
-const noteOf = (now: ActionNow): string =>
-  now.decided_by_viewer === true ? OWN_DECISION : now.decided_by_viewer === false ? OTHERS_DECISION : DECIDED;
+/** Who decided it, when that was not this press. Nobody decided one that expired. */
+const noted = (now: ActionNow): { decision_note?: string } => now.approval_status === 'expired' ? {}
+  : { decision_note: now.decided_by_viewer === true ? OWN_DECISION : now.decided_by_viewer === false ? OTHERS_DECISION : DECIDED };

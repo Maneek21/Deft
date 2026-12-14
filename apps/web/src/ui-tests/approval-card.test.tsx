@@ -6,6 +6,7 @@ import test from 'node:test';
 import type { ContextType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
+import { approvalLevel } from '@/lib/agent-action-presentation';
 import { AuthContext } from '@/lib/auth-context';
 import { ChatContext } from '@/lib/chat-context';
 
@@ -17,9 +18,9 @@ const post = (extra: Partial<AgentAction> = {}): AgentAction => ({
   target: { kind: 'space', id: 'room-9', name: 'beacon-2-launch' }, ...extra,
 });
 
-function markup(action: AgentAction, variant: 'compact' | 'review') {
+function markup(action: AgentAction, variant: 'compact' | 'review', me?: string) {
   return renderToStaticMarkup(
-    <AuthContext.Provider value={{} as ContextType<typeof AuthContext>}>
+    <AuthContext.Provider value={(me ? { user: { id: 'me', name: me } } : {}) as unknown as ContextType<typeof AuthContext>}>
       <ChatContext.Provider value={{ spaces: [], orgMembers: [] } as unknown as ContextType<typeof ChatContext>}>
         <AgentActionCard action={action} variant={variant} onApprove={() => undefined} onReject={() => undefined} />
       </ChatContext.Provider>
@@ -101,6 +102,17 @@ test('a server that does not say how far to trust an action gets the box that as
   assert.deepEqual(buttons(markup(older as AgentAction, 'compact')).slice(0, 2), ['Review', 'Dismiss']);
 });
 
+test('an old or thin action still gets a card with its verb', () => {
+  // As scripts/seed-product-browser-smoke.ts writes it: a source nobody knows, no message, no plan.
+  const thin = post({ source: 'product_browser_smoke', proposer: 'unknown', employee_name: null, target: { kind: 'space', id: 'room-9', name: 'general' } });
+  assert.match(read(markup(thin, 'review')), /^An agent wants to post in #general .*The gate opens at ten\./);
+  const bare = { id: 'a1', action: 'post_message', approval_status: 'pending', status: 'pending' } as AgentAction;
+  for (const action of [thin, { ...bare, params: { content: 'The gate opens at ten.' } }, { ...bare, params: {} }, { ...bare, params: {}, target: null, created_at: undefined }] as AgentAction[]) {
+    assert.deepEqual(buttons(markup(action, 'review')), ['Post message', 'Dismiss', 'Details']);
+    assert.ok(buttons(markup(action, 'compact')).includes('Dismiss'));
+  }
+});
+
 test('a reply says how its thread begins; a thread nobody can name is said, and asks once more', () => {
   const thread = (extra: object) => post({ action: 'send_message', target: { kind: 'thread', id: 'm1', name: 'beacon-2-launch', room_name: 'beacon-2-launch', ...extra } });
   const known = read(markup(thread({ starts_with: 'Who brings the list?' }), 'compact'));
@@ -120,10 +132,25 @@ test('who will read it: a comment those who can open the task, Knowledge by its 
     assert.match(line, /people with access to this task will see it/);
   }
   const knowledge = { action: 'wiki_create', target: { kind: 'place', id: 'knowledge', name: 'Knowledge' } } as const;
-  for (const [scope, words] of [[undefined, /everyone in the workspace will see it/], ['org', /everyone in the workspace will see it.*Team-wide/], ['user', /only Ines will see it.*Personal/], ['private', /only Ines will see it.*Private/]] as const) {
-    assert.match(said({ ...knowledge, params: { title: 'Gate times', content: 'Ten.', scope } }), words, String(scope));
+  // A page with scope `user` is the agent's own: the person who asked cannot open it either. A word the server does
+  // not know is the whole workspace there, so the card says that, never "Private", and asks once more.
+  for (const [scope, words, level] of [[undefined, /everyone in the workspace will see it/, 'card'], ['org', /everyone in the workspace will see it.*Team-wide/, 'card'],
+    ['user', /only Defty will see it.*Only Defty/, 'card'], ['private', /everyone in the workspace will see it.*Everyone in the workspace/, 'confirm'], ['Org', /everyone in the workspace will see it.*Everyone in the workspace/, 'confirm']] as const) {
+    const params = { title: 'Gate times', content: 'Ten.', scope };
+    assert.match(said({ ...knowledge, params }), words, String(scope));
+    assert.doesNotMatch(said({ ...knowledge, params }), /Private|Personal|Ines will/, String(scope));
+    assert.equal(approvalLevel(post({ ...knowledge, params })), level, String(scope));
   }
+  assert.match(said({ ...knowledge, proposer: 'employee', employee_name: 'Forge', params: { title: 'Gate times', scope: 'user' } }), /only Forge will see it/);
   assert.match(said({ ...knowledge, target: { kind: 'space', id: 'r', name: 'beacon' }, params: { title: 'Gate times', scope: 'space' } }), /the people in the chat will see it/);
+});
+
+test('an update that changes a task and comments on it names its project', () => {
+  const at = { target: { kind: 'project', id: 'p', name: 'Beacon' } } as const;
+  for (const action of ['task_update', 'update_task']) {
+    assert.match(read(markup(post({ ...at, action, params: { task_identifier: 'BCN-4', patch: { status: 'done', comment: 'Shipped' } } }), 'review')), /^Defty wants to change BCN-4 in Beacon/, action);
+  }
+  assert.match(read(markup(post({ action: 'task_update', target: null, params: { task_identifier: 'BCN-4', patch: { status: 'done' } } }), 'review')), /^Defty wants to change BCN-4 (?!in)/);
 });
 
 test('a comment only the person who asked may read has no approve button, and says why', () => {
@@ -132,6 +159,22 @@ test('a comment only the person who asked may read has no approve button, and sa
     assert.match(read(html), /Only the person who asked can review this\./, variant);
     assert.ok(!buttons(html).some((name) => /Post|Review|Show all/.test(name)), variant);
   }
+});
+
+test('the person who asked and lost the document reads that it can no longer be opened', () => {
+  const comment = (extra: Partial<AgentAction>) => post({ action: 'comment_on_document', content_withheld: true, params: { document_id: 'd', comment_id: 'c' }, target: { kind: 'place', id: 'd', name: null }, viewer_can_approve: true, viewer_can_reject: true, ...extra });
+  for (const variant of VARIANTS) {
+    const own = markup(comment({ requested_by_name: 'Nadia' }), variant, 'Nadia');
+    assert.match(read(own), /This document can no longer be opened\./, variant);
+    assert.doesNotMatch(read(own), /Only Nadia can read/, variant);
+    assert.deepEqual(buttons(own), ['Dismiss', 'Details'], variant);
+    assert.match(read(markup(comment({ requested_by_name: 'Ines' }), variant, 'Nadia')), /Only Ines can read this draft\./, variant);
+  }
+});
+
+test('one that expired says that nobody decided it', () => {
+  const html = read(markup(post({ approval_status: 'expired', status: 'expired' }), 'compact'));
+  assert.match(html, /This expired before anyone decided\. Check the source before recreating it\./);
 });
 
 test('a suggested edit taken in part says so also after a reload', () => {

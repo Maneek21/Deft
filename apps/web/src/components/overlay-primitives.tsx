@@ -44,7 +44,7 @@ function reachedByTab(el: HTMLElement): boolean {
 }
 
 /** What opened each open overlay, by its [data-overlay] element. */
-const openedBy = new WeakMap<Element, () => HTMLElement | null>();
+export const openedBy = new WeakMap<Element, () => HTMLElement | null>();
 
 /** The button of a menu that closes in this same step, its focused item already gone: one click closed it and opened a dialog. */
 let closingAnchor: HTMLElement | null = null;
@@ -131,7 +131,7 @@ export type OverlayLayerConfig = {
 };
 export type OverlayLayer = { config: OverlayLayerConfig; parent?: OverlayLayer | null };
 
-const OverlayParentContext = createContext<OverlayLayer | null>(null);
+export const OverlayParentContext = createContext<OverlayLayer | null>(null);
 
 /** Whether `ancestor` is `layer`'s parent, or its parent's parent, and so on. */
 function descendsFrom(layer: OverlayLayer, ancestor: OverlayLayer): boolean {

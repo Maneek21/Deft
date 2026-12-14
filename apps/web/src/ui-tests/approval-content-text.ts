@@ -5,8 +5,10 @@ import { approvalContent, type ReviewBlock } from '../lib/approval-content';
 
 export function blocksText(blocks: ReviewBlock[]): string {
   return blocks.map((block) => {
-    if (block.kind === 'text') return block.label ? `${block.label}:\n${block.text}` : block.text;
-    if (block.kind === 'field') return `${block.label}: ${block.before === undefined ? '' : `${block.before} -> `}${block.value}`;
+    // A connected tool's field has its own name, and words beside it where they help.
+    const name = block.kind === 'rows' ? block.label : [block.code, block.label].filter(Boolean).join(' ');
+    if (block.kind === 'text') return name ? `${name}:\n${block.text}` : block.text;
+    if (block.kind === 'field') return `${name}: ${block.before === undefined ? '' : `${block.before} -> `}${block.value}`;
     return [`${block.label}:`, ...block.rows.map((row, index) =>
       `${index + 1}. ${[row.title, ...row.cells.map((cell) => `${cell.label}: ${cell.value}`)].filter(Boolean).join(', ')}`)].join('\n');
   }).join('\n\n');

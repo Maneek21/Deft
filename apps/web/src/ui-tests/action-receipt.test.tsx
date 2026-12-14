@@ -125,6 +125,9 @@ test('an approval that finished, still runs or could not be read is kept; one th
   for (const answer of [{ status: 'pending', retryable: true, error: 'x' }, { status: 'rejected' }, null, undefined]) {
     assert.equal(settledApprovalSnapshot(action, answer), null, JSON.stringify(answer));
   }
+  // In the place of one that still ran, however it ended is said; one that expired or was undone always is.
+  assert.equal(settledApprovalSnapshot(action, { status: 'rejected' }, true)?.status, 'rejected');
+  for (const status of ['expired', 'undone']) assert.equal(settledApprovalSnapshot(action, { status })?.status, status);
   const run = { ...action, action: 'app_run_invoke', params: { run_id: 'r1' } };
   for (const run_state of ['running', 'succeeded']) {
     assert.deepEqual(settledApprovalSnapshot(run, { status: 'approved', result: { run_id: 'r1', run_state } })?.result, { run_id: 'r1', run_state });

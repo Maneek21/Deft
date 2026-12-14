@@ -1009,6 +1009,14 @@ textarea.deft-input { padding-block: 7px; }
   .deft-page-panel { border-radius: var(--radius-2xl) / calc(var(--radius-2xl) + 0.2px); }
 }
 
+/* ── The side menu on a short screen ─────────────────────────────
+   A phone held sideways: the logo, search and the person's row leave no room for two lists that scroll apart, so they
+   scroll as one. The folded menu scrolls whole. Unlayered, to win over the lists' own sizes. */
+@media (max-height: 600px) {
+  .deft-menu-lists { overflow-y: auto; }
+  .deft-menu-lists > * { flex: none; max-height: none; overflow: visible; }
+}
+
 /* ── The chosen row of a floating list ───────────────────────────
    The slash menu, the document link list, the Share picker: the row Enter takes. Its tint alone is faint on a card, so
    the text is heavier too and a bar runs down its leading edge. */

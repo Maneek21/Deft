@@ -1,0 +1,452 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test, { before } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { bellItems, frameScript, ORIGIN, PEOPLE, SERVER, SPACES } from '../../test/mounted/frame-harness';
+
+// What the frame (170) does, in the real app layout, in a page without a browser: the Do Not Disturb sign and the
+// menu say what is saved, also when a save fails or another tab made it, and the bell's list keeps the keyboard, lies
+// under the windows its cards open, and makes room for search. What it looks like is in frame-layout-mounted.test.ts.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const { Window } = createRequire(path.join(web, '../../packages/doc-schema/package.json'))('happy-dom');
+
+let code = '';
+before(async () => { code = await frameScript(); });
+
+type Data = { width?: number; items?: unknown[]; unseen?: number; spaces?: unknown[]; unread?: Array<{ space_id: string; unread: number }>; folded?: boolean; agents?: unknown[]; user?: Record<string, unknown>; fail?: Record<string, number | 'network-error'> };
+async function open(t: any, { user = {}, folded = false, width = 1280, ...data }: Data = {}) {
+  const window = new Window({ url: `${ORIGIN}/chat?space=space-a`, width, height: 800, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
+  t.after(() => window.happyDOM.close());
+  const document = window.document;
+  document.body.innerHTML = '<div id="root"></div>';
+  window.console.timeStamp = () => {};
+  // No layout here: what is in the page counts as shown.
+  window.Element.prototype.getClientRects = function (this: any) { return this.isConnected ? [{}] : []; };
+  window.HTMLElement.prototype.getClientRects = window.Element.prototype.getClientRects;
+  window.__deftTestUser = { timezone: 'Europe/Paris', ...user };
+  window.localStorage.setItem('deft-sidebar-collapsed', String(folded));
+  window.__deftTestData = { spaces: SPACES, people: PEOPLE, ...data };
+  window.eval(`window.__deftApiOverride = ${SERVER}`);
+  window.eval(code);
+  const until = async (what: string, check: () => unknown) => {
+    for (const start = Date.now(); !check();) {
+      assert.ok(Date.now() - start < 8000, what);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  const named = (name: string, scope: any = document) => [...scope.querySelectorAll('button, a')].find((el: any) => (el.getAttribute('aria-label') ?? el.textContent).trim() === name) as any;
+  const press = (key: string, more = {}) => {
+    const event = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more });
+    (document.activeElement ?? document.body).dispatchEvent(event);
+    return event;
+  };
+  const click = (el: any) => {
+    assert.ok(el, 'there is something to press');
+    el.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true }));
+    el.focus();
+    el.click();
+  };
+  const aside = () => document.querySelector('aside');
+  const moons = () => aside().querySelectorAll('[data-dnd-sign]').length;
+  const menuItem = (name: string) => [...document.querySelectorAll('[role="menuitem"]')].find((el: any) => el.textContent.trim() === name) as any;
+  const userMenu = async () => { click(named('More options')); await until('the menu', () => menuItem('Log out')); };
+  const list = () => document.querySelector('[role="dialog"][aria-label="Needs your attention"]');
+  const bell = () => [...document.querySelectorAll('aside button')].find((el: any) => /^Notifications/.test(el.getAttribute('aria-label') ?? '')) as any;
+  const openBell = async () => { bell().focus(); bell().click(); await until('the list', () => list()?.querySelector('a[href^="/tasks"], [data-approval]')); };
+  await until('the frame', () => aside() && bell());
+  if (!folded) await until('the spaces', () => aside().textContent.includes('general'));
+  return { window, document, until, named, press, click, aside, moons, menuItem, userMenu, list, bell, openBell, data: window.__deftTestData, active: () => document.activeElement as any };
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+test('Do Not Disturb shows one moon and the words once, and Clear in the menu ends it everywhere', async (t) => {
+  const app = await open(t);
+  assert.equal(app.moons(), 0);
+  await app.userMenu();
+  app.click(app.menuItem('Do Not Disturb'));
+  await app.until('the words', () => app.aside().textContent.includes('Do Not Disturb'));
+  await settle();
+  assert.equal(app.moons(), 1);
+  assert.equal(app.aside().textContent.split('Do Not Disturb').length - 1, 1, 'the words once');
+  assert.ok(!app.aside().textContent.includes('🌙'), 'and no second moon');
+  assert.equal(app.document.querySelectorAll('main [data-dnd-sign]').length, 1, "the phone's bar has it too");
+
+  await app.userMenu();
+  assert.ok(app.menuItem('Disable Do Not Disturb'));
+  app.click(app.named('Clear'));
+  await app.until('the sign goes', () => app.moons() === 0);
+  await settle();
+  assert.ok(app.aside().textContent.includes('Online'));
+  assert.equal(app.document.querySelectorAll('[data-dnd-sign]').length, 0);
+  await app.userMenu();
+  assert.ok(app.menuItem('Do Not Disturb'), 'the menu offers to turn it on again');
+});
+
+test('a status set in another tab, or with a command in a chat, shows here at once', async (t) => {
+  const app = await open(t);
+  const said = (status_emoji: string | null, status_text: string | null, user_id = 'u-priya') => app.window.__deftDeliver('user:status_changed', { user_id, status_emoji, status_text });
+  said('🌙', 'Do Not Disturb', 'u-1');
+  await settle();
+  assert.equal(app.moons(), 0, "somebody else's is not mine");
+  said('🌙', 'Do Not Disturb');
+  await app.until('the sign', () => app.moons() === 1);
+  said('🍕', 'Lunch');
+  await app.until('the sign goes', () => app.moons() === 0);
+  assert.ok(app.aside().textContent.includes('🍕'), "a person's own emoji stays beside the name");
+  said(null, null);
+  await app.until('it goes too', () => !app.aside().textContent.includes('🍕'));
+});
+
+test('turning a phone keeps the window that was opened from its menu, with what was typed, also where the menu is folded', async (t) => {
+  const app = await open(t, { width: 390, folded: true });
+  app.click(app.named('Open navigation'));
+  await app.until('the menu', () => app.document.querySelector('aside[aria-modal="true"]'));
+  app.click(app.named('Priya ShahOnline'));
+  const text = () => app.document.querySelector('[role="dialog"] input[aria-label="Status"]') as any;
+  await app.until('the window', text);
+  const field = text();
+  Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(field, 'At the dentist');
+  field.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  app.window.happyDOM.setViewport({ width: 844, height: 390 });
+  await app.until('the menu folds', () => app.named('Expand sidebar'));
+  await settle();
+  assert.ok(text() === field && field.value === 'At the dentist', 'the same window, with the text');
+  app.click(app.named('Close', field.closest('[role="dialog"]')));
+  await app.until('its corner closes it', () => !text());
+});
+
+for (const from of ['the menu', 'search'] as const) test(`a late answer to ${from} never undoes a newer status`, async (t) => {
+  const app = await open(t);
+  const said = (on: boolean) => app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: on ? '🌙' : null, status_text: on ? 'Do Not Disturb' : null });
+  const type = (text: string) => {
+    const field = app.document.querySelector('input[placeholder="Search anything..."]') as any;
+    Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(field, text);
+    field.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  };
+  /** Turns it on, with the server's answer held back until `answer` is called. */
+  const turnOn = async () => {
+    let answer = () => {};
+    app.data.hold = { '/api/users/dnd': new Promise<void>((resolve) => { answer = resolve; }) };
+    if (from === 'the menu') {
+      await app.userMenu();
+      app.click(app.menuItem('Do Not Disturb'));
+    } else {
+      app.press('k', { ctrlKey: true });
+      await app.until('search', () => app.document.querySelector('input[placeholder="Search anything..."]'));
+      type('/toggle do');
+      await app.until('the command', () => app.named('Toggle Do Not Disturb'));
+      app.click(app.named('Toggle Do Not Disturb'));
+    }
+    await app.until('it is asked', () => !app.data.hold['/api/users/dnd']);
+    return answer;
+  };
+
+  let answer = await turnOn();
+  said(true);
+  said(false); // cleared in another tab
+  await settle();
+  answer();
+  await settle();
+  assert.equal(app.moons(), 0, 'on, cleared elsewhere, then the answer: it stays cleared');
+
+  answer = await turnOn();
+  answer();
+  await app.until('the answer alone is enough', () => app.moons() === 1);
+  said(true);
+  await settle();
+  assert.equal(app.moons(), 1);
+  said(false);
+  await app.until('the answer, then cleared elsewhere', () => app.moons() === 0);
+
+  answer = await turnOn();
+  said(false); // an older change of another tab comes in first
+  answer();
+  said(true);
+  await app.until('its own event brings it', () => app.moons() === 1);
+});
+
+test('a phone turned sideways with the menu open closes it, and the bell works as on a laptop', async (t) => {
+  const app = await open(t, { width: 390, items: bellItems(3), unseen: 3 });
+  const drawer = () => app.document.querySelector('aside[aria-modal="true"]');
+  app.click(app.named('Open navigation'));
+  await app.until('the menu', drawer);
+  app.window.happyDOM.setViewport({ width: 700, height: 360 });
+  await settle();
+  assert.ok(drawer(), 'still a phone: it stays');
+  app.window.happyDOM.setViewport({ width: 844, height: 390 });
+  await app.until('it closes', () => !drawer());
+  await app.openBell();
+  app.press('Tab', { shiftKey: true });
+  assert.ok(app.list().contains(app.active()) && app.active() !== app.list(), 'Tab goes round in the list');
+  app.press('Escape');
+  await app.until('Escape closes it', () => !app.list());
+  await app.openBell();
+  app.document.body.dispatchEvent(new app.window.PointerEvent('pointerdown', { bubbles: true }));
+  await app.until('and so does a press on the page', () => !app.list());
+});
+
+for (const from of ['the menu', 'the status window'] as const) test(`an answer to ${from} that comes after signing out brings nobody back`, async (t) => {
+  const app = await open(t);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  app.data.hold = { '/api/users/dnd': held, '/api/users/status': held };
+  if (from === 'the menu') {
+    await app.userMenu();
+    app.click(app.menuItem('Do Not Disturb'));
+    await app.until('it is asked', () => !app.data.hold['/api/users/dnd']);
+  } else {
+    app.click(app.named('Priya ShahOnline'));
+    await app.until('the window', () => app.named('🤒 Out sick'));
+    app.click(app.named('🤒 Out sick'));
+    await app.until('the preset fills it', () => (app.document.querySelector('[role="dialog"] input[aria-label="Status"]') as any).value === 'Out sick');
+    app.click(app.named('Save'));
+    await app.until('it is asked', () => !app.data.hold['/api/users/status']);
+  }
+  app.window.__deftSignOut();
+  await app.until('the page goes', () => !app.document.querySelector('aside'));
+  answer();
+  await settle();
+  assert.equal(app.document.querySelector('aside'), null, 'nobody is signed in');
+  assert.ok(!app.document.body.textContent.includes('Priya Shah'));
+});
+
+test('a slow save of a status window that was closed leaves the one opened since alone, and its status shows', async (t) => {
+  const app = await open(t);
+  let answer = () => {};
+  app.data.hold = { '/api/users/status': new Promise<void>((resolve) => { answer = resolve; }) };
+  const field = () => app.document.querySelector('[role="dialog"] input[aria-label="Status"]') as any;
+  const openWindow = async () => { app.click(app.named('Priya ShahOnline')); await app.until('the window', field); };
+  await openWindow();
+  app.click(app.named('🤒 Out sick'));
+  await app.until('the preset fills it', () => field().value === 'Out sick');
+  app.click(app.named('Save'));
+  await app.until('it is asked', () => !app.data.hold['/api/users/status']);
+  app.click(app.named('Close', field().closest('[role="dialog"]')));
+  await app.until('it closes', () => !field());
+
+  await openWindow();
+  const second = field();
+  assert.equal(second.value, '');
+  Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(second, 'At the dentist');
+  second.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  answer();
+  await app.until('the saved status shows', () => app.aside().textContent.includes('🤒'));
+  await settle();
+  assert.ok(field() === second && second.value === 'At the dentist', 'the new window stays, with its text');
+});
+
+test('while Do Not Disturb is being switched off, no moon stands beside Online', async (t) => {
+  const app = await open(t, { user: { status_emoji: '🌙', status_text: 'Do Not Disturb' } });
+  assert.equal(app.moons(), 1);
+  let answer = () => {};
+  app.data.hold = { '/api/users/dnd': new Promise<void>((resolve) => { answer = resolve; }) };
+  await app.userMenu();
+  app.click(app.menuItem('Disable Do Not Disturb'));
+  await app.until('it shows at once', () => app.aside().textContent.includes('Online'));
+  assert.equal(app.moons(), 0);
+  assert.ok(!app.aside().textContent.includes('🌙'));
+  answer();
+  await settle();
+  assert.ok(app.aside().textContent.includes('Online') && !app.aside().textContent.includes('🌙'));
+});
+
+for (const [what, answer] of [['refuses', 500], ['cannot be reached', 'network-error']] as const) test(`when the server ${what}, Do Not Disturb goes back and says so`, async (t) => {
+  const app = await open(t, { fail: { '/api/users/dnd': answer, '/api/users/status': answer } });
+  await app.userMenu();
+  app.click(app.menuItem('Do Not Disturb'));
+  await app.until('it says so', () => app.document.body.textContent.includes('Do Not Disturb could not be turned on. Try again.'));
+  await settle();
+  assert.equal(app.moons(), 0);
+  assert.equal(app.menuItem('Log out'), undefined, 'the menu has closed');
+
+  app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: '🌙', status_text: 'Do Not Disturb' });
+  await app.until('on from another tab', () => app.moons() === 1);
+  await app.userMenu();
+  app.click(app.menuItem('Disable Do Not Disturb'));
+  await app.until('it says so', () => app.document.body.textContent.includes('Do Not Disturb could not be turned off. Try again.'));
+  await settle();
+  assert.equal(app.moons(), 1, 'still on');
+  await app.userMenu();
+  app.click(app.named('Clear'));
+  await app.until('it says so', () => app.document.body.textContent.includes('Your status could not be cleared. Try again.'));
+  assert.equal(app.moons(), 1, 'still on');
+});
+
+test('Set your status is a window with named fields; it stays with what was typed when a save fails, and then shows the status', async (t) => {
+  const app = await open(t, { fail: { '/api/users/status': 500 } });
+  app.click(app.named('Priya ShahOnline'));
+  const dialog = () => app.document.querySelector('[role="dialog"][aria-modal="true"]');
+  await app.until('the window', dialog);
+  assert.ok(dialog().textContent.includes('Set your status'));
+  const [emoji, text] = ['Status emoji', 'Status'].map((name) => dialog().querySelector(`input[aria-label="${name}"]`));
+  await app.until('the keyboard is in the text', () => app.active() === text);
+  app.click([...dialog().querySelectorAll('button')].find((el: any) => el.textContent.includes('Out sick')));
+  await app.until('the preset fills both', () => text.value === 'Out sick' && emoji.value === '🤒');
+  app.click(app.named('Save', dialog()));
+  await app.until('it says so', () => dialog()?.querySelector('[role="alert"]')?.textContent === 'Your status could not be saved. Try again.');
+  assert.equal(text.value, 'Out sick');
+  assert.ok(!app.aside().textContent.includes('🤒'));
+  app.data.fail = {};
+  app.click(app.named('Save', dialog()));
+  await app.until('it closes', () => !dialog());
+  assert.ok(app.aside().textContent.includes('🤒'), 'the emoji is beside the name, without a reload');
+  assert.deepEqual({ ...app.window.__deftLastPatch }, { emoji: '🤒', text: 'Out sick', expires_at: null });
+});
+
+test('in the bell, the keyboard moves on when its control is switched off or goes away, and Tab and Escape keep working', async (t) => {
+  const app = await open(t, { items: bellItems(6), unseen: 6 });
+  await app.openBell();
+  const stays = (what: string) => assert.ok(app.list()?.contains(app.active()), what);
+  const seen = app.named('Mark seen', app.list());
+  seen.focus(); seen.click();
+  await app.until('all is seen', () => seen.disabled);
+  await settle();
+  stays('after Mark seen');
+  assert.ok(app.active() !== seen, 'not on a control that is off');
+  assert.ok(app.active().matches('a[href]'), 'on the next thing in the list');
+
+  const firstRow = () => [...app.list().querySelectorAll('a[href^="/tasks"]')][0] as any;
+  const clear = () => [...firstRow().querySelectorAll('button')].find((el: any) => el.textContent.trim() === 'Clear') as any;
+  const before = firstRow();
+  clear().focus(); clear().click();
+  await app.until('the row goes', () => !before.isConnected);
+  await settle();
+  stays('after Clear');
+  // What follows that row is an approval: one more Enter must not approve it.
+  assert.ok(app.active() === app.list(), `on the list itself: ${app.active().outerHTML.slice(0, 80)}`);
+
+  // Lost for any other reason, Tab finds the way back in.
+  app.active().blur();
+  app.press('Tab', { shiftKey: true });
+  stays('Tab comes back into the list');
+  app.active().blur();
+  app.press('Escape');
+  await app.until('Escape closes it', () => !app.list());
+  assert.ok(app.active() === app.bell(), 'back on the bell');
+});
+
+test('a window opened from a card in the bell is usable: presses and Escape are its own, and the list is there when it closes', async (t) => {
+  const app = await open(t, { items: bellItems(3), unseen: 3 });
+  await app.openBell();
+  const dialog = () => app.document.querySelector('[role="dialog"][aria-modal="true"]');
+  const receipts = () => app.named('Inspect pending App Run', app.list());
+  app.click(receipts());
+  await app.until('the window', dialog);
+  await app.until('the keyboard is in it', () => dialog().contains(app.active()));
+  app.click(dialog().querySelector('h2'));
+  await settle();
+  assert.ok(app.list() && dialog(), 'a press in the window closes neither');
+  app.press('Escape');
+  await app.until('Escape closes the window', () => !dialog());
+  await settle();
+  assert.ok(app.list(), 'and not the list');
+  assert.ok(app.list().contains(app.active()), 'the keyboard is back in it');
+
+  // The dimmed page behind a window belongs to the window.
+  app.click(receipts());
+  await app.until('the window', dialog);
+  app.click(dialog().parentElement.querySelector('.deft-scrim'));
+  await app.until('it closes', () => !dialog());
+  assert.ok(app.list());
+
+  const layer = (el: any) => Number(/(?:^|\s)z-\[(\d+)\]/.exec(el.className)?.[1]);
+  app.click(receipts());
+  await app.until('the window', dialog);
+  assert.ok(layer(app.list()) < layer(dialog().parentElement), `the list (${layer(app.list())}) lies under the window (${layer(dialog().parentElement)})`);
+  app.press('Escape');
+  await app.until('it closes', () => !dialog());
+  app.document.body.dispatchEvent(new app.window.PointerEvent('pointerdown', { bubbles: true }));
+  await app.until('a press on the page closes the list', () => !app.list());
+});
+
+test('a window that is on the page but hidden (the phone sheet of an open call, on a laptop) does not hold the list open', async (t) => {
+  const app = await open(t, { items: bellItems(3), unseen: 3 });
+  const sheet = app.document.createElement('div');
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
+  sheet.getClientRects = () => [];
+  app.document.body.append(sheet);
+  await app.openBell();
+  app.active().blur();
+  app.press('Tab', { shiftKey: true });
+  assert.ok(app.list().contains(app.active()), 'Tab comes back into the list');
+  app.press('Escape');
+  await app.until('Escape closes it', () => !app.list());
+  assert.ok(app.active() === app.bell(), 'back on the bell');
+  await app.openBell();
+  app.document.body.dispatchEvent(new app.window.PointerEvent('pointerdown', { bubbles: true }));
+  await app.until('a press on the page closes it', () => !app.list());
+  await app.openBell();
+  const clear = app.named('Clear', app.list());
+  clear.focus();
+  clear.click();
+  await app.until('the row goes', () => !clear.isConnected);
+  await settle();
+  assert.ok(app.list().contains(app.active()), 'the keyboard stays in the list');
+});
+
+test('an approval given in the bell sends one request, and the keyboard stays in the list', async (t) => {
+  const app = await open(t, { items: bellItems(3), unseen: 3 });
+  await app.openBell();
+  const card = app.list().querySelector('[data-approval]');
+  const yes = [...card.querySelectorAll('button')].find((el: any) => /^(Approve|Run|Yes|Allow)/.test(el.textContent.trim())) as any;
+  const sent = () => app.window.__deftApiCalls.filter((call: any) => call.method === 'POST' && call.path === '/api/agent/actions/action-1/approve').length;
+  app.click(yes);
+  await app.until('the card goes', () => !card.isConnected);
+  await settle();
+  assert.equal(sent(), 1);
+  assert.ok(app.list() && app.list().contains(app.active()), 'the list is there, with the keyboard');
+});
+
+test('opening search by keyboard closes the bell, and the keyboard stays in search', async (t) => {
+  const app = await open(t, { items: bellItems(3), unseen: 3 });
+  await app.openBell();
+  app.press('k', { ctrlKey: true });
+  const field = () => app.document.querySelector('input[placeholder="Search anything..."]');
+  await app.until('search', field);
+  await app.until('the list closes', () => !app.list());
+  await settle();
+  assert.ok(app.active() === field(), 'the keyboard is in search, not on the bell');
+});
+
+test('an Escape that something in the list has used does not close the list too', async (t) => {
+  const app = await open(t, { items: bellItems(3), unseen: 3 });
+  await app.openBell();
+  const used = (event: any) => event.preventDefault();
+  app.list().addEventListener('keydown', used);
+  app.press('Escape');
+  await settle();
+  assert.ok(app.list());
+  app.list().removeEventListener('keydown', used);
+  app.press('Escape');
+  await app.until('it closes', () => !app.list());
+  assert.ok(app.active() === app.bell());
+});
+
+test('counts are whole where they always were, 99+ where they were cut, and a direct message is for you', async (t) => {
+  const [general, design, dm] = SPACES as Array<{ id: string; name: string }>;
+  const agents = [{ id: 'agent-1', user_id: 'u-agent', name: 'Scout', role: 'agent', avatar_url: null, is_active: true, pending_action_count: 133 }];
+  const app = await open(t, { agents, unseen: 127, spaces: [...SPACES, { ...SPACES[0], id: 'space-c', name: 'support' }], unread: [{ space_id: design!.id, unread: 340 }, { space_id: dm!.id, unread: 5 }] });
+  const row = (name: string) => [...app.aside().querySelectorAll('.deft-nav-row')].find((el: any) => [...el.querySelectorAll('span')].some((part: any) => part.textContent === name)) as any;
+  const count = (name: string) => row(name)?.querySelector('.deft-count');
+  await app.until('the counts', () => count('Scout') && count('Notifications') && count('design') && row('support'));
+  for (let i = 0; i < 120; i += 1) app.window.__deftDeliver('message:new', { id: `m-${i}`, space_id: 'space-c', user_id: 'u-1', has_mention: true });
+  await app.until('the mentions', () => count('support'));
+  assert.equal(count('support').textContent, '120', 'what names you is counted whole');
+  assert.equal(count('Scout').textContent, '133', "and an agent's waiting actions");
+  assert.equal(count('Notifications').textContent, '99+');
+  assert.equal(count('Notifications').title, '127 unread items');
+  assert.equal(count('Chat').textContent, '99+');
+  assert.equal(count('design').textContent, '99+');
+  assert.ok(!count('design').classList.contains('text-white'), 'a busy channel stays quiet');
+  assert.equal(count(dm!.name).textContent, '5');
+  assert.ok(count(dm!.name).classList.contains('text-white'), 'a message to you alone has the highlight');
+  assert.equal(count(general!.name), null);
+});
+
+test('the folded menu says its counts', async (t) => {
+  const app = await open(t, { folded: true, unseen: 27, unread: [{ space_id: 'space-b', unread: 22 }] });
+  await app.until('both', () => app.named('Chat, 22 unread') && [...app.document.querySelectorAll('aside a')].some((el: any) => el.getAttribute('aria-label') === 'Notifications, 27 unread'));
+  assert.ok(app.named('Tasks'), 'nothing to say, no number');
+});

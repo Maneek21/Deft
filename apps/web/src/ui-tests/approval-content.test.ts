@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { approvalContent, namedIn, compactBlocks, type ReviewBlock } from '../lib/approval-content';
-import { approvalRequest } from '../lib/agent-action-presentation';
+import { agentActionDone, approvalRequest } from '../lib/agent-action-presentation';
 import type { AgentAction } from '../components/agent-action-card';
 import { blocksText, contentText } from './approval-content-text';
 
@@ -77,12 +77,19 @@ test('a connected tool shows every field and value as it is sent', () => {
     id: 7, note: null, title: '', options: {}, people: [], count: '12', dry: false, html: '<p>One</p>', status: 'in_progress', due_date: '2026-12-17',
     updates: [{ id: 'r1', owner: null, name: 'Ada', data: { name: 'Bo' } }], tags: ['a, b', 'c'],
   });
-  for (const line of ['Id: 7', 'Note: null', 'Title: ""', 'Options: {}', 'People: []', 'Count: "12"', 'Dry: false', 'Html: <p>One</p>', 'Status: in_progress', 'Due date: 2026-12-17']) {
+  for (const line of ['id: 7', 'note: null', 'title: ""', 'options: {}', 'people: []', 'count: "12"', 'dry: false', 'html: <p>One</p>', 'status: in_progress', 'due_date Due date: 2026-12-17']) {
     assert.ok(lines.split('\n').includes(line), `${line}\n${lines}`);
   }
   assert.match(lines, /"owner": null/);
   assert.match(lines, /"data": \{\s+"name": "Bo"/);
   assert.match(lines, /"a, b",\s+"c"/);
+});
+
+test('a connected tool\'s fields carry the tool\'s own names, so no two of them read the same', () => {
+  const lines = contentText('mcp__x__copy', { file_id: 'A', fileId: 'B', 'file-id': 'C', folder_name: 'Contracts', ID: 4, '': 'none', 'due ': 'x' }).split('\n');
+  for (const line of ['file_id: A', 'fileId: B', 'file-id: C', 'folder_name Folder name: Contracts', 'ID: 4', '"": none', '"due ": x']) {
+    assert.ok(lines.includes(line), `${line}\n${lines.join('\n')}`);
+  }
 });
 
 test('markup is taken away only from a text kept as the editor wrote it', () => {
@@ -101,9 +108,11 @@ test('a status change says which task it acts on when that is not the one it nam
 });
 
 test('who can read a page is said in the words of the app', () => {
-  for (const [scope, words] of [['org', 'Team-wide'], ['user', 'Personal'], ['private', 'Private']]) {
-    assert.match(contentText('wiki_create', { title: 'T', scope }), new RegExp(`Who can read it: ${words}`));
+  // As apps/api lib/mcp-tools/wiki-create.ts does it: its own page for `user`, the workspace for a word it does not know.
+  for (const [scope, words] of [['org', 'Team-wide'], ['user', 'Only Forge'], ['private', 'Everyone in the workspace'], ['team', 'Everyone in the workspace'], ['space', 'The people in the chat']]) {
+    assert.match(contentText('wiki_create', { title: 'T', scope }, { proposer: 'employee', employee_name: 'Forge' }), new RegExp(`Who can read it: ${words}`));
   }
+  assert.match(contentText('create_note', { title: 'T', visibility: 'private' }), /Who can read it: Private/);
 });
 
 test('a sheet write shows every cell, and a first table every value', () => {
@@ -266,22 +275,62 @@ test('every action that can wait for an approval has all of its parameters on th
 });
 
 test('what the server writes for itself is not read out, except to a connected tool, which gets it', () => {
-  const params = { content: 'Hi', idempotency_key: 'hidden-key', __deft_human_mcp_principal: { client: 'hidden-client' }, proposal_node_id: 'hidden-node', source_message_id: 'hidden-message' };
+  const params = { content: 'Hi', idempotency_key: 'hidden-key', __deft_human_mcp_principal: { client: 'hidden-client' }, __deft_bulk_retry_of_action_id: 'hidden-retry', proposal_node_id: 'hidden-node', source_message_id: 'hidden-message' };
   assert.equal(contentText('post_message', params), 'Hi');
   const sent = contentText('mcp__x__send', params);
-  assert.match(sent, /hidden-key[\s\S]*hidden-node[\s\S]*hidden-message/);
-  assert.doesNotMatch(sent, /hidden-client/);
+  // agent-actions.ts hands a connected tool its input whole, so all of it is read out, by the names it has there.
+  assert.match(sent, /hidden-key[\s\S]*__deft_human_mcp_principal[\s\S]*hidden-client[\s\S]*__deft_bulk_retry_of_action_id[\s\S]*hidden-retry[\s\S]*hidden-node[\s\S]*hidden-message/);
+  // A field of the tool's own never changes what the button says.
+  assert.equal(approvalRequest({ action: 'mcp__x__delete_file', params, proposer: 'defty' }).verb, 'Delete file');
+  assert.equal(approvalRequest({ action: 'module_record_bulk_create', params: { __deft_bulk_retry_of_action_id: 'a' }, proposer: 'defty' }).verb, 'Try again');
 });
 
-test('the box that asks once more names both ends of a link between tasks, and what a connected tool takes away', () => {
+test('the box that asks once more names both ends of a link between tasks', () => {
   const named = (action: string, params: Record<string, unknown>) => namedIn(approvalContent({ id: 'a', action, params }).blocks);
   const both = { source_task_identifier: 'BCN-3', target_task_identifier: 'BCN-9' };
   assert.match(named('remove_dependency', { ...both, type: 'blocks' }), /BCN-3.*BCN-9/);
-  assert.match(named('mcp__store__delete_file', { folder: 'Contracts', file: 'lease.pdf', permanent: true }), /Contracts.*lease\.pdf.*true/);
   assert.equal(named('create_task', { title: 'Book the crane', priority: 'p1' }), 'Book the crane');
-  assert.match(named('mcp__store__delete', Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`field_${i}`, i + 100]))), /and 3 more$/);
   for (const [type, words] of [['blocks', 'make BCN-9 wait for BCN-3'], ['blocked_by', 'make BCN-3 wait for BCN-9'], ['relates_to', 'link BCN-3 with BCN-9'], ['duplicates', 'mark BCN-3 as a duplicate of BCN-9']] as const) {
     assert.equal(approvalRequest({ action: 'add_dependency', params: { ...both, type }, proposer: 'defty' }).headline, `Defty wants to ${words}`);
   }
   assert.equal(approvalRequest({ action: 'remove_dependency', params: both, proposer: 'defty' }).headline, 'Defty wants to unlink BCN-3 and BCN-9');
+});
+
+test('a task held by its raw id is said by its key and title, or as "a task", and never by the id', () => {
+  const [one, two] = ['986c32e8-6818-4c7a-90e3-20a616df5f3d', '33333333-3333-4333-8333-333333333333'];
+  const names = { [`tasks:${one}`]: 'BCN-11, Press embargo list', [`tasks:${two}`]: 'BCN-3, Call the venue' };
+  const all = (action: string, params: Record<string, unknown>, known: Record<string, string>, target?: AgentAction['target']) => {
+    const before = structuredClone(params);
+    const card = { id: 'a', action, params, target, proposer: 'defty' };
+    const shown = { headline: approvalRequest({ ...card, names: known }).headline.replace('Defty wants to ', ''), body: blocksText(approvalContent(card, { key: 'k', names: known }).blocks) };
+    assert.doesNotMatch(`${shown.headline} ${shown.body}`, /986c32e8|33333333/, action);
+    assert.deepEqual(params, before, 'what is sent stays as it was');
+    return [shown.headline, shown.body];
+  };
+  const beacon = { kind: 'project', id: 'p', name: 'Beacon' } as const;
+  for (const [action, params] of [['task_update', { task_id: one, patch: { comment: 'Ten.' } }], ['add_task_comment', { task_id: one, comment: 'Ten.' }], ['comment_on_task', { task_identifier: one, content: 'Ten.' }]] as const) {
+    assert.deepEqual(all(action, params, names, beacon), ['comment on BCN-11, Press embargo list, in Beacon', 'Ten.'], action);
+    assert.deepEqual(all(action, params, {}, beacon), ['comment on a task in Beacon', 'Ten.'], `${action}: no name`);
+  }
+  assert.deepEqual(all('set_due_date', { task_identifier: one, due_date: '' }, names)[0], 'clear when BCN-11, Press embargo list, is due');
+  const ends = { source_task_identifier: one, target_task_identifier: two, type: 'blocks' };
+  assert.equal(all('add_dependency', ends, names)[0], 'make BCN-3, Call the venue, wait for BCN-11, Press embargo list');
+  assert.equal(all('add_dependency', ends, {})[0], 'make another task wait for one task');
+  assert.equal(all('remove_dependency', ends, { [`tasks:${one}`]: names[`tasks:${one}`]! })[0], 'unlink BCN-11, Press embargo list, and another task');
+  assert.match(all('link_decision_to_tasks', { decision_id: 'd', task_ids: [one, two, 'BCN-9'] }, names)[1]!, /Tasks: BCN-11, Press embargo list; BCN-3, Call the venue; BCN-9/);
+  assert.match(all('bulk_update_tasks', { task_identifiers: [one, two], updates: { status: 'done' } }, { [`tasks:${two}`]: 'BCN-3, Call the venue' })[1]!, /Tasks: a task; BCN-3, Call the venue/);
+  assert.match(all('create_task', { title: 'Book it', parent_task_id: one }, names)[1]!, /Parent task: BCN-11, Press embargo list/);
+  assert.match(all('create_task', { title: 'Book it', parent_task_id: one }, {})[1]!, /Parent task: a task/);
+  assert.match(all('update_task_status', { task_identifier: 'the embargo one', resolved_task_id: one, new_status: 'done' }, names)[1]!, /Changes the task: BCN-11, Press embargo list/);
+  assert.match(all('create_plan', { title: 'P', steps: [{ description: 'S', tool: 'x', params: { task_identifier: one } }] }, names)[1]!, /Task: BCN-11, Press embargo list/);
+  // Its receipt keeps the name, and an older one that looked nothing up does not show the id.
+  const commented = { id: 'a', action: 'comment_on_task', params: { task_identifier: one, content: 'Ten.' }, target: beacon, proposer: 'defty' };
+  assert.equal(agentActionDone({ ...commented, names }), 'Defty commented on BCN-11, Press embargo list, in Beacon');
+  assert.equal(agentActionDone(commented), 'Defty commented on a task in Beacon');
+  // A connected tool is shown what it gets, to the letter.
+  assert.match(contentText('mcp__tracker__comment', { task_id: one }), new RegExp(one));
+});
+
+test('who asked through an agent is under Details, not in the content', () => {
+  assert.equal(contentText('task_update', { task_id: 'BCN-11', patch: { comment: 'Ten.' }, requested_by_agent: 'scout' }).includes('scout'), false);
 });

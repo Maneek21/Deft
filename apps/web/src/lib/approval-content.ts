@@ -8,16 +8,17 @@
 // which the card's first line names (ROUTE_KEYS).
 
 import type { AgentAction } from '@/components/agent-action-card';
-import { taskReviewTargetLabel, type TaskReviewLabels } from './agent-task-review-labels';
-import { formatApprovalDateTime } from './agent-action-presentation';
+import { isConnectedStep, isRawId, isTaskField, namesDeftTasks, taskReviewTargetLabel, type TaskReviewLabels } from './agent-task-review-labels';
+import { formatApprovalDateTime, newPageScope, pageKeeper, taskIdsInHeadline } from './agent-action-presentation';
 import { formatDueDate } from './due-date';
 import { htmlToText } from './strip-html';
 
 export type ReviewRow = { title?: string; cells: { label: string; value: string }[] };
 export type ReviewBlock =
   /** `lead`: the name of the thing being made. Line breaks and code are the author's own. */
-  | { kind: 'text'; name: string; label?: string; text: string; lead?: true }
-  | { kind: 'field'; name: string; label: string; value: string; before?: string }
+  | { kind: 'text'; name: string; code?: string; label?: string; text: string; lead?: true }
+  /** `code`: the field's own name in a connected tool, exactly. `label` is then only words beside it, and may be empty. */
+  | { kind: 'field'; name: string; code?: string; label: string; value: string; before?: string }
   | { kind: 'rows'; name: string; label: string; rows: ReviewRow[] };
 
 export type ApprovalContent = {
@@ -41,6 +42,7 @@ const omitted = (value: unknown): value is Params => isRecord(value) && value.co
  * says about the action is on the card another way: the document of
  * `resolved_note_title` stands above the content, and `resolved_task_id`, the
  * task a status change acts on, is added when it is not the task it names.
+ * Who asked through an agent stands under Details.
  */
 const HOST_KEYS = new Set([
   'caller_employee_slug', 'idempotency_key', 'input_digest', 'preview_digest', 'manifest_digest', 'expected_manifest_digest',
@@ -48,7 +50,7 @@ const HOST_KEYS = new Set([
   'origin_space_id', 'requested_by_user_id', 'org_id', 'approval_tier', 'proposed_by', 'work_intent_id', 'work_intent_status',
   'capture_kind', 'capture_reason', 'policy_reason', 'confidence', 'capture_confidence', 'classification_confidence', 'extraction',
   'source_message_content', 'source_message_preview', 'source_content', 'origin_message_content', 'resolved_note_title',
-  'resolved_task_id', 'changed_fields',
+  'resolved_task_id', 'changed_fields', 'requested_by_agent', 'requester_visible_task_ids',
 ]);
 const HOST_PREFIXES = ['__deft_', 'proposal_', 'debug_'];
 
@@ -70,6 +72,7 @@ const MESSAGE_ACTIONS = new Set(Object.keys(ROUTE_KEYS).filter((name) => ROUTE_K
 const LABELS: Record<string, string> = {
   task_id: 'Task', task_identifier: 'Task', id: 'Task', task_ids: 'Tasks', task_identifiers: 'Tasks', resolved_task_title: 'Task title',
   source_task_identifier: 'Task', source_task_id: 'Task', target_task_identifier: 'Other task', target_task_id: 'Other task',
+  parent_task_id: 'Parent task', parent_task_identifier: 'Parent task',
   new_status: 'Status', assignee_id: 'Assignee', assignee_name: 'Assignee', due_date: 'Due date', dueDate: 'Due date', start_date: 'Start date',
   project_id: 'Project', resolved_project_id: 'Project', project_name: 'Project', project_title: 'Project', space_id: 'Chat', space_name: 'Chat',
   remind_at: 'When', page_id: 'Page', slug: 'Page', record_id: 'Record', resource_id: 'Record', module_id: 'App', module_name: 'App',
@@ -84,6 +87,8 @@ const RICH_TEXT_ACTIONS = new Set(['create_task', 'task_create', 'task_update', 
 const RICH_TEXT_KEYS = new Set(['description', 'comment', 'content']);
 /** Changes that stand in the parameters themselves, not in a `patch`: what is given empty there is emptied. */
 const SETS_DIRECTLY = new Set(['set_due_date', 'assign_task', 'set_priority', 'wiki_write', 'write_canvas']);
+/** The fields that say which task a change is on, or the two ends of a dependency. */
+const MAIN_TASK = new Set(['task_identifier', 'task_id', 'source_task_identifier', 'source_task_id', 'target_task_identifier', 'target_task_id']);
 /** What the text of an action is called by its tools. The first one found stands without a label. */
 const MAIN_TEXT = ['description', 'content', 'message', 'body', 'text', 'markdown', 'body_markdown', 'comment'];
 const DAY_KEYS = new Set(['due_date', 'dueDate', 'start_date', 'deadline']);
@@ -150,7 +155,7 @@ function columnLetter(index: number): string {
 }
 
 /** A row's own name, the rest of it by name and value, and every cell of a sheet write. */
-function rowOf(item: unknown, named: (key: string, value: unknown) => string): ReviewRow {
+function rowOf(item: unknown, named: (key: string, value: unknown) => string, taskNamed: (key: string, value: unknown) => string | null = () => null): ReviewRow {
   if (Array.isArray(item)) return { cells: item.map((value, index) => ({ label: columnLetter(index), value: valueText('', value) })) };
   if (!isRecord(item)) return { cells: [{ label: '', value: valueText('', item) }] };
   // An imported record holds its fields one level down.
@@ -174,7 +179,7 @@ function rowOf(item: unknown, named: (key: string, value: unknown) => string): R
         }
       }
     } else if (isRecord(value) && key === 'params') {
-      for (const [param, paramValue] of Object.entries(value)) row.cells.push({ label: labelOf(param), value: valueText(param, paramValue) });
+      for (const [param, paramValue] of Object.entries(value)) row.cells.push({ label: labelOf(param), value: (isConnectedStep(item) ? null : taskNamed(param, paramValue)) ?? valueText(param, paramValue) });
     } else row.cells.push({ label: labelOf(key), value: named(key, value) });
   }
   return row;
@@ -182,7 +187,7 @@ function rowOf(item: unknown, named: (key: string, value: unknown) => string): R
 
 /**
  * What the action will do, whole. `labels` are the names the card has looked
- * up for the people and projects a task names by id.
+ * up for the people, projects and tasks it names by id.
  */
 export function approvalContent(action: AgentAction, labels?: TaskReviewLabels | null): ApprovalContent {
   const target = action.target;
@@ -196,7 +201,18 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   const route = new Set(MESSAGE_ACTIONS.has(action.action) || (target && !unnamed) ? ROUTE_KEYS[action.action] : []);
   const hidden = (key: string) => HOST_KEYS.has(key) || route.has(key) || HOST_PREFIXES.some((prefix) => key.startsWith(prefix));
   const before = isRecord(action.before_state) ? action.before_state : {};
+  // A raw id tells nobody which task it is, so it is said by name, or as "a task", and stands under Details.
+  const deftTasks = namesDeftTasks(action);
+  const taskName = (value: unknown) => isRawId(value) ? labels?.names[`tasks:${value.trim()}`] ?? 'a task' : valueText('', value);
+  const taskNamed = (key: string, value: unknown): string | null => {
+    if (!deftTasks || !isTaskField(key)) return null;
+    // A title can hold a comma, so named tasks in a list are parted by more than one.
+    return Array.isArray(value) ? value.some(isRawId) ? value.map(taskName).join('; ') : null : isRawId(value) ? taskName(value) : null;
+  };
+  const inHeadline = deftTasks ? taskIdsInHeadline({ action: action.action, params }) : [];
   const named = (key: string, value: unknown) => {
+    const task = taskNamed(key, value);
+    if (task !== null) return task;
     if (filled(value) && (key === 'assignee_id' || key === 'project_id' || key === 'resolved_project_id')) {
       const kind = key === 'assignee_id' ? 'members' : 'projects';
       return labels?.names[`${kind}:${value}`] ?? taskReviewTargetLabel(kind, value, labels);
@@ -214,6 +230,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   const changes = Boolean(isRecord(params.patch)) || /(^|_)(update|assign|set|archive|write)(_|$)/.test(action.action);
 
   const add = (key: string, value: unknown, { cleared = false, label = labelOf(key) } = {}) => {
+    if (MAIN_TASK.has(key) && isRawId(value) && inHeadline.includes(value.trim())) return;
     if (omitted(value)) withheld = true;
     const old = key in before && before[key] !== undefined ? { before: named(key, before[key]) } : {};
     if (isEmpty(value) || (typeof value === 'string' && rich(key) && readableText(value) === '')) {
@@ -223,7 +240,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
       return;
     }
     if (Array.isArray(value) && value.some((item) => item !== null && typeof item === 'object')) {
-      lists.push({ kind: 'rows', name: key, label, rows: value.map((item) => rowOf(item, named)) });
+      lists.push({ kind: 'rows', name: key, label, rows: value.map((item) => rowOf(item, named, taskNamed)) });
       return;
     }
     if (isRecord(value) && !omitted(value)) {
@@ -276,8 +293,13 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     }
     if (key === 'projects' && Array.isArray(value)) { for (const project of value) addPlanProject(project); continue; }
     if (key === 'assignee_id' && isEmpty(value) && 'assignee_name' in params) continue;
+    if (key === 'scope' && action.action === 'wiki_create') {
+      const scope = newPageScope(params);
+      facts.push({ kind: 'field', name: key, label: labelOf(key), value: scope === 'user' ? `Only ${pageKeeper(action)}` : scope === 'unknown' ? 'Everyone in the workspace' : SCOPE_WORDS[scope]! });
+      continue;
+    }
     // Which page or task is changed is not something the change empties.
-    add(key, value, { cleared: SETS_DIRECTLY.has(action.action) && !/(?:^|_)(?:slug|identifier|name|id)$/.test(key.replace(/^assignee_(?:id|name)$/, 'assignee')) });
+    add(key === 'id' && isRawId(value) && /(?:^|_)task(?:_|$)/.test(action.action) ? 'task_id' : key, value, { cleared: SETS_DIRECTLY.has(action.action) && !/(?:^|_)(?:slug|identifier|name|id)$/.test(key.replace(/^assignee_(?:id|name)$/, 'assignee')) });
   }
 
   function addPlanProject(project: unknown) {
@@ -296,7 +318,8 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   // A status change acts on this id, not on the name beside it.
   const namedTask = params.task_identifier ?? params.task_id;
   if (filled(params.resolved_task_id) && params.resolved_task_id !== namedTask && !(filled(namedTask) && /^[A-Z][A-Z0-9]*-\d+$/i.test(namedTask))) {
-    facts.push({ kind: 'field', name: 'resolved_task_id', label: 'Changes the task', value: params.resolved_task_id });
+    facts.push({ kind: 'field', name: 'resolved_task_id', label: 'Changes the task',
+      value: isRawId(params.resolved_task_id) ? labels?.names[`tasks:${params.resolved_task_id.trim()}`] ?? 'with the ID under Details' : params.resolved_task_id });
   }
   // The server keeps the document's title for the person who asked; anyone else is not told which one it is.
   if (action.action === 'note_to_wiki' && !filled(params.resolved_note_title)) part = 'You are not shown which document this is.';
@@ -308,7 +331,11 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   return { blocks: changes ? [...lead, ...facts, ...texts, ...lists] : [...lead, ...texts, ...facts, ...lists], unnamed, withheld, part };
 }
 
-/** What a box that asks once more names: the thing being made, or every end of it ("Task BCN-3, Other task BCN-9"). */
+/**
+ * What a box that asks once more names: the thing being made, or every end of
+ * it ("Task BCN-3, Other task BCN-9"). For a connected tool that box shows
+ * every field whole instead, because Deft cannot tell which of them matter.
+ */
 export function namedIn(blocks: ReviewBlock[]): string {
   const short = (value: string) => { const line = value.replace(/\s+/g, ' ').trim(); return line.length > 120 ? `${line.slice(0, 119).trimEnd()}…` : line; };
   const lead = blocks.find((block) => block.kind === 'text' && block.lead);
@@ -320,12 +347,22 @@ const NAMED_FIELDS = 6;
 
 const sees = (shown: number, all: number, what: string) => `You see ${shown.toLocaleString('en-US')} of ${all.toLocaleString('en-US')} ${what}.`;
 
-/** Every field a connected tool gets, by its own name, with the value as it is sent. Deft does not know what any of it means. */
+/**
+ * Every field a connected tool gets, by its own name, with the value as it is
+ * sent. Deft does not know what any of it means, and takes nothing out of it
+ * on the way (apps/api lib/agent-actions.ts), so nothing is left out here. The
+ * words of a name stand beside it when they help and no other field has them.
+ */
 function connectedBlocks(params: Params): ReviewBlock[] {
-  return Object.entries(params).flatMap(([name, value]): ReviewBlock[] => {
-    if (value === undefined || name.startsWith('__deft_')) return [];
-    const [label, text] = [wordsOf(name), literal(value)];
-    return [text.length > LONG_TEXT || text.includes('\n') ? { kind: 'text', name, label, text } : { kind: 'field', name, label, value: text }];
+  const fields = Object.entries(params).filter(([, value]) => value !== undefined);
+  const words = fields.map(([name]) => wordsOf(name));
+  return fields.map(([name, value], index): ReviewBlock => {
+    const own = words[index]!;
+    const label = own.toLowerCase() === name.trim().toLowerCase() || words.indexOf(own) !== words.lastIndexOf(own) ? '' : own;
+    // A name that is empty or holds spaces is told apart from one that does not.
+    const code = /^\S+$/.test(name) ? name : JSON.stringify(name);
+    const text = literal(value);
+    return text.length > LONG_TEXT || text.includes('\n') ? { kind: 'text', name, code, label, text } : { kind: 'field', name, code, label, value: text };
   });
 }
 

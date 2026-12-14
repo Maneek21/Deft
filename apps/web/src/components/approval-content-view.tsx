@@ -6,7 +6,8 @@
 // asks the browser whether that was everything; the full card has no box to
 // scroll inside.
 
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { AppDialog } from './overlay-primitives';
 import type { ReviewBlock, ReviewRow } from '@/lib/approval-content';
 import { dateKeyInUserTimezone, formatDateTime, formatMessageTime } from '@/lib/time';
 
@@ -28,11 +29,16 @@ function Row({ row }: { row: ReviewRow }) {
   );
 }
 
+/** The field's own name in a connected tool, as it is sent, and the words for it where they help. */
+function Named({ code, label }: { code?: string; label?: string }) {
+  return <>{code && <code className="font-mono text-[13px] font-medium">{code}</code>}{code && label ? ' ' : ''}{label && <span style={muted}>{label}</span>}</>;
+}
+
 function Block({ block }: { block: ReviewBlock }) {
   if (block.kind === 'text') {
     return (
       <div className={WRAP} data-approval-block={block.name}>
-        {block.label && <p className="text-[12px]" style={muted}>{block.label}</p>}
+        {(block.code || block.label) && <p className="text-[12px]"><Named code={block.code} label={block.label} /></p>}
         <p className={`whitespace-pre-wrap ${block.lead ? 'font-semibold' : ''}`}>{block.text}</p>
       </div>
     );
@@ -40,7 +46,7 @@ function Block({ block }: { block: ReviewBlock }) {
   if (block.kind === 'field') {
     return (
       <p className={`${WRAP} whitespace-pre-wrap`} data-approval-block={block.name}>
-        <span style={muted}>{block.label} </span>
+        <Named code={block.code} label={block.label} />{' '}
         {block.before !== undefined && <><s style={muted}><span className="sr-only">was </span>{block.before}</s><span className="sr-only">, now</span>{' '}</>}
         {block.value}
       </p>
@@ -70,7 +76,7 @@ export function ApprovalContentView({ blocks, compact, onFits, onShowAll, childr
   blocks: ReviewBlock[];
   compact: boolean;
   /** Only for the compact card: whether the browser shows all of it. Not called before it knows. */
-  onFits: (fits: boolean) => void;
+  onFits?: (fits: boolean) => void;
   /** Opens the whole card, when this one shows only a first part. */
   onShowAll?: () => void;
   /** Words the card reads on its own, such as a document comment. */
@@ -80,7 +86,7 @@ export function ApprovalContentView({ blocks, compact, onFits, onShowAll, childr
   const inner = useRef<HTMLDivElement>(null);
   useBeforePaint(() => {
     const [outside, inside] = [box.current, inner.current];
-    if (!compact || !outside || !inside) return;
+    if (!compact || !onFits || !outside || !inside) return;
     const measure = () => onFits(inside.scrollHeight <= outside.clientHeight + 1 && inside.scrollWidth <= outside.clientWidth + 1);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -101,5 +107,32 @@ export function ApprovalContentView({ blocks, compact, onFits, onShowAll, childr
       </div>
       {onShowAll && <button type="button" onClick={onShowAll} className="mt-1 inline-flex min-h-8 items-center text-[13px] underline underline-offset-2 pointer-coarse:min-h-11">Show all</button>}
     </div>
+  );
+}
+
+/**
+ * The box that asks once more before a connected tool runs. Deft cannot tell
+ * which of the tool's fields matter, so the box holds all of them, whole: what
+ * it holds scrolls, and its buttons stay in view.
+ */
+export function ConnectedToolConfirm({ title, message, blocks, confirmLabel, danger, returnFocusRef, onCancel, onConfirm }: {
+  title: string; message: string; blocks: ReviewBlock[]; confirmLabel: string; danger: boolean;
+  returnFocusRef: RefObject<HTMLElement | null>; onCancel: () => void; onConfirm: () => void;
+}) {
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  return (
+    <AppDialog open onClose={onCancel} title={title} description={message} danger={danger} width={460} initialFocusRef={cancelRef} returnFocusRef={returnFocusRef}
+      footer={(
+        <div className="flex flex-wrap justify-end gap-2">
+          <button ref={cancelRef} type="button" onClick={onCancel} className="deft-btn deft-btn-secondary">Cancel</button>
+          <button type="button" onClick={onConfirm} className={`deft-btn ${danger ? 'deft-btn-danger' : 'deft-btn-primary'}`}>{confirmLabel}</button>
+        </div>
+      )}>
+      {blocks.length > 0 ? (
+        <div role="region" aria-label="Everything that is sent" tabIndex={0}>
+          <ApprovalContentView blocks={blocks} compact={false} />
+        </div>
+      ) : <p className="text-[13px]" style={muted}>Nothing more was sent with this.</p>}
+    </AppDialog>
   );
 }
