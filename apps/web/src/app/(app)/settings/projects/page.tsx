@@ -72,7 +72,7 @@ export default function ProjectsRecoveryPage() {
         >
           Recovery
         </span>
-        <h1 className="text-[22px] font-semibold mt-2" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+        <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mt-2">
           Deleted projects
         </h1>
         <p className="text-[13px] mt-1 max-w-[620px]" style={{ color: 'var(--muted)' }}>
@@ -132,8 +132,7 @@ export default function ProjectsRecoveryPage() {
               <button
                 onClick={() => handleRestore(p.id)}
                 disabled={restoringId === p.id}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium disabled:opacity-50"
-                style={{ background: 'var(--surface-container-high, var(--accent-muted))', color: 'var(--on-surface)' }}
+                className="deft-btn deft-btn-secondary"
               >
                 {restoringId === p.id ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} strokeWidth={1.75} />}
                 {restoringId === p.id ? 'Restoring…' : 'Restore'}

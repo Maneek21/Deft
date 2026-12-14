@@ -24,7 +24,7 @@ export default function SettingsDrivesPage() {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-4 py-6 md:px-6 md:py-8">
         <div className="mb-6 border-b pb-6" style={{ borderColor: 'var(--border)' }}>
-          <h1 className="text-2xl font-semibold tracking-tight" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
             Drives
           </h1>
           <p className="mt-2 max-w-2xl text-[14px] leading-6" style={{ color: 'var(--foreground-secondary)' }}>

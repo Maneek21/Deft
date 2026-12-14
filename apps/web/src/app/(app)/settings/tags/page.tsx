@@ -128,8 +128,7 @@ export default function TagsPage() {
         {/* Header */}
         <div className="flex items-center justify-between mb-6">
           <div>
-            <h1 className="text-[22px] font-semibold"
-              style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)', letterSpacing: '-0.02em' }}>
+            <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
               Tags
             </h1>
             <p className="text-[13px] mt-0.5" style={{ color: 'var(--muted)' }}>
@@ -138,8 +137,7 @@ export default function TagsPage() {
           </div>
           {!creating && (
             <button onClick={() => setCreating(true)}
-              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-lg text-[13px] font-medium text-white"
-              style={{ background: 'var(--accent-fill)' }}>
+              className="deft-btn deft-btn-primary shrink-0">
               <Plus size={14} /> New Tag
             </button>
           )}
@@ -161,11 +159,9 @@ export default function TagsPage() {
                 onKeyDown={e => { if (e.key === 'Enter') handleCreate(); if (e.key === 'Escape') setCreating(false); }}
                 placeholder="Tag name (e.g. launch, q3-planning)"
                 aria-label="Tag name"
-                className="col-span-2 min-w-0 w-full flex-1 h-9 px-3 rounded-lg text-[13px] outline-none"
-                style={{ background: 'var(--input-bg)', color: 'var(--foreground)', border: '1px solid var(--input-border)' }} />
-              <button onClick={handleCreate} className="px-4 h-9 rounded-lg text-[13px] font-medium text-white"
-                style={{ background: 'var(--accent-fill)' }}>Create</button>
-              <button aria-label="Cancel tag creation" onClick={() => setCreating(false)} className="p-2 rounded-lg" style={{ color: 'var(--muted)' }}>
+                className="deft-input col-span-2 min-w-0 w-full flex-1" />
+              <button onClick={handleCreate} className="deft-btn deft-btn-primary">Create</button>
+              <button aria-label="Cancel tag creation" onClick={() => setCreating(false)} className="deft-icon-button">
                 <X size={16} /></button>
             </div>
             <div className="flex gap-1.5 flex-wrap">

@@ -53,7 +53,7 @@ export default function SettingsPage() {
           <div className="mb-3 inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.06em]" style={{ background: 'var(--surface-container-low)', color: 'var(--text-secondary)' }}>
             <Settings2 size={13} /> Workspace controls
           </div>
-          <h1 className="text-[30px] font-semibold tracking-tight md:text-[36px]" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>Settings</h1>
+          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">Settings</h1>
           <p className="mt-2 max-w-2xl text-[15px] leading-6" style={{ color: 'var(--text-secondary)' }}>
             Manage your account and the parts of the workspace you are responsible for.
           </p>
@@ -65,8 +65,7 @@ export default function SettingsPage() {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Find a setting..."
-            className="h-11 w-full rounded-full pl-10 pr-4 text-[13px] outline-none"
-            style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+            className="deft-input w-full pl-10"
           />
           {query.trim() && (
             <div className="absolute left-0 right-0 top-full z-20 mt-2 overflow-hidden rounded-lg" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}>
@@ -116,7 +115,7 @@ export default function SettingsPage() {
           <section className="mt-6 border-t pt-5" style={{ borderColor: 'var(--border-default)' }}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div><h2 className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Developer & operator</h2><p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>Service credentials and the license and source code are in Developer & operator. Task rules and recovery are in Work management.</p></div>
-              <Link href="/settings/api-access" className="deft-pill" style={{ color: 'var(--accent)', border: '1px solid var(--border)' }}>Service API access <ChevronRight size={13} /></Link>
+              <Link href="/settings/api-access" className="deft-btn deft-btn-secondary">Service API access <ChevronRight size={13} /></Link>
             </div>
           </section>
         )}
