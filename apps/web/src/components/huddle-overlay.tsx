@@ -107,7 +107,7 @@ export function HuddleOverlayView({
         <>
           {/* Backdrop — mobile only, dims chat behind the sheet */}
           <div
-            className="md:hidden fixed inset-0 z-[59] bg-black/50 backdrop-blur-sm motion-safe:animate-[fade-in_150ms_ease-out]"
+            className="md:hidden fixed inset-0 z-[59] bg-black/50 motion-safe:animate-[fade-in_150ms_ease-out]"
             onClick={onToggleExpanded}
             aria-hidden
           />

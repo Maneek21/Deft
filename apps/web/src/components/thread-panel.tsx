@@ -928,10 +928,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
         )}
       </div>
 
-      {visibleDeftyWork(deftyWork, spaceId, messageId).length > 0 && <DeftyWorkingIndicator />}
-
       {/* Composer */}
       <div className="flex-shrink-0">
+        {/* In here, so that the call and the notices keep off it too (lib/bottom-dock.ts). */}
+        {visibleDeftyWork(deftyWork, spaceId, messageId).length > 0 && <DeftyWorkingIndicator />}
         <input
           ref={fileInputRef}
           type="file"
