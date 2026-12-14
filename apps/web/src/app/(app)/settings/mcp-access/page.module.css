@@ -17,8 +17,22 @@
     box-shadow 140ms ease;
 }
 
-.page button:not(:disabled):hover {
+/* The tint is for the quiet buttons. On a filled one it would take the line inside the edge and, in dark, pale the fill
+   under white text: a main button takes the hover fill instead, as everywhere. */
+.page button:not(
+  :disabled,
+  [class*='deft-btn-primary'],
+  [class*='deft-pill'][data-active='true'],
+  [style*='--accent-fill'],
+  [class*='--accent-fill'],
+  [style*='--connection-action']
+):hover {
   box-shadow: inset 0 0 0 100px color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
+
+.page button:is([style*='--accent-fill'], [class*='--accent-fill'], [style*='--connection-action']):not(:disabled):hover {
+  --accent-fill: var(--accent-hover);
+  --connection-action: var(--accent-hover);
 }
 
 .page button:disabled {

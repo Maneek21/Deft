@@ -122,13 +122,15 @@ test('signup, setup and credential pages request nothing from a third party, and
             `${path}: ${family} ${weight} loads itself, got ${JSON.stringify(loaded[index])}`);
         });
         const fontUrls = new Set(fontResponses.map(font => font.url));
+        // Counted one by one: a font fetched twice from one address is two downloads for the person.
+        const fetches = weight => fontResponses.filter(font => font.url.includes(`/instrument-sans-latin-${weight}-normal.`)).map(font => font.url);
         assert.ok(fontUrls.size >= FACES.length, `${path}: one file per face at least, got ${[...fontUrls].join(', ')}`);
         // The two weights shown first are preloaded, from the address the stylesheet uses: one file, one fetch.
         const preloaded = await page.locator('link[rel="preload"][as="font"]').evaluateAll(links => links.map(link => link.href));
         assert.equal(preloaded.length, 2, `${path}: ${preloaded.join(', ')}`);
         for (const weight of ['400', '500']) {
-          const files = [...fontUrls].filter(url => url.includes(`/instrument-sans-latin-${weight}-normal.`));
-          assert.equal(files.length, 1, `${path}: Instrument Sans ${weight} has one address, got ${files.join(', ')}`);
+          const files = fetches(weight);
+          assert.equal(files.length, 1, `${path}: Instrument Sans ${weight} is fetched once, got ${files.join(', ')}`);
           assert.ok(preloaded.includes(files[0]), `${path}: ${files[0]} is preloaded, got ${preloaded.join(', ')}`);
         }
         for (const font of fontResponses) {
