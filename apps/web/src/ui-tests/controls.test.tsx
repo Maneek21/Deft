@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { renderToStaticMarkup as render } from 'react-dom/server';
+import { HIGHLIGHTS } from '@deft/shared';
+import { Search } from 'lucide-react';
+import { SegmentedTabs } from '@/components/segmented-tabs';
+import { RecordKey, RecordPath } from '@/components/record-key';
+import { PageHeader } from '@/components/page-header';
+import { EmptyState } from '@/components/empty-state';
+import { css, over, ratio, resolve, SURFACES, tokensFor } from './theme-tokens';
+
+// One set of controls (170). The classes are in globals.css; here: every class has every state, the chosen one never
+// relies on its fill alone, and each pair of colours reads in all six highlights. controls-mounted.test.ts measures them
+// in a browser.
+const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+const RULES = [...plain.matchAll(/([^{};]+)\{([^{}]*)\}/g)].map((m) => ({ selectors: splitSelectors(m[1]!), body: m[2]!.trim(), at: m.index }));
+
+/** Split on the commas between selectors, not those inside :is() or :not(). */
+function splitSelectors(text: string): string[] {
+  const out = [''];
+  let depth = 0;
+  for (const ch of text) {
+    if (ch === '(') depth += 1;
+    if (ch === ')') depth -= 1;
+    if (ch === ',' && depth === 0) out.push('');
+    else out[out.length - 1] += ch;
+  }
+  return out.map((s) => s.trim());
+}
+/** The declarations of every rule with a selector that starts with the class and holds `state`. */
+const bodies = (name: string, state: RegExp, modifiers = '') => RULES.filter((r) => r.selectors.some((s) => new RegExp(`^(?:\\.light )?(?:button|a)?\\.${name}${modifiers}(?![\\w-])`).test(s) && state.test(s.replace(/:not\([^)]*\)/g, '')))).map((r) => r.body).join(';');
+
+// The ring every button, link and field gets on keyboard focus; a class may move it inside its edge, never remove it.
+const RING = /:where\(button, a, input, textarea, select, \[role="button"\], \[role="tab"\], \[tabindex\]\):focus-visible \{\s*outline: 2px solid var\(--primary-container\);\s*outline-offset: 2px;/;
+const CONTROLS = ['deft-btn', 'deft-icon-button', 'deft-pill', 'deft-chip', 'deft-tab', 'deft-menu-item', 'deft-list-row', 'deft-nav-row', 'deft-input'];
+
+for (const name of CONTROLS) test(`.${name} has hover, focus, pressed, disabled and busy`, () => {
+  for (const [state, pattern] of Object.entries({ hover: /:hover/, pressed: /:active/, disabled: /:disabled|aria-disabled/, busy: /aria-busy/ })) {
+    assert.ok(bodies(name, pattern, '(?:-primary|-secondary|-ghost|-danger)?'), `.${name} ${state}`);
+  }
+  assert.match(plain, RING);
+  assert.doesNotMatch(bodies(name, /./), /outline: (?:none|0)/, `.${name} keeps the ring`);
+});
+
+test('a selected control is marked by weight and by text or icon colour, never by its fill alone', () => {
+  const chosen = /data-active|data-selected|aria-selected|aria-current|aria-pressed/;
+  for (const name of ['deft-pill', 'deft-chip', 'deft-tab', 'deft-list-row', 'deft-nav-row']) {
+    const body = bodies(name, chosen);
+    assert.match(body, /font-weight: 600/, `${name} weight`);
+    assert.match(body, /color: var\(--(?:primary|on-surface)\)/, `${name} colour`);
+  }
+  // A view or a place in the side menu is raised, with its icon in the highlight; a filter or a row on white is soft.
+  for (const name of ['deft-tab', 'deft-nav-row']) {
+    assert.match(bodies(name, chosen), /background: var\(--raised-bg\)/, name);
+    assert.match(bodies(name, /svg/), /color: var\(--primary\)/, `${name} icon`);
+    assert.doesNotMatch(bodies(name, chosen), /--bg-active|--accent-fill/, name);
+  }
+  for (const name of ['deft-pill', 'deft-list-row']) assert.match(bodies(name, chosen), /background: var\(--bg-active\)/, name);
+  assert.match(bodies('deft-list-row', /::before/), /inline-size: 2px[^}]*background: var\(--primary-container\)/, 'the bar on the leading edge');
+});
+
+test('each kind of button answers to the pointer', () => {
+  for (const kind of ['primary', 'secondary', 'ghost', 'danger']) for (const state of [/:hover/, /:active/]) assert.ok(bodies(`deft-btn-${kind}`, state), `${kind} ${state}`);
+});
+
+test('the main button, the destructive one and nothing else are filled', () => {
+  const filled = RULES.filter((r) => /background: var\(--(?:accent-fill|danger-fill)\)/.test(r.body)).flatMap((r) => r.selectors).filter((s) => /^\.deft-(?!sg-)/.test(s)).map((s) => s.replace(/:.*/, ''));
+  // .deft-pill-active is the older name of the main button, on two screens.
+  assert.deepEqual([...new Set(filled)].sort(), ['.deft-btn-danger', '.deft-btn-primary', '.deft-pill-active']);
+});
+
+test('no control class holds a colour of its own', () => {
+  for (const { selectors, body } of RULES) {
+    if (!selectors.some((s) => /\.deft-(?:btn|pill|chip|tab|count|icon-button|menu-|soft-card|list-row|nav-row|input|scrim)/.test(s))) continue;
+    assert.doesNotMatch(body, /#[0-9a-f]{3,8}\b|rgba?\(|\b(?:white|black)\b(?!-)/i, selectors.join(', '));
+  }
+});
+
+test('touch: every control takes the 44 px floor', () => {
+  const floor = /@media \(pointer: coarse\), \(max-width: 720px\) \{\s*([^{}]*)\{\s*min-height: 44px !important;\s*min-width: 44px !important;\s*\}/.exec(plain);
+  assert.ok(floor);
+  const held = floor[1]!.split(',').map((s) => s.trim());
+  for (const name of ['deft-btn', 'deft-icon-button', 'deft-pill', 'deft-tab', 'deft-menu-item', 'deft-list-row', 'deft-nav-row', 'deft-input']) assert.ok(held.includes(`.${name}`), name);
+  assert.ok(held.includes('button.deft-chip') && held.includes('a.deft-chip') && !held.includes('.deft-chip'), 'a chip only when it can be pressed');
+});
+
+test('forced colours draw an outline for what is selected, and the busy ring stands still with reduced motion', () => {
+  const forced = plain.slice(plain.indexOf('@media (forced-colors: active)'));
+  assert.ok(plain.includes('@media (forced-colors: active)'));
+  for (const name of ['deft-tab', 'deft-nav-row', 'deft-list-row', 'deft-pill']) assert.match(forced.slice(0, forced.indexOf('outline:')), new RegExp(`\\.${name}\\b`), name);
+  assert.match(forced, /outline: 2px solid Highlight/);
+  assert.match(plain, /@media \(prefers-reduced-motion: reduce\) \{[^@]*aria-busy="true"[^@]*animation: none/);
+});
+
+for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) test(`${highlight} ${theme}: text in every control reads, at rest, on hover and when chosen`, () => {
+  const tokens = tokensFor(theme, highlight);
+  const on = (ink: string, ground: string) => ratio(resolve(tokens, ink), resolve(tokens, ground));
+  for (const [where, ink, ground] of [
+    ['secondary button', '--on-surface', '--surface-container'], ['secondary button, hover', '--on-surface', '--surface-container-low'],
+    ['ghost button, hover', '--on-surface', '--surface-container-high'], ['tab', '--on-surface-variant', '--surface-container-high'],
+    ['tab, hover', '--on-surface', '--surface-container-highest'], ['chosen tab and place', '--on-surface', '--raised-bg'], ['its icon', '--primary', '--raised-bg'],
+    ['filter', '--on-surface-variant', '--surface-container'], ['chosen filter', '--primary', '--bg-active'], ['chosen row', '--on-surface', '--bg-active'],
+    ['place in the side menu', '--on-surface-variant', '--surface-lowest'], ['input', '--on-surface', '--input-bg'], ['record key', '--on-surface-variant', '--surface-container-high'],
+    ['main button', '--on-primary-container', '--accent-fill'], ['main button, hover', '--on-primary-container', '--accent-hover'], ['destructive button', '--on-primary-container', '--danger-fill'],
+  ] as const) assert.ok(on(ink, ground) >= 4.5, `${where}: ${on(ink, ground).toFixed(2)}`);
+  for (const ground of [...SURFACES, '--raised-bg', '--bg-active']) {
+    assert.ok(on('--primary-container', ground) >= 3, `ring and chosen edge on ${ground}`);
+    // The line inside a filled button, over the fill: what a person sees as its edge.
+    for (const fill of ['--accent-fill', '--accent-hover', '--danger-fill']) {
+      const edge = ratio(over(resolve(tokens, '--accent-fill-line'), resolve(tokens, fill)), resolve(tokens, ground));
+      assert.ok(edge >= 3, `${fill} on ${ground}: ${edge.toFixed(2)}`);
+    }
+  }
+  for (const ground of SURFACES) assert.ok(on('--input-border', ground) >= 3, `input edge on ${ground}`);
+});
+
+// ── Components ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const VIEWS = [{ id: 'chat', label: 'Chat', icon: <Search size={14} /> }, { id: 'docs', label: 'Docs', count: 3 }, { id: 'old', label: 'Archive', count: 0 }];
+
+test('SegmentedTabs: a named tab list with one tab in the tab order', () => {
+  const html = render(<SegmentedTabs label="Chat and documents" items={VIEWS} value="docs" onChange={() => {}} />);
+  assert.match(html, /role="tablist"[^>]*aria-label="Chat and documents"/);
+  const tabs = [...html.matchAll(/<button[^>]*role="tab"[^>]*>/g)].map((m) => m[0]);
+  assert.equal(tabs.length, 3);
+  assert.deepEqual(tabs.map((t) => /aria-selected="(\w+)"/.exec(t)![1]), ['false', 'true', 'false']);
+  assert.deepEqual(tabs.map((t) => /tabindex="(-?\d)"/i.exec(t)![1]), ['-1', '0', '-1']);
+  for (const tab of tabs) assert.match(tab, /type="button"/);
+  // A count of nothing is not shown, as today.
+  assert.match(html, />3<\/span>/);
+  assert.doesNotMatch(html, />0<\/span>/);
+  assert.doesNotMatch(html, /aria-controls/, 'no pointer to a panel nobody named');
+});
+
+test('SegmentedTabs: with no chosen view the first tab can still be reached, and a named panel is linked both ways', () => {
+  const none = render(<SegmentedTabs label="Views" items={VIEWS} value={'gone' as string} onChange={() => {}} />);
+  assert.equal((none.match(/tabindex="0"/gi) ?? []).length, 1);
+  const linked = render(<SegmentedTabs label="Views" items={VIEWS} value="chat" onChange={() => {}} panelId="view" />);
+  assert.match(linked, /id="view-tab-chat"[^>]*aria-controls="view"|aria-controls="view"[^>]*id="view-tab-chat"/);
+  assert.equal((linked.match(/aria-controls/g) ?? []).length, 1, 'only the open view has a panel on the page');
+});
+
+test('RecordKey and RecordPath: one small tag, and a path read as a list with the slash left silent', () => {
+  const key = render(<RecordKey value="BCN-17" />);
+  assert.match(key, /^<span class="deft-key [^"]*">BCN-17<\/span>$/);
+  assert.match(key, /font-mono/);
+  const html = render(<RecordPath parts={['Beacon', { key: 'BCN-17' }]} />);
+  assert.match(html, /^<ol role="list"/);
+  assert.equal((html.match(/<li/g) ?? []).length, 2);
+  assert.equal((html.match(/<svg/g) ?? []).length, 1, 'a slash between, none before or after');
+  assert.match(html, /<svg[^>]*aria-hidden="true"/);
+  assert.ok(html.includes(key));
+  assert.deepEqual([...html.matchAll(/>([^<]+)</g)].map((m) => m[1]), ['Beacon', 'BCN-17']);
+});
+
+test('PageHeader: title, one quiet line, actions, tabs; the older names still work', () => {
+  const now = render(<PageHeader title="Drives" note="Every drive you can open." actions={<button>New</button>} tabs={<i>tabs</i>} />);
+  const before = render(<PageHeader title="Drives" description="Every drive you can open." primary={<button>New</button>} secondary={<i>tabs</i>} />);
+  assert.equal(now, before);
+  assert.match(now, /<h1 class="deft-page-title[^"]*"[^>]*>Drives<\/h1>/);
+  const at = ['Drives</h1>', 'Every drive', 'New</button>', '<i>tabs'].map((text) => now.indexOf(text));
+  assert.ok(at.every((n) => n > 0) && at.join() === [...at].sort((a, b) => a - b).join(), at.join());
+  // A long name wraps. It is never cut.
+  assert.doesNotMatch(now, /truncate/);
+  assert.match(render(<PageHeader title="Skills" note="x" compact />), /hidden md:/);
+});
+
+test('EmptyState: its one next step is the main button', () => {
+  const button = render(<EmptyState icon={null} title="No drives" description="Make one." action={{ label: 'New drive', onClick() {} }} />);
+  assert.match(button, /<button type="button" class="deft-btn deft-btn-primary">New drive<\/button>/);
+  assert.match(render(<EmptyState icon={null} title="a" description="b" action={{ label: 'Open', href: '/x' }} />), /<a href="\/x" class="deft-btn deft-btn-primary">Open<\/a>/);
+});
