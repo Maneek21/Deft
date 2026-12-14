@@ -111,12 +111,13 @@ const writeUpdate = (page: { slug: string }) => ({ slug: page.slug, content: 'Pr
 
 /** What the answer adds for the card: the facts of the action, and no receipt, because a receipt says that something was done. */
 function assertFailedAnswer(body: Record<string, unknown>, error: string, code: string) {
-  const { status, message, error: shown, code: shownCode, receipt, review_level, connected_tool, content_withheld, target, proposer, ...rest } = body;
+  const { status, message, error: shown, code: shownCode, receipt, review_level, connected_tool, content_withheld, target, proposer, requested_by_name: asked, ...rest } = body;
   assert.deepEqual({ status, message, error: shown, code: shownCode }, { status: 'failed', message: 'approved, but it did not complete', error, code });
   assert.deepEqual(rest, {}, 'nothing else is in the answer');
   assert.equal(receipt, null);
   assert.ok(Object.hasOwn(body, 'receipt'));
   assert.deepEqual([typeof review_level, connected_tool, content_withheld], ['string', false, false]);
+  assert.ok(asked === null || typeof asked === 'string');
   assert.ok(target === null || typeof target === 'object', JSON.stringify(target));
   assert.ok(proposer === 'employee' || proposer === 'defty', String(proposer));
 }

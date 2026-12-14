@@ -717,7 +717,7 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     case 'create_reminder': return [`set a reminder${into('for')}`, 'Set reminder'];
     case 'module_record_create': return [`add a record${into('to', getNestedStringParam(params, ['module_name']))}`, 'Add record'];
     case 'module_record_bulk_create': {
-      const count = Array.isArray(params.rows) ? params.rows.length : typeof params.row_count === 'number' ? params.row_count : 0;
+      const count = Math.max(Array.isArray(params.rows) ? params.rows.length : 0, typeof params.row_count === 'number' ? params.row_count : 0);
       return [`import ${plural(count, 'record')}${into('into', getNestedStringParam(params, ['module_name']))}`, 'Import records'];
     }
     case 'module_record_update': return [`change a record${into('in', getNestedStringParam(params, ['module_name']))}`, 'Update record'];

@@ -401,30 +401,28 @@ async function undoersOf(
 }
 
 /**
- * The agent of this workspace that each action gave its task to, read from
- * what the action recorded or from the task it made. `open`: this reader can
- * open the task, so the agent may be named to them.
+ * The agent of this workspace that each action gave its task to, as the action
+ * recorded it: who has the task today is somebody else's doing. `open`: the
+ * task is still there and this reader can open it, so the agent may be named
+ * to them.
  */
 async function agentsHanded(viewer: Viewer, actions: ReadonlyArray<{
-  id: string; action: string; params: unknown; result: unknown; before_state: unknown; after_state: unknown; executed_at: Date | null; approval_status: string | null;
+  id: string; action: string; result: unknown; before_state: unknown; after_state: unknown; executed_at: Date | null; approval_status: string | null;
 }>): Promise<Map<string, { agent: string; open: boolean }>> {
   const given = actions.flatMap((action) => {
     const kind = undoKindOf(action.action);
     if (action.approval_status !== 'approved' || action.executed_at === null || (kind !== 'assign_task' && kind !== 'create_task')) return [];
     const task = idIn(record(action.before_state).task_id) ?? idIn(record(action.result).task_id);
-    if (!task || (kind === 'create_task' && !idIn(record(action.params).assignee_name))) return [];
-    return [{ id: action.id, task, recorded: kind === 'assign_task' ? idIn(record(action.after_state).assignee_id) : undefined }];
+    const agent = idIn(record(action.after_state).assignee_id);
+    return task && agent ? [{ id: action.id, task, agent }] : [];
   });
   if (given.length === 0) return new Map();
-  const found = new Map((await db.select({ id: tasks.id, assignee_id: tasks.assignee_id, open: sql<boolean>`${visibleTaskCondition(viewer.id)}` })
-    .from(tasks).innerJoin(projects, eq(projects.id, tasks.project_id))
-    .where(and(inArray(tasks.id, [...new Set(given.map((entry) => entry.task))]), eq(tasks.org_id, viewer.org_id)))).map((task) => [task.id, task]));
-  const handed = given.flatMap((entry) => {
-    const task = found.get(entry.task);
-    const agent = entry.recorded === undefined ? task?.assignee_id : entry.recorded;
-    return agent ? [[entry.id, { agent, open: task?.open === true }] as const] : [];
-  });
-  if (handed.length === 0) return new Map();
+  const open = new Set((await db.select({ id: tasks.id }).from(tasks).innerJoin(projects, eq(projects.id, tasks.project_id))
+    .where(and(
+      inArray(tasks.id, [...new Set(given.map((entry) => entry.task))]), eq(tasks.org_id, viewer.org_id),
+      eq(tasks.is_deleted, false), eq(projects.is_deleted, false), visibleTaskCondition(viewer.id),
+    ))).map((task) => task.id));
+  const handed = given.map((entry) => [entry.id, { agent: entry.agent, open: open.has(entry.task) }] as const);
   const agents = new Set((await db.select({ id: users.id }).from(users)
     .innerJoin(agentEmployees, and(eq(agentEmployees.user_id, users.id), eq(agentEmployees.org_id, viewer.org_id)))
     .where(and(inArray(users.id, [...new Set(handed.map(([, { agent }]) => agent))]), eq(users.is_agent, true), sql`${users.agent_employee_id} IS NOT NULL`)))
