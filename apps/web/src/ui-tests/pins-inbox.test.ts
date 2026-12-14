@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 // Pins on the Notifications page (/inbox), split out of lib/theme-contrast.test.ts (170). The colour pairs they rely on
 // are measured there; these hold the components to those pairs.
-const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
+const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
 
 test("DOCS-UI verify2 V21: the Notifications counts keep the shared tab's colours", () => {
   // The lists are the shared tabs (170): their counts, and the pairs of colours, are SegmentedTabs' and globals.css's.
