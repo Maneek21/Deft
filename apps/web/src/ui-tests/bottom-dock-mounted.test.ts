@@ -405,15 +405,18 @@ for (const shape of SHAPES.slice(0, 2)) {
   test(`${shape.width}×${shape.height}: no card's shadow is cut into a box`, async () => {
     const f = await open(shape, { home: true });
     try {
+      // A message is only shown once the page is there.
+      await f.page.getByRole('button', { name: 'Widget 1', exact: true }).waitFor();
       await f.page.evaluate(() => { (window as any).__show({ ring: true, alerts: 2, hint: true }); (window as any).__toast({ message: 'The document could not be made.', tone: 'error' }); });
-      await f.page.getByText('started a huddle').waitFor();
+      for (const text of ['started a huddle', 'The document could not be made.', 'A task was assigned to you']) await f.page.getByText(text).waitFor();
       await frames(f.page);
       const cards = await f.page.evaluate(() => {
         const column = document.getElementById('deft-bottom-notices')!.getBoundingClientRect();
         return [...document.querySelectorAll('#deft-bottom-notices [data-notice-first], #deft-bottom-notices [data-toast], #deft-bottom-notices [data-notification-toast], #deft-bottom-notices [role="status"]')]
           .filter((card) => card.getBoundingClientRect().height > 0).map((card) => {
             const r = card.getBoundingClientRect();
-            const [, , y, blur] = /(-?\d+)px (-?\d+)px (\d+)px/.exec(getComputedStyle(card).boxShadow)!.map(Number);
+            // The widest of them: a class lists empty ones first.
+            const [, , y, blur] = [...getComputedStyle(card).boxShadow.matchAll(/(-?\d+)px (-?\d+)px (\d+)px/g)].map((part) => part.map(Number)).sort((a, b) => b[3]! - a[3]!)[0]!;
             return {
               name: card.textContent!.slice(0, 30), shadow: getComputedStyle(card).boxShadow,
               // What is missing on each side; past the screen's edge there is nothing to see.
@@ -421,7 +424,8 @@ for (const shape of SHAPES.slice(0, 2)) {
             };
           });
       });
-      assert.ok(cards.length >= 4);
+      // The iPhone hint is only there on the phone.
+      assert.equal(cards.length, shape.width < 768 ? 5 : 4, JSON.stringify(cards.map((card: { name: string }) => card.name)));
       for (const card of cards) {
         assert.match(card.shadow, /0px 10px 30px/, `${card.name}: the shared shadow`);
         assert.deepEqual(card.missing, [], `${card.name}: room for it`);
