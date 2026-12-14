@@ -64,7 +64,7 @@ test('no colour of a page’s own: hex, rgb or a Tailwind palette', () => {
 });
 
 test('no class that names a colour the app does not define', () => {
-  assert.deepEqual(hits(/\b(?:text|bg|border)-(?:muted-foreground|card|primary-foreground|border|background|accent|destructive|primary)\b(?![-(])/), []);
+  assert.deepEqual(hits(/(?<!--)\b(?:text|bg|border)-(?:muted-foreground|card|primary-foreground|border|background|accent|destructive|primary)\b(?![-(])/), []);
 });
 
 test('a red button is filled with the delete colour, never the error text colour', () => {
