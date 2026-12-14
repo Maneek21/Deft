@@ -7,7 +7,7 @@ import { moduleSearchNotice } from '@/lib/module-search-notice';
 import {
   Search, Hash, CheckSquare, User, MessageSquare,
   Sun, Plus, Settings, Bot, Tag, CalendarDays,
-  BookOpen, FileText, Scale, BellOff, Smile, Clock, Boxes, Printer,
+  BookOpen, FileText, Scale, BellOff, Smile, Clock, Boxes, Printer, Palette,
 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { stripHtml } from '@/lib/strip-html';
@@ -178,6 +178,11 @@ export function CommandPalette() {
       label: 'Toggle dark mode',
       icon: Sun,
       action: () => { toggleTheme(); close(); },
+    },
+    {
+      label: 'Open appearance settings',
+      icon: Palette,
+      action: () => { router.push('/settings/appearance'); close(); },
     },
     {
       label: 'Ask Defty',

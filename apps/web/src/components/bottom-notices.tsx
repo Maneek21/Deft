@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { KeepDarkNote } from '@/components/keep-dark-note';
 import { BOTTOM_EDGE_ID, COLUMN_BOTTOM, useNoticeColumn } from '@/lib/bottom-dock';
 
 const BOTTOM_NOTICES_ID = 'deft-bottom-notices';
@@ -55,6 +56,8 @@ export function BottomNotices({ children }: { children?: ReactNode }) {
         }}
       >
         {children}
+        {/* Asked once, of whoever's screen changed with the new default. */}
+        <KeepDarkNote />
       </div>
     </>
   );

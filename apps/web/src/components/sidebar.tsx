@@ -33,6 +33,7 @@ import {
   Settings,
   Sun,
   Moon,
+  Palette,
   X,
   LogOut,
   Plus,
@@ -774,6 +775,11 @@ export function Sidebar({
       label: theme === 'dark' ? 'Light mode' : 'Dark mode',
       icon: theme === 'dark' ? <Sun size={14} strokeWidth={1.5} /> : <Moon size={14} strokeWidth={1.5} />,
       onSelect: toggleTheme,
+    },
+    {
+      label: 'Appearance',
+      icon: <Palette size={14} strokeWidth={1.5} />,
+      onSelect: () => router.push('/settings/appearance'),
     },
     ...(support?.report || support?.contact_email ? [{
       label: support.report ? 'Report a problem' : 'Get help',

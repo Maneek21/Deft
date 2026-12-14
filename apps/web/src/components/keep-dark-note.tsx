@@ -39,7 +39,7 @@ export function KeepDarkNote() {
   };
 
   return (
-    <div role="status" className="pointer-events-auto rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 shadow-[var(--shadow-pop)]">
+    <div role="status" className="pointer-events-auto flex-shrink-0 rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 shadow-[var(--shadow-pop)]">
       <p className="text-[13px] font-semibold text-[var(--on-surface)]">Deft now matches your device. Keep it dark?</p>
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" onClick={() => answer('dark')} className="deft-btn deft-btn-primary deft-btn-sm">Keep it dark</button>

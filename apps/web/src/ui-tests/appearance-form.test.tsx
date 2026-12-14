@@ -1,11 +1,13 @@
 // Settings → Appearance, and the one-time "Keep it dark?" question.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test, { type TestContext } from 'node:test';
 import { act, type ReactNode } from 'react';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import type { Appearance } from '@deft/shared';
 import { openPage } from './appearance-dom';
 import { AppearanceForm } from '@/app/(app)/settings/appearance/appearance-form';
+import { BottomNotices } from '@/components/bottom-notices';
 import { KeepDarkNote } from '@/components/keep-dark-note';
 import { ThemeProvider } from '@/components/theme-provider';
 import { api } from '@/lib/api';
@@ -174,4 +176,15 @@ test('an answer is remembered in this browser even when saving it failed', async
   f.next.push('offline');
   await f.click(f.button('Match my device'));
   assert.equal(f.page.stored('deft-keep-dark-answered:a'), '1');
+});
+
+test('the question is in the app\'s notice column, so it shows on every page', async (t) => {
+  const f = await mount(t, <BottomNotices />, { dark: false });
+  assert.match(f.find('#deft-bottom-notices')[0]!.textContent, QUESTION);
+});
+
+test('the account menu and search each open the Appearance page', () => {
+  const read = (file: string) => readFileSync(new URL(`../components/${file}`, import.meta.url), 'utf8');
+  assert.match(read('sidebar.tsx'), /label: 'Appearance',[\s\S]{0,120}router\.push\('\/settings\/appearance'\)/);
+  assert.match(read('command-palette.tsx'), /label: 'Open appearance settings',[\s\S]{0,120}router\.push\('\/settings\/appearance'\)/);
 });
