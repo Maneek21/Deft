@@ -9,6 +9,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { pick } from './pages.mjs';
 import { BROWSER, camera, controls, pause, scroller } from './camera.mjs';
+import { callArgs, LISTEN, startCall } from './call.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const SIDE = arg('side');
@@ -34,7 +35,7 @@ async function still(page, file) {
   return false;
 }
 
-const browser = await chromium.launch({ args: BROWSER });
+const browser = await chromium.launch({ args: pages.some((p) => p.call) ? [...BROWSER, ...callArgs(path.resolve(arg('private')))] : BROWSER });
 const results = [];
 for (const device of job.devices) {
   for (const accent of job.accents) {
@@ -46,13 +47,14 @@ for (const device of job.devices) {
         const id = `${route.name}-${device}-${mode}${accent === 'violet' ? '' : `-${accent}`}${as === 'owner' ? '' : `-${as}`}`;
         const r = { id, page: route.name, as, device, mode, accent, errors: [], writes: [] };
         results.push(r);
-        let context;
+        let context; let endCall;
         try {
-          const visit = await cam.open(browser, { route, as, device, mode, accent, r });
+          const visit = await cam.open(browser, { route, as, device, mode, accent, r, init: route.call ? LISTEN : null });
           context = visit.context;
           const { page, quiet } = visit;
           if (r.missing) { console.log(`none ${id}`); continue; }
           if (route.redirects) { r.redirect_ok = r.landed.startsWith(route.redirects); console.log(`${r.redirect_ok ? 'ok  ' : 'LAND'} ${id} -> ${r.landed}`); continue; }
+          if (route.call) endCall = await startCall({ cam, browser, visit, call: route.call, mode, device, database: `look_${SIDE}` });
           await cam.steps(page, quiet, route.do, as);
           // A chat opens at its newest message. Never scroll it there: say how far off it is.
           if (route.opens_at_end) r.below = (await scroller(page)).below;
@@ -69,7 +71,10 @@ for (const device of job.devices) {
         } catch (e) {
           r.failed = String(e.message ?? e).split('\n')[0].slice(0, 300);
           console.log(`FAIL ${id}: ${r.failed}`);
-        } finally { await context?.close(); }
+        } finally {
+          await endCall?.().catch((e) => console.log(`the call did not end well: ${e.message}`));
+          await context?.close();
+        }
       }
     }
   }

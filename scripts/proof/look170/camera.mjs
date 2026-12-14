@@ -14,7 +14,7 @@ export const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 export const BROWSER = ['--font-render-hinting=none', '--disable-lcd-text', '--force-color-profile=srgb', '--disable-spell-checking'];
 
 // Marking things read would change the next picture, so the camera only looks.
-const READ_MARK = /\/(read|read-all|seen|thread-read|mark-all-seen)$/;
+const READ_MARK = /\/(read|read-all|seen|shown|thread-read|mark-all-seen)$/;
 const CONTROL_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'combobox', 'listbox', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'slider', 'spinbutton', 'treeitem', 'DisclosureTriangle', 'PopUpButton', 'ToggleButton']);
 
 export async function controls(context, page) {

@@ -1,16 +1,12 @@
 {
-  "asked_at": "2026-12-14T15:23:36.849Z",
+  "asked_at": "2026-12-14T15:24:57.782937+00:00",
   "jobs": [
     {
-      "name": "chat-1",
+      "name": "calls-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "e9616e3fab3ee88f88c64d4bf93b4641ec1540d7",
+      "after": "276056a748a9deccfdbe72c2b573c1c87ec76bbd",
       "pages": [
-        "chat",
-        "chat-late-approvals",
-        "chat-knowledge-panel",
-        "thread",
-        "chat-dm"
+        "calls"
       ],
       "modes": [
         "light",
@@ -25,8 +21,7 @@
       ],
       "as": [
         "owner"
-      ],
-      "kind": "pictures"
+      ]
     }
   ]
 }

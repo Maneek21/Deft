@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 
 export const rows = JSON.parse(fs.readFileSync(new URL('../routes170.json', import.meta.url), 'utf8'));
-const isState = (r) => Boolean(r.do || r.late || r.fail || r.storage || r.unchosen || r.answers);
+const isState = (r) => Boolean(r.do || r.late || r.fail || r.storage || r.unchosen || r.answers || r.call);
 export const names = new Set(rows.flatMap((r) => [r.name, ...(r.group ?? [])]));
 export function pick(wanted) {
   if (wanted[0] === 'all') return rows.filter((r) => !r.needs && !isState(r));
@@ -11,4 +11,4 @@ export function pick(wanted) {
   return [...new Set(out)];
 }
 // Who opens a page, by the part they play in the made-up company.
-export const PEOPLE = { owner: 'nadia', member: 'mei', guest: 'aria' };
+export const PEOPLE = { owner: 'nadia', admin: 'kai', member: 'mei', guest: 'aria' };
