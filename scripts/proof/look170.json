@@ -1,19 +1,29 @@
 {
-  "asked_at": "2026-12-14T22:33:41.950Z",
+  "asked_at": "2026-12-14T22:51:13.608Z",
   "jobs": [
     {
-      "name": "t7-profile",
+      "name": "t8-drive",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "1ac3b38da12e081887be015470c29792e4f34f04",
+      "after": "ab9fd269a882d6e16a361f39a365a93e720c4dcb",
       "pages": [
-        "profile",
-        "settings"
+        "drive",
+        "drive-folder",
+        "drive-shared",
+        "drive-favorites",
+        "drive-long",
+        "drive-long-folder",
+        "drive-new",
+        "drive-trash",
+        "drive-members",
+        "file-menu"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
       ],
       "devices": [
+        "w768",
+        "w900",
+        "w1280",
         "laptop",
         "phone"
       ],
@@ -21,7 +31,6 @@
         "violet"
       ],
       "as": [
-        "member",
         "owner"
       ],
       "kind": "pictures"
