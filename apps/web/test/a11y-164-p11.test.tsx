@@ -42,17 +42,23 @@ function token(body: string, name: string): string | undefined {
 test('023: a fill token for white-text buttons clears 4.5:1 against white in both themes', () => {
   const css = read('app/globals.css');
   for (const selector of [':root', '.light']) {
-    const fill = token(block(css, selector), '--accent-fill');
-    assert.ok(fill && /^#[0-9a-fA-F]{6}$/.test(fill), `${selector} defines --accent-fill as a colour: ${fill}`);
+    // Since 170 the fill is the highlight a person picked; ui-tests/highlight.test.ts measures all six.
+    assert.equal(token(block(css, ':root'), '--accent-fill'), 'var(--hl-fill)');
+    const fill = token(block(css, selector), '--hl-fill');
+    assert.ok(fill && /^#[0-9a-fA-F]{6}$/.test(fill), `${selector} defines --hl-fill as a colour: ${fill}`);
     assert.ok(contrast(fill, '#FFFFFF') >= 4.5, `${selector} --accent-fill ${fill} is ${contrast(fill, '#FFFFFF').toFixed(2)}:1 against white`);
   }
 });
 
-test('023: --primary-container and --accent keep their values (accent is used as text on dark surfaces)', () => {
+test('023: --accent is a text colour that reads on the main panel in both themes, never the fill', () => {
   const css = read('app/globals.css');
-  assert.equal(token(block(css, ':root'), '--primary-container'), '#9080FA');
-  assert.equal(token(block(css, ':root'), '--accent'), 'var(--primary-container)');
-  assert.equal(token(block(css, '.light'), '--primary-container'), '#7C6BF0');
+  assert.equal(token(block(css, ':root'), '--accent'), 'var(--hl-text)');
+  assert.equal(token(block(css, ':root'), '--primary-container'), 'var(--hl-ring)');
+  for (const selector of [':root', '.light']) {
+    const text = token(block(css, selector), '--hl-text')!;
+    const panel = token(block(css, selector), '--surface')!;
+    assert.ok(contrast(text, panel) >= 4.5, `${selector} --hl-text ${text} is ${contrast(text, panel).toFixed(2)}:1 on ${panel}`);
+  }
 });
 
 test('023: the active pill (white text) fills with the new token', () => {
@@ -78,7 +84,7 @@ const WHITE = new Set(['white', '#fff', '#ffffff', 'var(--on-primary-container)'
 const isWhite = (v: string) => WHITE.has(v) || /^var\(--(on-primary-container|text-inverse)\s*,/.test(v);
 // Custom properties in globals.css that alias the purple, like
 // --avatar-bg: var(--primary-container), count as the purple too.
-const aliases = [...read('app/globals.css').matchAll(/(--[\w-]+):\s*var\(--(?:accent|primary-container)\)\s*;/g)].map((m) => m[1]);
+const aliases = [...read('app/globals.css').matchAll(/(--[\w-]+):\s*var\(--(?:accent|primary-container|hl-text|hl-ring)\)\s*;/g)].map((m) => m[1]);
 const PURPLE_NAMES = ['accent', 'primary-container', ...aliases.map((a) => a.slice(2))].join('|');
 const isPurple = (v: string) => new RegExp(`^var\\(--(${PURPLE_NAMES})\\s*(,.*)?\\)$`).test(v);
 const isFill = (v: string) => isPurple(v) || /^var\(--accent-fill\s*(,.*)?\)$/.test(v);
@@ -214,7 +220,7 @@ test('023: the white-on-purple scan catches the shapes it is meant to', () => {
 
 test('023: purple aliases in globals.css count as the purple (--avatar-bg was one)', () => {
   // Every alias of the purple is either --accent itself or reaches the scan.
-  assert.deepEqual(aliases.filter((a) => a !== '--accent'), [], 'aliases of the purple besides --accent');
+  assert.deepEqual([...aliases].sort(), ['--accent', '--input-focus', '--primary', '--primary-container'], 'every alias of the highlight text or ring colour is known');
   assert.ok(isPurple('var(--accent)') && !isPurple('var(--accent-fill)'));
 });
 
