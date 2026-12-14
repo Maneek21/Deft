@@ -226,7 +226,7 @@ function ResourceReferenceField({
                 >
                   <span
                     className="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded"
-                    style={{ border: `1px solid ${checked ? 'var(--primary)' : 'var(--outline-variant)'}`, background: checked ? 'var(--primary)' : 'transparent', color: 'white' }}
+                    style={{ border: `1px solid ${checked ? 'var(--primary-container)' : 'var(--input-border)'}`, background: checked ? 'var(--accent-fill)' : 'transparent', color: 'var(--on-primary-container)' }}
                   >
                     {checked && <Check size={11} />}
                   </span>
