@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { useOwnStatus } from '@/hooks/use-own-status';
 
 import { NotificationLevels } from '@/lib/notification-levels';
 import { ChatContext } from '@/lib/chat-context';
@@ -84,6 +85,7 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const { confirmStatus } = useOwnStatus();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
@@ -382,7 +384,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     // Update org members when someone changes their status
     socket.on('user:status_changed', (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
       // Do Not Disturb set in another tab, or with /dnd, holds pop-ups here at once.
-      if (data.user_id === user?.id) doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
+      // The side menu and the phone's bar follow too.
+      if (data.user_id === user?.id) {
+        doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
+        confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text });
+      }
       setOrgMembers(prev => prev.map(m =>
         m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
       ));
@@ -420,7 +426,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, pathname]);
+  }, [user?.id, pathname, confirmStatus]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone
@@ -771,7 +777,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     >
       <AppHeaderProvider>
         <ExperienceNavigationProvider>
-        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
+        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--surface-lowest)' }}>
           <div data-print-hide="" className="flex shrink-0 print:hidden">
             <Sidebar
               spaces={spaces}
@@ -782,7 +788,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               setMobileOpen={setMobileMenuOpen}
             />
           </div>
-          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
+          {/* The page's panel: inset on the ground from 1024 px, the whole screen below. */}
+          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col lg:my-2.5 lg:mr-2.5 deft-page-panel lg:shadow-[0_0_0_1px_var(--ghost-border),var(--shadow-card)]" style={{ background: 'var(--background)' }}>
             <div data-print-hide="" className="print:hidden">
               <PausedBannerHost />
               <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />

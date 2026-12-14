@@ -42,7 +42,7 @@ export function shortcutGroupsForPlatform(isMac: boolean): ShortcutGroup[] {
         { keys: ['G', 'D'], description: 'Go to Dashboard' },
         { keys: ['G', 'C'], description: 'Go to Chat' },
         { keys: ['G', 'T'], description: 'Go to Tasks' },
-        { keys: ['G', 'A'], description: 'Go to Inbox → Needs you' },
+        { keys: ['G', 'A'], description: 'Go to Notifications → Needs you' },
         { keys: ['G', 'L'], description: 'Go to Calendar' },
         { keys: ['G', 'K'], description: 'Go to Knowledge' },
         { keys: ['G', 'R'], description: 'Go to Reminders' },

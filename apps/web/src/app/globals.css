@@ -1018,6 +1018,22 @@ textarea.deft-input { padding-block: 7px; }
   }
 }
 
+/* ── The page's panel, from 1024 px ──────────────────────────────
+   The corner is a fifth of a pixel off a true circle, which no one can see. For a true circle Chrome takes a shortcut
+   that, drawing without a graphics card on a sharp screen, leaves black corners under a page that scrolls on a solid
+   ground of its own. Keep the two values apart: grouping the page instead would put its pop-ups under the call strip. */
+@media (min-width: 1024px) {
+  .deft-page-panel { border-radius: var(--radius-2xl) / calc(var(--radius-2xl) + 0.2px); }
+}
+
+/* ── The side menu on a short screen ─────────────────────────────
+   A phone held sideways: the logo, search and the person's row leave no room for two lists that scroll apart, so they
+   scroll as one. The folded menu scrolls whole. Unlayered, to win over the lists' own sizes. */
+@media (max-height: 600px) {
+  .deft-menu-lists { overflow-y: auto; }
+  .deft-menu-lists > * { flex: none; max-height: none; overflow: visible; }
+}
+
 /* ── The chosen row of a floating list ───────────────────────────
    The slash menu, the document link list, the Share picker: the row Enter takes. Its tint alone is faint on a card, so
    the text is heavier too and a bar runs down its leading edge. */
@@ -1663,6 +1679,13 @@ textarea.deft-input { padding-block: 7px; }
     overflow: visible !important;
     position: static !important;
     background: #ffffff !important;
+  }
+
+  /* The panel's inset, corner and shadow belong to the screen. */
+  [data-print-shell-main] {
+    margin: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
   }
 
   /* The print layout removes the page gutter. Keep decimal markers inside the page. */

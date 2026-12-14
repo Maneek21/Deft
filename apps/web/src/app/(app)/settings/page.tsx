@@ -93,9 +93,10 @@ export default function SettingsPage() {
             <div className="min-w-0 flex-1"><div className="truncate text-[14px] font-semibold" style={{ color: 'var(--foreground)' }}>{user?.name || 'Unknown user'}</div><div className="truncate text-[12px]" style={{ color: 'var(--text-tertiary)' }}>{org?.name || user?.email || 'Workspace'}</div></div>
             <ChevronRight size={16} style={{ color: 'var(--accent)' }} />
           </Link>
-          <div className="deft-soft-card flex items-center gap-1 p-1.5" aria-label="Theme">
+          <div className="deft-soft-card flex flex-wrap items-center gap-1 p-1.5" aria-label="Theme">
             <button type="button" onClick={() => setMode('light')} className="deft-pill" data-active={theme === 'light'} style={{ background: theme === 'light' ? 'var(--accent-subtle)' : 'transparent', color: theme === 'light' ? 'var(--accent)' : 'var(--text-secondary)' }}><Sun size={15} /> Light</button>
             <button type="button" onClick={() => setMode('dark')} className="deft-pill" data-active={theme === 'dark'} style={{ background: theme === 'dark' ? 'var(--accent-subtle)' : 'transparent', color: theme === 'dark' ? 'var(--accent)' : 'var(--text-secondary)' }}><Moon size={15} /> Dark</button>
+            <Link href="/settings/appearance" className="deft-pill" style={{ color: 'var(--accent)' }}>Appearance <ChevronRight size={13} /></Link>
           </div>
         </section>
 
