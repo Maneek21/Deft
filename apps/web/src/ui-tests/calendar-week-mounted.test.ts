@@ -33,6 +33,18 @@ const MONTH = {
   tasks: [{ id: 't1', number: 4, title: 'Press embargo list', status: 'todo', priority: 'p2', project_prefix: 'BEA', due_date: at('00:00') }],
   notes: [], reminders: [],
 };
+const PEOPLE = [
+  { id: 'u1', name: 'Nadia Okafor', email: 'nadia@x.test', kind: 'human' },
+  { id: 'u2', name: 'Build helper', email: 'build@x.test', kind: 'agent' },
+  { id: 'u3', name: 'Priya Ramanathan', email: 'priya@x.test', kind: 'human' },
+];
+const EDITED = event('edited', 'Planning', at('10:00'), at('11:00'), { attendees: PEOPLE.map((p) => ({ name: p.name, email: p.email })) });
+// Two one-hour events: a title that needs two lines, and one that does not.
+const LONG = 'Security review of the public status page with the whole engineering team and everyone on call in the launch week';
+const HOURS = bucket([
+  event('long', LONG, at('10:00'), at('11:00'), { attendees: [{ email: 'a@x.test' }, { email: 'b@x.test' }] }),
+  event('lunch', 'Lunch', at('12:00'), at('13:00'), { attendees: [{ email: 'a@x.test' }, { email: 'b@x.test' }] }),
+]);
 const CROWD = bucket([
   event('review', REVIEW, at('10:00'), at('11:00'), { attendees: [{ email: 'a@x.test' }, { email: 'b@x.test' }] }),
   event('standup', STANDUP, at('10:00'), at('10:15')),
@@ -54,7 +66,7 @@ let css = '';
 let js = '';
 let browser: any;
 before(async () => {
-  css = await appStyles(['src/components/calendar', 'src/components/page-header.tsx', 'src/components/segmented-tabs.tsx', 'src/components/record-key.tsx', 'src/components/task-card-unified.tsx', 'src/components/status-mark.tsx']);
+  css = await appStyles(['src/components/calendar', 'src/components/page-header.tsx', 'src/components/segmented-tabs.tsx', 'src/components/record-key.tsx', 'src/components/task-card-unified.tsx', 'src/components/status-mark.tsx', 'src/components/ai-badge.tsx', 'src/components/person-avatar.tsx']);
   const source = (file: string) => JSON.stringify(path.join(web, 'src', file));
   const result = await build({
     stdin: {
@@ -64,12 +76,14 @@ import { WeekView } from ${source('components/calendar/week-view.tsx')};
 import { DayView } from ${source('components/calendar/day-view.tsx')};
 import { CalendarHeader } from ${source('components/calendar/calendar-header.tsx')};
 import { MonthView } from ${source('components/calendar/month-view.tsx')};
+import { CreateEventModal } from ${source('components/calendar/create-event-modal.tsx')};
 import { setUserTimezone } from ${source('lib/time.ts')};
 setUserTimezone('UTC');
 const anchor = new Date(2026, 11, 16, 12);
 const note = (key, value) => { window.__seen = [...(window.__seen ?? []), key + ':' + value]; };
 const { view, bucket, width } = window.__mount;
 const views = {
+  edit: () => createElement(CreateEventModal, { editEvent: bucket, onClose() {} }),
   month: () => createElement(MonthView, { anchor, buckets: new Map([['2026-12-16', bucket]]), selectedDay: null, onSelectDay() {}, onDrillDown() {} }),
   week: () => createElement(WeekView, { anchor, buckets: new Map([['2026-12-16', bucket]]), selectedDay: null,
     onSelectDay: (key) => note('day', key), onShowDayList: (key) => note('list', key), onEventClick: (e) => note('event', e.id) }),
@@ -83,7 +97,7 @@ createRoot(document.getElementById('root')).render(createElement('div', { style:
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
     banner: { js: 'var process = { env: {} };' },
     alias: { '@': path.join(web, 'src') },
-    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"' },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
     plugins: [{ name: 'next-stubs', setup(b: any) {
       b.onResolve({ filter: /^next\/link$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
       b.onLoad({ filter: /.*/, namespace: 'next-stub' }, () => ({ contents: NEXT_LINK, loader: 'js', resolveDir: web }));
@@ -95,15 +109,19 @@ createRoot(document.getElementById('root')).render(createElement('div', { style:
 after(async () => { await browser?.close(); });
 
 /** A page with one view mounted: at `screen` px wide, on a phone when narrower than 700. */
-async function mount(view: 'week' | 'day' | 'month' | 'header', value: unknown, screen: number, width = '100%') {
+async function mount(view: 'week' | 'day' | 'month' | 'header' | 'edit', value: unknown, screen: number, width = '100%') {
   const phone = screen < 700;
   const context = await browser.newContext({ viewport: { width: screen, height: 800 }, timezoneId: 'UTC', ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   const tab = await context.newPage();
   tab.setDefaultTimeout(6000);
   const errors: string[] = [];
   tab.on('pageerror', (error: Error) => errors.push(error.message));
-  await tab.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
-    ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }) : route.abort());
+  await tab.route('**/*', (route: any) => {
+    const url: string = route.request().url();
+    if (!url.startsWith(`${ORIGIN}/`)) return route.abort();
+    if (url.startsWith(`${ORIGIN}/api/`)) return route.fulfill({ contentType: 'application/json', body: JSON.stringify(url.endsWith('/api/members') ? PEOPLE : {}) });
+    return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) });
+  });
   await tab.goto(`${ORIGIN}/calendar`);
   await tab.evaluate((given: unknown) => { (window as any).__mount = given; }, { view, bucket: value, width });
   await tab.addScriptTag({ content: js });
@@ -174,24 +192,28 @@ test('narrow boxes, Week and phone Day: the title on the lines that fit, a whole
   }
 });
 
-test('month: a narrow day gives its titles the width; a wide one keeps the time and the key beside them', async () => {
+test('month: a narrow day gives its titles the width; a wide one keeps the time beside them', async () => {
   for (const [width, narrow] of [['760px', true], ['1240px', false]] as const) {
     const { context, tab, errors } = await mount('month', MONTH, 1280, width);
     const chip = tab.getByRole('button', { name: /Call with Larkspur Health/ });
     await chip.waitFor();
     // The card's own button: the drag wrapper round it is a button too.
-    const task = tab.locator('button[title="Press embargo list"]');
+    const task = tab.locator('button[title="BEA-4 Press embargo list"]');
     const widths = {
       time: (await chip.locator('[data-item-time]').boundingBox())!.width,
       key: (await task.getByText('BEA-4').boundingBox())!.width,
       title: (await chip.locator('[data-item-title]').boundingBox())!.width,
       chip: (await chip.boundingBox())!.width,
+      taskTitle: (await task.getByText('Press embargo list', { exact: true }).boundingBox())!.width,
+      task: (await task.boundingBox())!.width,
     };
     if (narrow) {
       assert.ok(widths.time <= 1 && widths.key <= 1, `the time and the key step aside (${JSON.stringify(widths)})`);
-      assert.ok(widths.title >= widths.chip - 16, `the title has the chip's width (${JSON.stringify(widths)})`);
+      assert.ok(widths.title >= widths.chip - 16, `the event's title has the chip's width (${JSON.stringify(widths)})`);
+      // The shared task card keeps only its status mark beside the title.
+      assert.ok(widths.taskTitle >= widths.task - 32, `the task's title has the card's width (${JSON.stringify(widths)})`);
     } else {
-      assert.ok(widths.time > 30 && widths.key > 20, `the time and the key show (${JSON.stringify(widths)})`);
+      assert.ok(widths.time > 30, `the time shows (${JSON.stringify(widths)})`);
     }
     assert.deepEqual(errors, []);
     await context.close();
@@ -227,4 +249,77 @@ test('header on a phone, 360 and 390 px: the title beside New, the views beside 
       await context.close();
     }
   }
+});
+
+test('event dialog on a phone, 360 and 390 px: Save changes is whole and stays; Enter saves; the chips are quiet', async () => {
+  for (const screen of [360, 390]) {
+    const { context, tab, errors } = await mount('edit', EDITED, screen);
+    await tab.setViewportSize({ width: screen, height: 620 });
+    const save = tab.getByRole('button', { name: 'Save changes' });
+    // The form is taller than the dialog; the button is whole and on top before and after it scrolls.
+    const whole = () => save.evaluate((button: HTMLElement) => {
+      const r = button.getBoundingClientRect();
+      return r.left >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight
+        && [r.top + 2, r.bottom - 2].every((y) => button.contains(document.elementFromPoint(r.x + r.width / 2, y)));
+    });
+    await save.waitFor();
+    assert.equal(await whole(), true, `${screen}: whole on opening`);
+    await tab.getByLabel('Description').scrollIntoViewIfNeeded();
+    assert.equal(await whole(), true, `${screen}: still whole after scrolling`);
+    assert.deepEqual((await tab.getByRole('dialog').locator('button').allInnerTexts()).slice(-2), ['Cancel', 'Save changes']);
+
+    const chips = tab.getByTestId('attendee-chip');
+    await tab.waitForFunction(() => document.querySelectorAll('[data-testid="attendee-chip"]').length === 3);
+    const centres: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < 3; i += 1) {
+      const chip = (await chips.nth(i).boundingBox())!;
+      assert.ok(chip.height <= 34 && chip.height >= 30, `${screen}: a quiet chip (${JSON.stringify(chip)})`);
+      const remove = chips.nth(i).getByRole('button');
+      const reach: boolean = await remove.evaluate((button: HTMLElement) => {
+        button.scrollIntoView({ block: 'center' });
+        const r = button.getBoundingClientRect();
+        const x = r.x + r.width / 2;
+        const y = r.y + r.height / 2;
+        return [[0, -21], [0, 21], [-21, 0], [21, 0]].every(([dx, dy]) => button.contains(document.elementFromPoint(x + dx!, y + dy!)));
+      });
+      assert.equal(reach, true, `${screen}: chip ${i}'s remove button reaches 44 px`);
+    }
+    for (let i = 0; i < 3; i += 1) {
+      const r = (await chips.nth(i).getByRole('button').boundingBox())!;
+      centres.push({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+    }
+    for (const [a, b] of [[0, 1], [0, 2], [1, 2]] as const) {
+      const [one, two] = [centres[a]!, centres[b]!];
+      assert.ok(Math.abs(one.x - two.x) >= 44 || Math.abs(one.y - two.y) >= 43.5, `${screen}: reaches ${a} and ${b} stay apart (${JSON.stringify(centres)})`);
+    }
+
+    const saved = tab.waitForRequest((request: any) => request.method() === 'PATCH');
+    await tab.getByLabel('Title').press('Enter');
+    assert.match((await saved).url(), /\/api\/events\/edited$/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+});
+
+test('day on a laptop: a long one-hour title takes two lines and the count gives way; a short one keeps it', async () => {
+  const { context, tab, errors } = await mount('day', HOURS, 1280, '600px');
+  for (const [title, lines, counted] of [[LONG, 2, false], ['Lunch', 1, true]] as const) {
+    const box = tab.getByTestId('day-event').filter({ hasText: title });
+    await box.waitFor();
+    const shown = await box.evaluate((el: HTMLElement) => {
+      const b = el.getBoundingClientRect();
+      const count = el.querySelector('[data-event-count]')!.getBoundingClientRect();
+      const time = el.querySelector('[data-event-time]')!.getBoundingClientRect();
+      return {
+        lines: Math.round(el.querySelector('[data-event-title]')!.clientHeight / 18),
+        time: time.bottom <= b.bottom + 0.5,
+        count: count.left < b.right && count.bottom <= b.bottom + 0.5,
+        // Cut in half: inside the box from the side, but past its end.
+        cut: count.left < b.right && count.bottom > b.bottom + 0.5,
+      };
+    });
+    assert.deepEqual(shown, { lines, time: true, count: counted, cut: false }, title);
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
 });

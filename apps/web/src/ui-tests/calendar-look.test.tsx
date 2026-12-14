@@ -203,7 +203,7 @@ test('day: a long title is held to the lines that leave room for the time', () =
   const clamp = (end: string) => /--title-lines:(\d+)/.exec(
     renderToStaticMarkup(createElement(DayView, { anchor: today, bucket: bucketOf([event('l', title, at('10:00'), at(end))]) })),
   )?.[1];
-  assert.equal(clamp('11:00'), '1');
+  assert.equal(clamp('11:00'), '2');
   assert.equal(clamp('11:30'), '3');
 });
 
@@ -301,4 +301,14 @@ test('a narrow box shows the title and a short start; its name keeps the whole s
     // One short start, the meeting's: a short event in a narrow box is its title alone.
     assert.deepEqual([...html.matchAll(/data-event-start=""[^>]*>([^<]*)</g)].map((m) => m[1]), ['10:00']);
   }
+});
+
+// Last look before the owner.
+
+test('the event form saves from the dialog footer, tied to the form by its id', () => {
+  const source = read('../components/calendar/create-event-modal.tsx');
+  const footer = source.slice(source.indexOf('footer={'), source.indexOf('<form id='));
+  assert.match(footer, /type="submit" form=\{`\$\{fieldId\}-form`\}/);
+  assert.match(footer, /Cancel[\s\S]*Save changes/);
+  assert.match(source, /<form id=\{`\$\{fieldId\}-form`\}/);
 });

@@ -129,8 +129,25 @@ export function CreateEventModal({
           <X size={16} aria-hidden="true" />
         </button>
       }
+      // The actions stay in view while the form scrolls, and what went wrong is said beside them.
+      footer={
+        <div className="pt-3" style={{ borderTop: '1px solid var(--ghost-border)' }}>
+          {error && (
+            <p role="alert" className="mb-2 text-[12px]" style={{ color: 'var(--status-blocked-fg)' }}>{error}</p>
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" onClick={handleClose} className="deft-btn deft-btn-ghost">
+              Cancel
+            </button>
+            <button type="submit" form={`${fieldId}-form`} disabled={!title.trim() || submitting} aria-busy={submitting || undefined}
+              className="deft-btn deft-btn-primary">
+              {submitting ? (editEvent ? 'Saving...' : 'Creating...') : (editEvent ? 'Save changes' : 'Create event')}
+            </button>
+          </div>
+        </div>
+      }
     >
-      <form onSubmit={handleSubmit} className="space-y-3">
+      <form id={`${fieldId}-form`} onSubmit={handleSubmit} className="space-y-3">
         <p className="deft-label">Times in {getUserTimezone()}</p>
         <div>
           <label htmlFor={`${fieldId}-title`} className={LABEL}>Title</label>
@@ -194,17 +211,18 @@ export function CreateEventModal({
             <Users size={12} aria-hidden="true" className="mr-1 inline" />Attendees
           </label>
           {attendees.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-1">
+            <div className="mb-2 mt-1.5 flex flex-wrap gap-x-2 gap-y-3">
+              {/* Rows are 12 px apart, so that the remove buttons' 44 px reaches never meet. */}
               {attendees.map((a) => {
                 // An event being edited gives names and addresses only: the member list says who is an agent.
                 const kind = a.kind ?? allMembers.find((m) => m.id === a.id || (a.email && m.email === a.email))?.kind;
                 return (
-                  <span key={a.id} className="deft-chip">
-                    <span className="truncate">{calendarMemberDisplayName(a)}</span>
+                  <span key={a.id} data-testid="attendee-chip" className="deft-chip h-8 whitespace-nowrap">
+                    <span className="min-w-0 truncate">{calendarMemberDisplayName(a)}</span>
                     {kind === 'agent' && <AIBadge />}
                     <button type="button" aria-label={`Remove ${calendarMemberDisplayName(a)}`}
                       onClick={() => setAttendees(prev => prev.filter(x => x.id !== a.id))}
-                      className="deft-control -mr-1 inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full hover:opacity-70">
+                      className="relative -mr-1 inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full hover:opacity-70 before:absolute before:left-1/2 before:top-1/2 before:h-11 before:w-11 before:-translate-x-1/2 before:-translate-y-1/2 before:content-['']">
                       <X size={12} aria-hidden="true" />
                     </button>
                   </span>
@@ -224,7 +242,9 @@ export function CreateEventModal({
             {showAttendeeDropdown && filteredMembers.length > 0 && (
               <>
                 <div className="fixed inset-0 z-10" onClick={() => setShowAttendeeDropdown(false)} />
-                <div className="deft-menu-surface absolute left-0 right-0 top-full z-20 mt-1 max-h-32 overflow-y-auto p-1">
+                {/* Opening near the footer, the list is brought into the form's view. */}
+                <div ref={(list) => list?.scrollIntoView?.({ block: 'nearest' })}
+                  className="deft-menu-surface absolute left-0 right-0 top-full z-20 mt-1 max-h-32 overflow-y-auto p-1">
                   {filteredMembers.slice(0, 8).map(m => (
                     <button key={m.id} type="button"
                       onClick={() => { setAttendees(prev => [...prev, m]); setAttendeeSearch(''); setShowAttendeeDropdown(false); }}
@@ -239,20 +259,6 @@ export function CreateEventModal({
               </>
             )}
           </div>
-        </div>
-
-        {error && (
-          <p role="alert" className="text-[12px]" style={{ color: 'var(--status-blocked-fg)' }}>{error}</p>
-        )}
-
-        <div className="flex justify-end gap-2 pt-1">
-          <button type="button" onClick={handleClose} className="deft-btn deft-btn-ghost">
-            Cancel
-          </button>
-          <button type="submit" disabled={!title.trim() || submitting} aria-busy={submitting || undefined}
-            className="deft-btn deft-btn-primary">
-            {submitting ? (editEvent ? 'Saving...' : 'Creating...') : (editEvent ? 'Save changes' : 'Create event')}
-          </button>
         </div>
       </form>
     </AppDialog>
