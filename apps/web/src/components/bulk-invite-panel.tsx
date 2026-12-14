@@ -40,21 +40,21 @@ function rowTone(status: BulkInviteRowResult['status']): { label: string; color:
     case 'already_member':
       return { label: 'Already a member', color: 'var(--foreground-secondary)', bg: 'var(--surface)' };
     case 'seat_limit':
-      return { label: 'Out of seats', color: 'var(--error)', bg: 'rgba(147,0,10,0.16)' };
+      return { label: 'Out of seats', color: 'var(--error)', bg: 'var(--danger-subtle)' };
     case 'seat_frozen':
-      return { label: 'Seats paused', color: 'var(--error)', bg: 'rgba(147,0,10,0.16)' };
+      return { label: 'Seats paused', color: 'var(--error)', bg: 'var(--danger-subtle)' };
     case 'validation_error':
       return { label: 'Not invited', color: 'var(--warning)', bg: 'rgba(234,179,8,0.14)' };
     case 'invalid':
       return { label: 'Invalid address', color: 'var(--warning)', bg: 'rgba(234,179,8,0.14)' };
     case 'forbidden':
-      return { label: 'Not allowed', color: 'var(--error)', bg: 'rgba(147,0,10,0.16)' };
+      return { label: 'Not allowed', color: 'var(--error)', bg: 'var(--danger-subtle)' };
     case 'created_link_recoverable':
       return { label: 'Link in Pending invites', color: 'var(--warning)', bg: 'rgba(234,179,8,0.14)' };
     case 'uncertain':
       return { label: 'Needs check', color: 'var(--warning)', bg: 'rgba(234,179,8,0.14)' };
     default:
-      return { label: 'Failed', color: 'var(--error)', bg: 'rgba(147,0,10,0.16)' };
+      return { label: 'Failed', color: 'var(--error)', bg: 'var(--danger-subtle)' };
   }
 }
 
@@ -420,7 +420,7 @@ export function BulkInvitePanel({
             role={seatCheck.allowed ? undefined : 'alert'}
             className="rounded-md p-3 text-[12px]"
             style={{
-              background: seatCheck.allowed ? 'var(--surface)' : 'rgba(147,0,10,0.16)',
+              background: seatCheck.allowed ? 'var(--surface)' : 'var(--danger-subtle)',
               border: `1px solid ${seatCheck.allowed ? 'var(--border)' : 'var(--error)'}`,
               color: seatCheck.allowed ? 'var(--foreground)' : 'var(--error)',
             }}
@@ -593,7 +593,7 @@ export function BulkInvitePanel({
           </div>
 
           {reissueError && (
-            <div role="alert" className="rounded-md px-3 py-2 text-[12px]" style={{ background: 'rgba(147,0,10,0.16)', color: 'var(--error)' }}>
+            <div role="alert" className="rounded-md px-3 py-2 text-[12px]" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
               {reissueError}
             </div>
           )}

@@ -63,7 +63,7 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
       <div
         className="rounded-lg overflow-hidden"
         style={{
-          background: 'var(--surface-container-low)',
+          background: 'var(--surface-container)',
           border: '1px solid var(--outline-variant)',
           boxShadow: '0 8px 32px rgba(0,0,0,0.15)',
           minWidth: 280,
@@ -81,7 +81,7 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
     <div
       className="rounded-lg overflow-y-auto max-h-[320px]"
       style={{
-        background: 'var(--surface-container-low)',
+        background: 'var(--surface-container)',
         border: '1px solid var(--outline-variant)',
         boxShadow: '0 8px 32px rgba(0,0,0,0.15)',
         minWidth: 280,
@@ -113,7 +113,7 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
                 onMouseEnter={() => setSelectedIndex(myIndex)}
                 className="w-full text-left px-3 py-2 flex items-center gap-3 transition-colors"
                 style={{
-                  background: isSelected ? 'var(--bg-hover)' : 'transparent',
+                  background: isSelected ? 'var(--bg-active)' : 'transparent',
                 }}
               >
                 <Icon

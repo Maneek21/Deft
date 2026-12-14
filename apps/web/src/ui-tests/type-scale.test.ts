@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { appStyles } from '../../test/mounted/app-styles';
 import { block, css } from './theme-tokens';
 
 const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
@@ -131,4 +132,19 @@ test('type-scale.mjs moves sizes onto the scale, leaves the rest, and changes a 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the dots of a password are drawn by Inter', () => {
+  // Only once something is typed, so a hint beside it stays in the interface face.
+  assert.match(rule('input[type="password"]:not(:placeholder-shown)')['font-family'] ?? '', /^'Inter', .*sans-serif$/);
+});
+
+test('every Tailwind shadow name draws one of the three shadows', async () => {
+  const names = { '2xs': 'card', xs: 'card', sm: 'card', md: 'pop', lg: 'pop', xl: 'pop', '2xl': 'dialog' };
+  const theme = /@theme \{([^}]*)\}/.exec(plain)?.[1] ?? '';
+  const mapped = Object.fromEntries([...theme.matchAll(/--shadow(?:-([\w]+))?:\s*var\(--shadow-(\w+)\);/g)].map((m) => [m[1] ?? '', m[2]]));
+  assert.deepEqual(mapped, { '': 'card', ...names });
+  // What the build makes of it, for a name a list uses.
+  const built = await appStyles(['src/components/editor', 'src/components/calendar']);
+  for (const [name, shadow] of [['xl', 'pop'], ['2xl', 'dialog']]) assert.match(built, new RegExp(`\\.shadow-${name} \\{\\s*--tw-shadow: var\\(--shadow-${shadow}\\);`), name);
 });

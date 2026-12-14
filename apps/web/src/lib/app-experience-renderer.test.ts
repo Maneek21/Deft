@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { HIGHLIGHTS } from '@deft/shared';
+import { over, ratio, resolve, SURFACES, tokensFor } from '../ui-tests/theme-tokens';
 import { renderExperienceView, clearExperienceView, flushExperienceInputs, suspendExperienceView, EXPERIENCE_RENDERER_CSS, type ExperienceUiEvent, type ExperienceDocumentContext } from './app-experience-renderer';
 import type { ExperienceView, ExperienceNode } from './app-experience-bridge';
 
@@ -360,6 +362,29 @@ test('primary action tokens keep small button text at 4.5:1 in both themes',()=>
  assert.match(EXPERIENCE_RENDERER_CSS,/\.deft-experience button\s*\{[^}]*background:var\(--ex-primary-fill\)[^}]*color:var\(--ex-primary-text\)/);
  assert.ok(contrast('#FFFFFF',fill)>=4.5,`white on ${fill}`);
  assert.ok(contrast('#FFFFFF',hover)>=4.5,`white on hover ${hover}`);
+});
+
+test('a main button of an app shows its edge on every surface, at rest and under the pointer',()=>{
+ const css=EXPERIENCE_RENDERER_CSS;
+ const root=/\.deft-experience \{([^}]*)\}/u.exec(css)![1]!;
+ const own=Object.fromEntries([...root.matchAll(/(--[\w-]+):((?:[^;(]|\([^)]*\))+)/gu)].map(match=>[match[1]!,match[2]!.trim()]));
+ // Every rule that names a main button, in order; the last declaration of each property is what is drawn.
+ const drawn=(hover:boolean)=>{
+  const found:Record<string,string>={};
+  for(const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)){
+   const selectors=rule[1]!.split(/,(?![^(]*\))/u).map(selector=>selector.trim());
+   if(!selectors.some(selector=>/^\.deft-experience (?:button|\.ex-button-primary|button\[data-record-primary\])(?::hover(?::not\(:disabled\))?)?$/u.test(selector)&&(hover||!selector.includes(':hover'))))continue;
+   for(const [property,value] of rule[2]!.split(/;(?![^(]*\))/u).map(line=>line.split(/:(.*)/su).map(part=>part?.trim())))if(property)found[property]=value!;
+  }
+  return {fill:found['background-color']??found.background!,line:found['border-color']};
+ };
+ for(const highlight of HIGHLIGHTS)for(const theme of ['light','dark'] as const)for(const hover of [false,true]){
+  const tokens={...tokensFor(theme,highlight),...own},{fill,line}=drawn(hover);
+  // The button's own border, drawn over its fill: the outermost pixel.
+  assert.ok(line,`a line on the edge${hover?' under the pointer':''}`);
+  const edge=over(resolve(tokens,line),resolve(tokens,fill));
+  for(const surface of SURFACES)assert.ok(ratio(edge,resolve(tokens,surface))>=3,`${highlight} ${theme}${hover?' hover':''} on ${surface}: ${ratio(edge,resolve(tokens,surface)).toFixed(2)}`);
+ }
 });
 
 test('phone document toolbars without a menu put the heading on its own row before wrapping actions',()=>{

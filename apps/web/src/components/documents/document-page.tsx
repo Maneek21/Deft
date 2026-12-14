@@ -243,7 +243,12 @@ function TitleField({ title, editable, onSave }: { title: string; editable: bool
     if (!editable) return;
     fit();
     window.addEventListener('resize', fit);
-    return () => window.removeEventListener('resize', fit);
+    // The title's own face can arrive after the first measure, and its lines then break elsewhere.
+    document.fonts?.addEventListener('loadingdone', fit);
+    return () => {
+      window.removeEventListener('resize', fit);
+      document.fonts?.removeEventListener('loadingdone', fit);
+    };
   }, [editable, title, fit]);
   if (!editable) return <h1 className={className} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>;
   const commit = (value: string) => {
