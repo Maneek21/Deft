@@ -221,7 +221,8 @@ export function DriveTable({
                 },
               } : {})}
               data-drop-target={dropFolder === node.id ? '' : undefined}
-              className={`relative grid min-h-10 ${COLUMNS} items-center gap-x-2 border-b border-[var(--ghost-border)] px-1 last:border-b-0 hover:bg-[var(--bg-hover)] max-[721px]:min-h-[44px] pointer-coarse:min-h-[44px]`}
+              // The hairline lets taps through: a real border would take the row's last pixel from its link.
+              className={`relative grid min-h-10 ${COLUMNS} items-center gap-x-2 px-1 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-0 before:h-px before:bg-[var(--ghost-border)] last:before:hidden hover:bg-[var(--bg-hover)] max-[721px]:min-h-[44px] pointer-coarse:min-h-[44px]`}
               style={dropFolder === node.id ? { outline: '2px dashed var(--primary-container)', outlineOffset: -2 } : undefined}
             >
               <div role="gridcell" className="flex min-w-0 items-center gap-1.5" style={{ paddingLeft: Math.min(depth, MAX_INDENT_DEPTH) * INDENT }}>
