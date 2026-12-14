@@ -47,7 +47,7 @@ export const bellItems = (count: number, title = 'A task was handed to you') => 
 }));
 /**
  * What the server answers, as a script for the page. It reads window.__deftTestData ({ spaces, people, unread?, items?,
- * unseen?, agents?, aiNote?, fail? }) on each request, and changes it as the real one would. `fail` holds, by address, an HTTP status, or
+ * unseen?, agents?, aiNote?, search?, fail? }) on each request, and changes it as the real one would. `fail` holds, by address, an HTTP status, or
  * 'network-error' for a server that cannot be reached.
  */
 export const SERVER = `(() => { return (method, bare) => {
@@ -69,6 +69,7 @@ export const SERVER = `(() => { return (method, bare) => {
   if (method !== 'GET') return { body: {} };
   if (bare === '/api/spaces') return { body: data.spaces };
   if (bare === '/api/spaces/unread') return { body: data.unread || [] };
+  if (bare === '/api/search') return { body: data.search || {} };
   if (bare === '/api/members') return { body: data.people };
   if (bare === '/api/agent-employees') return { body: data.agents || [] };
   if (bare === '/api/attention') return { body: { session_scope: 'mounted-session', items, counts: { needs_you: { count: items.length || 3, unseen: data.unseen === undefined ? 3 : data.unseen }, updates: { count: 0, unseen: 0 } }, next_cursor: null } };
