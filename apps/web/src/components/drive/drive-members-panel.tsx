@@ -26,7 +26,8 @@ import { Callout } from '@/components/controls/callout';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { PersonAvatar } from '@/components/person-avatar';
 import { PrincipalPicker, type PrincipalCandidate } from '@/components/documents/principal-picker';
-import type { SessionScope } from '@/components/documents/document-keys';
+import { fetchScopedJson, membersKey, type SessionScope } from '@/components/documents/document-keys';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 
 type Role = MemberRole;
 type Member = {
@@ -52,7 +53,7 @@ function describeChange(change: AdminChange): string {
 
 function HashTile() {
   return (
-    <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px]"
+    <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm"
       style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
       <Hash size={12} />
     </span>
@@ -77,6 +78,10 @@ export function DriveMembersPanel({ driveId, selfId, ownDrive, scope, onCount }:
   useEffect(() => { if (count !== null) onCount?.(count); }, [count, onCount]);
   // The unmanaged list is refreshed only for an owner or admin (drive-actions' driveKeys, rule C4).
   const { user } = useAuth();
+  // The workspace's people, for who is an agent: an agent is drawn as a square.
+  const people = useSWR<Array<{ id: string; kind?: string }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
+  const kinds = useMemo(() => new Map((Array.isArray(people.data) ? people.data : []).map((p) => [p.id, p.kind])), [people.data]);
+  const deftyUserId = useDeftyUserId();
   const refreshDrive = useRefreshDrive(driveId, { role: user?.role, scope });
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -120,7 +125,7 @@ export function DriveMembersPanel({ driveId, selfId, ownDrive, scope, onCount }:
   }
   return (
     <section aria-label="Members" className="flex flex-col gap-3">
-      <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Members</h2>
+      <h2 className="deft-section-title" style={{ color: 'var(--on-surface)' }}>Members</h2>
       {(data.admin_path || data.admin_changes.length > 0) && (
         <Callout tone="info">
           <div className="flex flex-col gap-1.5">
@@ -151,19 +156,21 @@ export function DriveMembersPanel({ driveId, selfId, ownDrive, scope, onCount }:
       </form>
       {refusal}
       {error && <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Could not load the members. What you see may be out of date.</p>}
-      <ul className="flex flex-col">
+      <ul className="deft-soft-card flex flex-col px-3 py-1">
         {data.members.map((member) => {
           const label = memberLabel(member);
           const isSelf = member.principal_type === 'user' && selfId !== null && member.principal_id === selfId;
           const owner = ownDrive && isSelf;
           return (
-            <li key={member.id} className="flex min-h-[44px] min-w-0 items-center gap-2.5 text-[13.5px]" style={{ color: 'var(--on-surface)' }}>
-              {member.principal_type === 'space' ? <HashTile /> : <PersonAvatar name={label} size={24} />}
+            <li key={member.id} className="flex min-h-[44px] min-w-0 items-center gap-2.5 border-b border-[var(--ghost-border)] text-[14px] last:border-b-0" style={{ color: 'var(--on-surface)' }}>
+              {member.principal_type === 'space' ? <HashTile /> : (
+                <PersonAvatar name={label} size={24} kind={kinds.get(member.principal_id)} isDefty={member.principal_id === deftyUserId} />
+              )}
               <span title={label} className="min-w-0 flex-1 truncate">
                 {label}{isSelf ? ' (you)' : ''}{member.is_link ? ' (linked chat)' : ''}
               </span>
               {owner ? (
-                <span className="shrink-0 px-2 text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>Owner</span>
+                <span className="shrink-0 px-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Owner</span>
               ) : (
                 <MenuSelect
                   ariaLabel={`Role for ${label}`}

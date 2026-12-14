@@ -46,13 +46,13 @@ export function SheetFormulaBar({
 
   return (
     <div
-      className="flex h-9 shrink-0 items-center gap-2 border-b px-3 text-[13px]"
+      className="flex min-h-9 shrink-0 items-center gap-2 border-b px-3 text-[13px]"
       style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
     >
       <span
         aria-label="Selected cell"
         data-sheet-selection-label=""
-        className="flex h-6 min-w-[64px] items-center justify-center rounded border px-2 font-mono text-[12px] font-medium"
+        className="flex h-6 min-w-[64px] items-center justify-center rounded-sm border px-2 font-mono text-[12px] font-medium"
         style={{
           background: 'var(--surface)',
           borderColor: 'var(--outline-variant)',
@@ -73,7 +73,7 @@ export function SheetFormulaBar({
         onFocus={() => { if (canEdit && !editing) onFocusEdit(); }}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
-        className="h-7 min-w-0 flex-1 rounded bg-transparent px-1.5 font-mono text-[13px] outline-none focus:ring-1"
+        className="deft-control h-7 min-w-0 flex-1 rounded-sm bg-transparent px-1.5 font-mono text-[13px]"
         style={{ color: 'var(--on-surface)' }}
       />
       {canEdit && editing && (
@@ -82,8 +82,7 @@ export function SheetFormulaBar({
             type="button"
             aria-label="Cancel edit"
             onClick={onCancel}
-            className="flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--bg-hover)]"
-            style={{ color: 'var(--on-surface-variant)' }}
+            className="deft-icon-button"
           >
             <X size={14} />
           </button>
@@ -91,8 +90,7 @@ export function SheetFormulaBar({
             type="button"
             aria-label="Commit edit"
             onClick={() => onCommit(false)}
-            className="flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--bg-hover)]"
-            style={{ color: 'var(--primary)' }}
+            className="deft-icon-button text-[var(--primary)]"
           >
             <Check size={14} />
           </button>
