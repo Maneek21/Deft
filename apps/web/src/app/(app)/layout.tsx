@@ -54,6 +54,7 @@ import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
 import { BottomNotices } from '@/components/bottom-notices';
 import { NotificationToasts } from '@/components/notification-toasts';
+import { Toasts } from '@/components/toast';
 import {
   addNotificationToast,
   dismissNotificationToast,
@@ -816,28 +817,30 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               onToggleCamera={() => { void huddleState.toggleCamera(); }}
             />
           )}
-          {HUDDLES_ENABLED && huddleState.pendingRings.length > 0 && (
-            <HuddleRingToast
-              rings={huddleState.pendingRings}
-              busy={huddleState.busy}
-              onJoin={huddleState.joinHuddleBySpace}
-              onDismiss={huddleState.dismissRing}
-            />
-          )}
-          {HUDDLES_ENABLED && huddleState.error && (
-            <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
-          )}
-          {shortcutError && (
-            <div
-              role="alert"
-              className="fixed bottom-4 left-4 right-4 z-[72] rounded-xl p-3 text-[12px] sm:left-auto sm:w-[360px]"
-              style={{ background: 'var(--surface-container-highest, #1e1e2e)', border: '1px solid var(--status-red, #ef4444)', color: 'var(--text-primary)' }}
-            >
-              {shortcutError}
-            </div>
-          )}
           <BottomNotices>
+            {/* From the bottom up: what stays longest is lowest, so what comes and goes moves nothing below it. */}
             <IosInstallHint />
+            {HUDDLES_ENABLED && huddleState.pendingRings.length > 0 && (
+              <HuddleRingToast
+                rings={huddleState.pendingRings}
+                busy={huddleState.busy}
+                onJoin={huddleState.joinHuddleBySpace}
+                onDismiss={huddleState.dismissRing}
+              />
+            )}
+            {HUDDLES_ENABLED && huddleState.error && (
+              <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
+            )}
+            {shortcutError && (
+              <div
+                role="alert"
+                className="pointer-events-auto flex-shrink-0 rounded-xl p-3 text-[12px]"
+                style={{ background: 'var(--surface-container-highest)', border: '1px solid var(--status-red)', color: 'var(--text-primary)' }}
+              >
+                {shortcutError}
+              </div>
+            )}
+            <Toasts key={user.id} />
             <NotificationToasts
               stack={notificationToasts}
               onOpen={openNotificationToast}
