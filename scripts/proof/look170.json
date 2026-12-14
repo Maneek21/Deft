@@ -1,19 +1,25 @@
 {
-  "asked_at": "2026-12-14T13:30:21.670Z",
+  "asked_at": "2026-12-14T13:30:52.859Z",
   "jobs": [
     {
-      "name": "drive-2",
+      "name": "signin-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "1e19fc3edd153c110448a3450e1f0fc1b12c00d6",
+      "after": "fbec0a444e8d0efa1f7e58152da3b810693d9dac",
       "pages": [
-        "drive",
-        "drive-folder",
-        "drive-shared",
-        "drive-favorites",
-        "sheet",
-        "file",
-        "file-pdf",
-        "settings-drives"
+        "sign-in",
+        "sign-in-wrong",
+        "sign-up",
+        "forgot-password",
+        "reset-password",
+        "reset-password-form",
+        "invite",
+        "welcome",
+        "setup-ai",
+        "two-step-setup",
+        "oauth-authorize",
+        "setup",
+        "license",
+        "not-found"
       ],
       "modes": [
         "light",
