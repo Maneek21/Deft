@@ -8,16 +8,7 @@ import {
 import { select } from 'd3-selection';
 import { drag as d3Drag } from 'd3-drag';
 import { zoom as d3Zoom, zoomIdentity } from 'd3-zoom';
-
-const TYPE_COLORS: Record<string, string> = {
-  concept: '#8B5CF6',
-  entity: '#06B6D4',
-  decision: '#D4A853',
-  resource: '#5B8FA8',
-  procedure: '#C97B6B',
-  preference: '#EC4899',
-  fact: '#7C9885',
-};
+import { WIKI_TYPES, WikiTypeTag, wikiTypeVisual } from '@/components/wiki-marks';
 
 interface GraphNode extends SimulationNodeDatum {
   id: string;
@@ -95,8 +86,8 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .data(simEdges)
       .enter()
       .append('line')
-      .attr('stroke', '#888')
-      .attr('stroke-opacity', 0.35)
+      .style('stroke', 'var(--outline)')
+      .attr('stroke-opacity', 0.45)
       .attr('stroke-width', 1.5);
 
     // Draw nodes
@@ -111,21 +102,23 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     // Node circles
     nodeGroup.append('circle')
       .attr('r', d => Math.max(8, 12 + d.linkCount * 4))
-      .attr('fill', d => TYPE_COLORS[d.type] || '#7C9885')
-      .attr('fill-opacity', d => 0.15 + d.confidence * 0.2)
-      .attr('stroke', d => TYPE_COLORS[d.type] || '#7C9885')
-      .attr('stroke-width', 2)
-      .attr('stroke-opacity', 0.8);
+      .style('fill', d => wikiTypeVisual(d.type).bg)
+      .attr('fill-opacity', d => 0.5 + d.confidence * 0.5)
+      .style('stroke', d => wikiTypeVisual(d.type).fg)
+      .attr('stroke-width', 2);
+
+    // The kind and the trust in words, for a pointer resting on a node and for a screen reader.
+    nodeGroup.append('title')
+      .text(d => `${d.title} (${wikiTypeVisual(d.type).label}, ${Math.round(d.confidence * 100)}% confidence)`);
 
     // Dashed ring for low confidence
     nodeGroup.filter(d => d.confidence < 0.5)
       .append('circle')
       .attr('r', d => Math.max(8, 12 + d.linkCount * 4) + 4)
       .attr('fill', 'none')
-      .attr('stroke', d => TYPE_COLORS[d.type] || '#7C9885')
+      .style('stroke', d => wikiTypeVisual(d.type).fg)
       .attr('stroke-width', 1)
-      .attr('stroke-dasharray', '3,3')
-      .attr('stroke-opacity', 0.4);
+      .attr('stroke-dasharray', '3,3');
 
     // Node labels
     nodeGroup.append('text')
@@ -133,14 +126,14 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .attr('text-anchor', 'middle')
       .attr('dy', d => Math.max(8, 12 + d.linkCount * 4) + 14)
       .attr('font-size', '11px')
-      .attr('fill', 'var(--text-secondary)')
+      .style('fill', 'var(--on-surface-variant)')
       .attr('font-family', 'inherit');
 
     // Hover effects
     nodeGroup
       .on('mouseenter', function (_event, d) {
-        select(this).select('circle').attr('stroke-width', 3).attr('fill-opacity', 0.35 + d.confidence * 0.2);
-        select(this).select('text').attr('fill', 'var(--text-primary)').attr('font-weight', '600');
+        select(this).select('circle').attr('stroke-width', 3).attr('fill-opacity', 1);
+        select(this).select('text').style('fill', 'var(--on-surface)').attr('font-weight', '600');
         // Highlight connected edges
         link.attr('stroke-opacity', l => {
           const src = typeof l.source === 'object' ? l.source.id : l.source;
@@ -150,16 +143,16 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
           const src = typeof l.source === 'object' ? l.source.id : l.source;
           const tgt = typeof l.target === 'object' ? l.target.id : l.target;
           return (src === d.id || tgt === d.id) ? 2.5 : 1;
-        }).attr('stroke', l => {
+        }).style('stroke', l => {
           const src = typeof l.source === 'object' ? l.source.id : l.source;
           const tgt = typeof l.target === 'object' ? l.target.id : l.target;
-          return (src === d.id || tgt === d.id) ? (TYPE_COLORS[d.type] || '#7C9885') : 'var(--border-default)';
+          return (src === d.id || tgt === d.id) ? wikiTypeVisual(d.type).fg : 'var(--ghost-border)';
         });
       })
       .on('mouseleave', function () {
-        select(this).select('circle').attr('stroke-width', 2).attr('fill-opacity', (d: any) => 0.15 + d.confidence * 0.2);
-        select(this).select('text').attr('fill', 'var(--text-secondary)').attr('font-weight', 'normal');
-        link.attr('stroke-opacity', 0.35).attr('stroke-width', 1.5).attr('stroke', '#888');
+        select(this).select('circle').attr('stroke-width', 2).attr('fill-opacity', (d: any) => 0.5 + d.confidence * 0.5);
+        select(this).select('text').style('fill', 'var(--on-surface-variant)').attr('font-weight', 'normal');
+        link.attr('stroke-opacity', 0.45).attr('stroke-width', 1.5).style('stroke', 'var(--outline)');
       });
 
     // Drag behavior
@@ -216,8 +209,15 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
   }, [render]);
 
   return (
-    <div ref={containerRef} className="w-full h-full min-h-[400px]">
-      <svg ref={svgRef} className="w-full h-full" />
-    </div>
+    <>
+      {/* Legend */}
+      <div className="absolute left-3 top-3 z-10 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5 pr-0 md:max-w-[60%]">
+        {WIKI_TYPES.map(type => <WikiTypeTag key={type} type={type} />)}
+        <span className="deft-chip">Dashed ring: low confidence</span>
+      </div>
+      <div ref={containerRef} className="w-full h-full min-h-[400px]">
+        <svg ref={svgRef} className="w-full h-full" />
+      </div>
+    </>
   );
 }

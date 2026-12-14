@@ -76,7 +76,7 @@ test('one filter row holds the search, every kind and every scope', () => {
 
 test('the list has one row of views and keeps New on a phone', () => {
   const page = source(KNOWLEDGE);
-  for (const view of ['pages', 'graph', 'activity', 'stats', 'doctor']) assert.match(page, new RegExp(`\\{ value: '${view}', label: '`));
+  for (const view of ['pages', 'graph', 'activity', 'stats', 'doctor']) assert.match(page, new RegExp(`\\{ id: '${view}', label: '`));
   assert.match(page, /<WikiFilters\b/);
   // One of each: the old page drew the views, the scopes and the search twice, once for each width.
   assert.equal((page.match(/VIEWS\.map\(|<SegmentedTabs\b/g) ?? []).length, 1);
@@ -113,7 +113,7 @@ test('the two places that asked the browser to confirm use the shared dialog and
 
 test('a list or a count that could not load says so, and is not shown as empty or zero', () => {
   const expect: Array<[string, RegExp[]]> = [
-    [KNOWLEDGE, [/Activity could not be loaded\./, /Stats could not be loaded\./, /The health check could not be loaded\./]],
+    [KNOWLEDGE, [/Activity could not be loaded\./, /Stats could not be loaded\./, /The health check could not be loaded\./, /The graph could not be loaded\./]],
     [SKILLS, [/Skills could not be loaded\./, /Install count could not be loaded/]],
     [SKILL, [/This skill could not be loaded\./, /Could not load/]],
     [PANEL, [/Knowledge could not be loaded\./]],
