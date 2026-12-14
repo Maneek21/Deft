@@ -13,6 +13,7 @@ import { AIBadge } from './ai-badge';
 import { ThreadMessageContent } from './thread-panel';
 import { ProtectedDownload } from './protected-file';
 import { ClipCard } from './clip-card';
+import { MESSAGE_TEXT } from './message-text';
 import { ChatLoadError } from './chat-load-error';
 
 type PreviewSpace = { id: string; name: string; type: string; topic?: string | null; description?: string | null; is_archived?: boolean };
@@ -45,10 +46,10 @@ function PreviewMessageBody({ message }: { message: PreviewMessage }) {
   if (message.is_deleted) return <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>;
   const clip = message.content.match(/^\[\[clip:([^:]+):([^\]]+)\]\]/);
   return (
-    <div className="max-w-[75ch] whitespace-pre-wrap break-words text-[14px] leading-[21px]">
+    <div className={MESSAGE_TEXT}>
       {clip
         ? <ClipCard clipId={clip[1]!} clipStatus={clip[2]!} clipUserName={message.user_name} />
-        : <ThreadMessageContent content={message.content} metadata={message.metadata} />}
+        : <ThreadMessageContent content={message.content} metadata={message.metadata} asTyped={messageSender(message, null).kind === 'human'} />}
       {(message.files ?? []).map((file) => (
         <ProtectedDownload key={file.id} file={file} className="block text-[12px] underline">{file.name}</ProtectedDownload>
       ))}

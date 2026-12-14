@@ -185,7 +185,7 @@ export function formatDayLabel(iso: string): string {
     month: 'short',
     day: 'numeric',
     timeZone: userTimezone,
-  }).format(date).toUpperCase();
+  }).format(date);
 }
 
 // "2:30 PM EDT" — with explicit timezone abbreviation

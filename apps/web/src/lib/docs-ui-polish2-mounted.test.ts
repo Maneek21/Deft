@@ -56,10 +56,36 @@ function Harness() {
       notifyLevel={level} onNotifyLevel={(next) => { setLevel(next); window.__level = next; }}
       recapLoading={false} onCatchUp={() => { window.__catchUp = true; }}
       huddle={window.__huddle ? <button className="deft-pill" aria-label="Join the huddle"><span className="hidden md:inline">Huddle</span></button> : undefined}
-      showKnowledge={!!window.__knowledge} onToggleKnowledge={() => {}} />
+      showKnowledge={!!window.__knowledge} onToggleKnowledge={() => { window.__toggled = (window.__toggled || 0) + 1; }} />
   </div>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
+
+test('170: on a phone a channel\'s whole name is read beside the huddle, Catch up and More; Knowledge is in More', async () => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundleOf(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    for (const [width, open] of [[390, false], [360, true]] as const) {
+      const phone = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
+      const tab = await phone.newPage();
+      await tab.setContent(appHtml({ theme: 'light', css }));
+      await tab.evaluate((knowledge: boolean) => { const w = window as any; w.__name = 'beacon-2-launch'; w.__huddle = true; w.__knowledge = knowledge; }, open);
+      await tab.addScriptTag({ content: js });
+      const heading = tab.getByRole('heading', { name: 'beacon-2-launch' });
+      await heading.waitFor();
+      const name = await heading.evaluate((el: HTMLElement) => ({ needs: el.scrollWidth, has: el.clientWidth }));
+      assert.ok(name.needs <= name.has, `${width}px: the whole name (${JSON.stringify(name)})`);
+      for (const label of ['Join the huddle', 'Catch up on this space', 'More channel actions']) assert.ok(inside(await tab.getByRole('button', { name: label }).boundingBox(), width), `${width}px: ${label}`);
+      const knowledge = open ? 'Close knowledge panel' : 'Open knowledge panel';
+      assert.equal(await tab.getByRole('button', { name: knowledge }).count(), 0, `${width}px: not on the bar`);
+      await tab.getByRole('button', { name: 'More channel actions' }).click();
+      await tab.getByRole('menuitem', { name: knowledge }).click();
+      assert.equal(await tab.evaluate(() => (window as any).__toggled), 1, `${width}px: More opens and closes it`);
+      await phone.close();
+    }
+  } finally { await browser.close(); }
+});
 
 test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px icon actions, Members and the notification level in More); at 1280 px one row as before, with the level picker', async () => {
   const css = await appStyles(['src/components/space-chat-header.tsx']);
@@ -80,7 +106,7 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
       const clip = await header.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
       assert.ok(clip.scroll <= clip.client, `${theme}: the header row clips nothing (${JSON.stringify(clip)})`);
       const name = (await tab.getByRole('heading', { name: 'docs-room' }).boundingBox())!;
-      const names = ['Catch up on this space', 'Open knowledge panel', 'More channel actions'];
+      const names = ['Catch up on this space', 'More channel actions'];
       for (const label of names) {
         const box = await tab.getByRole('button', { name: label }).boundingBox();
         assert.ok(inside(box, 390), `${theme}: ${label} is wholly on screen (${JSON.stringify(box)})`);
@@ -339,6 +365,7 @@ test('polish2 D1 phone views: Chat and Docs are in More with the current one che
             { role: 'menuitemradio', name: 'Docs', checked: 'false' },
             { role: 'separator', name: '', checked: null },
             { role: 'menuitem', name: 'Members (3)', checked: null },
+            { role: 'menuitem', name: 'Open knowledge panel', checked: null },
             { role: 'separator', name: '', checked: null },
             { role: 'menuitemradio', name: 'All messages', checked: 'true' },
             { role: 'menuitemradio', name: 'Mentions only', checked: 'false' },
@@ -365,7 +392,7 @@ test('polish2 D1 phone views: Chat and Docs are in More with the current one che
           const clip = await header.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
           assert.ok(clip.scroll <= clip.client, `${label}: the row clips nothing in Docs (${JSON.stringify(clip)})`);
           assert.ok(await tab.evaluate((w: number) => document.documentElement.scrollWidth <= w, width), `${label}: no sideways scroll`);
-          for (const name of ['Catch up on this space', 'Open knowledge panel', 'More channel actions']) {
+          for (const name of ['Catch up on this space', 'More channel actions']) {
             const box = (await tab.getByRole('button', { name }).boundingBox())!;
             assert.ok(box.width >= 44 && box.height >= 44 && inside(box, width), `${label}: ${name} in Docs (${JSON.stringify(box)})`);
           }
@@ -519,7 +546,7 @@ test('polish2 r1 (M3, M4): a long channel name truncates with the whole name in 
     await small.evaluate((name: string) => { (window as any).__name = name; }, long);
     await small.addScriptTag({ content: js });
     await small.getByRole('heading', { name: long }).waitFor();
-    for (const name of ['Catch up on this space', 'Open knowledge panel', 'More channel actions']) {
+    for (const name of ['Catch up on this space', 'More channel actions']) {
       const box = (await small.getByRole('button', { name }).boundingBox())!;
       assert.ok(box.width >= 44 && box.height >= 44 && box.x + box.width <= 390.5, `${name}: ${JSON.stringify(box)}`);
     }

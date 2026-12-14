@@ -553,7 +553,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
   return (
     <div
       // As wide as the notice column, so the time and "5 people" fit; wider on touch, where its buttons are 44px.
-      className="flex w-[360px] items-center gap-2 px-3 py-2 rounded-xl cursor-pointer select-none pointer-coarse:w-[440px]"
+      className="flex w-[360px] items-center gap-1.5 px-3 py-2 rounded-xl cursor-pointer select-none pointer-coarse:w-[440px]"
       style={{
         background: 'var(--surface-container)',
         border: '1px solid var(--ghost-border)',
@@ -597,7 +597,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
       </div>
 
       <button type="button" onClick={call.onToggleMute}
-        className="deft-control flex h-8 w-8 items-center justify-center rounded-full transition-colors flex-shrink-0"
+        className="deft-control flex h-7 w-7 items-center justify-center rounded-full transition-colors flex-shrink-0"
         style={{ background: muted ? 'var(--danger-subtle)' : 'var(--surface-container-high)', color: muted ? 'var(--danger)' : 'var(--on-surface)' }}
         aria-label={muted ? 'Unmute huddle microphone' : 'Mute huddle microphone'}
         title={muted ? 'Unmute' : 'Mute'}>
@@ -605,7 +605,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
       </button>
 
       <button type="button" onClick={call.onToggleCamera}
-        className="deft-control flex h-8 w-8 items-center justify-center rounded-full transition-colors flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+        className="deft-control flex h-7 w-7 items-center justify-center rounded-full transition-colors flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
         style={{ background: cameraOn ? 'var(--status-done-bg)' : 'var(--surface-container-high)', color: cameraOn ? 'var(--status-done-fg)' : 'var(--on-surface)' }}
         aria-label={cameraLabel(cameraOn)}
         aria-pressed={cameraOn}
@@ -615,7 +615,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
       </button>
 
       <button type="button" onClick={onToggleExpanded}
-        className="deft-icon-button flex-shrink-0"
+        className="deft-icon-button min-h-7 min-w-7 flex-shrink-0"
         style={{ color: 'var(--outline)' }}
         aria-label={expanded ? 'Minimize huddle' : 'Expand huddle'}
         title={expanded ? 'Minimize' : 'Expand'}>
@@ -623,7 +623,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
       </button>
 
       <button type="button" onClick={call.onLeave}
-        className="deft-control flex h-8 w-8 items-center justify-center rounded-full flex-shrink-0 transition-opacity hover:opacity-90"
+        className="deft-control flex h-7 w-7 items-center justify-center rounded-full flex-shrink-0 transition-opacity hover:opacity-90"
         style={{ background: 'var(--danger-fill)', color: 'var(--on-primary-container)' }}
         aria-label="Leave huddle"
         title="Leave huddle">

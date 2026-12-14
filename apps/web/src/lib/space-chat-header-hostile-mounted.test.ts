@@ -122,7 +122,7 @@ test('R3/R5: a 320px phone and a 390px phone expose exactly one checked radio, a
           const more = page.getByRole('button', { name: 'More channel actions' });
           await more.waitFor();
           assert.equal(await page.getByRole('combobox').count(), 0, 'the desktop picker is not in the phone accessibility tree');
-          for (const label of ['Catch up on this space', 'Close knowledge panel', 'More channel actions']) {
+          for (const label of ['Catch up on this space', 'More channel actions']) {
             const box = (await page.getByRole('button', { name: label }).boundingBox())!;
             assert.ok(box.x >= 0 && box.x + box.width <= width + 0.5, `${label} is fully on screen`);
           }

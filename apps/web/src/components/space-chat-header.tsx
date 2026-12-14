@@ -5,10 +5,10 @@
 // - On a desktop (md and up) it is one row: the name with the topic on a quiet
 //   line under it (170; not in a narrow pane), the tabs, then pins, members, the
 //   notification level, the huddle slot, Catch up and Knowledge.
-// - On a phone nothing may clip. One row: the name and three 44 px icon
-//   actions: Catch up, Knowledge and "More". More holds the views first (Chat
-//   and Docs, the current one checked), then Members and the notification
-//   level; there is no tab row. While Docs is open a small "Docs" chip follows
+// - On a phone nothing may clip. One row: the name, the huddle and two
+//   44 px icon actions: Catch up and "More". More holds the views first (Chat
+//   and Docs, the current one checked), then Members, Knowledge and the
+//   notification level; there is no tab row. While Docs is open a small "Docs" chip follows
 //   the name, and tapping it goes back to Chat.
 // The notification level (#769) is how this channel notifies this person: All
 // messages, Mentions only (direct mentions, plus @all, @here and @channel), or
@@ -181,18 +181,20 @@ export function SpaceChatHeader({
             <span className="hidden md:inline">{recapLoading ? 'Reading…' : 'Catch up'}</span>
           </button>
 
-          {/* Knowledge */}
-          <button
-            type="button"
-            onClick={onToggleKnowledge}
-            aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}
-            className="deft-pill deft-pill-icon"
-            data-active={showKnowledge}
-            style={{ color: 'var(--on-surface-variant)' }}
-            title="Knowledge"
-          >
-            <BookOpen size={14} strokeWidth={1.5} />
-          </button>
+          {/* Knowledge: in "More" on a phone, where the name needs the room (a wrapper hides it, as for the pills above) */}
+          <div className="hidden md:block">
+            <button
+              type="button"
+              onClick={onToggleKnowledge}
+              aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}
+              className="deft-pill deft-pill-icon"
+              data-active={showKnowledge}
+              style={{ color: 'var(--on-surface-variant)' }}
+              title="Knowledge"
+            >
+              <BookOpen size={14} strokeWidth={1.5} />
+            </button>
+          </div>
 
           {/* More (phone only): the views, then members and the notification level */}
           <div className="md:hidden">
@@ -217,6 +219,7 @@ export function SpaceChatHeader({
                 { label: 'Chat', checked: activeTab === 'chat', onSelect: () => onTab('chat') },
                 { label: 'Docs', checked: activeTab === 'docs', onSelect: () => onTab('docs') },
                 { label: memberCount === null ? 'Members' : `Members (${memberCount})`, icon: <Users size={14} strokeWidth={1.5} />, onSelect: onMembers, separatorBefore: true },
+                { label: showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel', icon: <BookOpen size={14} strokeWidth={1.5} />, onSelect: onToggleKnowledge },
                 ...NOTIFY_LEVELS.map(([level, label], index) => ({
                   label, checked: notifyLevel === level, separatorBefore: index === 0, onSelect: () => onNotifyLevel(level),
                 })),

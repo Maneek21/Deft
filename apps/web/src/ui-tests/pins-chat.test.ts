@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { MESSAGE_TEXT } from '../components/message-text';
+import { formatDayLabel, setUserTimezone } from '../lib/time';
 
 // Pins on the chat timeline, split out of lib/theme-contrast.test.ts (170). The colour pairs they rely on
 // are measured there; these hold the components to those pairs.
@@ -37,12 +39,16 @@ test('170: Chat has no text under 11px, no colour of its own, no sparkles and no
 });
 
 test('170: a message is 14px on 21px and at most 75 characters wide, in a channel, a thread and a preview', () => {
+  // One set of classes for all of them, so a message looks the same wherever it is read.
+  assert.match(MESSAGE_TEXT, /^max-w-\[75ch\] whitespace-pre-wrap break-words text-\[14px\] leading-\[21px\] /);
   for (const [name, bodies] of [['space-chat', 2], ['thread-panel', 1], ['public-space-preview', 1]] as const) {
-    const found = [...read(`../components/${name}.tsx`).matchAll(/className="([^"]*\bmax-w-\[75ch\][^"]*)"/g)].map((match) => match[1]!)
-      .filter((classes) => classes.includes('break-words'));
-    assert.equal(found.length, bodies, name);
-    for (const classes of found) assert.match(classes, /text-\[14px\] leading-\[21px\]/, name);
+    assert.equal(read(`../components/${name}.tsx`).split('className={MESSAGE_TEXT}').length - 1, bodies, name);
   }
+});
+
+test('170: a day is written as words are: "Sunday, Dec 6"', () => {
+  setUserTimezone('UTC');
+  assert.equal(formatDayLabel('2020-12-06T12:00:00.000Z'), 'Sunday, Dec 6');
 });
 
 test('170: what can be pressed in a message has the edge of a button, not the paler one of a panel', () => {

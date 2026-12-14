@@ -97,6 +97,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
+import { MESSAGE_TEXT } from './message-text';
 import { JumpToLatestPill } from './jump-to-latest-pill';
 import { CALL_ROOM } from '@/lib/bottom-dock';
 import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
@@ -506,7 +507,7 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string, broadcasts: boolean) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
@@ -522,7 +523,7 @@ function renderContent(content: string, broadcasts: boolean) {
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} /></div>;
 }
 
 /** Extract embedded files from message content markers */
@@ -1778,7 +1779,7 @@ export function SpaceChat({
                         background: 'var(--surface-container-low)',
                       }}
                     >
-                      {renderContent(displayContentForMessage(msg), broadcasts)}
+                      {renderContent(displayContentForMessage(msg), broadcasts, false)}
                     </span>
                   </div>
                 )}
@@ -2107,8 +2108,8 @@ export function SpaceChat({
                               }
                               return (
                                 <>
-                                  <div className="max-w-[75ch] whitespace-pre-wrap break-words text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }}>
-                                    {renderContent(displayContentForMessage(msg), broadcasts)}
+                                  <div className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
                                     <WorkIntentReceiptChips intents={messageWorkIntents} inline className="ml-1 align-middle" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
@@ -2272,8 +2273,8 @@ export function SpaceChat({
                               }
                               return (
                                 <>
-                                  <div className="max-w-[75ch] whitespace-pre-wrap break-words text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }}>
-                                    {renderContent(displayContentForMessage(msg), broadcasts)}
+                                  <div className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
