@@ -81,6 +81,8 @@ const CHECKLIST = [
 const TABLE = [
   'not-print:[&_table]:block',
   'not-print:[&_table]:w-fit',
+  // The editor gives a table a least width of 25 px for each column, inline.
+  'not-print:[&_table]:min-w-0!',
   'not-print:[&_table]:max-w-full',
   'not-print:[&_table]:overflow-x-auto',
   'not-print:[&_table]:overflow-y-hidden',

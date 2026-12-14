@@ -7,6 +7,7 @@ import path from 'node:path';
 import * as Y from 'yjs';
 import { yDocToJson } from '@deft/doc-schema';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { PAPER_EDITOR_CLASS, paperPage, paperTaskView, type PaperRow } from '../../test/mounted/paper-169';
 
 // The real /d/[documentId] page inside the real AuthProvider, mounted in
 // Chromium with the API mocked and the app's Tailwind utilities, at a phone
@@ -98,7 +99,8 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
   // The app styles (U1): globals.css (tokens, .deft-btn, .deft-control, .sr-only) and the
   // Tailwind utilities for the document page's own files, the controls and the overlay primitives.
   // U13: the presence avatars (person-avatar.tsx) and the page's states (empty-state.tsx) too.
-  const css = await appStyles(['src/components/documents', 'src/app/(app)/d', 'src/lib/editor', 'src/components/person-avatar.tsx', 'src/components/empty-state.tsx']);
+  const css = await appStyles(['src/components/documents', 'src/app/(app)/d', 'src/lib/editor', 'src/components/person-avatar.tsx', 'src/components/empty-state.tsx',
+    'src/components/record-key.tsx', 'src/components/status-mark.tsx', 'test/mounted/paper-169.ts']);
   bundled = { js: result.outputFiles[0].text as string, css };
   return bundled;
 }
@@ -290,6 +292,8 @@ type Options = {
   path?: string;
   /** The signed-in person's workspace role (GET /api/auth/me). Default: member. */
   viewerRole?: 'member' | 'guest';
+  /** POST /api/task-views/rows's rows; not answered when not given. */
+  taskRows?: unknown[];
   /** GET /api/documents/capabilities; not answered when not given. */
   capabilities?: unknown;
 };
@@ -368,6 +372,7 @@ async function open(browser: any, width: number, options: Options = {}) {
     if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? MEMBERS);
     if (url.pathname === '/api/documents/doc1/comments' && method === 'GET' && options.comments) return send(200, options.comments);
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
+    if (url.pathname === '/api/task-views/rows' && method === 'POST' && options.taskRows) return send(200, { rows: options.taskRows });
     if (url.pathname === '/api/documents/doc1/shares' && method === 'GET') return send(200, { shares });
     const shareWrite = /^\/api\/documents\/doc1\/shares\/([^/]+)$/.exec(url.pathname);
     if (shareWrite && (method === 'PATCH' || method === 'DELETE')) {
@@ -2212,6 +2217,229 @@ test('169 L-115: Print / Save as PDF prints the whole document in black on white
     const pdf: Buffer = await tab.pdf({ format: 'A4', printBackground: true });
     const pages = (pdf.toString('latin1').match(/[/]Type ?[/]Page(?![a-zA-Z])/g) ?? []).length;
     assert.ok(pages >= 3, `the whole document is in the PDF (${pages} pages)`);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// ── 170, fix round 1 ───────────────────────────────────────────────────────────────────────────────────────────────
+
+const LONG_PAGE = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: useful workspace context that wraps onto more than one line.`);
+
+test('170: on a phone with three people here the title can be read in the bar: the place is an arrow of 44 px, the title has 120 px or more', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [390, 360]) {
+      const { doc } = serverDoc(LONG_PAGE);
+      const people = ['u-ana', 'u-sam', 'u-mia'].map((id, index) => ({ clientId: 701 + index, clock: 1, state: { user: { id, color: ['#2563eb', '#db2777', '#059669'][index] } } }));
+      const title = 'Checkout redesign: the plan for the spring launch';
+      const { tab, errors } = await open(browser, width, {
+        height: 780, touch: true,
+        document: { live: true, content_json: undefined, title },
+        members: [...MEMBERS, { id: 'u-sam', name: 'Sam Lee', kind: 'human' }, { id: 'u-mia', name: 'Mia Moss', kind: 'human' }],
+        collab: { mode: 'sync', doc, awareness: () => people },
+        ready: LONG_PAGE[39]!,
+      });
+      await tab.addStyleTag({ content: '#root { height: 100vh; }' });
+      const nav = tab.getByRole('navigation', { name: 'Breadcrumb' });
+      const place = nav.getByRole('link', { name: 'Engineering', exact: true });
+      const faces = tab.getByRole('group', { name: 'People here now' });
+      await faces.locator('[aria-label="Mia Moss"]').waitFor({ state: 'attached' });
+
+      // Before scrolling: the place by name, and the people in the line under the title.
+      assert.equal(await faces.count(), 1, `${width}: the people show once`);
+      assert.equal(await tab.locator('main').getByRole('group', { name: 'People here now' }).count(), 1, `${width}: on the page, not in the bar`);
+      const resting = (await place.boundingBox())!;
+      assert.ok(resting.width >= 44 - 0.5 && resting.height >= 44 - 0.5, `${width}: the place is ${resting.width}×${resting.height}`);
+      const cut: boolean = await place.evaluate((el: HTMLElement) => { const name = el.querySelector('span')!; return name.scrollWidth > name.clientWidth; });
+      if (width === 390) assert.equal(cut, false, 'the place is shown whole');
+
+      // After: an arrow that keeps its name, then the title.
+      await tab.locator('main').evaluate((el: HTMLElement) => { el.scrollTop = 600; });
+      await tab.waitForFunction(() => document.querySelector('nav[aria-label="Breadcrumb"] [aria-current="page"]')!.getBoundingClientRect().width > 20);
+      const arrow = (await place.boundingBox())!;
+      assert.ok(Math.abs(arrow.width - 44) <= 0.5 && Math.abs(arrow.height - 44) <= 0.5, `${width}: the arrow is ${arrow.width}×${arrow.height}`);
+      const name = nav.locator('[aria-current="page"]');
+      const shown = (await name.boundingBox())!;
+      assert.equal(await name.innerText(), title);
+      assert.ok(shown.width >= 120, `${width}: the title has ${shown.width} px`);
+      assert.ok(shown.x >= arrow.x + arrow.width - 0.5, `${width}: the title comes after the arrow`);
+      let edge = shown.x + shown.width;
+      for (const button of ['Comments', 'Share', 'More actions']) {
+        const box = (await tab.getByRole('button', { name: button, exact: true }).boundingBox())!;
+        assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${width}: ${button} is ${box.width}×${box.height}`);
+        assert.ok(box.x >= edge - 0.5 && box.x + box.width <= width + 0.5, `${width}: ${button} has its own place`);
+        edge = box.x + box.width;
+      }
+      assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${width}: nothing past the window`);
+
+      // History has gone into the menu, not away.
+      assert.equal(await tab.getByRole('button', { name: 'History', exact: true }).count(), 0);
+      await tab.getByRole('button', { name: 'More actions' }).click();
+      await tab.getByRole('menuitem', { name: 'History' }).click();
+      await tab.getByRole('dialog', { name: 'History' }).getByText('Sent to client, v2').waitFor();
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('170: a long title is shown whole when a side panel makes the page narrow, and closes up again after it', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('A spec with a long name');
+    const { tab, errors } = await open(browser, 768, {
+      document: { live: true, content_json: undefined, title: 'Checkout redesign: the plan for the spring launch and everything that follows it in the summer' },
+      collab: { mode: 'sync', doc }, comments: [], ready: 'A spec with a long name',
+    });
+    const field = tab.getByRole('textbox', { name: 'Document title' });
+    const size = (): Promise<{ height: number; needed: number; width: number }> => field.evaluate((el: HTMLElement) => ({ height: el.clientHeight, needed: el.scrollHeight, width: el.clientWidth }));
+    const before = await size();
+    assert.ok(before.needed <= before.height + 1, `whole at first (${JSON.stringify(before)})`);
+    await tab.getByRole('button', { name: 'Comments', exact: true }).click();
+    await tab.getByRole('complementary', { name: 'Document panel' }).waitFor();
+    await tab.waitForTimeout(200);
+    const beside = await size();
+    assert.ok(beside.width < before.width - 100, `the panel takes room (${JSON.stringify({ before, beside })})`);
+    assert.ok(beside.height > before.height && beside.needed <= beside.height + 1, `whole beside the panel (${JSON.stringify({ before, beside })})`);
+    await tab.getByRole('button', { name: 'Close panel' }).click();
+    await tab.waitForTimeout(200);
+    assert.deepEqual(await size(), before, 'as it was once the panel closes');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+const PAPER_ROWS: Array<PaperRow & { due_date: string | null; id: string; code: 'in_progress' | 'todo'; level: 'p0' | 'p2' }> = [
+  { id: 't1', key: 'BCN-17', title: 'Move the basket to the new checkout', code: 'in_progress', status: 'In Progress', assignee: 'Ana Rao', level: 'p0', priority: 'Urgent', due_date: '2026-12-20T12:00:00.000Z', due: '', project: 'Beacon', menu: true },
+  { id: 't2', key: 'BCN-18', title: 'Write the release notes', code: 'todo', status: 'To Do', assignee: 'Unassigned', level: 'p2', priority: 'Medium', due_date: null, due: '', project: 'Beacon', menu: false },
+];
+const PAPER_JSON = {
+  type: 'doc',
+  content: [
+    { type: 'heading', attrs: { id: 'h1', level: 2 }, content: [{ type: 'text', text: 'Goals' }] },
+    { type: 'paragraph', attrs: { id: 'p1' }, content: [{ type: 'text', text: 'The team ships the redesign in three steps, and each step has one owner who says when it is ready for everyone else to use.' }] },
+    { type: 'table', content: [['Plan', 'Owner'], ['Launch 2026', 'Ana']].map((cells, at) => ({
+      type: 'tableRow', content: cells.map((cell) => ({ type: at === 0 ? 'tableHeader' : 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: cell }] }] })),
+    })) },
+    { type: 'taskView', attrs: { config: { v: 1, project_id: null, filters: {}, sort: { by: 'priority', dir: 'asc' }, columns: ['status', 'assignee', 'priority', 'due_date', 'project'], limit: 20 } } },
+    { type: 'paragraph', attrs: { id: 'p2' }, content: [{ type: 'text', text: 'After the tasks.' }] },
+  ],
+};
+
+type Word = { text: string; x: number; y: number; width: number; height: number; look: string };
+type Paper = { words: Word[]; card: { x: number; y: number; width: number; height: number; look: string }; lines: string[] };
+
+test('170: on paper a document with a title and a task view is what 169 printed: every word, its place, size, weight, face and colour', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [718, 960]) {
+      const { tab, errors } = await open(browser, width, {
+        document: { live: false, content_json: PAPER_JSON, title: 'Checkout redesign for the spring launch' },
+        taskRows: PAPER_ROWS.map((row) => ({
+          id: row.id, key: row.key, title: row.title, status: row.code, assignee: row.assignee === 'Ana Rao' ? { id: 'u-ana', name: 'Ana Rao' } : null, assignee_hidden: false,
+          priority: row.level, due_date: row.due_date, project: { id: 'pr1', name: row.project }, allowed_next_statuses: row.menu ? ['done'] : [],
+        })),
+        ready: 'Write the release notes',
+      });
+      await tab.addScriptTag({ content: 'window.__name = (value) => value;' });
+      await tab.addStyleTag({ content: '* { transition: none !important; }' });
+      await tab.emulateMedia({ media: 'print' });
+      const read = (selector: string): Promise<Paper> => tab.evaluate((from: string): Paper => {
+        const main = document.querySelector(from) as HTMLElement;
+        const origin = main.getBoundingClientRect();
+        const words: Word[] = [];
+        const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const text = (node.textContent ?? '').trim();
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const box = range.getBoundingClientRect();
+          if (!text || box.width < 2) continue;
+          const style = getComputedStyle(node.parentElement!);
+          words.push({
+            text, x: box.x - origin.x, y: box.y - origin.y, width: box.width, height: box.height,
+            look: [style.fontSize, style.fontWeight, style.fontFamily, style.color, style.fontVariantNumeric].join(' | '),
+          });
+        }
+        // By word: the two pages hold the same columns in another order of markup. Where each stands is compared below.
+        words.sort((a, b) => (a.text === b.text ? a.y - b.y : a.text < b.text ? -1 : 1));
+        const view = main.querySelector('[data-task-view] > div') as HTMLElement;
+        const card = view.getBoundingClientRect();
+        const edge = getComputedStyle(view);
+        return {
+          words,
+          card: {
+            x: card.x - origin.x, y: card.y - origin.y, width: card.width, height: card.height,
+            look: [edge.borderTopColor, edge.borderTopWidth, edge.borderTopLeftRadius, edge.backgroundColor].join(' | '),
+          },
+          lines: [...view.querySelectorAll('ul, li')].map((el) => `${getComputedStyle(el).borderTopWidth} ${getComputedStyle(el).borderTopColor}`),
+        };
+      }, selector);
+      const now = await read('main[data-print-main]');
+      const due: string = await tab.evaluate((iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), PAPER_ROWS[0]!.due_date!);
+      // 169's page around the same blocks, in the same place.
+      await tab.evaluate(([page, view, editorClass]: [string, string, string]) => {
+        const main = document.querySelector('main[data-print-main]') as HTMLElement;
+        const editor = main.querySelector('.ProseMirror')!.cloneNode(true) as HTMLElement;
+        editor.className = editorClass;
+        editor.querySelector('[data-task-view]')!.innerHTML = view;
+        const edited = [...main.querySelectorAll('p')].find((el) => /^Edited /.test(el.textContent ?? ''))!.textContent!;
+        main.style.setProperty('display', 'none', 'important');
+        main.insertAdjacentHTML('afterend', page.replace('EDITED', edited).replace('BODY', editor.outerHTML));
+      }, [paperPage('Checkout redesign for the spring launch', 'EDITED'), paperTaskView(PAPER_ROWS.map((row) => ({ ...row, due: row.due_date ? due : '' }))), PAPER_EDITOR_CLASS]);
+      const before = await read('main[data-paper-169]');
+
+      const words = (paper: Paper) => paper.words.map((word) => `${word.text} | ${word.look}`);
+      assert.deepEqual(words(now), words(before), `${width}: the same words in the same look`);
+      assert.ok(words(now).length >= 20, `${width}: the whole document was read (${words(now).length} words)`);
+      for (const [i, word] of now.words.entries()) {
+        const was = before.words[i]!;
+        for (const side of ['x', 'y', 'width', 'height'] as const) assert.ok(Math.abs(word[side] - was[side]) <= 1, `${width}: "${word.text}" ${side} is ${word[side]}, was ${was[side]}`);
+      }
+      assert.equal(now.card.look, before.card.look, `${width}: the task view's frame`);
+      for (const side of ['x', 'y', 'width', 'height'] as const) assert.ok(Math.abs(now.card[side] - before.card[side]) <= 1, `${width}: the task view's ${side} is ${now.card[side]}, was ${before.card[side]}`);
+      assert.deepEqual(now.lines, before.lines, `${width}: the lines between tasks`);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('170: on touch a whole task row opens the task, 44 px tall, and its status menu stays its own', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true, document: { live: false, content_json: PAPER_JSON },
+      taskRows: PAPER_ROWS.map((row) => ({ id: row.id, key: row.key, title: row.title, status: row.code, assignee: null, assignee_hidden: false, priority: row.level, due_date: null, project: { id: 'pr1', name: row.project }, allowed_next_statuses: row.menu ? ['done'] : [] })),
+      ready: 'Write the release notes',
+    });
+    const hits: Array<{ height: number; corners: boolean[]; menu: boolean | null }> = await tab.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-task-view] li')].map((row) => {
+      row.scrollIntoView({ block: 'center' });
+      const box = row.getBoundingClientRect();
+      const link = row.querySelector('a')!;
+      const button = row.querySelector('button[aria-haspopup]');
+      const inside = button?.getBoundingClientRect();
+      return {
+        height: box.height,
+        corners: [box.top + 3, box.bottom - 3].map((y) => link.contains(document.elementFromPoint(box.left + 20, y))),
+        menu: inside ? button!.contains(document.elementFromPoint(inside.x + inside.width / 2, inside.y + inside.height / 2)) : null,
+      };
+    }));
+    assert.equal(hits.length, 2);
+    for (const hit of hits) {
+      assert.ok(hit.height >= 44 - 0.5, JSON.stringify(hit));
+      assert.deepEqual(hit.corners, [true, true], 'the row is the link');
+    }
+    assert.equal(hits[0]!.menu, true, 'the status menu is above it');
     assert.deepEqual(errors, []);
     await tab.close();
   } finally {

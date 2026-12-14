@@ -5,9 +5,12 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { SWRConfig } from 'swr';
 import { DocumentHeader, EditedLine } from '../components/documents/document-header';
 import { sendsComment } from '../components/documents/comments-panel';
 import { SuggestionBanner } from '../components/documents/suggestion-banner';
+import { SuggestionReviewBar, SuggestionReviewPanel } from '../components/documents/suggestion-review';
+import { documentSuggestionKey } from '../components/documents/document-keys';
 import { DOCUMENT_BODY_CLASS, DOCUMENT_COLUMN_CLASS } from '../lib/editor/document-body-class';
 import { appStyles } from '../../test/mounted/app-styles';
 
@@ -104,6 +107,33 @@ test('a waiting suggestion is drawn as an agent edit: sand ground, dark bar, the
   assert.match(html, /--agent-edit-bar/);
   assert.match(html, /data-avatar="agent"/);
   assert.match(html, /Review changes/);
+});
+
+test('a suggestion under review says which agent made it and when, on a desktop and a phone; an agent the viewer cannot see is "An agent"', () => {
+  const scope = 'org:viewer:session:0';
+  const suggestion = {
+    id: 's1', status: 'pending', asker: { id: 'viewer', name: 'Viewer' }, revision: 1, summary: 'Tighten the plan',
+    blocks: [{ block_id: 'b1', before: null, after: { type: 'paragraph', content: [{ type: 'text', text: 'Ship it' }] }, conflict: false }],
+    created_at: new Date(Date.now() - 5 * 60_000).toISOString(), expires_at: '2026-12-31T10:00:00.000Z',
+  };
+  const lines = [SuggestionReviewPanel, SuggestionReviewBar].map((Review) => [null, 'Scribe'].map((agentName) => {
+    const html = renderToStaticMarkup(createElement(SWRConfig, {
+      value: { fallback: { [documentSuggestionKey(scope, 'doc1', 's1')!]: { suggestion } } },
+    }, createElement(Review, { documentId: 'doc1', suggestionId: 's1', scope, agentName, unticked: new Set<string>(), onToggle: noop, onClose: noop, onSettled: noop } as never)));
+    return /data-suggestion-byline=""[^>]*>([^<]*(?:<!-- -->[^<]*)*)</.exec(html)?.[1]?.split('<!-- -->').join('');
+  }));
+  assert.deepEqual(lines[0], ['From An agent · 5m ago', 'From Scribe · 5m ago']);
+  assert.deepEqual(lines[1], lines[0], 'the same line on a phone');
+});
+
+test('a list in a document shows the chosen line the shared way and follows the arrow keys; fields have the shared edge', () => {
+  for (const file of ['components/editor/native-mention-popup.tsx', 'components/editor/slash-menu-popup.tsx', 'components/editor/wiki-link-popup.tsx', 'components/documents/principal-picker.tsx']) {
+    assert.match(read(file), /deft-option-chosen/, file);
+    assert.match(read(file), /scrollIntoView\(\{ block: 'nearest' \}\)/, file);
+  }
+  assert.match(read('components/documents/principal-picker.tsx'), /const field = \{[^}]*--input-border/);
+  assert.match(read('components/documents/inline-link-popover.tsx'), /aria-label="Link URL"\s*className="deft-input/);
+  assert.doesNotMatch(read('components/documents/document-picker.tsx'), /disabled:opacity/);
 });
 
 // Files this part of the release owns. The suggestion card and the task view's pills are changed on their own branches.

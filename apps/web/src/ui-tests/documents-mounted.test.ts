@@ -8,7 +8,9 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 // Documents in the 170 look, in a real browser:
 // - the text is 16 on 26 and a table cell 13 on 18 with a gutter, on a laptop and a phone; the column is 560 px at most;
 // - a run of agent edits has one tint without gaps, and lighting it up moves no text;
-// - paper keeps the sizes it had;
+// - a wide table scrolls by itself, a checklist's boxes are 44 px on touch;
+// - paper keeps the sizes it had (a whole page against 169: src/lib/document-page-mounted.test.ts);
+// - the chosen line of a list comes into view, and a list that cannot load has its own message and a way to try again;
 // - Ctrl or Command with Enter sends a comment once, Enter adds a line, and a comment that failed stays to be sent again.
 
 const web = fileURLToPath(new URL('../..', import.meta.url));
@@ -145,6 +147,205 @@ test('a run of agent edits in a document has one tint without gaps, and lighting
         assert.ok(Math.abs(after! - before!) <= 1, `${width}: block ${i} keeps its distance (${before} and ${after} px)`);
       }
       for (const [i, block] of lit.entries()) assert.ok(Math.abs(block.textLeft - plain[i]!.textLeft) <= 0.5, `${width}: block ${i} keeps its place`);
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+const BODY = `
+import { Editor } from '@tiptap/core';
+import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
+import { DOCUMENT_BODY_CLASS, DOCUMENT_COLUMN_CLASS } from './src/lib/editor/document-body-class';
+const column = document.createElement('div');
+column.className = DOCUMENT_COLUMN_CLASS;
+document.getElementById('root').append(column);
+new Editor({
+  element: column, content: window.__content, editable: window.__editable,
+  editorProps: { attributes: { class: DOCUMENT_BODY_CLASS } }, extensions: documentSchemaExtensions(),
+});`;
+
+async function body(browser: any, width: number, content: unknown, editable = true) {
+  const context = await browser.newContext(width === 390
+    ? { viewport: { width, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width, height: 800 } });
+  const tab = await context.newPage();
+  await tab.setContent(appHtml({ theme: 'light', css: await appStyles(['src/lib/editor']) }));
+  await tab.evaluate(([json, live]: [unknown, boolean]) => { (window as any).__content = json; (window as any).__editable = live; }, [content, editable]);
+  await tab.addScriptTag({ content: await bundleOf(BODY) });
+  await tab.locator('.ProseMirror > *').first().waitFor({ state: 'attached' });
+  return { context, tab };
+}
+
+const inCell = (type: string, text: string) => ({ type, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
+const eight = (names: string[]) => ({
+  type: 'doc',
+  content: [{ type: 'table', content: ['tableHeader', 'tableCell'].map((type) => ({ type: 'tableRow', content: names.map((name) => inCell(type, name)) })) }],
+});
+
+test('a table of eight columns scrolls by itself, in the live and the read-only document, and the page never moves sideways', async () => {
+  const browser = await launch();
+  try {
+    const long = eight(['Programme', 'Responsible', 'Department', 'Milestones', 'Dependencies', 'Expenditure', 'Stakeholders', 'Commentary']);
+    for (const width of [390, 1280]) for (const editable of [true, false]) {
+      const where = `${width}, ${editable ? 'live' : 'read-only'}`;
+      const { context, tab } = await body(browser, width, long, editable);
+      const box = await tab.locator('table').evaluate((el: HTMLElement) => {
+        const column = el.parentElement!.getBoundingClientRect();
+        const own = el.getBoundingClientRect();
+        el.scrollLeft = 10_000;
+        const last = el.querySelector('tr')!.lastElementChild!.getBoundingClientRect();
+        return {
+          inside: own.left >= column.left - 0.5 && own.right <= column.right + 0.5, scrolls: el.scrollWidth - el.clientWidth, down: el.scrollHeight - el.clientHeight,
+          end: last.right <= own.right + 1, page: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      });
+      assert.ok(box.inside, `${where}: the table keeps to its column (${JSON.stringify(box)})`);
+      assert.ok(box.scrolls > 40, `${where}: it has more to show (${JSON.stringify(box)})`);
+      assert.equal(box.end, true, `${where}: its last column can be reached (${JSON.stringify(box)})`);
+      assert.ok(box.down <= 1, `${where}: it never scrolls up and down (${JSON.stringify(box)})`);
+      assert.ok(box.page <= 0, `${where}: the page stays (${JSON.stringify(box)})`);
+      await context.close();
+    }
+    // Twenty narrow columns: the least width that the editor writes on a table does not push the page.
+    const many = await body(browser, 390, eight(Array.from({ length: 20 }, (_, i) => String(i))));
+    const wide = await many.tab.locator('table').evaluate((el: HTMLElement) => ({ width: el.getBoundingClientRect().width, column: el.parentElement!.clientWidth, page: document.documentElement.scrollWidth - window.innerWidth }));
+    assert.ok(wide.width <= wide.column + 0.5 && wide.page <= 0, `twenty columns (${JSON.stringify(wide)})`);
+    await many.context.close();
+    // Short columns take only their own room, so all eight show at once on a phone.
+    const { context, tab } = await body(browser, 390, eight(['1', '2', '3', '4', '5', '6', '7', '8']));
+    const short = await tab.locator('table').evaluate((el: HTMLElement) => ({ needed: el.scrollWidth, shown: el.clientWidth, page: document.documentElement.scrollWidth - window.innerWidth }));
+    assert.ok(short.needed <= short.shown + 1 && short.page <= 0, `short columns fit (${JSON.stringify(short)})`);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('on touch every box of a checklist is 44 px, and none covers the next', async () => {
+  const browser = await launch();
+  try {
+    const item = (text: string) => ({ type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
+    const { context, tab } = await body(browser, 390, { type: 'doc', content: [{ type: 'taskList', content: [item('One'), item('Two'), item('Three')] }] });
+    const rows: Array<{ width: number; height: number; top: number; bottom: number; left: number; box: number; text: number; hit: boolean }> = await tab.locator('ul[data-type="taskList"] > li').evaluateAll((items: HTMLElement[]) => items.map((li) => {
+      const label = li.querySelector('label')!;
+      const area = label.getBoundingClientRect();
+      const input = label.querySelector('input')!.getBoundingClientRect();
+      const words = document.createRange();
+      words.selectNodeContents(li.querySelector('p')!);
+      const line = words.getBoundingClientRect();
+      return {
+        width: area.width, height: area.height, top: area.top, bottom: area.bottom, left: area.left, box: input.top + input.height / 2, text: line.top + line.height / 2,
+        hit: label.contains(document.elementFromPoint(area.left + 4, area.top + 4)) && label.contains(document.elementFromPoint(area.right - 4, area.bottom - 4)),
+      };
+    }));
+    assert.equal(rows.length, 3);
+    for (const [i, row] of rows.entries()) {
+      assert.ok(row.width >= 44 - 0.5 && row.height >= 44 - 0.5 && row.left >= 0 && row.hit, `box ${i + 1} (${JSON.stringify(row)})`);
+      assert.ok(Math.abs(row.box - row.text) <= 3, `box ${i + 1} stands on its line (${JSON.stringify(row)})`);
+      if (i > 0) assert.ok(row.top >= rows[i - 1]!.bottom - 0.5, `box ${i + 1} is clear of the one above`);
+    }
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('the arrow keys bring the chosen line of the mention list into view, with the shared chosen look', async () => {
+  const browser = await launch();
+  try {
+    const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await tab.setContent(appHtml({ theme: 'light', css: await appStyles(['src/components/editor']) }));
+    await tab.addScriptTag({ content: await bundleOf(`
+import { createRef } from 'react';
+import { createRoot } from 'react-dom/client';
+import { NativeMentionPopup } from './src/components/editor/native-mention-popup';
+const popup = createRef();
+const items = Array.from({ length: 30 }, (_, i) => ({ ref: { resource_type: 'document', resource_id: 'd' + i }, group: 'Documents', label: 'Document ' + i, description: 'Engineering' }));
+createRoot(document.getElementById('root')).render(<NativeMentionPopup ref={popup} items={items} command={() => {}} />);
+document.addEventListener('keydown', (event) => popup.current.onKeyDown(event));`) });
+    await tab.getByRole('option').first().waitFor();
+    for (const [key, times, chosen] of [['ArrowDown', 22, 'Document 22'], ['ArrowUp', 21, 'Document 1']] as const) {
+      for (let i = 0; i < times; i += 1) await tab.keyboard.press(key);
+      const line = tab.locator('[role="option"][aria-selected="true"]');
+      const seen = await line.evaluate((el: HTMLElement) => {
+        const own = el.getBoundingClientRect();
+        const list = el.closest('[role="listbox"]')!.getBoundingClientRect();
+        return { text: el.textContent, inside: own.top >= list.top - 0.5 && own.bottom <= list.bottom + 0.5, weight: window.getComputedStyle(el).fontWeight, bar: window.getComputedStyle(el, '::before').width };
+      });
+      assert.deepEqual(seen, { text: `${chosen}Engineering`, inside: true, weight: '600', bar: '2px' });
+    }
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+const DIALOGS = `
+import { createRoot } from 'react-dom/client';
+import { SWRConfig } from 'swr';
+import { DocumentMoveDialog } from './src/components/documents/document-move-dialog';
+import { DocumentPicker } from './src/components/documents/document-picker';
+const scope = 'org:viewer:session:0';
+createRoot(document.getElementById('root')).render(
+  <SWRConfig value={{ shouldRetryOnError: false, revalidateOnFocus: false }}>
+    {window.__dialog === 'move'
+      ? <DocumentMoveDialog documentId="doc1" scope={scope} currentDriveId="d1" onMoved={() => {}} onClose={() => {}} />
+      : <DocumentPicker sessionScope={scope} alreadyPicked={[]} onPick={() => {}} onClose={() => {}} max={1} />}
+  </SWRConfig>);`;
+
+test('a list that cannot load says so and tries again: the folders of a drive, with the top still open to a move, and the documents to attach', async () => {
+  const browser = await launch();
+  try {
+    const css = await appStyles(['src/components/documents']);
+    const js = await bundleOf(DIALOGS);
+    for (const dialog of ['move', 'pick']) {
+      const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      let fail = true;
+      const moves: unknown[] = [];
+      await tab.route('**/*', async (route: any) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const send = (status: number, value: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
+        if (url.pathname === '/dialog') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) });
+        if (url.pathname === '/api/drives') return send(200, { drives: [{ id: 'd1', name: 'Engineering', kind: 'open', role: 'edit', frozen: false, is_mine: false }] });
+        if (url.pathname === '/api/drives/d1/tree') return fail ? send(500, { error: 'Server error', code: 'INTERNAL' }) : send(200, { folders: [{ id: 'f1', name: 'Specs', parent_folder_id: null }], documents: [] });
+        if (url.pathname === '/api/documents/recent') return fail ? send(500, { error: 'Server error', code: 'INTERNAL' }) : send(200, { documents: [{ id: 'a', title: 'Alpha', icon: null }, { id: 'b', title: 'Beta', icon: null }] });
+        if (url.pathname === '/api/documents/doc1/move') { moves.push(request.postDataJSON()); return send(200, {}); }
+        return route.abort();
+      });
+      await tab.goto(`${ORIGIN}/dialog`);
+      const claims = Buffer.from(JSON.stringify({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' })).toString('base64url');
+      await tab.evaluate(([access, shown]: [string, string]) => {
+        localStorage.setItem('deft-access-token', access);
+        localStorage.setItem('deft-refresh-token', access);
+        (window as any).__dialog = shown;
+      }, [`header.${claims}.signature`, dialog]);
+      await tab.addScriptTag({ content: js });
+      const alert = tab.getByRole('alert');
+      await alert.waitFor();
+      const again = alert.getByRole('button', { name: 'Try again' });
+      if (dialog === 'move') {
+        assert.match(await alert.innerText(), /load the folders of this drive/);
+        assert.equal(await tab.getByRole('button', { name: 'Move', exact: true }).isEnabled(), true);
+      } else {
+        assert.equal(await tab.getByRole('listbox').count(), 0, 'no empty list around the message');
+      }
+      fail = false;
+      await again.click();
+      await alert.waitFor({ state: 'detached' });
+      if (dialog === 'move') {
+        assert.equal(await tab.getByRole('button', { name: /^Folder/ }).isEnabled(), true, 'the folders can be chosen');
+        await tab.getByRole('button', { name: 'Move', exact: true }).click();
+        for (let i = 0; i < 50 && moves.length === 0; i += 1) await tab.waitForTimeout(50);
+        assert.deepEqual(moves, [{ drive_id: 'd1', folder_id: null, parent_document_id: null }]);
+      } else {
+        const list = tab.getByRole('listbox', { name: 'Documents' });
+        await list.getByRole('option', { name: 'Alpha' }).click();
+        const other = list.getByRole('option', { name: 'Beta' });
+        assert.equal(await other.isDisabled(), true, 'one is the most here');
+        assert.equal(await other.evaluate((el: HTMLElement) => window.getComputedStyle(el).opacity), '1', 'its name stays readable');
+      }
+      await tab.close();
     }
   } finally {
     await browser.close();

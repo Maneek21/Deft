@@ -910,6 +910,9 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
     await tab.locator('.deft-sg-marker').nth(2).waitFor();
     assert.equal(await tab.locator('aside[aria-label="Suggested changes"]').count(), 0);
     assert.match(await bar.innerText(), /3 of 3 changes/);
+    // 170: who suggested it and when, as beside the document on a desktop.
+    const said = await bar.locator('[data-suggestion-byline]').innerText();
+    assert.match(said, /^From Defty · \S/);
     assert.match((await tab.locator('main').getAttribute('class')) ?? '', /\bpb-24\b/, 'the page leaves room for the bar');
     await same('phone: open', 0, initial);
 
@@ -946,6 +949,7 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
     const sheet = tab.getByRole('dialog', { name: 'Suggested changes' });
     await sheet.waitFor();
     assert.equal(await sheet.getByRole('button', { name: 'Reject' }).count(), 1);
+    assert.equal(await sheet.locator('[data-suggestion-byline]').innerText(), said, 'the list says it too');
     // Polish2 D3: the sheet's footer has the desktop panel's pair, the primary first and then Reject, both on screen
     // and 44 px, so Accept isn't left on the bar behind the open sheet.
     const sheetPair = async (step: string, primaryName: string) => {
