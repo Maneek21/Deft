@@ -1,13 +1,17 @@
 'use client';
 
-import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventSourceColor, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
+import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventTint, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
 import { formatCalendarDateLong, formatEventTime } from '@/lib/time';
 import { plainAutomationText } from '@/components/automation-text';
 import { meetingPrepText } from '@/lib/meeting-prep-text';
 import { X, ExternalLink, MapPin, Users, FileText, Bell } from 'lucide-react';
 import Link from 'next/link';
 import { StatusMark } from '@/components/status-mark';
+import { RecordKey } from '@/components/record-key';
 import { priorityVisual } from '@/lib/task-visuals';
+
+/** A white card floating on the panel's well. */
+const CARD = 'deft-soft-card p-3';
 
 export function DayDetailPanel({
   dateKey, bucket, onClose, briefs, onEventClick,
@@ -30,42 +34,43 @@ export function DayDetailPanel({
       <button
         type="button"
         aria-label="Close day details"
-        className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px] md:hidden"
+        className="fixed inset-0 z-40 bg-black/45 md:hidden"
         onClick={onClose}
       />
       <aside
-        className="fixed inset-x-0 bottom-0 z-50 flex max-h-[82svh] flex-col overflow-hidden rounded-t-[24px] border-t shadow-2xl md:static md:z-auto md:h-full md:max-h-none md:w-[340px] md:flex-shrink-0 md:rounded-none md:border-l md:border-t-0 md:shadow-none"
+        className="fixed inset-x-0 bottom-0 z-50 flex max-h-[82svh] flex-col overflow-hidden rounded-t-[var(--radius-2xl)] border-t shadow-[var(--shadow-dialog)] md:static md:z-auto md:h-full md:max-h-none md:w-[340px] md:flex-shrink-0 md:rounded-none md:border-l md:border-t-0 md:shadow-none"
         style={{
           background: 'var(--surface-container-low)',
-          borderColor: 'var(--border-default)',
+          borderColor: 'var(--ghost-border)',
         }}
       >
         <div className="flex justify-center pt-2 md:hidden">
-          <div className="h-1 w-10 rounded-full" style={{ background: 'var(--border-strong)' }} />
+          <div className="h-1 w-10 rounded-full" style={{ background: 'var(--outline-variant)' }} />
         </div>
 
-        <div className="flex items-center justify-between border-b px-4 pb-3 pt-3 md:pt-4"
-          style={{ borderColor: 'var(--border-default)' }}>
+        <div className="flex items-center justify-between gap-2 border-b px-4 pb-3 pt-3 md:pt-4"
+          style={{ borderColor: 'var(--ghost-border)' }}>
           <div className="min-w-0">
-            <span className="block truncate text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+            <span className="deft-section-title block truncate" style={{ color: 'var(--on-surface)' }}>
               {dateLabel}
             </span>
-            <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+            <span className="deft-num block text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
               {events.length} events, {tasks.length} tasks, {notes.length} notes
             </span>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
-            style={{ color: 'var(--text-tertiary)' }}
+            aria-label="Close"
+            className="deft-icon-button deft-control flex-shrink-0"
           >
-            <X size={14} />
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
           {isEmpty && (
-            <p className="py-6 text-center text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+            <p className="py-6 text-center text-[13px]" style={{ color: 'var(--outline)' }}>
               Nothing on this day
             </p>
           )}
@@ -77,71 +82,69 @@ export function DayDetailPanel({
                 const endTime = e.metadata?.end ? formatEventTime(e.metadata.end) : null;
                 const brief = briefs?.get(e.id);
                 const briefText = brief?.brief_text;
-                const eventColor = getEventSourceColor(e.source);
                 const attendeeCount = e.metadata?.attendees?.length || 0;
 
                 return (
                   <div
                     key={e.id}
-                    className="space-y-2 rounded-2xl border p-3 transition-colors hover:opacity-90"
-                    style={{
-                      borderColor: 'var(--border-default)',
-                      background: 'var(--surface-container)',
-                    }}
+                    className={`${CARD} space-y-2 cursor-pointer transition hover:brightness-95`}
                     onClick={() => onEventClick?.(e)}
                   >
                     <div className="flex items-start gap-2">
-                      <div className="mt-1.5 h-2 w-2 flex-shrink-0 rounded-full"
-                        style={{ background: eventColor }} />
+                      <div aria-hidden="true" className="mt-1.5 h-2 w-2 flex-shrink-0 rounded-full"
+                        style={{ background: getEventTint(e.source).fg }} />
                       <div className="min-w-0 flex-1">
-                        <p className="text-[13px] font-semibold leading-snug" style={{ color: 'var(--text-primary)' }}>
+                        <p className="break-words text-[14px] font-semibold leading-snug" style={{ color: 'var(--on-surface)' }}>
                           {e.title}
                         </p>
-                        <p className="mt-1 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                        <p className="deft-num mt-1 text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
                           {isAllDayEvent(e) ? 'All day' : `${startTime}${endTime ? ` - ${endTime}` : ''}`}
                         </p>
-                        <p className="text-[10px] font-medium" style={{ color: 'var(--text-tertiary)' }}>
+                        <p className="deft-label mt-0.5">
                           {getEventSourceLabel(e)}
                         </p>
                       </div>
                       {briefText && (
-                        <FileText size={12} className="mt-1 flex-shrink-0" style={{ color: 'var(--accent)' }} />
+                        <span role="img" aria-label="Has meeting prep" className="mt-1 flex-shrink-0" style={{ color: 'var(--on-surface-variant)' }}>
+                          <FileText size={12} aria-hidden="true" />
+                        </span>
                       )}
                       {e.url && (
                         <a
                           href={e.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="p-0.5 hover:opacity-70"
-                          style={{ color: 'var(--text-tertiary)' }}
+                          aria-label="Open source event"
+                          className="deft-control inline-flex flex-shrink-0 items-center justify-center rounded-full p-0.5"
+                          style={{ color: 'var(--outline)' }}
                           onClick={(ev) => ev.stopPropagation()}
                         >
-                          <ExternalLink size={12} />
+                          <ExternalLink size={12} aria-hidden="true" />
                         </a>
                       )}
                     </div>
 
                     {e.metadata?.location && (
-                      <div className="ml-4 flex items-center gap-1.5 text-[11px]"
-                        style={{ color: 'var(--text-tertiary)' }}>
-                        <MapPin size={10} />
-                        <span>{e.metadata.location}</span>
+                      <div className="ml-4 flex items-center gap-1.5 text-[12px]"
+                        style={{ color: 'var(--on-surface-variant)' }}>
+                        <MapPin size={11} aria-hidden="true" />
+                        <span className="min-w-0 break-words">{e.metadata.location}</span>
                       </div>
                     )}
                     {attendeeCount > 0 && (
-                      <div className="ml-4 flex items-center gap-1.5 text-[11px]"
-                        style={{ color: 'var(--text-tertiary)' }}>
-                        <Users size={10} />
+                      <div className="ml-4 flex items-center gap-1.5 text-[12px]"
+                        style={{ color: 'var(--on-surface-variant)' }}>
+                        <Users size={11} aria-hidden="true" />
                         <span>{attendeeCount} attendees</span>
                       </div>
                     )}
                     {briefText && (
-                      <div className="ml-4 mt-1 rounded-xl p-2 text-[10px] leading-relaxed"
-                        style={{ background: 'var(--accent-muted, rgba(99,102,241,0.08))', color: 'var(--text-secondary)' }}>
-                        <div className="mb-1 flex items-center gap-1 text-[9px] font-semibold uppercase tracking-wider"
-                          style={{ color: 'var(--accent)' }}>
-                          <FileText size={9} /> Meeting prep
-                          <span className="normal-case tracking-normal" style={{ color: 'var(--text-tertiary)' }}>
+                      <div className="ml-4 mt-1 break-words rounded-[var(--radius-md)] p-2 text-[12px] leading-relaxed"
+                        style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)' }}>
+                        <div className="mb-1 flex flex-wrap items-center gap-x-1.5 text-[11px] font-semibold"
+                          style={{ color: 'var(--on-surface)' }}>
+                          <FileText size={11} aria-hidden="true" /> Meeting prep
+                          <span className="font-normal" style={{ color: 'var(--outline)' }}>
                             {brief?.generator === 'fallback' ? 'Basic summary' : 'AI synthesis'}
                           </span>
                         </div>
@@ -160,23 +163,20 @@ export function DayDetailPanel({
                 <Link
                   key={t.id}
                   href={`/tasks?task=${t.project_prefix}-${t.number}`}
-                  className="flex items-center gap-2 rounded-2xl border p-3 transition-colors hover:opacity-90"
-                  style={{ borderColor: 'var(--border-default)', background: 'var(--surface-container)' }}
+                  className={`${CARD} deft-control flex items-center gap-2`}
                 >
                   <StatusMark status={t.status} />
-                  <span className="min-w-0 flex-1 truncate text-[12px]" style={{
-                    color: 'var(--text-primary)',
+                  <span className="min-w-0 flex-1 truncate text-[13px]" style={{
+                    color: t.status === 'done' ? 'var(--outline)' : 'var(--on-surface)',
                     textDecoration: t.status === 'done' ? 'line-through' : 'none',
-                    opacity: t.status === 'done' ? 0.5 : 1,
                   }}>
                     {t.title}
                   </span>
-                  <span className="flex-shrink-0 text-[11px] font-semibold" style={{ color: priorityVisual(t.priority).fg }}>
+                  <span className="flex-shrink-0 rounded-[var(--radius-sm)] px-1 text-[11px] font-semibold leading-4"
+                    style={{ color: priorityVisual(t.priority).fg, background: priorityVisual(t.priority).bg }}>
                     {priorityVisual(t.priority).label}
                   </span>
-                  <span className="flex-shrink-0 font-mono text-[9px]" style={{ color: 'var(--text-tertiary)' }}>
-                    {t.project_prefix}-{t.number}
-                  </span>
+                  <RecordKey value={`${t.project_prefix}-${t.number}`} />
                 </Link>
               ))}
             </Section>
@@ -188,11 +188,10 @@ export function DayDetailPanel({
                 <Link
                   key={n.id}
                   href={calNoteHref(n)}
-                  className="flex items-center gap-2 rounded-2xl border p-3 transition-colors hover:opacity-90"
-                  style={{ borderColor: 'var(--border-default)', background: 'var(--surface-container)' }}
+                  className={`${CARD} deft-control flex items-center gap-2`}
                 >
-                  <span className="text-[11px]">{n.icon || '\uD83D\uDCC4'}</span>
-                  <span className="truncate text-[12px]" style={{ color: 'var(--text-primary)' }}>
+                  <span className="text-[11px]">{n.icon || '📄'}</span>
+                  <span className="truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>
                     {n.title || 'Untitled'}
                   </span>
                 </Link>
@@ -205,15 +204,14 @@ export function DayDetailPanel({
               {remindersList.map((r) => (
                 <div
                   key={r.id}
-                  className="flex items-center gap-2 rounded-2xl border p-3"
-                  style={{ borderColor: 'var(--border-default)', background: 'var(--surface-container)' }}
+                  className={`${CARD} flex items-center gap-2`}
                 >
-                  <Bell size={12} style={{ color: ITEM_COLORS.reminder }} />
+                  <Bell size={12} aria-hidden="true" style={{ color: ITEM_COLORS.reminder }} />
                   <div className="min-w-0 flex-1">
-                    <span className="block truncate text-[12px]" style={{ color: 'var(--text-primary)' }}>
+                    <span className="block truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>
                       {r.message}
                     </span>
-                    <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                    <span className="deft-num block text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
                       {new Date(r.remind_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
                     </span>
                   </div>
@@ -231,11 +229,8 @@ function Section({ title, color, children }: { title: string; color: string; chi
   return (
     <section>
       <div className="mb-2 flex items-center gap-2">
-        <div className="h-2 w-2 rounded-full" style={{ background: color }} />
-        <span className="text-[11px] font-semibold uppercase tracking-wider"
-          style={{ color: 'var(--text-tertiary)' }}>
-          {title}
-        </span>
+        <div aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: color }} />
+        <span className="deft-label">{title}</span>
       </div>
       <div className="space-y-2">
         {children}

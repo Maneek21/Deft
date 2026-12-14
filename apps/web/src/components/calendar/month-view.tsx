@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, getEventSourceColor, isAllDayEvent } from '@/lib/calendar';
+import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, ITEM_TINTS, getEventTint, isAllDayEvent, type ItemTint } from '@/lib/calendar';
 import { CalendarItem } from './calendar-item';
 import { TaskCardUnified } from '@/components/task-card-unified';
 import { dateKeyInUserTimezone, formatEventTime } from '@/lib/time';
@@ -60,10 +60,9 @@ export function MonthView({
     <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div className="flex flex-col flex-1 min-h-0">
         {/* Day-of-week header */}
-        <div className="grid grid-cols-7 mb-1">
+        <div className="grid grid-cols-7" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
           {CAL_DAYS.map((d, i) => (
-            <div key={i} className="text-center text-[11px] font-semibold py-2"
-              style={{ color: 'var(--text-tertiary)' }}>
+            <div key={i} className="deft-label py-2 text-center">
               {d}
             </div>
           ))}
@@ -80,30 +79,37 @@ export function MonthView({
             const bucket = buckets.get(key);
             const items = getItems(bucket, briefs);
             const overflow = items.length > MAX_ITEMS ? items.length - MAX_ITEMS : 0;
+            const dots = dotSummary(bucket);
 
             return (
               <DroppableDay key={i} dateKey={key}
                 inMonth={inMonth} isToday={isToday} isSelected={isSelected}
+                lastColumn={i % 7 === 6} lastRow={i >= grid.length - 7}
                 onClick={() => onSelectDay(isSelected ? '' : key)}
                 onDoubleClick={() => onDrillDown(key)}>
                 {/* Date number */}
                 <div className="flex items-center justify-between mb-0.5">
                   <span
-                    className={`text-[11px] font-medium w-6 h-6 flex items-center justify-center rounded-full ${isToday ? 'font-bold' : ''}`}
+                    data-today={isToday ? 'true' : undefined}
+                    className={`deft-num flex h-6 w-6 items-center justify-center rounded-full text-[12px] ${isToday ? 'font-bold forced-colors:outline forced-colors:outline-2' : isSelected ? 'font-semibold' : 'font-medium'}`}
                     style={{
-                      color: isToday ? 'white' : 'var(--text-primary)',
+                      color: isToday ? 'var(--on-primary-container)' : inMonth ? 'var(--on-surface)' : 'var(--outline)',
                       background: isToday ? 'var(--accent-fill)' : 'transparent',
+                      boxShadow: isToday ? 'inset 0 0 0 1px var(--accent-fill-line)' : undefined,
                     }}
                   >
                     {date.getDate()}
                   </span>
+                  {isToday && <span className="sr-only">Today</span>}
                   {/* Mobile dots */}
-                  <div className="flex gap-px md:hidden">
-                    {bucket?.events.length ? <div className="w-[5px] h-[5px] rounded-full" style={{ background: ITEM_COLORS.event }} /> : null}
-                    {bucket?.tasks.length ? <div className="w-[5px] h-[5px] rounded-full" style={{ background: ITEM_COLORS.task }} /> : null}
-                    {bucket?.notes.length ? <div className="w-[5px] h-[5px] rounded-full" style={{ background: ITEM_COLORS.note }} /> : null}
-                    {bucket?.reminders.length ? <div className="w-[5px] h-[5px] rounded-full" style={{ background: ITEM_COLORS.reminder }} /> : null}
-                  </div>
+                  {dots && (
+                    <div role="img" aria-label={dots} className="flex gap-px md:hidden">
+                      {bucket?.events.length ? <div className="w-[5px] h-[5px] rounded-full" style={{ background: ITEM_COLORS.event }} /> : null}
+                      {bucket?.tasks.length ? <div className="w-[5px] h-[5px] rounded-full" style={{ background: ITEM_COLORS.task }} /> : null}
+                      {bucket?.notes.length ? <div className="w-[5px] h-[5px] rounded-full" style={{ background: ITEM_COLORS.note }} /> : null}
+                      {bucket?.reminders.length ? <div className="w-[5px] h-[5px] rounded-full" style={{ background: ITEM_COLORS.reminder }} /> : null}
+                    </div>
+                  )}
                 </div>
 
                 {/* Items (hidden on mobile) */}
@@ -134,13 +140,13 @@ export function MonthView({
                         title={item.title}
                         time={item.time}
                         hasBrief={item.hasBrief}
-                        color={item.color}
+                        tint={item.tint}
                         onClick={item.type === 'event' && item.event ? () => onEventClick?.(item.event!) : undefined}
                       />
                     )
                   ))}
                   {overflow > 0 && (
-                    <span className="text-[10px] px-1.5" style={{ color: 'var(--text-tertiary)' }}>
+                    <span className="px-1.5 text-[11px]" style={{ color: 'var(--outline)' }}>
                       +{overflow} more
                     </span>
                   )}
@@ -154,8 +160,8 @@ export function MonthView({
       {/* Drag overlay */}
       <DragOverlay>
         {activeTask ? (
-          <div className="px-2 py-1 rounded text-[11px] font-medium shadow-lg"
-            style={{ background: `${ITEM_COLORS.task}30`, color: 'var(--text-primary)', border: `1px solid ${ITEM_COLORS.task}` }}>
+          <div className="rounded-[var(--radius-md)] px-2 py-1 text-[11px] font-medium"
+            style={{ background: ITEM_TINTS.task.bg, color: 'var(--on-surface)', border: `1px solid ${ITEM_TINTS.task.fg}`, boxShadow: 'var(--shadow-pop)' }}>
             {activeTask.title}
           </div>
         ) : null}
@@ -166,30 +172,27 @@ export function MonthView({
 
 // ── Sub-components ──
 
-function DroppableDay({ dateKey, inMonth, isToday, isSelected, onClick, onDoubleClick, children }: {
-  dateKey: string; inMonth: boolean; isToday: boolean; isSelected: boolean;
+function DroppableDay({ dateKey, inMonth, isToday, isSelected, lastColumn, lastRow, onClick, onDoubleClick, children }: {
+  dateKey: string; inMonth: boolean; isToday: boolean; isSelected: boolean; lastColumn: boolean; lastRow: boolean;
   onClick: () => void; onDoubleClick: () => void; children: React.ReactNode;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: dateKey });
   return (
     <div ref={setNodeRef}
+      aria-current={isToday ? 'date' : undefined}
+      data-outside={inMonth ? undefined : 'true'}
       onClick={onClick} onDoubleClick={onDoubleClick}
-      className="flex flex-col p-1 cursor-pointer transition-colors overflow-hidden"
+      className="relative flex flex-col p-1 cursor-pointer transition-colors overflow-hidden"
       style={{
-        opacity: inMonth ? 1 : 0.3,
-        background: isOver
-          ? 'var(--accent-muted)'
-          : isSelected
-            ? 'var(--bg-active)'
-            : isToday
-              ? 'var(--accent-muted)'
-              : 'transparent',
-        borderRight: '1px solid var(--border-default)',
-        borderBottom: '1px solid var(--border-default)',
-        outline: isOver ? '2px solid var(--accent)' : 'none',
+        // A day outside the month sits on the well, with quiet numbers; its items stay readable.
+        background: isOver || isSelected ? 'var(--bg-active)' : inMonth ? 'transparent' : 'var(--surface-container-low)',
+        borderRight: lastColumn ? undefined : '1px solid var(--ghost-border)',
+        borderBottom: lastRow ? undefined : '1px solid var(--ghost-border)',
+        outline: isOver ? '2px solid var(--primary-container)' : undefined,
         outlineOffset: '-2px',
       }}
     >
+      {isSelected && <span aria-hidden="true" className="absolute inset-y-0 left-0 w-0.5" style={{ background: 'var(--primary-container)' }} />}
       {children}
     </div>
   );
@@ -207,14 +210,26 @@ function DraggableTask({ id, children }: { id: string; children: React.ReactNode
 
 // ── Helpers ──
 
-type FlatItem = { id: string; type: 'event' | 'task' | 'note' | 'reminder'; title: string; time?: string; hasBrief?: boolean; color?: string; event?: CalEvent; task?: CalTask };
+type FlatItem = { id: string; type: 'event' | 'task' | 'note' | 'reminder'; title: string; time?: string; hasBrief?: boolean; tint?: ItemTint; event?: CalEvent; task?: CalTask };
+
+/** What the phone's dots stand for, in words; null on a day with nothing. */
+function dotSummary(bucket: DayBucket | undefined): string | null {
+  if (!bucket) return null;
+  const parts = ([
+    [bucket.events.length, 'event'],
+    [bucket.tasks.length, 'task'],
+    [bucket.notes.length, 'document'],
+    [bucket.reminders.length, 'reminder'],
+  ] as const).filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`);
+  return parts.length > 0 ? parts.join(', ') : null;
+}
 
 function getItems(bucket: DayBucket | undefined, briefs?: Map<string, CalBrief>): FlatItem[] {
   if (!bucket) return [];
   const items: FlatItem[] = [];
   for (const e of bucket.events) {
     const time = isAllDayEvent(e) ? undefined : formatEventTime(e.metadata?.start || e.timestamp);
-    items.push({ id: e.id, type: 'event', title: e.title, time, hasBrief: briefs?.has(e.id), color: getEventSourceColor(e.source), event: e });
+    items.push({ id: e.id, type: 'event', title: e.title, time, hasBrief: briefs?.has(e.id), tint: getEventTint(e.source), event: e });
   }
   for (const t of bucket.tasks) {
     items.push({ id: t.id, type: 'task', title: t.title, task: t });

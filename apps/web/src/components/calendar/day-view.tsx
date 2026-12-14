@@ -1,12 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventSourceColor, isAllDayEvent } from '@/lib/calendar';
+import { CalEvent, DayBucket, HOURS, calNoteHref, formatHourLabel, toDateKey, getEventTint, isAllDayEvent, type ItemTint } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { MapPin, ExternalLink } from 'lucide-react';
 import Link from 'next/link';
 import { StatusMark } from '@/components/status-mark';
+import { RecordKey } from '@/components/record-key';
 import { priorityVisual } from '@/lib/task-visuals';
 
 const ROW_HEIGHT = 60;
@@ -44,14 +45,11 @@ function boxPlacement(place: { column: number; columns: number }) {
 }
 
 /**
- * Polish3 D8 (c): an event's fill is opaque: its tint over the page's own background (--background, which the
- * calendar sits on), so the hour lines below it never show through its text. It looks as the translucent tint did.
+ * Polish3 D8 (c): an event's fill is opaque (its source's tint), so the hour lines below it never show through its
+ * text.
  */
-function eventFill(color: string) {
-  return {
-    background: `linear-gradient(${color}20, ${color}20), var(--background)`,
-    borderLeft: `4px solid ${color}`,
-  };
+function eventFill(tint: ItemTint) {
+  return { background: tint.bg, borderLeft: `4px solid ${tint.fg}` };
 }
 
 export function DayView({
@@ -140,12 +138,11 @@ export function DayView({
   const hiddenNotes = allNotes.length - shownNotes.length;
   // Each all-day row is a target: 44 px tall on coarse pointers and narrow screens, as the event boxes are.
   const allDayRowStyle = touchFloor ? { minHeight: 44 } : undefined;
-  const eyebrow = 'text-[10px] font-semibold uppercase tracking-wider';
   const moreButton = (count: number, label: string, testId: string) => (
     <button type="button" data-testid={testId}
       aria-label={label} title={label}
-      className="flex items-center rounded-lg px-2 py-1 text-[12px] font-semibold hover:opacity-80"
-      style={{ ...allDayRowStyle, minWidth: 44, color: 'var(--text-primary)', background: 'var(--surface-container-high)' }}
+      className="flex items-center rounded-full px-3 py-1 text-[12px] font-semibold hover:brightness-95"
+      style={{ ...allDayRowStyle, minWidth: 44, color: 'var(--on-surface)', background: 'var(--surface-container-high)' }}
       onClick={() => onShowDayList?.(dateKey)}>
       +{count} more
     </button>
@@ -155,23 +152,23 @@ export function DayView({
     <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
       {(hasAllDay || hasNotes) && (
       // On a desktop the two sections sit side by side; on a phone, one above the other.
-      <div className={`flex-shrink-0 border-b ${hasAllDay && hasNotes ? 'md:grid md:grid-cols-2' : ''}`} style={{ borderColor: 'var(--border-default)' }}>
+      <div className={`flex-shrink-0 border-b ${hasAllDay && hasNotes ? 'md:grid md:grid-cols-2' : ''}`} style={{ borderColor: 'var(--ghost-border)' }}>
       {/* All-day section */}
       {hasAllDay && (
         <div data-testid="day-all-day" className="min-w-0 p-3 space-y-1.5">
-          <span className={eyebrow}
-            style={{ color: 'var(--text-tertiary)' }}>All day</span>
+          <span className="deft-label">All day</span>
 
           {shownEvents.map((e) => (
             <div key={e.id} className="flex min-w-0 items-center gap-2 py-1 cursor-pointer hover:opacity-80"
               style={allDayRowStyle}
               onClick={() => onEventClick?.(e)}>
-              <div className="w-2 h-2 flex-shrink-0 rounded-full" style={{ background: getEventSourceColor(e.source) }} />
-              <span className="min-w-0 truncate text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>{e.title}</span>
+              <div aria-hidden="true" className="w-2 h-2 flex-shrink-0 rounded-full" style={{ background: getEventTint(e.source).fg }} />
+              <span className="min-w-0 truncate text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>{e.title}</span>
               {e.url && (
-                <a href={e.url} target="_blank" rel="noopener noreferrer"
-                  style={{ color: 'var(--text-tertiary)' }} onClick={(ev) => ev.stopPropagation()}>
-                  <ExternalLink size={11} />
+                <a href={e.url} target="_blank" rel="noopener noreferrer" aria-label="Open source event"
+                  className="deft-control inline-flex flex-shrink-0 items-center justify-center rounded-full"
+                  style={{ color: 'var(--outline)' }} onClick={(ev) => ev.stopPropagation()}>
+                  <ExternalLink size={12} aria-hidden="true" />
                 </a>
               )}
             </div>
@@ -181,16 +178,15 @@ export function DayView({
             <Link key={t.id} href={`/tasks?task=${t.project_prefix}-${t.number}`}
               className="flex min-w-0 items-center gap-2 py-1 hover:opacity-80" style={allDayRowStyle}>
               <StatusMark status={t.status} />
-              <span className="min-w-0 truncate text-[12px]" style={{
-                color: 'var(--text-primary)',
+              <span className="min-w-0 truncate text-[13px]" style={{
+                color: t.status === 'done' ? 'var(--outline)' : 'var(--on-surface)',
                 textDecoration: t.status === 'done' ? 'line-through' : 'none',
               }}>{t.title}</span>
-              <span className="flex-shrink-0 text-[11px] font-semibold" style={{ color: priorityVisual(t.priority).fg }}>
+              <span className="flex-shrink-0 rounded-[var(--radius-sm)] px-1 text-[11px] font-semibold leading-4"
+                style={{ color: priorityVisual(t.priority).fg, background: priorityVisual(t.priority).bg }}>
                 {priorityVisual(t.priority).label}
               </span>
-              <span className="text-[9px] font-mono" style={{ color: 'var(--text-tertiary)' }}>
-                {t.project_prefix}-{t.number}
-              </span>
+              <RecordKey value={`${t.project_prefix}-${t.number}`} />
             </Link>
           ))}
 
@@ -201,7 +197,7 @@ export function DayView({
       {/* Documents section (polish3 D8) */}
       {hasNotes && (
         <div data-testid="day-documents" className="min-w-0 p-3 space-y-1.5">
-          <span className={eyebrow} style={{ color: 'var(--text-tertiary)' }}>
+          <span className="deft-label">
             Documents <span aria-hidden>{'\u00B7'}</span> {allNotes.length}
           </span>
 
@@ -209,7 +205,7 @@ export function DayView({
             <Link key={n.id} href={calNoteHref(n)}
               className="flex min-w-0 items-center gap-2 py-1 hover:opacity-80" style={allDayRowStyle}>
               <span className="flex-shrink-0 text-[11px]">{n.icon || '\uD83D\uDCC4'}</span>
-              <span className="min-w-0 truncate text-[12px]" style={{ color: 'var(--text-primary)' }}>
+              <span className="min-w-0 truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>
                 {n.title || 'Untitled'}
               </span>
             </Link>
@@ -225,18 +221,18 @@ export function DayView({
       <div ref={scrollRef} data-testid="day-time-grid" className="flex flex-1 min-h-0 overflow-y-auto">
         <div className="w-[64px] flex-shrink-0 relative" style={{ height: 24 * ROW_HEIGHT }}>
           {HOURS.map((h) => (
-            <div key={h} className="absolute right-3 text-[10px]"
-              style={{ top: Math.max(0, h * ROW_HEIGHT - 6), color: 'var(--text-tertiary)' }}>
+            <div key={h} className="deft-num absolute right-3 text-[11px] leading-[14px]"
+              style={{ top: Math.max(0, h * ROW_HEIGHT - 7), color: 'var(--outline)' }}>
               {formatHourLabel(h)}
             </div>
           ))}
         </div>
 
         <div ref={columnRef} className="flex-1 min-w-0 relative border-l"
-          style={{ borderColor: 'var(--border-default)', height: 24 * ROW_HEIGHT }}>
+          style={{ borderColor: 'var(--ghost-border)', height: 24 * ROW_HEIGHT }}>
           {HOURS.map((h) => (
-            <div key={h} className="absolute w-full cursor-pointer hover:bg-[rgba(99,102,241,0.03)]"
-              style={{ top: h * ROW_HEIGHT, height: ROW_HEIGHT, borderTop: '1px solid var(--border-default)' }}
+            <div key={h} className="absolute w-full cursor-pointer hover:bg-[var(--bg-hover)]"
+              style={{ top: h * ROW_HEIGHT, height: ROW_HEIGHT, borderTop: '1px solid var(--ghost-border)' }}
               onClick={(e) => { if (e.target === e.currentTarget && onSlotClick) onSlotClick(dateKey, h); }}
             />
           ))}
@@ -248,8 +244,8 @@ export function DayView({
                 return (parts.hour * 60 + parts.minute) * (ROW_HEIGHT / 60);
               })() }}>
               <div className="flex items-center">
-                <div className="w-2.5 h-2.5 rounded-full bg-red-500 -ml-1" />
-                <div className="flex-1 h-px bg-red-500" />
+                <div className="w-2.5 h-2.5 rounded-full -ml-1" style={{ background: 'var(--status-red)' }} />
+                <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
               </div>
             </div>
           )}
@@ -257,7 +253,7 @@ export function DayView({
           {timedEvents.map(({ event: e }, index) => {
             const startTime = formatEventTime(e.metadata.start);
             const endTime = e.metadata.end ? formatEventTime(e.metadata.end) : null;
-            const eventColor = getEventSourceColor(e.source);
+            const tint = getEventTint(e.source);
             const place = placements[index];
             // Folded into a "+N more" box (a group with more events than fit side by side).
             if (!place) return null;
@@ -266,15 +262,15 @@ export function DayView({
             if (place.height < TWO_LINE_MIN_HEIGHT) {
               return (
                 <div key={e.id} data-testid="day-event" data-compact=""
-                  className={`absolute flex items-center rounded-lg ${place.columns > 2 ? 'px-1.5' : 'px-3'} overflow-hidden cursor-pointer hover:opacity-90 z-[1]`}
-                  style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(eventColor) }}
+                  className={`absolute flex items-center rounded-[var(--radius-sm)] ${place.columns > 2 ? 'px-1.5' : 'px-3'} overflow-hidden cursor-pointer hover:opacity-90 z-[1]`}
+                  style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                   onClick={() => onEventClick?.(e)}>
                   <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
-                    <span data-event-title="" className="min-w-0 truncate text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                    <span data-event-title="" className="min-w-0 truncate text-[13px] font-medium leading-[18px]" style={{ color: 'var(--on-surface)' }}>
                       {e.title}
                     </span>
-                    <span aria-hidden className="flex-shrink-0 text-[10px]" style={{ color: 'var(--text-secondary)' }}>·</span>
-                    <span data-event-time="" className="min-w-0 shrink-[0.25] truncate text-[10px]" style={{ color: 'var(--text-secondary)' }}>
+                    <span aria-hidden className="flex-shrink-0 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>·</span>
+                    <span data-event-time="" className="deft-num min-w-0 shrink-[0.25] truncate text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {timeText}
                     </span>
                   </div>
@@ -283,24 +279,24 @@ export function DayView({
             }
             return (
               <div key={e.id} data-testid="day-event"
-                className={`absolute rounded-lg ${place.columns > 2 ? 'px-1.5' : 'px-3'} py-1.5 overflow-hidden cursor-pointer hover:opacity-90 z-[1]`}
-                style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(eventColor) }}
+                className={`absolute rounded-[var(--radius-sm)] ${place.columns > 2 ? 'px-1.5' : 'px-3'} py-1.5 overflow-hidden cursor-pointer hover:opacity-90 z-[1]`}
+                style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                 onClick={() => onEventClick?.(e)}>
-                <div data-event-title="" className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                <div data-event-title="" className="text-[13px] font-medium leading-[18px]" style={{ color: 'var(--on-surface)' }}>
                   {e.title}
                 </div>
-                <div data-event-time="" className="text-[10px]" style={{ color: 'var(--text-secondary)' }}>
+                <div data-event-time="" className="deft-num text-[11px] leading-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
                   {timeText}
                 </div>
                 {e.metadata?.location && (
-                  <div className="flex items-center gap-1 text-[10px] mt-0.5"
-                    style={{ color: 'var(--text-tertiary)' }}>
-                    <MapPin size={9} />
+                  <div className="flex items-center gap-1 text-[11px] mt-0.5"
+                    style={{ color: 'var(--on-surface-variant)' }}>
+                    <MapPin size={11} aria-hidden="true" />
                     {e.metadata.location}
                   </div>
                 )}
                 {e.metadata?.attendees?.length > 0 && (
-                  <div className="text-[10px] mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
                     {e.metadata.attendees.length} attendees
                   </div>
                 )}
@@ -317,16 +313,16 @@ export function DayView({
             return (
               <button key={`more-${box.indices.join('-')}`} type="button" data-testid="day-event-more"
                 aria-label={label} title={label}
-                className="absolute z-[1] flex items-start justify-center overflow-hidden rounded-lg border px-1 py-1.5 text-center text-[11px] font-semibold leading-tight hover:opacity-90"
+                className="absolute z-[1] flex items-start justify-center overflow-hidden rounded-[var(--radius-sm)] border px-1 py-1.5 text-center text-[11px] font-semibold leading-tight hover:brightness-95"
                 style={{
                   top: box.top,
                   height: box.height,
                   left: `calc(${(box.column * 100) / box.columns}% + 4px)`,
                   width: `calc(${100 / box.columns}% - 8px)`,
                   minWidth: 44,
-                  color: 'var(--text-primary)',
+                  color: 'var(--on-surface)',
                   background: 'var(--surface-container-high)',
-                  borderColor: 'var(--border-default)',
+                  borderColor: 'var(--ghost-border)',
                 }}
                 onClick={() => onShowDayList?.(dateKey)}>
                 +{box.indices.length} more

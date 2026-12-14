@@ -49,15 +49,33 @@ export const CAL_DAYS_SHORT = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 export const CAL_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export const HOURS = Array.from({ length: 24 }, (_, i) => i);
 
-export const ITEM_COLORS = {
-  event: '#22c55e',
-  eventNative: '#14b8a6',
-  eventIcs: '#8b5cf6',
-  eventGoogle: '#22c55e',
-  task: '#3b82f6',
-  note: '#f97316',
-  reminder: '#a855f7',
-} as const;
+/**
+ * What tells the calendar's sources apart (170): the six fixed tint pairs of globals.css. They never follow the
+ * highlight a person picks, and a title or time always sits beside them.
+ */
+const tint = (n: 1 | 2 | 3 | 4 | 5 | 6) => ({ fg: `var(--person-tint-${n}-fg)`, bg: `var(--person-tint-${n}-bg)` });
+export type ItemTint = ReturnType<typeof tint>;
+
+export const ITEM_TINTS = {
+  event: tint(2),
+  eventNative: tint(6),
+  eventIcs: tint(3),
+  eventGoogle: tint(2),
+  task: tint(5),
+  note: tint(1),
+  reminder: tint(4),
+};
+
+/** The mark of each source: its dot or bar. */
+export const ITEM_COLORS: Record<keyof typeof ITEM_TINTS, string> = {
+  event: ITEM_TINTS.event.fg,
+  eventNative: ITEM_TINTS.eventNative.fg,
+  eventIcs: ITEM_TINTS.eventIcs.fg,
+  eventGoogle: ITEM_TINTS.eventGoogle.fg,
+  task: ITEM_TINTS.task.fg,
+  note: ITEM_TINTS.note.fg,
+  reminder: ITEM_TINTS.reminder.fg,
+};
 
 // ═══ Helpers ═══
 
@@ -162,11 +180,11 @@ export function bucketByDay(data: CalendarData, visible?: { from: Date; to: Date
   return buckets;
 }
 
-export function getEventSourceColor(source: string): string {
-  if (source === 'native') return ITEM_COLORS.eventNative;
-  if (source === 'ics') return ITEM_COLORS.eventIcs;
-  if (source === 'google_calendar') return ITEM_COLORS.eventGoogle;
-  return ITEM_COLORS.event;
+export function getEventTint(source: string): ItemTint {
+  if (source === 'native') return ITEM_TINTS.eventNative;
+  if (source === 'ics') return ITEM_TINTS.eventIcs;
+  if (source === 'google_calendar') return ITEM_TINTS.eventGoogle;
+  return ITEM_TINTS.event;
 }
 
 export function getEventSourceLabel(event: Pick<CalEvent, 'source' | 'metadata'>): string {

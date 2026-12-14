@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useContext, useId } from 'react';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { calendarMemberDisplayName, calendarMemberMatches } from '@/lib/calendar-members';
@@ -9,8 +9,13 @@ import { eventFormDefaults, eventSaveTarget } from '@/lib/calendar-event-form';
 import { dateKeyInUserTimezone, getUserTimezone, userWallTimeToIso } from '@/lib/time';
 import { X, Users } from 'lucide-react';
 import { PersonAvatar } from '../person-avatar';
+import { AIBadge } from '../ai-badge';
+import { AppDialog } from '../overlay-primitives';
+import { AuthContext } from '@/lib/auth-context';
 
-type OrgMember = { id: string; name: string | null; email: string | null; avatar_url: string | null };
+type OrgMember = { id: string; name: string | null; email: string | null; avatar_url: string | null; kind?: string | null };
+
+const LABEL = 'deft-label mb-1 block';
 
 export function CreateEventModal({
   onClose, onCreated, defaultDate, defaultStart, defaultEnd, editEvent,
@@ -23,6 +28,8 @@ export function CreateEventModal({
   editEvent?: CalEvent;
 }) {
   const today = new Date();
+  const deftyUserId = useContext(AuthContext)?.org?.defty_user_id ?? null;
+  const fieldId = useId();
   const todayStr = dateKeyInUserTimezone(today);
 
   const initial = editEvent ? eventFormDefaults(editEvent) : null;
@@ -46,8 +53,6 @@ export function CreateEventModal({
     onClose();
   }, [onClose]);
 
-  useEffect(() => { inputRef.current?.focus(); }, []);
-
   useEffect(() => {
     api.get('/api/members').then(async res => {
       if (res.ok) setAllMembers(await res.json());
@@ -61,12 +66,6 @@ export function CreateEventModal({
     !attendees.some(a => a.id === m.id) &&
     calendarMemberMatches(m, attendeeSearch)
   );
-
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') handleClose(); };
-    document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
-  }, [handleClose]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -120,158 +119,137 @@ export function CreateEventModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center"
-      style={{ background: 'rgba(0, 0, 0, 0.5)' }}
-      onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}>
-      <div className="w-[calc(100vw-2rem)] max-w-[420px] rounded-xl overflow-hidden"
-        style={{ background: 'var(--card-bg, var(--surface-container-low))', border: '1px solid var(--border-default)', boxShadow: '0 25px 50px -12px rgba(0,0,0,.25)' }}>
-        {/* Header */}
-        <div className="px-5 py-4 flex items-center justify-between"
-          style={{ borderBottom: '1px solid var(--border-default)' }}>
-          <h2 className="text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>{editEvent ? 'Edit event' : 'New event'}</h2>
-          <button onClick={handleClose} className="p-1 rounded hover:opacity-70"
-            style={{ color: 'var(--text-tertiary)' }}>
-            <X size={16} />
-          </button>
+    <AppDialog
+      onClose={handleClose}
+      title={editEvent ? 'Edit event' : 'New event'}
+      width={420}
+      initialFocusRef={inputRef}
+      headerActions={
+        <button type="button" onClick={handleClose} aria-label="Close" className="deft-icon-button -mr-2 flex-shrink-0">
+          <X size={16} aria-hidden="true" />
+        </button>
+      }
+    >
+      <form onSubmit={handleSubmit} className="space-y-3">
+        <p className="deft-label">Times in {getUserTimezone()}</p>
+        <div>
+          <label htmlFor={`${fieldId}-title`} className={LABEL}>Title</label>
+          <input id={`${fieldId}-title`} ref={inputRef} value={title} onChange={(e) => setTitle(e.target.value)}
+            placeholder="Event title"
+            className="deft-input"
+          />
         </div>
 
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="p-5 space-y-3">
-          <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>Times in {getUserTimezone()}</p>
+        <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>Title</label>
-            <input ref={inputRef} value={title} onChange={(e) => setTitle(e.target.value)}
-              placeholder="Event title"
-              className="w-full px-3 py-2 rounded-lg text-[13px] outline-none transition-all"
-              style={{ background: 'var(--surface-container-highest, var(--bg-surface))', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-              onFocus={(e) => { e.target.style.borderColor = 'var(--accent)'; }}
-              onBlur={(e) => { e.target.style.borderColor = 'var(--border-default)'; }}
+            <label htmlFor={`${fieldId}-date`} className={LABEL}>Date</label>
+            <input id={`${fieldId}-date`} type="date" value={date} onChange={(e) => {
+              const nextDate = e.target.value;
+              setEndDate((current) => current === date ? nextDate : current);
+              setDate(nextDate);
+            }}
+              className="deft-input"
             />
           </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>Date</label>
-              <input type="date" value={date} onChange={(e) => {
-                const nextDate = e.target.value;
-                setEndDate((current) => current === date ? nextDate : current);
-                setDate(nextDate);
-              }}
-                className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-                style={{ background: 'var(--surface-container-highest, var(--bg-surface))', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>Start</label>
-              <input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-                style={{ background: 'var(--surface-container-highest, var(--bg-surface))', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>End date</label>
-              <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-                style={{ background: 'var(--surface-container-highest, var(--bg-surface))', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>End</label>
-              <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-                style={{ background: 'var(--surface-container-highest, var(--bg-surface))', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-              />
-            </div>
-          </div>
-
           <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>Location</label>
-            <input value={location} onChange={(e) => setLocation(e.target.value)}
-              placeholder="Add location"
-              className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-              style={{ background: 'var(--surface-container-highest, var(--bg-surface))', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
+            <label htmlFor={`${fieldId}-start`} className={LABEL}>Start</label>
+            <input id={`${fieldId}-start`} type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)}
+              className="deft-input"
             />
           </div>
-
           <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>Description</label>
-            <textarea value={description} onChange={(e) => setDescription(e.target.value)}
-              placeholder="Add description"
-              rows={3}
-              className="w-full px-3 py-2 rounded-lg text-[13px] outline-none resize-none"
-              style={{ background: 'var(--surface-container-highest, var(--bg-surface))', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
+            <label htmlFor={`${fieldId}-end-date`} className={LABEL}>End date</label>
+            <input id={`${fieldId}-end-date`} type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)}
+              className="deft-input"
             />
           </div>
-
-          {/* Attendees */}
           <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
-              <Users size={11} className="inline mr-1" />Attendees
-            </label>
-            {attendees.length > 0 && (
-              <div className="flex flex-wrap gap-1 mb-2">
-                {attendees.map(a => (
-                  <span key={a.id} className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px]"
-                    style={{ background: 'var(--surface-container-highest, var(--bg-surface))', color: 'var(--text-primary)', border: '1px solid var(--border-default)' }}>
-                    {calendarMemberDisplayName(a)}
-                    <button type="button" onClick={() => setAttendees(prev => prev.filter(x => x.id !== a.id))}
-                      className="hover:opacity-70">
-                      <X size={10} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-            <div className="relative">
-              <input
-                value={attendeeSearch}
-                onChange={e => { setAttendeeSearch(e.target.value); setShowAttendeeDropdown(true); }}
-                onFocus={() => setShowAttendeeDropdown(true)}
-                placeholder="Search members..."
-                className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-                style={{ background: 'var(--surface-container-highest, var(--bg-surface))', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-              />
-              {showAttendeeDropdown && filteredMembers.length > 0 && (
-                <>
-                  <div className="fixed inset-0 z-10" onClick={() => setShowAttendeeDropdown(false)} />
-                  <div className="absolute left-0 right-0 top-full mt-1 max-h-32 overflow-y-auto rounded-lg py-1 z-20"
-                    style={{ background: 'var(--card-bg, var(--surface-container-low))', border: '1px solid var(--border-default)', boxShadow: '0 8px 24px rgba(0,0,0,.15)' }}>
-                    {filteredMembers.slice(0, 8).map(m => (
-                      <button key={m.id} type="button"
-                        onClick={() => { setAttendees(prev => [...prev, m]); setAttendeeSearch(''); setShowAttendeeDropdown(false); }}
-                        className="w-full text-left px-3 py-1.5 text-[12px] flex items-center gap-2"
-                        style={{ color: 'var(--text-primary)' }}
-                        onMouseEnter={e => (e.currentTarget.style.background = 'var(--hover-tint, rgba(255,255,255,0.05))')}
-                        onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
-                        <PersonAvatar name={calendarMemberDisplayName(m)} avatarUrl={m.avatar_url} size={20} fontSize={9} />
-                        <span>{calendarMemberDisplayName(m)}</span>
-                        <span className="ml-auto" style={{ color: 'var(--text-tertiary)' }}>{m.email}</span>
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
+            <label htmlFor={`${fieldId}-end`} className={LABEL}>End</label>
+            <input id={`${fieldId}-end`} type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)}
+              className="deft-input"
+            />
           </div>
+        </div>
 
-          {error && (
-            <p className="text-[11px]" style={{ color: 'var(--status-red)' }}>{error}</p>
+        <div>
+          <label htmlFor={`${fieldId}-location`} className={LABEL}>Location</label>
+          <input id={`${fieldId}-location`} value={location} onChange={(e) => setLocation(e.target.value)}
+            placeholder="Add location"
+            className="deft-input"
+          />
+        </div>
+
+        <div>
+          <label htmlFor={`${fieldId}-description`} className={LABEL}>Description</label>
+          <textarea id={`${fieldId}-description`} value={description} onChange={(e) => setDescription(e.target.value)}
+            placeholder="Add description"
+            rows={3}
+            className="deft-input resize-none"
+          />
+        </div>
+
+        {/* Attendees */}
+        <div>
+          <label htmlFor={`${fieldId}-attendees`} className={LABEL}>
+            <Users size={12} aria-hidden="true" className="mr-1 inline" />Attendees
+          </label>
+          {attendees.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-1">
+              {attendees.map(a => (
+                <span key={a.id} className="deft-chip">
+                  <span className="truncate">{calendarMemberDisplayName(a)}</span>
+                  <button type="button" aria-label={`Remove ${calendarMemberDisplayName(a)}`}
+                    onClick={() => setAttendees(prev => prev.filter(x => x.id !== a.id))}
+                    className="deft-control -mr-1 inline-flex items-center justify-center rounded-full hover:opacity-70">
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
           )}
-
-          <div className="flex justify-end gap-2 pt-1">
-            <button type="button" onClick={handleClose}
-              className="px-4 py-2 rounded-lg text-[12px] font-medium"
-              style={{ color: 'var(--text-secondary)' }}>
-              Cancel
-            </button>
-            <button type="submit" disabled={!title.trim() || submitting}
-              className="px-4 py-2 rounded-lg text-[12px] font-medium transition-opacity"
-              style={{ background: 'var(--accent-fill)', color: 'white', opacity: !title.trim() || submitting ? 0.5 : 1 }}>
-              {submitting ? (editEvent ? 'Saving...' : 'Creating...') : (editEvent ? 'Save changes' : 'Create event')}
-            </button>
+          <div className="relative">
+            <input
+              id={`${fieldId}-attendees`}
+              value={attendeeSearch}
+              onChange={e => { setAttendeeSearch(e.target.value); setShowAttendeeDropdown(true); }}
+              onFocus={() => setShowAttendeeDropdown(true)}
+              placeholder="Search members..."
+              className="deft-input"
+            />
+            {showAttendeeDropdown && filteredMembers.length > 0 && (
+              <>
+                <div className="fixed inset-0 z-10" onClick={() => setShowAttendeeDropdown(false)} />
+                <div className="deft-menu-surface absolute left-0 right-0 top-full z-20 mt-1 max-h-32 overflow-y-auto p-1">
+                  {filteredMembers.slice(0, 8).map(m => (
+                    <button key={m.id} type="button"
+                      onClick={() => { setAttendees(prev => [...prev, m]); setAttendeeSearch(''); setShowAttendeeDropdown(false); }}
+                      className="deft-menu-item flex w-full items-center gap-2 px-2 text-left text-[13px]">
+                      <PersonAvatar name={calendarMemberDisplayName(m)} avatarUrl={m.avatar_url} kind={m.kind} isDefty={Boolean(deftyUserId) && m.id === deftyUserId} size={20} />
+                      <span className="min-w-0 truncate">{calendarMemberDisplayName(m)}</span>
+                      {m.kind === 'agent' && <AIBadge />}
+                      <span className="ml-auto min-w-0 truncate text-[12px]" style={{ color: 'var(--outline)' }}>{m.email}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
-        </form>
-      </div>
-    </div>
+        </div>
+
+        {error && (
+          <p role="alert" className="text-[12px]" style={{ color: 'var(--status-blocked-fg)' }}>{error}</p>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" onClick={handleClose} className="deft-btn deft-btn-ghost">
+            Cancel
+          </button>
+          <button type="submit" disabled={!title.trim() || submitting} aria-busy={submitting || undefined}
+            className="deft-btn deft-btn-primary">
+            {submitting ? (editEvent ? 'Saving...' : 'Creating...') : (editEvent ? 'Save changes' : 'Create event')}
+          </button>
+        </div>
+      </form>
+    </AppDialog>
   );
 }

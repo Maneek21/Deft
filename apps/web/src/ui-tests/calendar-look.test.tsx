@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MonthView } from '@/components/calendar/month-view';
+import { WeekView } from '@/components/calendar/week-view';
+import { DayView } from '@/components/calendar/day-view';
+import { DayDetailPanel } from '@/components/calendar/day-detail-panel';
+import { CalendarHeader } from '@/components/calendar/calendar-header';
+import { ITEM_TINTS, getEventTint, toDateKey, type DayBucket } from '@/lib/calendar';
+import { setUserTimezone } from '@/lib/time';
+import { below, tokensFor } from './theme-tokens';
+
+// Release 170, calendar: fixed source colours that never follow the highlight, events show their times, today is marked
+// by more than colour, and nothing is smaller than 11px or drawn in a colour of its own.
+
+setUserTimezone('UTC');
+
+const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
+const folder = fileURLToPath(new URL('../components/calendar', import.meta.url));
+const SOURCES: Array<[string, string]> = [
+  ...readdirSync(folder).filter((name) => name.endsWith('.tsx')).map((name): [string, string] => [name, read(`../components/calendar/${name}`)]),
+  ['page.tsx', read('../app/(app)/calendar/page.tsx')],
+  ['lib/calendar.ts', read('../lib/calendar.ts')],
+];
+
+/** A day in the month being shown, at noon UTC so that it is the same day in the view's zone. */
+const now = new Date();
+const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+const todayKey = toDateKey(today);
+const at = (time: string) => `${todayKey}T${time}:00.000Z`;
+
+const event = (id: string, title: string, start: string, end: string, extra: Record<string, unknown> = {}) => ({
+  id, title, body: null, event_type: 'calendar_event', url: null, timestamp: start, source: 'native', viewer_is_owner: true,
+  metadata: { start, end, attendees: [], status: 'confirmed' }, ...extra,
+});
+
+const BUCKET: DayBucket = {
+  events: [event('e1', 'Press check', at('11:00'), at('11:30'))],
+  tasks: [{ id: 't1', number: 3, title: 'Print run', status: 'done', priority: 'p0', due_date: todayKey, project_prefix: 'FEST', project_color: null }],
+  notes: [{ id: 'n1', title: 'Run sheet', icon: null, created_at: at('09:00') }],
+  reminders: [{ id: 'r1', message: 'Call the hotel', remind_at: at('15:30'), is_sent: false }],
+};
+const BUCKETS = new Map([[todayKey, BUCKET]]);
+
+const month = () => renderToStaticMarkup(createElement(MonthView, {
+  anchor: new Date(today.getFullYear(), today.getMonth(), 1), buckets: BUCKETS, selectedDay: null,
+  onSelectDay() {}, onDrillDown() {},
+}));
+const week = () => renderToStaticMarkup(createElement(WeekView, { anchor: today, buckets: BUCKETS, selectedDay: null, onSelectDay() {} }));
+
+test('calendar files hold no colour of their own, no size under 11px, no uppercase, no blur and no browser confirm', () => {
+  for (const [name, source] of SOURCES) {
+    assert.deepEqual(source.match(/#[0-9a-fA-F]{3,8}\b|rgba?\(/g) ?? [], [], `${name}: a raw colour`);
+    assert.deepEqual([...source.matchAll(/text-\[([\d.]+)px\]|fontSize\s*[:=]\s*['"{]?\s*([\d.]+)/g)]
+      .map((m) => Number(m[1] ?? m[2])).filter((size) => size < 11), [], `${name}: a size under 11px`);
+    assert.doesNotMatch(source, /\buppercase\b|toUpperCase\(\)/, `${name}: uppercase`);
+    assert.doesNotMatch(source, /backdrop-blur|shadow-(?:sm|md|lg|xl|2xl)\b/, `${name}: a shadow or blur of its own`);
+    assert.doesNotMatch(source, /(?<![\w.])confirm\(|window\.confirm/, `${name}: a browser confirm`);
+  }
+});
+
+test('every calendar source takes one of the six fixed tint pairs, readable in both modes and never the highlight', () => {
+  const tint = /^var\(--person-tint-([1-6])-(fg|bg)\)$/;
+  for (const [kind, pair] of Object.entries(ITEM_TINTS)) {
+    const fg = tint.exec(pair.fg), bg = tint.exec(pair.bg);
+    assert.ok(fg && bg, `${kind}: ${pair.fg} on ${pair.bg}`);
+    assert.deepEqual([fg![1], fg![2], bg![2]], [bg![1], 'fg', 'bg'], `${kind}: one pair`);
+    for (const theme of ['light', 'dark'] as const) {
+      const tokens = tokensFor(theme);
+      assert.deepEqual(below(tokens, 4.5, [[pair.fg, pair.bg], ['--on-surface', pair.bg], ['--on-surface-variant', pair.bg]]), [], `${kind} in ${theme}`);
+      // The dot and the leading bar against the card they sit on.
+      assert.deepEqual(below(tokens, 3, [[pair.fg, '--surface-container']]), [], `${kind} mark in ${theme}`);
+    }
+  }
+  assert.deepEqual(getEventTint('native'), ITEM_TINTS.eventNative);
+  assert.deepEqual(getEventTint('ics'), ITEM_TINTS.eventIcs);
+  assert.deepEqual(getEventTint('google_calendar'), ITEM_TINTS.eventGoogle);
+  assert.deepEqual(getEventTint('something_else'), ITEM_TINTS.event);
+  // The sources a person can have side by side stay apart.
+  const apart = [ITEM_TINTS.eventNative, ITEM_TINTS.eventIcs, ITEM_TINTS.eventGoogle, ITEM_TINTS.task, ITEM_TINTS.note, ITEM_TINTS.reminder];
+  assert.equal(new Set(apart.map((pair) => pair.fg)).size, apart.length);
+});
+
+test('month: today is marked by more than colour, and only today', () => {
+  const html = month();
+  assert.equal((html.match(/aria-current="date"/g) ?? []).length, 1);
+  const cell = html.slice(html.indexOf('aria-current="date"'));
+  const number = /<span[^>]*data-today="true"[^>]*>(\d+)<\/span>/.exec(cell);
+  assert.ok(number, 'the date number of today');
+  assert.equal(Number(number![1]), today.getDate());
+  assert.match(number![0], /font-bold/, 'heavier');
+  assert.match(number![0], /rounded-full/, 'a disc');
+  assert.match(number![0], /forced-colors:outline/, 'still marked when colours are forced');
+  assert.match(cell, /<span class="sr-only">Today<\/span>/);
+});
+
+test('month: a day outside the month is quiet, not faded; events keep their times', () => {
+  const html = month();
+  assert.doesNotMatch(html, /opacity:\s*0\.3/);
+  assert.match(html, /data-outside="true"/);
+  assert.match(html, /Press check[\s\S]*?11:00 AM/);
+});
+
+test('month on a phone: the dots are named', () => {
+  assert.match(month(), /role="img" aria-label="1 event, 1 task, 1 document, 1 reminder"/);
+});
+
+test('week: a timed event shows its time, today is named, and the all-day row is in sentence case', () => {
+  const html = week();
+  assert.match(html, /Press check[\s\S]*?11:00 AM – 11:30 AM/);
+  assert.equal((html.match(/aria-current="date"/g) ?? []).length, 1);
+  assert.match(html, />All day</);
+  assert.doesNotMatch(html, />all-day</);
+});
+
+test('day list: section labels are sentence case, a done task is struck but not faded, and priority is written', () => {
+  const html = renderToStaticMarkup(createElement(DayDetailPanel, { dateKey: todayKey, bucket: BUCKET, onClose() {} }));
+  for (const label of ['Events', 'Tasks', 'Documents', 'Reminders']) assert.match(html, new RegExp(`class="deft-label"[^>]*>${label}<`));
+  assert.match(html, /text-decoration:\s*line-through/);
+  assert.doesNotMatch(html, /opacity:\s*0\.5/);
+  assert.match(html, />P0</);
+  assert.match(html, /aria-label="Close day details"/);
+  assert.match(html, /aria-label="Close"/);
+});
+
+test('day view: an event is filled with its source pair over the card, so the hour lines never show through', () => {
+  const html = renderToStaticMarkup(createElement(DayView, { anchor: today, bucket: BUCKET }));
+  const box = /<div[^>]*data-testid="day-event"[^>]*>/.exec(html)?.[0] ?? '';
+  assert.match(box, /var\(--person-tint-[1-6]-bg\)/);
+  assert.match(box, /border-left:\s*4px solid var\(--person-tint-[1-6]-fg\)/);
+  assert.match(html, /11:00 AM – 11:30 AM/);
+});
+
+test('header: the period is the page title and New event is its one filled button', () => {
+  const html = renderToStaticMarkup(createElement(CalendarHeader, {
+    view: 'month', anchor: new Date(2026, 11, 1),
+    onPrev() {}, onNext() {}, onToday() {}, onViewChange() {}, onNewEvent() {},
+  }));
+  assert.match(html, /<h1 class="deft-page-title[^"]*"[^>]*>December 2026<\/h1>/);
+  const filled = [...html.matchAll(/<(?:button|a)\b[^>]*class="[^"]*\bdeft-btn-primary\b[^"]*"[^>]*>[\s\S]*?<\/(?:button|a)>/g)];
+  assert.equal(filled.length, 1);
+  assert.match(filled[0]![0], /New event/);
+  assert.match(html, /href="\/settings\/calendar"/);
+});
+
+test('the event and new-event boxes are the shared dialog; deleting asks in the shared confirm box', () => {
+  const detail = read('../components/calendar/event-detail-modal.tsx');
+  const create = read('../components/calendar/create-event-modal.tsx');
+  for (const source of [detail, create]) assert.match(source, /<AppDialog\b/);
+  assert.match(detail, /<ConfirmDialog\b[\s\S]*?title="Delete this event\?"[\s\S]*?danger/);
+  assert.match(create, /initialFocusRef=\{inputRef\}/, 'the title still takes the focus on opening');
+});
+
+test('people are circles and agents squares in both boxes: the kind, Defty by id, and the word Agent', () => {
+  for (const file of ['event-detail-modal.tsx', 'create-event-modal.tsx']) {
+    const source = read(`../components/calendar/${file}`);
+    assert.match(source, /<PersonAvatar\b[^>]*kind=\{[^}]*kind\}[^>]*isDefty=\{/, `${file}: kind and isDefty`);
+    assert.match(source, /defty_user_id/, `${file}: Defty by id`);
+    assert.match(source, /<AIBadge\b/, `${file}: the word Agent`);
+  }
+});
+
+test('the views sit on one floating card, a failed load says so, and the passing note is in the shared notice column', () => {
+  const page = read('../app/(app)/calendar/page.tsx');
+  assert.match(page, /data-testid="calendar-card"\s+className="deft-soft-card /);
+  assert.match(page, /<Callout tone="error"/);
+  assert.match(page, /Couldn't load the calendar\. What you see may be out of date\./);
+  assert.match(page, /<BottomNotice>/);
+});
