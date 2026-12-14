@@ -27,8 +27,15 @@ const PAGES = [
 ];
 
 // Every face and weight the app uses (app/layout.tsx).
-const FACES = [['Inter', '400'], ['Inter', '500'], ['Inter', '600'], ['Inter', '700'],
+const FACES = [['Instrument Sans', '400'], ['Instrument Sans', '500'], ['Instrument Sans', '600'], ['Instrument Sans', '700'],
+  ['Literata Variable', '400'], ['Inter', '400'], ['Inter', '500'], ['Inter', '600'], ['Inter', '700'],
   ['JetBrains Mono', '400'], ['JetBrains Mono', '500']];
+
+/** Whether a face's weight is `weight`, or a range (a variable font) that holds it. */
+const hasWeight = (face, weight) => {
+  const [from, to = from] = face.split(' ').map(Number);
+  return from <= Number(weight) && Number(weight) <= to;
+};
 
 /** Distinct free ports: every listener stays open until all are allocated. */
 async function freePorts(count) {
@@ -111,11 +118,19 @@ test('signup, setup and credential pages request nothing from a third party, and
         await page.waitForLoadState('networkidle');
         assert.deepEqual(thirdParty, [], `${path} made a third-party request`);
         FACES.forEach(([family, weight], index) => {
-          assert.ok(loaded[index].some(([f, w, status]) => f === family && w === weight && status === 'loaded'),
+          assert.ok(loaded[index].some(([f, w, status]) => f === family && hasWeight(w, weight) && status === 'loaded'),
             `${path}: ${family} ${weight} loads itself, got ${JSON.stringify(loaded[index])}`);
         });
         const fontUrls = new Set(fontResponses.map(font => font.url));
         assert.ok(fontUrls.size >= FACES.length, `${path}: one file per face at least, got ${[...fontUrls].join(', ')}`);
+        // The two weights shown first are preloaded, from the address the stylesheet uses: one file, one fetch.
+        const preloaded = await page.locator('link[rel="preload"][as="font"]').evaluateAll(links => links.map(link => link.href));
+        assert.equal(preloaded.length, 2, `${path}: ${preloaded.join(', ')}`);
+        for (const weight of ['400', '500']) {
+          const files = [...fontUrls].filter(url => url.includes(`/instrument-sans-latin-${weight}-normal.`));
+          assert.equal(files.length, 1, `${path}: Instrument Sans ${weight} has one address, got ${files.join(', ')}`);
+          assert.ok(preloaded.includes(files[0]), `${path}: ${files[0]} is preloaded, got ${preloaded.join(', ')}`);
+        }
         for (const font of fontResponses) {
           assert.equal(new URL(font.url).origin, origin, font.url);
           assert.match(new URL(font.url).pathname, /^\/_next\/static\/media\/.+\.woff2$/, font.url);
