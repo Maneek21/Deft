@@ -25,8 +25,7 @@ export function MenuSelect<T extends string>({ value, options, onChange, ariaLab
   return <>
     <button ref={anchorRef} type="button" aria-haspopup="menu" aria-expanded={open && !disabled} aria-label={name}
       disabled={disabled} onClick={() => setOpen(!open)}
-      className={`deft-control ${size === 'sm' ? 'deft-control-sm text-[12.5px]' : 'deft-control-md text-[13px]'} inline-flex items-center justify-between gap-2 rounded-[10px] border py-0 pl-[10px] pr-2 disabled:cursor-not-allowed disabled:opacity-50`}
-      style={{ color: 'var(--on-surface)', borderColor: variant === 'field' ? 'var(--outline-variant)' : 'transparent', background: variant === 'field' ? 'var(--surface-container-low)' : 'transparent' }}>
+      className={`deft-control ${size === 'sm' ? 'deft-control-sm text-[12.5px]' : 'deft-control-md text-[13px]'} inline-flex items-center justify-between gap-2 rounded-[var(--radius-md)] border py-0 pl-[10px] pr-2 text-[var(--on-surface)] ${variant === 'field' ? 'border-[var(--input-border)] bg-[var(--input-bg)] enabled:hover:border-[var(--on-surface-variant)]' : 'border-transparent enabled:hover:bg-[var(--bg-hover)]'} disabled:cursor-not-allowed disabled:opacity-50`}>
       <span>{renderValue ? renderValue(chosen) : chosen?.label}</span><ChevronDown size={12} aria-hidden="true" className="shrink-0"/>
     </button>
     <AppMenu open={open && !disabled} onClose={() => setOpen(false)} anchorRef={anchorRef} items={items} width={menuWidth} ariaLabel={ariaLabel}/>
