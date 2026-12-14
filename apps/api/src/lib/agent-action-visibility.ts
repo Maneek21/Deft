@@ -81,13 +81,15 @@ function stringField(value: unknown, key: string): string | null {
  * Undo authority (C01). The caller must be the action's requester or an org
  * owner/admin, AND must still be able to see the object the undo would change
  * (task visibility for task actions, space membership for posted messages).
- * Callers answer `false` exactly like a missing action.
+ * Callers answer `false` exactly like a missing action. The undo passes its
+ * transaction, to ask again on the row it holds.
  */
 export async function canUndoAgentAction(
   user: { id: string; org_id: string; role?: string },
   action: RequesterActionRow & { action: string; result: unknown; before_state: unknown },
+  executor: Pick<typeof db, 'select' | 'execute'> = db,
 ): Promise<boolean> {
-  const requester = await loadActionRequesterId(action) === user.id;
+  const requester = await loadActionRequesterId(action, executor) === user.id;
   if (!requester && user.role !== 'owner' && user.role !== 'admin') return false;
 
   switch (action.action) {
@@ -96,7 +98,7 @@ export async function canUndoAgentAction(
     case 'assign_task': {
       const taskId = stringField(action.before_state, 'task_id') ?? stringField(action.result, 'task_id');
       if (!taskId) return true;
-      const [task] = await db.select({ id: tasks.id }).from(tasks)
+      const [task] = await executor.select({ id: tasks.id }).from(tasks)
         .innerJoin(projects, eq(projects.id, tasks.project_id))
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), visibleTaskCondition(user.id)))
         .limit(1);
@@ -105,10 +107,10 @@ export async function canUndoAgentAction(
     case 'post_message': {
       const messageId = stringField(action.result, 'message_id');
       if (!messageId) return true;
-      const [message] = await db.select({ space_id: messages.space_id }).from(messages)
+      const [message] = await executor.select({ space_id: messages.space_id }).from(messages)
         .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id)))
         .limit(1);
-      return Boolean(message && await requireSpaceMembership(message.space_id, user.id, user.org_id));
+      return Boolean(message && await requireSpaceMembership(message.space_id, user.id, user.org_id, executor));
     }
     default:
       return true;
@@ -127,7 +129,7 @@ function optionalString(value: unknown): boolean {
  * space-note writes follow their HTTP routes, which authorize by membership
  * alone, so archived spaces are included for them.
  */
-async function memberSpaces(orgId: string, userId: string, includeArchived = false) {
+export async function memberSpaces(orgId: string, userId: string, includeArchived = false) {
   return db.select({ id: spaces.id, name: spaces.name, type: spaces.type, is_archived: spaces.is_archived })
     .from(spaces)
     .innerJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, userId)))
@@ -145,19 +147,21 @@ export type NativeActionTarget = { params: Record<string, any> } | { error: stri
  * answer never depends on, or reveals, a space the actor cannot see. The
  * returned params carry the authorized space id, and the executor uses that
  * id instead of repeating the name search. Caller-supplied resolved ids are
- * dropped. Actions this does not govern pass through unchanged.
+ * dropped. Actions this does not govern pass through unchanged. `roomsOf` is
+ * for a reader that resolves many names at once (lib/approval-review-facts.ts).
  */
 export async function authorizeNativeActionTarget(
   action: string,
   params: Record<string, any>,
   orgId: string,
   userId: string,
+  roomsOf: typeof memberSpaces = memberSpaces,
 ): Promise<NativeActionTarget> {
   switch (action) {
     case 'post_message': {
       if (!optionalString(params.space_id) || !optionalString(params.resolved_space_id)
         || !optionalString(params.space_name)) return { error: INVALID_TARGET };
-      const resolved = resolveSpaceTargetFromRows(await memberSpaces(orgId, userId), {
+      const resolved = resolveSpaceTargetFromRows(await roomsOf(orgId, userId), {
         spaceId: params.space_id ?? params.resolved_space_id,
         spaceName: params.space_name,
       });
@@ -175,7 +179,7 @@ export async function authorizeNativeActionTarget(
       const spaceName = action === 'write_canvas' ? params.space_name.trim() : params.space_name;
       if (!spaceName) return action === 'write_canvas' ? { params: next } : { error: INVALID_TARGET };
       const wanted = spaceName.toLowerCase();
-      const rows = await memberSpaces(orgId, userId, true);
+      const rows = await roomsOf(orgId, userId, true);
       const exact = rows.filter((space) => space.name.toLowerCase() === wanted);
       // write_canvas matches the whole name; add_knowledge matches a part of
       // it, preferring a single whole-name match.

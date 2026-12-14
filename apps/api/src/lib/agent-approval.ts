@@ -304,6 +304,17 @@ export function shouldAutoExecute(
 }
 
 /**
+ * What a held connected call keeps in `before_state` when the live tool list
+ * said it deletes or overwrites, so its review is as careful as the decision
+ * to hold it: the list kept with the connection may be older.
+ */
+export const HELD_AS_DESTRUCTIVE = { held_as_destructive: true } as const;
+
+export function wasHeldAsDestructive(beforeState: unknown): boolean {
+  return (beforeState as { held_as_destructive?: unknown } | null | undefined)?.held_as_destructive === true;
+}
+
+/**
  * Tier a held-for-review call is stored at. A destructive call always needs a
  * full review, whatever tier its tool, connection or proposal carries, so it
  * is listed with the other full-review approvals. Apply it after every other
