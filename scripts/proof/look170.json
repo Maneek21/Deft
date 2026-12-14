@@ -1,8 +1,8 @@
 {
-  "asked_at": "2026-12-14T22:22:44.829Z",
+  "asked_at": "2026-12-14T22:23:12.427Z",
   "jobs": [
     {
-      "name": "sweep-t6-side",
+      "name": "sweep-t6-side-hard",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "8e3dab68bd502452c86120ccf44f70216b7baba2",
       "pages": [
@@ -22,7 +22,8 @@
       "as": [
         "owner"
       ],
-      "kind": "sweep"
+      "kind": "sweep",
+      "content": "hard"
     }
   ]
 }
