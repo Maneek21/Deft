@@ -10,6 +10,7 @@ import { useProjectResolvedConfig } from '@/hooks/use-project-resolved-config';
 import { TemplatePickerModal } from './template-picker-modal';
 import { PersonAvatar } from './person-avatar';
 import { taskDescriptionWithSource, type TaskSourceLink } from '@/lib/task-source-link';
+import { PRIORITY_VISUALS } from '@/lib/task-visuals';
 
 export type TaskQuickCreateDraft = {title:string;description?:string;status?:string;priority?:string;assignee_id?:string;due_date?:string};
 
@@ -37,10 +38,10 @@ const DEFAULT_STATUS_OPTIONS = [
 ];
 
 const PRIORITY_OPTIONS = [
-  { value: 'p0', label: 'P0', color: '#DC2626' },
-  { value: 'p1', label: 'P1', color: '#F59E0B' },
-  { value: 'p2', label: 'P2', color: '#3B82F6' },
-  { value: 'p3', label: 'P3', color: '#6B7280' },
+  { value: 'p0', label: 'P0', color: PRIORITY_VISUALS.p0.fg },
+  { value: 'p1', label: 'P1', color: PRIORITY_VISUALS.p1.fg },
+  { value: 'p2', label: 'P2', color: PRIORITY_VISUALS.p2.fg },
+  { value: 'p3', label: 'P3', color: PRIORITY_VISUALS.p3.fg },
 ];
 
 export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initialDescription, defaultDueDate, defaultPriority, defaultAssigneeId, sourceMessageId, sourceLink, beforeCreate, onReview, onClose, onCreated }: Props) {
