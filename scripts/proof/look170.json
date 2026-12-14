@@ -1,17 +1,21 @@
 {
-  "asked_at": "2026-12-14T12:06:40.618Z",
+  "asked_at": "2026-12-14T12:09:55.462Z",
   "jobs": [
     {
-      "name": "status-2",
+      "name": "controls-1",
       "before": "abc8aa77ac6644a230ee50d7e4ba54ae8c88be80",
-      "after": "216f7826cfa1f5140dc9045ae32d74e032aaae82",
+      "after": "4ac14f78bf7effd66fc03378c62e7a69757c5830",
       "pages": [
+        "chat",
+        "notifications",
         "tasks",
-        "my-tasks",
-        "task-detail",
-        "calendar",
         "home",
-        "tags"
+        "settings",
+        "doc",
+        "drive",
+        "agents",
+        "apps",
+        "calendar"
       ],
       "modes": [
         "light",
