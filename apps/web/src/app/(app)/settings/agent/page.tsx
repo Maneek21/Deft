@@ -383,7 +383,7 @@ export default function AgentSettingsPage() {
         style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
       >
         Pending approvals moved to{' '}
-        <Link href="/inbox?tab=approvals" className="underline" style={{ color: 'var(--accent)' }}>Inbox &gt; Approvals</Link>.
+        <Link href="/inbox?tab=approvals" className="underline" style={{ color: 'var(--accent)' }}>Notifications &gt; Approvals</Link>.
       </div>
 
       {/* Workspace (Defty) trust level — owner/admin only; value shown only once the server confirms it */}

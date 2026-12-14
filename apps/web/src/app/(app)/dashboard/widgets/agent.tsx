@@ -84,7 +84,7 @@ function AgentWidget(_props: WidgetProps) {
                         display: 'inline-block', marginTop: 6, fontSize: 10, fontWeight: 600,
                         padding: '3px 9px', borderRadius: 5, textDecoration: 'none',
                         color: 'var(--text-secondary)', border: '1px solid var(--border-default)',
-                      }}>Review in Inbox</Link>
+                      }}>Review in Notifications</Link>
                   )}
                 </div>
               </div>
