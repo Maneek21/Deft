@@ -1,0 +1,175 @@
+/**
+ * The receipt of an action (lib/agent-action-receipts.ts): who approved it,
+ * when it ran, who undid it, and whether it can be undone now. The screen
+ * offers Undo only where the undo route would accept it, and for five minutes.
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test, { after, before } from 'node:test';
+import { UNDO_OFFER_MS, undoIsOffered } from '../src/lib/agent-action-receipts.js';
+import { durabilityDatabaseUrl, setupDurabilityFixture, type DurabilityFixture } from './fixtures/agent-action-durability-fixture.js';
+
+const skip = { skip: !durabilityDatabaseUrl };
+let f: DurabilityFixture;
+let message = '';
+
+before(async () => {
+  if (!durabilityDatabaseUrl) return;
+  f = await setupDurabilityFixture('RC');
+  message = await f.insertMessage('Please post the news');
+  await f.client.query(`UPDATE users SET name='Nadia' WHERE id=$1`, [f.adminId]);
+  await f.client.query(`UPDATE users SET name='Asha' WHERE id=$1`, [f.requesterId]);
+});
+
+after(async () => { if (f) await f.teardown(); });
+
+const NOW = Date.parse('2026-12-14T10:00:00.000Z');
+const done = {
+  action: 'post_message', params: {}, source: 'mention', agent_employee_id: null, mcp_connection_id: null, employee: null,
+  approval_status: 'approved', executed_at: new Date(NOW - 60_000), undone_at: null, error: null,
+};
+
+test("Undo is offered for Defty's own finished action, for five minutes", () => {
+  assert.equal(UNDO_OFFER_MS, 5 * 60_000);
+  assert.equal(undoIsOffered(done, NOW), true);
+  for (const action of ['create_task', 'update_task_status', 'close_task', 'reopen_task', 'assign_task']) assert.equal(undoIsOffered({ ...done, action }, NOW), true, action);
+  for (const action of ['message_post', 'task_create', 'send_message', 'create_document', 'mcp__x__post_message', 'toString']) assert.equal(undoIsOffered({ ...done, action }, NOW), false, action);
+  for (const [label, change] of Object.entries({
+    'no Defty proof': { source: 'mcp_api' }, 'a connected agent': { agent_employee_id: 'emp', employee: { slug: 'hermes', runtime_kind: 'codex', is_byoa: true } },
+    pending: { approval_status: 'pending' }, 'never ran': { executed_at: null }, failed: { error: 'no' }, undone: { undone_at: new Date(NOW) },
+    'five minutes on': { executed_at: new Date(NOW - UNDO_OFFER_MS) },
+  })) assert.equal(undoIsOffered({ ...done, ...change }, NOW), false, label);
+});
+
+type Receipt = { approved_by_name: string | null; executed_at: string | null; undone_at: string | null; undone_by_name: string | null; can_undo: boolean; undo_until: string | null };
+type Settled = { id: string; message_id: string | null; content_redacted?: true; params: Record<string, unknown>; receipt: Receipt; review_level: string };
+
+async function settled(viewer: string, query = ''): Promise<Settled[]> {
+  const response = await f.as(viewer, `/api/agent/actions/settled-by-space?space_id=${f.spaceId}${query}`);
+  assert.equal(response.status, 200, await response.clone().text());
+  return await response.json() as Settled[];
+}
+const post = async (content: string, approver: string | null = f.adminId) => {
+  const posted = await f.insertMessage(content);
+  const id = await f.insertAction({ action: 'post_message', params: { space_id: f.spaceId, content }, result: { message_id: posted, space_id: f.spaceId }, afterState: { message_id: posted }, messageId: message });
+  if (approver) await f.client.query('UPDATE agent_actions SET approved_by_user_id=$2 WHERE id=$1', [id, approver]);
+  return { id, posted };
+};
+const receiptOf = async (id: string, viewer = f.requesterId) => {
+  const row = (await settled(viewer)).find((entry) => entry.id === id);
+  assert.ok(row, 'the action is listed');
+  return row.receipt;
+};
+
+test('the receipt names who approved it, and offers Undo to the person who asked and an admin', skip, async () => {
+  const { id } = await post('The news');
+  for (const viewer of [f.requesterId, f.adminId]) {
+    const receipt = await receiptOf(id, viewer);
+    assert.equal(receipt.approved_by_name, 'Nadia');
+    assert.equal(receipt.undone_at, null);
+    assert.equal(receipt.can_undo, true);
+    assert.equal(receipt.undo_until, new Date(Date.parse(receipt.executed_at!) + UNDO_OFFER_MS).toISOString());
+  }
+});
+
+test("everyone who can read the room gets a connected agent's receipt, without Undo, and nobody else does", skip, async () => {
+  const [agent, employee] = [randomUUID(), randomUUID()];
+  await f.client.query(`INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,'Hermes','agent',true)`, [agent, `${agent}@example.test`]);
+  await f.client.query(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)`, [randomUUID(), f.orgId, agent]);
+  await f.client.query(`INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by,is_active,is_byoa)
+    VALUES($1,$2,$3,'Hermes',$4,'project_manager','test','conservative',$5,true,true)`, [employee, f.orgId, agent, `hermes-${agent.slice(0, 8)}`, f.adminId]);
+  for (const person of [agent, f.otherId]) await f.client.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), f.spaceId, person]);
+  const { id } = await post('From a connected agent');
+  await f.client.query(`UPDATE agent_actions SET action='message_post', source='mcp', agent_employee_id=$2 WHERE id=$1`, [id, employee]);
+  // What Defty did for one person stays between them, the reviewers and the admins.
+  const mine = await post('For the person who asked');
+  for (const viewer of [f.requesterId, f.adminId, f.otherId]) {
+    const receipt = await receiptOf(id, viewer);
+    assert.equal(receipt.approved_by_name, 'Nadia');
+    assert.equal(receipt.can_undo, false);
+  }
+  assert.equal((await settled(f.otherId)).some((row) => row.id === mine.id), false);
+  await f.client.query('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [f.spaceId, f.otherId]);
+  assert.deepEqual(await settled(f.otherId), [], 'not for someone who cannot read the room');
+});
+
+test('an action that ran without approval names nobody', skip, async () => {
+  assert.equal((await receiptOf((await post('Ran on its own', null)).id)).approved_by_name, null);
+});
+
+test('Undo is not offered once it would be refused', skip, async () => {
+  const { id, posted } = await post('Soon edited');
+  assert.equal((await receiptOf(id)).can_undo, true);
+  await f.client.query('UPDATE messages SET edited_at=now() WHERE id=$1', [posted]);
+  const receipt = await receiptOf(id);
+  assert.equal(receipt.can_undo, false);
+  assert.equal(receipt.undo_until, null);
+  const old = await post('Last week');
+  await f.client.query(`UPDATE agent_actions SET executed_at=executed_at - interval '6 minutes' WHERE id=$1`, [old.id]);
+  assert.equal((await receiptOf(old.id)).can_undo, false);
+  // The five minutes are the screen's: the route's own check is the same at any age.
+  assert.equal((await f.as(f.requesterId, `/api/agent/actions/${old.id}/undo`, { method: 'POST' })).status, 200);
+});
+
+test('an undone action says who undid it; an old one without an entry says only when', skip, async () => {
+  const { id } = await post('Taken back');
+  assert.equal((await f.as(f.adminId, `/api/agent/actions/${id}/undo`, { method: 'POST' })).status, 200);
+  const receipt = await receiptOf(id);
+  assert.equal(receipt.undone_by_name, 'Nadia');
+  assert.ok(receipt.undone_at);
+  assert.equal(receipt.can_undo, false);
+  await f.client.query(`DELETE FROM audit_log WHERE org_id=$1 AND metadata->>'action_id'=$2`, [f.orgId, id]);
+  const older = await receiptOf(id);
+  assert.ok(older.undone_at);
+  assert.equal(older.undone_by_name, null);
+});
+
+test('the list is the finished actions of the room, newest first, from the time asked for', skip, async () => {
+  const first = await post('first');
+  const second = await post('second');
+  await f.client.query(`UPDATE agent_actions SET executed_at=executed_at - interval '2 hours' WHERE id=$1`, [first.id]);
+  const waiting = await f.insertAction({ action: 'post_message', params: { content: 'waiting' }, status: 'pending', executed: false, messageId: message });
+  const queued = await f.insertAction({ action: 'chat_mention', params: {}, messageId: message });
+  const elsewhere = await f.insertAction({ action: 'create_task', params: {}, result: {} });
+  const ids = (await settled(f.requesterId)).map((row) => row.id);
+  assert.ok(ids.indexOf(second.id) >= 0 && ids.indexOf(second.id) < ids.indexOf(first.id));
+  for (const [label, id] of Object.entries({ waiting, queued, elsewhere })) assert.equal(ids.includes(id), false, label);
+  const recent = (await settled(f.requesterId, `&since=${encodeURIComponent(new Date(Date.now() - 3_600_000).toISOString())}`)).map((row) => row.id);
+  assert.ok(recent.includes(second.id) && !recent.includes(first.id));
+  const rows = await settled(f.requesterId);
+  assert.ok(rows.every((row) => row.message_id === message && typeof row.review_level === 'string'));
+  for (const query of ['?since=2026-12-14T10:00:00.000Z', `?space_id=${f.spaceId}&since=yesterday`]) {
+    const response = await f.as(f.requesterId, `/api/agent/actions/settled-by-space${query}`);
+    assert.equal(response.status, 400, query);
+    assert.equal((await response.json() as { code: string }).code, 'VALIDATION_ERROR');
+  }
+});
+
+test('a receipt hides what its reader may not see, as a pending action does', skip, async () => {
+  const hidden = randomUUID();
+  await f.client.query(`INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'secret-plans','private',$3)`, [hidden, f.orgId, f.requesterId]);
+  await f.client.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), hidden, f.requesterId]);
+  const inHidden = randomUUID();
+  await f.client.query('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [inHidden, f.orgId, hidden, f.requesterId, 'The secret']);
+  const id = await f.insertAction({ action: 'post_message', params: { space_id: hidden, content: 'The secret' }, result: { message_id: inHidden, space_id: hidden }, messageId: message });
+  assert.ok((await settled(f.requesterId)).some((row) => row.id === id && JSON.stringify(row).includes('The secret')));
+  const forAdmin = (await settled(f.adminId)).find((row) => row.id === id);
+  assert.ok(forAdmin, 'an admin sees that it happened');
+  assert.equal(forAdmin.content_redacted, true);
+  assert.equal(/secret/i.test(JSON.stringify(forAdmin)), false);
+  assert.equal(forAdmin.receipt.can_undo, false);
+  const draft = await f.insertAction({ action: 'create_document', params: { title: 'Pay review', markdown: 'Private' }, result: { document_id: randomUUID() }, messageId: message });
+  const draftForAdmin = (await settled(f.adminId)).find((row) => row.id === draft);
+  assert.ok(draftForAdmin);
+  assert.equal(/Pay review|Private/.test(JSON.stringify(draftForAdmin)), false);
+});
+
+test('approving answers with the receipt', skip, async () => {
+  const id = await f.insertAction({ action: 'post_message', params: { space_id: f.spaceId, content: 'Approved now' }, status: 'pending', executed: false, messageId: message });
+  const response = await f.as(f.requesterId, `/api/agent/actions/${id}/approve`, { method: 'POST' });
+  const body = await response.json() as { receipt: Receipt };
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.equal(body.receipt.approved_by_name, 'Asha');
+  assert.equal(body.receipt.can_undo, true);
+  assert.ok(body.receipt.executed_at && body.receipt.undo_until);
+});

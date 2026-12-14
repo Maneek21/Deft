@@ -252,6 +252,7 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
     <div
       ref={ref}
       data-placement={side}
+      data-dock-popup=""
       className={`absolute ${side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 w-[260px] max-w-full max-h-[240px] overflow-y-auto rounded-xl py-1 z-30`}
       style={{
         ...(maxHeight !== undefined ? { maxHeight } : {}),

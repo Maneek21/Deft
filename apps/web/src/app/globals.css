@@ -1523,6 +1523,13 @@ textarea.deft-input { padding-block: 7px; }
     background: #ffffff !important;
   }
 
+  /* The panel's inset, corner and shadow belong to the screen. */
+  [data-print-shell-main] {
+    margin: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
   /* The print layout removes the page gutter. Keep decimal markers inside the page. */
   [data-print-main] .deft-editor ol {
     padding-inline-start: 6ch;
