@@ -112,7 +112,7 @@ async function open(t: any, approvals: ReturnType<typeof approval>[], width: num
     localStorage.setItem('deft-refresh-token', token);
   }, TOKEN);
   await page.addScriptTag({ content: js });
-  const panel = page.getByRole('dialog', { name: 'Needs your attention' });
+  const panel = page.getByRole('dialog', { name: 'Notifications' });
   await panel.locator('[data-approval-card]').first().waitFor();
   return { page, panel, errors, sent, box: page.locator('[aria-modal="true"]') };
 }
@@ -193,7 +193,7 @@ test('dismissed, the card leaves the list and the keyboard is on the next one', 
   // With none left the bell itself keeps the keyboard, so Tab goes on inside it.
   await button(panel, 'Dismiss').evaluate((el: HTMLElement) => { el.focus(); el.click(); });
   await panel.getByText('Nothing is waiting on you.').waitFor();
-  await page.waitForFunction(() => document.querySelector('[role="dialog"][aria-label="Needs your attention"]')?.contains(document.activeElement));
+  await page.waitForFunction(() => document.activeElement?.closest('[role="dialog"]')?.getAttribute('aria-label') === 'Notifications');
 });
 
 test('a suggested edit of which a part is accepted stays with its receipt when the list is read again', async (t) => {
@@ -209,13 +209,14 @@ test('a suggested edit of which a part is accepted stays with its receipt when t
   });
   await panel.getByRole('checkbox', { name: 'Include change: New Two', exact: true }).locator('..').click();
   await button(panel, 'Accept 1 of 2').click();
-  await panel.getByText(/Part of it accepted/).waitFor();
+  // The card stays where it was, and so does how much of it was accepted.
+  await panel.getByText(/Accepted 1 of 2 changes/).waitFor();
   await panel.getByText(/Nadia approved/).waitFor();
   // The list is read again, and the edit is no longer in it. One read in two seconds is all it takes.
   await page.waitForTimeout(2100);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await panel.getByText('0 open').waitFor();
-  assert.equal(await panel.getByText(/Part of it accepted/).count(), 1);
+  assert.equal(await panel.getByText(/Accepted 1 of 2 changes/).count(), 1);
   assert.equal(await panel.getByText('Nothing is waiting on you.').count(), 0);
   assert.deepEqual(errors, []);
 });

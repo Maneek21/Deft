@@ -480,7 +480,7 @@ async function invokePackedProviderThroughUi(
   await inboxLink.click();
 
   setStage('packed_provider_inbox_navigation');
-  await page.getByRole('heading', { name: 'Inbox', exact: true, level: 1 })
+  await page.getByRole('heading', { name: 'Notifications', exact: true, level: 1 })
     .waitFor({ state: 'visible', timeout: 20_000 });
   setStage('packed_provider_inbox_correlation');
   const attentionResponse = await attentionResponsePromise;

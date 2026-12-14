@@ -59,7 +59,7 @@ const searchOf = (page: any, name: string | RegExp = /^Search (messages|tasks|wo
 const bellOf = (page: any) => page.getByRole('button', { name: /^Notifications/ });
 // Beside the words in the open menu the moon is decoration; where it stands alone it has a name.
 const signOf = (page: any) => page.locator('[data-dnd-sign]:visible');
-const listOf = (page: any) => page.getByRole('dialog', { name: 'Needs your attention' });
+const listOf = (page: any) => page.getByRole('dialog', { name: 'Notifications' });
 const apart = (a: { x: number; y: number; width: number; height: number }, b: typeof a) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
 const inside = (inner: { x: number; y: number; width: number; height: number }, outer: typeof inner) => inner.x >= outer.x - 0.5 && inner.y >= outer.y - 0.5 && inner.x + inner.width <= outer.x + outer.width + 0.5 && inner.y + inner.height <= outer.y + outer.height + 0.5;
 
@@ -355,7 +355,7 @@ test('by mouse: Mark seen keeps the keyboard in the list, and a window opened fr
 for (const [width, height, folded] of [[1440, 900, false], [1280, 720, true], [1023, 700, false], [768, 600, false]] as const) test(`${width} × ${height}, menu ${folded ? 'folded' : 'open'}: the bell's panel is whole on screen, beside the menu, and gives the focus back`, async (t) => {
   const { page } = await open(t, { width, height, folded });
   const bell = bellOf(page);
-  const panel = page.getByRole('dialog', { name: 'Needs your attention' });
+  const panel = page.getByRole('dialog', { name: 'Notifications' });
   await bell.focus();
   await page.keyboard.press('Enter');
   await panel.waitFor();
@@ -387,7 +387,7 @@ for (const width of [390, 360]) test(`${width} px: the bar stays, and the menu d
     assert.ok(target.width >= 44 && target.height >= 44, `${name} is a 44 px target`);
   }
   await bellOf(page).click();
-  const sheet = await box(page.getByRole('dialog', { name: 'Needs your attention' }));
+  const sheet = await box(page.getByRole('dialog', { name: 'Notifications' }));
   near(sheet.x, 0, 'the sheet is as wide as the phone'); near(sheet.width, width, 'the sheet is as wide as the phone'); near(sheet.y + sheet.height, 844, 'at the bottom');
   await page.keyboard.press('Escape');
 
