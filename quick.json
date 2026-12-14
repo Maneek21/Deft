@@ -1,7 +1,7 @@
 {
-  "lane": "apps",
-  "sha": "cd6f3e50a23c9e56f80da344da7f90822344ec32",
+  "lane": "controls",
+  "sha": "fb4c664972c2aa1076d322f7f5524768d9b2babe",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
   "api": false,
-  "at": "2026-12-14T17:48:23.694Z"
+  "at": "2026-12-14T17:49:23.394Z"
 }
