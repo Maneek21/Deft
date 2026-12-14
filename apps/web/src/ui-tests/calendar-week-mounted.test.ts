@@ -201,7 +201,8 @@ test('month: a narrow day gives its titles the width; a wide one keeps the time 
     const task = tab.locator('button[title="BEA-4 Press embargo list"]');
     const widths = {
       time: (await chip.locator('[data-item-time]').boundingBox())!.width,
-      key: (await task.getByText('BEA-4').boundingBox())!.width,
+      // The key's wrapper is what steps aside (read, not seen); the tag inside it keeps its own size.
+      key: (await task.getByText('BEA-4').locator('..').boundingBox())!.width,
       title: (await chip.locator('[data-item-title]').boundingBox())!.width,
       chip: (await chip.boundingBox())!.width,
       taskTitle: (await task.getByText('Press embargo list', { exact: true }).boundingBox())!.width,
