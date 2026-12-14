@@ -17,6 +17,7 @@ import type {
   TeamHealth, OneOnePrep, Standup,
 } from './facade';
 import { resolvePrepReportName } from './dashboard-helpers';
+import { inOrder } from './in-order';
 import type { WidgetContext } from './widget-types';
 
 type DashboardState = {
@@ -30,6 +31,8 @@ type DashboardState = {
   agentActivity: AgentActivity[];
   agentLoading: boolean;
   agentError: string | null;
+  /** The recent actions shown may be out of date: they are being read again, or that failed. */
+  agentBehind: boolean;
   agentEmployees: AgentEmployeeBrief[];
   teamHealth: TeamHealth | null;
   teamLoading: boolean;
@@ -74,6 +77,7 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
   const [agentActivity, setAgentActivity] = useState<AgentActivity[]>([]);
   const [agentLoading, setAgentLoading] = useState(true);
   const [agentError, setAgentError] = useState<string | null>(null);
+  const [agentBehind, setAgentBehind] = useState(false);
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployeeBrief[]>([]);
   const [teamHealth, setTeamHealth] = useState<TeamHealth | null>(null);
   const [teamLoading, setTeamLoading] = useState(false);
@@ -163,14 +167,17 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
     [rawOneonePreps, teamHealth?.healthCards],
   );
 
-  // A read that fails keeps what is shown: the card was right until a moment ago.
-  const refreshAgentActivity = useCallback(async () => {
-    const res = await widgetApi.getAgentActivityResult();
-    if (res.ok) {
+  // Read again in order. A read that fails keeps what is shown, and is tried again.
+  const activityReads = useMemo(() => inOrder(
+    () => widgetApi.getAgentActivityResult(),
+    (res) => {
       setAgentActivity(res.data);
       setAgentError(null);
-    }
-  }, []);
+    },
+    setAgentBehind,
+  ), []);
+  useEffect(() => activityReads.stop, [activityReads]);
+  const refreshAgentActivity = activityReads.run;
 
   const setStandup = useCallback((s: Standup) => {
     setCore(prev => prev ? { ...prev, standup: s } : prev);
@@ -205,6 +212,7 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
     agentActivity,
     agentLoading,
     agentError,
+    agentBehind,
     agentEmployees,
     teamHealth,
     teamLoading,
@@ -218,7 +226,7 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
   }), [
     loading, core, coreError, loadCore,
     insights, insightsLoading, insightsError,
-    agentActivity, agentLoading, agentError, agentEmployees,
+    agentActivity, agentLoading, agentError, agentBehind, agentEmployees,
     teamHealth, teamLoading, teamError, oneonePreps,
     setStandup, requestStandup, setStandupHandler, refreshAgentActivity, widgetContext,
   ]);

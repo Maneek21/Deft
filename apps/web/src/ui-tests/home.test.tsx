@@ -21,7 +21,7 @@ import * as keptFocus from '@/app/(app)/dashboard/lib/use-kept-focus';
 import * as helpers from '@/app/(app)/dashboard/lib/dashboard-helpers';
 import { ownNarrowHeight } from '@/app/(app)/dashboard/grid/responsive-layout';
 import { AttentionChips } from '@/app/(app)/dashboard/attention-chips';
-import { WidgetShell } from '@/app/(app)/dashboard/grid/widget-shell';
+import { WidgetShell, needsKeyboardScroll } from '@/app/(app)/dashboard/grid/widget-shell';
 import { buildDefaultLayout } from '@/app/(app)/dashboard/grid/default-layout';
 import * as presentation from '@/lib/agent-action-presentation';
 import * as time from '@/lib/time';
@@ -73,9 +73,10 @@ const marker = (name: string) => {
   return Stub;
 };
 
-function home({ role = 'member', data = core(), queue = approvals(), placements = [] as { widgetId: string }[], badge = 0, badgeKnown = true } = {}) {
+function home({ role = 'member', data = core(), queue = approvals(), placements = [] as { widgetId: string }[], badge = 0, badgeKnown = true, activity = {} as Record<string, unknown> } = {}) {
   const state = {
     loading: false, core: data, coreError: null, refreshCore: async () => {}, setStandup: () => {}, setStandupHandler: () => {},
+    agentActivity: [], agentLoading: false, agentError: null, agentBehind: false, ...activity,
     widgetContext: { user: { id: 'u1', name: 'Ines Okafor', role }, api: {} },
   };
   const page = load('app/(app)/dashboard/page.tsx', {
@@ -726,4 +727,71 @@ test('a one-column card has a height of its own only where the person gave it on
   assert.equal(ownNarrowHeight(source, entry(5)), undefined);
   assert.equal(ownNarrowHeight(source, entry(3)), 3);
   assert.equal(ownNarrowHeight(source, entry(1)), 3, 'no less than the card’s smallest');
+});
+
+test('a slower, older read never replaces a newer one, and a failed one is tried again until one works', async () => {
+  // Loaded here, so that only this test fails while the file is not there.
+  const { inOrder } = await import('@/app/(app)/dashboard/lib/in-order');
+  const asked: ((answer: { ok: boolean; data?: string }) => void)[] = [];
+  const used: unknown[] = [];
+  let behind = false;
+  const reads = inOrder(() => new Promise<{ ok: boolean; data?: string }>((resolve) => asked.push(resolve)),
+    (answer) => used.push(answer.data), (value) => { behind = value; }, 5);
+  const later = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+  const first = reads.run();
+  const second = reads.run();
+  asked[1]!({ ok: true, data: 'new' });
+  await second;
+  asked[0]!({ ok: true, data: 'old' });
+  await first;
+  assert.deepEqual(used, ['new']);
+  assert.equal(behind, false);
+
+  const third = reads.run();
+  assert.equal(behind, true, 'behind while it reads');
+  asked[2]!({ ok: false });
+  await third;
+  await later();
+  asked[3]!({ ok: false });
+  await later();
+  assert.equal(behind, true, 'and while it keeps failing');
+  asked[4]!({ ok: true, data: 'later' });
+  await later();
+  assert.deepEqual(used, ['new', 'later']);
+  assert.equal(behind, false);
+  assert.equal(asked.length, 5, 'once one works it stops');
+  reads.stop();
+});
+
+test('a request the whole queue no longer holds is not shown as awaiting me', () => {
+  const row = (viewer_can_review: boolean) => ({
+    agentActivity: [{ id: 'p', action: 'post_message', params: {}, approval_status: 'pending', viewer_can_review, executed_at: null, created_at: '2026-12-14T08:00:00Z', error: null, agent_employee_id: null }],
+    agentLoading: false, agentError: null, agentEmployees: [], refreshAgentActivity: async () => {},
+  });
+  const shown = (queue: Approvals, mine = true) => html(React.createElement(widget('agent', 'agentDefinition', row(mine), queue), {}));
+  const gone = shown(approvals({ ids: ['other'] }));
+  assert.doesNotMatch(gone, /Awaiting approval|Review in Notifications/);
+  assert.match(shown(approvals({ ids: ['p'] })), /Awaiting approval[^]*Review in Notifications/);
+  // A full queue may not be all of it, and another reviewer's request is not in mine at all.
+  assert.match(shown(approvals({ ids: Array.from({ length: 50 }, (_, i) => `q${i}`) })), /Awaiting approval/);
+  assert.match(shown(approvals({ ids: [] }), false), /Awaiting approval/);
+  assert.match(shown(approvals({ ids: null })), /Awaiting approval/);
+});
+
+test('the day is not called clear while the agent activity is unread, unreadable or holds a failure', () => {
+  assert.match(sentence({}).words, /clear slate/);
+  const failed = { id: 'x', approval_status: 'approved', executed_at: '2026-12-14T09:00:00Z', error: 'no' };
+  for (const activity of [{ agentLoading: true }, { agentError: 'down' }, { agentBehind: true }, { agentActivity: [failed] }]) {
+    assert.doesNotMatch(sentence({ activity }).words, /clear slate/i, JSON.stringify(activity));
+  }
+  // A rejection gives its reason in the same field, and is not a failure.
+  assert.match(sentence({ activity: { agentActivity: [{ ...failed, approval_status: 'rejected', executed_at: null }] } }).words, /clear slate/);
+});
+
+test('a card can be scrolled by keyboard only where it scrolls and holds nothing to focus', () => {
+  const node = (scrollHeight: number, holds: boolean) => ({ scrollHeight, clientHeight: 200, querySelector: () => (holds ? {} : null) }) as unknown as HTMLElement;
+  assert.equal(needsKeyboardScroll(node(400, false)), true);
+  assert.equal(needsKeyboardScroll(node(400, true)), false);
+  assert.equal(needsKeyboardScroll(node(200, false)), false);
 });

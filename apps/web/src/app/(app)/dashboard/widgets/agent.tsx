@@ -68,7 +68,9 @@ function AgentWidget(_props: WidgetProps) {
       ) : (
         <div className="flex flex-col">
           {filtered.slice(0, 6).map(a => {
-            const isPending = a.approval_status === 'pending';
+            // The queue holds 50: a shorter one is all of it, so a request of mine that is not in it no longer waits.
+            const decided = Boolean(a.viewer_can_review && !denied && ids && ids.length < 50 && !ids.includes(a.id));
+            const isPending = a.approval_status === 'pending' && !decided;
             // Who asked: an agent's square, Defty's reversed one, or the person's own circle.
             const employee = agentEmployees.find((emp) => emp.id === a.agent_employee_id)?.name;
             const who = getAgentActionProposerName({ ...a, employee_name: employee ?? null });
@@ -85,10 +87,10 @@ function AgentWidget(_props: WidgetProps) {
                 <div className="min-w-0 flex-1">
                   <p className="m-0 truncate text-[13px] leading-[18px]">{fmtAgentAction(a)}</p>
                   <p className="m-0 text-[12px] leading-4 text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-                    {who} · {a.approval_status === 'pending' ? 'Awaiting approval · ' : ''}
+                    {who} · {isPending ? 'Awaiting approval · ' : ''}
                     {formatRelativeCompact(a.executed_at || a.created_at)}
                   </p>
-                  {a.approval_status === 'pending' && a.viewer_can_review && !denied && (
+                  {isPending && a.viewer_can_review && !denied && (
                     // The one-line summary does not show the full write, so
                     // the decision is made on the full card in the inbox,
                     // which lists the approvals this viewer can review.

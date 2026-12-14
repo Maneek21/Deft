@@ -9,7 +9,7 @@
  */
 import Link from 'next/link';
 import { HeaderSlot } from '../lib/header-slot';
-import { Component, useState, type ReactNode } from 'react';
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import { GripVertical, X } from 'lucide-react';
 
 export class WidgetErrorBoundary extends Component<
@@ -44,6 +44,11 @@ export class WidgetErrorBoundary extends Component<
   }
 }
 
+/** Content that scrolls and holds nothing to focus can only be reached by keyboard if it takes the focus itself. */
+export function needsKeyboardScroll(node: HTMLElement): boolean {
+  return node.scrollHeight > node.clientHeight + 1 && !node.querySelector('a[href], button, input, select, textarea, [tabindex]');
+}
+
 export type WidgetShellProps = {
   title: string;
   count?: number;
@@ -59,6 +64,21 @@ export function WidgetShell({
   title, count, href, children, editMode = false, onRemove, maxHeight,
 }: WidgetShellProps) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useEffect(() => {
+    const node = body.current;
+    if (!node) return;
+    const check = () => setScrolls(needsKeyboardScroll(node));
+    check();
+    const size = new ResizeObserver(check);
+    size.observe(node);
+    // What is in the card arrives and changes after it.
+    const content = new MutationObserver(check);
+    content.observe(node, { childList: true, subtree: true, characterData: true });
+    return () => { size.disconnect(); content.disconnect(); };
+  }, []);
+  const stop = scrolls && !editMode;
   return (
     <div
       className={`widget-shell deft-soft-card flex min-h-0 w-full flex-col overflow-hidden px-[18px] pb-4 pt-4 ${maxHeight ? '' : 'h-full'}`}
@@ -102,6 +122,10 @@ export function WidgetShell({
       <div
         // The margin and padding leave the focus ring of a control at the edge inside the scroll area.
         className="-m-1 min-h-0 flex-1 overflow-auto p-1"
+        ref={body}
+        tabIndex={stop ? 0 : undefined}
+        role={stop ? 'group' : undefined}
+        aria-label={stop ? title : undefined}
         inert={editMode || undefined}
         style={{
           pointerEvents: editMode ? 'none' : undefined,

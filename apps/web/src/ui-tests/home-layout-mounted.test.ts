@@ -356,3 +356,26 @@ test('a request decided elsewhere stops being offered on the Agent card', async 
   assert.equal(await card(page, 'Agent').getByText('Awaiting approval').count(), 0);
   assert.deepEqual(errors, []);
 });
+
+test('390 px: the × on a first-steps card is a full touch target', async (t) => {
+  const { page } = await open(t, 390, 844, { answers: { '/api/auth/onboarding': { completed: false }, '/api/members': [] } });
+  const dismiss = page.getByRole('button', { name: /^Dismiss / }).first();
+  await dismiss.waitFor();
+  const size = await box(dismiss);
+  assert.ok(size.width >= 43.5 && size.height >= 43.5, JSON.stringify(size));
+});
+
+test('a card that scrolls and holds nothing to focus can be scrolled with the keyboard', async (t) => {
+  const recent_activity = Array.from({ length: 30 }, (_, i) => ({ id: `a${i}`, action: 'created', user_name: 'Ravi Lund', task_number: i + 1, task_prefix: 'DEF', created_at: '2026-12-14T09:00:00.000Z' }));
+  const { page } = await open(t, 1440, 900, {
+    saved: layoutOf([['activity', 3], ['calendar', 6], ['agent', 4]]),
+    answers: { '/api/dashboard': { ...HOME['/api/dashboard'], recent_activity } },
+  });
+  const region = page.getByRole('group', { name: 'Activity' });
+  await region.waitFor();
+  await region.focus();
+  await page.keyboard.press('End');
+  await page.waitForFunction(() => (document.activeElement?.scrollTop ?? 0) > 0);
+  // The calendar scrolls or not, but it has buttons: it needs no stop of its own.
+  assert.equal(await page.getByRole('group', { name: 'Calendar' }).count(), 0);
+});

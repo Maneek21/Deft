@@ -129,7 +129,7 @@ test('Home waits for the approval queue before calling the inbox empty', () => {
   function message(isLoading: boolean, data: { id: string }[], error?: Error) {
     return renderToStaticMarkup(vm.runInNewContext(script, {
       React, Link: 'a', SENTENCE_LINK: '', core: core(), coreError: null,
-      heroLedeState, hasWaitingApproval, waitingApprovalCount, withoutDecided, badge: 0, badgeKnown: true,
+      heroLedeState, hasWaitingApproval, waitingApprovalCount, withoutDecided, badge: 0, badgeKnown: true, activityUnsure: false,
       useSWR: () => ({ data, isLoading, error }),
     }));
   }

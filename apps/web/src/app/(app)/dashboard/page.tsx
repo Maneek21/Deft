@@ -77,7 +77,7 @@ function Hero({
   editMode: boolean; onToggleEdit: () => void;
 }) {
   const { openDmWith } = useChatContext();
-  const { core, coreError, refreshCore } = useDashboardData();
+  const { core, coreError, refreshCore, agentActivity, agentLoading, agentError, agentBehind } = useDashboardData();
   const [retrying, setRetrying] = useState(false);
 
   const [askingDefty, setAskingDefty] = useState(false);
@@ -96,6 +96,9 @@ function Hero({
     }
   };
 
+  // The recent actions on screen: unread, out of date or holding a failure, they are not "nothing".
+  const activityUnsure = agentLoading || Boolean(agentError) || agentBehind
+    || agentActivity.some((action) => action.approval_status === 'approved' && action.executed_at !== null && action.error);
   const totalUnread = core?.unread_spaces.reduce((s, u) => s + u.unread_count, 0) ?? 0;
   const overdueN = core?.overdue.length ?? 0;
   const dueTodayN = core?.due_today.length ?? 0;
@@ -108,7 +111,7 @@ function Hero({
   const tasksAre = (n: number) => (n === 1 ? 'One task is' : `${n} tasks are`);
   const spaces = core?.unread_spaces.length ?? 0;
   // The day is only called clear when every count is known, nothing waits and no agent action failed.
-  const clear = badgeKnown && badge === 0 && !approvalsLoading && !approvalsFailed && !approvalsDenied
+  const clear = badgeKnown && badge === 0 && !approvalsLoading && !approvalsFailed && !approvalsDenied && !activityUnsure
     && !settled?.attention?.some((item) => item.kind === 'agent_error');
 
   const handleRetry = async () => {
