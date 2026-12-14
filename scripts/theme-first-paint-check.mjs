@@ -4,25 +4,32 @@
 // before anything is painted (apps/web/src/lib/theme-first-paint.ts). These checks hold the page to that:
 //
 // 1. With every script FILE held back, what is on screen is the server's HTML, the stylesheet and that one inline
-//    script. A person who chose light sees a light page; with nothing stored, a dark one.
+//    script. A person who chose light or dark sees that; on match system, or with nothing stored, the page is the
+//    device's.
 // 2. With scripts allowed, every frame from the first paint to the finished page is recorded: the sign-in page and
 //    the full-page loader of the signed-in app are in the person's theme in every frame, and the class on <html>
 //    never changes after the first paint (nothing flips when React mounts).
 // 3. If the stored theme changes while the page is still loading its scripts (another tab), the page keeps the
 //    theme it painted.
+// 4. A signed-in person's highlight colour is on <html> from the first paint and stays. The sign-in page and other
+//    public pages never show one.
 //
 // The production policy headers are in force, so a policy that blocked the inline script would fail check 1.
 
 const THEME_KEY = 'deft-theme';
+const HIGHLIGHT_KEY = 'deft-accent';
+/** Every highlight colour; the list in packages/shared/src/appearance.ts. */
+const HIGHLIGHTS = ['violet', 'blue', 'teal', 'moss', 'plum', 'graphite'];
 const VIEWPORTS = [
   { name: 'desktop', viewport: { width: 1440, height: 900 } },
   { name: 'phone', viewport: { width: 390, height: 844 } },
 ];
-/** What is stored, and the theme the page must be drawn in. */
+/** What is stored, what the device prefers, and the theme the page must be drawn in. */
 const CASES = [
-  { stored: 'light', theme: 'light' },
-  { stored: 'dark', theme: 'dark' },
-  { stored: null, theme: 'dark' },
+  { stored: 'light', device: 'dark', theme: 'light' },
+  { stored: 'dark', device: 'light', theme: 'dark' },
+  { stored: 'system', device: 'light', theme: 'light' },
+  { stored: null, device: 'dark', theme: 'dark' },
 ];
 
 /** Relative luminance, 0 (black) to 1 (white), of a computed `rgb(...)` or `rgba(...)` colour. */
@@ -51,15 +58,19 @@ function mustBe(color, theme, what) {
 }
 
 /**
- * Before any page script: the stored choice, and a recorder of every distinct frame. A frame is the page's
- * background, the class on <html>, and the background of the full-page loader while it is on the page.
+ * Before any page script: the stored choices, and a recorder of every distinct frame. A frame is the page's
+ * background, the class on <html>, and the background of the full-page loader while it is on the page. The highlight
+ * on <html> is recorded beside it, each time it changes.
  */
-function prepare([key, stored]) {
+function prepare(choices) {
   try {
-    if (stored === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, stored);
+    for (const [key, value] of choices) {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
   } catch { /* storage refused: the page then draws its default */ }
   window.__themeFrames = [];
+  window.__themeAccents = [];
   const sample = () => {
     if (document.body) {
       const loader = document.querySelector('.skeleton')?.closest('.min-h-screen');
@@ -69,6 +80,8 @@ function prepare([key, stored]) {
         loader ? getComputedStyle(loader).backgroundColor : '-',
       ].join(' | ');
       if (window.__themeFrames.at(-1) !== frame) window.__themeFrames.push(frame);
+      const accent = document.documentElement.getAttribute('data-accent') ?? '-';
+      if (window.__themeAccents.at(-1) !== accent) window.__themeAccents.push(accent);
     }
     requestAnimationFrame(sample);
   };
@@ -83,6 +96,7 @@ function read() {
     page: getComputedStyle(document.body).backgroundColor,
     loader: loader ? getComputedStyle(loader).backgroundColor : null,
     frames: window.__themeFrames ?? [],
+    accents: window.__themeAccents ?? [],
   };
 }
 
@@ -110,13 +124,14 @@ const hydrated = (page) => page.waitForFunction(() => document.documentElement.h
 const firstFrame = (page) => page.waitForFunction(() => (window.__themeFrames?.length ?? 0) > 0, undefined, { timeout: 30_000 });
 
 /**
- * A new browser context with `stored` in localStorage before any page script. `scripts`: 'abort' never lets a script
- * file load; 'gate' holds every script file until the `release` handed to `run` is called; undefined lets them load.
+ * A new browser context on a device preferring `device`, with `stored` and `accent` in localStorage before any page
+ * script. `scripts`: 'abort' never lets a script file load; 'gate' holds every script file until the `release`
+ * handed to `run` is called; undefined lets them load.
  */
-async function withPage(browser, { viewport, stored, storageState, scripts }, run) {
-  const context = await browser.newContext({ viewport, storageState });
+async function withPage(browser, { viewport, device, stored, accent = null, storageState, scripts }, run) {
+  const context = await browser.newContext({ viewport, storageState, colorScheme: device });
   try {
-    await context.addInitScript(prepare, [THEME_KEY, stored]);
+    await context.addInitScript(prepare, [[THEME_KEY, stored], [HIGHLIGHT_KEY, accent]]);
     let release = () => undefined;
     if (scripts === 'abort') {
       await context.route('**/*', (route) => (route.request().resourceType() === 'script' ? route.abort() : route.continue()));
@@ -149,13 +164,13 @@ async function withPage(browser, { viewport, stored, storageState, scripts }, ru
 export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
   const lines = [];
   for (const { name, viewport } of VIEWPORTS) {
-    for (const { stored, theme } of CASES) {
-      const label = `${name}, ${stored === null ? 'nothing stored' : `${stored} stored`}`;
+    for (const { stored, device, theme } of CASES) {
+      const label = `${name}, ${stored === null ? 'nothing stored' : `${stored} stored`}, ${device} device`;
       const other = theme === 'light' ? 'dark' : 'light';
 
       // 1. Script files held back: the server's HTML, the stylesheet and the inline script.
       for (const [path, state] of [['/login', undefined], ['/dashboard', signedIn]]) {
-        const first = await withPage(browser, { viewport, stored, storageState: state, scripts: 'abort' }, async (page) => {
+        const first = await withPage(browser, { viewport, device, stored, storageState: state, scripts: 'abort' }, async (page) => {
           await page.goto(`${webUrl}${path}`, { waitUntil: 'load' });
           await firstFrame(page);
           return page.evaluate(read);
@@ -168,7 +183,7 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
       }
 
       // 2a. The sign-in page, scripts allowed, from the first paint to the form.
-      const login = await withPage(browser, { viewport, stored }, async (page) => {
+      const login = await withPage(browser, { viewport, device, stored }, async (page) => {
         await page.goto(`${webUrl}/login`, { waitUntil: 'domcontentloaded' });
         await page.locator('#login-email').waitFor({ state: 'visible', timeout: 30_000 });
         await hydrated(page);
@@ -188,7 +203,7 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
       if (login.card) mustBe(login.card, theme, `/login, the sign-in card (${label})`);
 
       // 2b. The full-page loader of the signed-in app, held on screen by a slow answer to "who am I".
-      const loader = await withPage(browser, { viewport, stored, storageState: signedIn }, async (page, context) => {
+      const loader = await withPage(browser, { viewport, device, stored, storageState: signedIn }, async (page, context) => {
         let answer;
         const held = new Promise((resolve) => { answer = resolve; });
         await context.route('**/api/auth/me*', async (route) => {
@@ -215,7 +230,7 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
 
       // 3. Another tab stores the other theme while this page is still loading its scripts. The page keeps the
       //    theme it painted: mounting must not read the store again and change what is on screen.
-      const kept = await withPage(browser, { viewport, stored, scripts: 'gate' }, async (page, _context, release) => {
+      const kept = await withPage(browser, { viewport, device, stored, scripts: 'gate' }, async (page, _context, release) => {
         await page.goto(`${webUrl}/login`, { waitUntil: 'commit' });
         await firstFrame(page);
         await page.evaluate(([key, value]) => localStorage.setItem(key, value), [THEME_KEY, other]);
@@ -230,5 +245,44 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
       lines.push(`${label}: ${theme} from the first paint on /login and on the app loader; unchanged by a store change during the load`);
     }
   }
+  lines.push(...await checkHighlight(browser, webUrl, signedIn));
+  return lines;
+}
+
+/** The highlight on <html> in every recorded frame is `expected` ('-' for none). */
+function mustKeepAccent(read, expected, what) {
+  if (read.accents.join() !== expected) {
+    throw new Error(`${what}: the highlight on <html> was "${read.accents.join(' then ')}", expected ${expected}`);
+  }
+}
+
+async function checkHighlight(browser, webUrl, signedIn) {
+  const { viewport } = VIEWPORTS[0];
+  const lines = [];
+  const load = async (path, options) => withPage(browser, { viewport, device: 'dark', stored: null, ...options }, async (page) => {
+    await page.goto(`${webUrl}${path}`, { waitUntil: 'load' });
+    if (options.scripts !== 'abort') {
+      await hydrated(page);
+      await page.waitForTimeout(500);
+    }
+    await firstFrame(page);
+    return page.evaluate(read);
+  });
+
+  for (const accent of HIGHLIGHTS) {
+    for (const scripts of ['abort', undefined]) {
+      const shown = await load('/dashboard', { accent, storageState: signedIn, scripts });
+      mustKeepAccent(shown, accent, `/dashboard signed in, ${accent}, ${scripts ? 'before any script file' : 'loaded'}`);
+    }
+  }
+  lines.push(`signed in: each of ${HIGHLIGHTS.join(', ')} from the first paint on /dashboard`);
+
+  for (const [path, state, who] of [['/login', undefined, 'signed out'], ['/license', signedIn, 'signed in']]) {
+    for (const scripts of ['abort', undefined]) {
+      const shown = await load(path, { accent: 'moss', storageState: state, scripts });
+      mustKeepAccent(shown, '-', `${path} ${who} with a stored highlight, ${scripts ? 'before any script file' : 'loaded'}`);
+    }
+  }
+  lines.push('a stored highlight is not shown on /login or, signed in, on /license');
   return lines;
 }
