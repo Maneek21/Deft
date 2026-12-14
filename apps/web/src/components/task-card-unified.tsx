@@ -30,6 +30,8 @@ import { GripVertical, MoreHorizontal, Calendar, Check, Lock, ListChecks, Smile 
 import { statusLabel } from '@/lib/task-status-labels';
 import { api } from '@/lib/api';
 import { dueDateAsLocalDay, dueDayOffset } from '@/lib/due-date';
+import { StatusMark } from '@/components/status-mark';
+import { PRIORITY_VISUALS, statusVisual } from '@/lib/task-visuals';
 
 // Canonical engineering statuses; kept as a named export so older callers
 // still get auto-complete, but skill-driven configs (Sales pipeline etc.)
@@ -158,26 +160,6 @@ export type TaskCardUnifiedProps =
 
 // ── Shared formatting helpers ────────────────────────────────────────────────
 
-const PRIORITY_STYLES: Record<UnifiedTaskPriority, { bg: string; color: string; label: string }> = {
-  p0: { bg: 'rgba(220, 38, 38, 0.15)', color: '#DC2626', label: 'P0' },
-  p1: { bg: 'rgba(245, 158, 11, 0.15)', color: '#F59E0B', label: 'P1' },
-  p2: { bg: 'rgba(59, 130, 246, 0.15)', color: '#3B82F6', label: 'P2' },
-  p3: { bg: 'rgba(107, 114, 128, 0.15)', color: '#6B7280', label: 'P3' },
-};
-
-const STATUS_COLORS: Record<string, string> = {
-  backlog: 'var(--muted)',
-  todo: 'var(--foreground-secondary)',
-  in_progress: 'var(--accent)',
-  in_review: '#8B5CF6',
-  done: 'var(--success)',
-  cancelled: 'var(--danger)',
-};
-
-function statusColor(status: string): string {
-  return STATUS_COLORS[status] ?? 'var(--muted)';
-}
-
 type DueInfo = { text: string; color: string; badge?: string; badgeBg?: string };
 
 function formatDueDate(dateStr: string | null | undefined, status?: string): DueInfo | null {
@@ -262,7 +244,7 @@ function BoardVariant({
     opacity: isDragging ? 0.4 : 1,
   };
 
-  const priority = PRIORITY_STYLES[task.priority];
+  const priority = PRIORITY_VISUALS[task.priority];
   const initial = assigneeInitial(task);
   const dueInfo = formatDueDate(task.due_date, task.status);
 
@@ -378,8 +360,8 @@ function BoardVariant({
           <div
             className="mt-0.5 flex-shrink-0 w-4 h-4 rounded border flex items-center justify-center cursor-pointer"
             style={{
-              borderColor: isChecked ? 'var(--accent)' : 'var(--border)',
-              background: isChecked ? 'var(--accent)' : 'transparent',
+              borderColor: isChecked ? 'var(--primary-container)' : 'var(--input-border)',
+              background: isChecked ? 'var(--accent-fill)' : 'transparent',
               transition: 'all 150ms',
             }}
             onClick={(e) => {
@@ -427,7 +409,7 @@ function BoardVariant({
               )}
               <span
                 className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
-                style={{ background: priority.bg, color: priority.color, fontFamily: 'var(--font-heading)' }}
+                style={{ background: priority.bg, color: priority.fg, fontFamily: 'var(--font-heading)' }}
               >
                 {priority.label}
               </span>
@@ -596,7 +578,7 @@ function ListVariant({
   isChecked,
   onToggleSelect,
 }: ListProps) {
-  const priority = PRIORITY_STYLES[task.priority];
+  const priority = PRIORITY_VISUALS[task.priority];
   const dueInfo = formatDueDate(task.due_date, task.status);
   const label = statusLabel(task.status);
   const checked = selectionMode && isChecked;
@@ -624,8 +606,8 @@ function ListVariant({
           <div
             className="mt-0.5 flex-shrink-0 w-5 h-5 md:w-4 md:h-4 min-w-[20px] min-h-[20px] rounded border flex items-center justify-center"
             style={{
-              borderColor: isChecked ? 'var(--accent)' : 'var(--border)',
-              background: isChecked ? 'var(--accent)' : 'transparent',
+              borderColor: isChecked ? 'var(--primary-container)' : 'var(--input-border)',
+              background: isChecked ? 'var(--accent-fill)' : 'transparent',
             }}
             onClick={(e) => {
               e.stopPropagation();
@@ -639,7 +621,7 @@ function ListVariant({
           <div className="flex items-center gap-2 mb-1">
             <span
               className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
-              style={{ background: priority.bg, color: priority.color, fontFamily: 'var(--font-heading)' }}
+              style={{ background: priority.bg, color: priority.fg, fontFamily: 'var(--font-heading)' }}
             >
               {priority.label}
             </span>
@@ -662,7 +644,7 @@ function ListVariant({
             {task.assignee_name && <span>{task.assignee_name}</span>}
             {task.assignee_name && <span style={{ color: 'var(--border)' }}>·</span>}
             <span className="flex items-center gap-1">
-              <div className="w-1.5 h-1.5 rounded-full" style={{ background: statusColor(task.status) }} />
+              <StatusMark status={task.status} size={11} decorative />
               {label}
             </span>
             {dueInfo && (
@@ -698,9 +680,9 @@ function ChatVariant({ task, projectPrefix, onClick, hidePrefixIds, asLink = tru
       <span className="truncate max-w-[180px]">{task.title}</span>
       <span
         className="text-[10px] font-medium px-1 py-0.5 rounded flex items-center gap-1 flex-shrink-0"
-        style={{ background: 'var(--card-bg)', color: statusColor(task.status) }}
+        style={{ background: 'var(--card-bg)', color: statusVisual(task.status).fg }}
       >
-        <div className="w-1.5 h-1.5 rounded-full" style={{ background: statusColor(task.status) }} />
+        <StatusMark status={task.status} size={10} decorative />
         {statusText}
       </span>
     </>
@@ -772,7 +754,7 @@ function CalendarVariant({ task, projectPrefix, onClick, hidePrefixIds }: Calend
 // ── Dashboard variant — widget list row ─────────────────────────────────────
 
 function DashboardVariant({ task, projectPrefix, onClick, hidePrefixIds, isOverdue }: DashboardProps) {
-  const priority = PRIORITY_STYLES[task.priority];
+  const priority = PRIORITY_VISUALS[task.priority];
   const prefix = projectPrefix || task.project_prefix;
   const dueInfo = formatDueDate(task.due_date, task.status);
 
@@ -799,7 +781,7 @@ function DashboardVariant({ task, projectPrefix, onClick, hidePrefixIds, isOverd
       </span>
       <span
         className="text-[9px] px-1.5 py-0.5 rounded font-medium flex-shrink-0"
-        style={{ background: priority.bg, color: priority.color, fontFamily: 'var(--font-heading)' }}
+        style={{ background: priority.bg, color: priority.fg, fontFamily: 'var(--font-heading)' }}
       >
         {priority.label}
       </span>
