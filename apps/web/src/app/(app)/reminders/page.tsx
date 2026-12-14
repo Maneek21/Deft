@@ -1,81 +1,71 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { api } from '@/lib/api';
+import { useCallback, useEffect, useState } from 'react';
+import { Clock } from 'lucide-react';
+import { Callout } from '@/components/controls/callout';
+import { EmptyState } from '@/components/empty-state';
+import { PageHeader } from '@/components/page-header';
 import { ReminderCard, type Reminder } from '@/components/reminder-card';
-import { Clock, Loader2 } from 'lucide-react';
+import { api } from '@/lib/api';
 
 export default function RemindersPage() {
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [notDeleted, setNotDeleted] = useState(false);
 
-  useEffect(() => {
-    api.get('/api/reminders').then(async (res) => {
-      if (!res.ok) throw new Error('Reminders failed to load');
-      setReminders(await res.json());
-    }).catch(() => setLoadFailed(true)).finally(() => setLoading(false));
-  }, []);
+  const load = useCallback(() => api.get('/api/reminders').then(async (res) => {
+    if (!res.ok) throw new Error('Reminders failed to load');
+    setReminders(await res.json());
+    setLoadFailed(false);
+  }).catch(() => setLoadFailed(true)).finally(() => setLoading(false)), []);
+
+  useEffect(() => { void load(); }, [load]);
 
   const handleDelete = async (id: string) => {
-    const res = await api.delete(`/api/reminders/${id}`);
-    if (res.ok) setReminders(prev => prev.filter(r => r.id !== id));
+    setNotDeleted(false);
+    const res = await api.delete(`/api/reminders/${id}`).catch(() => null);
+    if (res?.ok) setReminders((prev) => prev.filter((r) => r.id !== id));
+    else setNotDeleted(true);
   };
 
-  const upcoming = reminders.filter(r => new Date(r.remind_at) > new Date());
-  const past = reminders.filter(r => new Date(r.remind_at) <= new Date());
+  const now = new Date();
+  const groups = [
+    { title: 'Upcoming', items: reminders.filter((r) => new Date(r.remind_at) > now) },
+    { title: 'Past', items: reminders.filter((r) => new Date(r.remind_at) <= now) },
+  ].filter((group) => group.items.length > 0);
 
   return (
-    <div className="flex flex-col h-full p-4 md:p-6 overflow-hidden">
-      <div className="flex items-center gap-2 mb-4 flex-shrink-0">
-        <Clock size={20} style={{ color: 'var(--accent)' }} />
-        <h1 className="text-[18px] font-semibold" style={{ color: 'var(--text-primary)' }}>Reminders</h1>
-      </div>
-
-      <div className="flex-1 overflow-y-auto space-y-6">
-        {loading ? (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
-          </div>
-        ) : loadFailed ? (
-          <div className="text-center py-12">
-            <p className="text-[13px]" style={{ color: 'var(--danger, var(--text-primary))' }}>Couldn't load your reminders.</p>
-            <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>Reload the page to try again.</p>
-          </div>
-        ) : reminders.length === 0 ? (
-          <div className="text-center py-12">
-            <Clock size={24} style={{ color: 'var(--text-tertiary)', margin: '0 auto 8px' }} />
-            <p className="text-[13px]" style={{ color: 'var(--text-tertiary)' }}>No reminders</p>
-            <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
-              Set reminders from the message action menu in chat
-            </p>
-          </div>
-        ) : (
-          <>
-            {upcoming.length > 0 && (
-              <div>
-                <h2 className="text-[12px] font-semibold uppercase tracking-wider mb-2"
-                  style={{ color: 'var(--text-tertiary)' }}>Upcoming</h2>
-                <div className="space-y-2">
-                  {upcoming.map((r) => (
-                    <ReminderCard key={r.id} reminder={r} onDelete={handleDelete} />
-                  ))}
-                </div>
+    <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
+      <div className="mx-auto max-w-[760px] pb-6 pt-1 md:pt-6">
+        <PageHeader title="Reminders" />
+        <div className="grid min-w-0 gap-6 px-4">
+          {notDeleted && (
+            <Callout tone="error" urgent onClose={() => setNotDeleted(false)}>The reminder was not deleted. Try again.</Callout>
+          )}
+          {loading ? (
+            <p role="status" className="py-10 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
+          ) : loadFailed ? (
+            <Callout tone="error" action={(
+              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { setLoading(true); void load(); }}>Try again</button>
+            )}>
+              {"Couldn't load your reminders."}
+            </Callout>
+          ) : reminders.length === 0 ? (
+            <EmptyState
+              icon={<Clock size={20} strokeWidth={1.6} aria-hidden="true" />}
+              title="No reminders"
+              description="Set reminders from the message action menu in chat"
+            />
+          ) : groups.map((group) => (
+            <section key={group.title} className="min-w-0">
+              <h2 className="deft-section-title mb-2" style={{ color: 'var(--on-surface)' }}>{group.title}</h2>
+              <div className="grid min-w-0 gap-2">
+                {group.items.map((r) => <ReminderCard key={r.id} reminder={r} onDelete={handleDelete} />)}
               </div>
-            )}
-            {past.length > 0 && (
-              <div>
-                <h2 className="text-[12px] font-semibold uppercase tracking-wider mb-2"
-                  style={{ color: 'var(--text-tertiary)' }}>Past</h2>
-                <div className="space-y-2 opacity-60">
-                  {past.map((r) => (
-                    <ReminderCard key={r.id} reminder={r} onDelete={handleDelete} />
-                  ))}
-                </div>
-              </div>
-            )}
-          </>
-        )}
+            </section>
+          ))}
+        </div>
       </div>
     </div>
   );
