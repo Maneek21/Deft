@@ -6,7 +6,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
-import { UNDO_OFFER_MS, undoIsOffered } from '../src/lib/agent-action-receipts.js';
+import { UNDO_OFFER_MS, undoIsOffered, withActionReceipts } from '../src/lib/agent-action-receipts.js';
+import { db } from '../src/lib/db.js';
+import { generateReceipt } from '../src/lib/receipts.js';
 import { durabilityDatabaseUrl, setupDurabilityFixture, type DurabilityFixture } from './fixtures/agent-action-durability-fixture.js';
 
 const skip = { skip: !durabilityDatabaseUrl };
@@ -41,8 +43,8 @@ test("Undo is offered for Defty's own finished action, for five minutes", () => 
   })) assert.equal(undoIsOffered({ ...done, ...change }, NOW), false, label);
 });
 
-type Receipt = { approved_by_name: string | null; executed_at: string | null; undone_at: string | null; undone_by_name: string | null; can_undo: boolean; undo_until: string | null };
-type Settled = { id: string; message_id: string | null; content_redacted?: true; params: Record<string, unknown>; receipt: Receipt; review_level: string };
+type Receipt = { approved_by_name: string | null; ran_without_approval: boolean; executed_at: string | null; undone_at: string | null; undone_by_name: string | null; can_undo: boolean; undo_until: string | null };
+type Settled = { id: string; message_id: string | null; viewer_can_approve: boolean; content_redacted?: true; params: Record<string, unknown>; receipt: Receipt; review_level: string };
 
 async function settled(viewer: string, query = ''): Promise<Settled[]> {
   const response = await f.as(viewer, `/api/agent/actions/settled-by-space?space_id=${f.spaceId}${query}`);
@@ -93,8 +95,44 @@ test("everyone who can read the room gets a connected agent's receipt, without U
   assert.deepEqual(await settled(f.otherId), [], 'not for someone who cannot read the room');
 });
 
+test('a failed action has no receipt and is not in the list of the room, so nobody reads it as done', skip, async () => {
+  for (const approver of [f.adminId, null]) {
+    const { id } = await post('Never arrived', approver);
+    assert.ok(await receiptOf(id), 'the same action has one while it stands as done');
+    await f.client.query(`UPDATE agent_actions SET error='It did not complete' WHERE id=$1`, [id]);
+    for (const viewer of [f.requesterId, f.adminId]) assert.equal((await settled(viewer)).some((row) => row.id === id), false);
+    const [row] = await withActionReceipts({ id: f.requesterId, org_id: f.orgId, role: 'member' }, [{ id }]);
+    assert.equal(row!.receipt, null);
+  }
+});
+
+test('the message that says what people decided leaves out what an agent did by itself', skip, async () => {
+  const source = await f.insertMessage('Two things please');
+  const { rows: [employee] } = await f.client.query('SELECT id FROM agent_employees WHERE org_id=$1 LIMIT 1', [f.orgId]);
+  const alone = await f.insertAction({ action: 'task_create', params: { title: 'Made by itself' }, result: { title: 'Made by itself' }, messageId: source });
+  await f.client.query(`UPDATE agent_actions SET agent_employee_id=$2, source='mcp' WHERE id=$1`, [alone, employee.id]);
+  const asked = await f.insertAction({ action: 'create_task', params: { title: 'Asked first' }, status: 'pending', executed: false, messageId: source });
+  const response = await f.as(f.requesterId, `/api/agent/actions/${asked}/reject`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } });
+  assert.equal(response.status, 200, await response.clone().text());
+  const { rows } = await f.client.query(`SELECT content, metadata FROM messages WHERE org_id=$1 AND metadata->>'approval_confirmation_for_message_id'=$2`, [f.orgId, source]);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].content, /^Done - rejected 1 proposed action\./);
+  assert.doesNotMatch(rows[0].content, /Made by itself/);
+  assert.deepEqual([rows[0].metadata.confirmed_action_ids, rows[0].metadata.rejected_action_ids], [[], [asked]]);
+});
+
 test('an action that ran without approval names nobody', skip, async () => {
-  assert.equal((await receiptOf((await post('Ran on its own', null)).id)).approved_by_name, null);
+  const { id } = await post('Ran on its own', null);
+  const alone = await receiptOf(id);
+  assert.equal(alone.approved_by_name, null);
+  assert.equal(alone.ran_without_approval, true);
+  const approved = await receiptOf((await post('Approved')).id);
+  assert.equal(approved.ran_without_approval, false);
+  // A step of an approved plan from before its approver was kept: signed as approved, by nobody named.
+  await generateReceipt({ actionId: id, orgId: f.orgId, proposer: 'defty', proposerId: f.requesterId, approverId: null, decision: 'approved', actionName: 'post_message', actionParams: {} });
+  const unnamed = await receiptOf(id);
+  assert.equal(unnamed.approved_by_name, null);
+  assert.equal(unnamed.ran_without_approval, false);
 });
 
 test('Undo is not offered once it would be refused', skip, async () => {
@@ -136,8 +174,10 @@ test('the list is the finished actions of the room, newest first, from the time 
   for (const [label, id] of Object.entries({ waiting, queued, elsewhere })) assert.equal(ids.includes(id), false, label);
   const recent = (await settled(f.requesterId, `&since=${encodeURIComponent(new Date(Date.now() - 3_600_000).toISOString())}`)).map((row) => row.id);
   assert.ok(recent.includes(second.id) && !recent.includes(first.id));
-  const rows = await settled(f.requesterId);
-  assert.ok(rows.every((row) => row.message_id === message && typeof row.review_level === 'string'));
+  // Other tests answer other messages of this room.
+  const made = (await settled(f.requesterId)).filter((row) => row.id === first.id || row.id === second.id);
+  assert.deepEqual(made.map((row) => [row.message_id, typeof row.review_level, row.viewer_can_approve]), [[message, 'string', true], [message, 'string', true]]);
+  assert.equal((await settled(f.adminId)).find((row) => row.id === second.id)?.viewer_can_approve, false, 'the review is for the person who asked');
   for (const query of ['?since=2026-12-14T10:00:00.000Z', `?space_id=${f.spaceId}&since=yesterday`]) {
     const response = await f.as(f.requesterId, `/api/agent/actions/settled-by-space${query}`);
     assert.equal(response.status, 400, query);
@@ -172,4 +212,27 @@ test('approving answers with the receipt', skip, async () => {
   assert.equal(body.receipt.approved_by_name, 'Asha');
   assert.equal(body.receipt.can_undo, true);
   assert.ok(body.receipt.executed_at && body.receipt.undo_until);
+});
+
+test('an approval that worked is answered as it worked, also when its receipt cannot be read', skip, async () => {
+  const id = await f.insertAction({ action: 'post_message', params: { space_id: f.spaceId, content: 'Out already' }, status: 'pending', executed: false, messageId: message });
+  const read = db.select;
+  let failed = 0;
+  // Only the receipt reads an action together with its agent in this shape.
+  db.select = ((fields?: Record<string, unknown>) => {
+    if (fields && 'employee' in fields && 'action' in fields && Object.keys(fields).length === 2) { failed += 1; throw new Error('the connection is gone'); }
+    return (read as (fields?: unknown) => unknown).call(db, fields);
+  }) as typeof db.select;
+  try {
+    const response = await f.as(f.requesterId, `/api/agent/actions/${id}/approve`, { method: 'POST' });
+    const body = await response.json() as Record<string, unknown>;
+    assert.equal(failed, 1);
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal('receipt' in body, false);
+    assert.equal('review_level' in body, false);
+  } finally {
+    db.select = read;
+  }
+  const { rows } = await f.client.query(`SELECT count(*)::int AS n FROM messages WHERE org_id=$1 AND content='Out already'`, [f.orgId]);
+  assert.equal(rows[0].n, 1);
 });

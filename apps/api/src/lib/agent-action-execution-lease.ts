@@ -38,6 +38,7 @@ import {
   sanitizeModuleTaskLinkActionParamsForHistory,
 } from './agent-actions.js';
 import { resolveAttentionBySource } from './attention.js';
+import { proposerWithoutEmployee } from './approval-review-facts.js';
 import { generateReceipt, type GenerateReceiptParams } from './receipts.js';
 import { sanitizeModuleActionParamsForReceipt } from './receipt-params.js';
 import { isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
@@ -275,15 +276,15 @@ function approvalReceipt(row: AgentActionRow, mode: ApprovalReceiptMode): Genera
   // A bulk create a person proposed with their own MCP token is theirs: the
   // same check that makes it run as them names them on the receipt.
   const proposedByPerson = hasHumanMcpBulkProvenance(row);
-  const proposerIsDefty = mode === 'legacy'
-    ? !row.agent_employee_id
-    : row.source === 'defty_capture' || !row.agent_employee_id;
+  const proposer = row.agent_employee_id && !(mode === 'resolver' && row.source === 'defty_capture')
+    ? 'employee'
+    : proposerWithoutEmployee(row.source);
   return {
     actionId: row.id,
     orgId: row.org_id,
     employeeId: row.agent_employee_id ?? null,
-    proposer: proposedByPerson ? 'user' : proposerIsDefty ? 'defty' : 'employee',
-    proposerId: proposedByPerson || proposerIsDefty ? row.user_id : row.agent_employee_id,
+    proposer: proposedByPerson ? 'user' : proposer,
+    proposerId: proposedByPerson || proposer !== 'employee' ? row.user_id : row.agent_employee_id,
     approverId: row.approved_by_user_id ?? null,
     decision: 'approved',
     decisionReason: failed ? `execution failed: ${row.error}`.slice(0, 2_000) : null,
