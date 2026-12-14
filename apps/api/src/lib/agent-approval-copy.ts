@@ -1,10 +1,25 @@
+/** Where else a waiting approval is listed. Added to a reply that already points at its card. */
+export const APPROVAL_ALSO_LISTED_COPY = 'It is also mirrored in Notifications under Needs you.';
+/** What Defty writes under a reply that has an approval card. */
+export const APPROVAL_CARD_COPY = `Use the approval card below this message to approve or dismiss it. ${APPROVAL_ALSO_LISTED_COPY}`;
+
+/**
+ * Every wording Defty has written about its approval card, matched exactly and removed once the approval is settled.
+ * Replies already stored keep their old words, so a wording that changes stays in this list. The longer ones come first.
+ */
+export const APPROVAL_CARD_COPIES: readonly string[] = [
+  APPROVAL_CARD_COPY,
+  'Use the approval card below this message to approve or dismiss it. It is also mirrored in Inbox under Needs you.',
+  APPROVAL_ALSO_LISTED_COPY,
+  'It is also mirrored in Inbox under Needs you.',
+];
+
 /** Reconcile presentation only; execution status must come from persisted actions. */
 export function reconcileApprovalReplyText(proposal: string, outcome: string): string {
   // Generated prose varies. Remove sentences that describe an approval
   // dependency, keeping the surrounding task details and grounding intact.
   // The caller preserves the original proposal in message metadata for audit.
-  const facts = proposal
-    .replace(/Use the approval card below this message to approve or dismiss it\. It is also mirrored in Inbox under Needs you\./gu, '')
+  const facts = APPROVAL_CARD_COPIES.reduce((text, copy) => text.replaceAll(copy, ''), proposal)
     .split(/(?<=[.!?])(?=\s)|(?=\n)/u)
     .filter((sentence) => {
       // Standing authorization rules remain true after this proposal resolves.

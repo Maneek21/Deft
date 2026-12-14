@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reconcileApprovalReplyText } from '../src/lib/agent-approval-copy.js';
+import { APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, reconcileApprovalReplyText } from '../src/lib/agent-approval-copy.js';
 
 test('terminal approval copy removes the live awaits-approval paraphrase', () => {
   const context = 'I have prepared a task titled "QA — approval status reconciliation" in the Northstar Launch project, assigned to you.';
@@ -46,4 +46,23 @@ test('non-action approval context and citations survive reconciliation', () => {
   const context = 'The task is titled "QA — approval status reconciliation". Read [Approval requirements](https://example.com/approval-policy). The approval policy is conservative. Email requires approval for every send. The policy requires approval.';
   const outcome = 'Rejected 1 proposed action.';
   assert.equal(reconcileApprovalReplyText(context, outcome), `${context}\n\n${outcome}`);
+});
+
+// The sentence is removed by an exact match, and stored replies keep the words they were written with.
+for (const [when, sentence] of [
+  ['today', 'Use the approval card below this message to approve or dismiss it. It is also mirrored in Notifications under Needs you.'],
+  ['before 170', 'Use the approval card below this message to approve or dismiss it. It is also mirrored in Inbox under Needs you.'],
+  ['today, after a card was already mentioned', 'It is also mirrored in Notifications under Needs you.'],
+  ['before 170, after a card was already mentioned', 'It is also mirrored in Inbox under Needs you.'],
+] as const) {
+  test(`the approval card sentence Defty writes (${when}) goes once the approval is settled`, () => {
+    assert.ok(APPROVAL_CARD_COPIES.includes(sentence));
+    const facts = 'I drafted the launch note for #launch.';
+    assert.equal(reconcileApprovalReplyText(`${facts}\n\n${sentence}`, 'Done - Posted in #launch.'), `${facts}\n\nDone - Posted in #launch.`);
+  });
+}
+
+test('Defty names the list Notifications', () => {
+  assert.match(APPROVAL_CARD_COPY, /Notifications under Needs you/);
+  assert.doesNotMatch(APPROVAL_CARD_COPY, /Inbox/);
 });
