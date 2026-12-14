@@ -34,9 +34,10 @@ test('a kind of page has its own fixed colour pair, its word and an icon, and ne
     assert.match(tag, /<svg /);
     assert.ok(tag.includes(`background:${bg}`) && tag.includes(`color:${fg}`));
     assert.doesNotMatch(tag, /--accent|--primary|--hl-/);
-    // The square beside a title says its kind too, to someone who cannot see it.
+    // The square beside a title is decoration: the word is in the same row, so the kind is read once.
     const tile = renderToStaticMarkup(createElement(WikiTypeTile, { type }));
-    assert.match(tile, new RegExp(`aria-label="${label}"`));
+    assert.match(tile, /^<span aria-hidden="true"/);
+    assert.doesNotMatch(tile, /aria-label|role=|title=/);
   }
   assert.equal(pairs.size, TYPES.length, 'no two kinds share a colour');
   // A kind the app does not know is shown as a fact, as before.
@@ -72,6 +73,10 @@ test('one filter row holds the search, every kind and every scope', () => {
   assert.match(html, /aria-label="Type: All types"/);
   assert.match(html, /aria-label="Scope: Personal"/);
   assert.equal((html.match(/aria-haspopup="menu"/g) ?? []).length, 2);
+  // The two menus share a box of their own, so on a narrow screen they move under the search together.
+  const menus = /<div data-wiki-menus="true"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+  assert.equal((menus.match(/aria-haspopup="menu"/g) ?? []).length, 2);
+  assert.doesNotMatch(menus, /<input/);
 });
 
 test('the list has one row of views and keeps New on a phone', () => {

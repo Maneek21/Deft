@@ -1,7 +1,7 @@
 /**
  * The one place a kind of Knowledge page gets its word, icon and colour, and the small marks that say how far to trust a
  * page and where it sits (170). The kinds use the six fixed tint pairs, so they never follow the highlight a person
- * picks, and a kind is always shown with its word or its accessible name.
+ * picks, and a kind is always shown with its word.
  */
 import { Brain, CircleCheck, Cog, Heart, Lightbulb, Link as LinkIcon, RotateCcw, Scale, Users, type LucideIcon } from 'lucide-react';
 
@@ -39,11 +39,11 @@ export function WikiTypeTag({ type }: { type: string }) {
   );
 }
 
-/** The kind as the square beside a title in a list. */
+/** The square beside a title in a list. Decoration: the row says the kind in words, so it is not read out. */
 export function WikiTypeTile({ type, size = 32 }: { type: string; size?: number }) {
-  const { label, icon: Icon, fg, bg } = wikiTypeVisual(type);
+  const { icon: Icon, fg, bg } = wikiTypeVisual(type);
   return (
-    <span role="img" aria-label={label} title={label} className="flex shrink-0 items-center justify-center rounded-[var(--radius-md)]"
+    <span aria-hidden="true" className="flex shrink-0 items-center justify-center rounded-[var(--radius-md)]"
       style={{ width: size, height: size, background: bg, color: fg }}>
       <Icon size={Math.round(size * 0.45)} aria-hidden="true" />
     </span>
