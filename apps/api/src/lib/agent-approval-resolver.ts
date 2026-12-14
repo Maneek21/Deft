@@ -95,6 +95,7 @@ import {
   type WikiCreateArgs,
   type WikiUpdateArgs,
 } from './mcp-tools/wiki-create.js';
+import { proposerWithoutEmployee } from './approval-review-facts.js';
 import { generateReceipt, type ReceiptProposer } from './receipts.js';
 import { sanitizeModuleActionParamsForReceipt } from './receipt-params.js';
 import {
@@ -423,11 +424,9 @@ function moduleProposer(row: typeof agentActions.$inferSelect): {
   if (hasHumanMcpBulkProvenance(row)) {
     return { proposer: 'user', proposerId: row.user_id };
   }
-  const isDefty = !row.agent_employee_id;
-  return {
-    proposer: isDefty ? 'defty' : 'employee',
-    proposerId: isDefty ? row.user_id : row.agent_employee_id,
-  };
+  return row.agent_employee_id
+    ? { proposer: 'employee', proposerId: row.agent_employee_id }
+    : { proposer: proposerWithoutEmployee(row.source), proposerId: row.user_id };
 }
 
 export { hasHumanMcpBulkProvenance };

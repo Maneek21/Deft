@@ -28,6 +28,7 @@ import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
+import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
@@ -41,6 +42,7 @@ import { useChatContext } from '@/lib/chat-context';
 import { PersonAvatar } from './person-avatar';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
+import { CALL_ROOM } from '@/lib/bottom-dock';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
@@ -322,7 +324,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
       const map: Record<string, AgentAction[]> = {};
       for (const action of list) {
         if (!action.message_id) continue;
-        (map[action.message_id] ??= []).push(action);
+        (map[action.message_id] ??= []).push(actionFromApproval(action));
       }
       return map;
     },
@@ -929,15 +931,15 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             {replies.map((reply) => (
               <div key={reply.id}>{renderMessage(reply)}</div>
             ))}
-            <div ref={repliesEndRef} />
+            <div ref={repliesEndRef} className={CALL_ROOM} />
           </>
         )}
       </div>
 
-      {visibleDeftyWork(deftyWork, spaceId, messageId).length > 0 && <DeftyWorkingIndicator />}
-
       {/* Composer */}
       <div className="flex-shrink-0">
+        {/* In here, so that the call and the notices keep off it too (lib/bottom-dock.ts). */}
+        {visibleDeftyWork(deftyWork, spaceId, messageId).length > 0 && <DeftyWorkingIndicator />}
         <input
           ref={fileInputRef}
           type="file"
