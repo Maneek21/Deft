@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { AgentAction } from '../components/agent-action-card';
 import { roomActions } from '../hooks/use-room-receipts';
-import { checkApproval, decideApproval, isCheckingApproval, keepAcceptedInPart, keptActions, RUNNING_ACTION_READ_MS, watchApprovals } from '../lib/approval-decision';
+import { checkApproval, decideApproval, isCheckingApproval, keepAcceptedInPart, keptActions, readRestOf, RUNNING_ACTION_READ_MS, watchApprovals } from '../lib/approval-decision';
 import { getAgentActionDisplayStatus } from '../lib/agent-action-presentation';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS } from '../hooks/use-room-pending-approvals-refresh';
 import { cannotUndo, undoAgentAction, undoneHere } from '../lib/agent-action-undo';
@@ -317,4 +317,33 @@ test('every place that approves goes through the one helper', () => {
     assert.match(source, /\bdecide\(/, path);
     assert.doesNotMatch(source, /agent\/actions\/\$\{[^}]+\}\/(approve|reject)/, path);
   }
+});
+
+test('the rest of an action is taken only from an answer about that action, with no less than is known of it', async () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ data: { name: `R${i}` } }));
+  const bulk = (params: unknown): AgentAction => ({ id: 'a1', action: 'module_record_bulk_create', params: params as AgentAction['params'], approval_status: 'pending' });
+  const read = async (sent: AgentAction, body: unknown) => { reads = { body }; const now = await readRestOf(sent); return now && now !== 'gone' ? now.params : now; };
+  const sent = bulk({ rows: rows(3), row_count: 5 });
+  assert.deepEqual(await read(sent, bulk({ rows: rows(5) })), { rows: rows(5), row_count: 5 });
+  assert.deepEqual(await read(sent, bulk({ rows: rows(4) })), { rows: rows(4), row_count: 5 }, 'the known total stays');
+  for (const body of [{ approval_status: 'pending' }, { ...bulk({ rows: rows(5) }), id: 'a2' }, { ...bulk({ rows: rows(5) }), action: 'create_task' },
+    { ...sent, params: undefined }, { ...sent, params: [] }, bulk({ rows: rows(2), row_count: 5 })]) assert.equal(await read(sent, body), null, JSON.stringify(body).slice(0, 90));
+  const plan = (...tasks: object[][]) => ({ ...bulk({ projects: tasks.map((list) => ({ name: 'Site', tasks: list })) }), action: 'workspace_plan_import' });
+  const first = { ...plan([{ title: 'One' }]), params: { projects: [{ name: 'Site', tasks: [{ title: 'One' }], task_count: 2 }] } };
+  assert.deepEqual(await read(first, plan([{ title: 'One' }])), first.params);
+  assert.equal(await read(first, plan([])), null);
+  assert.equal(await read(first, plan()), null);
+  const file = { ...bulk({ filename: 'a.md', content_preview: 'Start' }), action: 'document_send' };
+  assert.equal(await read(file, { ...file, params: { filename: 'a.md' } }), null, 'neither the text nor its start');
+  assert.deepEqual(await read(file, { ...file, params: { filename: 'a.md', content: 'Start and end' } }), { filename: 'a.md', content: 'Start and end' });
+  // Once decided, the server keeps a summary of the rows: how it stands is what counts.
+  assert.deepEqual(await read(sent, { ...bulk({ module_id: 'contacts', row_count: 5 }), approval_status: 'approved' }), { module_id: 'contacts', row_count: 5 });
+  // What may not be read is not measured.
+  assert.deepEqual(await read(sent, { ...bulk({ redacted: true }), content_redacted: true }), { redacted: true });
+});
+
+test('what was decided here is marked, so its line can still name the task', async () => {
+  posts = { body: RAN };
+  await decideApproval('needs_you', waiting(), 'approve');
+  assert.equal(keptIn('needs_you')[0]?.decided_here, true);
 });

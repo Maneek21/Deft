@@ -43,17 +43,71 @@ const path = (id: string) => `/api/agent/actions/${encodeURIComponent(id)}`;
 
 export type ActionNow = AgentAction & { undone_at?: string | null; decided_by_viewer?: boolean };
 
-/** The action as the server has it. Null when that cannot be read; `gone` when it is not there for this person. */
-export async function readActionNow(id: string): Promise<ActionNow | 'gone' | null> {
+async function readRow(id: string): Promise<Record<string, unknown> | 'gone' | null> {
   try {
     const response = await api.get(path(id));
     if (response.status === 403 || response.status === 404) return 'gone';
     if (!response.ok) return null;
     const row: unknown = await response.json();
-    return isRecord(row) && typeof row.approval_status === 'string' ? actionFromApproval(row as Parameters<typeof actionFromApproval>[0]) as ActionNow : null;
+    return isRecord(row) && typeof row.approval_status === 'string' ? row : null;
   } catch {
     return null;
   }
+}
+const nowOf = (row: Record<string, unknown>) => actionFromApproval(row as Parameters<typeof actionFromApproval>[0]) as ActionNow;
+
+/** The action as the server has it. Null when that cannot be read; `gone` when it is not there for this person. */
+export async function readActionNow(id: string): Promise<ActionNow | 'gone' | null> {
+  const row = await readRow(id);
+  return row === null || row === 'gone' ? row : nowOf(row);
+}
+
+/**
+ * The whole of an action of which the list sent a part. An answer about
+ * anything else, or with less than the list had, is no answer: null, as when
+ * it cannot be read. A known total the answer leaves out stays with it.
+ */
+export async function readRestOf(sent: AgentAction): Promise<ActionNow | 'gone' | null> {
+  const row = await readRow(sent.id);
+  if (row === null || row === 'gone') return row;
+  const now = nowOf(row);
+  if (now.id !== sent.id || now.action !== sent.action) return null;
+  // Decided already: that is the answer, whatever is kept of its content.
+  if (now.approval_status !== 'pending') return now;
+  if (!isRecord(row.params)) return null;
+  if (now.content_redacted || now.content_withheld) return now;
+  const params = withWhatIsKnown(sent.params, row.params);
+  return params && { ...now, params };
+}
+
+type Params = Record<string, unknown>;
+const listOf = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+
+/** `read` with the totals known from `sent`, or null when it holds less than `sent` does. */
+function withWhatIsKnown(sent: Params, read: Params): Params | null {
+  const counted = (from: Params, to: Params, list: string, count: string): Params | null => {
+    if (listOf(to[list]).length < listOf(from[list]).length) return null;
+    const totals = [from[count], to[count]].filter((total): total is number => typeof total === 'number');
+    return totals.length ? { ...to, [count]: Math.max(...totals) } : to;
+  };
+  const started = (params: Params) => Boolean(params.content_preview || params.content_sha256);
+  if (started(sent) && typeof read.content !== 'string' && !started(read)) return null;
+  const rows = counted(sent, read, 'rows', 'row_count');
+  const [before, after] = [listOf(sent.projects), listOf(read.projects)];
+  if (!rows || after.length < before.length) return null;
+  if (before.length === 0) return rows;
+  const projects = after.map((project, index) => {
+    const known = before[index];
+    return !isRecord(known) ? project : isRecord(project) ? counted(known, project, 'tasks', 'task_count') : null;
+  });
+  return projects.includes(null) ? null : { ...rows, projects };
+}
+
+/** What a read that finds the action decided already says of it, as after a press that came second. It stays in `group`, when one is given. */
+export function decidedMeanwhile(scope: string | null, group: string | undefined, action: AgentAction, now: ActionNow): ApprovalAnswer {
+  const answer = { ...answerOf(now), ...noted(now) };
+  if (group !== undefined) keep(scope, group, action, answer);
+  return answer;
 }
 
 const isAppRun = (action: Pick<AgentAction, 'action' | 'source'>) => action.action === 'app_run_invoke' || action.source === 'app_run';
@@ -113,7 +167,7 @@ function keep(scope: string | null, group: string, action: AgentAction, answer: 
   if (scope === null || scope !== getActiveSessionCacheScope()) return;
   const settled = settledApprovalSnapshot(action, answer, replaces);
   if (!settled) return;
-  kept = { scope, entries: [...keptActions().filter((entry) => entry.action.id !== action.id), { group, action: settled }].slice(-KEPT) };
+  kept = { scope, entries: [...keptActions().filter((entry) => entry.action.id !== action.id), { group, action: { ...settled, decided_here: true } }].slice(-KEPT) };
   changed();
   follow();
 }

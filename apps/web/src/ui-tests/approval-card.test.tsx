@@ -164,11 +164,16 @@ test('a comment only the person who asked may read has no approve button, and sa
 test('the person who asked and lost the document reads that it can no longer be opened', () => {
   const comment = (extra: Partial<AgentAction>) => post({ action: 'comment_on_document', content_withheld: true, params: { document_id: 'd', comment_id: 'c' }, target: { kind: 'place', id: 'd', name: null }, viewer_can_approve: true, viewer_can_reject: true, ...extra });
   for (const variant of VARIANTS) {
-    const own = markup(comment({ requested_by_name: 'Nadia' }), variant, 'Nadia');
+    const own = markup(comment({ requested_by_name: 'Nadia', requested_by_viewer: true }), variant, 'Nadia');
     assert.match(read(own), /This document can no longer be opened\./, variant);
     assert.doesNotMatch(read(own), /Only Nadia can read/, variant);
     assert.deepEqual(buttons(own), ['Dismiss', 'Details'], variant);
-    assert.match(read(markup(comment({ requested_by_name: 'Ines' }), variant, 'Nadia')), /Only Ines can read this draft\./, variant);
+    assert.match(read(markup(comment({ requested_by_name: 'Ines', requested_by_viewer: false }), variant, 'Nadia')), /Only Ines can read this draft\./, variant);
+    // Somebody else with the same name, and a person whose name is not known here.
+    const namesake = read(markup(comment({ requested_by_name: 'Nadia', requested_by_viewer: false }), variant, 'Nadia'));
+    assert.match(namesake, /Only Nadia can read this draft\./, variant);
+    assert.doesNotMatch(namesake, /can no longer be opened/, variant);
+    assert.match(read(markup(comment({ requested_by_name: null, requested_by_viewer: true }), variant)), /This document can no longer be opened\./, variant);
   }
 });
 
