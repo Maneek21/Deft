@@ -125,10 +125,11 @@ async function mount(pathname: string, script: string, answer: Api, options: { r
 
 // ---------------------------------------------------------------- SPEED-002
 
-test('SPEED-002: the app providers mount their children once, so a cold load asks /api/auth/me once', async () => {
+/** The app's providers around a button that shows the theme on screen and switches it. */
+function themeProbe() {
   const providers = path.join(web, 'src/app/providers.tsx');
   const theme = path.join(web, 'src/components/theme-provider.tsx');
-  const script = await bundle(`import { createElement, useEffect } from 'react';
+  return bundle(`import { createElement, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Providers } from ${JSON.stringify(providers)};
 import { useTheme } from ${JSON.stringify(theme)};
@@ -141,6 +142,10 @@ function Probe() {
   return createElement('button', { type: 'button', onClick: toggleTheme, 'data-theme-probe': theme }, 'theme ' + theme);
 }
 createRoot(document.getElementById('root')).render(createElement(Providers, null, createElement(Probe)));`);
+}
+
+test('SPEED-002: the app providers mount their children once, so a cold load asks /api/auth/me once', async () => {
+  const script = await themeProbe();
   const f = await mount('/dashboard', script, () => undefined);
   try {
     await f.tab.evaluate(() => localStorage.setItem('deft-theme', 'dark'));
@@ -167,6 +172,29 @@ createRoot(document.getElementById('root')).render(createElement(Providers, null
     assert.equal(await f.tab.evaluate(() => document.documentElement.classList.contains('light')), true);
     assert.equal(await f.tab.evaluate(() => localStorage.getItem('deft-theme')), 'light');
     assert.equal(await f.tab.evaluate(() => (window as any).__mounts), 1);
+    assert.deepEqual(f.errors, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('match system: the page follows the device without a reload, and the switch leaves match system', async () => {
+  const f = await mount('/dashboard', await themeProbe(), () => undefined);
+  const classes = () => f.tab.evaluate(() => document.documentElement.className);
+  try {
+    await f.tab.locator('[data-theme-probe="light"]').waitFor();
+    await f.tab.emulateMedia({ colorScheme: 'dark' });
+    await f.tab.locator('[data-theme-probe="dark"]').waitFor();
+    assert.equal(await classes(), 'dark');
+    assert.equal(await f.tab.evaluate(() => localStorage.getItem('deft-theme')), null, 'following the device stores nothing');
+
+    await f.tab.locator('[data-theme-probe]').click();
+    await f.tab.locator('[data-theme-probe="light"]').waitFor();
+    assert.equal(await f.tab.evaluate(() => localStorage.getItem('deft-theme')), 'light');
+    await f.tab.emulateMedia({ colorScheme: 'light' });
+    await f.tab.emulateMedia({ colorScheme: 'dark' });
+    await f.tab.waitForTimeout(200);
+    assert.equal(await classes(), 'light', 'a chosen mode stays put');
     assert.deepEqual(f.errors, []);
   } finally {
     await f.close();
@@ -217,7 +245,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       const box = await f.tab.getByText('AI features are off').evaluate((el: Element) => {
         let node: Element | null = el;
         while (node && getComputedStyle(node).position !== 'fixed') node = node.parentElement;
-        const rect = node?.getBoundingClientRect();
+        // The notice itself: the slot around it is larger, with room for its shadow past the screen's edge.
+        const rect = node && el.closest('[role="status"]')?.getBoundingClientRect();
         return node && rect ? { bottom: rect.bottom, right: rect.right, left: rect.left } : null;
       });
       assert.ok(box, 'the banner sits in a fixed slot');
