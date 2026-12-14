@@ -1,12 +1,12 @@
 {
-  "asked_at": "2026-12-14T17:57:55.051Z",
+  "asked_at": "2026-12-14T18:01:52.669Z",
   "jobs": [
     {
-      "name": "tasks-6",
+      "name": "docs-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "1847618e9d618d9d0910803698cbb2537cf90f77",
+      "after": "83c9a0a89da990603b17bba1c066e98b451cbd06",
       "pages": [
-        "all-tasks"
+        "all-docs"
       ],
       "modes": [
         "light",
