@@ -3,7 +3,7 @@
 // Settings → Appearance, for everyone including guests: the mode and the highlight colour. A choice applies at once
 // and saves by itself; the line under the preview says when it could not.
 
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Monitor, Moon, Sun } from 'lucide-react';
 import { HIGHLIGHTS, type Highlight, type ThemeMode } from '@deft/shared';
 import { StatusMark } from '@/components/status-mark';
@@ -24,9 +24,9 @@ const COLOUR_NAMES: Record<Highlight, string> = {
 const STATUS_NOTE = 'Status colours stay the same with every highlight.';
 
 const SAVED: Record<SaveStatus, string> = {
-  idle: `Your choice saves to your account. ${STATUS_NOTE}`,
-  saving: `Saving… ${STATUS_NOTE}`,
-  saved: `Saved to your account. ${STATUS_NOTE}`,
+  idle: 'Your choice saves to your account.',
+  saving: 'Saving…',
+  saved: 'Saved to your account.',
   unsaved: 'Not saved to your account yet. Deft will try again.',
   paused: 'This workspace is read-only right now, so your choice stays in this browser.',
 };
@@ -36,9 +36,9 @@ function Choice({ name, value, chosen, onChoose, children }: {
   name: string; value: string; chosen: boolean; onChoose: () => void; children: ReactNode;
 }) {
   return (
-    <label className="relative inline-flex cursor-pointer">
+    <label className="group relative inline-flex cursor-pointer">
       <input type="radio" className="peer sr-only" name={name} value={value} checked={chosen} onChange={onChoose} />
-      <span className="flex min-h-11 items-center gap-2 rounded-full border border-[var(--input-border)] bg-[var(--surface-container)] px-4 text-[13px] font-medium peer-checked:border-2 peer-checked:border-[var(--primary-container)] peer-checked:bg-[var(--accent-subtle)] peer-checked:px-[15px] peer-checked:font-semibold peer-checked:text-[var(--accent)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--primary-container)]">
+      <span className="flex min-h-11 items-center gap-2 rounded-full border border-[var(--input-border)] bg-[var(--surface-container)] px-4 text-[13px] font-medium group-hover:bg-[var(--bg-hover)] group-active:bg-[var(--bg-active)] forced-colors:peer-checked:border-[Highlight] forced-colors:peer-checked:underline peer-checked:border-2 peer-checked:border-[var(--primary-container)] peer-checked:bg-[var(--accent-subtle)] peer-checked:px-[15px] peer-checked:font-semibold peer-checked:text-[var(--accent)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--primary-container)]">
         {children}
       </span>
     </label>
@@ -65,9 +65,24 @@ function StatusChip({ status }: { status: 'in_progress' | 'done' }) {
 export function AppearanceForm() {
   const { mode, highlight, setMode, setHighlight } = useTheme();
   const { status, retry } = useSaveAppearance();
+  // "Try now" stays while the try it started is out, so the keyboard does not lose its place.
+  const [tried, setTried] = useState(false);
+  const focusPending = useRef(false);
+  const line = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!focusPending.current || status === 'saving') return;
+    focusPending.current = false;
+    if (status === 'saved' || status === 'idle') line.current?.focus();
+  }, [status]);
+  const tryNow = () => {
+    setTried(true);
+    focusPending.current = true;
+    retry();
+  };
 
   return (
-    <div className="h-full overflow-y-auto">
+    // The end of the page stands clear of the notice column (lib/bottom-dock.ts).
+    <div className="h-full overflow-y-auto pb-[var(--bottom-clear,0px)]">
       <div className="grid max-w-[560px] gap-[22px] px-4 py-6 md:px-6 md:py-8">
         <header>
           <h1 className="deft-page-title">Appearance</h1>
@@ -76,7 +91,7 @@ export function AppearanceForm() {
 
         <Group id="appearance-mode" title="Mode">
           {MODES.map(({ value, label, icon: Icon }) => (
-            <Choice key={value} name="appearance-mode" value={value} chosen={mode === value} onChoose={() => setMode(value)}>
+            <Choice key={value} name="appearance-mode" value={value} chosen={mode === value} onChoose={() => { setTried(false); setMode(value); }}>
               <Icon size={16} aria-hidden="true" />
               {label}
             </Choice>
@@ -85,10 +100,10 @@ export function AppearanceForm() {
 
         <Group id="appearance-highlight" title="Highlight">
           {HIGHLIGHTS.map((value) => (
-            <Choice key={value} name="appearance-highlight" value={value} chosen={highlight === value} onChoose={() => setHighlight(value)}>
+            <Choice key={value} name="appearance-highlight" value={value} chosen={highlight === value} onChoose={() => { setTried(false); setHighlight(value); }}>
               {/* `light` with its own data-accent takes that colour's light values from globals.css, in either mode. */}
               <span aria-hidden="true" data-swatch={value} data-accent={value}
-                className="light flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--hl-fill)] text-[var(--on-primary-container)] ring-1 ring-[var(--input-border)]">
+                className="light forced-color-adjust-none flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--hl-fill)] text-[var(--on-primary-container)] ring-1 ring-[var(--input-border)]">
                 {highlight === value && <Check size={11} strokeWidth={4} />}
               </span>
               {COLOUR_NAMES[value]}
@@ -110,8 +125,12 @@ export function AppearanceForm() {
             <StatusChip status="done" />
           </div>
           <div className="mt-2.5 flex flex-wrap items-center gap-3">
-            <p role="status" aria-live="polite" className="deft-label">{SAVED[status]}</p>
-            {status === 'unsaved' && <button type="button" onClick={retry} className="deft-btn deft-btn-secondary deft-btn-sm">Try now</button>}
+            <p ref={line} tabIndex={-1} role="status" aria-live="polite" className="deft-label">{SAVED[status]}</p>
+            {/* Outside the status line, so it is not read again with every save. */}
+            {status !== 'unsaved' && status !== 'paused' && <p className="deft-label">{STATUS_NOTE}</p>}
+            {(status === 'unsaved' || (tried && status === 'saving')) && (
+              <button type="button" onClick={tryNow} aria-busy={status === 'saving'} className="deft-btn deft-btn-secondary deft-btn-sm">Try now</button>
+            )}
           </div>
         </section>
       </div>

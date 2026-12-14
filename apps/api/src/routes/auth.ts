@@ -409,7 +409,8 @@ authRoutes.get('/me', async (c) => {
     const appearance = await loadAppearance(user.id).catch((error: unknown) => {
       // Without this line a missing table would look like "nobody chose anything". The database code is on the cause.
       console.error('[auth] the look-up of a saved look failed:', logRouteFailure('GET', '/api/auth/me', error));
-      return null;
+      // Left out, not null: null says nothing is saved, and the page would ask about dark by mistake.
+      return undefined;
     });
 
     // A paused install tells its signed-in people why, so the app can say so.

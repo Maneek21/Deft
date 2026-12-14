@@ -124,6 +124,35 @@ test('a save that failed says so, with a way to try now', async (t) => {
   assert.equal(f.button('Try now'), undefined);
 });
 
+test('"Try now" hands the keyboard to the line that says it saved', async (t) => {
+  const f = await mount(t, <AppearanceForm />);
+  f.next.push('offline');
+  await f.click(f.radio('Blue'));
+  const button = f.button('Try now');
+  button.focus();
+  await f.click(button);
+  const line = f.find('[role="status"]')[0]!;
+  assert.match(line.textContent, /Saved to your account\./);
+  assert.ok(f.page.window.document.activeElement === line, 'focus is not lost to the page');
+});
+
+test('the line that is read out after a save leaves the fixed sentence out', async (t) => {
+  const f = await mount(t, <AppearanceForm />);
+  await f.click(f.radio('Blue'));
+  assert.equal(f.find('[role="status"]')[0]!.textContent, 'Saved to your account.');
+  assert.match(f.text(), /Status colours stay the same with every highlight\./);
+});
+
+test('the pills answer to hover and press, show in forced colours, and the page ends above the notices', async (t) => {
+  const f = await mount(t, <AppearanceForm />);
+  const pill = f.radio('Moss').nextElementSibling;
+  for (const name of ['group-hover:bg-[var(--bg-hover)]', 'group-active:bg-[var(--bg-active)]', 'forced-colors:peer-checked:border-[Highlight]']) {
+    assert.ok(pill.classList.contains(name), name);
+  }
+  for (const swatch of f.find('[data-swatch]')) assert.ok(swatch.classList.contains('forced-color-adjust-none'));
+  assert.ok(f.host.firstElementChild.classList.contains('pb-[var(--bottom-clear,0px)]'));
+});
+
 test('a paused workspace says the choice stays in this browser', async (t) => {
   const f = await mount(t, <AppearanceForm />);
   f.next.push('paused');
@@ -186,6 +215,7 @@ test('the question is in the app\'s notice column, so it shows on every page', a
 
 test('the account menu and search each open the Appearance page', () => {
   const read = (file: string) => readFileSync(new URL(`../components/${file}`, import.meta.url), 'utf8');
-  assert.match(read('sidebar.tsx'), /label: 'Appearance',[\s\S]{0,120}router\.push\('\/settings\/appearance'\)/);
+  // As the other links do: the phone's side menu closes first.
+  assert.match(read('sidebar.tsx'), /label: 'Appearance',[\s\S]{0,120}handleNav\(\); router\.push\('\/settings\/appearance'\)/);
   assert.match(read('command-palette.tsx'), /label: 'Open appearance settings',[\s\S]{0,120}router\.push\('\/settings\/appearance'\)/);
 });
