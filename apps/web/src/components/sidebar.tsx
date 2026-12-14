@@ -407,6 +407,7 @@ function ChatSidebarContent({
               <button
                 key={employee.id}
                 onClick={() => openDmWith(employee.user_id)}
+                title={agentConnectionStatus(employee).label}
                 className="deft-nav-row"
               >
                 <PersonAvatar
@@ -414,7 +415,6 @@ function ChatSidebarContent({
                   avatarUrl={employee.avatar_url}
                   kind="agent"
                   size={24}
-                  title={`${employee.name}: ${agentConnectionStatus(employee).label}`}
                 />
                 <span className="min-w-0 flex-1 truncate">{employee.name}</span>
                 <RowCount count={employee.pending_action_count ?? 0} />
