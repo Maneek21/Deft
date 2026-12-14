@@ -603,6 +603,7 @@ async function listProjectTasks(c: any) {
       updated_at: tasks.updated_at,
       assignee_name: users.name,
       assignee_avatar: users.avatar_url,
+      assignee_kind: users.kind,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))

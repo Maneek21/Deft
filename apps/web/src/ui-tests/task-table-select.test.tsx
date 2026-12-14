@@ -22,11 +22,12 @@ test('the select box edge is the input border when empty, and the ring round the
     selectedTaskId: null, viewConfig: DEFAULT_TASK_VIEW_CONFIG, onViewConfigChange: () => {},
   }));
   const box = (name: string) => {
-    const found = new RegExp(`<button[^>]*aria-label="${name}"[^>]*style="([^"]*)"`).exec(html);
+    // The shared Checkbox: the named input, then the box a person sees.
+    const found = new RegExp(`<input[^>]*type="checkbox"[^>]*aria-label="${name}"[^>]*><span[^>]*style="([^"]*)"`).exec(html);
     assert.ok(found, name);
     return found[1]!;
   };
-  const ticked = box('Deselect Task one');
+  const ticked = box('Select Task one');
   assert.match(ticked, /(^|;)border-color:var\(--primary-container\)/);
   assert.match(ticked, /(^|;)background:var\(--accent-fill\)/);
   const empty = box('Select Task two');

@@ -41,6 +41,17 @@ test('a message row keeps its author, #chat badge and preview, and opens the cha
   assert.deepEqual(opened, ['/chat?space=s1&message=m1']);
 });
 
+test('a message row is a button, with the writer drawn as what they are; nobody is drawn for a name withheld', () => {
+  const message = { ...base, source_type: 'message', source_id: 'm1', message_space_id: 's1', message_preview: 'ship it' };
+  assert.match(render(message), /^<button type="button"/);
+  assert.match(render(message), /rounded-full/);
+  assert.match(render({ ...message, author_name: 'Build helper', author_kind: 'agent' }), /rounded-\[6px\]/);
+  const withheld = render({ ...message, author_name: null, author_kind: null });
+  assert.match(withheld, />Unknown</);
+  assert.doesNotMatch(withheld, /rounded-full|rounded-\[6px\]/);
+  assert.match(render({ ...message, message_space_id: null }), /^<div/, 'a chat this person cannot open is not a button');
+});
+
 test('an other row, or an unknown type carrying a document url, has no link', () => {
   for (const reference of [{ ...base, source_type: 'note' }, { ...base, source_type: 'note', url: '/d/doc1', document_title: 'Sneaky' }]) {
     const html = render(reference);

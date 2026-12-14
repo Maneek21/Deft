@@ -765,6 +765,7 @@ taskRoutes.get('/table', async (c) => {
       updated_at: tasks.updated_at,
       assignee_name: users.name,
       assignee_avatar: users.avatar_url,
+      assignee_kind: users.kind,
       project_name: projects.name,
       project_prefix: projects.prefix,
       project_color: projects.color,
@@ -933,6 +934,7 @@ taskRoutes.get('/:id/watchers', async (c) => {
       user_id: taskWatchers.user_id,
       user_name: users.name,
       user_avatar: users.avatar_url,
+      user_kind: users.kind,
       created_at: taskWatchers.created_at,
     }).from(taskWatchers)
       .innerJoin(users, eq(taskWatchers.user_id, users.id))
@@ -1051,6 +1053,7 @@ taskRoutes.get('/:id/assignees', async (c) => {
       user_id: taskAssignees.user_id,
       user_name: users.name,
       user_avatar: users.avatar_url,
+      user_kind: users.kind,
     }).from(taskAssignees)
       .innerJoin(users, eq(taskAssignees.user_id, users.id))
       .where(eq(taskAssignees.task_id, taskId));
@@ -1255,6 +1258,7 @@ taskRoutes.get('/:id', async (c) => {
         id: users.id,
         name: users.name,
         avatar_url: users.avatar_url,
+        kind: users.kind,
       })
         .from(users)
         .where(eq(users.id, task.assignee_id))
@@ -1267,6 +1271,7 @@ taskRoutes.get('/:id', async (c) => {
       id: users.id,
       name: users.name,
       avatar_url: users.avatar_url,
+      kind: users.kind,
     })
       .from(users)
       .where(eq(users.id, task.created_by))
@@ -1287,6 +1292,7 @@ taskRoutes.get('/:id', async (c) => {
       parent_task_id: tasks.parent_task_id,
       assignee_name: users.name,
       assignee_avatar: users.avatar_url,
+      assignee_kind: users.kind,
     })
       .from(tasks)
       .leftJoin(users, eq(tasks.assignee_id, users.id))
@@ -1304,6 +1310,7 @@ taskRoutes.get('/:id', async (c) => {
         user_id: messages.user_id,
         author_name: users.name,
         author_avatar: users.avatar_url,
+        author_kind: users.kind,
         created_at: messages.created_at,
       })
         .from(messages)
@@ -1349,8 +1356,10 @@ taskRoutes.get('/:id', async (c) => {
         : task.parent_task_id,
       assignee_name: assignee?.name ?? null,
       assignee_avatar: assignee?.avatar_url ?? null,
+      assignee_kind: assignee?.kind ?? null,
       creator_name: creator?.name ?? null,
       creator_avatar: creator?.avatar_url ?? null,
+      creator_kind: creator?.kind ?? null,
       assignee,
       creator: creator ?? null,
       labels: labelsMap.get(task.id) ?? [],
@@ -1417,6 +1426,7 @@ taskRoutes.get('/:id/comments', async (c) => {
       updated_at: taskComments.updated_at,
       user_name: users.name,
       user_avatar: users.avatar_url,
+      user_kind: users.kind,
     })
       .from(taskComments)
       .innerJoin(users, eq(taskComments.user_id, users.id))
@@ -1473,6 +1483,7 @@ taskRoutes.post('/:id/comments', async (c) => {
     const [userData] = await db.select({
       name: users.name,
       avatar_url: users.avatar_url,
+      kind: users.kind,
     }).from(users).where(eq(users.id, user.id)).limit(1);
 
     // Notify task assignee about the comment (if not the commenter) and
@@ -1538,6 +1549,7 @@ taskRoutes.post('/:id/comments', async (c) => {
       ...comment,
       user_name: userData?.name ?? null,
       user_avatar: userData?.avatar_url ?? null,
+      user_kind: userData?.kind ?? null,
     }, 201);
   } catch (err) {
     if (err instanceof NativeMentionLimitError) return c.json({ error: err.message, code: 'NATIVE_MENTION_LIMIT' }, 400);
@@ -1568,6 +1580,7 @@ taskRoutes.get('/:id/activity', async (c) => {
       created_at: taskActivity.created_at,
       user_name: users.name,
       user_avatar: users.avatar_url,
+      user_kind: users.kind,
       acting_agent_employee_id: taskActivity.acting_agent_employee_id,
       agent_employee_name: agentEmployees.name,
     })
@@ -1761,6 +1774,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
       updated_at: tasks.updated_at,
       assignee_name: users.name,
       assignee_avatar: users.avatar_url,
+      assignee_kind: users.kind,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
