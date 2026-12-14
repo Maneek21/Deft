@@ -43,7 +43,7 @@ const GOVERNANCE = {
     max_daily_actions: 50, daily_action_count: 0, avatar_url: null, pending_action_count: 3, recent_turn_count_24h: 12, last_heartbeat_at: null,
     trigger_subscriptions: ['cron:standup', 'task.status_changed'], unhealthy: true, daily_cost_cents: 0, daily_budget_cents: 10000 }],
 };
-const person = (id, name, extra) => ({ id, name, email: id + '@example.test', kind: 'human', avatar_url: null, title: null, profile_summary: null, expertise_tags: [], timezone: 'UTC',
+const person = (id = '', name = '', extra = {}) => ({ id, name, email: id + '@example.test', kind: 'human', avatar_url: null, title: null, profile_summary: null, expertise_tags: [], timezone: 'UTC',
   status_emoji: null, status_text: null, last_seen_at: null, email_verified: true, role: 'member', is_active: true, joined_at: '2026-12-01T00:00:00Z', lifecycle_status: 'active',
   pending_invite_id: null, pending_invite_expires_at: null, stats: { assigned_tasks_open: 4, spaces: 13, wiki_pages: 0, active_mcp_tokens: 0, active_oauth_grants: 0 }, agent: null, ...extra });
 const JONAH = person('u-j', 'Jonah Becker');
