@@ -239,6 +239,10 @@ test('on touch every box of a checklist is 44 px, and none covers the next', asy
       };
     }));
     assert.equal(rows.length, 3);
+    for (const media of ['screen', 'print']) {
+      await tab.emulateMedia({ media });
+      assert.equal(await tab.locator('ul[data-type="taskList"]').evaluate((el: HTMLElement) => window.getComputedStyle(el.querySelector('li')!).listStyleType), 'none', `${media}: no bullet before a box`);
+    }
     for (const [i, row] of rows.entries()) {
       assert.ok(row.width >= 44 - 0.5 && row.height >= 44 - 0.5 && row.left >= 0 && row.hit, `box ${i + 1} (${JSON.stringify(row)})`);
       assert.ok(Math.abs(row.box - row.text) <= 3, `box ${i + 1} stands on its line (${JSON.stringify(row)})`);

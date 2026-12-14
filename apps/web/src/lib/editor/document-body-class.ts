@@ -54,9 +54,9 @@ const TEXT = [
   'not-print:[&_pre_code]:text-[13px]',
 ];
 
-/** A checkbox stands beside its text. */
+/** A checkbox stands beside its text, and has no bullet before it, on paper too: the one rule here that print keeps. */
 const CHECKLIST = [
-  'not-print:[&_ul[data-type=taskList]]:list-none!',
+  '[&_ul[data-type=taskList]]:list-none!',
   'not-print:[&_ul[data-type=taskList]]:pl-0!',
   'not-print:[&_ul[data-type=taskList]>li]:flex',
   'not-print:[&_ul[data-type=taskList]>li]:items-start',

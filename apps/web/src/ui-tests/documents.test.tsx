@@ -36,7 +36,10 @@ test('the text of a document is 16 on 26 and a table cell 13 on 18 with a gutter
   for (const name of ['deft-editor', 'deft-document-editor', 'min-h-[40vh]', 'outline-none']) assert.ok(classes.includes(name), name);
   const look = classes.filter((name) => !['deft-editor', 'deft-document-editor', 'min-h-[40vh]', 'outline-none'].includes(name));
   assert.ok(look.length > 0);
-  for (const name of look) assert.match(name, /^not-print:/, `${name}: print and PDF stay as they are`);
+  // A checklist has no bullet before its boxes, on paper either. Nothing else is for print.
+  const both = '[&_ul[data-type=taskList]]:list-none!';
+  assert.ok(look.includes(both));
+  for (const name of look) if (name !== both) assert.match(name, /^not-print:/, `${name}: print and PDF stay as they are`);
   const css = await appStyles(['src/lib/editor/document-body-class.ts']);
   for (const name of look) assert.ok(css.includes(`.${name.replace(/[^\w-]/g, (c) => `\\${c}`)}`), `Tailwind draws ${name}`);
   assert.match(css, /@media not print\s*\{[^}]*font-size: 16px !important/);
@@ -134,6 +137,23 @@ test('a list in a document shows the chosen line the shared way and follows the 
   assert.match(read('components/documents/principal-picker.tsx'), /const field = \{[^}]*--input-border/);
   assert.match(read('components/documents/inline-link-popover.tsx'), /aria-label="Link URL"\s*className="deft-input/);
   assert.doesNotMatch(read('components/documents/document-picker.tsx'), /disabled:opacity/);
+});
+
+test('a document is printed in the faces of 169: Inter with the same fall-backs, in weights the app still loads', async () => {
+  const page = read('components/documents/document-page.tsx');
+  const css = (await appStyles(['src/components/documents/document-page.tsx'])).replace(/\s+/g, ' ');
+  const printed = [...css.matchAll(/@media print \{ ([^@]*?) \}(?= \})/g)].map((match) => match[1]!).join(' ');
+  const root = /<main data-print-main="" className=\{`[^`]*\$\{PAPER_FACE\}/;
+  assert.match(page, root, 'the whole page takes the faces');
+  assert.match(printed, /--font-sans: ?'Inter', ?-apple-system, ?BlinkMacSystemFont, ?sans-serif/);
+  assert.match(printed, /font-family: ?var\(--font-sans\)/);
+  // The title has a face of its own on screen. On paper it takes the page's.
+  assert.match(page, /deft-doc-title [^`]*\$\{PAPER_TITLE\}/);
+  assert.match(printed, /font-family: ?inherit ?!important/);
+  const globals = read('app/globals.css');
+  assert.match(globals, /--font-mono: 'JetBrains Mono', 'Fira Code', monospace;/, 'code has the face it had');
+  const layout = read('app/layout.tsx');
+  for (const face of ['inter/400', 'inter/500', 'inter/600', 'inter/700', 'jetbrains-mono/400', 'jetbrains-mono/500']) assert.ok(layout.includes(`import '@fontsource/${face}.css';`), face);
 });
 
 // Files this part of the release owns. The suggestion card and the task view's pills are changed on their own branches.

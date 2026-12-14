@@ -228,9 +228,10 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
   const paperFacts = facts || show('due_date');
   return (
     // Two lines: what the task is and where it stands, then its other columns, which the reading width has no room for beside the title.
+    // The list stands in the editor, whose own lists have a bullet, a margin and an indent: none of them here.
     // On touch the whole row opens the task (deft-row-link), and its menus sit above that.
     // On paper both lines dissolve into one row of columns in their order there: status, assignee, priority, due date, project.
-    <li className={`relative min-w-0 border-t border-[var(--ghost-border)] px-3 py-1 first:border-t-0 pointer-coarse:min-h-11 max-[720px]:min-h-11 ${PAPER.row}`}>
+    <li className={`relative min-w-0 not-print:[&&]:my-0! border-t border-[var(--ghost-border)] px-3 py-1 first:border-t-0 pointer-coarse:min-h-11 max-[720px]:min-h-11 ${PAPER.row}`}>
       <div className="flex min-h-[32px] min-w-0 items-center gap-2 print:contents">
         <RecordKey value={row.key} className={`hidden sm:inline-block print:inline-block ${PAPER.key}`} />
         <Link href={`/tasks?task=${encodeURIComponent(row.id)}`} className="deft-row-link min-w-0 flex-1 truncate text-[14px] leading-5 hover:underline print:text-[0.84375rem] print:leading-[inherit]" style={{ color: 'var(--on-surface)' }}>
@@ -381,7 +382,7 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
         ) : list.length === 0 ? (
           <p className="px-3 pb-3 text-[13px] print:text-[0.78125rem]" style={{ color: 'var(--on-surface-variant)' }}>No tasks to show.</p>
         ) : (
-          <ul className="min-w-0 border-t border-[var(--ghost-border)] print:border-[var(--outline-variant)]">
+          <ul className="min-w-0 list-none! border-t border-[var(--ghost-border)] not-print:[&&]:my-0! not-print:[&&]:pl-0! print:border-[var(--outline-variant)]">
             {list.map((row) => (
               <TaskViewRowItem key={row.id} row={row} columns={config.columns} members={memberList}
                 readOnly={readOnlyIds?.has(row.id) ?? false} onStatus={onStatus} onAssignee={onAssignee} />

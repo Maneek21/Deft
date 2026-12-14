@@ -2396,6 +2396,8 @@ test('170: on paper a document with a title and a task view is what 169 printed:
       }, [paperPage('Checkout redesign for the spring launch', 'EDITED'), paperTaskView(PAPER_ROWS.map((row) => ({ ...row, due: row.due_date ? due : '' }))), PAPER_EDITOR_CLASS]);
       const before = await read('main[data-paper-169]');
 
+      // Only the faces of 169, title and task view included.
+      for (const word of now.words) assert.match(word.look, /\| (?:Inter|"Inter"), -apple-system, BlinkMacSystemFont, sans-serif \|/, `${width}: "${word.text}" is set in ${word.look}`);
       const words = (paper: Paper) => paper.words.map((word) => `${word.text} | ${word.look}`);
       assert.deepEqual(words(now), words(before), `${width}: the same words in the same look`);
       assert.ok(words(now).length >= 20, `${width}: the whole document was read (${words(now).length} words)`);
@@ -2422,6 +2424,15 @@ test('170: on touch a whole task row opens the task, 44 px tall, and its status 
       taskRows: PAPER_ROWS.map((row) => ({ id: row.id, key: row.key, title: row.title, status: row.code, assignee: null, assignee_hidden: false, priority: row.level, due_date: null, project: { id: 'pr1', name: row.project }, allowed_next_statuses: row.menu ? ['done'] : [] })),
       ready: 'Write the release notes',
     });
+    // The editor's lists have a bullet and an indent. A task has neither, on screen or on paper.
+    const marks = (): Promise<Array<{ marker: boolean; indent: number }>> => tab.locator('[data-task-view] li').evaluateAll((rows: HTMLElement[]) => rows.map((row) => {
+      const style = window.getComputedStyle(row);
+      return { marker: style.display === 'list-item' && style.listStyleType !== 'none', indent: row.getBoundingClientRect().left - row.parentElement!.getBoundingClientRect().left };
+    }));
+    assert.deepEqual(await marks(), [{ marker: false, indent: 0 }, { marker: false, indent: 0 }]);
+    await tab.emulateMedia({ media: 'print' });
+    assert.deepEqual((await marks()).map((mark) => mark.marker), [false, false]);
+    await tab.emulateMedia({ media: 'screen' });
     const hits: Array<{ height: number; corners: boolean[]; menu: boolean | null }> = await tab.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-task-view] li')].map((row) => {
       row.scrollIntoView({ block: 'center' });
       const box = row.getBoundingClientRect();
