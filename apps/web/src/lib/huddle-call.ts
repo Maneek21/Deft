@@ -87,3 +87,17 @@ export function hasLiveVideo(stream: { getVideoTracks(): VideoTrackLike[] } | nu
 export function huddleErrorTitle(source: 'microphone' | 'camera' | 'connection' | 'server' | 'state'): string {
   return source === 'camera' ? 'Camera unavailable' : 'Huddle unavailable';
 }
+
+/**
+ * Where an invitation's huddle is: "#launch" for a channel, "Nadia, Kai and Mei" for a group message. Nothing for a
+ * direct message, where who started it says it all, nor for a place this screen does not have in its list.
+ */
+export function huddlePlace(ring: { space_id: string; space_name: string }, spaces: ReadonlyArray<{ id: string; type: string }>): string | null {
+  const type = spaces.find((space) => space.id === ring.space_id)?.type;
+  if (type === 'public' || type === 'private') return `#${ring.space_name}`;
+  if (type !== 'group_dm') return null;
+  const people = ring.space_name.split(',').map((name) => name.trim()).filter(Boolean);
+  if (people.length < 2) return ring.space_name;
+  const first = people.map((name) => name.split(/\s+/)[0]);
+  return `${first.slice(0, -1).join(', ')} and ${first.at(-1)}`;
+}

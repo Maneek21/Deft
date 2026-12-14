@@ -107,7 +107,7 @@ export function HuddleOverlayView({
         <>
           {/* Backdrop — mobile only, dims chat behind the sheet */}
           <div
-            className="md:hidden fixed inset-0 z-[59] bg-black/50 backdrop-blur-sm motion-safe:animate-[fade-in_150ms_ease-out]"
+            className="md:hidden fixed inset-0 z-[59] bg-black/50 motion-safe:animate-[fade-in_150ms_ease-out]"
             onClick={onToggleExpanded}
             aria-hidden
           />
@@ -138,7 +138,8 @@ export function HuddleOverlayView({
           ref={panel}
           data-huddle-view="panel-laptop"
           className="hidden md:block fixed right-4 z-[60] overflow-y-auto rounded-xl"
-          style={{ bottom: `calc(${CALL_BOTTOM} + 56px)`, maxHeight: `calc(100dvh - ${CALL_BOTTOM} - 56px - 16px)`, boxShadow: '0 16px 48px rgba(0,0,0,0.4)' }}
+          // --call-room is the strip's height with 8px on either side.
+          style={{ bottom: `calc(${CALL_BOTTOM} + var(--call-room, 64px) - 8px)`, maxHeight: `calc(100dvh - ${CALL_BOTTOM} - var(--call-room, 64px) - 8px)`, boxShadow: '0 16px 48px rgba(0,0,0,0.4)' }}
         >
           <ExpandedPanelDesktop call={call} onMinimize={onToggleExpanded} />
         </div>
@@ -551,8 +552,8 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
   const { participants, orgMembers, speakingMap, muted, cameraOn } = call;
   return (
     <div
-      // Wider on touch, where its buttons are 44px.
-      className="flex w-[320px] items-center gap-2 px-3 py-2 rounded-xl cursor-pointer select-none pointer-coarse:w-[400px]"
+      // As wide as the notice column, so the time and "5 people" fit; wider on touch, where its buttons are 44px.
+      className="flex w-[360px] items-center gap-2 px-3 py-2 rounded-xl cursor-pointer select-none pointer-coarse:w-[440px]"
       style={{
         background: 'var(--surface-container-highest, #1e1e2e)',
         border: '1px solid var(--border-default)',

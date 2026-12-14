@@ -33,7 +33,7 @@ export function NotificationToasts({
         <button
           type="button"
           onClick={onMore}
-          className="pointer-events-auto min-h-[32px] self-end rounded-lg px-3 py-1.5 text-[12px] font-medium shadow-sm"
+          className="deft-control pointer-events-auto min-h-[32px] self-end rounded-lg px-3 py-1.5 text-[12px] font-medium shadow-sm"
           style={{ background: 'var(--surface-container-highest, var(--card-bg))', border: '1px solid var(--border)', color: 'var(--foreground)' }}
         >
           +{stack.more} more

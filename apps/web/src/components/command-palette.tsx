@@ -24,7 +24,8 @@ import {
   openDeftyDm,
 } from '@/lib/quick-actions';
 import { paletteDocuments, type PaletteDocument } from '@/lib/palette-documents';
-import { isQuickFindShortcut } from '@/lib/global-shortcuts';
+import { isQuickFindShortcut, SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
+import { DO_NOT_DISTURB, NO_STATUS, useOwnStatus } from '@/hooks/use-own-status';
 import { printCurrentDocument } from '@/lib/document-export';
 import { parseReminderTime } from './slash-command-autocomplete';
 
@@ -85,7 +86,8 @@ function isSafeInternalPath(value: unknown): value is string {
 export function CommandPalette() {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, refreshUser } = useAuth();
+  const { user } = useAuth();
+  const { saveStatus } = useOwnStatus();
   const { openDmWith } = useChatContext();
   const { toggleTheme } = useTheme();
   const [open, setOpen] = useState(false);
@@ -164,15 +166,26 @@ export function CommandPalette() {
       prompt: {
         placeholder: 'e.g. 🍕 Lunch',
         submit: async (args) => {
-          await setStatusFromArgs(api, args);
-          await refreshUser();
+          await saveStatus(async () => {
+            const saved = await setStatusFromArgs(api, args);
+            return { status_emoji: saved.emoji, status_text: saved.text };
+          });
         },
       },
     },
     {
       label: 'Toggle Do Not Disturb',
       icon: BellOff,
-      action: async () => { await toggleDnd(api, user?.status_text ?? null); await refreshUser(); close(); },
+      action: async () => {
+        setPromptError(null);
+        try {
+          await saveStatus(async () => ((await toggleDnd(api, user?.status_text ?? null)).dndOn ? DO_NOT_DISTURB : NO_STATUS));
+          close();
+        } catch {
+          // It stays open and says so, as for a document that could not be made.
+          setPromptError('Do Not Disturb could not be changed. Try again.');
+        }
+      },
     },
     {
       label: 'Toggle dark mode',
@@ -210,7 +223,7 @@ export function CommandPalette() {
         }, 0);
       },
     },
-  ], [router, pathname, toggleTheme, user?.status_text, refreshUser, openDmWith, close]);
+  ], [router, pathname, toggleTheme, user?.status_text, saveStatus, openDmWith, close]);
 
   // Keyboard shortcut: Cmd/Ctrl+K or Cmd/Ctrl+P (respects editor selection link handler via defaultPrevented)
   useEffect(() => {
@@ -239,7 +252,10 @@ export function CommandPalette() {
 
   // The keyboard is in the field before the palette is drawn, so no key pressed right after opening is lost.
   useLayoutEffect(() => {
-    if (open) inputRef.current?.focus();
+    if (!open) return;
+    inputRef.current?.focus();
+    // The bell's list would lie over the results.
+    document.dispatchEvent(new CustomEvent(SEARCH_OPENED_EVENT));
   }, [open]);
 
   // Debounced search
@@ -466,14 +482,15 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center pt-[20vh]"
+      className="fixed inset-0 z-[100] flex items-start justify-center pb-3 pt-[20vh]"
       style={{ background: 'rgba(0, 0, 0, 0.5)', backdropFilter: 'blur(12px)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) close();
       }}
     >
+      {/* Never taller than the room below it: on a short screen the results give way, and scroll. */}
       <div
-        className="w-[calc(100vw-2rem)] max-w-[640px] overflow-hidden"
+        className="flex max-h-full w-[calc(100vw-2rem)] max-w-[640px] flex-col overflow-hidden"
         style={{
           background: 'var(--glass-bg)',
           backdropFilter: 'var(--glass-blur)',
@@ -483,7 +500,7 @@ export function CommandPalette() {
       >
         {/* Search input */}
         <div
-          className="flex items-center gap-3 px-4"
+          className="flex flex-shrink-0 items-center gap-3 px-4"
           style={{ height: '52px' }}
         >
           <div
@@ -515,15 +532,14 @@ export function CommandPalette() {
           />
           <button
             onClick={close}
-            className="flex items-center justify-center"
+            className="deft-control flex flex-shrink-0 items-center justify-center"
           >
             <kbd
-              className="text-[10px] px-1.5 py-0.5"
+              className="deft-key px-1.5 py-0.5"
               style={{
                 background: 'var(--surface-container-highest)',
-                color: 'var(--outline)',
-                borderRadius: 'var(--radius-md)',
-                fontFamily: 'var(--font-mono)',
+                color: 'var(--on-surface-variant)',
+                borderRadius: 'var(--radius-sm)',
               }}
             >
               ESC
@@ -539,7 +555,7 @@ export function CommandPalette() {
         {/* Results */}
         <div
           ref={resultsRef}
-          className="max-h-[360px] overflow-y-auto py-2"
+          className="max-h-[360px] min-h-0 overflow-y-auto py-2"
         >
           {mode === 'prompt' ? (
             <div className="py-6 text-center">
@@ -566,9 +582,8 @@ export function CommandPalette() {
                   <button
                     key={cmd.label}
                     data-index={i}
-                    className="w-full flex items-center gap-3 px-4 text-left"
+                    className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
-                      height: '36px',
                       background: isSelected ? 'var(--bg-hover)' : 'transparent',
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -587,7 +602,7 @@ export function CommandPalette() {
                     <cmd.icon size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px]">{cmd.label}</span>
                     {cmd.prompt && (
-                      <span className="ml-auto text-[10px]" style={{ color: 'var(--outline)' }}>
+                      <span className="ml-auto text-[11px]" style={{ color: 'var(--outline)' }}>
                         ↵ to enter
                       </span>
                     )}
@@ -608,9 +623,8 @@ export function CommandPalette() {
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item, isSelected) => (
                   <button
-                    className="w-full flex items-center gap-3 px-4 text-left"
+                    className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
-                      height: '36px',
                       background: isSelected ? 'var(--bg-hover)' : 'transparent',
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -636,9 +650,8 @@ export function CommandPalette() {
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item, isSelected) => (
                   <button
-                    className="w-full flex items-center gap-3 px-4 text-left"
+                    className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
-                      height: '36px',
                       background: isSelected ? 'var(--bg-hover)' : 'transparent',
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -666,9 +679,8 @@ export function CommandPalette() {
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item, isSelected) => (
                   <button
-                    className="w-full flex items-center gap-3 px-4 text-left"
+                    className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
-                      height: '36px',
                       background: isSelected ? 'var(--bg-hover)' : 'transparent',
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -678,7 +690,7 @@ export function CommandPalette() {
                     <User size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px] flex-1 truncate">{item.name}</span>
                     <span
-                      className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded"
+                      className="text-[11px] font-semibold uppercase px-1.5 py-0.5 rounded"
                       style={{ background: 'rgba(48, 164, 108, 0.15)', color: 'var(--status-green)', letterSpacing: '0.05em' }}
                     >
                       Active
@@ -696,9 +708,8 @@ export function CommandPalette() {
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item, isSelected) => (
                   <button
-                    className="w-full flex items-center gap-3 px-4 text-left"
+                    className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
-                      height: '36px',
                       background: isSelected ? 'var(--bg-hover)' : 'transparent',
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -720,9 +731,8 @@ export function CommandPalette() {
                     <button
                       type="button"
                       data-more-messages=""
-                      className="w-full flex items-center gap-3 px-4 text-left"
+                      className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                       style={{
-                        height: '36px',
                         background: isSelected ? 'var(--bg-hover)' : 'transparent',
                         color: 'var(--primary)',
                         transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -752,9 +762,8 @@ export function CommandPalette() {
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item, isSelected) => (
                   <button
-                    className="w-full flex items-center gap-3 px-4 text-left"
+                    className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
-                      height: '36px',
                       background: isSelected ? 'var(--bg-hover)' : 'transparent',
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -776,9 +785,8 @@ export function CommandPalette() {
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item: ModuleSearchResult, isSelected: boolean) => (
                   <button
-                    className="w-full flex items-center gap-3 px-4 text-left"
+                    className="deft-control min-h-11 w-full flex items-center gap-3 px-4 text-left"
                     style={{
-                      height: '44px',
                       background: isSelected ? 'var(--bg-hover)' : 'transparent',
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -791,7 +799,7 @@ export function CommandPalette() {
                     <Boxes size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[13px]">{item.title}</span>
-                      <span className="block truncate text-[10px]" style={{ color: 'var(--outline)' }}>{item.module_name} · {item.collection_name}</span>
+                      <span className="block truncate text-[11px]" style={{ color: 'var(--outline)' }}>{item.module_name} · {item.collection_name}</span>
                     </span>
                   </button>
                 )}
@@ -806,9 +814,8 @@ export function CommandPalette() {
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item: WikiResult, isSelected: boolean) => (
                   <button
-                    className="w-full flex items-center gap-3 px-4 text-left"
+                    className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
-                      height: '36px',
                       background: isSelected ? 'var(--bg-hover)' : 'transparent',
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -833,9 +840,8 @@ export function CommandPalette() {
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item: PaletteDocument, isSelected: boolean) => (
                   <button
-                    className="w-full flex items-center gap-3 px-4 text-left"
+                    className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
-                      height: '36px',
                       background: isSelected ? 'var(--bg-hover)' : 'transparent',
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -859,9 +865,8 @@ export function CommandPalette() {
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item: DecisionResult, isSelected: boolean) => (
                   <button
-                    className="w-full flex items-center gap-3 px-4 text-left"
+                    className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
-                      height: '36px',
                       background: isSelected ? 'var(--bg-hover)' : 'transparent',
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -894,7 +899,7 @@ export function CommandPalette() {
 
         {/* Footer */}
         <div
-          className="hidden md:flex items-center justify-between px-4 py-2"
+          className="hidden md:flex flex-shrink-0 items-center justify-between px-4 py-2"
           style={{ fontFamily: 'var(--font-mono)', fontSize: '0.6875rem', color: 'var(--outline)' }}
         >
           <span>↑↓ to navigate &nbsp; ↵ to select</span>
