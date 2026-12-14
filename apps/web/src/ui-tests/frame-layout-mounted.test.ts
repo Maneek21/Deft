@@ -79,9 +79,9 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-type Options = { at?: string; width?: number; height?: number; folded?: boolean; dnd?: boolean; context?: string; theme?: 'light' | 'dark'; touch?: boolean };
-async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, folded = false, dnd = false, context = '', theme = 'light', touch = false }: Options = {}) {
-  const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
+type Options = { at?: string; width?: number; height?: number; folded?: boolean; dnd?: boolean; context?: string; theme?: 'light' | 'dark'; touch?: boolean; scale?: number; from?: any };
+async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, folded = false, dnd = false, context = '', theme = 'light', touch = false, scale = 1, from = browser }: Options = {}) {
+  const session = await from.newContext({ viewport: { width, height }, hasTouch: touch, deviceScaleFactor: scale });
   t.after(() => session.close());
   const page = await session.newPage();
   page.setDefaultTimeout(8000);
@@ -117,10 +117,40 @@ for (const width of [1440, 1280, 1023, 390, 360]) test(`${width} px: the panel $
   near(at.y, gap, 'top');
   near(at.x + at.width, width - gap, 'right');
   near(at.y + at.height, 800 - gap, 'bottom');
-  const look = await panel.evaluate((el: Element) => { const s = getComputedStyle(el); return [s.borderTopLeftRadius, s.boxShadow !== 'none']; });
-  assert.deepEqual(look, width >= 1024 ? ['18px', true] : ['0px', false]);
+  const look = await panel.evaluate((el: Element) => { const s = getComputedStyle(el); return [Math.round(parseFloat(s.borderTopLeftRadius)), s.boxShadow !== 'none']; });
+  assert.deepEqual(look, width >= 1024 ? [18, true] : [0, false]);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways scroll');
   assert.deepEqual(errors, []);
+});
+
+test('a page that scrolls on its own solid ground stays inside the panel corners, drawn without a graphics card on a sharp screen', async (t) => {
+  const software = await chromium.launch({ headless: true, args: ['--disable-gpu', '--use-angle=swiftshader'], ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  t.after(() => software.close());
+  for (const theme of ['light', 'dark'] as const) {
+    const { page } = await open(t, { width: 1440, height: 900, scale: 2, from: software, theme });
+    await page.evaluate(() => {
+      const el = document.getElementById('page')!;
+      el.style.cssText = 'height:100%;overflow:hidden auto;background:var(--bg-primary)';
+      el.innerHTML = '<div style="height:2400px"></div>';
+    });
+    const at = await box(page.locator('main'));
+    await page.waitForTimeout(300);
+    const picture = (await page.screenshot()).toString('base64');
+    // Just outside the curve of each corner: the ground, with at most a little of the panel's shadow.
+    const points = [[at.x + 1, at.y + 1], [at.x + at.width - 2, at.y + 1], [at.x + 1, at.y + at.height - 2], [at.x + at.width - 2, at.y + at.height - 2], [4, 4]];
+    const colours: number[][] = await page.evaluate(async ([data, spots]: [string, number[][]]) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width; canvas.height = image.height;
+      const paint = canvas.getContext('2d')!;
+      paint.drawImage(image, 0, 0);
+      return spots.map(([x, y]) => [...paint.getImageData(Math.round(x! * 2), Math.round(y! * 2), 1, 1).data].slice(0, 3));
+    }, [picture, points] as [string, number[][]]);
+    const ground = colours.pop()!;
+    for (const [i, colour] of colours.entries()) assert.ok(colour.every((part, n) => Math.abs(part - ground[n]!) <= 12), `${theme}, corner ${i}: ${colour}, the ground is ${ground}`);
+  }
 });
 
 test('on paper the panel has no inset, corner or shadow', async (t) => {
@@ -154,6 +184,11 @@ for (const width of [1440, 1023]) for (const folded of [false, true]) test(`${wi
     await palette.waitFor({ state: 'detached' });
     await page.keyboard.press('Control+k');
     await palette.waitFor();
+    // Also once the keyboard has left the field.
+    await page.keyboard.press('Tab');
+    assert.equal(await palette.evaluate((el: Element) => el === document.activeElement), false);
+    await page.keyboard.press('Escape');
+    await palette.waitFor({ state: 'detached' });
     assert.deepEqual(errors, [], at);
     await page.close();
   }

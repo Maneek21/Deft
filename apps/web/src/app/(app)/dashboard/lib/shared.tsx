@@ -38,7 +38,7 @@ export function HomePill({ tone, children }: { tone: 'blocked'; children: string
 }
 
 /** The written priority on its fixed pair. P2 and P3 share a colour, so the word is what tells them apart. */
-export function PriorityTag({ priority }: { priority: string }) {
+export function PriorityTag({ priority }: { priority: string | null | undefined }) {
   const visual = priorityVisual(priority);
   if (!visual.label) return null;
   return (

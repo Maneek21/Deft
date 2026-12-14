@@ -45,7 +45,8 @@ export function Toasts() {
   // Nothing said to one person is left for the next to sign in here.
   useEffect(() => () => set(NONE), []);
   return (
-    <div role="region" aria-label="Messages" aria-live="polite" className="flex flex-shrink-0 flex-col gap-2">
+    // Always on the page, so that what arrives is announced; while empty it takes no gap in the column.
+    <div role="region" aria-label="Messages" aria-live="polite" className="flex flex-shrink-0 flex-col gap-2 empty:absolute">
       {current.map((toast) => <ToastCard key={toast.id} toast={toast} />)}
     </div>
   );

@@ -91,7 +91,7 @@ test('a missing or unknown status or priority does not break a row', () => {
     const html = renderToStaticMarkup(createElement(StatusMark, { status: missing as unknown as string }));
     assert.match(html, /<span[^>]*aria-hidden="true"/);
     assert.doesNotMatch(html, /role="img"|aria-label|title=/);
-    assert.equal(renderToStaticMarkup(createElement(PriorityTag, { priority: missing as unknown as string })), '');
+    assert.equal(renderToStaticMarkup(createElement(PriorityTag, { priority: missing })), '');
   }
   assert.equal(priorityVisual('urgent').label, 'URGENT');
   assert.equal(priorityVisual('toString').label, 'TOSTRING');
