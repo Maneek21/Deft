@@ -65,8 +65,8 @@ function renderSimpleMarkdown(text: string): string {
   return html;
 }
 
-/** A link inside the sentence under the date. */
-const SENTENCE_LINK = 'text-[var(--on-surface-variant)] underline decoration-[var(--outline-variant)] underline-offset-[3px] hover:text-[var(--on-surface)] max-md:py-3.5 pointer-coarse:py-3.5';
+/** A link inside the sentence under the date. On touch it is a box of its own, so that two lines of links do not overlap. */
+const SENTENCE_LINK = 'text-[var(--on-surface-variant)] underline decoration-[var(--outline-variant)] underline-offset-[3px] hover:text-[var(--on-surface)] max-md:inline-flex max-md:min-h-11 max-md:items-center pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center';
 
 /** Home opens with the date, one sentence about what is waiting, and the things most often started. */
 function Hero({
@@ -82,8 +82,8 @@ function Hero({
 
   const [askingDefty, setAskingDefty] = useState(false);
   const [deftyError, setDeftyError] = useState<string | null>(null);
-  // The bell's own number: the day is not called clear while it shows one.
-  const { count: badge } = useInboxCount();
+  // The bell's own number: the day is not called clear while it shows one, or while it is not known.
+  const { count: badge, known: badgeKnown } = useInboxCount();
 
   const askDefty = async () => {
     if (askingDefty) return;
@@ -100,13 +100,16 @@ function Hero({
   const overdueN = core?.overdue.length ?? 0;
   const dueTodayN = core?.due_today.length ?? 0;
   const inProgressN = core?.in_progress.length ?? 0;
-  const { count: pendingApprovals, ids, isLoading: approvalsLoading, failed: approvalsFailed } = usePendingApprovals();
+  const { count: pendingApprovals, ids, denied: approvalsDenied, isLoading: approvalsLoading, failed: approvalsFailed } = usePendingApprovals();
   // A request decided since the page loaded is not waiting any more.
   const settled = withoutDecided(core, ids);
   const ledeState = heroLedeState(settled, coreError, pendingApprovals);
   const waiting = waitingApprovalCount(settled, pendingApprovals);
   const tasksAre = (n: number) => (n === 1 ? 'One task is' : `${n} tasks are`);
   const spaces = core?.unread_spaces.length ?? 0;
+  // The day is only called clear when every count is known, nothing waits and no agent action failed.
+  const clear = badgeKnown && badge === 0 && !approvalsLoading && !approvalsFailed && !approvalsDenied
+    && !settled?.attention?.some((item) => item.kind === 'agent_error');
 
   const handleRetry = async () => {
     if (retrying) return;
@@ -138,13 +141,16 @@ function Hero({
           <>
             {approvalsFailed && <span role="alert">Could not load approvals.{' '}</span>}
             {ledeState === 'empty' && badge === 0 ? (
-              // Nothing to name. It is only said once the approvals are known to be none.
-              !approvalsLoading && !approvalsFailed && <>A clear slate today: nothing is waiting on you.</>
+              // Nothing to name.
+              clear && <>A clear slate today: nothing is waiting on you.</>
             ) : ledeState === 'empty' ? (
               <>
-                <Link href="/inbox" className={SENTENCE_LINK}>
-                  {badge}{' '}unread notification{badge === 1 ? '' : 's'}
-                </Link>.
+                {/* Kept together, so that the full stop never starts a line of its own. */}
+                <span className="whitespace-nowrap">
+                  <Link href="/inbox" className={SENTENCE_LINK}>
+                    {badge}{' '}unread notification{badge === 1 ? '' : 's'}
+                  </Link>.
+                </span>
               </>
             ) : (
               <>
@@ -152,14 +158,16 @@ function Hero({
                 {!approvalsFailed && hasWaitingApproval(settled, pendingApprovals) && (
                   <>
                     <Link href="/inbox?tab=approvals" className={SENTENCE_LINK}>
-                      {waiting === 1 ? 'One thing needs you.' : `${waiting} things need you.`}
+                      {waiting === 1 ? 'One thing needs you.' : `${waiting}${pendingApprovals >= 50 ? '+' : ''} things need you.`}
                     </Link>{' '}
                   </>
                 )}
                 {overdueN > 0 && (
                   <>
                     {tasksAre(overdueN)}{' '}
-                    <Link href="/tasks?view=my&dueDate=overdue" className={SENTENCE_LINK}>overdue</Link>.{' '}
+                    <span className="whitespace-nowrap">
+                      <Link href="/tasks?view=my&dueDate=overdue" className={SENTENCE_LINK}>overdue</Link>.
+                    </span>{' '}
                   </>
                 )}
                 {dueTodayN > 0 && <>{tasksAre(dueTodayN)}{' '}due today.{' '}</>}
@@ -401,6 +409,24 @@ function DashboardBody() {
           background: var(--accent) !important;
           opacity: 0.18 !important;
           border-radius: var(--radius-xl) !important;
+        }
+
+        /* One column outside editing: the grid's own cards in plain flow, in the person's order. */
+        .dashboard4-grid[data-flow] .react-grid-layout {
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+          height: auto !important;
+        }
+        .dashboard4-grid[data-flow] .react-grid-item {
+          position: static !important;
+          width: auto !important;
+          height: auto !important;
+          transform: none !important;
+          transition: none;
+        }
+        .dashboard4-grid[data-flow] .react-resizable-handle {
+          display: none;
         }
 
         /* Hide the default react-resizable triangle — we draw our own. */

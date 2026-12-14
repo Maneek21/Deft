@@ -11,34 +11,34 @@ import { api } from '@/lib/api';
 type PendingAction = { id: string };
 
 // A request that fails is an error, never an empty queue: the screen says it could not load. An answer of neither
-// shape is a failure too. The status goes with a refusal, so that "no access" is told apart.
-async function fetchPending(): Promise<PendingAction[]> {
+// shape, or with a request that has no id, is a failure too. Being refused is an answer of its own, null: it takes the
+// place of whatever was cached, so that a later failed poll cannot bring it back.
+async function fetchPending(): Promise<PendingAction[] | null> {
   const res = await api.get('/api/agent/actions/pending');
-  if (!res.ok) throw Object.assign(new Error('Couldn’t load approvals.'), { status: res.status });
+  if (res.status === 403) return null;
+  if (!res.ok) throw new Error('Couldn’t load approvals.');
   const body = (await res.json()) as unknown;
-  if (Array.isArray(body)) return body as PendingAction[];
-  if (body && typeof body === 'object' && Array.isArray((body as { actions?: unknown }).actions)) {
-    return (body as { actions: PendingAction[] }).actions;
-  }
-  throw new Error('Couldn’t load approvals.');
+  const list = Array.isArray(body) ? body : (body as { actions?: unknown } | null)?.actions;
+  const identified = (action: unknown) => {
+    const id = (action as PendingAction | null)?.id;
+    return typeof id === 'string' && id !== '';
+  };
+  if (!Array.isArray(list) || !list.every(identified)) throw new Error('Couldn’t load approvals.');
+  return list as PendingAction[];
 }
 
 export function usePendingApprovals() {
-  const { data, error, isLoading, mutate } = useSWR<PendingAction[]>(
+  const { data, error, isLoading, mutate } = useSWR<PendingAction[] | null>(
     '/api/agent/actions/pending',
     fetchPending,
-    {
-      refreshInterval: 15_000, revalidateOnFocus: true, fallbackData: [],
-      // Being refused is an answer: asking again at once changes nothing.
-      shouldRetryOnError: (failure: { status?: number }) => failure?.status !== 403,
-    },
+    // Being refused is not asked again on the clock: asking changes nothing.
+    { refreshInterval: (latest) => (latest === null ? 0 : 15_000), revalidateOnFocus: true },
   );
-  // Refused is not a failed load, and what loaded before is no longer this person's to see.
-  const denied = (error as { status?: number } | undefined)?.status === 403;
-  // After another failure the count is the last one that loaded, if any did.
-  const queue = denied ? [] : data ?? [];
+  const denied = data === null;
+  const queue = data ?? [];
+  // After a failure the count is the last one that loaded, if any did.
   const count = queue.length;
-  // The requests waiting, once the queue has answered: what is not in it was decided. Null while that is unknown.
-  const ids = denied ? [] : error || isLoading ? null : queue.map((action) => action.id);
+  // The requests last confirmed as waiting: what is not among them was decided. Null until the queue has answered.
+  const ids = data === undefined ? null : queue.map((action) => action.id);
   return { count, ids, denied, hasPending: count > 0, isLoading, failed: Boolean(error) && !denied, retry: () => { void mutate(); } };
 }

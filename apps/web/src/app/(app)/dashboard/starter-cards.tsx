@@ -21,6 +21,7 @@ import { useChatContext } from '@/lib/chat-context';
 import { openDeftyDm } from '@/lib/quick-actions';
 import { useDashboardData } from './lib/data-provider';
 import { shouldShowStarterCards } from './lib/dashboard-helpers';
+import { useKeptFocus } from './lib/use-kept-focus';
 
 type CardId = 'defty' | 'invite' | 'project';
 
@@ -119,6 +120,8 @@ export function StarterCards() {
   });
   const [deftyOpening, setDeftyOpening] = useState(false);
   const [deftyError, setDeftyError] = useState<string | null>(null);
+  // A dismissed card takes its button with it: the keyboard goes to the section's title, or the page's.
+  const keptFocus = useKeptFocus();
   const [dismissed, setDismissed] = useState<Record<CardId, boolean>>({
     defty: false,
     invite: false,
@@ -203,7 +206,7 @@ export function StarterCards() {
   };
 
   return (
-    <section aria-label="Getting started" className="mb-3">
+    <section {...keptFocus} aria-label="Getting started" className="mb-3">
       <h2 className="deft-section-title mb-2 mt-0 text-[var(--on-surface)]">
         Welcome to your new workspace — three things to try first
       </h2>

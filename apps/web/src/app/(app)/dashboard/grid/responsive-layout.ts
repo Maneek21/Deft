@@ -13,6 +13,17 @@ export type StackedLayoutSource = {
 };
 
 /**
+ * The height a person gave a card in a one-column layout: where the saved narrow height is not just the two-column one
+ * carried over. In one column such a height is the card's greatest height.
+ */
+export function ownNarrowHeight(source: StackedLayoutSource, overrides?: BreakpointLayoutEntry[]): number | undefined {
+  const saved = overrides?.find((entry) => entry.i === source.i);
+  if (!saved) return undefined;
+  const bounded = (h: number) => Math.min(Math.max(h, source.minH, 1), source.maxH ?? Infinity);
+  return bounded(saved.h) === bounded(source.h) ? undefined : bounded(saved.h);
+}
+
+/**
  * Build a single-column responsive layout without carrying desktop widths or
  * x positions into a narrower grid. Saved breakpoint entries still determine
  * order and height, so vertical customization survives the normalization.

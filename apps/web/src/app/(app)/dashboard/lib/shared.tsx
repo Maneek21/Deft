@@ -20,7 +20,7 @@ export const PRI_LABEL: Record<string, string> = { p0: 'P0', p1: 'P1', p2: 'P2',
 /** One row of a Home card: 40px, a hairline under all but the last. */
 export const HOME_ROW = 'flex min-h-[40px] w-full min-w-0 items-center gap-2.5 border-b border-[var(--ghost-border)] py-1 text-left text-[14px] leading-5 text-[var(--on-surface)] last:border-b-0';
 /** Added to a row that opens something. The ring is inside, where the card cannot cut it off. */
-export const HOME_ROW_LINK = 'no-underline hover:bg-[var(--bg-hover)] focus-visible:-outline-offset-2 max-[720px]:min-h-[44px]';
+export const HOME_ROW_LINK = 'no-underline hover:bg-[var(--bg-hover)] focus-visible:-outline-offset-2 max-[720px]:min-h-[44px] pointer-coarse:min-h-[44px]';
 /** The quiet line a card shows while loading, empty or unable to load. */
 export const HOME_NOTE = 'm-0 py-2 text-[13px] leading-[18px] text-[var(--on-surface-variant)]';
 

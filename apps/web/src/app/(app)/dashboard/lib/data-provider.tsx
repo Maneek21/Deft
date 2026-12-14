@@ -163,13 +163,12 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
     [rawOneonePreps, teamHealth?.healthCards],
   );
 
+  // A read that fails keeps what is shown: the card was right until a moment ago.
   const refreshAgentActivity = useCallback(async () => {
     const res = await widgetApi.getAgentActivityResult();
     if (res.ok) {
       setAgentActivity(res.data);
       setAgentError(null);
-    } else {
-      setAgentError(res.error);
     }
   }, []);
 

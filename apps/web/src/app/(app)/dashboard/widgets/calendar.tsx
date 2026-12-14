@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
@@ -21,6 +21,12 @@ function CalendarWidget(_props: WidgetProps) {
   const [calLoading, setCalLoading] = useState(true);
   const [calError, setCalError] = useState<string | null>(null);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+
+  // The month fills the card, so what a pressed day holds is brought into view.
+  const dayList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selectedDay) dayList.current?.scrollIntoView({ block: 'nearest' });
+  }, [selectedDay]);
 
   const grid = buildMonthGrid(month);
   const gridFrom = grid[0];
@@ -100,9 +106,9 @@ function CalendarWidget(_props: WidgetProps) {
               aria-label={formatCalendarDayAriaLabel(date, total)}
               aria-pressed={isSelected}
               aria-current={isToday ? 'date' : undefined}
-              className={`relative flex h-10 flex-col items-center justify-center max-md:h-11 pointer-coarse:h-11 rounded-[var(--radius-md)] border ${isToday ? 'border-[var(--primary-container)]' : 'border-transparent'} ${isSelected ? 'bg-[var(--bg-active)] underline decoration-2 underline-offset-4' : 'hover:bg-[var(--bg-hover)]'}`}
+              className={`relative flex h-10 flex-col items-center justify-center max-md:h-11 pointer-coarse:h-11 rounded-[var(--radius-md)] border ${isToday ? 'border-[var(--primary-container)]' : 'border-transparent'} ${isSelected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'}`}
             >
-              <span className={`deft-num text-[12px] ${isToday ? 'font-bold text-[var(--primary)]' : inMonth ? 'font-medium text-[var(--on-surface)]' : 'font-medium text-[var(--outline)]'}`}>
+              <span className={`deft-num text-[12px] ${isSelected ? 'underline decoration-2 underline-offset-4 ' : ''}${isToday ? 'font-bold text-[var(--primary)]' : inMonth ? 'font-medium text-[var(--on-surface)]' : 'font-medium text-[var(--outline)]'}`}>
                 {date.getDate()}
               </span>
               {total > 0 && (
@@ -118,7 +124,7 @@ function CalendarWidget(_props: WidgetProps) {
       </div>
 
       {selectedDay && selectedBucket && (selectedBucket.tasks.length + selectedBucket.events.length + selectedBucket.notes.length) > 0 && (
-        <div className="mt-2.5 border-t border-[var(--ghost-border)] pt-2.5">
+        <div ref={dayList} className="mt-2.5 border-t border-[var(--ghost-border)] pt-2.5">
           <div className="deft-label mb-0.5">
             {formatCalendarDayHeading(selectedDay)}
           </div>

@@ -51,19 +51,19 @@ export type WidgetShellProps = {
   children: ReactNode;
   editMode?: boolean;
   onRemove?: () => void;
-  /** In a single column the card is as tall as what is in it, up to a height it then scrolls inside. */
-  fit?: boolean;
+  /** In a single column the card is as tall as what is in it, up to this height, which it then scrolls inside. */
+  maxHeight?: number;
 };
 
 export function WidgetShell({
-  title, count, href, children, editMode = false, onRemove, fit = false,
+  title, count, href, children, editMode = false, onRemove, maxHeight,
 }: WidgetShellProps) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   return (
     <div
-      className={`widget-shell deft-soft-card flex min-h-0 w-full flex-col overflow-hidden px-[18px] pb-4 pt-4 ${fit ? 'max-h-[480px]' : 'h-full'}`}
+      className={`widget-shell deft-soft-card flex min-h-0 w-full flex-col overflow-hidden px-[18px] pb-4 pt-4 ${maxHeight ? '' : 'h-full'}`}
       data-edit={editMode || undefined}
-      style={editMode ? { borderStyle: 'dashed', borderColor: 'var(--outline-variant)' } : undefined}
+      style={editMode ? { borderStyle: 'dashed', borderColor: 'var(--outline-variant)' } : maxHeight ? { maxHeight } : undefined}
     >
       <header
         className={`mb-3.5 flex items-center gap-2${editMode ? ' widget-drag-handle cursor-grab select-none' : ''}`}
@@ -82,6 +82,7 @@ export function WidgetShell({
               onClick={onRemove}
               onMouseDown={e => e.stopPropagation()}
               aria-label={`Remove ${title} widget`}
+              data-remove-widget
               title="Remove widget"
               className="deft-icon-button dash-touch-target -my-3 hover:text-[var(--danger)]"
             >

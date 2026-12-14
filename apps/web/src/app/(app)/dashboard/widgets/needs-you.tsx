@@ -25,9 +25,11 @@ function useNeedsYou() {
   // An approval older than the recent list, or one the three rows left out, still gets a row.
   const unlisted = waiting > 0 && listed === 0;
   const more = listed > 0 ? Math.max(0, waiting - listed) : 0;
+  // The queue holds 50, so a full one is at least that many.
+  const plus = count >= 50 ? '+' : '';
   return {
     core: data, coreFailed: Boolean(coreError) || !core, items, decisions, tasks: data?.overdue ?? [], unlisted, more,
-    waiting, failed, denied, loading: isLoading, retry,
+    waiting, plus, failed, denied, loading: isLoading, retry,
     any: items.length > 0 || unlisted || failed,
   };
 }
@@ -40,15 +42,15 @@ function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
         <Link href="/inbox?tab=approvals" className={`${HOME_ROW} ${HOME_ROW_LINK}`}>
           <Inbox size={15} aria-hidden="true" className="shrink-0 text-[var(--outline)]" />
           <span className="min-w-0 flex-1">
-            {needs.waiting === 1 ? 'An approval is waiting in Notifications.' : 'Approvals are waiting in Notifications.'}
+            {needs.waiting === 1 ? 'An approval is waiting in Notifications.' : `${needs.waiting}${needs.plus} approvals are waiting in Notifications.`}
           </span>
           <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Review</span>
         </Link>
       )}
       {needs.more > 0 && (
-        <Link href="/inbox?tab=approvals" aria-label={`${needs.more} more approvals`}
+        <Link href="/inbox?tab=approvals" aria-label={`${needs.more}${needs.plus} more approvals`}
           className="block text-[13px] font-medium leading-4 text-[var(--on-surface-variant)] no-underline hover:text-[var(--on-surface)] max-md:flex max-md:min-h-11 max-md:items-center pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center">
-          {needs.more} more
+          {`${needs.more}${needs.plus} more`}
         </Link>
       )}
       {needs.failed && (
@@ -82,15 +84,28 @@ function Decisions({ items, titled = true }: { items: DashboardAttention[]; titl
   );
 }
 
+/** Could not load, or may not: said the same way in both cards. */
+function Trouble({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
+  return (
+    <>
+      {needs.coreFailed && <p role="alert" className={HOME_NOTE}>Couldn’t load what needs you.</p>}
+      {needs.denied && <p className={HOME_NOTE}>You don’t have access to approvals.</p>}
+    </>
+  );
+}
+
+const LOADING = <p role="status" className={HOME_NOTE}>Loading…</p>;
+
 function NeedsYouWidget(_props: WidgetProps) {
   const needs = useNeedsYou();
   const keptFocus = useKeptFocus();
+  // "Nothing" is only said when it is known.
+  const unknown = needs.coreFailed || needs.denied;
   return (
     <div {...keptFocus}>
-      {needs.coreFailed && <p role="alert" className={HOME_NOTE}>Couldn’t load what needs you.</p>}
-      {needs.denied && <p className={HOME_NOTE}>You don’t have access to approvals.</p>}
-      {needs.any ? <Rows needs={needs} /> : !needs.coreFailed && (needs.loading
-        ? <p role="status" className={HOME_NOTE}>Loading…</p>
+      <Trouble needs={needs} />
+      {needs.any ? <Rows needs={needs} /> : !unknown && (needs.loading
+        ? LOADING
         : <p className={HOME_NOTE}>Nothing needs you right now.</p>)}
       <Decisions items={needs.decisions} />
     </div>
@@ -100,17 +115,20 @@ function NeedsYouWidget(_props: WidgetProps) {
 /**
  * The same rows above the grid, for a saved layout that has no Needs you widget:
  * nobody loses what needs them because their Home was arranged before it existed.
- * Not there at all while there is nothing to show.
+ * Not there at all once it is known that there is nothing to show.
  */
 export function NeedsYouCard() {
   const needs = useNeedsYou();
   const keptFocus = useKeptFocus();
-  if (!needs.any && needs.decisions.length === 0) return null;
+  const state = needs.coreFailed || needs.denied || needs.loading;
+  const titled = needs.any || state;
+  if (!titled && needs.decisions.length === 0) return null;
   return (
     <section {...keptFocus} aria-labelledby="home-needs-you" className="deft-soft-card mb-3 px-[18px] pb-4 pt-4">
-      <h2 id="home-needs-you" className="deft-section-title m-0 mb-3.5 text-[var(--on-surface)]">{needs.any ? 'Needs you' : 'Recent decisions'}</h2>
-      {needs.any && <Rows needs={needs} />}
-      <Decisions items={needs.decisions} titled={needs.any} />
+      <h2 id="home-needs-you" className="deft-section-title m-0 mb-3.5 text-[var(--on-surface)]">{titled ? 'Needs you' : 'Recent decisions'}</h2>
+      <Trouble needs={needs} />
+      {needs.any ? <Rows needs={needs} /> : needs.loading && !needs.coreFailed && !needs.denied && LOADING}
+      <Decisions items={needs.decisions} titled={titled} />
     </section>
   );
 }

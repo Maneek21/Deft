@@ -19,6 +19,7 @@ import * as approvalAction from '@/lib/approval-action';
 import * as headerSlot from '@/app/(app)/dashboard/lib/header-slot';
 import * as keptFocus from '@/app/(app)/dashboard/lib/use-kept-focus';
 import * as helpers from '@/app/(app)/dashboard/lib/dashboard-helpers';
+import { ownNarrowHeight } from '@/app/(app)/dashboard/grid/responsive-layout';
 import { AttentionChips } from '@/app/(app)/dashboard/attention-chips';
 import { WidgetShell } from '@/app/(app)/dashboard/grid/widget-shell';
 import { buildDefaultLayout } from '@/app/(app)/dashboard/grid/default-layout';
@@ -72,7 +73,7 @@ const marker = (name: string) => {
   return Stub;
 };
 
-function home({ role = 'member', data = core(), queue = approvals(), placements = [] as { widgetId: string }[], badge = 0 } = {}) {
+function home({ role = 'member', data = core(), queue = approvals(), placements = [] as { widgetId: string }[], badge = 0, badgeKnown = true } = {}) {
   const state = {
     loading: false, core: data, coreError: null, refreshCore: async () => {}, setStandup: () => {}, setStandupHandler: () => {},
     widgetContext: { user: { id: 'u1', name: 'Ines Okafor', role }, api: {} },
@@ -94,7 +95,7 @@ function home({ role = 'member', data = core(), queue = approvals(), placements 
     './lib/registry': { getWidget: () => undefined },
     './lib/dashboard-helpers': helpers,
     '@/hooks/use-pending-approvals': { usePendingApprovals: () => queue },
-    '@/hooks/use-inbox-count': { useInboxCount: () => ({ count: badge }) },
+    '@/hooks/use-inbox-count': { useInboxCount: () => ({ count: badge, known: badgeKnown }) },
     './widgets': { registerBuiltInWidgets: () => {} },
     './widgets/needs-you': { NeedsYouCard: marker('needs-you-card') },
     './starter-cards': { StarterCards: marker('starter'), DEFTY_OPEN_ERROR: 'Could not open a chat with Defty. Try again.' },
@@ -280,7 +281,7 @@ test('when approvals cannot load it says so, with a way to try again, and never 
 test('with nothing waiting the widget says so and the card above a saved layout is not there', () => {
   assert.match(widgetHtml(core()), /Nothing needs you right now\./);
   assert.equal(cardHtml(core()), '');
-  assert.equal(cardHtml(core(), approvals({ isLoading: true })), '');
+  assert.match(cardHtml(core(), approvals({ isLoading: true })), />Needs you<\/h2>[^]*Loading…/);
   assert.match(widgetHtml(null, approvals(), 'down'), /Couldn’t load what needs you\./);
 });
 
@@ -358,9 +359,10 @@ test('the in-review nudge takes the review colour, not the highlight', () => {
 
 // ───── people and agents on the cards ─────
 
-function widget(file: string, name: string, data: unknown) {
+function widget(file: string, name: string, data: unknown, queue = approvals()) {
   return load(`app/(app)/dashboard/widgets/${file}.tsx`, {
     'react-dom': reactDom,
+    '@/hooks/use-pending-approvals': { usePendingApprovals: () => queue },
     '../lib/header-slot': headerSlot,
     '../lib/data-provider': { useDashboardData: () => data },
     '../lib/shared': shared,
@@ -478,35 +480,49 @@ test('with unread notifications the page does not call the day clear', () => {
   assert.match(lede, /href="\/inbox"/);
 });
 
-test('being refused approvals is not a failed load: nothing old stays, and it is not asked again and again', async () => {
+test('being refused approvals is not a failed load: nothing old stays, and it is not asked again on the clock', async () => {
   let fetcher!: () => Promise<unknown>;
-  let options!: { shouldRetryOnError: (error: unknown) => boolean };
+  let options!: { refreshInterval: (latest: unknown) => number };
   let reply: { ok: boolean; status: number; json: () => Promise<unknown> } = { ok: false, status: 403, json: async () => ({}) };
-  let swr: { data?: unknown[]; error?: unknown; isLoading: boolean; mutate: () => void } = { isLoading: false, mutate: () => {} };
+  let swr: { data?: unknown[] | null; error?: unknown; isLoading: boolean; mutate: () => void } = { isLoading: false, mutate: () => {} };
   const hook = load('hooks/use-pending-approvals.ts', {
     swr: { __esModule: true, default: (_key: string, given: () => Promise<unknown>, chosen: typeof options) => { fetcher = given; options = chosen; return swr; } },
     '@/lib/api': { api: { get: async () => reply } },
   });
   hook.usePendingApprovals();
-  const refusal = await fetcher().then(() => assert.fail('a refusal is an error'), (error: unknown) => error);
-  assert.equal(options.shouldRetryOnError(refusal), false);
-  assert.equal(options.shouldRetryOnError({ status: 502 }), true);
+  // The answer replaces what was cached, so a later failed poll cannot bring old requests back.
+  assert.equal(await fetcher(), null);
+  assert.equal(options.refreshInterval(null), 0);
+  assert.equal(options.refreshInterval([]), 15_000);
 
-  swr = { data: [{ id: 'old' }], error: refusal, isLoading: false, mutate: () => {} };
+  swr = { data: null, isLoading: false, mutate: () => {} };
   const refused = hook.usePendingApprovals();
   assert.deepEqual(plain([refused.count, refused.denied, refused.failed, refused.ids]), [0, true, false, []]);
+  swr = { data: null, error: new Error('down'), isLoading: false, mutate: () => {} };
+  assert.equal(hook.usePendingApprovals().denied, true);
 
-  // An answer of neither shape is a failure, not an empty queue.
-  reply = { ok: true, status: 200, json: async () => ({ rows: 3 }) };
-  await assert.rejects(fetcher());
-  swr = { data: [{ id: 'a' }], isLoading: false, mutate: () => {} };
+  // An answer of neither shape is a failure, and so is a request without an id.
+  for (const body of [{ rows: 3 }, { actions: [null] }, { actions: [{ id: '' }] }, [{ id: 7 }]]) {
+    reply = { ok: true, status: 200, json: async () => body };
+    await assert.rejects(fetcher(), JSON.stringify(body));
+  }
+});
+
+test('a failed poll keeps the requests last confirmed, so a decided one does not come back', () => {
+  let swr: { data?: unknown[]; error?: unknown; isLoading: boolean; mutate: () => void } = { data: [{ id: 'a' }], isLoading: false, mutate: () => {} };
+  const hook = load('hooks/use-pending-approvals.ts', { swr: { __esModule: true, default: () => swr }, '@/lib/api': { api: {} } });
+  swr = { data: [{ id: 'a' }], error: new Error('down'), isLoading: false, mutate: () => {} };
   assert.deepEqual(plain(hook.usePendingApprovals().ids), ['a']);
+  swr = { isLoading: true, mutate: () => {} };
+  assert.equal(hook.usePendingApprovals().ids, null);
+  swr = { error: new Error('down'), isLoading: false, mutate: () => {} };
+  assert.equal(hook.usePendingApprovals().ids, null);
 });
 
 test('someone who may not see approvals is told so, without the old rows', () => {
   const markup = widgetHtml(core({ attention: [approvalItem('forge')] }), approvals({ denied: true, ids: [] }));
   assert.match(markup, /You don’t have access to approvals\./);
-  assert.doesNotMatch(markup, /needs approval|>Retry</);
+  assert.doesNotMatch(markup, /needs approval|>Retry<|Nothing needs you/);
 });
 
 test('a request decided somewhere else leaves the card and the sentence at the next answer', () => {
@@ -625,4 +641,89 @@ test('showing a layout saves nothing: only arranging it does', () => {
   // The grid reports its layout as it mounts and as the window changes. A 169 layout nobody touched stays as saved.
   const source = readFileSync(new URL('../app/(app)/dashboard/grid/dashboard-grid.tsx', import.meta.url), 'utf8');
   assert.match(source, /const handleChange = [^]{0,200}?if \(!onLayoutChange \|\| !editMode\) return;/);
+});
+
+test('refused is said in both cards, and nothing is called empty or clear beside it', () => {
+  const refused = approvals({ denied: true, ids: [] });
+  for (const markup of [widgetHtml(core(), refused), cardHtml(core(), refused)]) {
+    assert.match(markup, /You don’t have access to approvals\./);
+    assert.doesNotMatch(markup, /Nothing needs you|Loading…/);
+  }
+  assert.match(cardHtml(core(), refused), />Needs you<\/h2>/);
+  assert.doesNotMatch(sentence({ queue: refused }).words, /clear slate/i);
+});
+
+test('a card that could not load what needs you says so above a saved layout too', () => {
+  assert.match(cardHtml(null, approvals(), 'down'), /Couldn’t load what needs you\./);
+});
+
+test('the day is called clear only when every count is known and no agent action failed', () => {
+  assert.doesNotMatch(sentence({ badgeKnown: false }).words, /clear slate/i);
+  assert.doesNotMatch(sentence({ queue: approvals({ isLoading: true }) }).words, /clear slate/i);
+  const failed = { kind: 'agent_error', severity: 'warning', title: 'Scout action failed', href: '/inbox', action_id: 'x', at: null };
+  assert.doesNotMatch(sentence({ data: core({ attention: [failed] }) }).words, /clear slate/i);
+});
+
+test('an unread count that did not load is not a count of none', async () => {
+  let fetcher!: () => Promise<unknown>;
+  let reply: { ok: boolean; json: () => Promise<unknown> } = { ok: false, json: async () => ({}) };
+  let swr: { data?: unknown; error?: unknown } = {};
+  const hook = load('hooks/use-inbox-count.ts', {
+    swr: { __esModule: true, default: (_key: string, given: () => Promise<unknown>) => { fetcher = given; return swr; } },
+    '@/lib/api': { api: { get: async () => reply } },
+  });
+  assert.deepEqual(plain(hook.useInboxCount()), { count: 0, hasUnread: false, known: false });
+  assert.equal(await fetcher(), null);
+  reply = { ok: true, json: async () => ({}) };
+  assert.equal(await fetcher(), null);
+  reply = { ok: true, json: async () => ({ counts: { needs_you: { unseen: 0 } } }) };
+  assert.equal(await fetcher(), 0);
+  swr = { data: null };
+  assert.equal(hook.useInboxCount().known, false);
+  swr = { data: 0, error: new Error('down') };
+  assert.equal(hook.useInboxCount().known, false);
+  swr = { data: 0 };
+  assert.equal(hook.useInboxCount().known, true);
+});
+
+test('the rest of the waiting approvals are counted when other rows are full, and at the queue’s limit', () => {
+  const tasks = [task('a'), task('b'), task('c')];
+  const attention = tasks.map((t) => ({ ...overdueItem, task_id: t.id }));
+  const full = core({ overdue: tasks, attention });
+  assert.match(widgetHtml(full, approvals({ count: 30 })), /30 approvals are waiting in Notifications\./);
+  assert.match(widgetHtml(full, approvals({ count: 50 })), /50\+ approvals are waiting in Notifications\./);
+  const listed = core({ attention: [approvalItem('a'), approvalItem('b'), approvalItem('c')] });
+  assert.match(widgetHtml(listed, approvals({ count: 50 })), />47\+ more<\/a>/);
+  assert.match(sentence({ queue: approvals({ count: 50 }) }).words, /50\+ things need you\./);
+});
+
+test('someone refused the queue is offered no Review on the Agent card', () => {
+  const data = {
+    agentActivity: [{ id: 'p', action: 'post_message', params: {}, approval_status: 'pending', viewer_can_review: true, executed_at: null, created_at: '2026-12-14T08:00:00Z', error: null, agent_employee_id: null }],
+    agentLoading: false, agentError: null, agentEmployees: [], refreshAgentActivity: async () => {},
+  };
+  const agent = widget('agent', 'agentDefinition', data, approvals({ denied: true, ids: [] }));
+  assert.doesNotMatch(html(React.createElement(agent, {})), /Review in Notifications/);
+});
+
+test('a long name breaks inside the Agent card', () => {
+  const agent = widget('agent', 'agentDefinition', {
+    agentActivity: [{ id: '1', proposer: 'employee', action: 'create_task', params: {}, approval_status: 'approved', executed_at: null, created_at: '2026-12-14T09:00:00Z', error: null, agent_employee_id: 'e1' }],
+    agentLoading: false, agentError: null, agentEmployees: [{ id: 'e1', name: 'A'.repeat(90) }],
+  });
+  assert.match(html(React.createElement(agent, {})), /<p class="[^"]*\[overflow-wrap:anywhere\][^"]*">A{90}/);
+});
+
+test('a row that opens something is a full touch target on every touch screen', () => {
+  assert.match(shared.HOME_ROW_LINK, /(^| )pointer-coarse:min-h-\[44px\]( |$)/);
+});
+
+test('a one-column card has a height of its own only where the person gave it one', () => {
+  const source = { i: 'my-work', x: 0, y: 0, w: 8, h: 5, minH: 3 };
+  const entry = (h: number) => [{ i: 'my-work', x: 0, y: 0, w: 2, h }];
+  assert.equal(ownNarrowHeight(source, undefined), undefined);
+  assert.equal(ownNarrowHeight(source, []), undefined);
+  assert.equal(ownNarrowHeight(source, entry(5)), undefined);
+  assert.equal(ownNarrowHeight(source, entry(3)), 3);
+  assert.equal(ownNarrowHeight(source, entry(1)), 3, 'no less than the card’s smallest');
 });

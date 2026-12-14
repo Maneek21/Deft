@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Link as LinkIcon, Plus, X as XIcon, ExternalLink } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { linkTileLetter } from '../lib/dashboard-helpers';
+import { useKeptFocus } from '../lib/use-kept-focus';
 
 type LinkItem = { label: string; url: string };
 type LinksConfig = { items: LinkItem[] };
@@ -17,6 +18,8 @@ function LinksWidget({ config, onConfigChange }: WidgetProps<LinksConfig>) {
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState('');
   const [url, setUrl] = useState('');
+  // Removing the last link takes its button with it: the keyboard goes to the card's title.
+  const keptFocus = useKeptFocus();
 
   const add = () => {
     if (!label.trim() || !url.trim()) return;
@@ -30,7 +33,7 @@ function LinksWidget({ config, onConfigChange }: WidgetProps<LinksConfig>) {
   };
 
   return (
-    <div className="flex flex-col gap-1">
+    <div {...keptFocus} className="flex flex-col gap-1">
       {items.length === 0 && !adding && (
         <div className="px-1 py-5 text-center text-[13px] leading-[18px] text-[var(--on-surface-variant)]">
           No links yet.<br/>Add URLs you open often.

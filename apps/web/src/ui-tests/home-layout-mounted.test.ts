@@ -86,8 +86,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown> } = {}) {
-  const touch = width < 768;
+async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown>, touch = width < 768, ready = 'No recent actions.' } = {}) {
   const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -101,12 +100,13 @@ async function open(t: any, width: number, height: number, { saved = '', down = 
   // While this is set the approvals queue answers with an error.
   await page.evaluate((value: boolean) => { (window as any).__deftDown = value; }, down);
   if (saved) await page.evaluate(([key, value]: string[]) => localStorage.setItem(key!, value!), [LAYOUT_KEY, saved]);
-  await page.evaluate(`window.__deftApiOverride = (() => { const home = ${JSON.stringify({ ...HOME, ...answers })}; const rest = ${SERVER};
+  // A test changes what the server answers through window.__deftHome.
+  await page.evaluate(`window.__deftApiOverride = (() => { const home = window.__deftHome = ${JSON.stringify({ ...HOME, ...answers })}; const rest = ${SERVER};
     return (method, bare, full) => window.__deftDown && bare === '/api/agent/actions/pending' ? { status: 502, body: {} }
       : method === 'GET' && bare in home ? { body: home[bare] } : rest(method, bare, full); })()`);
   await page.addScriptTag({ content: js });
   await page.locator('.widget-shell button[aria-pressed]').first().waitFor();
-  await page.getByText('No recent actions.').waitFor();
+  await page.getByText(ready).first().waitFor();
   return { page, errors };
 }
 const box = async (locator: any) => { const b = await locator.boundingBox(); assert.ok(b, 'it is on screen'); return b as { x: number; y: number; width: number; height: number }; };
@@ -198,4 +198,159 @@ test('“Ask Defty” says when it cannot open the chat', async (t) => {
   const { page } = await open(t, 1440, 900);
   await page.getByRole('button', { name: 'Ask Defty' }).click();
   await page.getByRole('alert').filter({ hasText: 'Could not open a chat with Defty.' }).waitFor();
+});
+
+/** A saved layout with the cards named, each four columns wide and as high as said, in the order given. */
+const layoutOf = (cards: [string, number, Record<string, unknown>?][]) => JSON.stringify({
+  version: 2,
+  placements: cards.map(([id, h, config], i) => ({ ...place(id, (i % 3) * 4, Math.floor(i / 3) * 6, 4, h), ...(config ? { config } : {}) })),
+});
+const saved = (page: any) => page.evaluate((key: string) => localStorage.getItem(key), LAYOUT_KEY) as Promise<string>;
+const activeText = (page: any) => page.evaluate(() => document.activeElement?.textContent ?? '') as Promise<string>;
+
+test('a running timer and a note just typed survive Customize, Done and a turned phone', async (t) => {
+  const { page, errors } = await open(t, 390, 844, { saved: layoutOf([['focus', 4], ['quick-note', 4], ['calendar', 6], ['agent', 4]]) });
+  await page.getByRole('button', { name: 'Start focus timer' }).click();
+  const note = page.getByRole('textbox', { name: 'Quick note' });
+  await note.fill('last words');
+  await page.getByRole('button', { name: 'Customize dashboard' }).click();
+  await page.getByRole('button', { name: 'Done customizing' }).click();
+  for (const [width, height] of [[844, 390], [1280, 800], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(200);
+    assert.equal(await page.getByRole('button', { name: 'Pause focus timer' }).count(), 1, `the timer still runs at ${width}`);
+    assert.equal(await note.inputValue(), 'last words', `the note stays at ${width}`);
+  }
+  await page.waitForFunction(([key]: string[]) => localStorage.getItem(key!)?.includes('last words'), [LAYOUT_KEY]);
+  assert.deepEqual(errors, []);
+});
+
+test('in one column the cards stand in the person’s own order, one under the other', async (t) => {
+  const { page } = await open(t, 390, 844, { saved: SAVED_169 });
+  // Unread was moved above Today in the narrow layout; the others keep their places by it.
+  const boxes = [];
+  for (const title of ['Unread', 'Calendar', 'Today', 'Agent']) boxes.push(await box(card(page, title)));
+  for (let i = 1; i < boxes.length; i++) assert.ok(boxes[i]!.y >= boxes[i - 1]!.y + boxes[i - 1]!.height, `card ${i} stands under the one before it`);
+});
+
+test('Customize then Done with nothing moved saves nothing', async (t) => {
+  for (const width of [800, 1440]) {
+    const { page } = await open(t, width, 900, { saved: SAVED_169 });
+    await page.getByRole('button', { name: 'Customize dashboard' }).click();
+    await page.waitForTimeout(400);
+    await page.getByRole('button', { name: 'Done customizing' }).click();
+    await page.waitForTimeout(200);
+    assert.equal(await saved(page), SAVED_169, `at ${width}`);
+  }
+});
+
+test('a height given to a card in one column is its greatest height there', async (t) => {
+  const { page, errors } = await open(t, 800, 900, { saved: layoutOf([['my-work', 5], ['calendar', 6], ['agent', 4]]) });
+  near((await box(card(page, 'My work'))).height, 480, 'without one, a long list stops at 480');
+  await page.getByRole('button', { name: 'Customize dashboard' }).click();
+  const handle = page.locator('.react-grid-item').filter({ has: page.getByRole('heading', { name: 'My work' }) }).locator('.react-resizable-handle-se');
+  await handle.scrollIntoViewIfNeeded();
+  const grip = await box(handle);
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 - 72, { steps: 12 });
+  await page.mouse.up();
+  await page.getByRole('button', { name: 'Done customizing' }).click();
+  await page.waitForTimeout(200);
+  // One row less than it was: four rows is also the smallest this card goes.
+  near((await box(card(page, 'My work'))).height, 4 * 72 - 12, 'the height the person gave');
+  assert.ok(await hidden(page, 'My work') > 100, 'and it scrolls inside');
+  assert.equal(JSON.parse(await saved(page)).placements[0].h, 5, 'the two-column height stays');
+  assert.deepEqual(errors, []);
+});
+
+test('after Remove the keyboard goes to the next card’s own button', async (t) => {
+  const links = { items: [{ label: 'Docs', url: 'https://example.com' }] };
+  const { page } = await open(t, 1440, 900, { saved: layoutOf([['today', 4], ['links', 4, links], ['calendar', 6], ['agent', 4]]) });
+  await page.getByRole('button', { name: 'Customize dashboard' }).click();
+  const remove = page.getByRole('button', { name: 'Remove Today widget' });
+  await remove.focus();
+  await page.keyboard.press('Enter');
+  await remove.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Remove Links widget');
+});
+
+test('the last link and a dismissed starter card leave the keyboard somewhere', async (t) => {
+  const links = { items: [{ label: 'Docs', url: 'https://example.com' }] };
+  const { page } = await open(t, 1440, 900, {
+    saved: layoutOf([['links', 4, links], ['calendar', 6], ['agent', 4]]),
+    answers: { '/api/auth/onboarding': { completed: false }, '/api/members': [] },
+  });
+  const link = page.getByRole('button', { name: 'Remove Docs' });
+  await link.focus();
+  await page.keyboard.press('Enter');
+  await link.waitFor({ state: 'detached' });
+  assert.equal(await activeText(page), 'Links');
+
+  const dismissals = page.getByRole('button', { name: /^Dismiss / });
+  await dismissals.first().waitFor();
+  for (let left = await dismissals.count(); left > 0; left--) {
+    await dismissals.first().focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(100);
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'BODY', `with ${left - 1} cards left`);
+  }
+});
+
+test('the chosen day is underlined, and what it holds is brought into view', async (t) => {
+  const now = new Date();
+  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const due = { id: 'due-1', number: 7, title: 'Due on the chosen day', status: 'todo', priority: 'p2', due_date: day, project_prefix: 'DEF', project_color: null };
+  const { page } = await open(t, 1440, 900, { answers: { '/api/calendar': { tasks: [due], events: [], notes: [] } } });
+  const today = card(page, 'Calendar').locator('button[aria-current="date"]');
+  await today.click();
+  assert.equal(await today.locator('span').first().evaluate((el: Element) => getComputedStyle(el).textDecorationLine), 'underline');
+  const row = card(page, 'Calendar').getByRole('link', { name: /Due on the chosen day/ });
+  await row.waitFor();
+  const [shown, outer] = [await box(row), await box(body(page, 'Calendar'))];
+  assert.ok(shown.y + shown.height <= outer.y + outer.height + 1, 'the row is inside what the card shows');
+});
+
+const BUSY = {
+  '/api/dashboard': { ...HOME['/api/dashboard'], attention: [{ kind: 'overdue_task', severity: 'critical', title: 'Write the notes for week 1', href: '/tasks?task=DEF-1', task_id: 'task-1', at: null }] },
+  '/api/agent/actions/pending': [{ id: 'a' }],
+};
+
+for (const width of [360, 390]) test(`${width} px: no link in the sentence covers another`, async (t) => {
+  const { page } = await open(t, width, 780, { answers: BUSY });
+  const links = page.locator('p.lede a');
+  await links.nth(2).waitFor();
+  const boxes = [];
+  for (let i = 0; i < await links.count(); i++) boxes.push(await box(links.nth(i)));
+  for (const [i, a] of boxes.entries()) {
+    assert.ok(a.height >= 43.5, `a touch target: ${a.height}`);
+    for (const b of boxes.slice(i + 1)) {
+      const apart = a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+      assert.ok(apart, `${JSON.stringify(a)} covers ${JSON.stringify(b)}`);
+    }
+  }
+});
+
+test('on a touch screen as wide as a tablet a row is a full touch target', async (t) => {
+  const { page } = await open(t, 1024, 768, { touch: true, answers: BUSY });
+  const row = card(page, 'Needs you').getByRole('link', { name: /Write the notes for week 1/ });
+  assert.ok((await box(row)).height >= 43.5);
+});
+
+test('a request decided elsewhere stops being offered on the Agent card', async (t) => {
+  const request = { id: 'p1', action: 'post_message', params: {}, approval_status: 'pending', viewer_can_review: true, executed_at: null, created_at: '2026-12-14T08:00:00.000Z', error: null, agent_employee_id: null };
+  const { page, errors } = await open(t, 1440, 900, {
+    ready: 'Awaiting approval',
+    answers: { '/api/agent/actions/pending': [{ id: 'p1' }], '/api/dashboard/agent-activity': [request] },
+  });
+  await card(page, 'Agent').getByRole('link', { name: 'Review in Notifications' }).waitFor();
+  await page.evaluate((done: unknown) => {
+    const home = (window as any).__deftHome;
+    home['/api/agent/actions/pending'] = [];
+    home['/api/dashboard/agent-activity'] = [done];
+    window.dispatchEvent(new Event('focus'));
+  }, { ...request, approval_status: 'rejected' });
+  await card(page, 'Agent').getByRole('link', { name: 'Review in Notifications' }).waitFor({ state: 'detached' });
+  assert.equal(await card(page, 'Agent').getByText('Awaiting approval').count(), 0);
+  assert.deepEqual(errors, []);
 });

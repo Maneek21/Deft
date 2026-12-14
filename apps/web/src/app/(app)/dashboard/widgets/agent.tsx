@@ -1,8 +1,9 @@
 'use client';
-import { useContext, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
+import { usePendingApprovals } from '@/hooks/use-pending-approvals';
 import { useDashboardData } from '../lib/data-provider';
 import { HeaderSlot } from '../lib/header-slot';
 import { ActionReceipt } from '@/components/action-receipt';
@@ -13,10 +14,25 @@ import { getAgentActionProposerName } from '@/lib/agent-action-presentation';
 import { formatRelativeCompact } from '@/lib/time';
 
 function AgentWidget(_props: WidgetProps) {
-  const { agentActivity, agentLoading, agentError, agentEmployees } = useDashboardData();
+  const { agentActivity, agentLoading, agentError, agentEmployees, refreshAgentActivity } = useDashboardData();
   const [employeeFilter, setEmployeeFilter] = useState('all');
   // The filter stands small beside the card's title.
   const slot = useContext(HeaderSlot);
+
+  // The recent actions are read once. When the queue changes they are read again, and at once if they already show a
+  // request as waiting that the queue no longer holds.
+  const { ids, denied } = usePendingApprovals();
+  const queue = ids ? ids.join(' ') : null;
+  const seen = useRef<string | null>(null);
+  useEffect(() => {
+    if (queue === null || agentLoading) return;
+    const before = seen.current;
+    seen.current = queue;
+    const stale = () => agentActivity.some((a) => a.approval_status === 'pending' && a.viewer_can_review && !ids!.includes(a.id));
+    if (before === null ? stale() : before !== queue) void refreshAgentActivity();
+    // Only the queue changing is a reason to read again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queue, agentLoading]);
 
   if (agentLoading) {
     return <p className={HOME_NOTE}>Loading recent actions…</p>;
@@ -68,11 +84,11 @@ function AgentWidget(_props: WidgetProps) {
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="m-0 truncate text-[13px] leading-[18px]">{fmtAgentAction(a)}</p>
-                  <p className="m-0 text-[12px] leading-4 text-[var(--on-surface-variant)]">
+                  <p className="m-0 text-[12px] leading-4 text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
                     {who} · {a.approval_status === 'pending' ? 'Awaiting approval · ' : ''}
                     {formatRelativeCompact(a.executed_at || a.created_at)}
                   </p>
-                  {a.approval_status === 'pending' && a.viewer_can_review && (
+                  {a.approval_status === 'pending' && a.viewer_can_review && !denied && (
                     // The one-line summary does not show the full write, so
                     // the decision is made on the full card in the inbox,
                     // which lists the approvals this viewer can review.
