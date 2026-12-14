@@ -5,8 +5,8 @@
  * app starts dark, and the browser's own bar follows the device's mode.
  */
 export const DEFT_APP_NAME = 'Deft';
-export const DEFT_THEME_COLOR = '#1B1A18';
+export const DEFT_THEME_COLOR = '#0F0E0D';
 export const DEFT_THEME_COLOR_LIGHT = '#FBFAF7';
-export const DEFT_BACKGROUND_COLOR = '#1B1A18';
+export const DEFT_BACKGROUND_COLOR = DEFT_THEME_COLOR;
 /** Square app icons derived from the existing brand logo, without cropping. */
 export const DEFT_ICON_PATH = '/brand/deft-192.png';

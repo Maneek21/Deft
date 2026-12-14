@@ -44,15 +44,15 @@
    value of its own, except the colours people pick for their tags and projects. */
 :root {
   /* ── Surfaces ──────────────────────────────────────────────── */
-  --surface-lowest: #121110;            /* the window ground, the sidebar */
-  --surface-dim: #121110;
-  --surface: #1B1A18;                   /* the main panel */
-  --surface-container-low: #201F1C;     /* wells */
-  --surface-container: #252320;         /* cards, inputs, menus, dialogs */
-  --surface-container-high: #2C2A26;    /* neutral chips, tab track */
-  --surface-container-highest: #34312C; /* strong neutral */
-  --surface-variant: #34312C;
-  --raised-bg: #34312C;                 /* the chosen row of the side menu, the chosen tab: raised, with a hairline and --shadow-card */
+  --surface-lowest: #080807;            /* the window ground, the sidebar */
+  --surface-dim: #080807;
+  --surface: #0F0E0D;                   /* the main panel */
+  --surface-container-low: #151412;     /* wells */
+  --surface-container: #1A1916;         /* cards, inputs, menus, dialogs */
+  --surface-container-high: #211F1C;    /* neutral chips, tab track */
+  --surface-container-highest: #2A2723; /* strong neutral */
+  --surface-variant: #2A2723;
+  --raised-bg: #2A2723;                 /* the chosen row of the side menu, the chosen tab: raised, with a hairline and --shadow-card */
   --surface-bright: var(--outline-variant);
   --bg-hover: rgba(255,240,215,.05);    /* a hovered area: see-through, so it shows on the page, a well and a card */
 
@@ -63,15 +63,15 @@
   --outline: #A59F94;                   /* quiet text; --muted is the same */
 
   /* ── Lines ─────────────────────────────────────────────────── */
-  --ghost-border: #34312C;              /* decoration: card, chip and panel edges, dividers */
-  --outline-variant: #48443D;           /* decoration: button line */
-  --input-border: #857E72;              /* 3:1 on every surface: inputs, checkboxes, toggles */
+  --ghost-border: #2A2723;              /* decoration: card, chip and panel edges, dividers */
+  --outline-variant: #3E3A34;           /* decoration: button line */
+  --input-border: #7A7468;              /* 3:1 on every surface: inputs, checkboxes, toggles */
 
   /* ── Highlight: the one colour a person can change ─────────────
      Violet here and in `.light`; the others are in the [data-accent] blocks below. Only these five values change. */
   --hl-fill: #6F60DC;
   --hl-fill-hover: #6456C6;
-  --hl-soft: #26223D;
+  --hl-soft: #1F1B36;
   --hl-text: #C3BBFA;
   --hl-ring: #C3BBFA;
   /* Fill under white text. In dark the fill is close to the palest surface, so it also carries a line inside its edge. */
@@ -95,15 +95,15 @@
   /* ── Status ─────────────────────────────────────────────────
      Text and soft fill. These never follow the highlight. A status always shows its icon and its word too. */
   --status-neutral-fg: #B4AEA4;         /* backlog, to do, P2, P3 */
-  --status-neutral-bg: #2C2A26;
+  --status-neutral-bg: #211F1C;
   --status-progress-fg: #8FBCE6;        /* in progress */
-  --status-progress-bg: #1B2733;
+  --status-progress-bg: #14202B;
   --status-review-fg: #E2B567;          /* in review, waiting on you, P1 */
-  --status-review-bg: #33290F;
+  --status-review-bg: #2A210B;
   --status-done-fg: #7CC593;            /* done, running */
-  --status-done-bg: #1A2C1F;
+  --status-done-bg: #132318;
   --status-blocked-fg: #EE8A73;         /* blocked, overdue, error, P0 */
-  --status-blocked-bg: #3A1F18;
+  --status-blocked-bg: #311913;
   --danger-fill: #C2452E;               /* a destructive button, a count badge: white text sits on it */
 
   /* Older names for the same five. */
@@ -136,11 +136,11 @@
 
   /* ── Edits in documents ────────────────────────────────────── */
   --diff-ins-fg: #8FD7A6;
-  --diff-ins-bg: #18301F;
+  --diff-ins-bg: #122718;
   --diff-del-fg: #F2A08C;
-  --diff-del-bg: #3A1F18;
+  --diff-del-bg: #311913;
   --conflict-fg: var(--status-review-fg);
-  --agent-edit-bg: #3A352A;
+  --agent-edit-bg: #2E2A21;
   --agent-edit-bar: #B4AEA4;
   --agent-edit-label-fg: var(--on-surface);
   --agent-edit-label-bg: var(--agent-edit-bg);
@@ -159,7 +159,7 @@
   --code-pattern: #6CC0CB;
 
   /* ── People and agents ─────────────────────────────────────── */
-  --agent-square-bg: #3A352A;
+  --agent-square-bg: #322D24;
   --agent-square-fg: var(--on-surface);
   --defty-square-bg: #DCD5C8;
   --defty-square-fg: #1B1A18;
@@ -317,7 +317,7 @@
 :root[data-accent="moss"] {
   --hl-fill: #45785B;
   --hl-fill-hover: #3E6C52;
-  --hl-soft: #1F2C24;
+  --hl-soft: #17231C;
   --hl-text: #A3CCB2;
   --hl-ring: #A3CCB2;
 }
@@ -331,7 +331,7 @@
 :root[data-accent="blue"] {
   --hl-fill: #3F72BE;
   --hl-fill-hover: #3967AB;
-  --hl-soft: #1B2638;
+  --hl-soft: #141E2F;
   --hl-text: #A9C5F0;
   --hl-ring: #A9C5F0;
 }
@@ -345,7 +345,7 @@
 :root[data-accent="plum"] {
   --hl-fill: #A0527F;
   --hl-fill-hover: #904A72;
-  --hl-soft: #33202B;
+  --hl-soft: #2A1923;
   --hl-text: #E9B3D0;
   --hl-ring: #E9B3D0;
 }
@@ -359,7 +359,7 @@
 :root[data-accent="teal"] {
   --hl-fill: #2C7883;
   --hl-fill-hover: #286C76;
-  --hl-soft: #14292C;
+  --hl-soft: #0E2124;
   --hl-text: #93D0D8;
   --hl-ring: #93D0D8;
 }
@@ -373,7 +373,7 @@
 :root[data-accent="graphite"] {
   --hl-fill: #756F65;
   --hl-fill-hover: #69645B;
-  --hl-soft: #3A3630;
+  --hl-soft: #2F2C27;
   --hl-text: #DAD4C9;
   --hl-ring: #DAD4C9;
 }

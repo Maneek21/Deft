@@ -60,7 +60,7 @@ test('a light value that was forgotten fails: every colour and shadow in :root h
   // White on a fill is white in both modes.
   assert.deepEqual(own.filter((name) => light[name] === undefined), ['--on-primary-container']);
   // The raised selected row of the side menu and of tabs: never the highlight.
-  assert.deepEqual([light['--raised-bg'], dark['--raised-bg']], ['#FFFFFF', '#34312C']);
+  assert.deepEqual([light['--raised-bg'], dark['--raised-bg']], ['#FFFFFF', '#2A2723']);
 });
 
 test('status, edit, agent, avatar and destructive colours do not follow the highlight', () => {
