@@ -71,6 +71,7 @@ crossReferenceRoutes.get('/tasks/:taskId/references', async (c) => {
         // Author (guarded for guests via personVisibleSql)
         author_name: guardedPersonFieldSql(viewer, crossReferences.created_by, users.name),
         author_avatar: guardedPersonFieldSql(viewer, crossReferences.created_by, users.avatar_url),
+        author_kind: guardedPersonFieldSql(viewer, crossReferences.created_by, users.kind),
         // Space
         space_name: guardedSpaceNameSql(user.id, messages.space_id, user.org_id, spaces.name),
       })
@@ -149,6 +150,7 @@ crossReferenceRoutes.get('/tasks/:taskId/references', async (c) => {
           url: `/d/${r.source_id}`,
           author_name: r.author_name,
           author_avatar: r.author_avatar,
+          author_kind: r.author_kind,
         }];
       }
       if (r.source_type === 'decision') {
@@ -167,6 +169,7 @@ crossReferenceRoutes.get('/tasks/:taskId/references', async (c) => {
             : null,
           author_name: r.author_name,
           author_avatar: r.author_avatar,
+          author_kind: r.author_kind,
         }];
       }
       if (r.source_type !== 'message' || !r.message_content) return [];
@@ -181,6 +184,7 @@ crossReferenceRoutes.get('/tasks/:taskId/references', async (c) => {
         space_name: r.space_name,
         author_name: r.author_name,
         author_avatar: r.author_avatar,
+        author_kind: r.author_kind,
       }];
     });
 

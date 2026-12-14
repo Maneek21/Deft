@@ -83,7 +83,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
     <div className="flex flex-wrap items-center gap-1">
       {appliedTags.map((tag) => (
         <TaskLabelChip key={tag.id} name={`#${tag.name}`} color={tag.color || 'var(--outline)'}>
-          <button type="button" onClick={() => removeTag(tag)} className="-mr-1 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full hover:bg-[var(--surface-container-highest)] [@media(hover:none)]:h-8 [@media(hover:none)]:w-8" aria-label={`Remove ${tag.name}`}>
+          <button type="button" onClick={() => removeTag(tag)} className="-mr-1 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full hover:bg-[var(--surface-container-highest)] [@media(hover:none)]:-mr-2 [@media(hover:none)]:h-11 [@media(hover:none)]:w-11" aria-label={`Remove ${tag.name}`}>
             <X size={12} aria-hidden="true" />
           </button>
         </TaskLabelChip>

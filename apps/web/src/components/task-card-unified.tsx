@@ -13,7 +13,7 @@
  * Other variants strip the card back:
  *  - `list`      — compact row: title, status dot, priority, assignee, due date
  *  - `chat`      — inline pill: prefix-N + title + status chip (rendered as a Link)
- *  - `calendar`  — tight card in a date cell: prefix-N + title + assignee dot
+ *  - `calendar`  — tight card in a date cell: status, title, priority, assignee, and prefix-N where there is room
  *  - `dashboard` — title + due date + assignee (widget list row)
  *  - `notification` — row with title + due date + optional View button
  *
@@ -22,7 +22,7 @@
  * reads the fields each variant actually needs.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -31,6 +31,7 @@ import { statusLabel } from '@/lib/task-status-labels';
 import { api } from '@/lib/api';
 import { taskDue, type TaskDue } from '@/lib/task-due';
 import { Checkbox } from '@/components/controls/checkbox';
+import { FocusFirst } from '@/components/focus-first';
 import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
 import { RecordKey } from '@/components/record-key';
@@ -70,7 +71,7 @@ export type UnifiedTask = {
   assignee_id?: string | null;
   assignee_name?: string | null;
   assignee_avatar?: string | null;
-  /** From the members list: an agent is shown as a square. */
+  /** The account's kind from the server: an agent is shown as a square, also when it is paused or removed. */
   assignee_kind?: string | null;
   assignee_is_defty?: boolean;
   additional_assignees?: { user_id: string; user_name: string | null; user_avatar: string | null; user_kind?: string | null; user_is_defty?: boolean }[];
@@ -126,6 +127,8 @@ type ListProps = CommonProps & {
   selectionMode?: boolean;
   isChecked?: boolean;
   onToggleSelect?: (taskId: string) => void;
+  /** Fields of the task, inside its card under a hairline. */
+  children?: ReactNode;
 };
 
 type ChatProps = CommonProps & {
@@ -294,32 +297,8 @@ function BoardVariant({
         </div>
       )}
 
-      <div className="absolute right-2 top-2 z-[1]" onClick={(e) => e.stopPropagation()}>
-        <button
-          ref={menuRef}
-          type="button"
-          aria-label="Task actions"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
-          className={`flex h-7 w-7 items-center justify-center rounded-full border border-[var(--ghost-border)] bg-[var(--surface-container)] text-[var(--on-surface-variant)] shadow-[var(--shadow-card)] hover:text-[var(--on-surface)] focus-visible:opacity-100 ${menuOpen ? 'opacity-100' : 'pointer-events-none opacity-0 focus-visible:pointer-events-auto group-hover:pointer-events-auto group-hover:opacity-100'}`}
-        >
-          <MoreHorizontal size={15} aria-hidden="true" />
-        </button>
-        <AppMenu
-          open={menuOpen}
-          onClose={() => setMenuOpen(false)}
-          anchorRef={menuRef}
-          width={180}
-          ariaLabel="Task actions"
-          items={[
-            { label: 'Duplicate', icon: <Copy size={14} />, onSelect: () => onDuplicate?.(task.id) },
-            { label: 'Copy link', icon: <Link2 size={14} />, onSelect: copyLink },
-            { label: 'Delete', icon: <Trash2 size={14} />, danger: true, onSelect: () => onDelete?.(task.id) },
-          ]}
-        />
-      </div>
-
-      {/* Top row: key on the left; estimate and priority on the right. */}
+      {/* Top row: key and actions on the left; estimate and priority on the right. The actions have a place of their own,
+          so they cover nothing when they show. On a touch screen they always show, 44px to press. */}
       <div className="flex min-h-[18px] items-center gap-1.5">
         {selectionMode && (
           <span className="-my-2 -ml-1 flex" onClick={(e) => e.stopPropagation()}>
@@ -327,6 +306,31 @@ function BoardVariant({
           </span>
         )}
         {!hidePrefixIds && <RecordKey value={recordKey} />}
+        <span className="flex" onClick={(e) => e.stopPropagation()}>
+          <button
+            ref={menuRef}
+            type="button"
+            aria-label="Task actions"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((open) => !open)}
+            className={`-my-1.5 flex h-7 w-7 items-center justify-center rounded-full text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] hover:text-[var(--on-surface)] focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:-mx-2 [@media(hover:none)]:-mb-2 [@media(hover:none)]:-mt-3 [@media(hover:none)]:h-11 [@media(hover:none)]:w-11 [@media(hover:none)]:opacity-100 ${menuOpen ? 'opacity-100' : 'opacity-0'}`}
+          >
+            <MoreHorizontal size={15} aria-hidden="true" />
+          </button>
+          <AppMenu
+            open={menuOpen}
+            onClose={() => setMenuOpen(false)}
+            anchorRef={menuRef}
+            width={180}
+            ariaLabel="Task actions"
+            items={[
+              { label: 'Duplicate', icon: <Copy size={14} />, onSelect: () => onDuplicate?.(task.id) },
+              { label: 'Copy link', icon: <Link2 size={14} />, onSelect: copyLink },
+              { label: 'Delete', icon: <Trash2 size={14} />, danger: true, onSelect: () => onDelete?.(task.id) },
+            ]}
+          />
+        </span>
         <span className="ml-auto flex flex-shrink-0 items-center gap-1.5">
           {task.estimation && (
             <span className="text-[11px] font-medium leading-4 text-[var(--outline)]" title={`Estimate: ${task.estimation.toUpperCase()}`}>
@@ -342,8 +346,10 @@ function BoardVariant({
         type="button"
         className="m-0 block w-full rounded-[var(--radius-sm)] text-left text-[14px] font-semibold leading-5 text-[var(--on-surface)] [overflow-wrap:anywhere]"
         aria-pressed={selectionMode ? Boolean(isChecked) : undefined}
+        // While selecting, the box above is the control: the title does the same for the pointer, and never says "Open".
+        tabIndex={selectionMode ? -1 : undefined}
         onClick={(e) => { e.stopPropagation(); handleCardClick(); }}
-        aria-label={`Open ${recordKey}: ${task.title}`}
+        aria-label={`${selectionMode ? 'Select' : 'Open'} ${recordKey}: ${task.title}`}
       >
         {task.title}
       </button>
@@ -413,6 +419,7 @@ function ListVariant({
   selectionMode,
   isChecked,
   onToggleSelect,
+  children,
 }: ListProps) {
   const due = taskDue(task.due_date, task.status);
   const chosen = (selectionMode && isChecked) || isSelected;
@@ -428,38 +435,40 @@ function ListVariant({
 
   return (
     <div
-      onClick={handleClick}
-      className="flex cursor-pointer items-start gap-2 rounded-[var(--radius-xl)] border px-3.5 py-3"
+      className="rounded-[var(--radius-xl)] border"
       style={{ ...(chosen ? CHOSEN_CARD : OPEN_CARD), boxShadow: 'var(--shadow-card)' }}
     >
-      {selectionMode && (
-        <span className="-m-2 flex flex-shrink-0" onClick={(e) => e.stopPropagation()}>
-          <Checkbox checked={Boolean(isChecked)} onChange={() => onToggleSelect?.(task.id)} ariaLabel={`Select ${recordKey}`} />
-        </span>
-      )}
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex items-center justify-between gap-2">
-          {!hidePrefixIds ? <RecordKey value={recordKey} /> : <span />}
-          <PriorityTag priority={task.priority} />
-        </div>
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); handleClick(); }}
-          className="m-0 block w-full rounded-[var(--radius-sm)] text-left text-[14px] font-semibold leading-5 text-[var(--on-surface)] [overflow-wrap:anywhere]"
-        >
-          {task.title}
-        </button>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-4 text-[var(--outline)]">
-          <StatusMark status={task.status} size={13} label />
-          {due && <DueText due={due} />}
-          {task.assignee_name && (
-            <span className="ml-auto flex min-w-0 items-center gap-1.5">
-              <span className="truncate">{task.assignee_name}</span>
-              <TaskPeople task={task} />
-            </span>
-          )}
+      <div onClick={handleClick} className="flex cursor-pointer items-start gap-2 px-3.5 py-3">
+        {selectionMode && (
+          <span className="-m-2 flex flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+            <Checkbox checked={Boolean(isChecked)} onChange={() => onToggleSelect?.(task.id)} ariaLabel={`Select ${recordKey}`} />
+          </span>
+        )}
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            {!hidePrefixIds ? <RecordKey value={recordKey} /> : <span />}
+            <PriorityTag priority={task.priority} />
+          </div>
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); handleClick(); }}
+            className="m-0 block w-full rounded-[var(--radius-sm)] text-left text-[14px] font-semibold leading-5 text-[var(--on-surface)] [overflow-wrap:anywhere]"
+          >
+            {task.title}
+          </button>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-4 text-[var(--outline)]">
+            <StatusMark status={task.status} size={13} label />
+            {due && <DueText due={due} />}
+            {task.assignee_name && (
+              <span className="ml-auto flex min-w-0 items-center gap-1.5">
+                <span className="truncate" title={task.assignee_name}>{task.assignee_name}</span>
+                <TaskPeople task={task} named />
+              </span>
+            )}
+          </div>
         </div>
       </div>
+      {children && <div className="mx-3.5 border-t border-[var(--ghost-border)] pb-3.5 pt-3">{children}</div>}
     </div>
   );
 }
@@ -514,21 +523,31 @@ function ChatVariant({ task, projectPrefix, onClick, hidePrefixIds, asLink = tru
 // ── Calendar variant — compact card in a date cell ──────────────────────────
 
 function CalendarVariant({ task, projectPrefix, onClick, hidePrefixIds }: CalendarProps) {
-  const prefix = projectPrefix || task.project_prefix;
+  const recordKey = `${projectPrefix || task.project_prefix}-${task.number}`;
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={task.title}
-      className="flex w-full items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-1.5 py-0.5 text-left text-[12px] leading-4 text-[var(--on-surface)] hover:border-[var(--input-border)]"
-    >
-      <StatusMark status={task.status} size={12} />
-      {!hidePrefixIds && <RecordKey value={`${prefix}-${task.number}`} />}
-      <span className="min-w-0 flex-1 truncate">{task.title}</span>
-      {task.assignee_name && <PersonAvatar name={task.assignee_name} avatarUrl={task.assignee_avatar} kind={task.assignee_kind} isDefty={task.assignee_is_defty} size={18} />}
-    </button>
+    // The title keeps its room: the narrower the day, the more of the rest is only read (key, then face, then priority).
+    <div className="@container">
+      <button
+        type="button"
+        onClick={onClick}
+        title={hidePrefixIds ? task.title : `${recordKey} ${task.title}`}
+        className="flex w-full items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-1 py-0.5 text-left text-[12px] @min-[110px]:gap-1.5 @min-[110px]:px-1.5 leading-4 text-[var(--on-surface)] hover:border-[var(--input-border)]"
+      >
+        <StatusMark status={task.status} size={12} />
+        {!hidePrefixIds && <span className="sr-only flex-shrink-0 @min-[220px]:not-sr-only"><RecordKey value={recordKey} /></span>}
+        <span className="min-w-0 flex-1 truncate">{task.title}</span>
+        <span className="sr-only flex-shrink-0 @min-[110px]:not-sr-only"><PriorityTag priority={task.priority} /></span>
+        <span className="sr-only flex-shrink-0 @min-[140px]:not-sr-only"><LoneFace task={task} /></span>
+      </button>
+    </div>
   );
+}
+
+/** The assignee where no name is written: the face says whose it is. */
+function LoneFace({ task }: { task: UnifiedTask }) {
+  if (!task.assignee_name) return null;
+  return <PersonAvatar name={task.assignee_name} avatarUrl={task.assignee_avatar} kind={task.assignee_kind} isDefty={task.assignee_is_defty} size={18} title={task.assignee_name} ariaLabel={`Assigned to ${task.assignee_name}`} />;
 }
 
 // ── Dashboard variant — widget list row ─────────────────────────────────────
@@ -549,7 +568,7 @@ function DashboardVariant({ task, projectPrefix, onClick, hidePrefixIds, isOverd
         {task.title}
       </span>
       <PriorityTag priority={task.priority} />
-      {task.assignee_name && <PersonAvatar name={task.assignee_name} avatarUrl={task.assignee_avatar} kind={task.assignee_kind} isDefty={task.assignee_is_defty} size={18} />}
+      <LoneFace task={task} />
       {isOverdue ? (
         <span className="inline-flex flex-shrink-0 items-center gap-1 text-[12px] font-medium" style={{ color: 'var(--status-blocked-fg)' }}>
           <OctagonMinus size={12} aria-hidden="true" />
@@ -670,7 +689,7 @@ export function TaskReactionBar({
           aria-pressed={r.mine}
           aria-label={`${r.emoji} ${r.count}`}
           onClick={(e) => { e.stopPropagation(); toggle(r.emoji); }}
-          className="deft-chip px-2 py-0"
+          className="deft-chip justify-center px-2 py-0"
           title={r.mine ? 'Remove reaction' : 'Add reaction'}
         >
           <span>{r.emoji}</span>
@@ -683,7 +702,7 @@ export function TaskReactionBar({
           key={emoji}
           type="button"
           onClick={(e) => { e.stopPropagation(); toggle(emoji); }}
-          className="deft-chip border-transparent bg-transparent px-2 py-0"
+          className="deft-chip justify-center border-transparent bg-transparent px-2 py-0"
           title={`React with ${emoji}`}
         >
           {emoji}
@@ -695,24 +714,26 @@ export function TaskReactionBar({
         onClick={(e) => { e.stopPropagation(); setPickerOpen((v) => !v); }}
         aria-label="Add reaction"
         aria-expanded={pickerOpen}
-        className="deft-chip min-h-5 px-2 py-0"
+        className="deft-chip min-h-5 justify-center px-2 py-0"
         title="Add reaction"
       >
         <SmilePlus size={13} aria-hidden="true" />
       </button>
       <AnchoredOverlay open={pickerOpen} onClose={() => setPickerOpen(false)} anchorRef={pickerRef} width={204} align="start" side="top" ariaLabel="Add reaction">
-        <div className="flex flex-wrap gap-1 px-1.5" onClick={(e) => e.stopPropagation()}>
-          {PICKER_REACTIONS.map((emoji) => (
-            <button
-              key={emoji}
-              type="button"
-              aria-label={`React with ${emoji}`}
-              onClick={() => { toggle(emoji); setPickerOpen(false); }}
-              className="deft-icon-button h-11 w-11 text-[18px]"
-            >
-              {emoji}
-            </button>
-          ))}
+        <div onClick={(e) => e.stopPropagation()}>
+          <FocusFirst className="flex flex-wrap gap-1 px-1.5">
+            {PICKER_REACTIONS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                aria-label={`React with ${emoji}`}
+                onClick={() => { toggle(emoji); setPickerOpen(false); }}
+                className="deft-icon-button h-11 w-11 text-[18px]"
+              >
+                {emoji}
+              </button>
+            ))}
+          </FocusFirst>
         </div>
       </AnchoredOverlay>
     </div>

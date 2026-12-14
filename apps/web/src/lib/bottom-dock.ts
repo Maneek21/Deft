@@ -5,7 +5,7 @@
  *
  * The open message boxes say where they are (`useBottomDock`), and so does the call (`useCallDock`). Their heights
  * are written on the page as CSS lengths measured from the bottom edge, which everything pinned there uses:
- * - `--bottom-dock`: the message box under the notice column, with its open menu, or the phone keyboard;
+ * - `--bottom-dock`: the message box under the notice column or the call, with its open menu, or the phone keyboard;
  * - `--call-dock`: up to the top of the call strip, or of the open call, when there is one;
  * - `--call-room`: how much of a conversation's end the call strip stands on. Its list ends with that much room
  *   (`CALL_ROOM`), so the last message can be reached during a call;
@@ -35,9 +35,10 @@ const shown = (span: Span) => span.right > span.left && span.bottom > span.top;
 const overlap = (a: { left: number; right: number }, b: { left: number; right: number }) => Math.min(a.right, b.right) - Math.max(a.left, b.left);
 
 /**
- * How far up from `edge` the message box reaches under the notice column. `boxes` are in page order, the thread's
- * after the channel's: on a phone the thread lies over the channel, so a box that a later one covers does not
- * count; side by side on a wide screen, each counts only where the column stands over it.
+ * How far up from `edge` the message box reaches under `column`: the notices, and the call where it is wider.
+ * `boxes` are in page order, the thread's after the channel's: on a phone the thread lies over the channel, so a box
+ * that a later one covers does not count; side by side on a wide screen, each counts only where the column stands
+ * over it.
  */
 export function dockHeight(edge: number, column: { left: number; right: number }, boxes: readonly MessageBox[]): number {
   const open = boxes.filter(({ box }) => shown(box));
@@ -57,13 +58,13 @@ const ofKind = (kind: Kind) => [...parts].filter((part) => part[1] === kind).map
 
 /**
  * Where a message box stands: its parent, and on from a parent that is only a wrapper without a box of its own
- * (`display: contents`, as in a channel).
+ * (`display: contents`, as in a channel, or `none` while its Docs tab shows).
  */
 function homes(element: HTMLElement): HTMLElement[] {
   const found: HTMLElement[] = [];
   for (let home = element.parentElement; home; home = home.parentElement) {
     found.push(home);
-    if (getComputedStyle(home).display !== 'contents') break;
+    if (!/^(contents|none)$/.test(getComputedStyle(home).display)) break;
   }
   return found;
 }
@@ -112,7 +113,13 @@ function writeCallRoom(length: number) {
 function measure() {
   const line = document.getElementById(BOTTOM_EDGE_ID)?.getBoundingClientRect();
   const edge = line ? line.bottom : window.innerHeight;
-  const column = line && line.width > 0 ? line : { left: -Infinity, right: Infinity };
+  const strip = ofKind('strip').filter((element) => element.offsetHeight > 0);
+  const calls = [...strip, ...ofKind('call').filter((element) => element.offsetHeight > 0)];
+  // On a touch screen the strip is wider than the notices, and can reach from over the thread into the channel.
+  const over = calls.map((element) => element.getBoundingClientRect());
+  const column = line && line.width > 0
+    ? { left: Math.min(line.left, ...over.map((rect) => rect.left)), right: Math.max(line.right, ...over.map((rect) => rect.right)) }
+    : { left: -Infinity, right: Infinity };
   // The keyboard covers the page from below on phones that do not resize it. Zoomed in, the numbers mean something else.
   const view = window.visualViewport && window.visualViewport.scale <= 1.01 ? window.visualViewport : null;
   const keyboard = view ? edge - (view.offsetTop + view.height) : 0;
@@ -127,9 +134,7 @@ function measure() {
   write('--dock-ceiling', view ? view.offsetTop : 0);
   write('--bottom-dock', Math.max(dockHeight(edge, column, boxes), keyboard));
   // Read after the message box is written: the call stands on it. offsetTop leaves out the opening slide.
-  const strip = ofKind('strip').filter((element) => element.offsetHeight > 0);
-  const call = [...strip, ...ofKind('call').filter((element) => element.offsetHeight > 0)]
-    .reduce((height, element) => Math.max(height, edge - element.offsetTop), 0);
+  const call = calls.reduce((height, element) => Math.max(height, edge - element.offsetTop), 0);
   write('--call-dock', call);
   writeCallRoom(strip.reduce((height, element) => Math.max(height, element.offsetHeight + 2 * GAP), 0));
   const notices = ofKind('column').reduce((height, element) => {

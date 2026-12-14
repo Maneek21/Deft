@@ -33,15 +33,14 @@ export function TaskReferenceItem({ reference: ref, onOpen }: { reference: TaskR
       </div>
     );
   }
-  return (
-    <div
-      onClick={() => {
-        if (row.href) onOpen(row.href);
-      }}
-      className="flex items-start gap-2.5 min-h-11 px-3 py-2 rounded-[var(--radius-md)] cursor-pointer hover:bg-[var(--bg-hover)] transition-colors">
-      <PersonAvatar name={ref.author_name} avatarUrl={ref.author_avatar} size={24} className="mt-0.5" />
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2 mb-0.5">
+  const { href } = row;
+  const ground = 'flex w-full min-h-11 items-start gap-2.5 rounded-[var(--radius-md)] px-3 py-2 text-left';
+  const body = (
+    <>
+      {/* Nobody to name, nobody to draw. */}
+      {ref.author_name && <PersonAvatar name={ref.author_name} avatarUrl={ref.author_avatar} kind={ref.author_kind} size={24} className="mt-0.5" />}
+      <span className="min-w-0 flex-1">
+        <span className="mb-0.5 flex items-center gap-2">
           <span className="min-w-0 truncate text-[13px] leading-5 font-medium text-[var(--on-surface)]">
             {ref.author_name || 'Unknown'}
           </span>
@@ -50,13 +49,20 @@ export function TaskReferenceItem({ reference: ref, onOpen }: { reference: TaskR
               #{ref.space_name}
             </span>
           )}
-        </div>
+        </span>
         {ref.message_preview && (
-          <p className="text-[12px] truncate leading-4 text-[var(--outline)]">
+          <span className="block truncate text-[12px] leading-4 text-[var(--outline)]">
             {ref.message_preview}
-          </p>
+          </span>
         )}
-      </div>
-    </div>
+      </span>
+    </>
+  );
+  // A message this person can open is a button, so the keyboard opens it too.
+  if (!href) return <div className={ground}>{body}</div>;
+  return (
+    <button type="button" onClick={() => onOpen(href)} className={`${ground} transition-colors hover:bg-[var(--bg-hover)]`}>
+      {body}
+    </button>
   );
 }

@@ -49,7 +49,7 @@ import {
   getActiveAgentToolPolicy,
   isAgentToolDisabled,
 } from './agent-tool-policy.js';
-import { getApprovalTier, isDestructiveAction, mandatoryApprovalTier, shouldAutoExecute, type ToolAnnotations } from './agent-approval.js';
+import { HELD_AS_DESTRUCTIVE, getApprovalTier, isDestructiveAction, mandatoryApprovalTier, shouldAutoExecute, type ToolAnnotations } from './agent-approval.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
 import { clientSafeErrorMessage } from './client-safe-error.js';
 import { authorizeNativeActionTarget } from './agent-action-visibility.js';
@@ -3847,6 +3847,7 @@ async function executeActionDirectLocked(
     action,
     params,
     approval_tier: effectiveApprovalTier,
+    ...(requiresFreshApproval && liveAnnotations ? { before_state: HELD_AS_DESTRUCTIVE } : {}),
     approval_status: requiresFreshApproval ? 'pending' as const : 'approved' as const,
     approved_at: requiresFreshApproval ? null : new Date(),
     ...(options?.agentEmployeeId ? { agent_employee_id: options.agentEmployeeId } : {}),

@@ -784,6 +784,7 @@ button.deft-soft-card:disabled { background: var(--surface-container-low); color
   font-weight: 500;
   line-height: 20px;
   white-space: nowrap;
+  scroll-margin-inline: 4px;   /* room for the focus ring when the browser scrolls to a link */
   transition: color var(--transition-snappy), background-color var(--transition-snappy);
 }
 .deft-tab > svg { flex-shrink: 0; }
@@ -886,7 +887,8 @@ textarea.deft-input { padding-block: 7px; }
 }
 .deft-list-row:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); }
 .deft-list-row:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); }
-.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]) { background: var(--bg-active); color: var(--on-surface); font-weight: 600; }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]) { background: var(--bg-active); font-weight: 600; }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); }
 .deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"])::before {
   content: "";
   position: absolute;
@@ -922,11 +924,11 @@ textarea.deft-input { padding-block: 7px; }
 .deft-nav-row:active:not(:where(:disabled, [aria-disabled="true"])) { color: var(--primary); }
 .deft-nav-row[aria-current]:not([aria-current="false"]) {
   background: var(--raised-bg);
-  color: var(--on-surface);
   font-weight: 600;
   box-shadow: 0 0 0 1px var(--ghost-border), var(--shadow-card);
 }
-.deft-nav-row[aria-current]:not([aria-current="false"]) > svg { color: var(--primary); }
+.deft-nav-row[aria-current]:not([aria-current="false"]):not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); }
+.deft-nav-row[aria-current]:not([aria-current="false"]):not(:where(:disabled, [aria-disabled="true"])) > svg { color: var(--primary); }
 .deft-nav-row[aria-current]:not([aria-current="false"]):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--raised-bg)); }
 .deft-nav-row[aria-current]:not([aria-current="false"]):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--raised-bg)); color: var(--primary); }
 .deft-nav-row:is(:disabled, [aria-disabled="true"]) { color: var(--outline); cursor: not-allowed; }
@@ -1005,6 +1007,14 @@ textarea.deft-input { padding-block: 7px; }
    ground of its own. Keep the two values apart: grouping the page instead would put its pop-ups under the call strip. */
 @media (min-width: 1024px) {
   .deft-page-panel { border-radius: var(--radius-2xl) / calc(var(--radius-2xl) + 0.2px); }
+}
+
+/* ── The side menu on a short screen ─────────────────────────────
+   A phone held sideways: the logo, search and the person's row leave no room for two lists that scroll apart, so they
+   scroll as one. The folded menu scrolls whole. Unlayered, to win over the lists' own sizes. */
+@media (max-height: 600px) {
+  .deft-menu-lists { overflow-y: auto; }
+  .deft-menu-lists > * { flex: none; max-height: none; overflow: visible; }
 }
 
 /* ── The chosen row of a floating list ───────────────────────────

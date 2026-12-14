@@ -3,19 +3,20 @@ import { NativeMentionContent } from '@/components/native-mention-content';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
 import { useRouter } from 'next/navigation';
 import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
 import { htmlToText, stripHtml } from '@/lib/strip-html';
-import { api } from '@/lib/api';
+import { api, isSameWebSession } from '@/lib/api';
 import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
+import { removeSent } from '@/lib/editor/remove-sent';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerAICommands } from '@/lib/editor/ai-commands';
 import { AILoadingListener } from '@/components/editor/ai-loading-listener';
@@ -33,6 +34,7 @@ import { EmptyState } from './empty-state';
 import { AppMenu } from './overlay-primitives';
 import { RecordKey } from './record-key';
 import { SegmentedTabs, segmentedTabId, type SegmentedTab } from './segmented-tabs';
+import { useToast } from './toast';
 import { TaskModuleRecordLinks } from './task-module-record-links';
 import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
 import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
@@ -74,6 +76,7 @@ import { dueDateKey, formatDueDate } from '@/lib/due-date';
 import { StatusMark } from '@/components/status-mark';
 import { taskDue } from '@/lib/task-due';
 import { priorityVisual } from '@/lib/task-visuals';
+import { createTaskUploads, sendTaskUpload, type TaskAttachment } from '@/lib/task-uploads';
 
 // Register built-in slash menu commands (idempotent).
 registerBuiltInCommands();
@@ -87,6 +90,7 @@ type SourceMessage = {
   user_id: string;
   author_name: string | null;
   author_avatar: string | null;
+  author_kind?: string | null;
   created_at: string;
 };
 
@@ -101,8 +105,9 @@ type Task = {
   assignee_id: string | null;
   assignee_name: string | null;
   assignee_avatar: string | null;
+  assignee_kind?: string | null;
   // Additional assignees — loaded from GET /api/tasks/:id/assignees
-  additional_assignees?: { user_id: string; user_name: string | null; user_avatar: string | null }[];
+  additional_assignees?: { user_id: string; user_name: string | null; user_avatar: string | null; user_kind?: string | null }[];
   created_by: string;
   creator_name: string | null;
   due_date: string | null;
@@ -132,6 +137,7 @@ function normalizeTaskDetailPayload(data: any): Task {
     assignee_id: data.assignee_id ?? data.assignee?.id ?? null,
     assignee_name: data.assignee_name ?? data.assignee?.name ?? null,
     assignee_avatar: data.assignee_avatar ?? data.assignee?.avatar_url ?? null,
+    assignee_kind: data.assignee_kind ?? data.assignee?.kind ?? null,
     creator_name: data.creator_name ?? data.creator?.name ?? null,
     project_color: data.project_color ?? null,
     labels: data.labels ?? [],
@@ -149,6 +155,7 @@ type Subtask = {
   assignee_id: string | null;
   assignee_name: string | null;
   assignee_avatar: string | null;
+  assignee_kind?: string | null;
   sort_order: number;
   parent_task_id: string | null;
 };
@@ -193,8 +200,9 @@ type Comment = {
   id: string;
   content: string;
   user_id: string;
-  user_name: string;
+  user_name: string | null;
   user_avatar: string | null;
+  user_kind?: string | null;
   created_at: string;
 };
 
@@ -205,6 +213,7 @@ type ActivityItem = {
   old_value: string | null;
   new_value: string | null;
   user_name: string | null;
+  user_kind?: string | null;
   acting_agent_employee_id?: string | null;
   agent_employee_name?: string | null;
   created_at: string;
@@ -277,12 +286,27 @@ const STATUS_OPTIONS = [
 
 const PRIORITY_OPTIONS = ['p0', 'p1', 'p2', 'p3'];
 
+/** How often a task comes back. */
+const REPEATS = [
+  { value: null, label: 'None' },
+  { value: 'daily', label: 'Daily' },
+  { value: 'weekly', label: 'Weekly' },
+  { value: 'biweekly', label: 'Every 2 weeks' },
+  { value: 'monthly', label: 'Monthly' },
+];
+
+/** A file over 10 MB is asked about before it is sent. */
+const LARGE_FILE_BYTES = 10 * 1024 * 1024;
+
 const TASK_SECTION_PANEL_ID = 'task-section';
 const SECTION_TITLE = 'flex min-w-0 items-center gap-1.5 text-[13px] font-semibold leading-5 text-[var(--on-surface)]';
 const QUIET = 'text-[13px] leading-5 text-[var(--outline)]';
 /** A field's value: plain text until it is pointed at, so the fields read as a list of facts. */
-const FIELD_BUTTON = 'deft-btn deft-btn-ghost -ml-2 justify-start gap-1.5 px-2 text-[13px] font-normal text-[var(--on-surface)]';
+const FIELD_BUTTON = 'deft-btn deft-btn-ghost justify-start gap-1.5 px-2 text-[13px] font-normal text-[var(--on-surface)]';
 const EDITOR_BOX = 'overflow-hidden rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] focus-within:border-[var(--primary-container)]';
+
+/** A name in a row that opens another task: 44px to press by touch. */
+const ROW_TITLE = 'min-w-0 flex-1 truncate text-left text-[13px] leading-5 max-md:min-h-11 [@media(pointer:coarse)]:min-h-11';
 
 /** The fixed status pairs, for what an agent says about its work. */
 function toneStyle(tone: 'neutral' | 'progress' | 'review' | 'done' | 'blocked'): React.CSSProperties {
@@ -292,14 +316,22 @@ function toneStyle(tone: 'neutral' | 'progress' | 'review' | 'done' | 'blocked')
 /**
  * The open task: the whole screen on a phone. Beside the list where the list keeps 640 px; where it would not, the panel
  * lies over it. The width asked is the tasks page's own (its root is the container), not the window's.
+ * On a phone the list behind it is out of reach, so the panel takes the keyboard when it opens and when another
+ * task opens in it.
  */
-function PanelFrame({ isMobile, children }: { isMobile: boolean; children: React.ReactNode }) {
+function PanelFrame({ isMobile, taskId, children }: { isMobile: boolean; taskId: string; children: React.ReactNode }) {
+  const frame = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (isMobile && !frame.current?.contains(document.activeElement)) frame.current?.focus({ preventScroll: true });
+  }, [isMobile, taskId]);
   return (
     <section
+      ref={frame}
+      tabIndex={-1}
       aria-label="Task"
       className={isMobile
-        ? 'fixed inset-0 z-50 flex flex-col overflow-hidden bg-[var(--surface-container)]'
-        : 'absolute inset-y-0 right-0 z-30 flex w-[450px] max-w-full flex-shrink-0 flex-col overflow-hidden border-l border-[var(--ghost-border)] bg-[var(--surface-container)] shadow-[var(--shadow-pop)] @min-[1090px]:relative @min-[1090px]:shadow-none'}
+        ? 'fixed inset-0 z-50 flex flex-col overflow-hidden bg-[var(--surface-container)] focus:outline-none'
+        : 'absolute inset-y-0 right-0 z-30 flex w-[450px] max-w-full flex-shrink-0 flex-col overflow-hidden border-l border-[var(--ghost-border)] bg-[var(--surface-container)] shadow-[var(--shadow-pop)] focus:outline-none @min-[1090px]:relative @min-[1090px]:shadow-none'}
     >
       {children}
     </section>
@@ -315,11 +347,38 @@ function PriorityDot({ priority }: { priority: string }) {
 }
 
 /** A part of the task that did not load. It is never shown as empty. */
-function SectionProblem({ what, text = `${what} could not load.`, onRetry }: { what?: string; text?: string; onRetry: () => void }) {
+function SectionProblem({ what, text = `${what} could not load.`, onRetry }: { what?: string; text?: string; onRetry?: () => void }) {
   return (
     <div role="alert" className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] bg-[var(--surface-container-low)] px-3 py-2 text-[13px] leading-5 text-[var(--on-surface-variant)]">
       {text}
-      <button type="button" onClick={onRetry} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>
+      {onRetry && <button type="button" onClick={onRetry} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>}
+    </div>
+  );
+}
+
+/** The sections of a task, with the shared fade at the right edge while there are more to scroll to. */
+function SectionTabs({ children }: { children: React.ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  const measure = () => {
+    const track = box.current?.querySelector('[role="tablist"]');
+    if (track) setMore(track.scrollWidth - track.clientWidth - track.scrollLeft > 1);
+  };
+  // Its tabs and counts change with the panel's render, and its width with the window.
+  useEffect(measure);
+  useEffect(() => {
+    if (!box.current || typeof ResizeObserver === 'undefined') return;
+    const resized = new ResizeObserver(measure);
+    resized.observe(box.current);
+    return () => resized.disconnect();
+  }, []);
+  return (
+    <div
+      ref={box}
+      onScrollCapture={measure}
+      className={`flex${more ? ' [mask-image:linear-gradient(to_right,black_calc(100%_-_24px),transparent)] has-[:focus-visible]:[mask-image:none]' : ''}`}
+    >
+      {children}
     </div>
   );
 }
@@ -342,7 +401,7 @@ function DependencyList({ title, blocking = false, rows, onOpen, onRemove }: {
         {rows.map((dep) => (
           <li key={dep.relationship_id} className="group/dep flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] px-2 hover:bg-[var(--bg-hover)]">
             <RecordKey value={`${dep.project_prefix}-${dep.number}`} />
-            <button type="button" onClick={() => onOpen?.(dep.task_id)} title={dep.title} className="min-w-0 flex-1 truncate text-left text-[13px] leading-5 text-[var(--on-surface)]">
+            <button type="button" onClick={() => onOpen?.(dep.task_id)} title={dep.title} className={`${ROW_TITLE} text-[var(--on-surface)]`}>
               {dep.title}
             </button>
             <StatusMark status={dep.status} size={14} />
@@ -374,6 +433,10 @@ function formatRuntimeContact(value?: string | null): string {
   const elapsedHours = Math.floor(elapsedMinutes / 60);
   if (elapsedHours < 24) return `${elapsedHours}h ago`;
   return `${Math.floor(elapsedHours / 24)}d ago`;
+}
+
+function shortDate(value: string): string {
+  return new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function formatStatusLabel(status: string): string {
@@ -664,7 +727,7 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
   }, [value, editor]);
 
   return (
-    <div className={`${EDITOR_BOX} min-h-[100px] text-[14px] text-[var(--on-surface)]`}>
+    <div className={`${EDITOR_BOX} min-h-[100px] px-3 py-2 text-[14px] text-[var(--on-surface)]`}>
       <EditorContent editor={editor} />
     </div>
   );
@@ -674,6 +737,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
   const router = useRouter();
+  const toast = useToast();
   const [task, setTask] = useState<Task | null>(null);
   const { config: resolvedConfig } = useProjectResolvedConfig(task?.project_id ?? null);
   const [loading, setLoading] = useState(true);
@@ -732,6 +796,8 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const commentIdentityRef = useRef<TaskCommentIdentity | null>(null);
+  const panelOpen = useRef(true);
+  useEffect(() => { panelOpen.current = true; return () => { panelOpen.current = false; }; }, []);
   const commentIdentity = taskCommentIdentity(commentIdentityRef.current, taskId, sessionCacheScope);
   commentIdentityRef.current = commentIdentity;
   const [commentState, setCommentState] = useState<{ identity: TaskCommentIdentity | null; rows: Comment[]; status: 'loading' | 'loaded' | 'error' }>({ identity: null, rows: [], status: 'loading' });
@@ -740,6 +806,8 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [newComment, setNewComment] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
+  /** Why the last comment was not saved. Its words stay in the box. */
+  const [commentProblem, setCommentProblem] = useState<{ text: string; retry: boolean } | null>(null);
   const commentEditor = useEditor({
     immediatelyRender: false,
     onUpdate: ({ editor }) => setNewComment(editor.getText()),
@@ -753,12 +821,15 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     ],
     editorProps: { attributes: { class: 'deft-editor', 'aria-label': 'Add a comment', 'aria-multiline': 'true' } },
   });
-  const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null }[]>([]);
+  const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
+  /** Also the paused ones: their work keeps their face. Only the active ones are offered (`agentsToChoose`). */
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
-  /** An agent is drawn as a square: told by its id, as tasks and comments carry no kind. */
-  const senderOf = (userId: string | null | undefined): { isDefty: boolean; kind?: string } => {
+  /** An agent is drawn as a square, also a paused or removed one: the row's own kind says it, else the lists do. */
+  const senderOf = (userId: string | null | undefined, rowKind?: string | null): { isDefty: boolean; kind?: string | null } => {
     const isDefty = Boolean(org?.defty_user_id) && userId === org?.defty_user_id;
-    return { isDefty, kind: isDefty || agentEmployees.some((employee) => employee.user_id === userId) ? 'agent' : undefined };
+    if (isDefty) return { isDefty, kind: 'agent' };
+    const known = rowKind ?? members.find((member) => member.id === userId)?.kind;
+    return { isDefty, kind: known ?? (agentEmployees.some((employee) => employee.user_id === userId) ? 'agent' : null) };
   };
   const [agentHandoffBusy, setAgentHandoffBusy] = useState(false);
   const [agentHandoffMessage, setAgentHandoffMessage] = useState<string | null>(null);
@@ -809,26 +880,15 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const [searchingDeps, setSearchingDeps] = useState(false);
 
   // Attachments state
-  const [attachments, setAttachments] = useState<{ id: string; filename: string; mime_type: string; size_bytes: number; storage_key: string; created_at: string }[]>([]);
+  const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
   const attachFileRef = useRef<HTMLInputElement>(null);
-  // Task 6.5 — upload state: progress percent (0–100), the last failed file
-  // (so we can render a Retry button), and the in-flight XHR (cancel-on-unmount).
-  const [uploadState, setUploadState] = useState<{
-    status: 'idle' | 'uploading' | 'error';
-    filename?: string;
-    progress?: number;
-    error?: string;
-  }>({ status: 'idle' });
-  const pendingUploadRef = useRef<File | null>(null);
-  const uploadXhrRef = useRef<XMLHttpRequest | null>(null);
-
   /** A part that failed to load says so; it is never shown as empty. */
   const [sections, setSections] = useState<Record<TaskSection, 'loading' | 'ready' | 'error'>>({ attachments: 'loading', dependencies: 'loading', references: 'loading', activity: 'loading' });
-  const [largeFile, setLargeFile] = useState<File | null>(null);
 
   // References state (backlinks)
   const [references, setReferences] = useState<TaskReference[]>([]);
-  const [moduleReferenceCount, setModuleReferenceCount] = useState(0);
+  /** null: not read yet, or the read failed. */
+  const [moduleReferenceCount, setModuleReferenceCount] = useState<number | null>(null);
   const sourceMessage = task?.source_message ?? null;
   const appSourceHref = appIntegrationTaskSourceHref(task?.metadata);
   const sourceMessageHref = sourceMessage
@@ -837,9 +897,11 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const sourceMessagePreview = sourceMessage
     ? stripHtml(sourceMessage.content).slice(0, 220)
     : '';
-  const visibleReferenceCount = references.length
-    + (user?.role !== 'guest' ? moduleReferenceCount : 0)
-    + (sourceMessage ? 1 : 0);
+  const isGuest = user?.role === 'guest';
+  // A total, and "none", are said only when every part of them is read.
+  const referenceCount = sections.references === 'ready' && (isGuest || moduleReferenceCount !== null)
+    ? references.length + (isGuest ? 0 : moduleReferenceCount ?? 0) + (sourceMessage ? 1 : 0)
+    : null;
 
   const titleRef = useRef<HTMLInputElement>(null);
   const dueDateInputRef = useRef<HTMLInputElement>(null);
@@ -859,6 +921,23 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const descriptionDirty = useRef(false);
   const activeTaskId = useRef(taskId);
   const descriptionTaskId = activeTaskId;
+
+  // Task 6.5 — files on their way. Each belongs to the task it was chosen on, whatever task is open when it arrives.
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const [uploads] = useState(() => createTaskUploads({
+    send: sendTaskUpload,
+    largeFileBytes: LARGE_FILE_BYTES,
+    onUploaded: (id, file) => {
+      if (activeTaskId.current === id) setAttachments((current) => [...current.filter((known) => known.id !== file.id), file]);
+    },
+    onFailed: (id, file) => {
+      if (activeTaskId.current !== id) toastRef.current({ message: `"${file.name}" did not upload. Open its task to try again.`, tone: 'error' });
+    },
+  }));
+  const uploadOfTask = () => uploads.of(taskId);
+  const { upload, largeFile } = useSyncExternalStore(uploads.subscribe, uploadOfTask, uploadOfTask);
+  useEffect(() => () => uploads.stopAll(), [uploads]);
   const [saveNotice, setSaveNotice] = useState('');
   const [subtaskSaving, setSubtaskSaving] = useState<string | null>(null);
   useEffect(() => {
@@ -955,6 +1034,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     setAttachments([]);
     setDependencies({ blocks: [], blocked_by: [], relates_to: [] });
     setReferences([]);
+    setModuleReferenceCount(null);
     setActivity([]);
   }, [taskId]);
 
@@ -1057,7 +1137,10 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   }, [loadTaskTags]);
 
   // Load attachments
-  const loadAttachments = useCallback(() => readSection('attachments', setAttachments), [readSection]);
+  const loadAttachments = useCallback(() => readSection('attachments', (rows: TaskAttachment[]) => {
+    // A file that arrived while the list was read is not lost from it.
+    setAttachments((current) => [...rows, ...current.filter((file) => !rows.some((row) => row.id === file.id))]);
+  }), [readSection]);
 
   useEffect(() => {
     void loadAttachments();
@@ -1102,6 +1185,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     commentDraftIdentityRef.current = commentIdentity;
     setNewComment('');
     setSubmittingComment(false);
+    setCommentProblem(null);
     commentEditor?.commands.clearContent();
   }, [commentIdentity, commentEditor]);
 
@@ -1219,7 +1303,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     api.get('/api/agent-employees?expand=stats').then(async (res) => {
       if (res.ok) {
         const data = await res.json();
-        setAgentEmployees(data.filter((e: AgentEmployee) => e.is_active));
+        if (Array.isArray(data)) setAgentEmployees(data);
       }
     });
   }, []);
@@ -1256,8 +1340,9 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
       if (field === 'assignee_id') {
         const member = members.find(m => m.id === value);
         const agent = agentEmployees.find(e => e.user_id === value);
-        merged.assignee_name = member?.name || (agent ? `${agent.name} (AI)` : null);
-        merged.assignee_avatar = member?.avatar_url || null;
+        merged.assignee_name = member?.name || agent?.name || null;
+        merged.assignee_avatar = member?.avatar_url || agent?.avatar_url || null;
+        merged.assignee_kind = agent ? 'agent' : member?.kind ?? null;
       }
       setTask(merged);
       onUpdated(merged);
@@ -1297,109 +1382,46 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   };
 
   const handleAddComment = async () => {
+    const sent = commentEditor?.state.doc;
     const html = commentEditor?.getHTML() ?? '';
     const text = commentEditor?.getText() ?? '';
     if (!text.trim() || submittingComment) return;
     const submittedIdentity = commentIdentity;
+    const session = api.getAccessToken();
     setSubmittingComment(true);
-    const res = await api.post(`/api/tasks/${taskId}/comments`, { content: html });
-    if (commentIdentityRef.current !== submittedIdentity) return;
-    if (res.ok) {
-      commentEditor?.commands.clearContent();
-      setNewComment('');
-      loadComments();
-    }
-    setSubmittingComment(false);
-  };
-
-  /**
-   * Task 6.5 — upload with progress. `fetch` doesn't expose upload progress,
-   * so we drop down to XHR. On completion we append the parsed metadata to
-   * local state; on failure we surface an inline error with a retry button.
-   * Large files (>10MB) prompt before firing the request.
-   */
-  const LARGE_FILE_BYTES = 10 * 1024 * 1024;
-  const performUpload = useCallback((file: File) => {
-    if (!task) return;
-    const accessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
-    const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-    const xhr = new XMLHttpRequest();
-    uploadXhrRef.current = xhr;
-    pendingUploadRef.current = file;
-    setUploadState({ status: 'uploading', filename: file.name, progress: 0 });
-    xhr.open('POST', `${apiBase}/api/upload?task_id=${task.id}`);
-    if (accessToken) xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
-    xhr.upload.addEventListener('progress', (evt) => {
-      if (evt.lengthComputable) {
-        const pct = Math.round((evt.loaded / evt.total) * 100);
-        setUploadState((s) => (s.status === 'uploading' ? { ...s, progress: pct } : s));
-      }
-    });
-    xhr.addEventListener('load', () => {
-      uploadXhrRef.current = null;
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const data = JSON.parse(xhr.responseText);
-          setAttachments((prev) => [...prev, {
-            id: data.id,
-            filename: data.name || file.name,
-            mime_type: data.type || file.type,
-            size_bytes: data.size || file.size,
-            storage_key: data.url || data.id,
-            created_at: new Date().toISOString(),
-          }]);
-          pendingUploadRef.current = null;
-          setUploadState({ status: 'idle' });
-        } catch (err) {
-          setUploadState({ status: 'error', filename: file.name, error: 'Bad server response' });
+    setCommentProblem(null);
+    let problem: typeof commentProblem = { text: 'Your comment was not saved. What you wrote is still here.', retry: true };
+    try {
+      const res = await api.post(`/api/tasks/${taskId}/comments`, { content: html });
+      if (res.ok) problem = null;
+      else {
+        const body = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+        // The server says what is wrong with it; sending the same words again would not help.
+        if ((res.status === 400 || res.status === 413) && typeof body?.error === 'string' && body.error !== 'Invalid input') {
+          problem = { text: body.error, retry: false };
         }
-      } else {
-        // The server's reason when it gives one (a full workspace storage, a file too large), else the status.
-        let reason = `Upload failed (${xhr.status})`;
-        try {
-          const body = JSON.parse(xhr.responseText) as { error?: unknown };
-          if (typeof body.error === 'string' && body.error.trim()) reason = body.error;
-        } catch { /* not JSON: keep the status */ }
-        setUploadState({ status: 'error', filename: file.name, error: reason });
       }
-    });
-    xhr.addEventListener('error', () => {
-      uploadXhrRef.current = null;
-      setUploadState({ status: 'error', filename: file.name, error: 'Network error' });
-    });
-    xhr.addEventListener('abort', () => {
-      uploadXhrRef.current = null;
-    });
-    const formData = new FormData();
-    formData.append('file', file);
-    xhr.send(formData);
-  }, [task]);
-
-  const startUpload = useCallback((file: File) => {
-    if (file.size > LARGE_FILE_BYTES) {
-      setLargeFile(file);
+    } catch { /* no connection: not saved */ }
+    if (!panelOpen.current || commentIdentityRef.current !== submittedIdentity) {
+      if (problem && isSameWebSession(session, api.getAccessToken())) {
+        toastRef.current({ message: `Your comment on ${task?.project_prefix || projectPrefix}-${task?.number} was not saved.${problem.retry ? '' : ` ${problem.text}`}`, tone: 'error' });
+      }
       return;
     }
-    performUpload(file);
-  }, [performUpload, LARGE_FILE_BYTES]);
-
-  const retryUpload = useCallback(() => {
-    const file = pendingUploadRef.current;
-    if (file) performUpload(file);
-  }, [performUpload]);
-
-  // Abort any in-flight upload on unmount so we don't leak the request.
-  useEffect(() => {
-    return () => {
-      uploadXhrRef.current?.abort();
-    };
-  }, []);
+    if (!problem) {
+      // What was typed while it was on its way stays.
+      if (commentEditor && sent) commentEditor.view.dispatch(removeSent(commentEditor.state.tr, sent));
+      loadComments();
+    }
+    setCommentProblem(problem);
+    setSubmittingComment(false);
+  };
 
   // Nothing to show for this task: still on its way, or the read failed.
   if (loading || !task || task.id !== taskId) {
     const failed = settledTaskId === taskId && !loading;
     return (
-      <PanelFrame isMobile={isMobile}>
+      <PanelFrame isMobile={isMobile} taskId={taskId}>
         <div className="flex h-[52px] flex-shrink-0 items-center justify-end border-b border-[var(--ghost-border)] px-4">
           <button type="button" onClick={onClose} aria-label="Close task" className="deft-icon-button"><X size={16} aria-hidden="true" /></button>
         </div>
@@ -1435,10 +1457,18 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const selectableStatusOptions = resolvedStatusOptions.filter((option) =>
     option.value === task.status || !resolvedConfig?.allowed_transitions
     || (resolvedConfig.allowed_transitions[task.status] ?? []).includes(option.value));
+  const activeAgents = agentEmployees.filter((employee) => employee.is_active);
   const assignedAgent = task.assignee_id
-    ? agentEmployees.find((employee) => employee.user_id === task.assignee_id)
+    ? activeAgents.find((employee) => employee.user_id === task.assignee_id)
     : null;
-  const people = members.filter((m) => !agentEmployees.some((e) => e.user_id === m.id));
+  const isAgent = (id: string) => senderOf(id).kind === 'agent';
+  const people = members.filter((member) => !isAgent(member.id));
+  // Who can take the task among the agents: the active ones, and Defty, who is a member and no employee.
+  const agentsToChoose = [
+    ...activeAgents.map((employee) => ({ id: employee.user_id, name: employee.name, avatar_url: employee.avatar_url ?? null })),
+    ...members.filter((member) => isAgent(member.id) && !agentEmployees.some((employee) => employee.user_id === member.id)),
+  ];
+  const namedIds = [...members, ...agentEmployees.map((employee) => ({ id: employee.user_id, name: employee.name }))];
   const dependencyCount = dependencies.blocks.length + dependencies.blocked_by.length + dependencies.relates_to.length;
   const tabs = ([
     { id: 'description', label: 'Description' },
@@ -1448,13 +1478,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     { id: 'activity', label: 'Activity' },
     { id: 'attachments', label: 'Attachments', count: sections.attachments === 'error' ? undefined : attachments.length },
     ...(linkedDocsEnabled ? [{ id: 'docs' as const, label: 'Linked docs', count: linkedDocs.hasMore ? undefined : linkedDocs.docs.length }] : []),
-    { id: 'references', label: 'References', count: visibleReferenceCount },
+    { id: 'references', label: 'References', count: referenceCount ?? undefined },
   ] satisfies SegmentedTab<TabKey>[]);
 
   return (
     <>
       <AILoadingListener />
-      <PanelFrame isMobile={isMobile}>
+      <PanelFrame isMobile={isMobile} taskId={taskId}>
         {/* Header */}
         <div className="flex h-[52px] flex-shrink-0 items-center justify-between gap-2 border-b border-[var(--ghost-border)] pl-5 pr-4">
           <div className="flex min-w-0 items-center gap-2">
@@ -1557,6 +1587,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             <FieldLabel>Status</FieldLabel>
             <TaskFieldMenu
               label="Status"
+              groupClassName="-ml-2"
               className={FIELD_BUTTON}
               value={{
                 text: currentStatusOption?.label ?? statusLabel(task.status),
@@ -1573,6 +1604,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             <FieldLabel>Priority</FieldLabel>
             <TaskFieldMenu
               label="Priority"
+              groupClassName="-ml-2"
               className={FIELD_BUTTON}
               value={{ text: priorityText, show: <><PriorityDot priority={task.priority} /><span className="min-w-0 truncate">{priorityText}</span></> }}
               items={PRIORITY_OPTIONS.map((opt) => ({
@@ -1589,28 +1621,29 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               <TaskFieldMenu
                 label="Assignee"
                 width={240}
+                groupClassName="-ml-2"
                 className={`${FIELD_BUTTON} ${task.assignee_name ? '' : 'text-[var(--outline)]'}`}
                 value={{
                   text: 'Unassigned',
                   show: task.assignee_name
-                    ? <><PersonAvatar {...senderOf(task.assignee_id)} name={task.assignee_name} avatarUrl={task.assignee_avatar} size={20} /><span className="min-w-0 truncate">{task.assignee_name}</span></>
+                    ? <><PersonAvatar {...senderOf(task.assignee_id, task.assignee_kind)} name={task.assignee_name} avatarUrl={task.assignee_avatar} size={20} /><span className="min-w-0 truncate">{task.assignee_name}</span></>
                     : undefined,
                 }}
                 items={[
                   { label: 'Unassigned', checked: !task.assignee_id, onSelect: () => void handleFieldUpdate('assignee_id', null) },
                   ...people.map((m) => ({
                     label: m.name,
-                    icon: <PersonAvatar {...senderOf(m.id)} name={m.name} avatarUrl={m.avatar_url} size={20} />,
+                    icon: <PersonAvatar {...senderOf(m.id, m.kind)} name={m.name} avatarUrl={m.avatar_url} size={20} />,
                     checked: task.assignee_id === m.id,
                     onSelect: () => void handleFieldUpdate('assignee_id', m.id),
                   })),
-                  ...agentEmployees.map((emp, index) => ({
-                    label: emp.name,
-                    icon: <PersonAvatar name={emp.name} avatarUrl={emp.avatar_url} kind="agent" size={20} />,
+                  ...agentsToChoose.map((agent, index) => ({
+                    label: agent.name,
+                    icon: <PersonAvatar {...senderOf(agent.id, 'agent')} name={agent.name} avatarUrl={agent.avatar_url} size={20} />,
                     after: <AIBadge />,
-                    heading: index === 0 ? 'AI Agents' : undefined,
-                    checked: task.assignee_id === emp.user_id,
-                    onSelect: () => void handleFieldUpdate('assignee_id', emp.user_id),
+                    heading: index === 0 ? 'Agents' : undefined,
+                    checked: task.assignee_id === agent.id,
+                    onSelect: () => void handleFieldUpdate('assignee_id', agent.id),
                   })),
                 ]}
               />
@@ -1633,7 +1666,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               <button
                 type="button"
                 aria-label={task.due_date ? `Due date: ${formatDueDate(task.due_date)}${due?.badge ? ` · ${due.badge}` : ''}` : 'Set due date'}
-                className={`${FIELD_BUTTON} deft-num`}
+                className={`${FIELD_BUTTON} deft-num -ml-2`}
                 style={{ color: due ? (due.badge ? due.color : undefined) : 'var(--outline)' }}
                 onClick={() => {
                   dueDateInputRef.current?.showPicker?.();
@@ -1685,14 +1718,15 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 <div className="relative flex min-w-0 items-center gap-1">
                   <button
                     type="button"
-                    className={`${FIELD_BUTTON} deft-num ${task.start_date ? '' : 'text-[var(--outline)]'}`}
+                    aria-label={task.start_date ? `Start date, ${shortDate(task.start_date)}` : 'Set start date'}
+                    className={`${FIELD_BUTTON} deft-num -ml-2 ${task.start_date ? '' : 'text-[var(--outline)]'}`}
                     onClick={() => {
                       startDateInputRef.current?.showPicker?.();
                       startDateInputRef.current?.click();
                     }}
                   >
                     {task.start_date
-                      ? new Date(task.start_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                      ? shortDate(task.start_date)
                       : 'Set start date'}
                   </button>
                   <input
@@ -1711,18 +1745,17 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     generate the next occurrence when status transitions to
                     done/cancelled. */}
                 <FieldLabel icon={<Repeat size={13} aria-hidden="true" />}>Repeats</FieldLabel>
-                <select
-                  aria-label="Repeats"
-                  value={task.recurrence ?? ''}
-                  onChange={(e) => handleFieldUpdate('recurrence', e.target.value || null)}
-                  className="deft-input min-h-8 w-fit px-2 text-[13px]"
-                >
-                  <option value="">None</option>
-                  <option value="daily">Daily</option>
-                  <option value="weekly">Weekly</option>
-                  <option value="biweekly">Every 2 weeks</option>
-                  <option value="monthly">Monthly</option>
-                </select>
+                <TaskFieldMenu
+                  label="Repeats"
+                  groupClassName="-ml-2"
+                  className={`${FIELD_BUTTON} ${task.recurrence ? '' : 'text-[var(--outline)]'}`}
+                  value={{ text: REPEATS.find((choice) => choice.value === task.recurrence)?.label ?? 'None' }}
+                  items={REPEATS.map((choice) => ({
+                    label: choice.label,
+                    checked: task.recurrence === choice.value,
+                    onSelect: () => void handleFieldUpdate('recurrence', choice.value),
+                  }))}
+                />
 
                 {/* Created date */}
                 <FieldLabel icon={<Calendar size={13} aria-hidden="true" />}>Created</FieldLabel>
@@ -1825,7 +1858,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             const employee = agentEmployees.find(
               (e) => e.id === agentProgress.agent_employee_id,
             );
-            const agentLabel = employee?.name ? `${employee.name} (AI)` : 'Agent';
+            const agentLabel = employee?.name ? <>{employee.name} <AIBadge /></> : 'Agent';
             const stepNum = agentProgress.step_index + 1;
             const total = agentProgress.total_steps;
             const isFailed = agentProgress.status === 'failed' || agentProgress.status === 'cancelled';
@@ -1939,7 +1972,9 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
 
           {/* Task 6.1 — tab navigation strip */}
           <div className="border-t border-[var(--ghost-border)] px-4 pt-3">
-            <SegmentedTabs label="Task sections" items={tabs} value={activeTab} onChange={handleTabChange} panelId={TASK_SECTION_PANEL_ID} />
+            <SectionTabs>
+              <SegmentedTabs label="Task sections" items={tabs} value={activeTab} onChange={handleTabChange} panelId={TASK_SECTION_PANEL_ID} />
+            </SectionTabs>
           </div>
 
           <div id={TASK_SECTION_PANEL_ID} role="tabpanel" aria-labelledby={segmentedTabId(TASK_SECTION_PANEL_ID, activeTab)} className="px-5 pb-6 pt-4">
@@ -2001,31 +2036,30 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               <input ref={attachFileRef} type="file" className="hidden" onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (!file) return;
-                startUpload(file);
+                uploads.start(taskId, file);
                 e.target.value = '';
               }} />
             </div>
             {/* Task 6.5 — upload progress / error strip */}
-            {uploadState.status === 'uploading' && (
+            {upload?.status === 'uploading' && (
               <div role="status" className="mb-2 rounded-[var(--radius-md)] bg-[var(--surface-container-low)] px-3 py-2">
                 <div className="flex items-center gap-2 text-[13px] leading-5 text-[var(--on-surface)]">
                   <Loader2 size={14} className="flex-shrink-0 animate-spin text-[var(--primary)]" aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate">{uploadState.filename}</span>
-                  <span className="deft-num text-[12px] text-[var(--outline)]">{uploadState.progress ?? 0}%</span>
+                  <span className="min-w-0 flex-1 truncate">{upload.file.name}</span>
+                  <span className="deft-num text-[12px] text-[var(--outline)]">{upload.progress}%</span>
                 </div>
                 <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-[var(--surface-container-highest)]">
-                  <div className="h-full rounded-full bg-[var(--primary-container)] transition-[width]" style={{ width: `${uploadState.progress ?? 0}%` }} />
+                  <div className="h-full rounded-full bg-[var(--primary-container)] transition-[width]" style={{ width: `${upload.progress}%` }} />
                 </div>
               </div>
             )}
-            {uploadState.status === 'error' && (
+            {upload?.status === 'error' && (
               <div role="alert" className="mb-2 flex items-center gap-2 rounded-[var(--radius-md)] px-3 py-1.5 text-[13px] leading-5" style={toneStyle('blocked')}>
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                  {uploadState.filename ? `"${uploadState.filename}" — ` : ''}
-                  {uploadState.error || 'Upload failed'}
+                  {`"${upload.file.name}" — ${upload.error || 'Upload failed'}`}
                 </span>
-                <button type="button" onClick={retryUpload} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>
-                <button type="button" onClick={() => { pendingUploadRef.current = null; setUploadState({ status: 'idle' }); }} className="deft-icon-button" aria-label="Dismiss" title="Dismiss">
+                <button type="button" onClick={() => uploads.retry(taskId)} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>
+                <button type="button" onClick={() => uploads.dismiss(taskId)} className="deft-icon-button" aria-label="Dismiss" title="Dismiss">
                   <X size={14} aria-hidden="true" />
                 </button>
               </div>
@@ -2092,7 +2126,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               )}
 
               {/* Subtask list */}
-              <div className="-mx-2 flex flex-col">
+              <div className="-mx-2 flex flex-col max-md:gap-1 [@media(pointer:coarse)]:gap-1">
                 {subtasks.map((subtask) => (
                   <div key={subtask.id} className="flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] px-2 hover:bg-[var(--bg-hover)]">
                     {/* Checkbox */}
@@ -2120,7 +2154,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       type="button"
                       onClick={() => onTaskNavigate?.(subtask.id)}
                       title={subtask.title}
-                      className={`min-w-0 flex-1 truncate text-left text-[13px] leading-5 ${subtask.status === 'done' ? 'text-[var(--outline)] line-through' : 'text-[var(--on-surface)]'}`}
+                      className={`${ROW_TITLE} ${subtask.status === 'done' ? 'text-[var(--outline)] line-through' : 'text-[var(--on-surface)]'}`}
                     >
                       {subtask.title}
                     </button>
@@ -2137,7 +2171,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     </span>
                     {subtask.assignee_name && (
                       <PersonAvatar
-                        {...senderOf(subtask.assignee_id)}
+                        {...senderOf(subtask.assignee_id, subtask.assignee_kind)}
                         name={subtask.assignee_name}
                         avatarUrl={subtask.assignee_avatar}
                         size={20}
@@ -2307,9 +2341,9 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               <NativeMentionBacklinks kind="task" id={taskId} />
               <h3 className={`mb-2 ${SECTION_TITLE}`}>
                 <Link2 size={14} aria-hidden="true" />
-                {visibleReferenceCount === 0
-                  ? 'Other references'
-                  : `${visibleReferenceCount} other reference${visibleReferenceCount !== 1 ? 's' : ''}`}
+                {referenceCount
+                  ? `${referenceCount} other reference${referenceCount !== 1 ? 's' : ''}`
+                  : 'Other references'}
               </h3>
               {user && user.role !== 'guest' && (
                 <TaskModuleRecordLinks
@@ -2319,11 +2353,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 />
               )}
               {sections.references === 'error' && <div className="mt-2"><SectionProblem what="References" onRetry={() => void loadReferences()} /></div>}
-              {visibleReferenceCount === 0 ? (sections.references !== 'error' && (
+              {sections.references === 'loading' && <p className={`mt-2 ${QUIET}`}>Loading references...</p>}
+              {referenceCount === 0 && (
                 <p className={`mt-2 ${QUIET}`}>
                   No other references are linked to this task yet.
                 </p>
-              )) : (
+              )}
+              {(sourceMessage || references.length > 0) && (
                 <div className="-mx-2 mt-2">
                   {sourceMessage && (
                     <button
@@ -2335,13 +2371,15 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       }}
                       className="flex min-h-11 w-full min-w-0 items-start gap-2.5 rounded-[var(--radius-md)] px-3 py-2 text-left hover:bg-[var(--bg-hover)]"
                     >
-                      <PersonAvatar
-                        {...senderOf(sourceMessage.user_id)}
-                        name={sourceMessage.author_name}
-                        avatarUrl={sourceMessage.author_avatar}
-                        size={24}
-                        className="mt-0.5"
-                      />
+                      {sourceMessage.author_name && (
+                        <PersonAvatar
+                          {...senderOf(sourceMessage.user_id, sourceMessage.author_kind)}
+                          name={sourceMessage.author_name}
+                          avatarUrl={sourceMessage.author_avatar}
+                          size={24}
+                          className="mt-0.5"
+                        />
+                      )}
                       <span className="min-w-0 flex-1">
                         <span className="mb-0.5 flex flex-wrap items-center gap-1.5">
                           <span className="text-[13px] font-medium leading-5 text-[var(--on-surface)]">
@@ -2386,12 +2424,15 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                   )}
                   {comments.map((c) => (
                     <div key={c.id} id={`task-comment-${c.id}`} className="flex gap-2.5">
-                      <PersonAvatar {...senderOf(c.user_id)} name={c.user_name} avatarUrl={c.user_avatar} size={24} className="mt-0.5" />
+                      {c.user_name
+                        ? <PersonAvatar {...senderOf(c.user_id, c.user_kind)} name={c.user_name} avatarUrl={c.user_avatar} size={24} className="mt-0.5" />
+                        : <span aria-hidden="true" className="w-6 flex-shrink-0" />}
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-baseline gap-x-2">
                           <span className="text-[13px] font-semibold leading-5 text-[var(--on-surface)]">
-                            {c.user_name}
+                            {c.user_name ?? 'Unknown'}
                           </span>
+                          {c.user_name && senderOf(c.user_id, c.user_kind).kind === 'agent' && <AIBadge />}
                           <span className="deft-num text-[12px] leading-4 text-[var(--outline)]">
                             {new Date(c.created_at).toLocaleDateString('en-US', {
                               month: 'short',
@@ -2422,6 +2463,11 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                           <EditorContent editor={commentEditor} />
                         </div>
                       </div>
+                      {commentProblem && (
+                        <div className="mt-2">
+                          <SectionProblem text={commentProblem.text} onRetry={commentProblem.retry ? () => void handleAddComment() : undefined} />
+                        </div>
+                      )}
                       <div className="mt-2 flex justify-end">
                         <button type="button" onClick={handleAddComment} disabled={!newComment.trim() || submittingComment} aria-busy={submittingComment} className="deft-btn deft-btn-primary">
                           {submittingComment ? 'Sending...' : 'Comment'}
@@ -2451,8 +2497,8 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                   // Task 6.2 — inline old → new with strikethrough on the
                   // outgoing value. Description rows get a collapsible
                   // line-level diff rendered below the one-liner summary.
-                  const oldLabel = formatActivityValue(a.field, a.old_value, members);
-                  const newLabel = formatActivityValue(a.field, a.new_value, members);
+                  const oldLabel = formatActivityValue(a.field, a.old_value, namedIds);
+                  const newLabel = formatActivityValue(a.field, a.new_value, namedIds);
                   const isAgentHandoff = a.action === 'agent_handoff_queued';
                   const isAgentProgress = a.action === 'agent_progress';
                   const actorName = a.agent_employee_name ?? a.user_name ?? 'Agent employee';
@@ -2461,8 +2507,9 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     <span aria-hidden="true" className="mt-[7px] h-1.5 w-1.5 flex-shrink-0 rounded-full" style={{ background: dotColor }} />
                     <div className="min-w-0 flex-1">
                       <span className="font-semibold text-[var(--on-surface)]">
-                        {actorName}{a.agent_employee_name ? ' (AI)' : ''}
+                        {actorName}
                       </span>{' '}
+                      {(a.agent_employee_name || a.user_kind === 'agent') && <><AIBadge />{' '}</>}
                       <span className="text-[var(--on-surface-variant)]">
                         {isAgentProgress ? (
                           <>
@@ -2518,8 +2565,8 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
           title="Upload a large file?"
           message={`"${largeFile.name}" is ${(largeFile.size / (1024 * 1024)).toFixed(1)}MB — larger than 10MB. Upload anyway?`}
           confirmLabel="Upload"
-          onConfirm={() => { const file = largeFile; setLargeFile(null); performUpload(file); }}
-          onCancel={() => setLargeFile(null)}
+          onConfirm={() => uploads.confirmLarge(taskId)}
+          onCancel={() => uploads.cancelLarge(taskId)}
         />
       )}
     </>

@@ -35,10 +35,38 @@ export function setFoldedColumn(columns: ReadonlySet<string>, id: string, folded
 }
 
 /**
- * Where a dropped card goes: its new status, and its new place when it landed on a card. `columns` holds the cards as
- * they were shown while dragging. A folded column takes a card by its own id; its cards are not on the screen.
+ * One set of folded columns for every board on the page (My Tasks shows one board per project), live in all of them and
+ * also when the browser refuses to remember it.
  */
-export function boardDrop({ originalStatus, overId, columns }: {
+export function createFoldedColumns(storage: () => (ReadStorage & WriteStorage) | null) {
+  let folded: ReadonlySet<string> | null = null;
+  const listeners = new Set<() => void>();
+  const get = () => (folded ??= readFoldedColumns(storage()));
+  return {
+    get,
+    set(id: string, fold: boolean) {
+      folded = setFoldedColumn(get(), id, fold);
+      writeFoldedColumns(storage(), folded);
+      listeners.forEach((listener) => listener());
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+/** How far a card goes past the last one, or before the first. */
+const STEP = 1000;
+
+/**
+ * Where a dropped card goes: its new status, and its new place when it landed on a card. `columns` holds the cards as
+ * they were shown while dragging, the dragged one among them. It takes the place that was free when it was let go: after
+ * the card it passed on the way down, before it on the way up. Let go over itself, its order stays. A folded column takes
+ * a card by its own id; its cards are not on the screen.
+ */
+export function boardDrop({ draggedId, originalStatus, overId, columns }: {
+  draggedId: string;
   originalStatus: string | undefined;
   overId: string;
   columns: Readonly<Record<string, ReadonlyArray<{ id: string; sort_order: number }>>>;
@@ -48,12 +76,16 @@ export function boardDrop({ originalStatus, overId, columns }: {
     : Object.keys(columns).find((id) => columns[id]!.some((task) => task.id === overId));
   if (!column) return { status: null, sortOrder: null };
   const cards = columns[column]!;
-  const index = cards.findIndex((task) => task.id === overId);
+  const place = cards.findIndex((task) => task.id === overId);
   let sortOrder: number | null = null;
-  if (index >= 0) {
-    const before = index > 0 ? cards[index - 1]!.sort_order : 0;
-    const after = index < cards.length - 1 ? cards[index + 1]!.sort_order : before + 2000;
-    sortOrder = Math.floor((before + after) / 2);
+  if (place >= 0 && overId !== draggedId) {
+    const others = cards.filter((task) => task.id !== draggedId);
+    const before = others[place - 1]?.sort_order;
+    const after = others[place]?.sort_order;
+    sortOrder = before === undefined ? after! - STEP
+      : after === undefined ? before + STEP
+        // Places may be fractions, so there is room between two that follow each other.
+        : (before + after) / 2;
   }
   return { status: column === originalStatus ? null : column, sortOrder };
 }

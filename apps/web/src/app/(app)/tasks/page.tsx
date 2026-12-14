@@ -40,6 +40,7 @@ import { AnchoredOverlay, AppDialog, AppMenu } from '@/components/overlay-primit
 
 const TaskTimeline = lazy(() => import('./timeline'));
 import { EmptyState } from '@/components/empty-state';
+import { FocusFirst } from '@/components/focus-first';
 import { useToast } from '@/components/toast';
 import { CreateProjectModal } from '@/components/create-project-modal';
 import ConfirmDialog from '@/components/confirm-dialog';
@@ -66,7 +67,7 @@ type Task = {
   assignee_id: string | null;
   assignee_name: string | null;
   assignee_avatar: string | null;
-  /** From the members list, so an agent is shown as one. */
+  /** What kind of account it is, so an agent is shown as one, also when it is paused or removed. */
   assignee_kind?: string | null;
   assignee_is_defty?: boolean;
   additional_assignees?: { user_id: string; user_name: string | null; user_avatar: string | null; user_kind?: string | null; user_is_defty?: boolean }[];
@@ -100,9 +101,29 @@ type Project = {
   done_tasks: number;
 };
 
-type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation'>> & {
+type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
 };
+
+/** What the read of one task answers, as a row of the list. */
+function taskFromDetail(detail: any, projects: Project[]): Task {
+  const subtasks: Task[] = Array.isArray(detail.subtasks) ? detail.subtasks : [];
+  return {
+    ...detail,
+    assignee_name: detail.assignee?.name ?? detail.assignee_name ?? null,
+    assignee_avatar: detail.assignee?.avatar_url ?? detail.assignee_avatar ?? null,
+    assignee_kind: detail.assignee_kind ?? detail.assignee?.kind ?? null,
+    creator_name: detail.creator?.name ?? detail.creator_name ?? null,
+    project_color: projects.find((project) => project.id === detail.project_id)?.color ?? null,
+    labels: detail.labels ?? [],
+    subtask_count: subtasks.length,
+    subtask_done_count: subtasks.filter((task) => task.status === 'done').length,
+  };
+}
+
+/** One page of the table: where it starts, and the starts of the pages before it. */
+type TablePageAt = { cursor: string | null; trail: Array<string | null> };
+const FIRST_TABLE_PAGE: TablePageAt = { cursor: null, trail: [] };
 
 /** The shape of what is on its way, until the first answer. */
 function TasksLoading({ board }: { board: boolean }) {
@@ -132,6 +153,8 @@ export default function TasksPage() {
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const selectedTaskRef = useRef(selectedTask);
+  selectedTaskRef.current = selectedTask;
 
   // Fix 1: derive view from URL (falls back to 'board')
   type View = TaskSurfaceView;
@@ -170,8 +193,11 @@ export default function TasksPage() {
   }));
   const [loading, setLoading] = useState(true);
   // A failed read is an error with a Retry, never an empty workspace or an empty board.
-  const [projectsFailed, setProjectsFailed] = useState(false);
   const [projectsAttempt, setProjectsAttempt] = useState(0);
+  /** The last read of the projects that ended, and whether it brought them. */
+  const [projectsRead, setProjectsRead] = useState({ attempt: -1, ok: true });
+  /** The project an address names that was not in the list, and the read that was asked for because of it. */
+  const projectsAsked = useRef<{ name: string; attempt: number } | null>(null);
   const [taskLoad, setTaskLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
@@ -205,6 +231,8 @@ export default function TasksPage() {
     nextCursor: null as string | null,
     previousCursors: [] as Array<string | null>,
     loading: false,
+    /** The page Next or Previous asked for, when it did not load. */
+    failed: null as TablePageAt | null,
   });
   const pastedTaskTitles = useMemo(() => pasteTaskText.split(/\r?\n/).map((title) => title.trim()).filter(Boolean).slice(0, 50), [pasteTaskText]);
   const viewMenuButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -214,6 +242,22 @@ export default function TasksPage() {
   const pastedCreateIntentRefs = useRef(new Map<string, { intent: ReturnType<typeof createNativeCreateIntent>; key?: string }>());
   const pastedCreateBatchRef = useRef<{ projectId: string; identity: string; completed: Set<string> } | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  // The address names a project or a task that is not there for this viewer (`missing`) or could not be read (`failed`).
+  const linkAddress = `${searchParams.get('project') ?? ''} ${searchParams.get('task') ?? ''}`;
+  const [linkNotice, setLinkNotice] = useState<{ address: string; kind: 'missing' | 'failed' } | null>(null);
+  const [linkAttempt, setLinkAttempt] = useState(0);
+  const linkProblem = linkNotice?.address === linkAddress ? linkNotice.kind : null;
+  // What opened the task: the keyboard goes back there when it closes.
+  const taskOpenerRef = useRef<{ taskId: string; element: HTMLElement | null } | null>(null);
+  useEffect(() => {
+    if (selectedTask) return;
+    const opener = taskOpenerRef.current;
+    taskOpenerRef.current = null;
+    if (!opener || (document.activeElement && document.activeElement !== document.body)) return;
+    const element = opener.element?.isConnected ? opener.element
+      : document.querySelector<HTMLElement>(`[data-task-card="${CSS.escape(opener.taskId)}"] button[aria-label^="Open"]`);
+    element?.focus({ preventScroll: true });
+  }, [selectedTask]);
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
     check();
@@ -262,7 +306,7 @@ export default function TasksPage() {
       } catch { /* no connection: shown as the same error */ }
       if (!active || !isSameWebSession(session, api.getAccessToken())) return;
       if (data) setProjects(data);
-      setProjectsFailed(!data);
+      setProjectsRead({ attempt: projectsAttempt, ok: data !== null });
       setLoading(false);
     }
     void loadProjects();
@@ -280,10 +324,26 @@ export default function TasksPage() {
       : taskParam ? projects.find((p) => p.prefix === taskPrefix) : projects[0];
     // An unresolved/unavailable task or explicit project must never select an
     // unrelated first project. UUID task links resolve through their own read.
-    if (!urlProject) { setSelectedProject(null); setSelectedTask(null); setTasks([]); return; }
+    if (!urlProject) {
+      setSelectedProject(null); setTasks([]);
+      // The task this address names may have opened while the projects were read.
+      setSelectedTask((open) => (open && taskParam && (taskParam === `${open.project_prefix}-${open.number}` || taskParam.endsWith(open.id)) ? open : null));
+      // The project can be newer than the list that was read here, so the list is read once more before anything is said.
+      const named = currentProjectId ?? taskPrefix;
+      if (named && projectsAsked.current?.name !== named) {
+        projectsAsked.current = { name: named, attempt: projectsAttempt + 1 };
+        setProjectsAttempt(projectsAttempt + 1);
+        setTaskLoad('loading');
+        return;
+      }
+      const answered = projectsRead.attempt >= (projectsAsked.current?.attempt ?? 0);
+      if (!taskParam && answered) setLinkNotice({ address: linkAddress, kind: projectsRead.ok ? 'missing' : 'failed' });
+      return;
+    }
     if (urlProject.id !== selectedProject?.id) {
       setSelectedProject(urlProject);
-      setSelectedTask(null);
+      // A task that was opened from another project's task stays open.
+      setSelectedTask((open) => (open?.project_id === urlProject.id ? open : null));
       setTasks([]);
       setTaskLoad('loading');
     }
@@ -293,22 +353,23 @@ export default function TasksPage() {
     // router navigation that read the session again (164 SPEED-003).
     // Choosing a project still navigates with the router.
     if (!currentProjectId) window.history.replaceState(null, '', taskSurfaceHref(searchParams, { project: urlProject.id }));
-  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id]);
+  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id, linkAddress, linkAttempt, projectsAttempt, projectsRead]);
 
   // Load tasks when project changes (or for My Tasks view)
   const taskLoadSeqRef = useRef(0);
   // The table page being read or shown, so an event reload asks for the
   // page the user navigated to, not the one shown before it.
-  const requestedTableCursorRef = useRef<string | null>(null);
+  const requestedTablePageRef = useRef<TablePageAt>(FIRST_TABLE_PAGE);
+  const shownTablePageRef = useRef<TablePageAt>(FIRST_TABLE_PAGE);
   /** True when a list was applied, false when the read failed, null when its answer no longer matters. */
-  const readTasks = useCallback(async (cursor: string | null): Promise<boolean | null> => {
+  const readTasks = useCallback(async (at: TablePageAt, move: boolean): Promise<boolean | null> => {
     const requestedRoute = routeRef.current;
     const session = api.getAccessToken();
     if (!isMyTasksView && currentProjectId !== selectedProject?.id) return null;
     // Only the latest list read may apply, so an earlier response that
     // arrives late cannot replace newer task data.
     const request = ++taskLoadSeqRef.current;
-    requestedTableCursorRef.current = cursor;
+    requestedTablePageRef.current = at;
     const current = () => request === taskLoadSeqRef.current
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
       && isSameWebSession(session, api.getAccessToken());
@@ -331,7 +392,7 @@ export default function TasksPage() {
         params.set('sort', layoutConfig.sort.slice(0, 3).map((sort) => `${sort.field}:${sort.direction}:${sort.nulls}`).join(','));
       }
       if (layoutConfig.groupBy) params.set('group', `${layoutConfig.groupBy.field}:${layoutConfig.groupBy.direction}`);
-      if (cursor) params.set('cursor', cursor);
+      if (at.cursor) params.set('cursor', at.cursor);
       // Overdue / Today / Next 7 days are the viewer's days.
       params.set('tz', getUserTimezone());
       params.set('page_size', isMobile ? '50' : '200');
@@ -347,15 +408,20 @@ export default function TasksPage() {
           ...current,
           serverBacked: true,
           total: page.total,
-          cursor,
+          cursor: at.cursor,
           nextCursor: page.next_cursor,
-          previousCursors: cursor === null ? [] : current.previousCursors,
+          previousCursors: at.trail,
           loading: false,
+          failed: null,
         }));
+        shownTablePageRef.current = at;
         return true;
       }
+      // Another page that did not load leaves the rows and the page number as they are.
+      if (move || at.cursor !== null) return false;
       // Keep the pre-Loop-3 loader as a safe rollback path.
-      setTablePage((current) => ({ ...current, serverBacked: false, loading: false }));
+      shownTablePageRef.current = FIRST_TABLE_PAGE;
+      setTablePage((current) => ({ ...current, serverBacked: false, loading: false, failed: null }));
     }
     if (isMyTasksView) {
       // Load all tasks assigned to the current user across all projects
@@ -377,14 +443,16 @@ export default function TasksPage() {
     return true;
   }, [selectedProject, currentProjectId, routeIdentity, isMyTasksView, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile]);
 
-  const loadTasks = useCallback(async (cursor: string | null = null) => {
-    const reading = readTasks(cursor);
+  const loadTasks = useCallback(async (at: TablePageAt = FIRST_TABLE_PAGE, move = false) => {
+    const reading = readTasks(at, move);
     const request = taskLoadSeqRef.current;
     const applied = await reading.catch(() => (request === taskLoadSeqRef.current ? false : null));
     if (applied === null) return;
     // A list already on the screen stays when a later read fails.
     setTaskLoad((now) => (applied || now === 'ready' ? 'ready' : 'error'));
-    if (!applied) setTablePage((now) => ({ ...now, loading: false }));
+    if (applied) return;
+    if (move) requestedTablePageRef.current = shownTablePageRef.current;
+    setTablePage((now) => ({ ...now, loading: false, failed: move ? at : now.failed }));
   }, [readTasks]);
 
   useEffect(() => {
@@ -405,7 +473,9 @@ export default function TasksPage() {
     const socket = getSocket(token);
 
     const refetch = createCoalescedRefetch(() => {
-      void loadTasks(view === 'table' ? requestedTableCursorRef.current : undefined);
+      if (view !== 'table') return void loadTasks();
+      const asked = requestedTablePageRef.current;
+      void loadTasks(asked, asked.cursor !== shownTablePageRef.current.cursor);
     });
     const scope = () => ({
       projectId: selectedProject?.id ?? null,
@@ -494,22 +564,29 @@ export default function TasksPage() {
     });
   };
 
+  // One answer, one request: until it ends the question takes no second press, and does not close.
+  const bulkRunning = useRef(false);
   const runPendingBulkAction = async () => {
-    if (!pendingBulkAction) return;
-    const ids = Array.from(selectedTaskIds);
-    const res = pendingBulkAction.danger
-      ? await api.post('/api/tasks/bulk-delete', { task_ids: ids })
-      : await api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates });
-    if (res.ok) {
-      setSelectedTaskIds(new Set());
-      setSelectionMode(false);
-      await loadTasks();
-      toast({ message: pendingBulkAction.success });
-    } else {
-      const error = await res.json().catch(() => null) as { error?: string } | null;
-      toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
+    if (!pendingBulkAction || bulkRunning.current) return;
+    bulkRunning.current = true;
+    try {
+      const ids = Array.from(selectedTaskIds);
+      const res = await (pendingBulkAction.danger
+        ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
+        : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
+      if (res?.ok) {
+        setSelectedTaskIds(new Set());
+        setSelectionMode(false);
+        await loadTasks();
+        toast({ message: pendingBulkAction.success });
+      } else {
+        const error = await res?.json().catch(() => null) as { error?: string } | null | undefined;
+        toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
+      }
+    } finally {
+      bulkRunning.current = false;
+      setPendingBulkAction(null);
     }
-    setPendingBulkAction(null);
   };
 
   const handleBulkStatusChange = (status: string) => {
@@ -615,7 +692,8 @@ export default function TasksPage() {
       // An open dialog or menu has the keyboard: Escape closes it, not the task behind it.
       if (e.defaultPrevented || document.querySelector('[role="dialog"][aria-modal="true"], .deft-menu-surface')) return;
       if (e.key === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (isEditing) return;
+        // Without an open project there is nothing to add to: the form would wait and open with the next one.
+        if (isEditing || !selectedProject) return;
         e.preventDefault();
         setQuickCreateStatus(undefined);
         setQuickCreateDueDate(undefined);
@@ -639,7 +717,7 @@ export default function TasksPage() {
     }
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [closeTaskDetail, selectedTask, selectionMode, selectedTaskIds]);
+  }, [closeTaskDetail, selectedProject, selectedTask, selectionMode, selectedTaskIds]);
 
   // Resolve the selected task under the current URL/session only. A resolved
   // project becomes explicit so close/view/reload retain the same task scope.
@@ -654,55 +732,54 @@ export default function TasksPage() {
       && isSameWebSession(session, api.getAccessToken());
     const selectTask = (task: Task) => {
       if (!current()) return;
+      setLinkNotice(null);
+      // First the address names the project, then the task opens in it. Opened before that, it would be cleared again,
+      // because the address still names no project.
       const project = projects.find((p) => p.id === task.project_id);
-      if (project && !isMyTasksView) setSelectedProject(project);
+      if (project && !isMyTasksView && currentProjectId !== project.id) { setQuery({ project: project.id }); return; }
       setSelectedTask(task);
-      if (project && !isMyTasksView && currentProjectId !== project.id) setQuery({ project: project.id });
     };
+    const unresolved = (kind: 'missing' | 'failed') => { if (current()) setLinkNotice({ address: linkAddress, kind }); };
+    const notRead = (res: Response) => unresolved(res.status === 404 || res.status === 403 ? 'missing' : 'failed');
     const rawTaskId = taskParam.startsWith('task:') ? taskParam.slice('task:'.length) : taskParam;
     const looksLikeId = /^[0-9a-fA-F-]{20,}$/.test(rawTaskId) && !rawTaskId.includes('--');
-    const existing = tasks.find((task) => looksLikeId ? task.id === rawTaskId
-      : `${task.project_prefix}-${task.number}` === taskParam);
+    const isNamed = (task: Task) => looksLikeId ? task.id === rawTaskId
+      : `${task.project_prefix}-${task.number}` === taskParam;
+    // The list does not hold every task (subtasks, other pages): one that is open already stays open when the list is
+    // read again, with what is being written in it.
+    const open = selectedTaskRef.current;
+    const existing = tasks.find(isNamed) ?? (open && isNamed(open) ? open : undefined);
     if (existing) selectTask(existing);
     else {
       setSelectedTask(null);
       const resolve = async () => {
-        if (looksLikeId) {
-          const res = await api.get(`/api/tasks/${rawTaskId}`);
-          if (!res.ok || !current()) return;
-          const detail = await res.json();
+        let id = rawTaskId;
+        if (!looksLikeId) {
+          const prefix = taskParam.match(/^(.+)-\d+$/)?.[1];
+          if (!prefix) return unresolved('missing');
+          const project = projects.find((p) => p.prefix === prefix);
+          if (project && !isMyTasksView && currentProjectId !== project.id) {
+            if (current()) setQuery({ project: project.id });
+            return;
+          }
+          // Search knows every task this person can open, also the subtasks no list holds.
+          const res = await api.get(`/api/tasks/search?q=${encodeURIComponent(taskParam)}`);
+          if (!res.ok) return notRead(res);
+          const found: Array<{ id: string; number: number; project_prefix: string }> = await res.json();
           if (!current()) return;
-          const project = projects.find((p) => p.id === detail.project_id);
-          selectTask({
-            ...detail,
-            assignee_name: detail.assignee?.name ?? detail.assignee_name ?? null,
-            assignee_avatar: detail.assignee?.avatar_url ?? detail.assignee_avatar ?? null,
-            creator_name: detail.creator?.name ?? detail.creator_name ?? null,
-            project_color: project?.color ?? null,
-            labels: detail.labels ?? [],
-            subtask_count: Array.isArray(detail.subtasks) ? detail.subtasks.length : 0,
-            subtask_done_count: Array.isArray(detail.subtasks) ? detail.subtasks.filter((task: Task) => task.status === 'done').length : 0,
-          });
-          return;
+          const task = found.find((row) => `${row.project_prefix}-${row.number}` === taskParam);
+          if (!task) return unresolved('missing');
+          id = task.id;
         }
-        const identifier = taskParam.match(/^(.+)-(\d+)$/);
-        const project = identifier && projects.find((p) => p.prefix === identifier[1]);
-        if (!project || !identifier) return;
-        if (!isMyTasksView && currentProjectId !== project.id) {
-          if (current()) setQuery({ project: project.id });
-          return;
-        }
-        const res = await api.get(`/api/projects/${project.id}/tasks`);
-        if (!res.ok || !current()) return;
-        const allTasks: Task[] = await res.json();
-        if (!current()) return;
-        const task = allTasks.find((candidate) => candidate.project_id === project.id && candidate.number === Number(identifier[2]));
-        if (task) selectTask(task);
+        const res = await api.get(`/api/tasks/${id}`);
+        if (!res.ok) return notRead(res);
+        const detail = await res.json();
+        selectTask(taskFromDetail(detail, projects));
       };
-      void resolve();
+      resolve().catch(() => unresolved('failed'));
     }
     return () => { active = false; };
-  }, [tasks, searchParams, projects, currentProjectId, isMyTasksView, setQuery]);
+  }, [tasks, searchParams, projects, currentProjectId, isMyTasksView, setQuery, linkAddress, linkAttempt]);
 
   // Filter tasks
   const filteredTasks = useMemo(() => {
@@ -732,9 +809,9 @@ export default function TasksPage() {
       const isDefty = (id: string | null) => deftyUserId !== null && id === deftyUserId;
       return {
         ...task,
-        assignee_kind: kind(task.assignee_id),
+        assignee_kind: task.assignee_kind ?? kind(task.assignee_id),
         assignee_is_defty: isDefty(task.assignee_id),
-        additional_assignees: task.additional_assignees?.map((person) => ({ ...person, user_kind: kind(person.user_id), user_is_defty: isDefty(person.user_id) })),
+        additional_assignees: task.additional_assignees?.map((person) => ({ ...person, user_kind: person.user_kind ?? kind(person.user_id), user_is_defty: isDefty(person.user_id) })),
       };
     });
   }, [tasks, filters, user?.id, isMyTasksView, orgMembers, deftyUserId]);
@@ -747,14 +824,14 @@ export default function TasksPage() {
         map.set(task.project_id, {
           name: task.project_name,
           prefix: task.project_prefix,
-          color: task.project_color || 'var(--outline)',
+          color: projects.find((project) => project.id === task.project_id)?.color || task.project_color || 'var(--outline)',
           tasks: [],
         });
       }
       map.get(task.project_id)!.tasks.push(task);
     });
     return Array.from(map.values());
-  }, [filteredTasks]);
+  }, [filteredTasks, projects]);
 
   const handleTaskPatch = async (taskId: string, patch: TaskPatch): Promise<boolean> => {
     const previousTask = tasks.find((task) => task.id === taskId);
@@ -769,6 +846,7 @@ export default function TasksPage() {
       ...(patch.assignee_id !== undefined ? {
         assignee_name: member?.name ?? null,
         assignee_avatar: member?.avatar_url ?? null,
+        assignee_kind: member?.kind ?? null,
       } : {}),
       ...(patch.label_ids ? { labels: orgLabels.filter((label) => patch.label_ids!.includes(label.id)) } : {}),
     };
@@ -780,9 +858,9 @@ export default function TasksPage() {
     const res = await api.patch(`/api/tasks/${taskId}`, {
       ...patch,
       expected_updated_at: previousTask.updated_at,
-    });
+    }).catch(() => null);
 
-    if (res.ok) {
+    if (res?.ok) {
       const updated = await res.json();
       setTasks((prev) => prev.map((task) => task.id === taskId ? { ...optimistic, ...updated } : task));
       if (selectedTask?.id === taskId) {
@@ -796,7 +874,7 @@ export default function TasksPage() {
 
     let code = '';
     try {
-      const body = await res.json();
+      const body = await res?.json();
       code = typeof body?.code === 'string' ? body.code : '';
     } catch {}
 
@@ -807,18 +885,9 @@ export default function TasksPage() {
     return false;
   };
 
-  const handleStatusChange = async (taskId: string, newStatus: string) => {
-    await handleTaskPatch(taskId, { status: newStatus });
-  };
-
-  const handleReorder = async (taskId: string, newSortOrder: number) => {
-    setTasks((prev) =>
-      prev.map((t) => (t.id === taskId ? { ...t, sort_order: newSortOrder } : t))
-    );
-    await api.patch(`/api/tasks/${taskId}`, { sort_order: newSortOrder });
-  };
-
   const handleTaskClick = (task: Task) => {
+    const focused = document.activeElement;
+    taskOpenerRef.current = { taskId: task.id, element: focused instanceof HTMLElement && focused !== document.body ? focused : null };
     setSelectedTask(task);
     const params = new URLSearchParams(searchParams.toString());
     params.set('task', task.project_prefix + '-' + task.number);
@@ -855,22 +924,12 @@ export default function TasksPage() {
 
   const handleTableNextPage = useCallback(async () => {
     if (!tablePage.nextCursor || tablePage.loading) return;
-    const next = tablePage.nextCursor;
-    setTablePage((current) => ({
-      ...current,
-      previousCursors: [...current.previousCursors, current.cursor],
-    }));
-    await loadTasks(next);
-  }, [tablePage.nextCursor, tablePage.loading, loadTasks]);
+    await loadTasks({ cursor: tablePage.nextCursor, trail: [...tablePage.previousCursors, tablePage.cursor] }, true);
+  }, [tablePage.nextCursor, tablePage.cursor, tablePage.previousCursors, tablePage.loading, loadTasks]);
 
   const handleTablePreviousPage = useCallback(async () => {
     if (!tablePage.previousCursors.length || tablePage.loading) return;
-    const previous = tablePage.previousCursors.at(-1) ?? null;
-    setTablePage((current) => ({
-      ...current,
-      previousCursors: current.previousCursors.slice(0, -1),
-    }));
-    await loadTasks(previous);
+    await loadTasks({ cursor: tablePage.previousCursors.at(-1) ?? null, trail: tablePage.previousCursors.slice(0, -1) }, true);
   }, [tablePage.previousCursors, tablePage.loading, loadTasks]);
 
   const handleApplyViewConfig = useCallback((input: TaskViewConfigV1) => {
@@ -930,7 +989,11 @@ export default function TasksPage() {
     const deleted = await api.delete(`/api/tasks/${taskId}`).then((res) => res.ok, () => false);
     if (!deleted) { toast({ message: 'The task was not deleted. Try again.', tone: 'error' }); return; }
     setTasks(prev => prev.filter(t => t.id !== taskId));
-    if (selectedTask?.id === taskId) setSelectedTask(null);
+    if (selectedTask?.id === taskId) {
+      setSelectedTask(null);
+      // Its address would name a task that is not there any more.
+      setQuery({ task: null });
+    }
   };
 
   const handleColumnAdd = (status: string) => {
@@ -956,7 +1019,7 @@ export default function TasksPage() {
     );
   }
 
-  if (projectsFailed && projects.length === 0 && !isMyTasksView) {
+  if (!projectsRead.ok && projects.length === 0 && !isMyTasksView) {
     return (
       <div role="alert" className="h-full">
         <EmptyState
@@ -997,7 +1060,10 @@ export default function TasksPage() {
   const total = view === 'table' && tablePage.serverBacked && !isMyTasksView ? tablePage.total : filteredTasks.length;
   const filtered = filters.assigneeIds.length + filters.priorities.length + filters.status.length + filters.labels.length > 0
     || Boolean(filters.projectId || filters.dueDate || filters.dateFrom || filters.dateTo);
-  const note = taskLoad === 'error' ? 'Tasks could not load'
+  // No project is open: the address names none that can be, or an open task belongs to one that is not in the list.
+  const noProject = !isMyTasksView && !selectedProject && (linkProblem !== null || selectedTask !== null);
+  const retryLink = () => { projectsAsked.current = null; setLinkNotice(null); setLinkAttempt((attempt) => attempt + 1); };
+  const note = noProject ? '' : taskLoad === 'error' ? 'Tasks could not load'
     : taskLoad === 'loading' ? 'Loading tasks'
       : `${taskCountNote(filteredTasks, total)}${filtered ? ', filtered' : ''}`;
   const openQuickCreate = () => {
@@ -1021,12 +1087,14 @@ export default function TasksPage() {
     // A container: an open task sits beside the list while the list keeps 640px, and lies over it when there is less room.
     // Not on a phone: some browsers pin what is fixed inside a container to the container, and the open task fills the screen.
     <div className="relative flex h-full overflow-hidden md:@container">
-      <div className="flex-1 flex flex-col min-w-0">
+      {/* On a phone the open task covers the list, which is then out of reach for the keyboard too. */}
+      <div className="flex-1 flex flex-col min-w-0" inert={isMobile && selectedTask !== null}>
         {/* Where you are, and what you can add */}
         <header className="flex flex-shrink-0 items-start justify-between gap-3 px-4 pb-3 pt-2.5 md:pl-6 md:pr-[18px] md:pt-4">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             {isMyTasksView ? (
-              <h1 className="deft-page-title text-[var(--on-surface)]">My Tasks</h1>
+              // By touch, as much room around it as the project's name has.
+              <h1 className="deft-page-title flex items-center text-[var(--on-surface)] [@media(pointer:coarse)]:min-h-12">My Tasks</h1>
             ) : (
               <h1 className="deft-place-title min-w-0 text-[var(--on-surface)]">
                 <button
@@ -1036,7 +1104,7 @@ export default function TasksPage() {
                   aria-haspopup="dialog"
                   aria-expanded={projectDropdownOpen}
                   title={selectedProject?.name}
-                  className="-mx-1.5 flex max-w-full items-center gap-2 rounded-[var(--radius-md)] px-1.5 text-left hover:bg-[var(--surface-container-high)] [@media(pointer:coarse)]:min-h-11"
+                  className="-mx-1.5 flex max-w-[calc(100%+0.75rem)] items-center gap-2 rounded-[var(--radius-md)] px-1.5 text-left hover:bg-[var(--surface-container-high)] [@media(pointer:coarse)]:min-h-11"
                 >
                   <span className="min-w-0 truncate">{selectedProject?.name || 'Select project'}</span>
                   <ChevronDown size={16} aria-hidden="true" className="mt-1 flex-shrink-0 text-[var(--on-surface-variant)]" />
@@ -1050,19 +1118,21 @@ export default function TasksPage() {
               )}
             </p>
             <AnchoredOverlay open={projectDropdownOpen} onClose={() => setProjectDropdownOpen(false)} anchorRef={projectButtonRef} width={280} align="start" ariaLabel="Choose a project">
-              {projects.map((project) => (
-                <button
-                  key={project.id}
-                  type="button"
-                  aria-current={selectedProject?.id === project.id ? 'true' : undefined}
-                  onClick={() => handleSelectProject(project)}
-                  className={`deft-menu-item mx-1 flex min-h-9 w-[calc(100%-0.5rem)] items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px] ${selectedProject?.id === project.id ? 'bg-[var(--bg-active)] font-semibold' : ''}`}
-                >
-                  <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[4px]" style={{ background: project.color || 'var(--outline)' }} />
-                  <span className="min-w-0 flex-1 truncate" title={project.name}>{project.name}</span>
-                  <span className="deft-key text-[var(--outline)]">{project.prefix}</span>
-                </button>
-              ))}
+              <FocusFirst>
+                {projects.map((project) => (
+                  <button
+                    key={project.id}
+                    type="button"
+                    aria-current={selectedProject?.id === project.id ? 'true' : undefined}
+                    onClick={() => handleSelectProject(project)}
+                    className={`deft-menu-item mx-1 flex min-h-9 w-[calc(100%-0.5rem)] items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px] ${selectedProject?.id === project.id ? 'bg-[var(--bg-active)] font-semibold' : ''}`}
+                  >
+                    <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[4px]" style={{ background: project.color || 'var(--outline)' }} />
+                    <span className="min-w-0 flex-1 truncate" title={project.name}>{project.name}</span>
+                    <span className="deft-key text-[var(--outline)]">{project.prefix}</span>
+                  </button>
+                ))}
+              </FocusFirst>
             </AnchoredOverlay>
           </div>
 
@@ -1093,8 +1163,8 @@ export default function TasksPage() {
                   />
                 </>
               )}
-              <button type="button" onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>
-              <button type="button" onClick={openQuickCreate} className="deft-btn deft-btn-primary">
+              <button type="button" disabled={noProject} onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>
+              <button type="button" disabled={noProject} onClick={openQuickCreate} className="deft-btn deft-btn-primary">
                 <Plus size={15} aria-hidden="true" />
                 New task
               </button>
@@ -1161,6 +1231,17 @@ export default function TasksPage() {
           }
         />
 
+        {linkProblem && !noProject && taskLoad !== 'error' && (
+          <div role="alert" className="flex flex-shrink-0 items-center gap-3 border-t border-[var(--ghost-border)] px-4 py-2 text-[13px] leading-5 text-[var(--on-surface-variant)] md:px-6">
+            <CircleAlert size={14} aria-hidden="true" className="flex-shrink-0" />
+            <span className="min-w-0 flex-1">
+              {linkProblem === 'missing' ? 'This project or task is not here, or you may not have access.' : 'The task in this link could not load.'}
+            </span>
+            {linkProblem === 'failed' && <button type="button" onClick={retryLink} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>}
+            <button type="button" onClick={() => setQuery({ task: null })} className="deft-btn deft-btn-ghost deft-btn-sm">Dismiss</button>
+          </div>
+        )}
+
         {/* Primary and secondary task views */}
         <div
           id={TASK_VIEW_PANEL_ID}
@@ -1170,6 +1251,24 @@ export default function TasksPage() {
         >
           {docsView && selectedProject ? (
             <ProjectDocsTab sessionScope={sessionCacheScope} projectId={selectedProject.id} projectName={selectedProject.name} />
+          ) : noProject ? (
+            <div role={linkProblem ? 'alert' : undefined} className="h-full">
+              {linkProblem === 'failed' ? (
+                <EmptyState
+                  icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />}
+                  title={`The ${searchParams.get('task') ? 'task' : 'project'} in this link could not load`}
+                  description="Nothing is lost. Check your connection and try again."
+                  action={{ label: 'Retry', onClick: retryLink }}
+                />
+              ) : (
+                <EmptyState
+                  icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
+                  title={linkProblem ? 'This project or task is not here, or you may not have access' : 'The project of this task is not in your list'}
+                  description="Choose a project to see its tasks."
+                  action={{ label: 'Choose a project', onClick: () => setProjectDropdownOpen(true) }}
+                />
+              )}
+            </div>
           ) : taskLoad === 'error' ? (
             <div role="alert" className="h-full">
               <EmptyState
@@ -1206,8 +1305,7 @@ export default function TasksPage() {
                       tasks={group.tasks}
                       projectPrefix={group.prefix}
                       onTaskClick={handleTaskClick}
-                      onStatusChange={handleStatusChange}
-                      onReorder={handleReorder}
+                      onMove={handleTaskPatch}
                       selectedTaskId={selectedTask?.id || null}
                       onDuplicate={handleDuplicate}
                       onDelete={handleDeleteTask}
@@ -1244,8 +1342,7 @@ export default function TasksPage() {
                 tasks={filteredTasks}
                 projectPrefix={selectedProject?.prefix || ''}
                 onTaskClick={handleTaskClick}
-                onStatusChange={handleStatusChange}
-                onReorder={handleReorder}
+                onMove={handleTaskPatch}
                 onColumnAdd={handleColumnAdd}
                 selectedTaskId={selectedTask?.id || null}
                 onDuplicate={handleDuplicate}
@@ -1281,6 +1378,8 @@ export default function TasksPage() {
                   hasPrevious: tablePage.previousCursors.length > 0,
                   hasNext: Boolean(tablePage.nextCursor),
                   loading: tablePage.loading,
+                  failed: tablePage.failed !== null,
+                  onRetry: () => { if (tablePage.failed) void loadTasks(tablePage.failed, true); },
                   onPrevious: handleTablePreviousPage,
                   onNext: handleTableNextPage,
                 } : undefined}
@@ -1331,42 +1430,13 @@ export default function TasksPage() {
           onTaskNavigate={async (navTaskId: string) => {
             // Navigate to another task in the detail panel (subtask, parent, dependency)
             const res = await api.get(`/api/tasks/${navTaskId}`);
-            if (res.ok) {
-              const data = await res.json();
-              // Build a minimal Task object for selectedTask
-              const navTask: Task = {
-                id: data.id,
-                number: data.number,
-                title: data.title,
-                description: data.description,
-                status: data.status,
-                priority: data.priority,
-                assignee_id: data.assignee?.id || null,
-                assignee_name: data.assignee?.name || null,
-                assignee_avatar: data.assignee?.avatar_url || null,
-                created_by: data.created_by,
-                creator_name: data.creator?.name || null,
-                due_date: data.due_date,
-                start_date: data.start_date || null,
-                sort_order: data.sort_order,
-                source_message_id: data.source_message_id,
-                is_deleted: data.is_deleted,
-                project_id: data.project_id,
-                project_prefix: data.project_prefix,
-                project_name: data.project_name,
-                project_color: null,
-                labels: data.labels || [],
-                parent_task_id: data.parent_task_id || null,
-                subtask_count: data.subtasks?.length || 0,
-                subtask_done_count: data.subtasks?.filter((s: any) => s.status === 'done').length || 0,
-                created_at: data.created_at,
-                updated_at: data.updated_at,
-              };
-              setSelectedTask(navTask);
-              const params = new URLSearchParams(searchParams.toString());
-              params.set('task', data.project_prefix + '-' + data.number);
-              router.push('/tasks?' + params.toString(), { scroll: false });
-            }
+            if (!res.ok) return;
+            const next = taskFromDetail(await res.json(), projects);
+            setSelectedTask(next);
+            const params = new URLSearchParams(searchParams.toString());
+            params.set('task', next.project_prefix + '-' + next.number);
+            if (!isMyTasksView && projects.some((project) => project.id === next.project_id)) params.set('project', next.project_id);
+            router.push('/tasks?' + params.toString(), { scroll: false });
           }}
         />
       )}
@@ -1446,7 +1516,7 @@ export default function TasksPage() {
           confirmLabel={pendingBulkAction.confirmLabel}
           danger={pendingBulkAction.danger}
           onConfirm={() => void runPendingBulkAction()}
-          onCancel={() => setPendingBulkAction(null)}
+          onCancel={() => { if (!bulkRunning.current) setPendingBulkAction(null); }}
         />
       )}
 

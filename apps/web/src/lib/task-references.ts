@@ -13,6 +13,8 @@ export type TaskReference = {
   space_name?: string | null;
   author_name: string | null;
   author_avatar: string | null;
+  /** What kind of account wrote it: an agent is drawn as one. */
+  author_kind?: string | null;
   created_at: string;
   document_title?: string | null;
   document_icon?: string | null;

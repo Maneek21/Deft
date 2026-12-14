@@ -28,6 +28,7 @@ import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
+import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
@@ -323,7 +324,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
       const map: Record<string, AgentAction[]> = {};
       for (const action of list) {
         if (!action.message_id) continue;
-        (map[action.message_id] ??= []).push(action);
+        (map[action.message_id] ??= []).push(actionFromApproval(action));
       }
       return map;
     },
@@ -935,10 +936,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
         )}
       </div>
 
-      {visibleDeftyWork(deftyWork, spaceId, messageId).length > 0 && <DeftyWorkingIndicator />}
-
       {/* Composer */}
       <div className="flex-shrink-0">
+        {/* In here, so that the call and the notices keep off it too (lib/bottom-dock.ts). */}
+        {visibleDeftyWork(deftyWork, spaceId, messageId).length > 0 && <DeftyWorkingIndicator />}
         <input
           ref={fileInputRef}
           type="file"

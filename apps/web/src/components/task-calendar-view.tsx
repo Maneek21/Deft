@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext,
   PointerSensor,
@@ -15,7 +15,7 @@ import { EmptyState } from './empty-state';
 import { AppDialog } from './overlay-primitives';
 import { RecordKey } from './record-key';
 import { PriorityTag, TaskCardUnified } from './task-card-unified';
-import { buildMonthCells, isInCursorMonth, parseLocalISO, startOfLocalMonth, toLocalISO } from './task-calendar-helpers';
+import { DAY_MIN_HEIGHT, buildMonthCells, isInCursorMonth, parseLocalISO, startOfLocalMonth, tasksShownOnDay, toLocalISO } from './task-calendar-helpers';
 import { StatusMark } from '@/components/status-mark';
 
 type CalendarTask = {
@@ -57,6 +57,20 @@ export function TaskCalendarView<T extends CalendarTask>({ tasks, projectPrefix,
   }, []);
 
   const days = useMemo(() => buildMonthCells(cursor), [cursor]);
+  const weeks = days.length / 7;
+  // The month's height decides how many tasks a day can show.
+  const monthRef = useRef<HTMLDivElement>(null);
+  const [monthHeight, setMonthHeight] = useState(0);
+  useEffect(() => {
+    const month = monthRef.current;
+    if (!month) return;
+    const measure = () => setMonthHeight(month.clientHeight);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const resized = new ResizeObserver(measure);
+    resized.observe(month);
+    return () => resized.disconnect();
+  }, [isMobile]);
   const monthLabel = cursor.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   const today = toLocalISO(new Date());
   const undatedTasks = useMemo(() => tasks.filter((task) => !task.due_date), [tasks]);
@@ -119,10 +133,11 @@ export function TaskCalendarView<T extends CalendarTask>({ tasks, projectPrefix,
           <div className="deft-label grid flex-shrink-0 grid-cols-7 border-b border-[var(--outline-variant)]">
             {WEEKDAYS.map((weekday) => <div key={weekday} className="px-2.5 py-2">{weekday}</div>)}
           </div>
-          <div className="grid min-h-0 flex-1 grid-cols-7 overflow-y-auto" style={{ gridTemplateRows: `repeat(${days.length / 7}, minmax(100px, 1fr))` }}>
+          <div ref={monthRef} className="grid min-h-0 flex-1 grid-cols-7 overflow-y-auto" style={{ gridTemplateRows: `repeat(${weeks}, minmax(${DAY_MIN_HEIGHT}px, 1fr))` }}>
             {days.map((cell, index) => {
               if (!cell.date || !cell.iso) return <div key={`blank-${index}`} className="border-b border-r border-[var(--ghost-border)] bg-[var(--surface-container-low)]" />;
               const cellTasks = tasksByDate.get(cell.iso) ?? [];
+              const shown = tasksShownOnDay(cellTasks.length, monthHeight, weeks);
               return (
                 <DroppableDay key={cell.iso} dateKey={cell.iso} isToday={cell.iso === today}>
                   <div className="group flex h-full min-h-[100px] flex-col gap-1 p-1.5">
@@ -137,17 +152,17 @@ export function TaskCalendarView<T extends CalendarTask>({ tasks, projectPrefix,
                       )}
                     </div>
                     <div className="flex min-h-0 flex-col gap-1 overflow-hidden">
-                      {cellTasks.slice(0, 4).map((task) => (
+                      {cellTasks.slice(0, shown).map((task) => (
                         <DraggableTask key={task.id} taskId={task.id}>
                           <TaskCardUnified variant="calendar" task={task as any} projectPrefix={projectPrefix} onClick={() => onTaskClick(task)} hidePrefixIds={hidePrefixIds} />
                         </DraggableTask>
                       ))}
-                      {cellTasks.length > 4 && (
-                        <button type="button" onClick={() => setExpandedDate(cell.iso)} className="w-fit rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[12px] font-medium leading-4 text-[var(--primary)] hover:bg-[var(--bg-hover)]" aria-label={`Show all ${cellTasks.length} tasks on ${cell.iso}`}>
-                          +{cellTasks.length - 4} more
-                        </button>
-                      )}
                     </div>
+                    {cellTasks.length > shown && (
+                      <button type="button" onClick={() => setExpandedDate(cell.iso)} className="w-fit flex-shrink-0 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[12px] font-medium leading-4 text-[var(--primary)] hover:bg-[var(--bg-hover)]" aria-label={`Show all ${cellTasks.length} tasks on ${cell.iso}`}>
+                        +{cellTasks.length - shown} more
+                      </button>
+                    )}
                   </div>
                 </DroppableDay>
               );

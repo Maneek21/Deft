@@ -246,9 +246,23 @@ test('no text in the call or an invitation is under 11px (170)', () => {
   const ring = { id: 'r1', huddle_id: 'h1', space_id: 's1', space_name: 'night-shift', created_by_name: 'Nisha Rao', participants: [{}] } as unknown as Parameters<typeof HuddleRingToast>[0]['rings'][0];
   const html = [
     render({ participants: five }), render({ participants: five, expanded: true }),
-    renderToStaticMarkup(createElement(HuddleRingToast, { rings: [ring], busy: false, onJoin: noop, onDismiss: noop })),
+    renderToStaticMarkup(createElement(HuddleRingToast, { rings: [ring], spaces: [], busy: false, onJoin: noop, onDismiss: noop })),
   ].join('');
   const sizes = [...html.matchAll(/text-\[(\d+)px\]|font-size:(\d+)px/g)].map((match) => Number(match[1] ?? match[2]));
   assert.ok(sizes.length > 20);
   assert.ok(Math.min(...sizes) >= 11, `smallest: ${Math.min(...sizes)}`);
+});
+
+test('an invitation names a channel with #, a group message by its people, and a direct message not at all (170)', () => {
+  const said = (type: string | null, space_name: string) => {
+    const ring = { id: 'r1', huddle_id: 'h1', space_id: 's1', space_name, created_by_name: 'Kai Moreno', participants: [{}], received_at: 0 } as unknown as Parameters<typeof HuddleRingToast>[0]['rings'][0];
+    const html = renderToStaticMarkup(createElement(HuddleRingToast, { rings: [ring], spaces: type ? [{ id: 's1', type }] : [], busy: false, onJoin: noop, onDismiss: noop }));
+    const line = html.slice(html.indexOf('<p'), html.indexOf('</p>') + 4);
+    return [...line.matchAll(/>([^<]+)</g)].map((match) => match[1]).join('');
+  };
+  assert.equal(said('public', 'launch'), 'Kai Moreno started a huddle in #launch');
+  assert.equal(said('private', 'launch'), 'Kai Moreno started a huddle in #launch');
+  assert.equal(said('dm', 'Nadia Okafor, Kai Moreno'), 'Kai Moreno started a huddle');
+  assert.equal(said('group_dm', 'Nadia Okafor, Kai Moreno, Mei Tan'), 'Kai Moreno started a huddle in Nadia, Kai and Mei');
+  assert.equal(said(null, 'Nadia Okafor, Kai Moreno'), 'Kai Moreno started a huddle', 'a chat this screen does not know: no guess');
 });

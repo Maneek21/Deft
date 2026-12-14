@@ -42,6 +42,20 @@ test('an agent on a task is a square, a person a circle', () => {
   assert.match(avatar(agent), /rounded-\[6px\]/);
   const many = render(<TaskCardUnified task={{ ...TASK, additional_assignees: ['A', 'B', 'C', 'D'].map((name) => ({ user_id: name, user_name: name, user_avatar: null })) }} />);
   assert.ok(many.includes('>+<!-- -->2<') || many.includes('>+2<'), 'two others show, the rest are counted');
+  assert.match(many, /aria-label="2 more: C, D"/, 'and named');
+});
+
+test('where the name is written beside the face, it is said once; the fields sit in the card', () => {
+  const html = render(<TaskCardUnified variant="list" task={TASK}><select aria-label="Status for Saddle stitch and trim" /></TaskCardUnified>);
+  assert.doesNotMatch(html, /Assigned to Theo/);
+  assert.ok(html.includes('>Theo<'));
+  assert.match(html, /border-t[^>]*><select aria-label="Status for Saddle stitch and trim"/);
+  assert.match(html, /^<div[^>]*rounded-\[var\(--radius-xl\)\][^]*<select[^>]*><\/select><\/div><\/div>$/);
+});
+
+test('in Select, the title of a card is not called "Open"', () => {
+  assert.match(render(<TaskCardUnified task={TASK} selectionMode onToggleSelect={() => {}} />), /aria-label="Select FEST-4/);
+  assert.doesNotMatch(render(<TaskCardUnified task={TASK} selectionMode onToggleSelect={() => {}} />), /aria-label="Open FEST-4/);
 });
 
 test('an open column names its add and fold buttons; a folded one is one button with its name and count', () => {
@@ -71,7 +85,10 @@ test('a task in the month says its status by shape and name, and an agent on it 
   const html = render(<TaskCardUnified variant="calendar" task={{ ...TASK, status: 'in_review', assignee_name: 'Build helper', assignee_kind: 'agent' }} />);
   assert.match(html, /role="img" aria-label="In Review"/);
   assert.doesNotMatch(html, /text-\[(?:[0-9]|10)px\]/);
-  assert.doesNotMatch(/<div[^>]*aria-label="Build helper"[^>]*>/.exec(html)?.[0] ?? '', /rounded-full/);
+  const face = /<div[^>]*aria-label="Assigned to Build helper"[^>]*>/.exec(html)?.[0] ?? '';
+  assert.match(face, /title="Build helper"/);
+  assert.match(face, /rounded-\[6px\]/);
+  assert.ok(html.includes('>P1<'), 'the priority too');
 });
 
 test('late and blocked work has the octagon beside its word', () => {
@@ -86,6 +103,12 @@ test('the timeline says the status of every bar in words', () => {
   const bar = /<div role="button"[^>]*>/.exec(html)?.[0] ?? '';
   assert.match(bar, /aria-label="FEST-4 Saddle stitch and trim · In Progress · Dec 1 – Dec 9"/);
   assert.doesNotMatch(bar, /opacity/);
+  // Its two ends are beside it, not inside it. They are grips for the mouse: neither the keyboard nor a screen reader meets them.
+  const grips = html.match(/<span[^>]*data-grip="(?:start|end)"[^>]*>/g) ?? [];
+  assert.equal(grips.length, 2);
+  for (const grip of grips) assert.ok(grip.includes('aria-hidden="true"') && !/tabindex|role=/i.test(grip), grip);
+  const opener = html.slice(html.indexOf(bar), html.indexOf(grips[0]));
+  assert.equal((opener.match(/<div/g) ?? []).length, (opener.match(/<\/div>/g) ?? []).length);
 });
 
 test('a field of a task is named, and its button shows the value', () => {
@@ -95,7 +118,7 @@ test('a field of a task is named, and its button shows the value', () => {
 });
 
 test('the Tasks screens keep the new look: no small text, capitals, fixed colours or browser boxes', () => {
-  const files = ['app/(app)/tasks/page.tsx', 'app/(app)/tasks/timeline.tsx', ...['board-column', 'label-picker', 'tag-picker', 'project-settings-modal', 'task-autocomplete', 'task-board', 'task-bulk-bar', 'task-calendar-view', 'task-card-unified', 'task-detail', 'task-field-menu', 'task-filters', 'task-module-record-links', 'task-quick-create', 'task-reference-item', 'task-table'].map((name) => `components/${name}.tsx`)];
+  const files = ['app/(app)/tasks/page.tsx', 'app/(app)/tasks/timeline.tsx', ...['board-column', 'focus-first', 'label-picker', 'tag-picker', 'project-settings-modal', 'task-autocomplete', 'task-board', 'task-bulk-bar', 'task-calendar-view', 'task-card-unified', 'task-detail', 'task-field-menu', 'task-filters', 'task-module-record-links', 'task-quick-create', 'task-reference-item', 'task-table'].map((name) => `components/${name}.tsx`)];
   for (const file of files) {
     const code = src(file);
     assert.ok(!/text-\[(?:\d|10)(?:\.\d+)?px\]|text-\[0\.[0-6]\d*rem\]/.test(code), `${file}: text under 11 px`);

@@ -17,6 +17,7 @@ import {
 import { dueDayOffset } from '@/lib/due-date';
 import { taskDue } from '@/lib/task-due';
 import { Checkbox } from '@/components/controls/checkbox';
+import { FocusFirst } from '@/components/focus-first';
 import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
 import { RecordKey } from '@/components/record-key';
 import { StatusMark } from '@/components/status-mark';
@@ -80,6 +81,9 @@ type Props = {
     hasPrevious: boolean;
     hasNext: boolean;
     loading: boolean;
+    /** The page that was asked for did not load: the rows and the number stay those of the page that is shown. */
+    failed?: boolean;
+    onRetry?: () => void;
     onPrevious: () => void;
     onNext: () => void;
   };
@@ -355,6 +359,12 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
       <button type="button" disabled={!pagination.hasPrevious || pagination.loading} onClick={pagination.onPrevious} className="deft-btn deft-btn-secondary deft-btn-sm">Previous</button>
       <span className="deft-num">Page {pagination.page} · {pagination.total} tasks</span>
       <button type="button" disabled={!pagination.hasNext || pagination.loading} onClick={pagination.onNext} className="deft-btn deft-btn-secondary deft-btn-sm">Next</button>
+      {pagination.failed && (
+        <span role="alert" className="flex items-center gap-2 text-[13px] leading-5 text-[var(--on-surface-variant)]">
+          That page did not load.
+          <button type="button" disabled={pagination.loading} onClick={pagination.onRetry} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>
+        </span>
+      )}
     </div>
   ) : null;
 
@@ -368,65 +378,65 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
           const isSelected = task.id === selectedTaskId;
           const isChecked = selectionMode && selectedTaskIds?.has(task.id);
           return (
-            <div key={task.id}>
-              <TaskCardUnified
-                variant="list"
-                task={task as any}
-                projectPrefix={projectPrefix}
-                onClick={() => onTaskClick(task)}
-                isSelected={isSelected}
-                selectionMode={selectionMode}
-                isChecked={isChecked}
-                onToggleSelect={onToggleSelect}
-                hidePrefixIds={hidePrefixIds}
-              />
-              <div className="grid grid-cols-2 gap-2 px-3.5 pb-2 pt-2" onClick={(event) => event.stopPropagation()}>
+            <TaskCardUnified
+              key={task.id}
+              variant="list"
+              task={task as any}
+              projectPrefix={projectPrefix}
+              onClick={() => onTaskClick(task)}
+              isSelected={isSelected}
+              selectionMode={selectionMode}
+              isChecked={isChecked}
+              onToggleSelect={onToggleSelect}
+              hidePrefixIds={hidePrefixIds}
+            >
+              <div className="grid grid-cols-2 gap-2">
                 <label className="min-w-0 space-y-1">
                   <span className="deft-label block">Status</span>
                   <span className="flex items-center gap-1">
-                  <select
-                  aria-label={`Status for ${task.title}`}
-                  value={task.status}
-                  disabled={savingCells.has(`${task.id}:status`)}
-                  onChange={(event) => void save(task.id, 'status', { status: event.target.value })}
-                  className="deft-input task-table-select min-h-11 flex-1 px-2 text-[13px]"
-                >
-                  {statusOptionsFor(task.status).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>
-                  {cellState(task.id, 'status')}
+                    <select
+                      aria-label={`Status for ${task.title}`}
+                      value={task.status}
+                      disabled={savingCells.has(`${task.id}:status`)}
+                      onChange={(event) => void save(task.id, 'status', { status: event.target.value })}
+                      className="deft-input task-table-select min-h-11 flex-1 px-2 text-[13px]"
+                    >
+                      {statusOptionsFor(task.status).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select>
+                    {cellState(task.id, 'status')}
                   </span>
                 </label>
                 <label className="min-w-0 space-y-1">
                   <span className="deft-label block">Priority</span>
                   <span className="flex items-center gap-1">
-                  <select
-                  aria-label={`Priority for ${task.title}`}
-                  value={task.priority}
-                  disabled={savingCells.has(`${task.id}:priority`)}
-                  onChange={(event) => void save(task.id, 'priority', { priority: event.target.value as Task['priority'] })}
-                  className="deft-input task-table-select min-h-11 flex-1 px-2 text-[13px]"
-                >
-                  {(['p0', 'p1', 'p2', 'p3'] as const).map((priority) => <option key={priority} value={priority}>{priorityLabel(priority, priorityVocab)}</option>)}
-                </select>
-                  {cellState(task.id, 'priority')}
+                    <select
+                      aria-label={`Priority for ${task.title}`}
+                      value={task.priority}
+                      disabled={savingCells.has(`${task.id}:priority`)}
+                      onChange={(event) => void save(task.id, 'priority', { priority: event.target.value as Task['priority'] })}
+                      className="deft-input task-table-select min-h-11 flex-1 px-2 text-[13px]"
+                    >
+                      {(['p0', 'p1', 'p2', 'p3'] as const).map((priority) => <option key={priority} value={priority}>{priorityLabel(priority, priorityVocab)}</option>)}
+                    </select>
+                    {cellState(task.id, 'priority')}
                   </span>
                 </label>
                 <label className="col-span-2 min-w-0 space-y-1">
                   <span className="deft-label block">Due date</span>
                   <span className="flex items-center gap-1">
-                  <input
-                  type="date"
-                  aria-label={`Due date for ${task.title}`}
-                  value={dateInputValue(task.due_date)}
-                  disabled={savingCells.has(`${task.id}:due_date`)}
-                  onChange={(event) => void save(task.id, 'due_date', { due_date: event.target.value || null })}
-                  className="deft-input task-table-select min-h-11 flex-1 px-2 text-[13px]"
-                />
-                  {cellState(task.id, 'due_date')}
+                    <input
+                      type="date"
+                      aria-label={`Due date for ${task.title}`}
+                      value={dateInputValue(task.due_date)}
+                      disabled={savingCells.has(`${task.id}:due_date`)}
+                      onChange={(event) => void save(task.id, 'due_date', { due_date: event.target.value || null })}
+                      className="deft-input task-table-select min-h-11 flex-1 px-2 text-[13px]"
+                    />
+                    {cellState(task.id, 'due_date')}
                   </span>
                 </label>
               </div>
-            </div>
+            </TaskCardUnified>
           );
         })}
         {paginationControls}
@@ -653,6 +663,10 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                       style={{ color: task.assignee_name ? 'var(--on-surface)' : 'var(--outline)' }}
                     >
                       <option value="">Unassigned</option>
+                      {/* Somebody who can no longer be chosen, such as a paused agent, still has the task. */}
+                      {task.assignee_id && !members.some((member) => member.id === task.assignee_id) && (
+                        <option value={task.assignee_id} disabled hidden>{task.assignee_name ?? 'Someone who left'}</option>
+                      )}
                       {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
                     </select>
                     {cellState(task.id, 'assignee')}
@@ -770,20 +784,22 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
         })) : []}
       />
       <AnchoredOverlay open={Boolean(menuTask) && inlineDropdown?.field === 'labels'} onClose={() => setInlineDropdown(null)} anchorRef={menuAnchor} width={230} ariaLabel="Labels">
-        {availableLabels.length === 0 && <p className="px-3 py-2 text-[12px] leading-4 text-[var(--outline)]">No labels yet. Create one from a task.</p>}
-        {menuTask && availableLabels.map((label) => {
-          const checked = menuTask.labels.some((current) => current.id === label.id);
-          return (
-            <Checkbox
-              key={label.id}
-              className="deft-menu-item mx-1 !flex w-[calc(100%-0.5rem)] !justify-start px-2 text-[13px]"
-              checked={checked}
-              disabled={savingCells.has(`${menuTask.id}:labels`)}
-              onChange={() => void save(menuTask.id, 'labels', { label_ids: checked ? menuTask.labels.filter((current) => current.id !== label.id).map((current) => current.id) : [...menuTask.labels.map((current) => current.id), label.id] })}
-              label={<><span aria-hidden="true" className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: label.color }} /><span className="min-w-0 truncate">{label.name}</span></>}
-            />
-          );
-        })}
+        <FocusFirst>
+          {availableLabels.length === 0 && <p className="px-3 py-2 text-[12px] leading-4 text-[var(--outline)]">No labels yet. Create one from a task.</p>}
+          {menuTask && availableLabels.map((label) => {
+            const checked = menuTask.labels.some((current) => current.id === label.id);
+            return (
+              <Checkbox
+                key={label.id}
+                className="deft-menu-item mx-1 !flex w-[calc(100%-0.5rem)] !justify-start px-2 text-[13px]"
+                checked={checked}
+                disabled={savingCells.has(`${menuTask.id}:labels`)}
+                onChange={() => void save(menuTask.id, 'labels', { label_ids: checked ? menuTask.labels.filter((current) => current.id !== label.id).map((current) => current.id) : [...menuTask.labels.map((current) => current.id), label.id] })}
+                label={<><span aria-hidden="true" className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: label.color }} /><span className="min-w-0 truncate">{label.name}</span></>}
+              />
+            );
+          })}
+        </FocusFirst>
       </AnchoredOverlay>
 
       {sorted.length === 0 && (

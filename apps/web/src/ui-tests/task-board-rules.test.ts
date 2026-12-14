@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CANCELLED_COLLAPSED_KEY, FOLDED_COLUMNS_KEY, boardDrop, readFoldedColumns, setFoldedColumn, writeFoldedColumns } from '@/lib/task-board-columns';
+import { CANCELLED_COLLAPSED_KEY, FOLDED_COLUMNS_KEY, boardDrop, createFoldedColumns, readFoldedColumns, setFoldedColumn, writeFoldedColumns } from '@/lib/task-board-columns';
 import { projectPrefixFrom } from '@/lib/project-prefix';
 import { taskCountNote } from '@/lib/task-count-note';
 
@@ -32,17 +32,55 @@ test('damaged or refused storage falls back to the default', () => {
   assert.doesNotThrow(() => writeFoldedColumns({ setItem: () => { throw new Error('full'); } }, new Set(['done'])));
 });
 
+test('every board has the same folded columns, also when the browser refuses to remember them', () => {
+  const refused = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
+  for (const place of [storage(), refused, null]) {
+    const folded = createFoldedColumns(() => place);
+    const boards: string[][] = [[], []];
+    folded.subscribe(() => { boards[0] = [...folded.get()]; });
+    const leave = folded.subscribe(() => { boards[1] = [...folded.get()]; });
+    folded.set('backlog', true);
+    folded.set('done', true);
+    assert.deepEqual(boards, [['cancelled', 'backlog', 'done'], ['cancelled', 'backlog', 'done']], 'the second fold keeps the first');
+    assert.equal(folded.get(), folded.get(), 'nothing new is made while nothing changes');
+    leave();
+    folded.set('backlog', false);
+    assert.deepEqual(boards, [['cancelled', 'done'], ['cancelled', 'backlog', 'done']]);
+  }
+});
+
 const columns = { todo: [{ id: 'a', sort_order: 1000 }, { id: 'b', sort_order: 3000 }, { id: 'c', sort_order: 5000 }], done: [], cancelled: [{ id: 'z', sort_order: 10 }] };
 
 test('a card dropped on a folded column, or on an empty one, changes status', () => {
-  assert.deepEqual(boardDrop({ originalStatus: 'todo', overId: 'cancelled', columns }), { status: 'cancelled', sortOrder: null });
-  assert.deepEqual(boardDrop({ originalStatus: 'todo', overId: 'done', columns }), { status: 'done', sortOrder: null });
+  assert.deepEqual(boardDrop({ draggedId: 'a', originalStatus: 'todo', overId: 'cancelled', columns }), { status: 'cancelled', sortOrder: null });
+  assert.deepEqual(boardDrop({ draggedId: 'a', originalStatus: 'todo', overId: 'done', columns }), { status: 'done', sortOrder: null });
 });
 
 test('a card dropped on a card takes its place, and keeps its status in its own column', () => {
-  assert.deepEqual(boardDrop({ originalStatus: 'todo', overId: 'b', columns }), { status: null, sortOrder: 3000 });
-  assert.deepEqual(boardDrop({ originalStatus: 'backlog', overId: 'c', columns }), { status: 'todo', sortOrder: 4000 });
-  assert.deepEqual(boardDrop({ originalStatus: 'todo', overId: 'nowhere', columns }), { status: null, sortOrder: null });
+  const drop = (draggedId: string, overId: string) => boardDrop({ draggedId, originalStatus: 'todo', overId, columns });
+  /** The column as it is shown after the drop. */
+  const after = (draggedId: string, overId: string) => columns.todo
+    .map((card) => ({ ...card, sort_order: card.id === draggedId ? drop(draggedId, overId).sortOrder ?? card.sort_order : card.sort_order }))
+    .sort((a, b) => a.sort_order - b.sort_order).map((card) => card.id).join('');
+  assert.deepEqual(drop('a', 'b'), { status: null, sortOrder: 4000 });
+  assert.equal(after('a', 'b'), 'bac', 'down by one');
+  assert.equal(after('a', 'c'), 'bca', 'to the end');
+  assert.equal(after('c', 'b'), 'acb', 'up by one');
+  assert.equal(after('c', 'a'), 'cab', 'to the top');
+  assert.deepEqual(boardDrop({ draggedId: 'x', originalStatus: 'backlog', overId: 'c', columns }), { status: 'todo', sortOrder: 4000 }, 'from another column it goes before the card it is over');
+  assert.deepEqual(drop('a', 'nowhere'), { status: null, sortOrder: null });
+});
+
+test('between two cards that follow each other there is room', () => {
+  const close = { todo: [{ id: 'a', sort_order: 1 }, { id: 'b', sort_order: 2 }, { id: 'c', sort_order: 3 }] };
+  assert.deepEqual(boardDrop({ draggedId: 'a', originalStatus: 'todo', overId: 'b', columns: close }), { status: null, sortOrder: 2.5 });
+  assert.deepEqual(boardDrop({ draggedId: 'c', originalStatus: 'todo', overId: 'b', columns: close }), { status: null, sortOrder: 1.5 });
+});
+
+test('a card let go over itself keeps its order', () => {
+  assert.deepEqual(boardDrop({ draggedId: 'b', originalStatus: 'todo', overId: 'b', columns }), { status: null, sortOrder: null });
+  // Shown in its new column while it is dragged, and let go there.
+  assert.deepEqual(boardDrop({ draggedId: 'b', originalStatus: 'backlog', overId: 'b', columns }), { status: 'todo', sortOrder: null });
 });
 
 test('a prefix takes two to six letters, typed or pasted', () => {

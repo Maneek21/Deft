@@ -13,7 +13,6 @@ import { CalendarDays, ChevronDown, ChevronRight, GripVertical } from 'lucide-re
 import {
   addLocalDays,
   buildTimelineRange,
-  localDayDiff,
   parseLocalDate,
   resizeTimelineDates,
   shiftTimelineDates,
@@ -222,7 +221,7 @@ export default function TaskTimeline({
                   type="button"
                   key={task.id}
                   onClick={() => onTaskClick(task.id)}
-                  className="flex min-h-9 min-w-0 items-center gap-2 rounded-[var(--radius-md)] px-2 py-1 text-left hover:bg-[var(--bg-hover)]"
+                  className="flex min-h-9 min-w-0 items-center gap-2 rounded-[var(--radius-md)] px-2 py-1 text-left max-md:min-h-11 [@media(pointer:coarse)]:min-h-11 hover:bg-[var(--bg-hover)]"
                 >
                   <StatusMark status={task.status} size={14} />
                   <RecordKey value={`${projectPrefix}-${task.number}`} />
@@ -236,6 +235,9 @@ export default function TaskTimeline({
     </div>
   );
 }
+
+/** What can be pressed in a row: the bar's own height with a pointer, 44px by touch. */
+const TOUCH = 'max-md:top-px max-md:h-11 [@media(pointer:coarse)]:top-px [@media(pointer:coarse)]:h-11';
 
 function TimelineRow({
   task,
@@ -270,7 +272,7 @@ function TimelineRow({
   const title = `${projectPrefix}-${task.number} ${task.title} · ${statusWord}${start ? ` · ${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}${end && end.getTime() !== start?.getTime() ? ` – ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}`;
 
   return (
-    <div className="flex h-11 border-b border-[var(--ghost-border)]">
+    <div className="flex h-11 border-b border-[var(--ghost-border)] max-md:h-12 [@media(pointer:coarse)]:h-12">
       <button
         type="button"
         onClick={() => onTaskClick(task.id)}
@@ -302,46 +304,53 @@ function TimelineRow({
           );
         })}
         {geometry.visible ? (
+          // The bar opens the task, where its dates are changed by keyboard and by touch. Its two ends, beside it and not
+          // inside it, are grips for the mouse. By touch the bar is 44px to press.
           <div
             ref={setNodeRef}
-            {...attributes}
-            {...listeners}
-            role="button"
-            tabIndex={0}
-            onClick={() => { if (!isDragging) onTaskClick(task.id); }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                onTaskClick(task.id);
-              }
-            }}
-            className="absolute top-[9px] z-10 flex h-[26px] items-center overflow-hidden rounded-[var(--radius-sm)] px-2 text-left hover:shadow-[var(--shadow-card)]"
+            className={`absolute z-10 top-[9px] h-[26px] ${TOUCH}`}
             style={{
               left: geometry.left * canvasWidth / 100,
               width: barWidth,
-              background: bg,
-              border: `1px solid ${fg}`,
-              color: fg,
-              cursor: dragDisabled ? 'pointer' : isDragging ? 'grabbing' : 'grab',
               transform: transform ? `translate3d(${transform.x}px, 0, 0)` : undefined,
-              boxShadow: isDragging ? 'var(--shadow-pop)' : undefined,
             }}
-            title={dragDisabled ? title : `${title} · drag to reschedule`}
-            aria-label={title}
           >
+            <div
+              {...attributes}
+              {...listeners}
+              role="button"
+              tabIndex={0}
+              onClick={() => { if (!isDragging) onTaskClick(task.id); }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onTaskClick(task.id);
+                }
+              }}
+              className="flex h-full w-full items-center max-md:min-w-11 [@media(pointer:coarse)]:min-w-11"
+              style={{ cursor: dragDisabled ? 'pointer' : isDragging ? 'grabbing' : 'grab' }}
+              title={dragDisabled ? title : `${title} · drag to reschedule`}
+              aria-label={title}
+            >
+              <span
+                className="flex h-[26px] flex-shrink-0 items-center overflow-hidden rounded-[var(--radius-sm)] px-2 text-left hover:shadow-[var(--shadow-card)]"
+                style={{ width: barWidth, background: bg, border: `1px solid ${fg}`, color: fg, boxShadow: isDragging ? 'var(--shadow-pop)' : undefined }}
+              >
+                {!dragDisabled && <GripVertical size={12} className="mr-1 flex-shrink-0" aria-hidden="true" />}
+                {geometry.before && <span className="mr-1" aria-hidden="true">‹</span>}
+                {barWidth >= 72 && <StatusMark status={task.status} size={12} decorative className="mr-1" />}
+                <span className="truncate text-[12px] font-semibold">{task.title}</span>
+                {geometry.after && <span className="ml-1" aria-hidden="true">›</span>}
+              </span>
+            </div>
             {!dragDisabled && <ResizeHandle taskId={task.id} edge="start" color={fg} />}
-            {!dragDisabled && <GripVertical size={12} className="mr-1 flex-shrink-0" aria-hidden="true" />}
-            {geometry.before && <span className="mr-1" aria-hidden="true">‹</span>}
-            {barWidth >= 72 && <StatusMark status={task.status} size={12} decorative className="mr-1" />}
-            <span className="truncate text-[12px] font-semibold">{task.title}</span>
-            {geometry.after && <span className="ml-1" aria-hidden="true">›</span>}
             {!dragDisabled && <ResizeHandle taskId={task.id} edge="end" color={fg} />}
           </div>
         ) : (
           <button
             type="button"
             onClick={() => onTaskClick(task.id)}
-            className="absolute top-[10px] z-10 flex h-6 items-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] px-2 text-[11px] font-semibold"
+            className={`absolute top-[10px] z-10 flex h-6 items-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] px-2 text-[11px] font-semibold ${TOUCH}`}
             style={{
               ...(geometry.before ? { left: 4 } : { right: 4 }),
               color: fg,
@@ -360,16 +369,16 @@ function TimelineRow({
   );
 }
 
+/** A grip for the mouse only: it does nothing by keyboard, so neither the keyboard nor a screen reader meets it. */
 function ResizeHandle({ taskId, edge, color }: { taskId: string; edge: 'start' | 'end'; color: string }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: `${edge}:${taskId}` });
+  const { listeners, setNodeRef, transform, isDragging } = useDraggable({ id: `${edge}:${taskId}` });
   return (
-    <button
+    <span
       ref={setNodeRef}
-      type="button"
-      {...attributes}
+      aria-hidden="true"
+      data-grip={edge}
       {...listeners}
-      onClick={(event) => event.stopPropagation()}
-      className={`absolute inset-y-0 z-20 w-2 cursor-ew-resize opacity-0 transition-opacity hover:opacity-100 focus:opacity-100 ${edge === 'start' ? 'left-0' : 'right-0'}`}
+      className={`absolute inset-y-0 z-20 my-auto h-[26px] w-2 cursor-ew-resize opacity-0 transition-opacity hover:opacity-100 [@media(pointer:coarse)]:hidden ${edge === 'start' ? 'left-0' : 'right-0'}`}
       style={{
         background: color,
         borderRadius: edge === 'start' ? 'var(--radius-sm) 0 0 var(--radius-sm)' : '0 var(--radius-sm) var(--radius-sm) 0',
@@ -377,7 +386,6 @@ function ResizeHandle({ taskId, edge, color }: { taskId: string; edge: 'start' |
         transform: transform ? `translate3d(${transform.x}px, 0, 0)` : undefined,
       }}
       title={`Drag to change ${edge === 'start' ? 'start' : 'due'} date`}
-      aria-label={`Change ${edge === 'start' ? 'start' : 'due'} date`}
     />
   );
 }

@@ -10,6 +10,7 @@ import { priorityFullLabel } from '@/hooks/use-project-resolved-config';
 import { AnchoredOverlay, AppBottomSheet } from '@/components/overlay-primitives';
 import { Checkbox } from '@/components/controls/checkbox';
 import { MenuSelect } from '@/components/controls/menu-select';
+import { FocusFirst } from '@/components/focus-first';
 import { PersonAvatar } from '@/components/person-avatar';
 import { StatusMark } from '@/components/status-mark';
 import {
@@ -122,15 +123,6 @@ function FilterMenu({ name, label = name, icon, count = 0, active, open, isMobil
       )}
     </>
   );
-}
-
-/** The menu is drawn at the end of the page, so the keyboard is taken there when it opens. */
-function FocusFirst({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    ref.current?.querySelector<HTMLElement>('input, button')?.focus({ preventScroll: true });
-  }, []);
-  return <div ref={ref}>{children}</div>;
 }
 
 /** One choice in a filter's menu: on or off. */
