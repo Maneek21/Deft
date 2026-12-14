@@ -1,7 +1,7 @@
 {
-  "lane": "chat8",
-  "sha": "293aee2640a72dda960e19b57ea59fa4afee9df8",
+  "lane": "t4",
+  "sha": "f4a420a91936f46b13589feb4acb6fa8c040f237",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-  "api": false,
-  "at": "2026-12-14T21:14:48.860Z"
+  "api": true,
+  "at": "2026-12-14T21:16:12.811Z"
 }
