@@ -38,7 +38,7 @@ export function EmployeeTrustActions({
           onClick={onUpgrade}
           disabled={busy}
           className="w-full text-[12px] px-3 py-2 rounded font-medium disabled:opacity-60"
-          style={{ background: 'var(--warning, #f59e0b)', color: 'white' }}
+          style={{ background: 'var(--accent-fill)', color: 'white' }}
           data-testid="upgrade-autonomous-btn"
         >
           Upgrade to autonomous
