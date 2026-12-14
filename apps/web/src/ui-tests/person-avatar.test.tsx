@@ -19,7 +19,7 @@ import { messageSender } from '@/lib/message-sender';
 type Props = Parameters<typeof PersonAvatar>[0];
 const draw = (props: Props) => renderToStaticMarkup(createElement(PersonAvatar, props));
 /** The letters a reader sees. */
-const letters = (html: string) => html.replace(/<[^>]*>/g, '');
+const letters = (html: string) => [...html.matchAll(/>([^<]+)</g)].map((match) => match[1]).join('');
 const SLASH = /<path d="([^"]+)"/.exec(renderToStaticMarkup(createElement(BrandSlash)))![1]!;
 const hasSlash = (html: string) => html.includes(SLASH);
 const radius = (html: string) => /rounded-(full|\[\d+px\])/.exec(html)?.[1];
@@ -196,5 +196,28 @@ test('chat and the sidebar never read a name to decide who is an agent', () => {
     const text = source(`../components/${file}`);
     assert.doesNotMatch(text, /name\s*===\s*'(?:Defty|Deft)'/, file);
     assert.doesNotMatch(text, />\s*(?:BOT|AI)\s*</, `${file}: one word, Agent`);
+  }
+});
+
+test('the squares have the drawing\'s sizes', () => {
+  const at = (size: number) => {
+    const html = draw({ name: 'Forge', kind: 'agent', size });
+    return { text: /font-size:(\d+)px/.exec(html)?.[1], corner: /rounded-\[(\d+)px\]/.exec(html)?.[1], letter: letters(html) };
+  };
+  assert.deepEqual(at(32), { text: '14', corner: '10', letter: 'F' });
+  assert.deepEqual(at(24), { text: '11', corner: '6', letter: 'F' });
+  assert.deepEqual(at(22), { text: '11', corner: '6', letter: '' });
+});
+
+test('every place that knows an agent also knows Defty, by id', () => {
+  for (const file of ['mention-autocomplete', 'create-dm-modal', 'space-members-panel', 'user-profile-card', 'documents/principal-picker', 'documents/document-share-dialog', 'calendar/event-detail-modal']) {
+    const text = source(`../components/${file}.tsx`);
+    const avatars = text.match(/<PersonAvatar [^>]*kind=[^>]*>/g) ?? [];
+    assert.ok(avatars.length > 0, file);
+    // The people's half of the mention list holds no agent.
+    for (const avatar of avatars.filter((tag) => !(file === 'mention-autocomplete' && tag.includes('member.')))) {
+      assert.match(avatar, /isDefty=/, `${file}: ${avatar}`);
+    }
+    assert.match(text, /deftyUserId|defty_user_id/, file);
   }
 });

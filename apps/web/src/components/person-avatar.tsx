@@ -68,7 +68,8 @@ export function PersonAvatar({
   const isAgent = isDefty || kind === 'agent';
   const isWebhook = !isAgent && kind === 'system';
   const shape = !isAgent ? 'rounded-full' : size < 32 ? 'rounded-[6px]' : 'rounded-[10px]';
-  const letterSize = Math.max(MIN_LETTER_PX, fontSize ?? Math.round(size * 0.38));
+  // As drawn: 14px beside the slash in a 32px square, 12px in a 32px circle.
+  const letterSize = Math.max(MIN_LETTER_PX, isAgent ? Math.round(size * 0.44) : fontSize ?? Math.round(size * 0.38));
 
   if (avatarUrl) {
     return (
@@ -95,12 +96,12 @@ export function PersonAvatar({
       title={title ?? label}
       role={named ? 'img' : undefined}
       aria-label={named}
-      className={`${shape} flex items-center justify-center font-medium flex-shrink-0 ${className}`}
+      className={`${shape} flex items-center justify-center ${isAgent ? 'font-medium' : 'font-semibold'} flex-shrink-0 ${className}`}
       style={{
         width: size,
         height: size,
         // The slash is as tall as the text size, so alone it fills the square.
-        fontSize: slashAlone ? Math.round(size * 0.6) : letterSize,
+        fontSize: slashAlone ? Math.round(size * 0.5) : letterSize,
         ...(isAgent ? { fontFamily: 'var(--font-mono)', lineHeight: 1 } : {}),
         ...colours,
         ...style,
