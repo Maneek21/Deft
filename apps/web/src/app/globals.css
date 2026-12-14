@@ -454,7 +454,7 @@ time,
    activity rows, anywhere "this is happening now" needs to read. */
 @keyframes status-pulse {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
+  50% { opacity: 0.75; }
 }
 .status-pulse { animation: status-pulse 2s ease-in-out infinite; }
 

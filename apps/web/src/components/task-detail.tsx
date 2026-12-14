@@ -2962,7 +2962,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 )}
                 {activity.map((a) => {
                   const dotColor = a.field === 'status' ? '#3B82F6'
-                    : a.field === 'assignee_id' ? 'var(--primary)'
+                    : a.field === 'assignee_id' ? 'var(--muted)'
                     : a.field === 'priority' ? '#F97316'
                     : a.field === 'comment' ? '#22C55E'
                     : 'var(--muted)';
