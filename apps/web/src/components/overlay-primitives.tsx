@@ -49,13 +49,17 @@ const openedBy = new WeakMap<Element, () => HTMLElement | null>();
 /** The button of a menu that closes in this same step, its focused item already gone: one click closed it and opened a dialog. */
 let closingAnchor: HTMLElement | null = null;
 
+/** What had the focus in the render that opened a dialog: a field in it with `autoFocus` takes the focus before any effect. */
+const useFocusAtOpening = (open: boolean) => useMemo(() => (open && typeof document !== 'undefined' ? document.activeElement : null), [open]);
+
 /**
  * What opens a dialog now, nearest first: the focused control, then what opened the menu or sheet that control is in, for
  * when that has closed by the time the dialog does.
  */
-function currentOpeners(): HTMLElement[] {
+function currentOpeners(panel: HTMLElement | null, atOpening: Element | null): HTMLElement[] {
   const chain: HTMLElement[] = [];
-  const active = document.activeElement;
+  const now = document.activeElement;
+  const active = panel?.contains(now) ? atOpening : now;
   let next: Element | null = active && active !== document.body ? active : closingAnchor;
   while (next instanceof HTMLElement && next !== document.body && !chain.includes(next)) {
     chain.push(next);
@@ -335,6 +339,7 @@ export function AppDialog({
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const mounted = useMounted();
+  const atOpening = useFocusAtOpening(open);
   const panelRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [titleCut, setTitleCut] = useState(false);
@@ -358,8 +363,8 @@ export function AppDialog({
 
   useEffect(() => {
     if (!mounted || !open) return;
-    const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners();
     const panel = panelRef.current;
+    const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners(panel, atOpening);
     if (panel) openedBy.set(panel, () => stillThere(openers));
     const focusFrame = requestAnimationFrame(() => {
       if (initialFocusRef?.current) {
@@ -372,7 +377,7 @@ export function AppDialog({
       cancelAnimationFrame(focusFrame);
       restoreFocus(openers, panel);
     };
-  }, [initialFocusRef, mounted, open, returnFocusRef]);
+  }, [atOpening, initialFocusRef, mounted, open, returnFocusRef]);
 
   if (!mounted || !open) return null;
 
@@ -465,6 +470,7 @@ export function AppBottomSheet({
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const mounted = useMounted();
+  const atOpening = useFocusAtOpening(open);
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
@@ -473,15 +479,15 @@ export function AppBottomSheet({
 
   useEffect(() => {
     if (!mounted || !open) return;
-    const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners();
     const panel = panelRef.current;
+    const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners(panel, atOpening);
     if (panel) openedBy.set(panel, () => stillThere(openers));
     const focusFrame = requestAnimationFrame(() => getFocusable(panelRef.current)[0]?.focus());
     return () => {
       cancelAnimationFrame(focusFrame);
       restoreFocus(openers, panel);
     };
-  }, [mounted, open, returnFocusRef]);
+  }, [atOpening, mounted, open, returnFocusRef]);
 
   if (!mounted || !open) return null;
 
