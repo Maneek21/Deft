@@ -177,8 +177,7 @@ export function InlineLinkPopover({
           }}
           placeholder="Paste link or /d/document-id…"
           aria-label="Link URL"
-          className="min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 text-[13px] outline-none"
-          style={{ color: 'var(--on-surface)' }}
+          className="deft-input min-w-0 flex-1 px-2"
         />
         <button
           type="submit"

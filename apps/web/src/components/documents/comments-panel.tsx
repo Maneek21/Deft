@@ -203,7 +203,7 @@ function Thread({ thread, active, canComment, canDelete, busy, onActivate, onRep
       className={`flex min-w-0 flex-col gap-1.5 rounded-md border p-3 transition-colors ${active ? 'border-[var(--primary-container)] bg-[var(--bg-active)]' : 'border-[var(--ghost-border)] bg-[var(--surface-container)]'}`}>
       {/* Choosing the thread shows its text or cell range in the document. */}
       <button type="button" onClick={onActivate} aria-label={`Show in the document${targetLabel ? `: ${targetLabel}` : ''}`}
-        className="flex min-w-0 flex-col gap-1 rounded-md text-left">
+        className={`flex min-w-0 flex-col justify-center gap-1 rounded-md text-left ${targetLabel || thread.orphaned ? 'deft-control' : ''}`}>
         {sheetAnchor && !thread.orphaned && (
           <span className="deft-chip deft-key w-fit">
             {sheetAnchor.label}

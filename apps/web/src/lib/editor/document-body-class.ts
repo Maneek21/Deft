@@ -65,13 +65,29 @@ const CHECKLIST = [
   'not-print:[&_ul[data-type=taskList]>li>div]:min-w-0',
   'not-print:[&_ul[data-type=taskList]>li>div]:flex-1',
   'not-print:[&_ul[data-type=taskList]_input]:accent-[var(--accent-fill)]',
+  // On touch each box has a square of 44 px, and the rows are that tall, so no box covers the next. The text keeps its
+  // place beside the box.
+  'not-print:[@media_(pointer:coarse),(max-width:720px)]:[&_ul[data-type=taskList]>li]:my-0!',
+  'not-print:[@media_(pointer:coarse),(max-width:720px)]:[&_ul[data-type=taskList]>li]:gap-0',
+  'not-print:[@media_(pointer:coarse),(max-width:720px)]:[&_ul[data-type=taskList]>li>label]:-ml-3.5',
+  'not-print:[@media_(pointer:coarse),(max-width:720px)]:[&_ul[data-type=taskList]>li>label]:flex',
+  'not-print:[@media_(pointer:coarse),(max-width:720px)]:[&_ul[data-type=taskList]>li>label]:size-11',
+  'not-print:[@media_(pointer:coarse),(max-width:720px)]:[&_ul[data-type=taskList]>li>label]:items-center',
+  'not-print:[@media_(pointer:coarse),(max-width:720px)]:[&_ul[data-type=taskList]>li>label]:justify-center',
+  'not-print:[@media_(pointer:coarse),(max-width:720px)]:[&_ul[data-type=taskList]>li>div]:pt-[9px]',
 ];
 
+/** A table wider than the column scrolls by itself, so the page never moves sideways. Short columns stay short. */
 const TABLE = [
+  'not-print:[&_table]:block',
+  'not-print:[&_table]:w-fit',
+  'not-print:[&_table]:max-w-full',
+  'not-print:[&_table]:overflow-x-auto',
+  'not-print:[&_table]:overflow-y-hidden',
   'not-print:[&_table]:my-3.5',
   'not-print:[&_table]:text-[13px]!',
   'not-print:[&_table]:leading-[18px]!',
-  'not-print:[&_:is(td,th)]:min-w-16',
+  'not-print:[&_:is(td,th)]:min-w-10',
   'not-print:[&_:is(td,th)]:border-b',
   'not-print:[&_:is(td,th)]:border-[var(--outline-variant)]',
   'not-print:[&_:is(td,th)]:px-2.5!',

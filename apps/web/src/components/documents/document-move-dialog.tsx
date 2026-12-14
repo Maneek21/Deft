@@ -120,6 +120,14 @@ export function DocumentMoveDialog({ documentId, scope, currentDriveId, onMoved,
                 <MenuSelect value={folderId} options={folderOptions} onChange={setFolderId} ariaLabel="Folder" disabled={busy || !tree.data} />
               </div>
             )}
+            {chosen && tree.error && !tree.data && (
+              <div role="alert" className="flex flex-wrap items-center gap-3 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+                <span className="min-w-0 flex-1 basis-52">Couldn&apos;t load the folders of this drive. You can still move the document to the top of it.</span>
+                <button type="button" onClick={() => { void tree.mutate(); }} disabled={tree.isValidating} className="deft-btn deft-btn-secondary deft-btn-sm">
+                  {tree.isValidating ? 'Trying…' : 'Try again'}
+                </button>
+              </div>
+            )}
           </>
         )}
         {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{error}</p>}

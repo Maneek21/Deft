@@ -71,7 +71,7 @@ function DocumentToolbar({ editor, onOpenLink }: { editor: Editor; onOpenLink: (
   const chain = () => editor.chain().focus();
   const divider = <span aria-hidden className="mx-1 hidden h-4 w-px bg-[var(--outline-variant)] md:block" />;
   // Polish3 P13: on a phone the sticky bar runs edge to edge across the document's scroll area (out over the page's
-  // 20 px side padding), square, with only a bottom border, flush under the header on its opaque fill, so no text
+  // 20 px side padding), square, with only a bottom border, flush under the header on the page's own colour, opaque, so no text
   // shows above, beside or in the corners of it. From md up it is a rounded card, 8 px wider than the
   // text on each side, so that its sixteen tools stay on one line.
   return (
@@ -79,7 +79,7 @@ function DocumentToolbar({ editor, onOpenLink }: { editor: Editor; onOpenLink: (
       data-testid="document-toolbar"
       role="toolbar"
       aria-label="Formatting"
-      className="sticky top-0 z-10 -mx-5 mb-4 flex min-w-0 flex-wrap items-center gap-0.5 border-b border-[var(--ghost-border)] bg-[var(--surface-container)] px-5 py-1 md:-mx-2 md:rounded-md md:border md:p-1"
+      className="sticky top-0 z-10 -mx-5 mb-4 flex min-w-0 flex-wrap items-center gap-0.5 border-b border-[var(--ghost-border)] bg-[var(--surface)] px-5 py-1 md:-mx-2 md:rounded-md md:border md:bg-[var(--surface-container)] md:p-1"
     >
       <button
         type="button"

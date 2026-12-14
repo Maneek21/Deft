@@ -101,7 +101,7 @@ export function DocumentPicker({
             className="deft-input min-w-0 flex-1"
           />
         </div>
-        <div className="max-h-[320px] min-h-[120px] overflow-y-auto" role="listbox" aria-multiselectable="true" aria-label="Documents">
+        <div className="max-h-[320px] min-h-[120px] overflow-y-auto">
           {active.error && !active.data && (
             <div role="alert" className="flex flex-wrap items-center gap-3 px-2 py-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
               <span>Couldn&apos;t load documents.</span>
@@ -116,25 +116,29 @@ export function DocumentPicker({
           {active.data && listed.length === 0 && (
             <p className="px-2 py-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No documents found.</p>
           )}
-          {listed.map((doc) => {
-            const selected = picked.some((item) => item.id === doc.id);
-            const full = !selected && picked.length >= room;
-            return (
-              <button
-                key={doc.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                disabled={full}
-                onClick={() => toggle(doc)}
-                className="deft-control deft-control-md flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left enabled:hover:bg-[var(--bg-hover)] disabled:opacity-50 aria-selected:!bg-[var(--bg-active)]"
-              >
-                <span className="flex-shrink-0 text-[13px] leading-none">{doc.icon ?? <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}</span>
-                <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>{doc.title.trim() || 'Untitled'}</span>
-                {selected && <Check size={14} strokeWidth={2} className="flex-shrink-0" style={{ color: 'var(--primary)' }} />}
-              </button>
-            );
-          })}
+          {listed.length > 0 && (
+            <div role="listbox" aria-multiselectable="true" aria-label="Documents">
+              {listed.map((doc) => {
+                const selected = picked.some((item) => item.id === doc.id);
+                const full = !selected && picked.length >= room;
+                return (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    disabled={full}
+                    onClick={() => toggle(doc)}
+                    className={`deft-control deft-control-md flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[var(--on-surface)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--on-surface-variant)] ${selected ? 'deft-option-chosen' : ''}`}
+                  >
+                    <span className="flex-shrink-0 text-[13px] leading-none">{doc.icon ?? <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}</span>
+                    <span className="min-w-0 flex-1 truncate text-[13px]">{doc.title.trim() || 'Untitled'}</span>
+                    {selected && <Check size={14} strokeWidth={2} className="flex-shrink-0" style={{ color: 'var(--primary)' }} />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     </AppDialog>

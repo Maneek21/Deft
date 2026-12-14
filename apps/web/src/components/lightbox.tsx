@@ -20,7 +20,8 @@ export function Lightbox({ src, alt, onClose }: Props) {
 
   return (
     <div
-      className="deft-scrim fixed inset-0 z-[100] flex items-center justify-center"
+      // Darker than the ground of a dialog, in both modes: only the picture is left.
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-[color-mix(in_srgb,var(--on-surface)_92%,transparent)] dark:bg-[color-mix(in_srgb,var(--surface-lowest)_92%,transparent)]"
       onClick={onClose}
     >
       <button
