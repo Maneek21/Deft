@@ -4,6 +4,8 @@ import Link from 'next/link';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import { agentActionIcon, fmtAgentAction } from '../lib/shared';
+import { ActionReceipt } from '@/components/action-receipt';
+import { actionFromApproval } from '@/lib/approval-action';
 import { formatRelativeCompact } from '@/lib/time';
 
 function AgentWidget(_props: WidgetProps) {
@@ -51,6 +53,11 @@ function AgentWidget(_props: WidgetProps) {
               ? (a.error ? 'var(--status-red)' : 'var(--status-green)')
               : 'var(--status-amber)';
             const isPending = a.approval_status === 'pending';
+            // Finished: the same receipt as under its message, Undo included.
+            if (a.receipt?.executed_at && !a.error && a.approval_status === 'approved') {
+              const employee_name = agentEmployees.find((employee) => employee.id === a.agent_employee_id)?.name ?? null;
+              return <ActionReceipt key={a.id} action={{ ...actionFromApproval(a), employee_name }} className="" />;
+            }
             return (
               <div
                 key={a.id}

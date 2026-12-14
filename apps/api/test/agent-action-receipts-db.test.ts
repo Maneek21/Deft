@@ -95,6 +95,30 @@ test("everyone who can read the room gets a connected agent's receipt, without U
   assert.deepEqual(await settled(f.otherId), [], 'not for someone who cannot read the room');
 });
 
+test('a failed action has no receipt, so nobody reads it as done', skip, async () => {
+  for (const approver of [f.adminId, null]) {
+    const { id } = await post('Never arrived', approver);
+    assert.ok(await receiptOf(id), 'the same action has one while it stands as done');
+    await f.client.query(`UPDATE agent_actions SET error='It did not complete' WHERE id=$1`, [id]);
+    assert.equal(await receiptOf(id), null);
+  }
+});
+
+test('the message that says what people decided leaves out what an agent did by itself', skip, async () => {
+  const source = await f.insertMessage('Two things please');
+  const { rows: [employee] } = await f.client.query('SELECT id FROM agent_employees WHERE org_id=$1 LIMIT 1', [f.orgId]);
+  const alone = await f.insertAction({ action: 'task_create', params: { title: 'Made by itself' }, result: { title: 'Made by itself' }, messageId: source });
+  await f.client.query(`UPDATE agent_actions SET agent_employee_id=$2, source='mcp' WHERE id=$1`, [alone, employee.id]);
+  const asked = await f.insertAction({ action: 'create_task', params: { title: 'Asked first' }, status: 'pending', executed: false, messageId: source });
+  const response = await f.as(f.requesterId, `/api/agent/actions/${asked}/reject`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } });
+  assert.equal(response.status, 200, await response.clone().text());
+  const { rows } = await f.client.query(`SELECT content, metadata FROM messages WHERE org_id=$1 AND metadata->>'approval_confirmation_for_message_id'=$2`, [f.orgId, source]);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].content, /^Done - rejected 1 proposed action\./);
+  assert.doesNotMatch(rows[0].content, /Made by itself/);
+  assert.deepEqual([rows[0].metadata.confirmed_action_ids, rows[0].metadata.rejected_action_ids], [[], [asked]]);
+});
+
 test('an action that ran without approval names nobody', skip, async () => {
   const { id } = await post('Ran on its own', null);
   const alone = await receiptOf(id);

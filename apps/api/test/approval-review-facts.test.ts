@@ -9,11 +9,11 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { HELD_AS_DESTRUCTIVE, TOOL_APPROVAL_TIERS } from '../src/lib/agent-approval.js';
-import { proposerWithoutEmployee } from '../src/lib/direct-action-receipt.js';
 import {
   DEFTY_ACTION_SOURCES,
   approvalContentWithheld,
   approvalProposer,
+  proposerWithoutEmployee,
   approvalReviewLevel,
   approvalTargetRef,
   cachedToolAnnotations,
@@ -245,6 +245,13 @@ test('a finished action names the room it wrote in, whatever the name means toda
   assert.deepEqual(approvalTargetRef(row('post_message', { params: { space_name: 'general' }, result: { space_id: 'then' } })), { kind: 'space_name', name: 'general' }, 'it has not run');
 });
 
+test('a message an agent sent by itself names its room, also when its result was not kept', () => {
+  const params = { space_id: 'room', content: 'Hi', parent_id: null };
+  assert.deepEqual(approvalTargetRef({ ...row('send_message', { params }), executed_at: new Date() }), { kind: 'space', id: 'room' });
+  assert.deepEqual(approvalTargetRef({ ...row('send_message', { params }), executed_at: new Date(), result: { space_id: 'kept' } }), { kind: 'space', id: 'kept' });
+  assert.deepEqual(approvalTargetRef(row('send_message', { params })), { kind: 'unknown', of: 'space' }, 'one that waits is sent by its target alone');
+});
+
 test('a new task goes to its project, and a place nobody named is said to be unknown', () => {
   assert.deepEqual(approvalTargetRef(row('create_task', { params: { resolved_project_id: 'p1', project_name: 'Other' } })), { kind: 'project', id: 'p1' });
   assert.deepEqual(approvalTargetRef(row('task_create', { params: { project_id: 'p2' } })), { kind: 'project', id: 'p2' });
@@ -312,8 +319,32 @@ test('a draft is withheld from everyone but the person who asked', () => {
 });
 
 test('a receipt names Defty only for what Defty writes', () => {
-  assert.equal(proposerWithoutEmployee('native'), 'defty');
-  assert.equal(proposerWithoutEmployee('mention'), 'defty');
-  assert.equal(proposerWithoutEmployee('mcp_api'), 'user');
-  for (const source of [null, 'heartbeat', 'something new']) assert.equal(proposerWithoutEmployee(source), 'unknown', String(source));
+  const named = proposerWithoutEmployee;
+  assert.equal(named('native'), 'defty');
+  assert.equal(named('mention'), 'defty');
+  for (const source of [null, 'mcp_api', 'mcp', 'heartbeat', 'trigger', 'something new']) assert.equal(named(source), 'unknown', String(source));
+});
+
+test('without proof, no action is ever told as a person’s, whatever its source', () => {
+  for (const action of [...Object.keys(TOOL_APPROVAL_TIERS), 'something_new']) for (const source of [...Object.keys(PINNED_SOURCES), null, '']) {
+    assert.notEqual(approvalProposer(row(action, { source })), 'user', `${action}, ${source}`);
+  }
+});
+
+test('every place that signs an action as a person’s is one that knows it is', () => {
+  const named: string[] = [];
+  for (const file of sourceFiles(SRC)) {
+    if (/[\\/]scripts[\\/]/.test(file)) continue;
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      if (/\bproposer(?::| = ).*'user'/.test(line)) named.push(`${relative(SRC, file).replaceAll('\\', '/')} ${line.trim()}`);
+    }
+  }
+  assert.deepEqual(named.sort(), [
+    "lib/agent-action-execution-lease.ts proposer: proposedByPerson ? 'user' : proposer,",
+    "lib/agent-approval-resolver.ts return { proposer: 'user', proposerId: row.user_id };",
+    "lib/direct-action-receipt.ts const proposer = personCalled ? 'user' : input.agentEmployeeId ? 'employee' : proposerWithoutEmployee(row.source);",
+    "lib/module-service.ts proposer: expired.proposedByPerson ? 'user' : expired.employeeId ? 'employee' : 'defty',",
+    "routes/agent-employees.ts proposer: 'user',",
+    "routes/agent.ts proposer: hasHumanMcpBulkProvenance(action) ? 'user' : action.agent_employee_id ? 'employee' : proposerWithoutEmployee(action.source),",
+  ], 'a new place needs the proof of hasHumanMcpBulkProvenance, or a person acting as it is signed');
 });

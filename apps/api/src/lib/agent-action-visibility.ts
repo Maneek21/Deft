@@ -81,13 +81,15 @@ function stringField(value: unknown, key: string): string | null {
  * Undo authority (C01). The caller must be the action's requester or an org
  * owner/admin, AND must still be able to see the object the undo would change
  * (task visibility for task actions, space membership for posted messages).
- * Callers answer `false` exactly like a missing action.
+ * Callers answer `false` exactly like a missing action. The undo passes its
+ * transaction, to ask again on the row it holds.
  */
 export async function canUndoAgentAction(
   user: { id: string; org_id: string; role?: string },
   action: RequesterActionRow & { action: string; result: unknown; before_state: unknown },
+  executor: Pick<typeof db, 'select' | 'execute'> = db,
 ): Promise<boolean> {
-  const requester = await loadActionRequesterId(action) === user.id;
+  const requester = await loadActionRequesterId(action, executor) === user.id;
   if (!requester && user.role !== 'owner' && user.role !== 'admin') return false;
 
   switch (action.action) {
@@ -96,7 +98,7 @@ export async function canUndoAgentAction(
     case 'assign_task': {
       const taskId = stringField(action.before_state, 'task_id') ?? stringField(action.result, 'task_id');
       if (!taskId) return true;
-      const [task] = await db.select({ id: tasks.id }).from(tasks)
+      const [task] = await executor.select({ id: tasks.id }).from(tasks)
         .innerJoin(projects, eq(projects.id, tasks.project_id))
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), visibleTaskCondition(user.id)))
         .limit(1);
@@ -105,10 +107,10 @@ export async function canUndoAgentAction(
     case 'post_message': {
       const messageId = stringField(action.result, 'message_id');
       if (!messageId) return true;
-      const [message] = await db.select({ space_id: messages.space_id }).from(messages)
+      const [message] = await executor.select({ space_id: messages.space_id }).from(messages)
         .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id)))
         .limit(1);
-      return Boolean(message && await requireSpaceMembership(message.space_id, user.id, user.org_id));
+      return Boolean(message && await requireSpaceMembership(message.space_id, user.id, user.org_id, executor));
     }
     default:
       return true;

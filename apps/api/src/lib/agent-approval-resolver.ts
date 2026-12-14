@@ -95,7 +95,7 @@ import {
   type WikiCreateArgs,
   type WikiUpdateArgs,
 } from './mcp-tools/wiki-create.js';
-import { proposerWithoutEmployee } from './direct-action-receipt.js';
+import { proposerWithoutEmployee } from './approval-review-facts.js';
 import { generateReceipt, type ReceiptProposer } from './receipts.js';
 import { sanitizeModuleActionParamsForReceipt } from './receipt-params.js';
 import {

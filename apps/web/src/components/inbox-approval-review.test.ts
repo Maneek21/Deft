@@ -23,9 +23,9 @@ test('attention API selects canonical action attribution',()=>{
  const source=readFileSync(new URL('../../../api/src/routes/attention.ts',import.meta.url),'utf8');assert.match(source,/approvalReviewFacts\(viewer, visibleIds\)/);assert.match(source,/\.\.\.facts\.get\(action\.id\)/);assert.match(source,/source:\s*agentActions\.source/);assert.match(source,/has_receipt: sql<boolean>`EXISTS \(SELECT 1 FROM action_receipts/);
  // The one rule every route uses (170: apps/api lib/approval-review-facts.ts, which its own tests cover in full).
  const facts=readFileSync(new URL('../../../api/src/lib/approval-review-facts.ts',import.meta.url),'utf8');
- const tree=ts.createSourceFile('approval-review-facts.ts',facts,ts.ScriptTarget.Latest,true),fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='approvalProposer')!;
+ const tree=ts.createSourceFile('approval-review-facts.ts',facts,ts.ScriptTarget.Latest,true),fns=tree.statements.filter(node=>ts.isFunctionDeclaration(node)&&['proposerWithoutEmployee','approvalProposer'].includes(node.name?.text??''));assert.equal(fns.length,2);
  const list=tree.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations[0]?.name.getText(tree)==='DEFTY_ACTION_SOURCES')!;
- const js=ts.transpileModule((list.getText(tree)+'\n'+fn.getText(tree)).replaceAll('export ',''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const js=ts.transpileModule(([list,...fns].map(node=>node.getText(tree)).join('\n')).replaceAll('export ',''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const proposer=vm.runInNewContext(js+';approvalProposer',{hasHumanMcpBulkProvenance:(row:any)=>row.human===true,isCanonicalDeftyEmployee:()=>false});
  assert.equal(proposer({source:'mcp',agent_employee_id:'hermes'}),'employee');assert.equal(proposer({source:'mcp',agent_employee_id:null,human:true}),'user');assert.equal(proposer({source:'defty_capture',agent_employee_id:null}),'defty');assert.equal(proposer({source:'mcp_api',agent_employee_id:null}),'unknown');
 });

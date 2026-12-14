@@ -38,7 +38,7 @@ import {
   sanitizeModuleTaskLinkActionParamsForHistory,
 } from './agent-actions.js';
 import { resolveAttentionBySource } from './attention.js';
-import { proposerWithoutEmployee } from './direct-action-receipt.js';
+import { proposerWithoutEmployee } from './approval-review-facts.js';
 import { generateReceipt, type GenerateReceiptParams } from './receipts.js';
 import { sanitizeModuleActionParamsForReceipt } from './receipt-params.js';
 import { isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-action-visibility.js';

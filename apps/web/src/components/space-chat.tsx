@@ -71,6 +71,7 @@ import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent-message-blocks';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
+import { useRoomReceipts } from '@/hooks/use-room-receipts';
 import { actionFromApproval } from '@/lib/approval-action';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
@@ -698,6 +699,12 @@ export function SpaceChat({
     { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS },
   );
   useRoomPendingApprovalsRefresh(pendingBySpaceKey);
+  // What waits under a message, then the receipts of what is finished.
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  const actionsUnder = (msgId: string): AgentAction[] => {
+    const live = [...(pendingByMessage?.[msgId] ?? []), ...receiptsFor(msgId, pendingByMessage?.[msgId])];
+    return [...live, ...retainedFailures(msgId, live)];
+  };
   const pendingActionsLoaded = pendingByMessage !== undefined
     && !pendingActionsLoading
     && !pendingActionsError;
@@ -2181,7 +2188,7 @@ export function SpaceChat({
                               disabled={continuationGate.disabled}
                               onContinue={() => { void continueAfterApproval(msg.id); }}
                             />
-                            {[...(pendingByMessage?.[msg.id] ?? []), ...retainedFailures(msg.id, pendingByMessage?.[msg.id])].map((action) => (
+                            {actionsUnder(msg.id).map((action) => (
                               <AgentActionCard
                                 key={action.id}
                                 action={action}
@@ -2191,6 +2198,7 @@ export function SpaceChat({
                                   if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
                                   const body = await res.json().catch(() => ({ status: 'approved' }));
                                   retainFailure(msg.id, action, body);
+                                  if (receiptsKey) swrMutate(receiptsKey);
                                   if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
                                   if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
                                   return body;
@@ -2345,7 +2353,7 @@ export function SpaceChat({
                               disabled={continuationGate.disabled}
                               onContinue={() => { void continueAfterApproval(msg.id); }}
                             />
-                            {[...(pendingByMessage?.[msg.id] ?? []), ...retainedFailures(msg.id, pendingByMessage?.[msg.id])].map((action) => (
+                            {actionsUnder(msg.id).map((action) => (
                               <AgentActionCard
                                 key={action.id}
                                 action={action}
@@ -2355,6 +2363,7 @@ export function SpaceChat({
                                   if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
                                   const body = await res.json().catch(() => ({ status: 'approved' }));
                                   retainFailure(msg.id, action, body);
+                                  if (receiptsKey) swrMutate(receiptsKey);
                                   if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
                                   if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
                                   return body;
