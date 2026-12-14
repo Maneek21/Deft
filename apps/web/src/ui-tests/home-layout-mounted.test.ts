@@ -101,7 +101,8 @@ async function open(t: any, width: number, height: number, { saved = '', down = 
   await page.evaluate((value: boolean) => { (window as any).__deftDown = value; }, down);
   if (saved) await page.evaluate(([key, value]: string[]) => localStorage.setItem(key!, value!), [LAYOUT_KEY, saved]);
   // A test changes what the server answers through window.__deftHome.
-  await page.evaluate(`window.__deftApiOverride = (() => { const home = window.__deftHome = ${JSON.stringify({ ...HOME, ...answers })}; const rest = ${SERVER};
+  await page.evaluate((home: Record<string, unknown>) => { (window as any).__deftHome = home; }, { ...HOME, ...answers });
+  await page.evaluate(`window.__deftApiOverride = (() => { const home = window.__deftHome; const rest = ${SERVER};
     return (method, bare, full) => window.__deftDown && bare === '/api/agent/actions/pending' ? { status: 502, body: {} }
       : method === 'GET' && bare in home ? { body: home[bare] } : rest(method, bare, full); })()`);
   await page.addScriptTag({ content: js });
