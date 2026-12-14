@@ -14,9 +14,9 @@ const { Window } = createRequire(path.join(web, '../../packages/doc-schema/packa
 let code = '';
 before(async () => { code = await frameScript(); });
 
-type Data = { items?: unknown[]; unseen?: number; spaces?: unknown[]; unread?: Array<{ space_id: string; unread: number }>; folded?: boolean; agents?: unknown[]; user?: Record<string, unknown>; fail?: Record<string, number | 'network-error'> };
-async function open(t: any, { user = {}, folded = false, ...data }: Data = {}) {
-  const window = new Window({ url: `${ORIGIN}/chat?space=space-a`, width: 1280, height: 800, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
+type Data = { width?: number; items?: unknown[]; unseen?: number; spaces?: unknown[]; unread?: Array<{ space_id: string; unread: number }>; folded?: boolean; agents?: unknown[]; user?: Record<string, unknown>; fail?: Record<string, number | 'network-error'> };
+async function open(t: any, { user = {}, folded = false, width = 1280, ...data }: Data = {}) {
+  const window = new Window({ url: `${ORIGIN}/chat?space=space-a`, width, height: 800, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
   t.after(() => window.happyDOM.close());
   const document = window.document;
   document.body.innerHTML = '<div id="root"></div>';
@@ -96,6 +96,91 @@ test('a status set in another tab, or with a command in a chat, shows here at on
   assert.ok(app.aside().textContent.includes('🍕'), "a person's own emoji stays beside the name");
   said(null, null);
   await app.until('it goes too', () => !app.aside().textContent.includes('🍕'));
+});
+
+for (const from of ['the menu', 'search'] as const) test(`a late answer to ${from} never undoes a newer status`, async (t) => {
+  const app = await open(t);
+  const said = (on: boolean) => app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: on ? '🌙' : null, status_text: on ? 'Do Not Disturb' : null });
+  const type = (text: string) => {
+    const field = app.document.querySelector('input[placeholder="Search anything..."]') as any;
+    Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(field, text);
+    field.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  };
+  /** Turns it on, with the server's answer held back until `answer` is called. */
+  const turnOn = async () => {
+    let answer = () => {};
+    app.data.hold = { '/api/users/dnd': new Promise<void>((resolve) => { answer = resolve; }) };
+    if (from === 'the menu') {
+      await app.userMenu();
+      app.click(app.menuItem('Do Not Disturb'));
+    } else {
+      app.press('k', { ctrlKey: true });
+      await app.until('search', () => app.document.querySelector('input[placeholder="Search anything..."]'));
+      type('/toggle do');
+      await app.until('the command', () => app.named('Toggle Do Not Disturb'));
+      app.click(app.named('Toggle Do Not Disturb'));
+    }
+    await app.until('it is asked', () => !app.data.hold['/api/users/dnd']);
+    return answer;
+  };
+
+  let answer = await turnOn();
+  said(true);
+  said(false); // cleared in another tab
+  await settle();
+  answer();
+  await settle();
+  assert.equal(app.moons(), 0, 'on, cleared elsewhere, then the answer: it stays cleared');
+
+  answer = await turnOn();
+  answer();
+  await app.until('the answer alone is enough', () => app.moons() === 1);
+  said(true);
+  await settle();
+  assert.equal(app.moons(), 1);
+  said(false);
+  await app.until('the answer, then cleared elsewhere', () => app.moons() === 0);
+
+  answer = await turnOn();
+  said(false); // an older change of another tab comes in first
+  answer();
+  said(true);
+  await app.until('its own event brings it', () => app.moons() === 1);
+});
+
+test('a phone turned sideways with the menu open closes it, and the bell works as on a laptop', async (t) => {
+  const app = await open(t, { width: 390, items: bellItems(3), unseen: 3 });
+  const drawer = () => app.document.querySelector('aside[aria-modal="true"]');
+  app.click(app.named('Open navigation'));
+  await app.until('the menu', drawer);
+  app.window.happyDOM.setViewport({ width: 700, height: 360 });
+  await settle();
+  assert.ok(drawer(), 'still a phone: it stays');
+  app.window.happyDOM.setViewport({ width: 844, height: 390 });
+  await app.until('it closes', () => !drawer());
+  await app.openBell();
+  app.press('Tab', { shiftKey: true });
+  assert.ok(app.list().contains(app.active()) && app.active() !== app.list(), 'Tab goes round in the list');
+  app.press('Escape');
+  await app.until('Escape closes it', () => !app.list());
+  await app.openBell();
+  app.document.body.dispatchEvent(new app.window.PointerEvent('pointerdown', { bubbles: true }));
+  await app.until('and so does a press on the page', () => !app.list());
+});
+
+test('while Do Not Disturb is being switched off, no moon stands beside Online', async (t) => {
+  const app = await open(t, { user: { status_emoji: '🌙', status_text: 'Do Not Disturb' } });
+  assert.equal(app.moons(), 1);
+  let answer = () => {};
+  app.data.hold = { '/api/users/dnd': new Promise<void>((resolve) => { answer = resolve; }) };
+  await app.userMenu();
+  app.click(app.menuItem('Disable Do Not Disturb'));
+  await app.until('it shows at once', () => app.aside().textContent.includes('Online'));
+  assert.equal(app.moons(), 0);
+  assert.ok(!app.aside().textContent.includes('🌙'));
+  answer();
+  await settle();
+  assert.ok(app.aside().textContent.includes('Online') && !app.aside().textContent.includes('🌙'));
 });
 
 for (const [what, answer] of [['refuses', 500], ['cannot be reached', 'network-error']] as const) test(`when the server ${what}, Do Not Disturb goes back and says so`, async (t) => {
@@ -205,6 +290,32 @@ test('a window opened from a card in the bell is usable: presses and Escape are 
   await app.until('it closes', () => !dialog());
   app.document.body.dispatchEvent(new app.window.PointerEvent('pointerdown', { bubbles: true }));
   await app.until('a press on the page closes the list', () => !app.list());
+});
+
+test('a window that is on the page but hidden (the phone sheet of an open call, on a laptop) does not hold the list open', async (t) => {
+  const app = await open(t, { items: bellItems(3), unseen: 3 });
+  const sheet = app.document.createElement('div');
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
+  sheet.getClientRects = () => [];
+  app.document.body.append(sheet);
+  await app.openBell();
+  app.active().blur();
+  app.press('Tab', { shiftKey: true });
+  assert.ok(app.list().contains(app.active()), 'Tab comes back into the list');
+  app.press('Escape');
+  await app.until('Escape closes it', () => !app.list());
+  assert.ok(app.active() === app.bell(), 'back on the bell');
+  await app.openBell();
+  app.document.body.dispatchEvent(new app.window.PointerEvent('pointerdown', { bubbles: true }));
+  await app.until('a press on the page closes it', () => !app.list());
+  await app.openBell();
+  const clear = app.named('Clear', app.list());
+  clear.focus();
+  clear.click();
+  await app.until('the row goes', () => !clear.isConnected);
+  await settle();
+  assert.ok(app.list().contains(app.active()), 'the keyboard stays in the list');
 });
 
 test('an approval given in the bell sends one request, and the keyboard stays in the list', async (t) => {

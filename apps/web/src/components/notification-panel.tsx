@@ -11,7 +11,7 @@ import { openedBy, OverlayParentContext, useOverlayDismiss } from '@/components/
 import { useAttention } from '@/hooks/use-attention';
 import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
-import { focusStops, useKeepFocusIn } from '@/hooks/use-keep-focus-in';
+import { focusStops, useKeepFocusIn, windowOpen } from '@/hooks/use-keep-focus-in';
 import { SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
 
 const HELP_ID = 'bell-row-help';
@@ -46,7 +46,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
 
   const dismiss = useCallback(() => {
     // The press or the key was for a window above the list.
-    if (document.querySelector('[aria-modal="true"]')) return;
+    if (windowOpen()) return;
     const active = document.activeElement;
     if (!active || active === document.body || ref.current?.contains(active)) anchorRef.current?.focus();
     onClose();
@@ -85,7 +85,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
       }
       const list = ref.current;
       const active = document.activeElement;
-      if (event.key !== 'Tab' || !list || document.querySelector('[aria-modal="true"]')) return;
+      if (event.key !== 'Tab' || !list || windowOpen()) return;
       const lost = !active || active === document.body;
       if (!lost && !list.contains(active)) return;
       const stops = focusStops(list);
