@@ -102,8 +102,7 @@ export function SheetToolbar({
               aria-label="Undo"
               disabled={!canUndo}
               onClick={onUndo}
-              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--bg-hover)] disabled:opacity-40"
-              style={{ color: 'var(--on-surface)' }}
+              className="deft-icon-button"
             >
               <Undo2 size={14} />
             </button>
@@ -112,8 +111,7 @@ export function SheetToolbar({
               aria-label="Redo"
               disabled={!canRedo}
               onClick={onRedo}
-              className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--bg-hover)] disabled:opacity-40"
-              style={{ color: 'var(--on-surface)' }}
+              className="deft-icon-button"
             >
               <Redo2 size={14} />
             </button>
@@ -126,12 +124,7 @@ export function SheetToolbar({
                   aria-label="Column type"
                   value={activeColMeta.type}
                   onChange={(e) => onChangeColType(activeColId, e.target.value as ColumnType)}
-                  className="h-7 rounded border px-2 text-[12px]"
-                  style={{
-                    background: 'var(--surface-container)',
-                    borderColor: 'var(--outline-variant)',
-                    color: 'var(--on-surface)',
-                  }}
+                  className="deft-input w-auto"
                 >
                   {COLUMN_TYPES.map((t) => (
                     <option key={t} value={t}>{TYPE_LABELS[t]}</option>
@@ -144,8 +137,7 @@ export function SheetToolbar({
               type="button"
               onClick={onAddRow}
               disabled={rowCount >= SHEET_LIMITS.maxRows}
-              className="flex h-7 items-center gap-1 rounded border px-2 hover:bg-[var(--bg-hover)] disabled:opacity-40"
-              style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
             >
               <Rows3 size={13} /> <Plus size={11} /> Row
             </button>
@@ -153,8 +145,7 @@ export function SheetToolbar({
               type="button"
               onClick={onAddCol}
               disabled={colCount >= SHEET_LIMITS.maxCols}
-              className="flex h-7 items-center gap-1 rounded border px-2 hover:bg-[var(--bg-hover)] disabled:opacity-40"
-              style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
             >
               <Columns3 size={13} /> <Plus size={11} /> Column
             </button>
@@ -162,8 +153,7 @@ export function SheetToolbar({
               type="button"
               onClick={onToggleFreezeHeader}
               aria-pressed={frozenRows > 0}
-              className="flex h-7 items-center gap-1 rounded border px-2 hover:bg-[var(--bg-hover)]"
-              style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
             >
               {frozenRows > 0 ? <Lock size={13} /> : <Unlock size={13} />}
               <span className="hidden sm:inline">{frozenRows > 0 ? 'Row 1 frozen' : 'Freeze row 1'}</span>
@@ -175,8 +165,7 @@ export function SheetToolbar({
           <button
             type="button"
             onClick={onComment}
-            className="flex h-7 items-center gap-1 rounded border px-2 hover:bg-[var(--bg-hover)]"
-            style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+            className="deft-btn deft-btn-secondary deft-btn-sm"
           >
             <MessageSquarePlus size={13} />
             <span className="hidden sm:inline">Comment</span>
@@ -189,8 +178,7 @@ export function SheetToolbar({
             onClick={onExportCsv}
             disabled={csvBusy}
             aria-label="Export CSV"
-            className="flex h-7 items-center gap-1 rounded border px-2 hover:bg-[var(--bg-hover)] disabled:opacity-40"
-            style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+            className="deft-btn deft-btn-secondary deft-btn-sm"
           >
             <Download size={13} />
             <span className="hidden sm:inline">Export CSV</span>
@@ -204,8 +192,7 @@ export function SheetToolbar({
               onClick={() => fileInputRef.current?.click()}
               disabled={csvBusy}
               aria-label="Import CSV"
-              className="flex h-7 items-center gap-1 rounded border px-2 hover:bg-[var(--bg-hover)] disabled:opacity-40"
-              style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
             >
               <Upload size={13} />
               <span className="hidden sm:inline">Import CSV</span>
@@ -228,8 +215,7 @@ export function SheetToolbar({
           <button
             type="button"
             onClick={onClearView}
-            className="flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium hover:bg-[var(--bg-hover)]"
-            style={{ borderColor: 'var(--primary)', color: 'var(--primary)' }}
+            className="deft-btn deft-btn-ghost deft-btn-sm border-[var(--primary-container)] bg-[var(--bg-active)] text-[var(--primary)]"
           >
             {filters.length > 0 ? <FilterX size={13} /> : <ArrowDownUp size={13} />}
             Reset view ({[sort ? 'sorted' : null, filters.length > 0 ? `${filters.length} filter${filters.length === 1 ? '' : 's'}` : null].filter(Boolean).join(', ')})

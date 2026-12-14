@@ -149,7 +149,7 @@ export function SheetEditor({
               <button type="button" className="deft-btn deft-btn-ghost" onClick={() => setPendingCsv(null)}>Cancel</button>
               <button
                 type="button"
-                className="deft-btn bg-[var(--danger-fill)] font-semibold text-white"
+                className="deft-btn deft-btn-danger"
                 onClick={() => { void replaceSheet(pendingCsv.file, pendingCsv.hasHeader); }}
               >
                 Replace sheet

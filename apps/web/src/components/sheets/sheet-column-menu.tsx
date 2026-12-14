@@ -80,16 +80,12 @@ export function SheetColumnMenu({
     <div
       role="dialog"
       aria-label={`Column ${meta.name} options`}
-      className="z-30 flex w-72 flex-col gap-3 rounded-xl border p-3 text-[12px] shadow-lg"
-      style={{
-        background: 'var(--surface-container)',
-        borderColor: 'var(--outline-variant)',
-        color: 'var(--on-surface)',
-      }}
+      className="deft-menu-surface z-30 flex max-h-[calc(100dvh-10rem)] w-72 flex-col gap-3 overflow-y-auto p-3 text-[12px] [&>*]:shrink-0"
+      style={{ color: 'var(--on-surface)' }}
     >
       <div className="flex items-center justify-between">
         <span className="font-semibold">Column {colIndex + 1}</span>
-        <button type="button" aria-label="Close column menu" onClick={onClose} className="rounded p-0.5 hover:bg-[var(--bg-hover)]">
+        <button type="button" aria-label="Close column menu" onClick={onClose} className="deft-icon-button">
           <X size={14} />
         </button>
       </div>
@@ -110,8 +106,7 @@ export function SheetColumnMenu({
                   onClose();
                 }
               }}
-              className="h-7 rounded border px-2 text-[12px]"
-              style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
+              className="deft-input"
             />
           </label>
 
@@ -120,8 +115,7 @@ export function SheetColumnMenu({
             <select
               value={meta.type}
               onChange={(e) => onUpdateMeta({ type: e.target.value as ColumnType })}
-              className="h-7 rounded border px-2 text-[12px]"
-              style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
+              className="deft-input"
             >
               {COLUMN_TYPES.map((t) => (
                 <option key={t} value={t}>{t}</option>
@@ -135,8 +129,7 @@ export function SheetColumnMenu({
               <select
                 value={meta.format?.currency ?? 'USD'}
                 onChange={(e) => onUpdateMeta({ format: { ...meta.format, currency: e.target.value as CurrencyCode } })}
-                className="h-7 rounded border px-2 text-[12px]"
-                style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
+                className="deft-input"
               >
                 {CURRENCY_CODES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
@@ -157,8 +150,7 @@ export function SheetColumnMenu({
                   const decimals = Number.isFinite(parsed) ? Math.max(0, Math.min(8, Math.trunc(parsed))) : 0;
                   onUpdateMeta({ format: { ...meta.format, decimals } });
                 }}
-                className="h-7 w-16 rounded border px-2 text-[12px]"
-                style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
+                className="deft-input w-20"
               />
             </label>
           )}
@@ -169,8 +161,7 @@ export function SheetColumnMenu({
               <select
                 value={meta.format?.dateFormat ?? 'YYYY-MM-DD'}
                 onChange={(e) => onUpdateMeta({ format: { ...meta.format, dateFormat: e.target.value as DateFormat } })}
-                className="h-7 rounded border px-2 text-[12px]"
-                style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
+                className="deft-input"
               >
                 {DATE_FORMATS.map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
@@ -184,7 +175,7 @@ export function SheetColumnMenu({
                 {options.map((opt) => (
                   <div key={opt.id} className="flex items-center justify-between rounded border px-2 py-0.5" style={{ borderColor: 'var(--outline-variant)' }}>
                     <span className="truncate">{opt.label}</span>
-                    <button type="button" aria-label={`Remove ${opt.label}`} onClick={() => removeOption(opt.id)} className="hover:opacity-70">
+                    <button type="button" aria-label={`Remove ${opt.label}`} onClick={() => removeOption(opt.id)} className="deft-icon-button">
                       <X size={12} />
                     </button>
                   </div>
@@ -197,14 +188,12 @@ export function SheetColumnMenu({
                   placeholder="Add option…"
                   onChange={(e) => setNewOptionLabel(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') addOption(); }}
-                  className="h-7 min-w-0 flex-1 rounded border px-2 text-[12px]"
-                  style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
+                  className="deft-input flex-1"
                 />
                 <button
                   type="button"
                   onClick={addOption}
-                  className="flex h-7 items-center gap-1 rounded border px-2 hover:bg-[var(--bg-hover)]"
-                  style={{ borderColor: 'var(--outline-variant)' }}
+                  className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
                   <Plus size={12} /> Add
                 </button>
@@ -221,16 +210,16 @@ export function SheetColumnMenu({
           <button
             type="button"
             onClick={() => { onSortView('asc'); onClose(); }}
-            className="flex flex-1 items-center justify-center gap-1 rounded border py-1 hover:bg-[var(--bg-hover)]"
-            style={{ borderColor: activeSort?.colId === colId && activeSort.direction === 'asc' ? 'var(--primary)' : 'var(--outline-variant)' }}
+            aria-pressed={activeSort?.colId === colId && activeSort.direction === 'asc'}
+            className={`deft-btn deft-btn-secondary deft-btn-sm flex-1 ${activeSort?.colId === colId && activeSort.direction === 'asc' ? 'border-[var(--primary-container)] bg-[var(--bg-active)]' : ''}`}
           >
             <ArrowDownAZ size={13} /> A → Z
           </button>
           <button
             type="button"
             onClick={() => { onSortView('desc'); onClose(); }}
-            className="flex flex-1 items-center justify-center gap-1 rounded border py-1 hover:bg-[var(--bg-hover)]"
-            style={{ borderColor: activeSort?.colId === colId && activeSort.direction === 'desc' ? 'var(--primary)' : 'var(--outline-variant)' }}
+            aria-pressed={activeSort?.colId === colId && activeSort.direction === 'desc'}
+            className={`deft-btn deft-btn-secondary deft-btn-sm flex-1 ${activeSort?.colId === colId && activeSort.direction === 'desc' ? 'border-[var(--primary-container)] bg-[var(--bg-active)]' : ''}`}
           >
             <ArrowUpZA size={13} /> Z → A
           </button>
@@ -240,16 +229,14 @@ export function SheetColumnMenu({
             <button
               type="button"
               onClick={() => { onSortPermanent('asc'); onClose(); }}
-              className="flex-1 rounded border py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-              style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}
+              className="deft-btn deft-btn-ghost deft-btn-sm flex-1"
             >
               Sort sheet A→Z
             </button>
             <button
               type="button"
               onClick={() => { onSortPermanent('desc'); onClose(); }}
-              className="flex-1 rounded border py-1 text-[11px] hover:bg-[var(--bg-hover)]"
-              style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}
+              className="deft-btn deft-btn-ghost deft-btn-sm flex-1"
             >
               Sort sheet Z→A
             </button>
@@ -265,8 +252,7 @@ export function SheetColumnMenu({
         <select
           value={filterOp}
           onChange={(e) => setFilterOp(e.target.value as ColumnFilterOp)}
-          className="h-7 rounded border px-2 text-[12px]"
-          style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
+          className="deft-input"
         >
           <option value="contains">Contains</option>
           <option value="equals">Equals</option>
@@ -281,16 +267,14 @@ export function SheetColumnMenu({
             value={filterVal}
             placeholder="Value…"
             onChange={(e) => setFilterVal(e.target.value)}
-            className="h-7 rounded border px-2 text-[12px]"
-            style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
+            className="deft-input"
           />
         )}
         <div className="flex gap-1.5">
           <button
             type="button"
             onClick={() => { onSetFilter({ colId, op: filterOp, value: filterVal }); onClose(); }}
-            className="flex-1 rounded py-1 font-medium"
-            style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }}
+            className="deft-btn deft-btn-primary deft-btn-sm flex-1"
           >
             Apply filter
           </button>
@@ -298,8 +282,7 @@ export function SheetColumnMenu({
             <button
               type="button"
               onClick={() => { onClearFilter(); onClose(); }}
-              className="rounded border px-2 py-1 hover:bg-[var(--bg-hover)]"
-              style={{ borderColor: 'var(--outline-variant)' }}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
             >
               Clear
             </button>
@@ -313,16 +296,14 @@ export function SheetColumnMenu({
             <button
               type="button"
               onClick={() => { onInsertLeft(); onClose(); }}
-              className="flex-1 rounded border py-1 hover:bg-[var(--bg-hover)]"
-              style={{ borderColor: 'var(--outline-variant)' }}
+              className="deft-btn deft-btn-secondary deft-btn-sm flex-1"
             >
               Insert left
             </button>
             <button
               type="button"
               onClick={() => { onInsertRight(); onClose(); }}
-              className="flex-1 rounded border py-1 hover:bg-[var(--bg-hover)]"
-              style={{ borderColor: 'var(--outline-variant)' }}
+              className="deft-btn deft-btn-secondary deft-btn-sm flex-1"
             >
               Insert right
             </button>
@@ -330,8 +311,7 @@ export function SheetColumnMenu({
           <button
             type="button"
             onClick={() => { onDeleteCol(); onClose(); }}
-            className="flex items-center justify-center gap-1 rounded border py-1 hover:bg-[var(--bg-hover)]"
-            style={{ borderColor: 'var(--outline-variant)', color: 'var(--danger)' }}
+            className="deft-btn deft-btn-ghost deft-btn-sm text-[var(--danger)]"
           >
             <Trash2 size={13} /> Delete column
           </button>
