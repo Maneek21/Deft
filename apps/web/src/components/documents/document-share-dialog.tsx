@@ -39,6 +39,7 @@ import { Building, Hash, Link2, Lock, User } from 'lucide-react';
 import { api } from '@/lib/api';
 import { AppDialog } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { Checkbox } from '@/components/controls/checkbox';
 import { Callout } from '@/components/controls/callout';
@@ -144,6 +145,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const liveRequests = Array.isArray(requestList) ? requestList : [];
   const closedRequests = useClosedAccessRequests(scope);
   const droppedRequests = closedRequests.droppedFrom('', liveRequests.map((request) => request.id));
+  const deftyUserId = useDeftyUserId();
   const [picked, setPicked] = useState<PrincipalCandidate | null>(null);
   const [role, setRole] = useState<ShareRole>('view');
   const [subpages, setSubpages] = useState(true);
@@ -399,7 +401,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
                     {item.principal_type === 'space'
                       ? <Tile size={28}><Hash size={14} /></Tile>
                       : item.name
-                        ? <PersonAvatar name={item.name} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} size={28} />
+                        ? <PersonAvatar name={item.name} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} isDefty={Boolean(person) && person?.id === deftyUserId} size={28} />
                         : <Tile size={28}><User size={14} /></Tile>}
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13px]" style={{ color: item.name ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}>{label}</div>

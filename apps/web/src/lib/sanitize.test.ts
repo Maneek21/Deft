@@ -173,9 +173,9 @@ test('agent chats omit broadcast suggestions and highlighting while channels kee
 function decorateThreadHtml(text: string): string {
   return text
     .replace(/&lt;@([^|]+)\|([^&]+)&gt;/g,
-      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>')
+      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
     .replace(/<@([^|]+)\|([^>]+)>/g,
-      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>');
+      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
 }
 
 // ── Output of existing renderers is unchanged ───────────────────────────

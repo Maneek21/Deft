@@ -7,8 +7,11 @@ import { useChatContext } from '@/lib/chat-context';
 import { getSocket } from '@/lib/socket';
 import { leaveSpacePath, onMemberJoined } from '@/lib/public-spaces';
 import { useAuth } from '@/lib/auth-context';
-import { X, Plus, UserMinus, Search, Users, Bot, ShieldCheck, Activity, LogOut } from 'lucide-react';
+import { X, Plus, UserMinus, Search, Users, ShieldCheck, Activity, LogOut } from 'lucide-react';
 import { AIBadge } from './ai-badge';
+import { AgentStateNote } from './agent-state-note';
+import { PersonAvatar } from './person-avatar';
+import { useAgentStates } from '@/hooks/use-agent-states';
 import { CreateDmModal } from './create-dm-modal';
 
 type Member = {
@@ -50,13 +53,6 @@ type Props = {
   onMembersChanged?: () => void;
 };
 
-function avatarColor(name: string) {
-  const colors = ['#7C6B4F', '#5B7A6B', '#6B5D7A', '#7A5B5B', '#5B6B7A', '#7A6B5B'];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
-  return colors[Math.abs(hash) % colors.length];
-}
-
 function titleCase(value: string | null | undefined) {
   if (!value) return 'Unknown';
   return value
@@ -87,8 +83,8 @@ function renderPickerRow(
   member: Member,
   isAgent: boolean,
   onAdd: (member: Member) => void,
+  deftyUserId: string | null,
 ) {
-  const color = avatarColor(member.name || '');
   return (
     <button
       key={member.id}
@@ -103,22 +99,13 @@ function renderPickerRow(
         (e.currentTarget as HTMLElement).style.background = 'transparent';
       }}
     >
-      {member.avatar_url ? (
-        <img src={member.avatar_url} className="w-7 h-7 rounded-full" alt={member.name} />
-      ) : (
-        <div
-          className="w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-medium text-white flex-shrink-0"
-          style={{ background: color }}
-        >
-          {member.name?.charAt(0).toUpperCase()}
-        </div>
-      )}
+      <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={member.id === deftyUserId} size={28} />
       <div className="flex-1 min-w-0 text-left">
         <div className="flex items-center gap-1.5">
           <p className="text-[13px] font-medium truncate" style={{ color: 'var(--foreground)' }}>
             {member.name}
           </p>
-          {isAgent && <AIBadge />}
+          {isAgent && member.kind !== 'system' && <AIBadge />}
         </div>
         <p className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
           {member.email || (isAgent ? 'Agent employee' : '')}
@@ -130,8 +117,10 @@ function renderPickerRow(
 }
 
 export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, beginMemberCountRead, onMembersChanged }: Props) {
-  const { user } = useAuth();
+  const { user, org } = useAuth();
+  const deftyUserId = org?.defty_user_id ?? null;
   const [members, setMembers] = useState<Member[]>([]);
+  const agentStates = useAgentStates(members.some((member) => member.kind === 'agent' && member.id !== deftyUserId));
   const [allMembers, setAllMembers] = useState<Member[]>([]);
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployeeMeta[]>([]);
   const [agentDisclosure, setAgentDisclosure] = useState<{ member: Member; error?: string } | null>(null);
@@ -373,7 +362,6 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
               {/* Member list */}
               <div className="px-2 py-2">
                 {members.map((member) => {
-                  const color = avatarColor(member.name || '');
                   const isCurrentUser = member.id === user?.id;
                   return (
                     <div
@@ -381,22 +369,14 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
                       className="flex items-center gap-3 px-3 py-2 rounded-lg"
                       style={{ color: 'var(--foreground)' }}
                     >
-                      {member.avatar_url ? (
-                        <img src={member.avatar_url} className="w-8 h-8 rounded-full" alt={member.name} />
-                      ) : (
-                        <div
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-medium text-white flex-shrink-0"
-                          style={{ background: color }}
-                        >
-                          {member.name?.charAt(0).toUpperCase()}
-                        </div>
-                      )}
+                      <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={member.id === deftyUserId} size={32} />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1.5">
                           <p className="text-[13px] font-medium truncate" style={{ fontFamily: 'var(--font-body)' }}>
                             {member.name}{isCurrentUser ? ' (you)' : ''}
                           </p>
-                          {(member.kind === 'agent' || member.kind === 'system') && <AIBadge />}
+                          {member.kind === 'agent' && <AIBadge />}
+                          {member.kind === 'agent' && <AgentStateNote state={agentStates.get(member.id)} />}
                         </div>
                         <p className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>
                           {member.status_emoji ? `${member.status_emoji} ${member.status_text || ''}` : member.email}
@@ -504,7 +484,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
                               >
                                 People
                               </div>
-                              {filteredHumans.map((m) => renderPickerRow(m, false, requestAddMember))}
+                              {filteredHumans.map((m) => renderPickerRow(m, false, requestAddMember, deftyUserId))}
                             </div>
                           )}
                           {filteredAgents.length > 0 && (
@@ -515,7 +495,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
                               >
                                 Agents
                               </div>
-                              {filteredAgents.map((m) => renderPickerRow(m, true, requestAddMember))}
+                              {filteredAgents.map((m) => renderPickerRow(m, true, requestAddMember, deftyUserId))}
                             </div>
                           )}
                         </>
@@ -576,12 +556,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
           >
             <div className="px-5 py-4" style={{ borderBottom: '1px solid var(--border)' }}>
               <div className="flex items-start gap-3">
-                <div
-                  className="w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0"
-                  style={{ background: 'var(--hover-tint)', color: 'var(--accent)' }}
-                >
-                  <Bot size={18} strokeWidth={1.8} />
-                </div>
+                <PersonAvatar name={pendingAgent.name} avatarUrl={pendingAgent.avatar_url} kind={pendingAgent.kind} isDefty={pendingAgent.id === deftyUserId} size={36} />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <h3
@@ -590,7 +565,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
                     >
                       Add {pendingAgent.name} to #{spaceName}
                     </h3>
-                    <AIBadge />
+                    {pendingAgent.kind !== 'system' && <AIBadge />}
                   </div>
                   <p className="text-[12px] mt-1" style={{ color: 'var(--muted)' }}>
                     This gives the agent workspace access inside this space.

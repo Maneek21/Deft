@@ -83,6 +83,8 @@ async function pendingAction(t, action) {
     '@/lib/auth-context': { useAuth: () => ({ user: { id: 'viewer', role: 'owner' } }) },
     '@/lib/bulk-invite': {},
     '@/lib/buy-seats': {}, '@/components/bulk-invite-panel': {}, './personal-drive-note': {},
+    '@/components/person-avatar': { PersonAvatar: () => null }, '@/components/ai-badge': { AIBadge: () => null },
+    '@/hooks/use-agent-states': { useAgentStates: () => new Map() }, '@/lib/agent-state': { agentStateLabel: () => null },
   });
   const root = mount(t);
   await act(() => root.render(createElement(MembersPage)));

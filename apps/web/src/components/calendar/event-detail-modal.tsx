@@ -20,6 +20,7 @@ import { fetchScopedJson, membersKey } from '@/components/documents/document-key
 import { MenuSelect } from '@/components/controls/menu-select';
 import { Callout } from '@/components/controls/callout';
 import { PersonAvatar } from '@/components/person-avatar';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { useOverlayDismiss } from '@/components/overlay-primitives';
 import {
   X, MapPin, ExternalLink, Users, Video, FileText, FilePlus,
@@ -53,6 +54,7 @@ export function EventDetailModal({
   onUpdated?: () => void;
 }) {
   const [showEdit, setShowEdit] = useState(false);
+  const deftyUserId = useDeftyUserId();
   const [deleting, setDeleting] = useState(false);
   const router = useRouter();
   const notes = meetingNotesAction(event);
@@ -212,7 +214,7 @@ export function EventDetailModal({
                   const response = responseOf(a.responseStatus);
                   return (
                     <li key={`${a.email ?? ''}-${i}`} data-testid="event-attendee" className="flex min-w-0 items-center gap-2">
-                      {member && <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} size={20} />}
+                      {member && <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={member.id === deftyUserId} size={20} />}
                       <span className="min-w-0 truncate text-[12px]" style={{ color: 'var(--text-primary)' }}>
                         {attendeeLabel(a, nameByEmail)}
                       </span>
