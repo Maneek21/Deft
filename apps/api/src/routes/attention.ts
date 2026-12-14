@@ -1,4 +1,5 @@
-import {hasHumanMcpBulkProvenance, viewerReviewAuthority} from '../lib/agent-approval-resolver.js';
+import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
+import { approvalReviewFacts } from '../lib/approval-review-facts.js';
 import { Hono } from 'hono';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { actionContentVisibleSql, redactActionContent } from '../lib/module-action-visibility.js';
@@ -29,9 +30,6 @@ import {
 } from '../lib/attention.js';
 
 export const attentionRoutes = new Hono();
-export function attentionActionProposer(row:Parameters<typeof hasHumanMcpBulkProvenance>[0]) {
-  return hasHumanMcpBulkProvenance(row)?'user':row.source==='defty_capture'||!row.agent_employee_id?'defty':'employee';
-}
 
 const OPEN_STATES: AttentionState[] = ['open_unseen', 'open_seen', 'acknowledged'];
 /** Events per insert in mark-all-seen (eight parameters each, at most 65,535 per statement). */
@@ -133,11 +131,13 @@ async function hydrateApprovals(
   // answer; `viewer_can_approve` is absent when only the App Run approval path
   // can tell. The ids keep the page's order.
   const visible = new Set(actions.map((action) => action.id));
-  const reviewAuthority = await viewerReviewAuthority(viewer, actionIds.filter((id) => visible.has(id)));
+  const visibleIds = actionIds.filter((id) => visible.has(id));
+  const reviewAuthority = await viewerReviewAuthority(viewer, visibleIds);
+  const facts = await approvalReviewFacts(viewer, visibleIds);
   const byId = new Map(actions.map((action) => {
     // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(action, viewer.id);
-    return [action.id, { ...shown, proposer: attentionActionProposer(action), ...reviewAuthority.get(action.id) }] as const;
+    return [action.id, { ...shown, ...facts.get(action.id), ...reviewAuthority.get(action.id) }] as const;
   }));
   return rows.filter((item) => item.source_type !== 'agent_action' || byId.has(item.source_id)).map((item) => ({
     ...projectAttentionItem(item),

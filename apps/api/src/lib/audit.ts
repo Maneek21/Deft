@@ -1,6 +1,11 @@
 import { db } from './db.js';
 import { auditLog } from '@deft/db/schema';
 
+/**
+ * Writes an audit entry. On its own it never fails its caller: a failed entry
+ * is only reported. With `executor`, the caller's transaction, the entry is
+ * part of it: both are kept or neither, so a failed entry throws.
+ */
 export async function logAuditEvent(params: {
   orgId: string;
   actorType: 'user' | 'agent';
@@ -11,9 +16,9 @@ export async function logAuditEvent(params: {
   beforeState?: any;
   afterState?: any;
   metadata?: any;
-}): Promise<void> {
+}, executor?: Pick<typeof db, 'insert'>): Promise<void> {
   try {
-    await db.insert(auditLog).values({
+    await (executor ?? db).insert(auditLog).values({
       org_id: params.orgId,
       actor_type: params.actorType,
       actor_id: params.actorId,
@@ -25,6 +30,7 @@ export async function logAuditEvent(params: {
       metadata: params.metadata ?? null,
     });
   } catch (err) {
+    if (executor) throw err;
     console.error('[audit] Failed to log audit event:');
   }
 }

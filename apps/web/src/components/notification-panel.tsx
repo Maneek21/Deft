@@ -6,6 +6,7 @@ import { Bell, ChevronRight } from 'lucide-react';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
 import { AttentionRow } from '@/components/attention-row';
 import { useAttention } from '@/hooks/use-attention';
+import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { api } from '@/lib/api';
 
@@ -86,20 +87,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
           </div>
         ))}{items.map((item) => {
           if (item.kind === 'approval' && item.approval) {
-            const action: AgentAction = {
-              id: item.approval.id,
-              action: item.approval.action,
-              params: item.approval.params,
-              result: item.approval.result,
-              error: item.approval.error,
-              approval_status: item.approval.approval_status,
-              source: item.approval.source,
-              created_at: item.created_at,
-              approval_tier: item.approval.approval_tier,
-              employee_name: item.approval.employee_name,
-              viewer_can_approve: item.approval.viewer_can_approve,
-              viewer_can_reject: item.approval.viewer_can_reject,
-            };
+            const action: AgentAction = actionFromApproval(item);
             return (
               <div key={item.id} className="py-2">
                 <AgentActionCard

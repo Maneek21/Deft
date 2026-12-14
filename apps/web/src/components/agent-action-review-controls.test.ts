@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { actionFromApproval } from '../lib/approval-action';
 
 const cardText = readFileSync(new URL('./agent-action-card.tsx', import.meta.url), 'utf8');
 const card = ts.createSourceFile('card.tsx', cardText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -76,7 +77,7 @@ test('B-review: Inbox and the notification panel pass the viewer flags to the ca
     assert.ok(expression, path);
     for (const flags of [{ viewer_can_approve: false, viewer_can_reject: true }, {}]) {
       const item = { created_at: 'now', approval: { id: 'a', action: 'task_update', params: {}, ...flags } };
-      const result = vm.runInNewContext(`(${expression.getText(tree)})`, { item }) as Record<string, unknown>;
+      const result = vm.runInNewContext(`(${expression.getText(tree)})`, { item, actionFromApproval }) as Record<string, unknown>;
       assert.equal(result.viewer_can_approve, (flags as Record<string, unknown>).viewer_can_approve, path);
       assert.equal(result.viewer_can_reject, (flags as Record<string, unknown>).viewer_can_reject, path);
     }

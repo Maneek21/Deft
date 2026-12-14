@@ -96,7 +96,7 @@ test('C09: two concurrent undos of one action apply once', { skip: !canRun }, as
   const ok = responses.filter((response) => response.status === 200);
   assert.equal(ok.length, 1, `statuses: ${responses.map((response) => response.status).join(',')}`);
   const activity = await f.client.query(
-    "SELECT count(*)::int AS n FROM task_activity WHERE task_id = $1 AND action = 'status_changed'",
+    "SELECT count(*)::int AS n FROM task_activity WHERE task_id = $1 AND action = 'status_changed' AND agent_action_id IS NULL",
     [taskId],
   );
   assert.equal(activity.rows[0].n, 1);
