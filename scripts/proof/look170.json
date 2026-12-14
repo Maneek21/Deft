@@ -1,10 +1,10 @@
 {
-  "asked_at": "2026-12-14T16:17:40.471694+00:00",
+  "asked_at": "2026-12-14T16:38:01.301293+00:00",
   "jobs": [
     {
       "name": "chat-all-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "a6ae4864b1985937430149aa9cc61b33ac16965c",
+      "after": "e9616e3fab3ee88f88c64d4bf93b4641ec1540d7",
       "pages": [
         "all-chat"
       ],
@@ -14,52 +14,7 @@
       ],
       "devices": [
         "laptop",
-        "phone",
-        "small"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ]
-    },
-    {
-      "name": "fixes-1",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "d01b93eca25f280273600e58aa346e4fefafe046",
-      "pages": [
-        "frame-status",
-        "doc-print"
-      ],
-      "modes": [
-        "light",
-        "dark"
-      ],
-      "devices": [
-        "laptop",
         "phone"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ]
-    },
-    {
-      "name": "fixes-768",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "d01b93eca25f280273600e58aa346e4fefafe046",
-      "pages": [
-        "doc-long-title"
-      ],
-      "modes": [
-        "light",
-        "dark"
-      ],
-      "devices": [
-        "w768"
       ],
       "accents": [
         "violet"
