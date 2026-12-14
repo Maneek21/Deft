@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import { ChevronsRightLeft, Plus } from 'lucide-react';
 import { StatusMark } from '@/components/status-mark';
@@ -23,21 +24,28 @@ const TOOL = 'flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-ful
  */
 export function BoardColumn({ id, label, count, onAdd, children, folded, onToggleFold }: Props) {
   const { setNodeRef, isOver } = useDroppable({ id });
+  // Folding swaps one button for the other: the keyboard stays on it, in the board where it was pressed.
+  const foldRef = useRef<HTMLButtonElement | null>(null);
+  const pressed = useRef(false);
+  useEffect(() => {
+    if (pressed.current) foldRef.current?.focus({ preventScroll: true });
+    pressed.current = false;
+  }, [folded]);
+  const toggle = () => { pressed.current = true; onToggleFold(); };
 
   if (folded) {
     return (
       <button
-        ref={setNodeRef}
+        ref={(node) => { setNodeRef(node); foldRef.current = node; }}
         type="button"
         data-column={id}
         data-folded="true"
-        onClick={onToggleFold}
+        onClick={toggle}
         aria-expanded={false}
         aria-label={`Open ${label}, ${count} ${count === 1 ? 'task' : 'tasks'}`}
-        className="flex min-h-[160px] w-11 flex-shrink-0 flex-col items-center gap-2.5 rounded-[var(--radius-md)] py-2 text-[12px] font-semibold leading-4 hover:bg-[var(--surface-container-high)]"
+        className="flex min-h-[160px] w-11 flex-shrink-0 flex-col items-center gap-2.5 rounded-[var(--radius-md)] py-2 text-[12px] font-semibold leading-4 text-[var(--on-surface-variant)] bg-[var(--surface-container-highest)] hover:text-[var(--on-surface)] hover:[background-image:linear-gradient(var(--bg-hover),var(--bg-hover))]"
         style={{
-          background: isOver ? 'var(--accent-subtle)' : 'var(--surface-container-highest)',
-          color: 'var(--on-surface-variant)',
+          background: isOver ? 'var(--accent-subtle)' : undefined,
           boxShadow: isOver ? 'inset 0 0 0 2px var(--primary-container)' : undefined,
         }}
       >
@@ -70,7 +78,7 @@ export function BoardColumn({ id, label, count, onAdd, children, folded, onToggl
               <Plus size={15} aria-hidden="true" />
             </button>
           )}
-          <button type="button" onClick={onToggleFold} aria-expanded aria-label={`Fold ${label}`} title={`Fold ${label}`} className={TOOL}>
+          <button ref={foldRef} type="button" onClick={toggle} aria-expanded aria-label={`Fold ${label}`} title={`Fold ${label}`} className={TOOL}>
             <ChevronsRightLeft size={15} aria-hidden="true" />
           </button>
         </div>

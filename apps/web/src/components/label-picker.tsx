@@ -92,7 +92,7 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
     <div className="flex flex-wrap items-center gap-1">
       {appliedLabels.map((label) => (
         <TaskLabelChip key={label.id} name={label.name} color={label.color}>
-          <button type="button" onClick={() => removeLabel(label)} className="-mr-1 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full hover:bg-[var(--surface-container-highest)] [@media(hover:none)]:h-8 [@media(hover:none)]:w-8" aria-label={`Remove ${label.name}`}>
+          <button type="button" onClick={() => removeLabel(label)} className="-mr-1 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full hover:bg-[var(--surface-container-highest)] [@media(hover:none)]:-mr-2 [@media(hover:none)]:h-11 [@media(hover:none)]:w-11" aria-label={`Remove ${label.name}`}>
             <X size={12} aria-hidden="true" />
           </button>
         </TaskLabelChip>

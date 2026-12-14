@@ -163,7 +163,7 @@ export function CreateProjectModal({ onClose, onCreated }: Props) {
               className="deft-input font-mono"
             />
           </label>
-          <p id={`${formId}-prefix-rule`} className={`mt-1 text-[12px] leading-4 ${prefixTooShort ? 'text-[var(--danger)]' : 'text-[var(--outline)]'}`}>Two to six letters.</p>
+          <p id={`${formId}-prefix-rule`} className={`mt-1 text-[12px] leading-4 ${prefixTooShort ? 'text-[var(--danger)]' : 'text-[var(--outline)]'}`}>Two to six letters or digits.</p>
         </div>
 
         <label className="block">

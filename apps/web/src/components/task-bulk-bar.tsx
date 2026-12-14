@@ -2,6 +2,7 @@
 
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowRight, CheckSquare, ChevronDown, Flag, MoreHorizontal, Trash2, User, X } from 'lucide-react';
+import { FocusFirst } from '@/components/focus-first';
 import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
 import { StatusMark } from '@/components/status-mark';
@@ -20,12 +21,12 @@ const BAR = 'fixed bottom-20 left-1/2 z-50 -translate-x-1/2 border border-[var(-
 type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null };
 type MenuState = { open: boolean; close: () => void; anchorRef: RefObject<HTMLButtonElement | null> };
 
-function BulkMenu({ label, icon, children }: { label: string; icon: ReactNode; children: (menu: MenuState) => ReactNode }) {
+function BulkMenu({ label, icon, popup = 'menu', children }: { label: string; icon: ReactNode; popup?: 'menu' | 'dialog'; children: (menu: MenuState) => ReactNode }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement>(null);
   return (
     <>
-      <button ref={anchorRef} type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} className="deft-btn deft-btn-secondary whitespace-nowrap">
+      <button ref={anchorRef} type="button" aria-haspopup={popup} aria-expanded={open} onClick={() => setOpen(!open)} className="deft-btn deft-btn-secondary whitespace-nowrap">
         {icon}
         {label}
         <ChevronDown size={13} aria-hidden="true" />
@@ -108,12 +109,12 @@ export function TaskBulkBar({ count, members, deftyUserId, labels, onStatus, onA
                 items={PRIORITIES.map((option) => ({ label: option.label, onSelect: () => onPriority(option.value) }))} />
             )}
           </BulkMenu>
-          <BulkMenu label="More" icon={<MoreHorizontal size={14} aria-hidden="true" />}>
+          <BulkMenu label="More" popup="dialog" icon={<MoreHorizontal size={14} aria-hidden="true" />}>
             {({ open, close, anchorRef }) => {
               const change: typeof onChange = (...args) => { close(); onChange(...args); };
               return (
                 <AnchoredOverlay open={open} onClose={close} anchorRef={anchorRef} width={320} ariaLabel="More changes">
-                  <div className="space-y-3 px-3 py-1.5">
+                  <FocusFirst className="space-y-3 px-3 py-1.5">
                     <BulkField label="Due date" value={due}
                       onSet={() => change('Set due date', `Set due date to ${due}`, { due_date: due }, `${count} task due dates updated`)}
                       onClear={() => change('Clear due date', 'Remove their due dates', { due_date: null }, `${count} task due dates cleared`)}>
@@ -152,7 +153,7 @@ export function TaskBulkBar({ count, members, deftyUserId, labels, onStatus, onA
                         Delete selected tasks
                       </button>
                     </div>
-                  </div>
+                  </FocusFirst>
                 </AnchoredOverlay>
               );
             }}

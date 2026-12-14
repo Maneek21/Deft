@@ -27,7 +27,8 @@ export function TaskModuleRecordLinks({
 }: {
   taskId: string;
   canEdit: boolean;
-  onCountChange?: (count: number) => void;
+  /** How many there are, or null while nobody knows: they are still read, or the read failed. */
+  onCountChange?: (count: number | null) => void;
 }) {
   const [links, setLinks] = useState<TaskModuleRecordLink[]>([]);
   const linksRef = useRef<TaskModuleRecordLink[]>([]);
@@ -57,7 +58,7 @@ export function TaskModuleRecordLinks({
       setNextOffset(null);
     }
     setError(null);
-    if (!append) onCountChange?.(0);
+    if (!append) onCountChange?.(null);
     if (!sessionCacheScope) {
       setLoading(false);
       setLoadingMore(false);
@@ -81,7 +82,7 @@ export function TaskModuleRecordLinks({
     } catch (reason) {
       if (sequence !== loadSequence.current) return;
       setError(reason instanceof Error ? reason.message : 'Unable to load app records.');
-      if (!append) onCountChange?.(0);
+      if (!append) onCountChange?.(null);
     } finally {
       if (sequence === loadSequence.current) {
         setLoading(false);

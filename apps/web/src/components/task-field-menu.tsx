@@ -19,7 +19,7 @@ export type TaskFieldOption = {
  * One field of a task (status, priority, who does it): a button that shows the value, named by the group around it, and
  * the choices it opens. On a phone they open as a sheet. The choices are plain buttons, named by their label alone.
  */
-export function TaskFieldMenu({ label, value, items, width = 200, className = 'deft-btn deft-btn-secondary deft-btn-sm' }: {
+export function TaskFieldMenu({ label, value, items, width = 200, className = 'deft-btn deft-btn-secondary deft-btn-sm', groupClassName = '' }: {
   /** Names the field: "Status". */
   label: string;
   /** The chosen value. `show` draws it when words alone are not enough. */
@@ -27,6 +27,8 @@ export function TaskFieldMenu({ label, value, items, width = 200, className = 'd
   items: TaskFieldOption[];
   width?: number;
   className?: string;
+  /** Places the field. A negative margin belongs here: on the button it would take that much from the value. */
+  groupClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [isPhone, setIsPhone] = useState(false);
@@ -38,7 +40,7 @@ export function TaskFieldMenu({ label, value, items, width = 200, className = 'd
   };
   const options = <Options items={items} onDone={close} />;
   return (
-    <div role="group" aria-label={label} className="inline-flex max-w-full">
+    <div role="group" aria-label={label} className={`inline-flex max-w-full ${groupClassName}`}>
       <button ref={anchor} type="button" aria-haspopup="dialog" aria-expanded={open} onClick={toggle} className={`min-w-0 max-w-full ${className}`}>
         {value.show ?? <span className="min-w-0 truncate">{value.text}</span>}
         <ChevronDown size={12} aria-hidden="true" className="flex-shrink-0 text-[var(--outline)]" />
