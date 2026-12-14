@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AtSign, Check, Plus, Trash2, Users, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
@@ -56,6 +56,8 @@ export default function GroupsPage() {
   // Who can be added, and who is in an opened group: until they have come, neither is "no one".
   const [people, setPeople] = useState<'loading' | 'ok' | { refused: boolean }>('loading');
   const [membersFailed, setMembersFailed] = useState<Record<string, { refused: boolean } | undefined>>({});
+  // Only the latest read of a group's members writes.
+  const membersRequest = useRef<Record<string, number>>({});
   const [creating, setCreating] = useState(false);
   const [expandedGroupId, setExpandedGroupId] = useState<string | null>(null);
   const [memberPicker, setMemberPicker] = useState<Record<string, string>>({});
@@ -78,12 +80,17 @@ export default function GroupsPage() {
       setGroups((prev) => rows.map((row) => ({ ...row, members: row.members ?? prev.find((group) => group.id === row.id)?.members })));
     } else if (answer.refused) {
       setGroups([]);
+      // Nothing stays opened: a group that comes back is read when it is opened again.
+      setExpandedGroupId(null);
     }
   }
 
   async function loadGroupDetails(groupId: string) {
+    const request = (membersRequest.current[groupId] ?? 0) + 1;
+    membersRequest.current[groupId] = request;
     setMembersFailed((prev) => ({ ...prev, [groupId]: undefined }));
     const answer = await read<Group>(api.get(`/api/groups/${groupId}`));
+    if (request !== membersRequest.current[groupId]) return;
     if (answer.ok) {
       setGroups((prev) => prev.map((group) => group.id === groupId ? answer.data : group));
       return;
@@ -166,25 +173,26 @@ export default function GroupsPage() {
     if (next) await loadGroupDetails(next);
   };
 
+  /** After a member is added or removed, the list read before is not the truth: read it again. */
+  const readMembersAgain = async (groupId: string) => {
+    setGroups((prev) => prev.map((group) => group.id === groupId ? { ...group, members: undefined } : group));
+    await loadGroupDetails(groupId);
+    await loadGroups();
+  };
+
   const handleAddMember = async (groupId: string) => {
     const userId = memberPicker[groupId];
     if (!userId) return;
     const added = await send(api.post(`/api/groups/${groupId}/members`, { user_ids: [userId] }));
     if (!added.ok) failed('Could not add the member.', added.reason);
-    else {
-      setMemberPicker((prev) => ({ ...prev, [groupId]: '' }));
-      await loadGroupDetails(groupId);
-      await loadGroups();
-    }
+    else setMemberPicker((prev) => ({ ...prev, [groupId]: '' }));
+    await readMembersAgain(groupId);
   };
 
   const handleRemoveMember = async (groupId: string, userId: string) => {
     const removed = await send(api.delete(`/api/groups/${groupId}/members/${userId}`));
     if (!removed.ok) failed('Could not remove the member.', removed.reason);
-    else {
-      await loadGroupDetails(groupId);
-      await loadGroups();
-    }
+    await readMembersAgain(groupId);
   };
 
   return (

@@ -118,27 +118,29 @@ export default function TaskRulesPage() {
   // A chosen action whose list has not come would be left out of the rule without a word.
   const lookupMissing = (selectedActions.has('add_label') && labelsLookup !== 'ok')
     || ((selectedActions.has('assign_to') || selectedActions.has('notify')) && membersLookup !== 'ok');
+  // Every ticked action needs its value: one without it would be left out of the rule without a word.
+  const unfilled = [
+    selectedActions.has('add_comment') && !commentTemplate.trim() && 'write the comment',
+    selectedActions.has('assign_to') && !members.some((m) => m.id === assignToUserId) && 'choose who to assign it to',
+    selectedActions.has('add_label') && !labels.some((l) => l.id === labelId) && 'choose a label',
+    selectedActions.has('notify') && !members.some((m) => m.id === notifyUserId) && 'choose who to notify',
+  ].filter(Boolean);
   const firstOption = (lookup: Lookup, pick: string) => (lookup === 'ok' ? pick : lookup === 'loading' ? 'Loading...' : 'Not loaded');
 
   const handleCreate = async () => {
-    if (!name.trim() || selectedActions.size === 0 || lookupMissing) return;
+    if (!name.trim() || selectedActions.size === 0 || lookupMissing || unfilled.length > 0) return;
     const actions: Array<Record<string, unknown>> = [];
     for (const kind of selectedActions) {
       if (kind === 'add_comment') {
-        if (!commentTemplate.trim()) continue;
         actions.push({ kind: 'add_comment', template: commentTemplate.trim() });
       } else if (kind === 'assign_to') {
-        if (!assignToUserId) continue;
         actions.push({ kind: 'assign_to', user_id: assignToUserId });
       } else if (kind === 'add_label') {
-        if (!labelId) continue;
         actions.push({ kind: 'add_label', label_id: labelId });
       } else if (kind === 'notify') {
-        if (!notifyUserId) continue;
         actions.push({ kind: 'notify', user_id: notifyUserId });
       }
     }
-    if (actions.length === 0) return;
 
     const saved = await send(api.post('/api/workflows', {
       name: name.trim(),
@@ -272,6 +274,9 @@ export default function TaskRulesPage() {
               </ActionRow>
             </div>
 
+            {unfilled.length > 0 && (
+              <p className="mt-3 text-[12px] text-[var(--on-surface-variant)]">To create the rule: {unfilled.join(', ')}.</p>
+            )}
             {typeof membersLookup === 'object' && (
               <LoadFailed what="people" refused={membersLookup.refused} onRetry={() => void loadMembers()} className="mt-3" />
             )}
@@ -285,7 +290,7 @@ export default function TaskRulesPage() {
                 Cancel
               </button>
               <button onClick={handleCreate}
-                disabled={!name.trim() || selectedActions.size === 0 || lookupMissing}
+                disabled={!name.trim() || selectedActions.size === 0 || lookupMissing || unfilled.length > 0}
                 className="deft-btn deft-btn-primary">
                 Create task rule
               </button>

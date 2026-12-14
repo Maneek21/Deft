@@ -386,23 +386,37 @@ export default function MembersPage() {
     setInviteSeatsHref(seatsHref);
   };
 
+  // Only the latest directory request writes, the bulk check's too: an older answer that lands late (the one
+  // asked before the viewer was known) never moves the selection.
+  const directoryRequest = useRef(0);
+  // Someone who may no longer see the directory keeps none of it on screen: people, or invitations and their addresses.
+  const clearDirectory = () => {
+    setMembers([]);
+    setInvites([]);
+    setSummary({ active: 0, pending: 0, inactive: 0, agents: 0 });
+    setSelectedId(null);
+  };
+
   const refreshBulkPreflight = async () => {
     if (!isAdmin) return null;
+    const request = ++directoryRequest.current;
+    const latest = () => request === directoryRequest.current;
     try {
       const [dirRes, seatsRes] = await Promise.all([
         api.get('/api/members/directory'),
         api.get('/api/members/seats'),
       ]);
-      if (!dirRes.ok || !seatsRes.ok) {
-        if (!seatsRes.ok) setSeatStatus(null);
-        return null;
+      if (latest()) setDirectoryFailed(dirRes.ok ? null : { refused: dirRes.status === 403 });
+      if (dirRes.status === 403 && latest()) clearDirectory();
+      const dirData = dirRes.ok ? await dirRes.json() as DirectoryResponse : null;
+      if (dirData && latest()) {
+        setMembers(dirData.members);
+        setInvites(dirData.invites);
+        setSummary(dirData.summary);
       }
-      const dirData = await dirRes.json() as DirectoryResponse;
-      const nextSeats = await seatsRes.json() as SeatStatus;
-      setMembers(dirData.members);
-      setInvites(dirData.invites);
-      setSummary(dirData.summary);
-      setSeatStatus(nextSeats);
+      const nextSeats = seatsRes.ok ? await seatsRes.json() as SeatStatus : null;
+      if (latest()) setSeatStatus(nextSeats);
+      if (!dirData || !nextSeats) return null;
       return {
         seatStatus: nextSeats,
         existingActiveEmails: dirData.members
@@ -410,15 +424,15 @@ export default function MembersPage() {
           .map((member) => member.email!),
       };
     } catch {
-      setSeatStatus(null);
+      if (latest()) setSeatStatus(null);
       return null;
+    } finally {
+      // It may have taken over from a load still on its way.
+      if (latest()) setLoading(false);
     }
   };
 
-  // Only the latest directory request writes: an older answer that lands late
-  // (the one asked before the viewer was known) never moves the selection.
-  // Its caller still gets the invites that answer listed.
-  const directoryRequest = useRef(0);
+  // A superseded answer's caller still gets the invites that answer listed.
   const fetchDirectory = async (removedId?: string): Promise<InviteRow[]> => {
     const request = ++directoryRequest.current;
     const latest = () => request === directoryRequest.current;
@@ -427,11 +441,7 @@ export default function MembersPage() {
     try {
       const res = await api.get('/api/members/directory');
       if (latest()) setDirectoryFailed(res.ok ? null : { refused: res.status === 403 });
-      // Someone who may no longer see the directory keeps none of it on screen.
-      if (res.status === 403 && latest()) {
-        setMembers([]);
-        setSelectedId(null);
-      }
+      if (res.status === 403 && latest()) clearDirectory();
       if (res.ok) {
         const data = await res.json() as DirectoryResponse;
         latestInvites = data.invites;
@@ -918,6 +928,9 @@ export default function MembersPage() {
             </div>
 
             <div>
+              {!loading && directoryFailed && members.length > 0 && (
+                <LoadFailed what="people" refused={directoryFailed.refused} onRetry={() => { fetchDirectory().catch(() => {}); }} className="m-3" />
+              )}
               {loading ? (
                 <div className="p-6 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Loading people...</div>
               ) : directoryFailed && members.length === 0 ? (

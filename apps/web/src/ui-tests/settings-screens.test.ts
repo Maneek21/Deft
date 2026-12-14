@@ -557,6 +557,7 @@ test('task rules: a rule is not saved while the people it needs have not come', 
   fill(page, page.document.querySelector('input[placeholder^="e.g."]'), 'Ship it');
   const boxes = page.all('input[type="checkbox"]');
   boxes[0].click(); // Add a comment: needs no list
+  fill(page, page.document.querySelector('input[placeholder="Comment text..."]'), 'Shipped');
   await page.until('it can be saved', () => !page.button('Create task rule')!.disabled);
   boxes[1].click(); // Assign to user: needs the people
   await page.until('it cannot', () => page.button('Create task rule')!.disabled);
@@ -645,4 +646,190 @@ test('a receipt opened from an agent’s drawer holds the keyboard, takes Escape
   assert.ok(page.document.querySelector('[data-testid="drawer-close"]'), 'the drawer is still open');
   // The focus is given back just after the box has gone.
   await page.until('the focus is back', () => active() === view);
+});
+
+// ── Last round: what is on screen after a write, a refusal or a late answer ─
+
+test('a server’s switches are off limits after a change until a read of it has worked', async () => {
+  let written = false;
+  let broken = true;
+  const page = await show(INTEGRATIONS, {
+    api: (method, at) => {
+      if (method === 'PUT') { written = true; return { body: {} }; }
+      if (at === '/api/mcp-connections') return { body: [server()] };
+      if (at === '/api/mcp-connections/c1') return written && broken ? { status: 500, body: {} } : { body: server({ tool_overrides: [] }) };
+      return undefined;
+    },
+  });
+  await page.click(/^Zapier MCP/);
+  const toggle = () => page.document.querySelector('[role="switch"]') as any;
+  (await page.until('the switch', toggle)).click();
+  await page.until('the failure', () => page.text().includes('Could not load this server’s tools.'));
+  assert.ok(toggle().disabled, 'the old switch cannot be pressed');
+  assert.ok((page.document.querySelector('select') as any).disabled, 'nor its level');
+  broken = false;
+  await page.click('Try again');
+  await page.until('the switch is back', () => !toggle().disabled && toggle().getAttribute('aria-disabled') === 'false');
+});
+
+test('an answer asked for before a failed test does not take the reason off the card', async () => {
+  const gate = held();
+  let reason: string | null = null;
+  let reads = 0;
+  const page = await show(INTEGRATIONS, {
+    api: (_method, at) => {
+      if (at === '/api/mcp-connections/c1/test') { reason = 'Connection refused by host'; return { status: 502, body: { error: reason } }; }
+      if (at === '/api/mcp-connections') return { body: [server({ connection_error: reason })] };
+      if (at !== '/api/mcp-connections/c1') return undefined;
+      return reads++ === 0 ? { wait: gate.wait, body: server({ tool_overrides: [] }) } : { body: server({ connection_error: reason, tool_overrides: [] }) };
+    },
+  });
+  const card = () => page.all('div').some((element) => element.textContent === 'Connection refused by host');
+  await page.click(/^Zapier MCP/);
+  await page.click('Test');
+  await page.until('the reason', card);
+  gate.release();
+  await settle();
+  assert.ok(card(), 'the older answer was dropped');
+});
+
+/** Chooses in a React select. */
+function choose(page: { window: any }, field: any, value: string) {
+  Object.getOwnPropertyDescriptor(page.window.HTMLSelectElement.prototype, 'value')!.set!.call(field, value);
+  field.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+}
+
+test('mention groups: after a member is added, a read that fails is never “No members yet”', async () => {
+  let added = false;
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'POST') { added = true; return { body: {} }; }
+      if (at === '/api/members') return { body: [{ id: 'u1', name: 'Ada', email: 'ada@example.test' }] };
+      if (at === '/api/groups') return { body: [{ ...GROUP, member_count: added ? 1 : 0 }] };
+      return at === '/api/groups/g1' ? (added ? { status: 500, body: {} } : { body: { ...GROUP, member_count: 0, members: [] } }) : undefined;
+    },
+  });
+  await page.click(/Press crew@press/);
+  await page.until('the empty group', () => page.text().includes('No members yet.'));
+  choose(page, await page.until('the picker', () => page.document.querySelector('[aria-label="Add a member"]:not([disabled])')), 'u1');
+  await page.click('Add');
+  await page.until('the failure', () => page.text().includes('Could not load the members.'));
+  assert.doesNotMatch(page.text(), /No members yet|Loading members/);
+  assert.ok(page.button('Try again'));
+});
+
+test('mention groups: a removed member is not left on screen when the read after it fails', async () => {
+  let removed = false;
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'DELETE') { removed = true; return { body: {} }; }
+      if (at === '/api/groups') return { body: [{ ...GROUP, member_count: removed ? 1 : 2 }] };
+      return at === '/api/groups/g1' ? (removed ? { status: 500, body: {} } : { body: { ...GROUP, members: [person('u1', 'Ada'), person('u2', 'Bo')] } }) : undefined;
+    },
+  });
+  await page.click(/Press crew@press/);
+  await page.click('Remove Ada');
+  await page.until('the failure', () => page.text().includes('Could not load the members.'));
+  assert.ok(!page.button('Remove Ada') && !page.button('Remove Bo'));
+});
+
+test('mention groups: after a refused list and a retry, no group is left on “Loading”', async () => {
+  let refused = false;
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'DELETE') { refused = true; return { body: {} }; }
+      if (at === '/api/groups') return refused ? { status: 403, body: {} } : { body: [GROUP] };
+      return at === '/api/groups/g1' ? { body: { ...GROUP, members: [person('u1', 'Ada')] } } : undefined;
+    },
+  });
+  await page.click(/Press crew@press/);
+  await page.click('Remove Ada');
+  await page.until('the refusal', () => page.text().includes('You don’t have access to mention groups.'));
+  refused = false;
+  await page.click('Try again');
+  await page.until('the group', () => page.text().includes('@press'));
+  await settle();
+  assert.doesNotMatch(page.text(), /Loading members/);
+  await page.click(/Press crew@press/);
+  await page.until('its members', () => page.button('Remove Ada'));
+});
+
+test('task rules: a ticked action without its value keeps Create off and says so', async () => {
+  const page = await show('app/(app)/settings/workflows/page.tsx', { api: () => undefined });
+  await page.click('New task rule');
+  fill(page, await page.until('the form', () => page.document.querySelector('input[placeholder^="e.g."]')), 'Ship it');
+  const boxes = page.all('input[type="checkbox"]');
+  boxes[0].click(); // Add a comment
+  fill(page, page.document.querySelector('input[placeholder="Comment text..."]'), 'Shipped');
+  await page.until('it can be saved', () => !page.button('Create task rule')!.disabled);
+  boxes[2].click(); // Add label, and there is none to choose
+  await page.until('it cannot', () => page.button('Create task rule')!.disabled);
+  assert.ok(page.text().includes('To create the rule: choose a label.'));
+});
+
+const PEOPLE_PAGE = 'app/(app)/settings/members/page.tsx';
+const ADA = { id: 'u1', name: 'Ada', email: 'ada@example.test', title: null, role: 'member', kind: 'human', is_active: true,
+  lifecycle_status: 'active', profile_summary: null, expertise_tags: [], avatar_url: null, timezone: null, status_text: null, status_emoji: null,
+  stats: { assigned_tasks_open: 1, spaces: 1, wiki_pages: 0, active_mcp_tokens: 0, active_oauth_grants: 0 } };
+const INVITE = { id: 'i1', email: 'new.hire@example.test', role: 'member', status: 'pending', user_id: null, inviter_name: 'Ines', accepted_at: null, expires_at: null, created_at: null };
+const DIRECTORY = { members: [ADA], invites: [INVITE], summary: { active: 1, pending: 1, inactive: 0, agents: 0 } };
+
+/** The People page whose directory answers well until something is done, then `then`. */
+async function people(then: number) {
+  const state = { changed: false };
+  const page = await show(PEOPLE_PAGE, {
+    api: (method, at) => {
+      if (method === 'DELETE') { state.changed = true; return { body: {} }; }
+      if (at === '/api/members/directory') return state.changed ? { status: then, body: {} } : { body: DIRECTORY };
+      return at === '/api/members/u1/detail' ? { status: 500, body: {} } : at === '/api/members/seats' ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.until('the invitation', () => page.text().includes(INVITE.email));
+  return { page, state };
+}
+
+test('People: a refusal takes the pending invitations with their addresses too', async () => {
+  const { page } = await people(403);
+  await page.click('Revoke');
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  assert.ok(!page.text().includes(INVITE.email) && !page.button('Reissue') && !page.button('Revoke'));
+  assert.doesNotMatch(page.text(), /Ada/);
+});
+
+test('People: a reload that fails keeps the people and says so above them', async () => {
+  const { page } = await people(500);
+  await page.click('Revoke');
+  await page.until('the notice', () => page.text().includes('Could not load people.'));
+  assert.match(page.text(), /Ada/);
+});
+
+test('People: the bulk check follows the same rule on a refusal', async () => {
+  const { page, state } = await people(403);
+  (page.document.querySelector('[data-testid="open-bulk-invite-btn"]') as any).click();
+  const area: any = await page.until('the box', () => page.document.querySelector('[data-testid="bulk-invite-textarea"]'));
+  Object.getOwnPropertyDescriptor(page.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(area, 'someone@example.test');
+  area.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+  state.changed = true;
+  const review: any = await page.until('the review button', () => page.document.querySelector('[data-testid="bulk-invite-review-btn"]:not([disabled])'));
+  review.click();
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  assert.ok(!page.text().includes(INVITE.email) && !page.button('Reissue'));
+});
+
+test('teams: read once at the start, and a late answer without archived teams does not undo “Show archived”', async () => {
+  const gate = held();
+  let reads = 0;
+  const gone = { ...team('tg', 'Gamma'), is_archived: true };
+  const page = await show(TEAMS, {
+    api: (_method, at) => at === '/api/teams' ? (reads++ === 0 ? { wait: gate.wait, body: TWO_TEAMS } : { body: [...TWO_TEAMS, gone] })
+      : at.startsWith('/api/teams/') ? { status: 500, body: {} } : undefined,
+  });
+  const box: any = await page.until('the box', () => page.document.querySelector('input[type="checkbox"]'));
+  await settle();
+  assert.equal(reads, 1);
+  box.click();
+  await page.until('the archived team', () => page.text().includes('Gamma'));
+  gate.release();
+  await settle();
+  assert.match(page.text(), /Gamma/);
 });

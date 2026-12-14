@@ -316,6 +316,7 @@ export default function TeamsSettingsPage() {
   const chosenTeam = useRef<string | null>(null);
   chosenTeam.current = selectedId;
   const detailRequest = useRef(0);
+  const listRequest = useRef(0);
   const [figuresFailed, setFiguresFailed] = useState<{ refused: boolean } | null>(null);
   const [dashboard, setDashboard] = useState<TeamDashboard | null>(null);
   const [loading, setLoading] = useState(true);
@@ -354,9 +355,15 @@ export default function TeamsSettingsPage() {
     ),
   );
 
+  // Read when a request goes out: an action started before "Show archived" was ticked still asks for them.
+  const withArchived = useRef(showArchived);
+  withArchived.current = showArchived;
+
   async function loadTeams(preferredId?: string) {
+    const request = ++listRequest.current;
     setLoading(true);
-    const answer = await read<Team[]>(api.get(`/api/teams${showArchived ? '?include_archived=true' : ''}`));
+    const answer = await read<Team[]>(api.get(`/api/teams${withArchived.current ? '?include_archived=true' : ''}`));
+    if (request !== listRequest.current) return;
     setLoadFailed(answer.ok ? null : { refused: answer.refused });
     if (answer.ok) {
       const rows = answer.data;
@@ -417,7 +424,6 @@ export default function TeamsSettingsPage() {
   }
 
   useEffect(() => {
-    loadTeams();
     loadMembers();
     LINKABLE_RESOURCE_TYPES.forEach((type) => void loadResource(type));
   }, []);
@@ -602,7 +608,7 @@ export default function TeamsSettingsPage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Failed to ${verb} team`);
 
-      if (isArchived && !showArchived) {
+      if (isArchived && !withArchived.current) {
         if (chosenTeam.current === selectedId) {
           setLoadedDetail(null);
           setDashboard(null);

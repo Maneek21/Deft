@@ -139,6 +139,13 @@ const outsideQuestion = (question: any) => question.evaluate((box: HTMLElement) 
   const out = [...box.querySelectorAll('*')].filter((el) => !(el instanceof SVGElement) && el.tagName !== 'OPTION')
     .filter((el) => { const rect = el.getBoundingClientRect(); return rect.width > 0 && (rect.right > own.right + 0.5 || rect.left < own.left - 0.5); })
     .map((el) => (el.textContent || el.tagName).trim().slice(0, 40));
+  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement!.tagName === 'OPTION') continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    if ([...range.getClientRects()].some((rect) => rect.right > own.right + 0.5 || rect.left < own.left - 0.5)) out.push(`words: ${(node.textContent || '').trim().slice(0, 40)}`);
+  }
   return own.right > card.right + 0.5 ? [`the question, by ${Math.round(own.right - card.right)} px`, ...out] : out;
 });
 

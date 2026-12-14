@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
@@ -49,7 +49,12 @@ type McpConnection = {
 };
 
 /** A server's tool settings come with its detail. Until they have, they are not "the defaults". */
-type Detail = { overrides?: McpToolOverride[]; failed?: { refused: boolean } };
+type Detail = {
+  overrides?: McpToolOverride[];
+  failed?: { refused: boolean };
+  /** The server has been written to since this was read: its switches wait for a read that works. */
+  stale?: boolean;
+};
 
 
 const TRUST_TIER_OPTIONS = [
@@ -91,6 +96,11 @@ export default function IntegrationsPage() {
   const [editingMcp, setEditingMcp] = useState<McpConnection | null>(null);
   const [expandedMcp, setExpandedMcp] = useState<string | null>(null);
   const [details, setDetails] = useState<Record<string, Detail>>({});
+  // Only the latest answer writes: one asked for before a later write, or a newer read, is dropped.
+  const listRequest = useRef(0);
+  const detailRequest = useRef<Record<string, number>>({});
+  const expandedNow = useRef<string | null>(null);
+  expandedNow.current = expandedMcp;
   const [mcpPrefill, setMcpPrefill] = useState<{
     name: string;
     transport: 'sse' | 'streamable-http' | 'stdio';
@@ -109,21 +119,33 @@ export default function IntegrationsPage() {
 
 
   const loadMcpConnections = useCallback(async () => {
+    const request = ++listRequest.current;
     const answer = await read<McpConnection[]>(api.get('/api/mcp-connections'));
+    if (request !== listRequest.current) return;
     setMcpFailed(answer.ok ? null : { refused: answer.refused });
     if (answer.ok) setMcpConnections(answer.data);
     else if (answer.refused) setMcpConnections([]);
     setMcpLoading(false);
   }, []);
 
+  const supersede = (id: string) => (detailRequest.current[id] = (detailRequest.current[id] ?? 0) + 1);
+
+  /** Before anything that writes to a server: reads on their way are old, and what is on screen is unconfirmed. */
+  const changing = (id: string) => {
+    supersede(id);
+    setDetails(prev => ({ ...prev, [id]: { ...prev[id], stale: true } }));
+  };
+
   const loadMcpDetail = async (id: string) => {
+    const request = supersede(id);
     const answer = await read<McpConnection>(api.get(`/api/mcp-connections/${id}`));
+    if (request !== detailRequest.current[id]) return;
     if (answer.ok) {
       setMcpConnections(prev => prev.map(c => c.id === id ? answer.data : c));
       setDetails(prev => ({ ...prev, [id]: { overrides: answer.data.tool_overrides ?? [] } }));
     } else {
       // What was known stays, unless this person may no longer see it.
-      setDetails(prev => ({ ...prev, [id]: { overrides: answer.refused ? undefined : prev[id]?.overrides, failed: { refused: answer.refused } } }));
+      setDetails(prev => ({ ...prev, [id]: { overrides: answer.refused ? undefined : prev[id]?.overrides, stale: prev[id]?.stale, failed: { refused: answer.refused } } }));
     }
   };
 
@@ -143,14 +165,15 @@ export default function IntegrationsPage() {
     return next;
   });
 
-  /** After a test or a refresh: a server that could not be reached has the reason saved on it. */
+  /** After a write. After a test or a refresh, a server that could not be reached has the reason saved on it. */
   const reloadServer = async (id: string) => {
     await loadMcpConnections();
-    if (expandedMcp === id) await loadMcpDetail(id);
+    if (expandedNow.current === id) await loadMcpDetail(id);
   };
 
   const handleTestMcp = async (id: string) => {
     busy(id, 'testing');
+    changing(id);
     const tested = await read<unknown>(api.post(`/api/mcp-connections/${id}/test`));
     if (!tested.ok) failed('Could not test the connection.', tested.reason);
     await reloadServer(id);
@@ -159,6 +182,7 @@ export default function IntegrationsPage() {
 
   const handleRefreshTools = async (id: string) => {
     busy(id, 'refreshing');
+    changing(id);
     const refreshed = await send(api.post(`/api/mcp-connections/${id}/refresh-tools`));
     if (!refreshed.ok) failed('Could not refresh the tools.', refreshed.reason);
     await reloadServer(id);
@@ -174,12 +198,14 @@ export default function IntegrationsPage() {
   };
 
   const handleToolOverride = async (connectionId: string, toolName: string, update: { trust_tier_override?: string | null; is_disabled?: boolean }) => {
+    if (details[connectionId]?.stale) return;
+    changing(connectionId);
     const saved = await send(api.fetch(`/api/mcp-connections/${connectionId}/tools/${encodeURIComponent(toolName)}`, {
       method: 'PUT',
       body: JSON.stringify(update),
     }));
-    if (!saved.ok) return failed('Could not change the tool.', saved.reason);
-    loadMcpDetail(connectionId);
+    if (!saved.ok) failed('Could not change the tool.', saved.reason);
+    await loadMcpDetail(connectionId);
   };
 
   return (
@@ -457,6 +483,8 @@ export default function IntegrationsPage() {
                                   type="button"
                                   role="switch"
                                   aria-checked={!isDisabled}
+                                  disabled={!!detail.failed}
+                                  aria-disabled={!!(detail.failed || detail.stale)}
                                   aria-label={tool.name}
                                   onClick={() => handleToolOverride(conn.id, tool.originalName ?? tool.name, { is_disabled: !isDisabled })}
                                   className="deft-control deft-control-sm flex flex-shrink-0 items-center justify-center"
@@ -499,6 +527,8 @@ export default function IntegrationsPage() {
                                     });
                                   }}
                                   aria-label={`Approval for ${tool.name}`}
+                                  disabled={!!detail.failed}
+                                  aria-disabled={!!(detail.failed || detail.stale)}
                                   className="deft-input w-full sm:w-auto"
                                 >
                                   {TRUST_TIER_OPTIONS.map(t => (
@@ -525,7 +555,15 @@ export default function IntegrationsPage() {
           connection={editingMcp}
           prefill={mcpPrefill}
           onClose={() => { setShowMcpForm(false); setEditingMcp(null); setMcpPrefill(null); }}
-          onSaved={() => { setShowMcpForm(false); setEditingMcp(null); setMcpPrefill(null); loadMcpConnections(); }}
+          onSaved={() => {
+            const edited = editingMcp?.id;
+            setShowMcpForm(false);
+            setEditingMcp(null);
+            setMcpPrefill(null);
+            if (!edited) return void loadMcpConnections();
+            changing(edited);
+            void reloadServer(edited);
+          }}
         />
       )}
     </div>
