@@ -1,7 +1,7 @@
 // Walks one commit and lists what is wrong, in two passes:
 //   controls  every page, as the owner, on a laptop and a phone: which controls are there (both commits)
 //   sweep     the "layouts" group at five widths, light and dark, as owner, member and guest
-// A finding is: sideways scroll, a large area that runs off the side, text under 11px, a touch target under 44px or covered by something, a serious
+// A finding is: sideways scroll, a large area that runs off the side, a broken word, a title cut to a letter or two, text under 11px, a touch target under 44px or covered by something, a serious
 // or critical accessibility finding (axe), a console error, a page that could not be opened.
 // Usage: node look170/sweep.mjs --pass controls --side before|after | --pass sweep | --pass report
 //        --base <url> --private <dir> --out <dir>
@@ -59,6 +59,23 @@ function audit(byTouch) {
     const edge = el.getBoundingClientRect().left + el.clientLeft + el.clientWidth + 1;
     const first = [...el.querySelectorAll('*')].find((c) => shown(c) && c.getBoundingClientRect().right > edge);
     out.push(['an area runs off the side', `${extra}px too wide, from "${first ? name(first) : name(el)}"`]);
+  }
+  // A word that stands on its end, or breaks inside: a label squeezed until a letter or two has its own line.
+  const squeezed = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = squeezed.nextNode(); n; n = squeezed.nextNode()) {
+    const el = n.parentElement;
+    if (!el || /^(SCRIPT|STYLE|NOSCRIPT|TITLE|CODE|PRE)$/.test(el.tagName) || !/[A-Za-z]{4,}/.test(n.data) || !shown(el)) continue;
+    const range = document.createRange();
+    for (const word of n.data.matchAll(/[A-Za-z]{4,24}/g)) {
+      range.setStart(n, word.index); range.setEnd(n, word.index + word[0].length);
+      const lines = new Set([...range.getClientRects()].filter((b) => b.width > 0).map((b) => Math.round(b.top)));
+      if (lines.size > 1) { out.push(['a word is broken', `"${word[0]}" stands on ${lines.size} lines in "${name(el).slice(0, 40)}"`]); break; }
+    }
+  }
+  // A title cut short to a letter or two.
+  for (const el of document.querySelectorAll('h1, h2, h3')) {
+    if (!shown(el) || el.innerText.trim().length < 5 || el.scrollWidth <= el.clientWidth + 1 || el.clientWidth >= 48 || el.clientWidth < 2) continue;
+    out.push(['a title is cut short', `"${name(el)}" has ${el.clientWidth}px`]);
   }
   const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n = texts.nextNode(); n; n = texts.nextNode()) {
