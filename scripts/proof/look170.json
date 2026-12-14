@@ -1,100 +1,12 @@
 {
-  "asked_at": "2026-12-14T15:38:50.671010+00:00",
+  "asked_at": "2026-12-14T15:55:29.154852+00:00",
   "jobs": [
     {
-      "name": "frame-1",
+      "name": "calls-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "446479fe2fd316f5aeabb939bb05505c7998980b",
+      "after": "a0c1f1c3167c88be80d9166762be9209aa491304",
       "pages": [
-        "frame"
-      ],
-      "modes": [
-        "light",
-        "dark"
-      ],
-      "devices": [
-        "laptop",
-        "phone"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ]
-    },
-    {
-      "name": "frame-900",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "446479fe2fd316f5aeabb939bb05505c7998980b",
-      "pages": [
-        "home",
-        "chat",
-        "frame-folded"
-      ],
-      "modes": [
-        "light",
-        "dark"
-      ],
-      "devices": [
-        "w900"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ]
-    },
-    {
-      "name": "docs-1",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "63df2bd62ca0a0cec499691b9d679d6da17be4e2",
-      "pages": [
-        "all-docs"
-      ],
-      "modes": [
-        "light",
-        "dark"
-      ],
-      "devices": [
-        "laptop",
-        "phone"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ]
-    },
-    {
-      "name": "docs-768",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "63df2bd62ca0a0cec499691b9d679d6da17be4e2",
-      "pages": [
-        "doc-long-title"
-      ],
-      "modes": [
-        "light",
-        "dark"
-      ],
-      "devices": [
-        "w768"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ]
-    },
-    {
-      "name": "sign-in-1",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "800d0ba3ae6620951edf2f49e5e460542e540846",
-      "pages": [
-        "all-sign-in"
+        "calls"
       ],
       "modes": [
         "light",
