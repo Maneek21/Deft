@@ -21,6 +21,7 @@ import { BoardColumn } from './board-column';
 import { statusLabel } from '@/lib/task-status-labels';
 import { pickMobileColumn } from '@/lib/task-board-mobile';
 import type { ResolvedStatus } from '@/hooks/use-project-resolved-config';
+import { TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
 
 type Task = {
   id: string;
@@ -76,14 +77,7 @@ type Props = {
   hidePrefixIds?: boolean;
 };
 
-const FALLBACK_COLUMNS: ResolvedStatus[] = [
-  { id: 'backlog', label: 'Backlog', color: '#6b7280', order: 0 },
-  { id: 'todo', label: 'To Do', color: '#3b82f6', order: 1 },
-  { id: 'in_progress', label: 'In Progress', color: '#f59e0b', order: 2 },
-  { id: 'in_review', label: 'In Review', color: '#8b5cf6', order: 3 },
-  { id: 'done', label: 'Done', color: '#10b981', order: 4 },
-  { id: 'cancelled', label: statusLabel('cancelled'), color: '#ef4444', order: 5 },
-];
+const FALLBACK_COLUMNS: ResolvedStatus[] = TASK_STATUS_COLUMNS;
 
 const CANCELLED_COLLAPSED_KEY = 'tasks:cancelled-collapsed';
 
@@ -303,7 +297,6 @@ export function TaskBoard({
               key={col.id}
               id={col.id}
               label={col.label}
-              color={col.color}
               count={colItems.length}
               onAdd={() => onColumnAdd(col.id)}
               collapsible={isCancelled}

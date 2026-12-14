@@ -1,10 +1,10 @@
 'use client';
 import Link from 'next/link';
-import { CheckCircle2, Circle } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import type { Task } from '../lib/facade';
-import { PRI_COLOR } from '../lib/shared';
+import { PriorityTag } from '../lib/shared';
+import { StatusMark } from '@/components/status-mark';
 import { dueDateAsLocalDay } from '@/lib/due-date';
 
 function TaskRow({ t, overdue }: { t: Task; overdue: boolean }) {
@@ -19,15 +19,14 @@ function TaskRow({ t, overdue }: { t: Task; overdue: boolean }) {
       onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
       onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
       <span style={{ display: 'inline-flex', paddingTop: 3, flexShrink: 0 }}>
-        {t.status === 'done'
-          ? <CheckCircle2 size={14} style={{ color: 'var(--status-green)' }} />
-          : <Circle size={14} strokeWidth={2} style={{ color: PRI_COLOR[t.priority] }} />}
+        <StatusMark status={t.status} size={14} />
       </span>
       <div className="today-task-body">
         <span className="today-task-title" style={{
           fontSize: 14, color: 'var(--text-primary)', lineHeight: 1.35,
         }}>{t.title}</span>
         <div className="today-task-meta">
+          <PriorityTag priority={t.priority} />
           {overdue && (
             <span style={{
               fontSize: 9, fontWeight: 700, letterSpacing: '0.06em',
