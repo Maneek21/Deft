@@ -108,9 +108,9 @@ export default function SignupPage() {
         {/* Auth card */}
         <div className="w-full p-8 flex flex-col gap-6"
           style={{
-            background: 'var(--surface-dim)',
+            background: 'var(--surface-container)',
             borderRadius: '0.75rem',
-            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.5)',
+            boxShadow: 'var(--shadow-card)',
             outline: '1px solid var(--ghost-border)',
           }}>
 
@@ -135,7 +135,7 @@ export default function SignupPage() {
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             {error && (
               <div className="px-4 py-3 text-[0.8125rem] rounded-lg"
-                style={{ background: 'rgba(147,0,10,0.3)', color: 'var(--error)' }}>
+                style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
                 {error}
               </div>
             )}

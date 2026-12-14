@@ -611,7 +611,7 @@ export default function TeamsSettingsPage() {
               </p>
             </div>
             {createError && (
-              <div className="mb-3 rounded px-3 py-2 text-[12px]" style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}>
+              <div className="mb-3 rounded px-3 py-2 text-[12px]" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
                 {createError}
               </div>
             )}
@@ -794,7 +794,7 @@ export default function TeamsSettingsPage() {
                                 onClick={() => handleArchiveSelectedTeam(!detail.team.is_archived)}
                                 disabled={workingKey === 'archive-team' || workingKey === 'restore-team'}
                                 className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[12px] font-semibold disabled:opacity-50"
-                                style={{ background: detail.team.is_archived ? 'var(--accent-fill)' : 'rgba(147,0,10,0.18)', color: detail.team.is_archived ? 'white' : 'var(--error)' }}
+                                style={{ background: detail.team.is_archived ? 'var(--accent-fill)' : 'var(--danger-subtle)', color: detail.team.is_archived ? 'white' : 'var(--error)' }}
                               >
                                 {detail.team.is_archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
                                 {detail.team.is_archived ? 'Restore' : 'Archive'}
@@ -861,7 +861,7 @@ export default function TeamsSettingsPage() {
                 )}
 
                 {actionError && (
-                  <div className="rounded-lg px-3 py-2 text-[12px]" style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)', border: '1px solid rgba(147,0,10,0.25)' }}>
+                  <div className="rounded-lg px-3 py-2 text-[12px]" style={{ background: 'var(--danger-subtle)', color: 'var(--error)', border: '1px solid var(--danger-subtle)' }}>
                     {actionError}
                   </div>
                 )}
