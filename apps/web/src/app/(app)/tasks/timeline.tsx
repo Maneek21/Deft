@@ -21,15 +21,8 @@ import {
   toLocalDateKey,
   type TimelineRangeMode,
 } from './timeline-range';
-
-const STATUS_COLORS: Record<string, string> = {
-  backlog: '#6B7280',
-  todo: '#3B82F6',
-  in_progress: '#F59E0B',
-  in_review: '#8B5CF6',
-  done: '#22C55E',
-  cancelled: '#EF4444',
-};
+import { StatusMark } from '@/components/status-mark';
+import { statusVisual } from '@/lib/task-visuals';
 
 const RANGE_OPTIONS: Array<{ value: TimelineRangeMode; label: string }> = [
   { value: 'fit', label: 'Fit' },
@@ -239,7 +232,7 @@ export default function TaskTimeline({
                   onClick={() => onTaskClick(task.id)}
                   className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[var(--hover-tint)]"
                 >
-                  <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full" style={{ background: STATUS_COLORS[task.status] || STATUS_COLORS.backlog }} />
+                  <StatusMark status={task.status} size={11} />
                   <span className="flex-shrink-0 text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{projectPrefix}-{task.number}</span>
                   <span className="truncate text-xs" style={{ color: 'var(--text-primary)' }}>{task.title}</span>
                 </button>
@@ -279,7 +272,7 @@ function TimelineRow({
 }) {
   const geometry = timelineBarGeometry(task, range);
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: task.id, disabled: dragDisabled });
-  const color = STATUS_COLORS[task.status] || STATUS_COLORS.backlog;
+  const { fg, bg } = statusVisual(task.status);
   const start = parseLocalDate(task.start_date) ?? parseLocalDate(task.due_date);
   const end = parseLocalDate(task.due_date) ?? start;
   const title = `${projectPrefix}-${task.number} ${task.title}${start ? ` · ${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}${end && end.getTime() !== start?.getTime() ? ` – ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}`;
@@ -293,7 +286,7 @@ function TimelineRow({
         style={{ width: railWidth, background: rowIndex % 2 ? 'var(--surface-subtle)' : 'var(--background)', borderRight: '1px solid var(--border)' }}
         title={title}
       >
-        <span className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: color }} />
+        <StatusMark status={task.status} />
         <span className="flex-shrink-0 text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{projectPrefix}-{task.number}</span>
         <span className="truncate text-xs font-medium" style={{ color: 'var(--text-primary)' }}>{task.title}</span>
       </button>
@@ -334,9 +327,9 @@ function TimelineRow({
             style={{
               left: geometry.left * canvasWidth / 100,
               width: Math.max(geometry.width * canvasWidth / 100, 28),
-              background: `color-mix(in srgb, ${color} 78%, var(--surface))`,
-              border: `1px solid color-mix(in srgb, ${color} 88%, white)`,
-              color: 'white',
+              background: bg,
+              border: `1px solid ${fg}`,
+              color: fg,
               cursor: dragDisabled ? 'pointer' : isDragging ? 'grabbing' : 'grab',
               opacity: isDragging ? 0.82 : 1,
               transform: transform ? `translate3d(${transform.x}px, 0, 0)` : undefined,
@@ -345,12 +338,12 @@ function TimelineRow({
             title={dragDisabled ? title : `${title} · drag to reschedule`}
             aria-label={title}
           >
-            {!dragDisabled && <ResizeHandle taskId={task.id} edge="start" color={color} />}
+            {!dragDisabled && <ResizeHandle taskId={task.id} edge="start" color={fg} />}
             {!dragDisabled && <GripVertical size={12} className="mr-1 flex-shrink-0 opacity-70" aria-hidden="true" />}
             {geometry.before && <span className="mr-1" aria-hidden="true">‹</span>}
             <span className="truncate text-[11px] font-semibold">{task.title}</span>
             {geometry.after && <span className="ml-1" aria-hidden="true">›</span>}
-            {!dragDisabled && <ResizeHandle taskId={task.id} edge="end" color={color} />}
+            {!dragDisabled && <ResizeHandle taskId={task.id} edge="end" color={fg} />}
           </div>
         ) : (
           <button
@@ -359,9 +352,9 @@ function TimelineRow({
             className="absolute top-[11px] z-10 h-5 rounded-full px-2 text-[10px] font-semibold"
             style={{
               left: geometry.before ? 4 : canvasWidth - 62,
-              color,
-              background: `color-mix(in srgb, ${color} 14%, var(--surface))`,
-              border: `1px solid color-mix(in srgb, ${color} 38%, transparent)`,
+              color: fg,
+              background: bg,
+              border: `1px solid ${fg}`,
             }}
             title={title}
           >

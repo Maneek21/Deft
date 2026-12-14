@@ -15,6 +15,8 @@ import {
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
 import { dueDateAsLocalDay, dueDayOffset } from '@/lib/due-date';
+import { StatusMark } from '@/components/status-mark';
+import { PRIORITY_VISUALS, TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
 
 type Task = {
   id: string;
@@ -85,32 +87,10 @@ type SortField = 'number' | 'title' | 'status' | 'priority' | 'assignee' | 'star
 type SortDir = 'asc' | 'desc';
 type GroupField = 'status' | 'priority' | 'assignee' | 'due_date' | 'project' | 'labels';
 
-const DEFAULT_STATUS_OPTIONS = [
-  { value: 'backlog', label: statusLabel('backlog'), color: '#6b7280' },
-  { value: 'todo', label: statusLabel('todo'), color: '#3b82f6' },
-  { value: 'in_progress', label: statusLabel('in_progress'), color: '#f59e0b' },
-  { value: 'in_review', label: statusLabel('in_review'), color: '#8b5cf6' },
-  { value: 'done', label: statusLabel('done'), color: '#10b981' },
-  { value: 'cancelled', label: statusLabel('cancelled'), color: '#ef4444' },
-];
-
-const STATUS_COLORS: Record<string, string> = {
-  backlog: 'var(--muted)',
-  todo: 'var(--foreground-secondary)',
-  in_progress: 'var(--accent)',
-  in_review: '#8B5CF6',
-  done: 'var(--success)',
-  cancelled: 'var(--danger)',
-};
+const DEFAULT_STATUS_OPTIONS = TASK_STATUS_COLUMNS.map((s) => ({ value: s.id, label: s.label, color: s.color }));
 
 const PRIORITY_ORDER = { p0: 0, p1: 1, p2: 2, p3: 3 };
 const PAGE_SIZE = 50;
-const PRIORITY_STYLES: Record<string, { bg: string; color: string }> = {
-  p0: { bg: 'rgba(220, 38, 38, 0.15)', color: '#DC2626' },
-  p1: { bg: 'rgba(245, 158, 11, 0.15)', color: '#F59E0B' },
-  p2: { bg: 'rgba(59, 130, 246, 0.15)', color: '#3B82F6' },
-  p3: { bg: 'rgba(107, 114, 128, 0.15)', color: '#6B7280' },
-};
 
 function formatDueDate(dateStr: string | null, status?: string): { text: string; color: string; badge?: string; badgeBg?: string } | null {
   // A due date is a calendar date: the same date in every time zone (lib/due-date.ts).
@@ -208,8 +188,6 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
       .map((s) => ({ value: s.id, label: s.label, color: s.color }));
   }, [statuses]);
 
-  const statusColorFor = (id: string): string =>
-    STATUS_OPTIONS.find((s) => s.value === id)?.color || STATUS_COLORS[id] || 'var(--muted)';
   const statusOptionsFor = (currentStatus: string) => {
     const allowed = allowedTransitions?.[currentStatus];
     if (!allowed) return STATUS_OPTIONS;
@@ -554,7 +532,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
         </thead>
         <tbody>
           {visibleRows.map((task) => {
-            const priorityStyle = PRIORITY_STYLES[task.priority];
+            const priorityStyle = PRIORITY_VISUALS[task.priority];
             const isSelected = task.id === selectedTaskId;
             const isChecked = selectionMode && selectedTaskIds?.has(task.id);
 
@@ -706,7 +684,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                       onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
                       onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
                     >
-                      <div className="w-2 h-2 rounded-full" style={{ background: statusColorFor(task.status) }} />
+                      <StatusMark status={task.status} decorative />
                       {STATUS_OPTIONS.find((s) => s.value === task.status)?.label ?? statusLabel(task.status)}
                       {cellState(task.id, 'status')}
                     </button>
@@ -731,7 +709,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                             onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
                             onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
                           >
-                            <div className="w-2 h-2 rounded-full" style={{ background: statusColorFor(opt.value) }} />
+                            <StatusMark status={opt.value} decorative />
                             {opt.label}
                           </button>
                         ))}
@@ -757,7 +735,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                     className="task-table-select rounded-md px-2 py-1 text-[11px] font-semibold outline-none"
                     style={{
                       background: priorityStyle.bg,
-                      color: priorityStyle.color,
+                      color: priorityStyle.fg,
                       border: 0,
                       fontFamily: 'var(--font-heading)',
                     }}

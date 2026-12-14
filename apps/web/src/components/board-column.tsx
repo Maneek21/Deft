@@ -2,6 +2,7 @@
 
 import { useDroppable } from '@dnd-kit/core';
 import { Plus, ChevronDown, ChevronRight } from 'lucide-react';
+import { StatusMark } from '@/components/status-mark';
 
 type Props = {
   id: string;
@@ -12,17 +13,6 @@ type Props = {
   collapsible?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
-  /** Task 4.9 — dot color from resolved skill config. */
-  color?: string;
-};
-
-const STATUS_COLORS: Record<string, string> = {
-  backlog: 'var(--muted)',
-  todo: 'var(--foreground-secondary)',
-  in_progress: 'var(--accent)',
-  in_review: '#8B5CF6',
-  done: 'var(--success)',
-  cancelled: 'var(--muted)',
 };
 
 export function BoardColumn({
@@ -34,7 +24,6 @@ export function BoardColumn({
   collapsible = false,
   collapsed = false,
   onToggleCollapse,
-  color,
 }: Props) {
   const { setNodeRef, isOver } = useDroppable({ id });
   const isCollapsed = collapsible && collapsed;
@@ -70,10 +59,7 @@ export function BoardColumn({
               {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
             </span>
           )}
-          <div
-            className={`w-2 h-2 rounded-full flex-shrink-0${id === 'in_progress' ? ' status-pulse' : ''}`}
-            style={{ background: color || STATUS_COLORS[id] || 'var(--muted)' }}
-          />
+          <StatusMark status={id} decorative className={id === 'in_progress' ? 'status-pulse' : undefined} />
           <span
             className="text-[12px] font-semibold uppercase tracking-wide"
             style={{

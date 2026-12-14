@@ -4,15 +4,10 @@ import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventSource
 import { formatCalendarDateLong, formatEventTime } from '@/lib/time';
 import { plainAutomationText } from '@/components/automation-text';
 import { meetingPrepText } from '@/lib/meeting-prep-text';
-import { X, ExternalLink, MapPin, Users, CheckCircle2, Circle, FileText, Bell } from 'lucide-react';
+import { X, ExternalLink, MapPin, Users, FileText, Bell } from 'lucide-react';
 import Link from 'next/link';
-
-const PRIORITY_COLORS: Record<string, string> = {
-  p0: 'var(--status-red)',
-  p1: 'var(--status-amber)',
-  p2: 'var(--status-blue)',
-  p3: 'var(--status-gray)',
-};
+import { StatusMark } from '@/components/status-mark';
+import { priorityVisual } from '@/lib/task-visuals';
 
 export function DayDetailPanel({
   dateKey, bucket, onClose, briefs, onEventClick,
@@ -168,15 +163,16 @@ export function DayDetailPanel({
                   className="flex items-center gap-2 rounded-2xl border p-3 transition-colors hover:opacity-90"
                   style={{ borderColor: 'var(--border-default)', background: 'var(--surface-container)' }}
                 >
-                  {t.status === 'done'
-                    ? <CheckCircle2 size={12} style={{ color: 'var(--status-green)' }} />
-                    : <Circle size={12} style={{ color: PRIORITY_COLORS[t.priority] || 'var(--text-tertiary)' }} />}
+                  <StatusMark status={t.status} />
                   <span className="min-w-0 flex-1 truncate text-[12px]" style={{
                     color: 'var(--text-primary)',
                     textDecoration: t.status === 'done' ? 'line-through' : 'none',
                     opacity: t.status === 'done' ? 0.5 : 1,
                   }}>
                     {t.title}
+                  </span>
+                  <span className="flex-shrink-0 text-[11px] font-semibold" style={{ color: priorityVisual(t.priority).fg }}>
+                    {priorityVisual(t.priority).label}
                   </span>
                   <span className="flex-shrink-0 font-mono text-[9px]" style={{ color: 'var(--text-tertiary)' }}>
                     {t.project_prefix}-{t.number}

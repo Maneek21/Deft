@@ -28,7 +28,7 @@ test('normal native Task form reviews all selected details without reserving or 
      const Component = runInNewContext(code, {
        React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } }) },
        useState: v => [v, () => {}], useRef: v => ({ current: v }), useEffect: () => {}, useCallback: fn => fn,
-       statusLabel: v => v, useProjectResolvedConfig: () => ({ config: null }),
+       statusLabel: v => v, useProjectResolvedConfig: () => ({ config: null }), PRIORITY_VISUALS: { p0: {}, p1: {}, p2: {}, p3: {} },
        useNativeMentionsCapability: () => mentionsEnabled,
        createNativeCreateIntent: () => ({ keyFor: () => { reserved++; return 'intent'; }, cancel: () => { cancelled++; } }),
        api: { post: () => { posted++; throw Error('No create permitted'); } },
