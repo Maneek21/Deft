@@ -78,6 +78,8 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
     if (next === undefined) return;
     event.preventDefault();
     tabs[next]!.focus({ preventScroll: true });
+    // Also when it is the same tab again, after somebody scrolled the track away from it.
+    bringIntoView(event.currentTarget, tabs[next]!);
     if (activation === 'manual') {
       setVisited(items[next]!.id);
       return;
