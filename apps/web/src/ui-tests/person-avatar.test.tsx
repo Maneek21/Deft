@@ -19,7 +19,7 @@ import { messageSender } from '@/lib/message-sender';
 type Props = Parameters<typeof PersonAvatar>[0];
 const draw = (props: Props) => renderToStaticMarkup(createElement(PersonAvatar, props));
 /** The letters a reader sees. */
-const letters = (html: string) => html.replace(/<[^>]*>/g, '');
+const letters = (html: string) => [...html.matchAll(/>([^<]+)</g)].map((match) => match[1]).join('');
 const SLASH = /<path d="([^"]+)"/.exec(renderToStaticMarkup(createElement(BrandSlash)))![1]!;
 const hasSlash = (html: string) => html.includes(SLASH);
 const radius = (html: string) => /rounded-(full|\[\d+px\])/.exec(html)?.[1];
@@ -77,7 +77,6 @@ test('a channel webhook has a plug: no slash, no letter, not an agent square', (
   assert.ok(!hasSlash(hook));
   assert.equal(letters(hook), '');
   assert.doesNotMatch(hook, /--(agent|defty)-square|--person-tint/);
-  assert.match(hook, /aria-label="Deploys"/);
 });
 
 test('initials are the first whole character of a name in any script', () => {
@@ -108,12 +107,21 @@ test('no letter is smaller than 11px, whatever size the caller asks for', () => 
   }
 });
 
-test('two agents with the same initial are told apart by name', () => {
-  const [forge, fern] = ['Forge', 'Fern'].map((name) => draw({ name, kind: 'agent', size: 32 }));
-  assert.equal(letters(forge!), letters(fern!));
-  assert.match(forge!, /role="img"[^>]*aria-label="Forge"/);
-  assert.match(fern!, /role="img"[^>]*aria-label="Fern"/);
-  assert.match(draw({ name: 'Forge', kind: 'agent', size: 20 }), /aria-label="Forge"/, 'the slash alone too');
+test('beside a written name an avatar is silent; standing alone it says its name once', () => {
+  const senders: Props[] = [
+    { name: 'Nadia', kind: 'human' }, { name: 'Forge', kind: 'agent' }, { name: 'Defty', kind: 'agent', isDefty: true },
+    { name: 'Deploys', kind: 'system' }, { name: 'Nadia', avatarUrl: '/nadia.png' }, { name: 'Forge', kind: 'agent', avatarUrl: '/forge.png' },
+  ];
+  const avatarTag = (props: Props) => /<[^>]*data-avatar[^>]*>/.exec(draw(props))![0];
+  for (const props of senders) {
+    const beside = avatarTag(props);
+    assert.match(beside, /aria-hidden="true"/, JSON.stringify(props));
+    assert.doesNotMatch(beside, /title=|aria-label=|role=|alt="[^"]/, JSON.stringify(props));
+
+    const alone = avatarTag({ ...props, title: props.name! });
+    assert.doesNotMatch(alone, /aria-hidden/);
+    assert.match(alone, new RegExp(props.avatarUrl ? `alt="${props.name}"` : `role="img" aria-label="${props.name}"`));
+  }
 });
 
 test('tints come from the tokens, stay with a name, and use all six', () => {
@@ -196,5 +204,28 @@ test('chat and the sidebar never read a name to decide who is an agent', () => {
     const text = source(`../components/${file}`);
     assert.doesNotMatch(text, /name\s*===\s*'(?:Defty|Deft)'/, file);
     assert.doesNotMatch(text, />\s*(?:BOT|AI)\s*</, `${file}: one word, Agent`);
+  }
+});
+
+test('the squares have the drawing\'s sizes', () => {
+  const at = (size: number) => {
+    const html = draw({ name: 'Forge', kind: 'agent', size });
+    return { text: /font-size:(\d+)px/.exec(html)?.[1], corner: /rounded-\[(\d+)px\]/.exec(html)?.[1], letter: letters(html) };
+  };
+  assert.deepEqual(at(32), { text: '14', corner: '10', letter: 'F' });
+  assert.deepEqual(at(24), { text: '11', corner: '6', letter: 'F' });
+  assert.deepEqual(at(22), { text: '11', corner: '6', letter: '' });
+});
+
+test('every place that knows an agent also knows Defty, by id', () => {
+  for (const file of ['mention-autocomplete', 'create-dm-modal', 'space-members-panel', 'user-profile-card', 'documents/principal-picker', 'documents/document-share-dialog', 'calendar/event-detail-modal']) {
+    const text = source(`../components/${file}.tsx`);
+    const avatars = text.match(/<PersonAvatar [^>]*kind=[^>]*>/g) ?? [];
+    assert.ok(avatars.length > 0, file);
+    // The people's half of the mention list holds no agent.
+    for (const avatar of avatars.filter((tag) => !(file === 'mention-autocomplete' && tag.includes('member.')))) {
+      assert.match(avatar, /isDefty=/, `${file}: ${avatar}`);
+    }
+    assert.match(text, /deftyUserId|defty_user_id/, file);
   }
 });
