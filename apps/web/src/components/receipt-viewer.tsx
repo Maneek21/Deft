@@ -177,8 +177,10 @@ export function ReceiptViewer({ actionId, isOpen, onClose }: Props) {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <MetaField label="Proposer">
-                {receipt.proposer_name ?? receipt.proposer}
-                <span className="ml-1" style={{ color: 'var(--on-surface-variant)' }}>({receipt.proposer})</span>
+                <span style={{ color: 'var(--foreground)' }}>
+                  {receipt.proposer === 'unknown' ? 'An agent' : receipt.proposer_name ?? receipt.proposer}
+                  {receipt.proposer !== 'unknown' && <span className="ml-1" style={{ color: 'var(--muted)' }}>({receipt.proposer})</span>}
+                </span>
               </MetaField>
               <MetaField label="Approver">
                 {receipt.approver_name ?? (receipt.approver_id ? 'unknown user' : '—')}
