@@ -70,7 +70,7 @@ export function decodeMessageCursor(raw: string): MessageCursor | null {
  */
 export async function searchMessagesPage(i: {
   user: MessageSearchUser; q: string; filters?: MessageSearchFilters; cursor?: MessageCursor | null; limit: number;
-}): Promise<{ messages: Array<{ id: string; content: string; user_name: string; space_id: string; space_name: string; created_at: Date }>; next_cursor: string | null }> {
+}): Promise<{ messages: Array<{ id: string; content: string; user_name: string; user_kind: 'human' | 'agent' | 'system'; space_id: string; space_name: string; created_at: Date }>; next_cursor: string | null }> {
   const { user, q, filters = {}, cursor, limit } = i;
   const readableSpace = or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(user.id));
   const conditions: any[] = [
@@ -86,7 +86,7 @@ export async function searchMessagesPage(i: {
 
   const rows = await db.select({
     id: messages.id, content: messages.content,
-    user_name: users.name, space_id: messages.space_id,
+    user_name: users.name, user_kind: users.kind, space_id: messages.space_id,
     space_name: spaces.name,
     created_at: messages.created_at,
     cursor_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
