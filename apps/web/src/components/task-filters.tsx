@@ -174,7 +174,7 @@ function ActiveFilter({ name, onRemove, children }: { name: string; onRemove: ()
 }
 
 const Dot = ({ color, square = false }: { color: string; square?: boolean }) => (
-  <span aria-hidden="true" className={`h-2 w-2 flex-shrink-0 ${square ? 'rounded-[2px]' : 'rounded-full'}`} style={{ background: color }} />
+  <span aria-hidden="true" className={`flex-shrink-0 ${square ? 'h-3 w-3 rounded-[4px]' : 'h-2 w-2 rounded-full'}`} style={{ background: color }} />
 );
 
 const MenuNote = ({ children }: { children: ReactNode }) => <p className="px-3 py-2 text-[12px] leading-4 text-[var(--outline)]">{children}</p>;

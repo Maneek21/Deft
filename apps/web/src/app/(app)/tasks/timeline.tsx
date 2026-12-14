@@ -261,11 +261,13 @@ function TimelineRow({
   onTaskClick: (taskId: string) => void;
 }) {
   const geometry = timelineBarGeometry(task, range);
+  const barWidth = Math.max(geometry.width * canvasWidth / 100, 28);
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: task.id, disabled: dragDisabled });
-  const { fg, bg } = statusVisual(task.status);
+  const { fg, bg, label: statusWord } = statusVisual(task.status);
   const start = parseLocalDate(task.start_date) ?? parseLocalDate(task.due_date);
   const end = parseLocalDate(task.due_date) ?? start;
-  const title = `${projectPrefix}-${task.number} ${task.title}${start ? ` · ${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}${end && end.getTime() !== start?.getTime() ? ` – ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}`;
+  // The status is said in words too: the bar shows it by colour, and a short bar has no room for the mark.
+  const title = `${projectPrefix}-${task.number} ${task.title} · ${statusWord}${start ? ` · ${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}${end && end.getTime() !== start?.getTime() ? ` – ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}`;
 
   return (
     <div className="flex h-11 border-b border-[var(--ghost-border)]">
@@ -316,12 +318,11 @@ function TimelineRow({
             className="absolute top-[9px] z-10 flex h-[26px] items-center overflow-hidden rounded-[var(--radius-sm)] px-2 text-left hover:shadow-[var(--shadow-card)]"
             style={{
               left: geometry.left * canvasWidth / 100,
-              width: Math.max(geometry.width * canvasWidth / 100, 28),
+              width: barWidth,
               background: bg,
               border: `1px solid ${fg}`,
               color: fg,
               cursor: dragDisabled ? 'pointer' : isDragging ? 'grabbing' : 'grab',
-              opacity: isDragging ? 0.82 : 1,
               transform: transform ? `translate3d(${transform.x}px, 0, 0)` : undefined,
               boxShadow: isDragging ? 'var(--shadow-pop)' : undefined,
             }}
@@ -331,6 +332,7 @@ function TimelineRow({
             {!dragDisabled && <ResizeHandle taskId={task.id} edge="start" color={fg} />}
             {!dragDisabled && <GripVertical size={12} className="mr-1 flex-shrink-0 opacity-70" aria-hidden="true" />}
             {geometry.before && <span className="mr-1" aria-hidden="true">‹</span>}
+            {barWidth >= 72 && <StatusMark status={task.status} size={12} decorative className="mr-1" />}
             <span className="truncate text-[12px] font-semibold">{task.title}</span>
             {geometry.after && <span className="ml-1" aria-hidden="true">›</span>}
             {!dragDisabled && <ResizeHandle taskId={task.id} edge="end" color={fg} />}
@@ -339,15 +341,17 @@ function TimelineRow({
           <button
             type="button"
             onClick={() => onTaskClick(task.id)}
-            className="absolute top-[10px] z-10 h-6 rounded-[var(--radius-sm)] px-2 text-[11px] font-semibold"
+            className="absolute top-[10px] z-10 flex h-6 items-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] px-2 text-[11px] font-semibold"
             style={{
-              left: geometry.before ? 4 : canvasWidth - 68,
+              ...(geometry.before ? { left: 4 } : { right: 4 }),
               color: fg,
               background: bg,
               border: `1px solid ${fg}`,
             }}
             title={title}
+            aria-label={`${title} · ${geometry.before ? 'earlier' : 'later'}`}
           >
+            <StatusMark status={task.status} size={12} decorative />
             {geometry.before ? '‹ earlier' : 'later ›'}
           </button>
         )}

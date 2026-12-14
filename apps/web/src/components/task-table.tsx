@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { ChevronDown, ChevronUp, ArrowUpDown, Check, Loader2, Tags, AlertCircle, Plus } from 'lucide-react';
+import { ChevronDown, ChevronUp, ArrowUpDown, Check, Loader2, Tags, AlertCircle, OctagonMinus, Plus } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { TaskCardUnified } from './task-card-unified';
 import type { ResolvedStatus, PriorityVocab } from '@/hooks/use-project-resolved-config';
@@ -693,6 +693,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                     className={`${FIELD} deft-num w-[116px]`}
                     style={{ color: due ? (due.badge ? due.color : 'var(--on-surface-variant)') : 'var(--outline)' }}
                   />
+                  {due?.overdue && <span role="img" aria-label="Overdue" title="Overdue" className="flex-shrink-0 text-[var(--status-blocked-fg)]"><OctagonMinus size={14} aria-hidden="true" /></span>}
                   {cellState(task.id, 'due_date')}
                   </div>
                 </td>

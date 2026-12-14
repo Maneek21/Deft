@@ -26,7 +26,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Copy, GripVertical, Link2, ListChecks, Lock, MoreHorizontal, Repeat, SmilePlus, Trash2 } from 'lucide-react';
+import { Copy, GripVertical, Link2, ListChecks, MoreHorizontal, OctagonMinus, Repeat, SmilePlus, Trash2 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { api } from '@/lib/api';
 import { taskDue, type TaskDue } from '@/lib/task-due';
@@ -185,11 +185,12 @@ export function PriorityTag({ priority }: { priority: string }) {
 function DueText({ due }: { due: TaskDue }) {
   return (
     <span
-      className={`deft-num min-w-0 truncate text-[12px] leading-4${due.badge ? ' rounded-[var(--radius-sm)] px-1.5 font-medium' : ''}`}
+      className={`deft-num inline-flex min-w-0 items-center gap-1 text-[12px] leading-4${due.badge ? ' rounded-[var(--radius-sm)] px-1.5 py-0.5 font-medium' : ''}`}
       style={{ color: due.color, background: due.badgeBg }}
       title={`Due ${due.date}`}
     >
-      {due.badge ?? due.text}
+      {due.overdue && <OctagonMinus size={12} aria-hidden="true" className="flex-shrink-0" />}
+      <span className="min-w-0 truncate">{due.badge ?? due.text}</span>
     </span>
   );
 }
@@ -378,7 +379,7 @@ function BoardVariant({
           style={{ background: 'var(--status-blocked-bg)', color: 'var(--status-blocked-fg)', maxWidth: '100%' }}
           title={task.blocked_by_label || 'Blocked'}
         >
-          <Lock size={11} aria-hidden="true" className="flex-shrink-0" />
+          <OctagonMinus size={12} aria-hidden="true" className="flex-shrink-0" />
           <span className="truncate">{task.blocked_by_label || 'Blocked'}</span>
         </div>
       )}
@@ -550,7 +551,10 @@ function DashboardVariant({ task, projectPrefix, onClick, hidePrefixIds, isOverd
       <PriorityTag priority={task.priority} />
       {task.assignee_name && <PersonAvatar name={task.assignee_name} avatarUrl={task.assignee_avatar} kind={task.assignee_kind} isDefty={task.assignee_is_defty} size={18} />}
       {isOverdue ? (
-        <span className="flex-shrink-0 text-[12px] font-medium" style={{ color: 'var(--status-blocked-fg)' }}>overdue</span>
+        <span className="inline-flex flex-shrink-0 items-center gap-1 text-[12px] font-medium" style={{ color: 'var(--status-blocked-fg)' }}>
+          <OctagonMinus size={12} aria-hidden="true" />
+          overdue
+        </span>
       ) : due ? (
         <span className="flex-shrink-0 text-[12px]" style={{ color: due.color }}>{due.text}</span>
       ) : null}

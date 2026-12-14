@@ -57,7 +57,7 @@ test('an open column names its add and fold buttons; a folded one is one button 
 
 test('due dates use the fixed status colours, and finished work is never overdue', () => {
   const now = new Date(2026, 11, 14, 12);
-  assert.deepEqual(taskDue('2026-12-10', 'todo', now), { date: 'Dec 10', text: 'Dec 10', color: 'var(--status-blocked-fg)', badge: 'Overdue', badgeBg: 'var(--status-blocked-bg)' });
+  assert.deepEqual(taskDue('2026-12-10', 'todo', now), { date: 'Dec 10', text: 'Dec 10', color: 'var(--status-blocked-fg)', badge: 'Overdue', badgeBg: 'var(--status-blocked-bg)', overdue: true });
   assert.equal(taskDue('2026-12-14', 'todo', now)?.color, 'var(--status-review-fg)');
   assert.equal(taskDue('2026-12-15', 'todo', now)?.text, 'Due tomorrow');
   assert.equal(taskDue('2026-12-10', 'done', now)?.badge, undefined);

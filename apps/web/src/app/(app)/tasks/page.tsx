@@ -103,6 +103,22 @@ type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_
   label_ids?: string[];
 };
 
+/** The shape of what is on its way, until the first answer. */
+function TasksLoading({ board }: { board: boolean }) {
+  const block = 'skeleton !rounded-[var(--radius-xl)]';
+  return (
+    <div role="status" aria-label="Loading tasks" className={`h-full overflow-hidden px-4 pt-3.5 md:px-6 md:pt-[18px] ${board ? 'flex gap-2.5' : 'flex flex-col gap-2'}`}>
+      {board
+        ? [3, 2, 2, 1].map((cards, column) => (
+          <div key={column} className="flex min-w-[180px] max-w-[320px] flex-[1_1_180px] flex-col gap-2 pt-9">
+            {Array.from({ length: cards }, (_, card) => <div key={card} className={`h-24 ${block}`} />)}
+          </div>
+        ))
+        : Array.from({ length: 8 }, (_, row) => <div key={row} className={`h-9 flex-shrink-0 ${block}`} />)}
+    </div>
+  );
+}
+
 export default function TasksPage() {
   const { user, org, sessionCacheScope } = useAuth();
   const deftyUserId = org?.defty_user_id ?? null;
@@ -1048,7 +1064,7 @@ export default function TasksPage() {
                   onClick={() => handleSelectProject(project)}
                   className={`deft-menu-item mx-1 flex min-h-9 w-[calc(100%-0.5rem)] items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px] ${selectedProject?.id === project.id ? 'bg-[var(--bg-active)] font-semibold' : ''}`}
                 >
-                  <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[3px]" style={{ background: project.color || 'var(--outline)' }} />
+                  <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[4px]" style={{ background: project.color || 'var(--outline)' }} />
                   <span className="min-w-0 flex-1 truncate" title={project.name}>{project.name}</span>
                   <span className="deft-key text-[var(--outline)]">{project.prefix}</span>
                 </button>
@@ -1169,6 +1185,9 @@ export default function TasksPage() {
                 action={{ label: 'Retry', onClick: () => { setTaskLoad('loading'); void loadTasks(); } }}
               />
             </div>
+          ) : taskLoad === 'loading' && tasks.length === 0 ? (
+            // Before the first answer there is nothing to count: no column says 0, and no list says it is empty.
+            <TasksLoading board={view === 'board'} />
           ) : isMyTasksView ? (
             /* My Tasks: grouped by project */
             <div className="h-full overflow-y-auto">
@@ -1182,7 +1201,7 @@ export default function TasksPage() {
               {groupedByProject.map((group) => (
                 <section key={group.prefix} aria-label={group.name} className="mb-6 pt-4">
                   <div className="flex items-center gap-2 px-4 md:px-6">
-                    <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[3px]" style={{ background: group.color }} />
+                    <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[4px]" style={{ background: group.color }} />
                     <h2 className="deft-section-title min-w-0 truncate text-[var(--on-surface)]" title={group.name}>{group.name}</h2>
                     <span className="deft-num flex-shrink-0 text-[12px] leading-4 text-[var(--outline)]">
                       {group.tasks.length} {group.tasks.length === 1 ? 'task' : 'tasks'}
