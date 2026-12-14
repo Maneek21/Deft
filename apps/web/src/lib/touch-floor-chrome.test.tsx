@@ -41,7 +41,7 @@ test('V20: the chat header\'s pills (the notification level, Catch up, the knowl
   const floor = /@media \(pointer: coarse\), \(max-width: 720px\) \{\s*([^{}]*)\{\s*min-height: 44px !important;\s*min-width: 44px !important;\s*\}/.exec(css);
   assert.ok(floor, 'the floor rule');
   const selectors = floor[1]!.split(',').map((s) => s.trim());
-  for (const selector of ['.deft-btn', '.deft-control', '.deft-icon-button', '.deft-pill']) assert.ok(selectors.includes(selector), `${selector} in the floor`);
+  for (const selector of ['.deft-btn', '.deft-control', '.deft-icon-button', '.deft-nav-row', '.deft-pill']) assert.ok(selectors.includes(selector), `${selector} in the floor`);
   // Polish2 D1: the header is its own component.
   const chat = read('../components/space-chat-header.tsx');
   // #769: the notification level's picker is a deft-pill icon pill around its select (it replaced the mute toggle).
@@ -68,7 +68,9 @@ test('polish2 P10: the settings sidebar has one eyebrow per group; "Settings" is
   const groupStart = source.indexOf('{primaryGroups.map(', start);
   // The label's text, after the group's `key={group.label}`.
   const group = source.slice(groupStart, source.indexOf('{group.label}', source.indexOf('key={group.label}', groupStart) + 'key='.length + 1));
-  assert.match(group, /uppercase/, 'the group label is the one eyebrow');
+  // 170: group names are sentence case, in the shared quiet label.
+  assert.match(group, /<GroupLabel>\{?$/, 'the group label is the one eyebrow');
+  assert.match(source.slice(source.indexOf('function GroupLabel('), source.indexOf('function RowCount(')), /className="deft-label /);
 });
 
 /** The JSX opening tag (`<button …>` or `<Link …>`) around the first `anchor` in `source`, brace-aware. */
@@ -87,7 +89,8 @@ function openingTag(source: string, anchor: string): string {
   return source.slice(start, end + 1);
 }
 
-const takesFloor = (tag: string) => /className=(?:"[^"]*|\{`[^`]*)\bdeft-control\b/.test(tag);
+// 170: the side menu's rows and icon buttons have their own class; both are in the floor rule (checked below).
+const takesFloor = (tag: string) => /className=(?:"[^"]*|\{`[^`]*)\bdeft-(?:control|nav-row|icon-button)\b/.test(tag);
 
 test('DOCS-UI verify2 V20: the open phone sidebar\'s targets take the touch floor (Dashboard, Close, the nav rows, Settings, the user button, More options)', () => {
   const sidebar = read('../components/sidebar.tsx');
@@ -111,7 +114,7 @@ test('DOCS-UI verify2 V20: the drive tree\'s Expand / Collapse buttons take the 
 // --- Verify2 fix round 1 (I1, M1): every target the sidebar renders, in every context, not a hand-picked list ---
 
 /** The shared floor classes, and the stretched row link (its ::after covers the row on touch). */
-const FLOOR_CLASS = /\bdeft-(?:control|btn|icon-button|pill|row-link)\b/;
+const FLOOR_CLASS = /\bdeft-(?:control|btn|icon-button|nav-row|pill|row-link)\b/;
 
 type Target = { line: number; region: string; tag: string; classes: string };
 
@@ -184,8 +187,8 @@ test('DOCS-UI verify2 r1 (M1): no min-h-* utility on a floor-class element in th
   assert.deepEqual(offenders, []);
   const css = read('../app/globals.css');
   assert.match(css, /\.deft-control-lg \{ min-height: 40px; min-width: 40px; \}/, 'the 40 px desktop size');
+  // 170: Settings is the gear beside the person's name and Back to workspace a row like the others, 32 px each.
   const sidebar = read('../components/sidebar.tsx');
-  for (const anchor of ['<Link href="/settings" onClick={handleNav}', '<Link href="/dashboard" onClick={handleNav}']) {
-    assert.match(openingTag(sidebar, anchor), /className="deft-control deft-control-lg /, anchor);
-  }
+  assert.match(openingTag(sidebar, '<Link href="/settings" onClick={handleNav}'), /className="deft-icon-button /);
+  assert.match(openingTag(sidebar, '<Link href="/dashboard" onClick={handleNav}'), /className="deft-nav-row"/);
 });
