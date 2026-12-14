@@ -283,6 +283,9 @@ test('over the conversation, “Open knowledge panel” puts Knowledge in the pl
       await knowledge.last().waitFor();
       // A thread opened now lies on top of Knowledge, and the button says so.
       await page.locator('[data-message-id="m1"]').getByRole('button', { name: 'More message actions' }).focus();
+      // Away and back by keyboard: after a press with the mouse, focus() alone does not show the tools.
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Shift+Tab');
       await page.locator('[data-message-id="m1"]').getByRole('button', { name: 'Reply', exact: true }).click();
       await thread.last().waitFor();
       await page.getByRole('button', { name: 'Open knowledge panel' }).click();
