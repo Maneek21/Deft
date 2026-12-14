@@ -996,31 +996,52 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   }, []);
   const depSearchDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  // A task on the screen that this person may no longer see closes and says so. With a comment half written the panel
-  // stays, without the task, so the words are not lost.
+  // Once the server says this person may not see the task, no read that began before counts, and none begins, until they
+  // open it again.
+  const access = useRef({ opening: 0, refused: false });
+  const [refused, setRefused] = useState(false);
+  const startRead = useCallback(() => {
+    const { opening } = access.current;
+    return () => activeTaskId.current === taskId && access.current.opening === opening && !access.current.refused;
+  }, [taskId]);
+  // A task on the screen that this person may no longer see closes and says so. With a comment or a description half
+  // written the panel stays, without the task, so the words are not lost.
   const leaveIfGone = useRef<(res: Response) => void>(() => {});
   leaveIfGone.current = (res) => {
-    if ((res.status !== 403 && res.status !== 404) || !panelOpen.current || task?.id !== taskId) return;
+    if ((res.status !== 403 && res.status !== 404) || !panelOpen.current) return;
+    access.current.refused = true;
+    setRefused(true);
+    setLoading(false);
+    if (task?.id !== taskId) return;
     setTask(null);
-    if (newComment.trim()) return;
+    if (newComment.trim() || unsavedDescription()) return;
     toast({ message: `${task.project_prefix || projectPrefix}-${task.number} is no longer available.` });
     onClose();
   };
+  const unsavedDescription = () => (descriptionDirty.current && htmlToText(descValue).trim() ? descValue : '');
+  /** What a change answered. It never brings back a task that has gone since. */
+  const applyChange = (changed: Task) => {
+    setTask((shown) => (shown?.id === changed.id ? changed : shown));
+    onUpdated(changed);
+  };
   useEffect(() => {
-    if (!unlisted) return;
-    void api.get(`/api/tasks/${taskId}`).then((res) => { if (activeTaskId.current === taskId) leaveIfGone.current(res); }, () => {});
-  }, [taskId, unlisted]);
+    if (!unlisted || access.current.refused) return;
+    const counts = startRead();
+    void api.get(`/api/tasks/${taskId}`).then((res) => { if (counts()) leaveIfGone.current(res); }, () => {});
+  }, [taskId, unlisted, startRead]);
 
   // Load task
   const loadTask = useCallback(async (background = false) => {
+    if (access.current.refused) return;
+    const counts = startRead();
     if (!background) setLoading(true);
     const revision = descriptionRevision.current;
     const res = await api.get(`/api/tasks/${taskId}`);
-    if (activeTaskId.current !== taskId) return;
+    if (!counts()) return;
     leaveIfGone.current(res);
     if (res.ok) {
       const data = await res.json();
-      if (activeTaskId.current !== taskId) return;
+      if (!counts()) return;
       const normalized = normalizeTaskDetailPayload(data);
       setTask(normalized);
       setTitleValue(normalized.title);
@@ -1034,11 +1055,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       setAgentOutcome(data.agent_outcome || null);
     }
     setLoading(false);
-  }, [taskId, rememberSavedDescription]);
+  }, [taskId, rememberSavedDescription, startRead]);
 
   // The task whose read has ended, well or not: with no task to show by then, the panel says so and offers Retry.
   const [settledTaskId, setSettledTaskId] = useState<string | null>(null);
   const openTask = useCallback(async () => {
+    access.current = { opening: access.current.opening + 1, refused: false };
+    setRefused(false);
     await loadTask().catch(() => { if (activeTaskId.current === taskId) setLoading(false); });
     if (activeTaskId.current === taskId) setSettledTaskId(taskId);
   }, [loadTask, taskId]);
@@ -1076,16 +1099,18 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   // before it must not be applied afterwards.
   const progressSnapshots = useMemo(() => createSnapshotGuard(), [taskId]);
   const refreshAgentProgress = useMemo(() => createCoalescedRefresh(async () => {
+    if (access.current.refused) return;
+    const counts = startRead();
     const isCurrent = progressSnapshots.capture();
     const res = await api.get(`/api/tasks/${taskId}`);
-    if (activeTaskId.current !== taskId) return;
+    if (!counts()) return;
     leaveIfGone.current(res);
     if (!res.ok || !isCurrent()) return;
     const data = await res.json();
-    if (activeTaskId.current !== taskId || !isCurrent()) return;
+    if (!counts() || !isCurrent()) return;
     setAgentOutcome(data.agent_outcome || null);
     setAgentProgress((current) => progressAfterRead(current, data));
-  }), [taskId, progressSnapshots]);
+  }), [taskId, progressSnapshots, startRead]);
 
   // Socket: live updates for the currently-open task
   useEffect(() => {
@@ -1342,8 +1367,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
         if (res.ok) {
           const apiResult = await res.json();
           const merged = { ...task, ...apiResult };
-          setTask(merged);
-          onUpdated(merged);
+          applyChange(merged);
         }
       }
     }, 500);
@@ -1364,8 +1388,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
         merged.assignee_avatar = member?.avatar_url || agent?.avatar_url || null;
         merged.assignee_kind = agent ? 'agent' : member?.kind ?? null;
       }
-      setTask(merged);
-      onUpdated(merged);
+      applyChange(merged);
     }
   };
 
@@ -1450,7 +1473,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
           <div role="alert" className="min-h-0 flex-1">
             <EmptyState
               icon={<CircleAlert size={20} aria-hidden="true" />}
-              title={newComment.trim() ? 'This task is no longer available' : 'This task could not load'}
+              title={refused ? 'This task is no longer available' : 'This task could not load'}
               description="It may have been deleted, or you may not have access to it. Check your connection and try again."
               action={{ label: 'Retry', onClick: () => void openTask() }}
             />
@@ -1458,6 +1481,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
         ) : (
           <div role="status" aria-label="Loading the task" className="flex flex-1 items-center justify-center text-[var(--outline)]">
             <Loader2 size={20} className="animate-spin" aria-hidden="true" />
+          </div>
+        )}
+        {failed && unsavedDescription() && (
+          <div className="flex-shrink-0 px-5 pb-5">
+            <p className="deft-label mb-1.5">Your description, not saved</p>
+            <div role="group" aria-label="Your description, not saved" tabIndex={0} className={`${EDITOR_BOX} deft-editor max-h-[200px] select-text overflow-y-auto px-3 py-2 text-[14px]`}>
+              <NativeMentionContent html={descValue} />
+            </div>
           </div>
         )}
         {failed && newComment.trim() && (
@@ -1795,11 +1826,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 <LabelPicker
                   taskId={taskId}
                   appliedLabels={task.labels}
-                  onLabelsChange={(labels) => {
-                    const next = { ...task, labels };
-                    setTask(next);
-                    onUpdated(next);
-                  }}
+                  onLabelsChange={(labels) => applyChange({ ...task, labels })}
                 />
 
                 {/* Task 4.11 — Custom fields from resolved skill config */}
@@ -1811,9 +1838,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                     });
                     if (res.ok) {
                       const apiResult = await res.json();
-                      const merged = { ...task, ...apiResult };
-                      setTask(merged);
-                      onUpdated(merged);
+                      applyChange({ ...task, ...apiResult });
                     }
                   };
                   return (
