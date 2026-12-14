@@ -1289,8 +1289,8 @@ export function SpaceChat({
       const reads = historyReadsRef.current;
       const ticket = reads.begin();
       const releaseCatchUp = trackReplacingRead(reads);
-      void swrMutate(`/api/agent/actions/pending-by-space?space_id=${spaceId}`).catch(() => undefined);
       void reloadPins();
+      void swrMutate(`/api/agent/actions/pending-by-space?space_id=${spaceId}`).catch(() => undefined);
       try {
         // Page back until the read reaches the oldest shown message (bounded by
         // CATCH_UP_MAX_PAGES), so a long outage leaves no hole and older shown
