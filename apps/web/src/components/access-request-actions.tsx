@@ -120,7 +120,7 @@ export function AccessRequestActions({ item, onDone, closedMessage, onClosed }: 
   const metadata = item.metadata ?? {};
   const documentId = typeof metadata.document_id === 'string' ? metadata.document_id : '';
   return (
-    <div className="mt-2">
+    <div className="mt-1.5">
       <AccessRequestDecision documentId={documentId} requestId={accessRequestIdOf(item)} requested={requestedRole(metadata)} onDone={onDone}
         closedMessage={closedMessage} onClosed={onClosed} />
     </div>
@@ -164,7 +164,7 @@ export function useClosedAccessRequests(scope: string | null | undefined) {
 /** A closed request the list no longer returns: only its message and OK, nothing about the document or who asked. */
 export function ClosedAccessRequest({ message, onOk, row }: { message: string; onOk: () => void; /** The row it was, in a list that keeps the keyboard's place. */ row?: string }) {
   return (
-    <div data-closed-access-request="" data-notification={row} className="flex min-w-0 flex-wrap items-center gap-2 py-2" onClick={stop}>
+    <div data-closed-access-request="" data-notification={row} className="flex min-w-0 flex-wrap items-center gap-2 px-1 py-2" onClick={stop}>
       <span role="status" tabIndex={-1} className="min-w-0 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--error)' }}>{message}</span>
       <button type="button" data-row-action="ok" onClick={onOk}
         className="deft-control deft-control-sm inline-flex items-center rounded-md border px-3 text-[12.5px] font-medium"

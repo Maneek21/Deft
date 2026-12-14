@@ -21,7 +21,7 @@ import { sharedWithYouRow } from '@/lib/shared-with-you';
 import { readSpaceListThroughLedger } from '@/lib/space-access';
 import { api } from '@/lib/api';
 import { isNoAccess, LoadError } from '@/lib/load-error';
-import { approvalRowId, inListOrder } from '@/lib/notification-order';
+import { approvalRowId, inCards, inListOrder, type NotificationEntry } from '@/lib/notification-order';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { namesWithDefty } from '@/lib/collab-people';
@@ -150,10 +150,11 @@ export default function InboxPage() {
   const failedApprovals = retainedFor(tab, items.flatMap((item) => (item.approval ? [item.approval] : [])));
   const droppedRequests = closedRequests.droppedFrom(tab, items
     .filter((item) => item.source_type === 'document_access_request').map((item) => accessRequestIdOf(item)));
-  const entries = inListOrder(items, [
+  const kept = [
     ...failedApprovals.map((action) => ({ id: approvalRowId(action.id), at: action.listed_at ?? action.created_at, action, requestId: null, message: '' })),
     ...droppedRequests.map(({ row, at, ...request }) => ({ id: row ?? `closed-request:${request.requestId}`, at, action: null, ...request })),
-  ]);
+  ];
+  const entries = inListOrder(items, kept);
   const totalOpen = counts.needs_you.count + counts.updates.count;
   const loading = isLoading || (tab === 'activity' && activityLoading);
   const loadError = error ?? (tab === 'activity' ? activityError : null);
@@ -174,7 +175,7 @@ export default function InboxPage() {
   useEffect(() => {
     if (linkedApprovalState === 'pending' && !error && hasMore && !isLoading && !isLoadingMore) void loadMore();
   }, [error, hasMore, isLoading, isLoadingMore, linkedApprovalState, loadMore]);
-  const { returning, remember } = useNotificationPlace(boxRef, !loading && !loadError && entries.length > 0);
+  const { returning, remember } = useNotificationPlace(boxRef, !loading && !noAccess && entries.length > 0);
   const keepFocus = useRowFocus(boxRef, `#${segmentedTabId(LIST_ID, tab)}`);
   const scrolledToRef = useRef<string | null>(null);
   useEffect(() => {
@@ -197,7 +198,7 @@ export default function InboxPage() {
         : tab === 'updates' ? `${useful} useful update${useful === 1 ? '' : 's'}`
           : 'Resolved work and processing receipts';
   const unseen = lane && !loadError ? counts[lane].unseen : 0;
-  const rowActions = loading || loadError ? [] : rowActionsOf(items, true);
+  const rowActions = loading || noAccess ? [] : rowActionsOf(items, true);
   const empty = EMPTY[tab];
 
   /** An approval, and what was decided of it here, in one place: the card turns into its receipt. */
@@ -208,7 +209,7 @@ export default function InboxPage() {
         key={id}
         id={`approval-${action.id}`}
         data-notification={id}
-        className="my-3 w-full min-w-0 rounded-[var(--radius-xl)] [&>div]:mt-0 [&>div]:max-w-none [&>section]:mt-0 [&>section]:max-w-none"
+        className="mb-3 w-full min-w-0 rounded-[var(--radius-xl)] [&>div]:mt-0 [&>div]:max-w-none [&>section]:mt-0 [&>section]:max-w-none"
         data-linked={linked || undefined}
         aria-current={linked ? 'true' : undefined}
         style={linked ? { outline: '2px solid var(--primary-container)', outlineOffset: 2 } : undefined}
@@ -222,10 +223,17 @@ export default function InboxPage() {
       </div>
     );
   };
-  const itemRow = (id: string, item: AttentionItem) => {
-    if (item.kind === 'approval' && item.approval) {
-      const action: AgentAction = actionFromApproval(item);
-      return approvalRow(id, action);
+  const waitingApproval = (id: string, item: AttentionItem) => {
+    const action: AgentAction = actionFromApproval(item);
+    return approvalRow(id, action);
+  };
+  const plainRow = ({ id, item, kept: closedRow }: NotificationEntry<(typeof kept)[number]>) => {
+    if (!item) {
+      const { requestId, message } = closedRow;
+      return (
+        <ClosedAccessRequest key={id} row={id} message={message}
+          onOk={() => { if (requestId) closedRequests.dismiss(requestId); void refresh(); }} />
+      );
     }
     return (
       <AttentionRow
@@ -296,50 +304,53 @@ export default function InboxPage() {
             <p role="status" className="py-10 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
           ) : noAccess ? (
             <Callout tone="error">{closed ? "You don't have access to this activity." : "You don't have access to these notifications."}</Callout>
-          ) : loadError ? (
-            <Callout tone="error" action={(
-              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void (error ? refresh() : refreshActivity()); }}>
-                Try again
-              </button>
-            )}>
-              {closed ? 'Could not load your activity.' : 'Could not load your notifications.'}
-            </Callout>
-          ) : items.length === 0 && failedApprovals.length === 0 && droppedRequests.length === 0 && (!closed || historicIntents.length === 0) ? (
-            <EmptyState
-              icon={tab === 'needs_you' ? <CheckCircle2 size={20} strokeWidth={1.6} aria-hidden="true" /> : <Bell size={20} strokeWidth={1.6} aria-hidden="true" />}
-              title={empty.title}
-              description={empty.description}
-            />
           ) : (
             <>
-              {entries.map(({ id, item, kept }) => {
-                if (item) return itemRow(id, item);
-                if (kept.action) return approvalRow(id, kept.action);
-                return (
-                  <ClosedAccessRequest key={id} row={id} message={kept.message}
-                    onOk={() => { closedRequests.dismiss(kept.requestId); void refresh(); }} />
-                );
+              {loadError && (
+                <div className="mb-3">
+                  <Callout tone="error" action={(
+                    <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void (error ? refresh() : refreshActivity()); }}>
+                      Try again
+                    </button>
+                  )}>
+                    {closed ? 'Could not load your activity.' : 'Could not load your notifications.'}
+                  </Callout>
+                </div>
+              )}
+              {items.length === 0 && failedApprovals.length === 0 && droppedRequests.length === 0 && !loadError && (!closed || historicIntents.length === 0) && (
+                <EmptyState
+                  icon={tab === 'needs_you' ? <CheckCircle2 size={20} strokeWidth={1.6} aria-hidden="true" /> : <Bell size={20} strokeWidth={1.6} aria-hidden="true" />}
+                  title={empty.title}
+                  description={empty.description}
+                />
+              )}
+              {inCards(entries).map(({ key, approval, rows }) => {
+                if (rows) return <div key={key} className="deft-soft-card mb-3 min-w-0 px-3 py-1">{rows.map(plainRow)}</div>;
+                if (approval.item) return waitingApproval(approval.id, approval.item);
+                return approval.kept.action && approvalRow(approval.id, approval.kept.action);
               })}
 
               {closed && historicIntents.length > 0 && (
                 <section className="mt-7">
-                  <h2 className="deft-section-title mb-1" style={{ color: 'var(--on-surface)' }}>Work capture history</h2>
-                  {historicIntents.map((intent) => (
-                    <div key={intent.id} className="flex items-start gap-3 border-b px-1 py-3 last:border-b-0" style={{ borderColor: 'var(--ghost-border)' }}>
-                      {intent.status === 'failed'
-                        ? <AlertTriangle size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--status-blocked-fg)' }} aria-label="Failed" role="img" />
-                        : <CheckCircle2 size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--outline)' }} aria-hidden="true" />}
-                      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                        <p className="text-[14px] font-medium leading-5" style={{ color: 'var(--on-surface)' }}>{intent.title}</p>
-                        <p className="mt-0.5 line-clamp-2 text-[13px] leading-[18px]" style={{ color: 'var(--on-surface-variant)' }}>
-                          {stripHtml(intent.failure_reason ?? intent.summary ?? `${intent.kind.replaceAll('_', ' ')} ${intent.status}`)}
-                        </p>
-                        <p className="deft-num mt-1 text-[12px] font-medium leading-4" style={{ color: 'var(--outline)' }}>
-                          {[intent.space_name ? `#${intent.space_name}` : null, formatRelative(intent.updated_at)].filter(Boolean).join(' · ')}
-                        </p>
+                  <h2 className="deft-section-title mb-2" style={{ color: 'var(--on-surface)' }}>Work capture history</h2>
+                  <div className="deft-soft-card min-w-0 px-3 py-1">
+                    {historicIntents.map((intent) => (
+                      <div key={intent.id} className="flex items-start gap-3 border-b px-1 py-3 last:border-b-0" style={{ borderColor: 'var(--ghost-border)' }}>
+                        {intent.status === 'failed'
+                          ? <AlertTriangle size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--status-blocked-fg)' }} aria-label="Failed" role="img" />
+                          : <CheckCircle2 size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--outline)' }} aria-hidden="true" />}
+                        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                          <p className="text-[14px] font-medium leading-5" style={{ color: 'var(--on-surface)' }}>{intent.title}</p>
+                          <p className="mt-0.5 line-clamp-2 text-[13px] leading-[18px]" style={{ color: 'var(--on-surface-variant)' }}>
+                            {stripHtml(intent.failure_reason ?? intent.summary ?? `${intent.kind.replaceAll('_', ' ')} ${intent.status}`)}
+                          </p>
+                          <p className="deft-num mt-1 text-[12px] font-medium leading-4" style={{ color: 'var(--outline)' }}>
+                            {[intent.space_name ? `#${intent.space_name}` : null, formatRelative(intent.updated_at)].filter(Boolean).join(' · ')}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </section>
               )}
 

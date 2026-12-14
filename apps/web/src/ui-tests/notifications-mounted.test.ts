@@ -489,19 +489,27 @@ test('a touch tablet: every row is a 44 px target, a short one too, and Mark see
   }
 });
 
-test('on a phone the buttons stand close under their text; on a laptop a card is as wide as a row', async (t) => {
+test('on a phone the buttons stand close under their text; on a laptop at the right, and every card has the same edges', async (t) => {
   const phone = await open(t, { width: 390, height: 844, touch: true });
   const gap = await row(phone.page, 'n2').evaluate((el: HTMLElement) => {
-    const words = (node: Element) => { const range = document.createRange(); range.selectNodeContents(node); return range.getBoundingClientRect(); };
-    return words(el.querySelector('button')!).top - [...el.querySelectorAll('a p')].at(-1)!.getBoundingClientRect().bottom;
+    return el.querySelector('button')!.getBoundingClientRect().top - [...el.querySelectorAll('a p')].at(-1)!.getBoundingClientRect().bottom;
   });
   assert.ok(gap >= 2 && gap <= 9, `${gap} px`);
-  const { page } = await open(t, { width: 1280, height: 800, rows: [listOf(1)[0]!, approval('one', 5)] });
-  const width = async (at: any) => (await at.boundingBox()).width;
-  assert.ok(Math.abs(await width(page.locator('[data-approval-card]')) - await width(row(page, 'n1'))) <= 1);
+  assert.equal(await phone.page.locator('.deft-soft-card').count(), 1, 'the rows stand together in one card');
+  const { page } = await open(t, { width: 1280, height: 800, rows: [...listOf(2), approval('one', 5), { ...listOf(1)[0]!, id: 'last' }] });
+  const edges = async (at: any) => { const box = await at.boundingBox(); return [box.x, box.x + box.width].map(Math.round); };
+  const cards = page.locator('.deft-soft-card');
+  await cards.nth(2).waitFor();
+  assert.equal(await cards.count(), 3, 'two rows, an approval, a row');
+  const first = await edges(cards.nth(0));
+  for (const at of [1, 2]) assert.deepEqual(await edges(cards.nth(at)), first);
+  const [line, clear] = [await row(page, 'n1').boundingBox(), await button(row(page, 'n1'), 'Clear').boundingBox()];
+  assert.ok(line.x - first[0]! >= 8 && first[1]! - (line.x + line.width) >= 8, 'the line between rows ends before the edges');
+  assert.ok(line.x + line.width - (clear.x + clear.width) <= 2, 'at the right end');
+  assert.ok(Math.abs((clear.y + clear.height / 2) - (line.y + line.height / 2)) <= 3, 'at the middle');
   await button(page, 'Post message').click();
   await button(page, 'Undo post').waitFor();
-  assert.ok(Math.abs(await width(row(page, 'approval:one').getByRole('status')) - await width(row(page, 'n1'))) <= 1);
+  assert.deepEqual(await edges(row(page, 'approval:one').getByRole('status')), first, 'its receipt too');
 });
 
 test('"Loading…" is said once, and the list does not jump when it comes', async (t) => {
@@ -530,6 +538,31 @@ test('a list that did not load says so, and never counts zero', async (t) => {
     assert.match(text, /Could not load your notifications\./);
     assert.doesNotMatch(text, /Nothing is waiting on you|\b0 (items|open)|resting|500/, at);
   }
+});
+
+for (const at of ['/inbox', '/bell']) {
+  test(`${at}: a read that fails later says so with Try again, and the rows stay`, async (t) => {
+    let broken = false;
+    const { page } = await open(t, { width: 1280, height: 800, at, rows: listOf(3), unseen: 2, fails: (p) => broken && p === '/api/attention' });
+    if (at === '/bell') await button(page, 'Bell').click();
+    await row(page, 'n1').waitFor();
+    const [seen, help] = [await button(page, 'Mark seen').boundingBox(), await button(page, 'What the buttons do').boundingBox()];
+    assert.ok(seen.x < help.x, 'Mark seen, then what the buttons do');
+    broken = true;
+    await readAgain(page);
+    await page.getByText('Could not load your notifications.').waitFor();
+    assert.equal(await page.locator('[data-notification]').count(), 3);
+    broken = false;
+    await button(page, 'Try again').click();
+    await page.getByText('Could not load your notifications.').waitFor({ state: 'detached' });
+  });
+}
+
+test('a load without a connection leaves no unhandled rejection', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: listOf(2, { state: 'open_unseen' }), fails: (p) => p.endsWith('/mark-all-seen') });
+  await row(page, 'n1').waitFor();
+  await page.waitForTimeout(300);
+  assert.deepEqual(server.errors, []);
 });
 
 test('what the buttons do can be read on a phone', async (t) => {

@@ -134,7 +134,7 @@ test('Home waits for the approval queue before calling the inbox empty', () => {
   }
 
   assert.match(message(false, []), /your inbox is empty/);
-  assert.match(message(false, [{ id: 'waiting' }]), /An approval is waiting in Notifications/);
+  assert.match(message(false, [{ id: 'waiting' }]), /An approval is waiting in your Inbox/);
   const loading = message(true, []);
   assert.doesNotMatch(loading, /your inbox is empty|approval is waiting/i);
 });

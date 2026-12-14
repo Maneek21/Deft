@@ -4,6 +4,7 @@ import type { AttentionItem } from '@/hooks/use-attention';
 
 /** Not the item's own id: what is left of an approval after its item has gone carries the same one. */
 export const approvalRowId = (actionId: string) => `approval:${actionId}`;
+const isApprovalRow = (id: string) => id.startsWith(approvalRowId(''));
 export const rowIdOf = (item: Pick<AttentionItem, 'id' | 'kind' | 'approval'>) =>
   (item.kind === 'approval' && item.approval ? approvalRowId(item.approval.id) : item.id);
 
@@ -36,4 +37,29 @@ export function inListOrder<K extends Kept>(items: readonly AttentionItem[], kep
   }
   takeGone(-Infinity);
   return entries;
+}
+
+export type NotificationBlock<K> = { key: string; approval: NotificationEntry<K>; rows?: undefined } | { key: string; approval?: undefined; rows: NotificationEntry<K>[] };
+
+/**
+ * The page's cards: an approval is one of its own, and the rows between two approvals stand together in one. A card of rows
+ * is named after the approval under it: news comes in above, so the card, and the keyboard in it, stays where it is.
+ */
+export function inCards<K>(entries: readonly NotificationEntry<K>[]): NotificationBlock<K>[] {
+  const blocks: NotificationBlock<K>[] = [];
+  let rows: NotificationEntry<K>[] = [];
+  const close = (below: string) => {
+    if (rows.length > 0) blocks.push({ key: `rows-above:${below}`, rows });
+    rows = [];
+  };
+  for (const entry of entries) {
+    if (!isApprovalRow(entry.id)) {
+      rows.push(entry);
+      continue;
+    }
+    close(entry.id);
+    blocks.push({ key: entry.id, approval: entry });
+  }
+  close('end');
+  return blocks;
 }

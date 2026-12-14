@@ -119,7 +119,8 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   };
   /** A link opens its page here, and the panel would lie over it. A link opened in a new tab leaves the panel open. */
   const pressed = (event: PressEvent<HTMLElement>) => {
-    if ((event.target as Element).closest('a[href]') && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) onClose();
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[href]');
+    if (link && !(link.target && link.target !== '_self') && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) onClose();
   };
 
   // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
@@ -159,10 +160,10 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {rowActions.length > 0 && <RowActionHelpButton id={HELP_ID} open={helpOpen} onToggle={() => setHelpOpen((open) => !open)} />}
           <button type="button" onClick={pressMarkSeen} disabled={noAccess || counts.needs_you.unseen === 0} className="deft-btn deft-btn-secondary deft-btn-sm">
             Mark seen
           </button>
+          {rowActions.length > 0 && <RowActionHelpButton id={HELP_ID} open={helpOpen} onToggle={() => setHelpOpen((open) => !open)} />}
         </div>
       </div>
 
@@ -170,17 +171,19 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
       {notSeen && <div className="shrink-0 px-3 pt-3"><Callout tone="error" urgent onClose={() => setNotSeen(false)}>These were not marked as seen. Try again.</Callout></div>}
       <div className="min-h-0 flex-1 overflow-y-auto px-3">
         {helpOpen && rowActions.length > 0 && <div className="pt-3"><RowActionHelp id={HELP_ID} actions={rowActions} /></div>}
-        {isLoading ? (
-          <p role="status" className="py-10 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
-        ) : noAccess ? (
-          <div className="py-3"><Callout tone="error">{"You don't have access to these notifications."}</Callout></div>
-        ) : error && items.length === 0 ? (
+        {/* Older rows stay under it: they are still the reader's, and may only be late. */}
+        {error && !noAccess && !isLoading && (
           <div className="py-3">
             <Callout tone="error" action={<button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void refresh(); }}>Try again</button>}>
               Could not load your notifications.
             </Callout>
           </div>
-        ) : items.length === 0 && failedApprovals.length === 0 ? (
+        )}
+        {isLoading ? (
+          <p role="status" className="py-10 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
+        ) : noAccess ? (
+          <div className="py-3"><Callout tone="error">{"You don't have access to these notifications."}</Callout></div>
+        ) : items.length === 0 && failedApprovals.length === 0 ? (error ? null :
           <div className="flex flex-col items-center gap-2 py-12" style={{ color: 'var(--on-surface-variant)' }}>
             <Bell size={20} strokeWidth={1.6} aria-hidden="true" />
             <span className="text-[13px]">Nothing is waiting on you.</span>

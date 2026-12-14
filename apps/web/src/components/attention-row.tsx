@@ -8,7 +8,6 @@ import {
   Bell,
   BookOpen,
   CalendarClock,
-  Check,
   CheckSquare,
   CircleHelp,
   Clock3,
@@ -53,7 +52,8 @@ export const ROW_ACTIONS: Record<RowAction, { label: string; does: string }> = {
   not_urgent: { label: 'Not urgent', does: 'Lowers it to normal priority. It stays in this list.' },
 };
 const ORDER = Object.keys(ROW_ACTIONS) as RowAction[];
-const ACTION_ICONS: Partial<Record<RowAction, typeof Bell>> = { own: Check, later: Clock3, clear: X };
+/** On the quiet buttons of a narrow row, where nothing else says they are buttons. "Own this" has its outline. */
+const ACTION_ICONS: Partial<Record<RowAction, typeof Bell>> = { later: Clock3, clear: X };
 /** The server changes open rows only: on a closed one, in Activity, these buttons would do nothing. */
 const CLOSED = new Set<AttentionItem['state']>(['resolved', 'expired', 'superseded']);
 
@@ -143,6 +143,7 @@ export function AttentionRow({
     not_for_me: () => onFeedback?.('not_for_me'),
     not_urgent: () => onFeedback?.('not_urgent'),
   };
+  const shown = actionsOf(item, Boolean(onFeedback));
   // Said here and not above the list: the row that was pressed is the one on screen.
   const [failed, setFailed] = useState(false);
   const failedRef = useRef<HTMLParagraphElement>(null);
@@ -180,40 +181,46 @@ export function AttentionRow({
             {cta && <span className="ml-2 font-medium" style={{ color: 'var(--primary)' }}>{cta}</span>}
           </p>
         )}
+        <p className="mt-px flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
+          <span className="deft-num font-medium">{formatRelative(item.last_event_at)}</span>
+          {urgency && <span className="deft-chip" style={{ ...colours, borderColor: 'transparent' }}>{urgency}</span>}
+          {item.state === 'acknowledged' && <span className="deft-chip">Yours</span>}
+        </p>
       </div>
     </>
   );
   const box = 'flex min-h-11 min-w-0 items-start gap-3 rounded-[var(--radius-md)] px-1 py-1 md:pointer-fine:min-h-0';
 
+  // The buttons stand at the right of a wide row, and under its words in a narrow one: on a phone, and in the bell.
   return (
-    <div data-notification={item.id} className="min-w-0 border-b pb-0.5 pt-1.5 last:border-b-0 md:py-2" style={{ borderColor: 'var(--ghost-border)' }}>
-      {href
-        ? <Link href={href} onClick={unseen ? () => run(onSeen) : undefined} className={`${box} hover:bg-[var(--bg-hover)]`}>{content}</Link>
-        : <div data-row-words="" tabIndex={-1} onClick={unseen ? () => run(onSeen) : undefined} className={box}>{content}</div>}
-      <div className="min-w-0 pl-12">
-        {!retiredSource && actions}
-        {/* On a phone the words stand at the top of their 44 px, close under what they are about. */}
-        <div className="flex flex-wrap items-center gap-x-0.5 text-[12px] leading-4 max-md:items-start" style={{ color: 'var(--outline)' }}>
-          <span className="deft-num mr-1.5 font-medium">{formatRelative(item.last_event_at)}</span>
-          {urgency && <span className="deft-chip mr-1 max-md:-mt-[3px]" style={{ ...colours, borderColor: 'transparent' }}>{urgency}</span>}
-          {item.state === 'acknowledged' && <span className="deft-chip mr-1 max-md:-mt-[3px]">Yours</span>}
-          {actionsOf(item, Boolean(onFeedback)).map((action) => {
-            const ActionIcon = ACTION_ICONS[action];
-            return (
-              <button key={action} type="button" data-row-action={action} title={ROW_ACTIONS[action].does} onClick={() => run(press[action])}
-                className="deft-btn deft-btn-ghost deft-btn-sm gap-1 px-2 text-[12px] leading-4 max-md:items-start max-md:pt-0">
-                {ActionIcon && <ActionIcon size={13} strokeWidth={1.8} className="shrink-0 max-md:mt-[1.5px]" aria-hidden="true" />}
-                {ROW_ACTIONS[action].label}
-              </button>
-            );
-          })}
+    <div data-notification={item.id} className="@container min-w-0 border-b py-2 last:border-b-0" style={{ borderColor: 'var(--ghost-border)' }}>
+      <div className="flex min-w-0 flex-col @xl:flex-row @xl:items-center @xl:gap-4">
+        <div className="min-w-0 @xl:flex-1">
+          {href
+            ? <Link href={href} onClick={unseen ? () => run(onSeen) : undefined} className={`${box} hover:bg-[var(--bg-hover)]`}>{content}</Link>
+            : <div data-row-words="" tabIndex={-1} onClick={unseen ? () => run(onSeen) : undefined} className={box}>{content}</div>}
+          {!retiredSource && actions && <div className="min-w-0 pl-12">{actions}</div>}
         </div>
-        {failed && (
-          <p ref={failedRef} role="alert" className="pb-1.5 text-[12px] leading-4" style={{ color: 'var(--error)' }}>
-            That did not go through. Try again.
-          </p>
+        {shown.length > 0 && (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 pl-12 @xl:max-w-72 @xl:shrink-0 @xl:justify-end @xl:pl-0">
+            {shown.map((action) => {
+              const ActionIcon = ACTION_ICONS[action];
+              return (
+                <button key={action} type="button" data-row-action={action} title={ROW_ACTIONS[action].does} onClick={() => run(press[action])}
+                  className={`deft-btn deft-btn-sm gap-1 px-2.5 text-[12px] @xl:min-h-8 @xl:px-3.5 @xl:text-[13px] ${action === 'own' ? 'deft-btn-secondary' : 'deft-btn-ghost'}`}>
+                  {ActionIcon && <ActionIcon size={13} strokeWidth={1.8} className="@xl:hidden" aria-hidden="true" />}
+                  {ROW_ACTIONS[action].label}
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
+      {failed && (
+        <p ref={failedRef} role="alert" className="pb-1 pl-12 pt-1 text-[12px] leading-4 @xl:pl-0 @xl:text-right" style={{ color: 'var(--error)' }}>
+          That did not go through. Try again.
+        </p>
+      )}
     </div>
   );
 }

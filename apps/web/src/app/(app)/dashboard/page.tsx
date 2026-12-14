@@ -206,7 +206,7 @@ function Hero({
                       color: 'var(--text-secondary)', textDecoration: 'underline',
                       textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3,
                     }}>{waitingApprovalCount(core, pendingApprovals) === 1
-                      ? 'An approval is waiting in Notifications.' : 'Approvals are waiting in Notifications.'}</Link>
+                      ? 'An approval is waiting in your Inbox.' : 'Approvals are waiting in your Inbox.'}</Link>
                   </>
                 )}
               </>

@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { AttentionRow, RowActionHelp, rowActionsOf } from '@/components/attention-row';
 import type { AttentionItem } from '@/hooks/use-attention';
 import { isNoAccess, LoadError } from '@/lib/load-error';
-import { approvalRowId, inListOrder } from '@/lib/notification-order';
+import { approvalRowId, inCards, inListOrder } from '@/lib/notification-order';
 
 // A row of the Notifications page and of the bell (170): the buttons beside the link, what each says it does, and long
 // names. notifications-mounted.test.ts presses them.
@@ -87,11 +87,13 @@ test('new, more and urgent are words too, not only a dot, a number and a colour'
   assert.doesNotMatch(row(item()), />(New|Urgent|High)</);
 });
 
-test('Own this, Later and Clear carry their icons, and the time has digits of one width', () => {
+test('Own this has its outline, Later and Clear their icons, and the time has digits of one width', () => {
   const html = row(item({ metadata: AI, priority: 'high' }));
-  for (const [icon, label] of [['check', 'Own this'], ['clock-3', 'Later'], ['x', 'Clear']]) {
+  for (const [icon, label] of [['clock-3', 'Later'], ['x', 'Clear']]) {
     assert.match(html, new RegExp(`lucide-${icon}[ "][^>]*aria-hidden="true"[^>]*>(?:(?!<button).)*?${label}<`), label);
   }
+  const outlined = [...html.matchAll(/<button[^>]*data-row-action="([a-z_]+)"[^>]*class="[^"]*deft-btn-secondary/g)].map((m) => m[1]);
+  assert.deepEqual(outlined, ['own']);
   assert.match(html, /class="deft-num[^"]*">[^<]+<\/span>/);
 });
 
@@ -126,18 +128,25 @@ test('what was decided here keeps the place its card had', () => {
   assert.deepEqual(order([listed('a', 50)], [kept('one')]), ['approval:one kept', 'a'], 'a place nobody knows is the top');
 });
 
+test('rows that stand together share one card, and what comes in above leaves the card under it the same one', () => {
+  const cards = (rows: AttentionItem[]) => inCards(inListOrder(rows, [])).map((block) => [block.key, ...(block.rows ?? []).map((one) => one.id)]);
+  const old = [listed('a', 50), listed('b', 45), waits('one', 40), listed('c', 10)];
+  assert.deepEqual(cards(old), [['rows-above:approval:one', 'a', 'b'], ['approval:one'], ['rows-above:end', 'c']]);
+  assert.deepEqual(cards([listed('new', 59), waits('two', 55), ...old]),
+    [['rows-above:approval:two', 'new'], ['approval:two'], ['rows-above:approval:one', 'a', 'b'], ['approval:one'], ['rows-above:end', 'c']]);
+  assert.deepEqual(cards([]), []);
+});
+
 test('only a 403 says there is no access', () => {
   assert.equal(isNoAccess(new LoadError(403, 'Forbidden')), true);
   for (const error of [new LoadError(500, 'x'), new LoadError(401, 'x'), new Error('403'), null, undefined]) assert.equal(isNoAccess(error), false);
 });
 
 const source = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
-test('the page, the bell, Home, Settings and app history all say Notifications', () => {
+test('the page, the bell, Settings and app history all say Notifications', () => {
   for (const [file, text] of [
     ['../app/(app)/inbox/page.tsx', /title="Notifications"/],
     ['../components/notification-panel.tsx', /Open Notifications/],
-    ['../app/(app)/dashboard/page.tsx', /waiting in Notifications/],
-    ['../app/(app)/dashboard/widgets/agent.tsx', /Review in Notifications/],
     ['../app/(app)/settings/agent/page.tsx', /Notifications &gt; Needs you/],
     ['../components/modules/module-app-run-history.tsx', /Open Notifications/],
   ] as const) {
