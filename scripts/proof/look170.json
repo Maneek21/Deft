@@ -1,19 +1,18 @@
 {
-  "asked_at": "2026-12-14T12:17:19.813Z",
+  "asked_at": "2026-12-14T12:20:44.396Z",
   "jobs": [
     {
-      "name": "knowledge-1",
+      "name": "knowledge-views",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "fe4d9054357d5c152d4a1a2094cd5e719d61ccc9",
+      "after": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "pages": [
-        "knowledge",
-        "knowledge-page",
-        "skills",
-        "skill"
+        "knowledge-graph",
+        "knowledge-activity",
+        "knowledge-stats",
+        "knowledge-doctor"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
       ],
       "devices": [
         "laptop",
