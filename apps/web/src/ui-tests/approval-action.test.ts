@@ -45,6 +45,24 @@ test('an approval that does not say how carefully to read it is confirmed', () =
   assert.equal(old.target, undefined, 'an older server said nothing of the place');
 });
 
+test('an answer that leaves out a fact is confirmed, and one that says null is not', () => {
+  const whole = { id: 'a', ...approval };
+  assert.equal(actionFromApproval(whole).review_level, 'card');
+  for (const fact of ['connected_tool', 'content_withheld', 'target', 'proposer'] as const) {
+    const { [fact]: _left, ...partial } = whole;
+    assert.equal(actionFromApproval(partial).review_level, 'confirm', `without ${fact}`);
+    assert.equal(actionFromApproval({ id: 'item', approval: { ...partial, action_id: 'a' } }).review_level, 'confirm', `in an item, without ${fact}`);
+  }
+  assert.equal(actionFromApproval({ ...whole, target: null }).review_level, 'card', 'the server says it lands nowhere');
+});
+
+test('the chat and a thread read approvals through the same place', () => {
+  for (const file of ['space-chat', 'thread-panel']) {
+    const source = readFileSync(new URL(`../components/${file}.tsx`, import.meta.url), 'utf8');
+    assert.ok(/\.push\(actionFromApproval\(\w+\)\)/.test(source), file);
+  }
+});
+
 test('the card names the place the server names, not the one the params hint at', () => {
   const title = (target: unknown) => getAgentActionPresentation(actionFromApproval({ id: 'a', ...approval, target }), {
     spaces: [{ id: 'room-2', name: 'beacon-old', type: 'public' }], orgMembers: [],
