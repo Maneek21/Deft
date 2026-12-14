@@ -58,6 +58,10 @@ await step('a finished approval', async () => {
   await eventually(async () => JSON.stringify(await nadia.get(`/api/messages/${launch}?limit=20`)).includes('are due tomorrow at noon'), { tries: 10 });
 });
 const second = await step('a second question', () => ask('please ask Larkspur Health for a date. Show me the message first.'));
+await step('agent answers again', async () => {
+  await tool('fetch_unread', {}).catch(() => {});
+  await tool('send_message', { target: { space_id: launch }, content: 'The message is ready. I will post it when you approve.' });
+});
 await step('a waiting approval in the channel', () => tool('request_human_approval', { action: 'send_message', summary: 'Post the question for Larkspur Health in this channel',
   params: { source_message_id: second?.id, target: { space_id: launch }, content: 'Question for Larkspur Health: which day this week can you confirm the Team plan for your 180 checks?' } }));
 await step('a waiting approval for a task', async () => {

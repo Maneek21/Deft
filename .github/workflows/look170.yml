@@ -134,6 +134,11 @@ jobs:
           npm install --no-save --no-fund --no-audit playwright@1.64.1 pngjs@7.0.0
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           for attempt in 1 2 3; do npx playwright install --with-deps chromium && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
+      - name: The pictures' day (2026-12-14) on the whole runner
+        working-directory: scripts/proof
+        run: |
+          docker pull -q caddy:2
+          bash look170/stack.sh clock story
       - name: Certificate, secrets and the stand-in seat server
         working-directory: scripts/proof
         run: bash look170/stack.sh init
@@ -168,6 +173,10 @@ jobs:
           bash look170/stack.sh start "look170:$AFTER" look_after after
           node look170/shoot.mjs --side after --base "$BASE" --private "$PRIVATE" --out "$OUT"
           bash look170/stack.sh stop
+      - name: Back to the real time
+        if: always()
+        working-directory: scripts/proof
+        run: bash look170/stack.sh clock real
       - name: Compare
         if: always()
         working-directory: scripts/proof

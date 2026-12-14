@@ -32,7 +32,7 @@ const DIR = path.join(OUT, SIDE);
 fs.mkdirSync(DIR, { recursive: true });
 
 // Marking things read would change the next picture, so the camera only looks.
-const READ_MARK = /\/(read|read-all|seen)$/;
+const READ_MARK = /\/(read|read-all|seen|thread-read|mark-all-seen)$/;
 const CONTROL_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'combobox', 'listbox', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'slider', 'spinbutton', 'treeitem', 'DisclosureTriangle', 'PopUpButton', 'ToggleButton']);
 
 async function controls(context, page) {
@@ -128,11 +128,13 @@ for (const device of job.devices) {
           const size = page.viewportSize();
           r.sideways = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
           if (route.full !== false) {
+            // A number in the page list limits how much more is shown (a chat's history is long).
+            const most = typeof route.full === 'number' ? route.full : MAX_EXTRA;
             let height = size.height;
             for (let i = 0; i < 3; i += 1) {
               const extra = await overflow(page);
-              if (extra < 24 || height - size.height >= MAX_EXTRA) break;
-              height = Math.min(size.height + MAX_EXTRA, height + extra);
+              if (extra < 24 || height - size.height >= most) break;
+              height = Math.min(size.height + most, height + extra);
               await page.setViewportSize({ width: size.width, height });
               await pause(300); await quiet(6000);
             }

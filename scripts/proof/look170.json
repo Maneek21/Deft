@@ -1,7 +1,7 @@
 {
   "jobs": [
     {
-      "name": "release-169-twice",
+      "name": "release-169-set",
       "before": "6690aa1c3",
       "after": "6690aa1c3",
       "pages": [
@@ -10,25 +10,7 @@
         "tasks",
         "settings",
         "doc",
-        "sign-in"
-      ],
-      "modes": [
-        "light",
-        "dark"
-      ],
-      "devices": [
-        "laptop",
-        "phone"
-      ],
-      "accents": [
-        "violet"
-      ]
-    },
-    {
-      "name": "release-169-more",
-      "before": "6690aa1c3",
-      "after": "6690aa1c3",
-      "pages": [
+        "sign-in",
         "home",
         "calendar",
         "knowledge",
@@ -48,6 +30,45 @@
       "devices": [
         "laptop",
         "phone"
+      ],
+      "accents": [
+        "violet"
+      ]
+    },
+    {
+      "name": "release-169-all-pages",
+      "before": "6690aa1c3",
+      "after": "6690aa1c3",
+      "pages": [
+        "all"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ]
+    },
+    {
+      "name": "release-168-to-169",
+      "before": "053ac57303f65251d71f1856b514dcf811f53e0c",
+      "after": "6690aa1c3",
+      "pages": [
+        "chat",
+        "notifications",
+        "settings",
+        "drive",
+        "members"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop"
       ],
       "accents": [
         "violet"

@@ -1,4 +1,3 @@
-// Every picture shows the same clock: 16:30 UTC on the day of the run.
-export function storyTime(now = new Date()) {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 16, 30, 0));
-}
+// Every picture of every run shows the same moment. The runner's own clock is
+// set to this day too (stack.sh), so the app and the database agree with it.
+export const storyTime = () => new Date('2026-12-14T16:30:00Z');

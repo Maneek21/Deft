@@ -5,6 +5,7 @@
 #   stack.sh schema  <image> <database>
 #   stack.sh upgrade <image> <database>
 #   stack.sh start   <image> <database> <uploads name>   (uploads name "seed" keeps background jobs on)
+#   stack.sh clock   story|real
 #   stack.sh stop
 set -euo pipefail
 cmd=$1
@@ -86,6 +87,8 @@ upgrade) run_once "$2" "$3" "pnpm db:upgrade" ;;
 start)
   uploads="$PRIVATE/uploads-$4"; sudo mkdir -p "$uploads"; sudo chmod 777 "$uploads"
   # While pictures are taken no background job runs, so nothing changes between two pictures.
+  # Both sides start at the same second of the same day.
+  [ "$4" = seed ] || sudo date -u -s '2026-12-14 16:30:00' > /dev/null
   quiet=(); [ "$4" = seed ] || quiet=(-e DEFT_WORKER_POLL_INTERVAL_MS=2000000000)
   docker run -d --name deft --network host --env-file "$PRIVATE/app.env" -e "DATABASE_URL=$(db_url "$3")" "${quiet[@]}" \
     -v "$uploads:/app/apps/api/uploads" -v "$PRIVATE/cert.pem:/certs/cert.pem:ro" "$2" > /dev/null
@@ -94,6 +97,16 @@ start)
     sleep 2
   done
   echo "The app did not come up. Last lines:"; docker logs deft 2>&1 | tail -n 60 | cut -c1-400; exit 1
+  ;;
+clock)
+  # The whole runner goes to the pictures' day, or back to the real time.
+  if [ "$2" = story ]; then
+    sudo systemctl stop chrony systemd-timesyncd 2>/dev/null || true
+    sudo date -u -s '2026-12-14 15:45:00'
+  else
+    sudo date -u -s "$(curl -skI https://github.com | tr -d '\r' | sed -n 's/^[Dd]ate: //p')"
+    sudo systemctl start chrony 2>/dev/null || true
+  fi
   ;;
 stop) docker stop -t 15 deft > /dev/null; docker rm deft > /dev/null ;;
 *) echo "unknown command"; exit 2 ;;

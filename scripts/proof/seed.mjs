@@ -120,12 +120,12 @@ async function seedChannels() {
   const nadia = sessions.nadia;
   const existing = await nadia.get('/api/spaces').catch(() => []);
   const spaces = Array.isArray(existing) ? existing : existing.spaces ?? [];
-  for (const ch of C.channels) {
+  for (const [order, ch] of C.channels.entries()) {
     await step(`channel #${ch.name}`, async () => {
       let space = spaces.find((s) => s.name === ch.name && s.type === ch.type);
       if (!space) space = await nadia.post('/api/spaces', { name: ch.name, type: ch.type, description: ch.description });
       state.ids.spaces[ch.key] = space.id;
-      backdate.push(['spaces', space.id, atWorkHour(42, 8)]);
+      backdate.push(['spaces', space.id, atWorkHour(42, 8, order)]);
       for (const m of ch.members) {
         if (m === 'nadia') continue;
         await nadia.post(`/api/spaces/${space.id}/members`, { user_id: sessions[m].userId }).catch((e) => {

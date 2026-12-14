@@ -1,7 +1,7 @@
 [
-  {"name": "chat", "file": "apps/web/src/app/(app)/chat/page.tsx", "path": "/chat?space={space}", "who": "everyone", "layout": "app", "redirects": null, "full": false},
-  {"name": "thread", "file": "apps/web/src/app/(app)/chat/page.tsx", "path": "/chat?space={space}&thread={thread}", "who": "everyone", "layout": "app", "redirects": null, "full": false},
-  {"name": "chat-dm", "file": "apps/web/src/app/(app)/chat/page.tsx", "path": "/chat?space={dm}", "who": "everyone", "layout": "app", "redirects": null, "full": false},
+  {"name": "chat", "file": "apps/web/src/app/(app)/chat/page.tsx", "path": "/chat?space={space}", "who": "everyone", "layout": "app", "redirects": null, "full": 1300},
+  {"name": "thread", "file": "apps/web/src/app/(app)/chat/page.tsx", "path": "/chat?space={space}&thread={thread}", "who": "everyone", "layout": "app", "redirects": null, "full": 1300},
+  {"name": "chat-dm", "file": "apps/web/src/app/(app)/chat/page.tsx", "path": "/chat?space={dm}", "who": "everyone", "layout": "app", "redirects": null, "full": 1300},
   {"name": "notifications", "file": "apps/web/src/app/(app)/inbox/page.tsx", "path": "/inbox", "who": "everyone", "layout": "app", "redirects": null},
   {"name": "notifications-needs-you", "file": "apps/web/src/app/(app)/inbox/page.tsx", "path": "/inbox?tab=needs_you", "who": "everyone", "layout": "app", "redirects": null},
   {"name": "tasks", "file": "apps/web/src/app/(app)/tasks/page.tsx", "path": "/tasks?project={project}", "who": "everyone", "layout": "app", "redirects": null},
