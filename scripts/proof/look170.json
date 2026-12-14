@@ -1,26 +1,27 @@
 {
-  "asked_at": "2026-12-14T18:49:19.835Z",
+  "asked_at": "2026-12-14T18:58:29.517Z",
   "jobs": [
     {
-      "name": "apps-4",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "ffdef9885957b4faba7d9f627bccbfeab6b85504",
+      "name": "darker-hl-2",
+      "before": "f48648e802fa0dc6e18a7705153006f8e9a513e9",
+      "after": "8304509ab17152ac6e073a05aa5e98168c392e96",
       "pages": [
-        "apps",
-        "app-record-list",
-        "app-record",
-        "apps-installed"
+        "chat",
+        "appearance"
       ],
       "modes": [
-        "light",
         "dark"
       ],
       "devices": [
-        "laptop",
-        "phone"
+        "laptop"
       ],
       "accents": [
-        "violet"
+        "violet",
+        "moss",
+        "blue",
+        "plum",
+        "teal",
+        "graphite"
       ],
       "as": [
         "owner"
