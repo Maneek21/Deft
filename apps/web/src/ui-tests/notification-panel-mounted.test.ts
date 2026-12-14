@@ -193,10 +193,7 @@ test('dismissed, the card leaves the list and the keyboard is on the next one', 
   // With none left the bell itself keeps the keyboard, so Tab goes on inside it.
   await button(panel, 'Dismiss').evaluate((el: HTMLElement) => { el.focus(); el.click(); });
   await panel.getByText('Nothing is waiting on you.').waitFor();
-<<<<<<< HEAD
   await page.waitForFunction(() => document.activeElement?.closest('[role="dialog"]')?.getAttribute('aria-label') === 'Notifications');
-=======
-  await page.waitForFunction(() => document.querySelector('[role="dialog"][aria-label="Needs your attention"]')?.contains(document.activeElement));
 });
 
 test('a suggested edit of which a part is accepted stays with its receipt when the list is read again', async (t) => {
@@ -221,5 +218,4 @@ test('a suggested edit of which a part is accepted stays with its receipt when t
   assert.equal(await panel.getByText(/Part of it accepted/).count(), 1);
   assert.equal(await panel.getByText('Nothing is waiting on you.').count(), 0);
   assert.deepEqual(errors, []);
->>>>>>> origin/approvals/170-card
 });
