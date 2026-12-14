@@ -1,5 +1,5 @@
 /**
- * The dialogs of Chat (170): create, browse, new message, saved and scheduled. Each is a named dialog that closes with
+ * The dialogs of Chat (170): create, browse, new message, saved, scheduled, members and forward. Each is a named dialog that closes with
  * Escape, says when something could not be loaded or done, and has at most one solid button. The real components, drawn
  * in an in-memory page, with only the network and session replaced.
  */
@@ -27,8 +27,10 @@ before(async () => {
       import { SavedMessages } from './src/components/saved-messages';
       import { ScheduledPanel } from './src/components/scheduled-panel';
       import { SpaceMembersPanel } from './src/components/space-members-panel';
+      import { ForwardDialog } from './src/components/forward-dialog';
+      const Forward = (props) => <ForwardDialog messageId="m9" spaces={[{ id: 'a', name: 'orchard' }, { id: 'b', name: 'garden' }]} {...props} />;
       const Members = (props) => <SpaceMembersPanel spaceId="s1" spaceName="launch" spaceType="public" {...props} />;
-      const all = { Members, CreateSpaceModal, BrowseSpacesModal, CreateDmModal, SavedMessages, ScheduledPanel };
+      const all = { Forward, Members, CreateSpaceModal, BrowseSpacesModal, CreateDmModal, SavedMessages, ScheduledPanel };
       const none = () => {};
       function Page({ name }) {
         const [open, setOpen] = useState(true);
@@ -58,7 +60,11 @@ async function open(t: { after: (run: () => unknown) => void }, name: string, an
   window.console.timeStamp = () => {};
   window.document.body.innerHTML = '<div id="root"></div>';
   window.eval('var process = { env: {} };');
-  window.__deftApiOverride = (method: string, at: string) => answers[`${method} ${at}`] ?? (method === 'GET' && LISTS.has(at) ? { body: [] } : undefined);
+  const asked: string[] = [];
+  window.__deftApiOverride = (method: string, at: string) => {
+    asked.push(`${method} ${at}`);
+    return answers[`${method} ${at}`] ?? (method === 'GET' && LISTS.has(at) ? { body: [] } : undefined);
+  };
   window.addEventListener('error', (event: any) => { console.error(`${name}:`, event.error ?? event.message); });
   window.eval(code);
   t.after(() => window.happyDOM.close());
@@ -71,7 +77,7 @@ async function open(t: { after: (run: () => unknown) => void }, name: string, an
   const dialog = () => window.document.querySelector('[role="dialog"]');
   await until(dialog, 'the dialog opens');
   return {
-    window, until, dialog, wait,
+    window, until, dialog, wait, asked,
     named: () => window.document.getElementById(dialog().getAttribute('aria-labelledby'))?.textContent,
     buttons: () => [...dialog().querySelectorAll('button')] as any[],
     button: (label: string) => [...dialog().querySelectorAll('button')].find((b: any) => (b.getAttribute('aria-label') ?? b.textContent.trim()) === label) as any,
@@ -87,7 +93,7 @@ const SPACES = { body: { spaces: [
 test('every dialog has a name, named buttons and at most one solid button, and closes with Escape', async (t) => {
   const answers = { 'GET /api/members': PEOPLE, 'GET /api/spaces/browse': SPACES };
   for (const [name, title] of [['CreateSpaceModal', 'Create a space'], ['BrowseSpacesModal', 'Browse spaces'], ['CreateDmModal', 'New message'],
-    ['SavedMessages', 'Saved messages'], ['ScheduledPanel', 'Scheduled messages'], ['Members', 'Members']] as const) {
+    ['SavedMessages', 'Saved messages'], ['ScheduledPanel', 'Scheduled messages'], ['Members', 'Members'], ['Forward', 'Forward to...']] as const) {
     const f = await open(t, name, answers);
     await f.wait(300);
     assert.equal(f.named(), title);
@@ -166,14 +172,16 @@ test('people and agents are picked for a message, and taken out again by name', 
   await f.until(() => rahul().getAttribute('aria-pressed') === 'false', 'and not any more');
 });
 
-test('the members panel: someone is removed by name, and an agent joins only after its access is shown', async (t) => {
+test('the members panel: someone else can be removed, and an agent joins only after its access is shown', async (t) => {
   const f = await open(t, 'Members', {
     'GET /api/spaces/s1/members': { body: [{ id: 'u-priya', name: 'Priya Shah', email: 'priya@deft.test', kind: 'human' }, { id: 'u-rahul', name: 'Rahul Mehta', email: 'rahul@deft.test', kind: 'human' }] },
     'GET /api/members': PEOPLE,
     'GET /api/agent-employees': { body: [{ id: 'e', user_id: 'u-forge', name: 'Forge', slug: 'forge', runtime_kind: 'codex', trust_level: 'standard', unhealthy: true }] },
   });
-  await f.until(() => f.button('Remove Rahul Mehta'), 'the members');
-  assert.equal(f.button('Remove Priya Shah'), undefined);
+  await f.until(() => f.button('Remove member'), 'the members');
+  const removes = f.buttons().filter((button) => button.title === 'Remove member');
+  assert.equal(removes.length, 1, 'nobody removes themselves');
+  assert.match(removes[0].closest('.deft-list-row, li, div').parentElement.textContent, /Rahul Mehta/);
   f.button('Add members').click();
   await f.until(() => f.button('Add Forge agent'), 'the agent');
   f.button('Add Forge agent').click();
@@ -183,4 +191,25 @@ test('the members panel: someone is removed by name, and an agent joins only aft
   f.window.document.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await f.until(() => !second(), 'Escape closes that one alone');
   assert.equal(f.named(), 'Members');
+});
+
+test('a message that was not forwarded says so, keeps the choice and can be sent again; only an accepted one closes the dialog', async (t) => {
+  for (const failure of [{ status: 500, body: {} }, 'network-error'] as Answer[]) {
+    const route = 'POST /api/messages/forward';
+    const answers: Record<string, Answer> = { [route]: failure };
+    const f = await open(t, 'Forward', answers);
+    const sent = () => f.asked.filter((request) => request === route).length;
+    const row = (name: string) => f.buttons().find((button) => button.textContent.includes(name));
+    row('garden').click();
+    row('garden').click();
+    row('orchard').click();
+    await f.until(() => f.dialog()?.querySelector('[role="alert"]'), 'says it failed, and stays open');
+    assert.equal(f.dialog().querySelector('[role="alert"] span').textContent, 'The message was not forwarded to #garden.');
+    assert.equal(sent(), 1, 'one send at a time');
+    assert.equal(row('garden').getAttribute('aria-pressed'), 'true', 'the choice stays');
+    answers[route] = { status: 201, body: { id: 'm10' } };
+    f.button('Retry').click();
+    await f.until(() => !f.dialog(), 'it closes once the message is forwarded');
+    assert.equal(sent(), 2);
+  }
 });

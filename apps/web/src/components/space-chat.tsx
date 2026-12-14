@@ -10,7 +10,6 @@ import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/c
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
-import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
@@ -82,6 +81,7 @@ import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { parseReminderTime } from './slash-command-autocomplete';
 import ConfirmDialog from './confirm-dialog';
 import { useToast } from './toast';
+import { ForwardDialog } from './forward-dialog';
 import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
 import {
@@ -2731,28 +2731,9 @@ export function SpaceChat({
         />
       )}
       </div>
-      {forwardMsgId && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[80] flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.5)' }}
-          onClick={() => setForwardMsgId(null)}>
-          <div className="w-80 max-h-96 rounded-xl overflow-hidden" style={{ background: 'var(--surface-container)', border: '1px solid var(--border)' }}
-            onClick={e => e.stopPropagation()}>
-            <div className="p-3 font-semibold text-[14px]" style={{ color: 'var(--foreground)', borderBottom: '1px solid var(--border)' }}>
-              Forward to...
-            </div>
-            <div className="overflow-y-auto max-h-72 p-2">
-              {spaces?.filter(s => s.id !== spaceId).map(s => (
-                <button key={s.id} onClick={async () => {
-                  await api.post('/api/messages/forward', { message_id: forwardMsgId, target_space_id: s.id });
-                  setForwardMsgId(null);
-                }} className="w-full text-left px-3 py-2 rounded-lg text-[13px] flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                  style={{ color: 'var(--foreground)' }}>
-                  # {s.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>,
-        document.body
+      {forwardMsgId && (
+        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} spaces={(spaces ?? []).filter(s => s.id !== spaceId)}
+          onClose={() => setForwardMsgId(null)} />
       )}
     </FileDropZone>
   );

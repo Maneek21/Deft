@@ -302,8 +302,8 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
             className={optionClass(selectedIndex === idx)}
             onMouseEnter={() => setSelectedIndex(idx)}>
             <Users size={16} strokeWidth={1.5} className="mx-1 flex-shrink-0" aria-hidden="true" />
-            <span className="min-w-0"><span className="block truncate">@{group.handle}</span><span className="block truncate text-[12px] leading-4" style={{ color: 'var(--outline)' }}>{group.name}</span></span>
-            <span className="ml-auto flex-shrink-0 text-[12px]" style={{ color: 'var(--outline)' }}>{group.member_count ?? 0} members</span>
+            <span className="min-w-0"><span className="block truncate">@{group.handle}</span><span className="block truncate text-[12px] font-normal leading-4" style={{ color: 'var(--outline)' }}>{group.name}</span></span>
+            <span className="ml-auto flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{group.member_count ?? 0} members</span>
           </button>
         );
       })}
@@ -331,7 +331,7 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
               )}
             </div>
             <span>@{opt.name}</span>
-            <span className="ml-auto flex-shrink-0 text-[12px]" style={{ color: 'var(--outline)' }}>
+            <span className="ml-auto flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>
               {opt.id === 'here' ? 'Notify online' : 'Notify everyone'}
             </span>
           </button>
