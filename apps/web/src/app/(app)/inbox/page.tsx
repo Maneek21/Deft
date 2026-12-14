@@ -200,7 +200,7 @@ export default function InboxPage() {
           actions={((lane && counts[lane].unseen > 0) || rowActions.length > 0) && (
             <>
               {lane && counts[lane].unseen > 0 && (
-                <button type="button" onClick={() => run(markAllSeen(lane))} className="deft-btn deft-btn-secondary">
+                <button type="button" data-row-action="seen" onClick={() => run(markAllSeen(lane))} className="deft-btn deft-btn-secondary">
                   Mark seen
                 </button>
               )}

@@ -51,6 +51,14 @@ test('group names are sentence case, and nothing in the frame is smaller than 11
   for (const label of ['Spaces', 'Direct messages', 'Agent employees', 'Projects']) assert.ok(menu.includes(`>${label}</GroupLabel>`), label);
 });
 
+test('search has no text under 11 px, and its rows take the touch size', () => {
+  const palette = read('../components/command-palette.tsx');
+  assert.deepEqual([...palette.matchAll(/text-\[(\d+)px\]/g)].filter((m) => Number(m[1]) < 11).map((m) => m[0]), []);
+  // A height set on the row itself would win over the touch size.
+  assert.doesNotMatch(palette, /height: '(?:36|44)px'/);
+  for (const [, names] of palette.matchAll(/<button\b[\s\S]*?className="([^"]*)"/g)) assert.ok(names!.split(' ').includes('deft-control'), names);
+});
+
 test('the frame names no colour of its own', () => {
   for (const [name, source] of Object.entries({ menu, header, bell, search })) {
     assert.deepEqual(source.match(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g) ?? [], [], name);

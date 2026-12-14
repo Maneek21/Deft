@@ -1,23 +1,25 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as PressEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as PressEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { Bell, ChevronRight } from 'lucide-react';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
 import { AttentionRow, RowActionHelp, RowActionHelpButton, rowActionsOf } from '@/components/attention-row';
 import { Callout } from '@/components/controls/callout';
+import { openedBy, OverlayParentContext, useOverlayDismiss } from '@/components/overlay-primitives';
 import { useAttention } from '@/hooks/use-attention';
-import { useRowFocus } from '@/hooks/use-notification-place';
 import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
+import { focusStops, useKeepFocusIn } from '@/hooks/use-keep-focus-in';
+import { SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
 
 const HELP_ID = 'bell-row-help';
-const ALL_ID = 'bell-open-notifications';
 
 /**
  * Opens over the page, beside the side menu (which clips what is inside it, so the panel hangs on the body). On a phone
- * it is a sheet at the bottom. The keyboard goes into it and, on Escape, back to the bell.
+ * it is a sheet at the bottom. The keyboard goes into it, stays in it, and on Escape goes back to the bell. A window
+ * opened from one of its cards lies over it, and takes the presses and Escape until it closes.
  */
 export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: RefObject<HTMLElement | null> }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -33,9 +35,33 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
     };
     measure();
     window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    // Opened while the menu was still folding or opening: its edge is only now where it stays.
+    const aside = anchorRef.current?.closest('aside');
+    aside?.addEventListener('transitionend', measure);
+    return () => {
+      window.removeEventListener('resize', measure);
+      aside?.removeEventListener('transitionend', measure);
+    };
   }, [anchorRef, onClose]);
-  useEffect(() => { ref.current?.focus({ preventScroll: true }); }, []);
+
+  const dismiss = useCallback(() => {
+    // The press or the key was for a window above the list.
+    if (document.querySelector('[aria-modal="true"]')) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || ref.current?.contains(active)) anchorRef.current?.focus();
+    onClose();
+  }, [anchorRef, onClose]);
+  // Escape is heard below, so that one a menu, a field or a window in the list has already used does not close it too.
+  const layer = useOverlayDismiss({ open: true, onClose: dismiss, refs: [ref, anchorRef], closeOnEscape: false });
+
+  useEffect(() => {
+    const list = ref.current;
+    if (!list) return;
+    list.focus({ preventScroll: true });
+    // A window opened from a card that has gone by the time it closes: the keyboard comes back to the list.
+    openedBy.set(list, () => list);
+  }, []);
+  useKeepFocusIn(ref);
   const {
     items,
     counts,
@@ -50,41 +76,31 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   } = useAttention({ lane: 'needs_you', state: 'open', limit: 12 });
 
   useEffect(() => {
-    // A box that a card opens lies over the panel and answers for itself: a press in it, or Escape, is not for the
-    // panel. The box may be gone before the panel hears of it, so this is asked first, while the event comes down.
-    let forBox = false;
-    const noteBox = () => {
-      forBox = [...document.querySelectorAll('[aria-modal="true"]')].some((box) => !box.contains(anchorRef.current));
-    };
-    const handlePointer = (event: MouseEvent) => {
-      if (forBox) return;
-      const target = event.target as Node;
-      // The bell closes it itself.
-      if (ref.current && !ref.current.contains(target) && !anchorRef.current?.contains(target)) onClose();
-    };
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !forBox) {
-        if (ref.current?.contains(document.activeElement)) anchorRef.current?.focus();
-        onClose();
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        dismiss();
+        return;
       }
-      if (event.key !== 'Tab' || !ref.current?.contains(document.activeElement)) return;
-      const stops = Array.from(ref.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex="0"]'))
-        .filter((element) => element.getClientRects().length > 0);
+      const list = ref.current;
+      const active = document.activeElement;
+      if (event.key !== 'Tab' || !list || document.querySelector('[aria-modal="true"]')) return;
+      const lost = !active || active === document.body;
+      if (!lost && !list.contains(active)) return;
+      const stops = focusStops(list);
       const [first, last] = [stops[0], stops.at(-1)];
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      if (event.shiftKey && (lost || active === first || active === list)) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && (lost || active === last)) { event.preventDefault(); first?.focus(); }
     };
-    document.addEventListener('pointerdown', noteBox, true);
-    document.addEventListener('keydown', noteBox, true);
-    document.addEventListener('mousedown', handlePointer);
     document.addEventListener('keydown', handleKey);
+    // Search takes the keyboard with it, so the bell does not get it back.
+    document.addEventListener(SEARCH_OPENED_EVENT, onClose);
     return () => {
-      document.removeEventListener('pointerdown', noteBox, true);
-      document.removeEventListener('keydown', noteBox, true);
-      document.removeEventListener('mousedown', handlePointer);
       document.removeEventListener('keydown', handleKey);
+      document.removeEventListener(SEARCH_OPENED_EVENT, onClose);
     };
-  }, [onClose, anchorRef]);
+  }, [dismiss, onClose]);
 
   const { decide, retainedFor } = useRetainedApprovalFailures();
   const failedApprovals = retainedFor('needs_you', items.flatMap((item) => (item.approval ? [item.approval] : [])));
@@ -92,7 +108,6 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   const [helpOpen, setHelpOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const rowActions = isLoading || error ? [] : rowActionsOf(items, false);
-  const keepFocus = useRowFocus(ref, `#${ALL_ID}`);
   /** A row button that failed says so; the row is then still there to press again. */
   const run = (change: Promise<unknown>) => {
     setNotice(null);
@@ -100,7 +115,6 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   };
   /** A link opens its page here, and the panel would lie over it. A link opened in a new tab leaves the panel open. */
   const pressed = (event: PressEvent<HTMLElement>) => {
-    keepFocus(event);
     if ((event.target as Element).closest('a[href]') && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) onClose();
   };
 
@@ -108,14 +122,16 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   const mutateApproval = (card: AgentAction, action: 'approve' | 'reject') => decide('needs_you', card, action, refresh);
 
   return createPortal(
+    <OverlayParentContext.Provider value={layer}>
     <div
       ref={ref}
       role="dialog"
+      data-overlay=""
       tabIndex={-1}
       aria-label="Notifications"
       onClick={pressed}
-      className="fixed bottom-0 left-0 right-0 z-[90] flex max-h-[70vh] flex-col overflow-hidden rounded-t-2xl outline-none md:bottom-auto md:left-[var(--panel-left)] md:right-auto md:top-[var(--panel-top)] md:max-h-[min(540px,calc(100dvh-var(--panel-top)-12px))] md:w-[min(400px,calc(100vw-var(--panel-left)-12px))] md:rounded-2xl"
-      style={{ '--panel-left': `${place.left}px`, '--panel-top': `${place.top}px`, background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)', paddingBottom: 'env(safe-area-inset-bottom)' } as CSSProperties}
+      className="deft-menu-surface fixed bottom-0 left-0 right-0 z-[85] flex max-h-[70vh] flex-col overflow-hidden outline-none max-md:rounded-b-none max-md:rounded-t-2xl md:bottom-auto md:left-[var(--panel-left)] md:right-auto md:top-[var(--panel-top)] md:max-h-[min(540px,calc(100dvh-var(--panel-top)-12px))] md:w-[min(400px,calc(100vw-var(--panel-left)-12px))]"
+      style={{ '--panel-left': `${place.left}px`, '--panel-top': `${place.top}px`, paddingBottom: 'env(safe-area-inset-bottom)' } as CSSProperties}
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2.5" style={{ borderColor: 'var(--ghost-border)' }}>
         <div className="min-w-0">
@@ -149,7 +165,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
             <span className="text-[13px]">Nothing is waiting on you.</span>
           </div>
         ) : <>{failedApprovals.map((action) => (
-          <div key={action.id} className="py-2">
+          <div key={action.id} data-approval="" className="py-2">
             <AgentActionCard action={action} variant="compact" onApprove={() => undefined} onReject={() => undefined} />
           </div>
         ))}{items.map((item) => {
@@ -158,7 +174,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
             if (failedApprovals.some((kept) => kept.id === item.approval!.id)) return null;
             const action: AgentAction = actionFromApproval(item);
             return (
-              <div key={item.id} data-notification={item.id} className="py-2">
+              <div key={item.id} data-approval="" data-notification={item.id} className="py-2">
                 <AgentActionCard
                   action={action}
                   variant="compact"
@@ -181,10 +197,11 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
         })}</>}
       </div>
 
-      <Link id={ALL_ID} href="/inbox" className="flex min-h-11 shrink-0 items-center justify-center gap-1 border-t px-4 py-2 text-[13px] font-medium" style={{ borderColor: 'var(--ghost-border)', color: 'var(--primary)' }}>
+      <Link href="/inbox" className="flex min-h-11 shrink-0 items-center justify-center gap-1 border-t px-4 py-2 text-[13px] font-medium" style={{ borderColor: 'var(--ghost-border)', color: 'var(--primary)' }}>
         Open Notifications <ChevronRight size={14} aria-hidden="true" />
       </Link>
-    </div>,
+    </div>
+    </OverlayParentContext.Provider>,
     document.body,
   );
 }

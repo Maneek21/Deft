@@ -108,13 +108,13 @@ const listOf = (length: number, extra: Record<string, unknown> = {}): Row[] => A
   snoozed_until: null, created_at: new Date().toISOString(), approval: null, ...extra,
 }));
 
-type Options = { width: number; height: number; touch?: boolean; at?: string; rows?: Row[]; fails?: (path: string) => boolean; theme?: 'light' | 'dark' };
-async function open(t: any, { width, height, touch = false, at = '/inbox', rows = listOf(14), fails = () => false, theme = 'light' }: Options) {
+type Options = { width: number; height: number; touch?: boolean; at?: string; rows?: Row[]; fails?: (path: string) => boolean; theme?: 'light' | 'dark'; unseen?: number };
+async function open(t: any, { width, height, touch = false, at = '/inbox', rows = listOf(14), fails = () => false, theme = 'light', unseen = 0 }: Options) {
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
-  const server = { rows, posted: [] as string[], errors: [] as string[] };
+  const server = { rows, unseen, posted: [] as string[], errors: [] as string[] };
   page.on('pageerror', (e: Error) => server.errors.push(e.message));
   const reply = (route: any, body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await page.route('**/*', (route: any) => {
@@ -124,6 +124,7 @@ async function open(t: any, { width, height, touch = false, at = '/inbox', rows 
     const changed = /^\/api\/attention\/([^/]+)(?:\/([^/]+))?$/.exec(url.pathname);
     if (changed) server.posted.push([changed[1], changed[2], route.request().postDataJSON()?.feedback].filter(Boolean).join(' '));
     if (fails(url.pathname)) return reply(route, { error: 'The list is resting', code: 'TEST' }, 500);
+    if (url.pathname === '/api/attention/mark-all-seen') { server.unseen = 0; return reply(route, { updated: 1 }); }
     if (changed) {
       const [, id, action] = changed;
       if (action === 'resolve' || action === 'snooze') server.rows = server.rows.filter((row) => row.id !== id);
@@ -131,7 +132,7 @@ async function open(t: any, { width, height, touch = false, at = '/inbox', rows 
       return reply(route, { item: {} });
     }
     if (url.pathname === '/api/attention') {
-      return reply(route, { items: server.rows, counts: { needs_you: { count: server.rows.length, unseen: 0 }, updates: { count: 0, unseen: 0 } }, next_cursor: null });
+      return reply(route, { items: server.rows, counts: { needs_you: { count: server.rows.length, unseen: server.unseen }, updates: { count: 0, unseen: 0 } }, next_cursor: null });
     }
     return reply(route, []);
   });
@@ -241,6 +242,15 @@ for (const [width, height] of [[390, 844], [1280, 800]] as const) {
   });
 }
 
+test('Mark seen goes once all is seen, and the keyboard goes to the list\'s tab', async (t) => {
+  const { page } = await open(t, { width: 1280, height: 800, unseen: 3 });
+  const seen = page.getByRole('button', { name: 'Mark seen' });
+  await seen.focus();
+  await page.keyboard.press('Enter');
+  await seen.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'tab');
+});
+
 test('a press that fails says so, and the row stays', async (t) => {
   const { page } = await open(t, { width: 390, height: 844, fails: (p) => p.endsWith('/resolve') });
   await row(page, 'n2').getByRole('button', { name: 'Clear', exact: true }).click();
@@ -276,6 +286,7 @@ for (const width of [1280, 390]) {
     await page.getByRole('button', { name: 'Bell' }).click();
     const panel = page.getByRole('dialog', { name: 'Notifications' });
     await panel.getByText('Needs you: 4 open').waitFor();
+    assert.equal(await panel.evaluate((el: HTMLElement) => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)', 'a white card');
     const cut = await panel.locator('[data-notification] p').evaluateAll((all: HTMLElement[]) => all.filter((el) => el.scrollWidth > el.clientWidth + 1).length);
     assert.equal(cut, 0, 'long names wrap');
     await row(page, 'n1').getByRole('button', { name: 'Clear', exact: true }).click();

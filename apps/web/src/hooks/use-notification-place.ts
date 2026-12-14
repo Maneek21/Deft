@@ -63,7 +63,8 @@ export function useNotificationPlace(boxRef: RefObject<HTMLElement | null>, read
 /**
  * Clear, Later and the rest take a row, or their own button, off the screen, and the keyboard's place with it. It then goes
  * to the same row if that is still there, else to the next one, the one before, and last to `fallback` (a selector in the
- * document). Put the returned handler on the list's box as `onClick`.
+ * document). A button above the list that goes when it is pressed (Mark seen) goes to `fallback` at once. Put the returned
+ * handler on the list's box as `onClick`.
  */
 export function useRowFocus(boxRef: RefObject<HTMLElement | null>, fallback: string) {
   const pressed = useRef<{ order: string[]; at: number } | null>(null);
@@ -79,7 +80,7 @@ export function useRowFocus(boxRef: RefObject<HTMLElement | null>, fallback: str
       return;
     }
     pressed.current = null;
-    const near = [...last.order.slice(last.at), ...last.order.slice(0, last.at).reverse()];
+    const near = last.at < 0 ? [] : [...last.order.slice(last.at), ...last.order.slice(0, last.at).reverse()];
     const row = near.map((id) => rowOf(box, id)).find(Boolean);
     const target = row?.querySelector<HTMLElement>('a[href], button:not([disabled])') ?? document.querySelector<HTMLElement>(fallback);
     target?.focus({ preventScroll: Boolean(row) });
@@ -87,9 +88,10 @@ export function useRowFocus(boxRef: RefObject<HTMLElement | null>, fallback: str
 
   return useCallback((event: MouseEvent<HTMLElement>) => {
     const box = boxRef.current;
-    const row = (event.target as Element).closest('[data-row-action]')?.closest<HTMLElement>('[data-notification]');
-    if (!box || !row) return;
+    const button = (event.target as Element).closest('[data-row-action]');
+    if (!box || !button) return;
+    const row = button.closest<HTMLElement>('[data-notification]');
     const order = rows(box).map((each) => each.dataset.notification!);
-    pressed.current = { order, at: order.indexOf(row.dataset.notification!) };
+    pressed.current = { order, at: row ? order.indexOf(row.dataset.notification!) : -1 };
   }, [boxRef]);
 }
