@@ -771,3 +771,48 @@ test('References shows no number while app records have another page', async (t)
   await panel.getByRole('heading', { name: '2 other references' }).waitFor();
   assert.match(await tab.textContent(), /2/);
 });
+
+test('Repeats opens its choices like the other fields, as a sheet on a phone', async (t) => {
+  for (const width of [1190, 390]) {
+    const { page } = await open(t, { width, at: '/tasks?project=p1&view=board&task=FEST-4' });
+    const panel = panelOf(page);
+    if (width === 390) await panel.getByRole('button', { name: 'More details' }).click();
+    const repeats = panel.getByRole('group', { name: 'Repeats', exact: true }).getByRole('button');
+    assert.equal((await repeats.textContent()).trim(), 'None');
+    await repeats.click();
+    const choices = page.getByRole('dialog', { name: 'Repeats' });
+    await choices.getByRole('button', { name: 'None', pressed: true }).waitFor();
+    await choices.getByRole('button', { name: 'Every 2 weeks' }).click();
+    await page.waitForFunction(() => (window as any).__deftLastPatch?.recurrence === 'biweekly');
+    await choices.waitFor({ state: 'detached' });
+    await repeats.getByText('Every 2 weeks').waitFor();
+  }
+});
+
+test('My Tasks marks each project with its own colour', async (t) => {
+  const mine = { ...task(4, 'Saddle stitch and trim', 'todo'), assignee_id: 'u-priya', assignee_name: 'Priya Shah', project_color: null };
+  const { page } = await open(t, { at: '/tasks?view=my', tasks: [mine] });
+  const name = page.getByRole('region', { name: 'Harbor Lit Fest' }).getByRole('heading', { name: 'Harbor Lit Fest' });
+  await name.waitFor();
+  assert.equal(await name.evaluate((el: Element) => getComputedStyle(el.previousElementSibling!).backgroundColor), 'rgb(51, 102, 153)');
+});
+
+test('on a phone one status stays marked when a filter leaves the board empty', async (t) => {
+  const { page } = await open(t, { width: 390 });
+  const row = page.getByRole('group', { name: 'Statuses' });
+  await row.getByRole('button', { name: 'In Progress, 1 task', pressed: true }).waitFor();
+  await page.getByRole('button', { name: 'Priority', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Priority' }).getByRole('checkbox', { name: /^P3/ }).click();
+  await page.keyboard.press('Escape');
+  await row.getByRole('button', { name: 'In Progress, 0 tasks' }).waitFor();
+  assert.equal(await row.getByRole('button', { pressed: true }).count(), 1);
+});
+
+test('on a phone the open task keeps the keyboard when another one opens in it', async (t) => {
+  const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
+  const { page } = await open(t, { width: 390, at: '/tasks?project=p1&view=board&task=FEST-4', tasks: [{ ...task(4, 'Saddle stitch and trim', 'todo'), subtasks: [child] }], unlisted: [child] });
+  await panelOf(page).getByRole('tab', { name: /^Subtasks/ }).click();
+  await panelOf(page).getByRole('button', { name: 'Fold the cover', exact: true }).press('Enter');
+  await heading(page, 'Fold the cover').waitFor();
+  await page.waitForFunction(() => document.querySelector('section[aria-label="Task"]')?.contains(document.activeElement));
+});

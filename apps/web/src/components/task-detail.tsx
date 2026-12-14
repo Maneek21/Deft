@@ -286,6 +286,15 @@ const STATUS_OPTIONS = [
 
 const PRIORITY_OPTIONS = ['p0', 'p1', 'p2', 'p3'];
 
+/** How often a task comes back. */
+const REPEATS = [
+  { value: null, label: 'None' },
+  { value: 'daily', label: 'Daily' },
+  { value: 'weekly', label: 'Weekly' },
+  { value: 'biweekly', label: 'Every 2 weeks' },
+  { value: 'monthly', label: 'Monthly' },
+];
+
 /** A file over 10 MB is asked about before it is sent. */
 const LARGE_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -307,13 +316,14 @@ function toneStyle(tone: 'neutral' | 'progress' | 'review' | 'done' | 'blocked')
 /**
  * The open task: the whole screen on a phone. Beside the list where the list keeps 640 px; where it would not, the panel
  * lies over it. The width asked is the tasks page's own (its root is the container), not the window's.
- * On a phone the list behind it is out of reach, so the panel takes the keyboard when it opens.
+ * On a phone the list behind it is out of reach, so the panel takes the keyboard when it opens and when another
+ * task opens in it.
  */
-function PanelFrame({ isMobile, children }: { isMobile: boolean; children: React.ReactNode }) {
+function PanelFrame({ isMobile, taskId, children }: { isMobile: boolean; taskId: string; children: React.ReactNode }) {
   const frame = useRef<HTMLElement>(null);
   useEffect(() => {
     if (isMobile && !frame.current?.contains(document.activeElement)) frame.current?.focus({ preventScroll: true });
-  }, [isMobile]);
+  }, [isMobile, taskId]);
   return (
     <section
       ref={frame}
@@ -1411,7 +1421,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   if (loading || !task || task.id !== taskId) {
     const failed = settledTaskId === taskId && !loading;
     return (
-      <PanelFrame isMobile={isMobile}>
+      <PanelFrame isMobile={isMobile} taskId={taskId}>
         <div className="flex h-[52px] flex-shrink-0 items-center justify-end border-b border-[var(--ghost-border)] px-4">
           <button type="button" onClick={onClose} aria-label="Close task" className="deft-icon-button"><X size={16} aria-hidden="true" /></button>
         </div>
@@ -1474,7 +1484,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   return (
     <>
       <AILoadingListener />
-      <PanelFrame isMobile={isMobile}>
+      <PanelFrame isMobile={isMobile} taskId={taskId}>
         {/* Header */}
         <div className="flex h-[52px] flex-shrink-0 items-center justify-between gap-2 border-b border-[var(--ghost-border)] pl-5 pr-4">
           <div className="flex min-w-0 items-center gap-2">
@@ -1735,18 +1745,17 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     generate the next occurrence when status transitions to
                     done/cancelled. */}
                 <FieldLabel icon={<Repeat size={13} aria-hidden="true" />}>Repeats</FieldLabel>
-                <select
-                  aria-label="Repeats"
-                  value={task.recurrence ?? ''}
-                  onChange={(e) => handleFieldUpdate('recurrence', e.target.value || null)}
-                  className="deft-input min-h-8 w-fit px-2 text-[13px]"
-                >
-                  <option value="">None</option>
-                  <option value="daily">Daily</option>
-                  <option value="weekly">Weekly</option>
-                  <option value="biweekly">Every 2 weeks</option>
-                  <option value="monthly">Monthly</option>
-                </select>
+                <TaskFieldMenu
+                  label="Repeats"
+                  groupClassName="-ml-2"
+                  className={`${FIELD_BUTTON} ${task.recurrence ? '' : 'text-[var(--outline)]'}`}
+                  value={{ text: REPEATS.find((choice) => choice.value === task.recurrence)?.label ?? 'None' }}
+                  items={REPEATS.map((choice) => ({
+                    label: choice.label,
+                    checked: task.recurrence === choice.value,
+                    onSelect: () => void handleFieldUpdate('recurrence', choice.value),
+                  }))}
+                />
 
                 {/* Created date */}
                 <FieldLabel icon={<Calendar size={13} aria-hidden="true" />}>Created</FieldLabel>

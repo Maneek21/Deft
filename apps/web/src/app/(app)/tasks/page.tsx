@@ -824,14 +824,14 @@ export default function TasksPage() {
         map.set(task.project_id, {
           name: task.project_name,
           prefix: task.project_prefix,
-          color: task.project_color || 'var(--outline)',
+          color: projects.find((project) => project.id === task.project_id)?.color || task.project_color || 'var(--outline)',
           tasks: [],
         });
       }
       map.get(task.project_id)!.tasks.push(task);
     });
     return Array.from(map.values());
-  }, [filteredTasks]);
+  }, [filteredTasks, projects]);
 
   const handleTaskPatch = async (taskId: string, patch: TaskPatch): Promise<boolean> => {
     const previousTask = tasks.find((task) => task.id === taskId);
@@ -1093,7 +1093,8 @@ export default function TasksPage() {
         <header className="flex flex-shrink-0 items-start justify-between gap-3 px-4 pb-3 pt-2.5 md:pl-6 md:pr-[18px] md:pt-4">
           <div className="min-w-0 flex-1">
             {isMyTasksView ? (
-              <h1 className="deft-page-title text-[var(--on-surface)]">My Tasks</h1>
+              // By touch, as much room around it as the project's name has.
+              <h1 className="deft-page-title flex items-center text-[var(--on-surface)] [@media(pointer:coarse)]:min-h-12">My Tasks</h1>
             ) : (
               <h1 className="deft-place-title min-w-0 text-[var(--on-surface)]">
                 <button
