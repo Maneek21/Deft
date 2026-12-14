@@ -490,10 +490,10 @@ export default function AgentSettingsPage() {
                     <PersonAvatar name={emp.name} avatarUrl={emp.avatar_url} kind="agent" size={36} />
                   </div>
                   <div className="flex-1 min-w-0 relative z-10 pointer-events-none">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <p
                         title={emp.name}
-                        className="text-[14px] font-medium truncate"
+                        className="min-w-0 max-w-full text-[14px] font-medium truncate"
                         style={{ color: 'var(--foreground)' }}
                       >
                         {emp.name}
