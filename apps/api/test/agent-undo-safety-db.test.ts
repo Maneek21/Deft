@@ -356,6 +356,14 @@ test('a task an agent already has is not undone', skip, async () => {
   await f.client.query('UPDATE tasks SET assignee_id=$2 WHERE id=$1', [second, f.adminId]);
   assert.equal(await handedTo(forPerson), null);
   assert.equal(await handedTo(forAgent), 'Forge');
+  // Also when only a part of it went to an agent: that is why there is no Undo.
+  const whole = await createdTask('made in two parts');
+  const parts = (assignee: string) => f.client.query(`UPDATE agent_actions SET after_state=$2::jsonb WHERE id=$1`,
+    [whole.id, JSON.stringify({ id: whole.parent, status: 'todo', assignee_id: f.adminId, subtasks: [{ id: whole.child, assignee_id: assignee }] })]);
+  await parts(f.adminId);
+  assert.equal(await handedTo(whole.id), null);
+  await parts(forge);
+  assert.equal(await handedTo(whole.id), 'Forge');
   await f.client.query('UPDATE tasks SET is_deleted=true WHERE id=$1', [second]);
   assert.equal(await handedTo(forAgent), 'an agent', 'once the task is deleted');
 });

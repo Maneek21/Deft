@@ -412,9 +412,12 @@ async function agentsHanded(viewer: Viewer, actions: ReadonlyArray<{
   const given = actions.flatMap((action) => {
     const kind = undoKindOf(action.action);
     if (action.approval_status !== 'approved' || action.executed_at === null || (kind !== 'assign_task' && kind !== 'create_task')) return [];
+    const after = record(action.after_state);
     const task = idIn(record(action.before_state).task_id) ?? idIn(record(action.result).task_id);
-    const agent = idIn(record(action.after_state).assignee_id);
-    return task && agent ? [{ id: action.id, task, agent }] : [];
+    // A task made with its parts can give one of them to an agent; the task itself comes first.
+    const parts = kind === 'create_task' && Array.isArray(after.subtasks) ? after.subtasks.map(record) : [];
+    return [{ task, agent: idIn(after.assignee_id) }, ...parts.map((part) => ({ task: idIn(part.id), agent: idIn(part.assignee_id) }))]
+      .flatMap((one) => one.task && one.agent ? [{ id: action.id, task: one.task, agent: one.agent }] : []);
   });
   if (given.length === 0) return new Map();
   const open = new Set((await db.select({ id: tasks.id }).from(tasks).innerJoin(projects, eq(projects.id, tasks.project_id))
@@ -427,7 +430,9 @@ async function agentsHanded(viewer: Viewer, actions: ReadonlyArray<{
     .innerJoin(agentEmployees, and(eq(agentEmployees.user_id, users.id), eq(agentEmployees.org_id, viewer.org_id)))
     .where(and(inArray(users.id, [...new Set(handed.map(([, { agent }]) => agent))]), eq(users.is_agent, true), sql`${users.agent_employee_id} IS NOT NULL`)))
     .map((row) => row.id));
-  return new Map(handed.filter(([, { agent }]) => agents.has(agent)));
+  const first = new Map<string, { agent: string; open: boolean }>();
+  for (const [id, given] of handed) if (agents.has(given.agent) && !first.has(id)) first.set(id, given);
+  return first;
 }
 
 /** A person's name as this reader may read it. */
