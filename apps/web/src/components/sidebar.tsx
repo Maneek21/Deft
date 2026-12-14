@@ -33,6 +33,7 @@ import {
   Settings,
   Sun,
   Moon,
+  Palette,
   X,
   LogOut,
   Plus,
@@ -793,6 +794,11 @@ export function Sidebar({
     }
   };
 
+  // Close sidebar on mobile when navigating
+  const handleNav = () => {
+    if (window.innerWidth < 768) setMobileOpen(false);
+  };
+
   const userMenuItems: AppMenuItem[] = [
     {
       label: 'Set status',
@@ -813,6 +819,11 @@ export function Sidebar({
       label: theme === 'dark' ? 'Light mode' : 'Dark mode',
       icon: theme === 'dark' ? <Sun size={14} strokeWidth={1.5} /> : <Moon size={14} strokeWidth={1.5} />,
       onSelect: toggleTheme,
+    },
+    {
+      label: 'Appearance',
+      icon: <Palette size={14} strokeWidth={1.5} />,
+      onSelect: () => { handleNav(); router.push('/settings/appearance'); },
     },
     ...(support?.report || support?.contact_email ? [{
       label: support.report ? 'Report a problem' : 'Get help',
@@ -878,11 +889,6 @@ export function Sidebar({
   const handleSpaceClick = (id: string) => {
     onSelectSpace(id);
     setMobileOpen(false);
-  };
-
-  // Close sidebar on mobile when navigating
-  const handleNav = () => {
-    if (window.innerWidth < 768) setMobileOpen(false);
   };
 
   // Determine which content section to render
