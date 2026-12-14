@@ -862,8 +862,10 @@ button.deft-chip:active:not(:where(:disabled, [aria-disabled="true"])), a.deft-c
   color: var(--on-surface);
   font-size: 14px;
   line-height: 21px;
+  color-scheme: dark; /* the browser's own parts: the calendar and the clock of a date or time field */
   transition: border-color var(--transition-snappy);
 }
+.light .deft-input { color-scheme: light; }
 textarea.deft-input { padding-block: 7px; }
 .deft-input:hover:not(:where(:disabled, [aria-disabled="true"])) { border-color: var(--on-surface-variant); }
 .deft-input:active:not(:where(:disabled, [aria-disabled="true"])), .deft-input:focus-visible { border-color: var(--primary-container); }
