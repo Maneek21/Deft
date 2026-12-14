@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { ChevronDown, ChevronUp, ArrowUpDown, Check, Loader2, Tags, AlertCircle, Plus } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { TaskCardUnified } from './task-card-unified';
@@ -14,7 +14,11 @@ import {
   type TaskTableColumnId,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
-import { dueDateAsLocalDay, dueDayOffset } from '@/lib/due-date';
+import { dueDayOffset } from '@/lib/due-date';
+import { taskDue } from '@/lib/task-due';
+import { Checkbox } from '@/components/controls/checkbox';
+import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
+import { RecordKey } from '@/components/record-key';
 import { StatusMark } from '@/components/status-mark';
 import { PRIORITY_VISUALS, TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
 
@@ -29,6 +33,8 @@ type Task = {
   assignee_id: string | null;
   assignee_name: string | null;
   assignee_avatar: string | null;
+  assignee_kind?: string | null;
+  assignee_is_defty?: boolean;
   created_by: string;
   creator_name: string | null;
   due_date: string | null;
@@ -92,34 +98,12 @@ const DEFAULT_STATUS_OPTIONS = TASK_STATUS_COLUMNS.map((s) => ({ value: s.id, la
 const PRIORITY_ORDER = { p0: 0, p1: 1, p2: 2, p3: 3 };
 const PAGE_SIZE = 50;
 
-function formatDueDate(dateStr: string | null, status?: string): { text: string; color: string; badge?: string; badgeBg?: string } | null {
-  // A due date is a calendar date: the same date in every time zone (lib/due-date.ts).
-  const date = dueDateAsLocalDay(dateStr);
-  const diffDays = dueDayOffset(dateStr);
-  if (!date || diffDays === null) return null;
-  const now = new Date();
-
-  const isDone = status === 'done' || status === 'cancelled';
-  const sameYear = date.getFullYear() === now.getFullYear();
-  const dateText = sameYear
-    ? date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-    : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-
-  if (isDone) {
-    return { text: dateText, color: 'var(--muted)' };
-  }
-
-  if (diffDays < 0) {
-    return { text: dateText, color: 'var(--danger)', badge: 'Overdue', badgeBg: 'rgba(220, 38, 38, 0.12)' };
-  }
-  if (diffDays === 0) {
-    return { text: 'Due today', color: '#F59E0B', badge: 'Due today', badgeBg: 'rgba(245, 158, 11, 0.12)' };
-  }
-  if (diffDays === 1) {
-    return { text: 'Due tomorrow', color: 'var(--foreground-secondary)' };
-  }
-  return { text: dateText, color: 'var(--foreground-secondary)' };
-}
+/** The key column, as wide as a six-letter prefix with three digits; the title is frozen beside it. */
+const KEY_WIDTH = 104;
+const CHECK_WIDTH = 44;
+const CELL = 'border-b border-[var(--ghost-border)] px-3';
+/** An inline field: its edge shows on hover and focus, so a full table stays quiet. */
+const FIELD = 'task-table-select min-h-7 rounded-[var(--radius-sm)] border border-transparent bg-transparent px-1 text-[12px] leading-4 hover:border-[var(--input-border)] disabled:opacity-60';
 
 function dateInputValue(value: string | null): string {
   if (!value) return '';
@@ -197,7 +181,13 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
   const configuredSorts = viewConfig.sort.filter((clause): clause is typeof clause & { field: SortField } =>
     TASK_TABLE_COLUMNS.some((column) => column.id === clause.field));
   const primarySort = configuredSorts[0] ?? { field: 'number' as SortField, direction: 'desc' as SortDir, nulls: 'last' as const };
-  const [inlineDropdown, setInlineDropdown] = useState<{ taskId: string; field: string } | null>(null);
+  const [inlineDropdown, setInlineDropdown] = useState<{ taskId: string; field: 'status' | 'labels' } | null>(null);
+  const menuAnchor = useRef<HTMLElement | null>(null);
+  const toggleMenu = (event: React.MouseEvent<HTMLElement>, taskId: string, field: 'status' | 'labels') => {
+    event.stopPropagation();
+    menuAnchor.current = event.currentTarget;
+    setInlineDropdown((open) => (open?.taskId === taskId && open.field === field ? null : { taskId, field }));
+  };
   const [editingTitle, setEditingTitle] = useState<{ taskId: string; value: string } | null>(null);
   const [savingCells, setSavingCells] = useState<Set<string>>(new Set());
   const [savedCells, setSavedCells] = useState<Set<string>>(new Set());
@@ -252,8 +242,8 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
 
   const SortIcon = ({ field }: { field: SortField }) => {
     const index = configuredSorts.findIndex((clause) => clause.field === field);
-    if (index < 0) return <ArrowUpDown size={11} style={{ opacity: 0.3 }} />;
-    return <span className="flex items-center gap-0.5">{configuredSorts[index]?.direction === 'asc' ? <ChevronUp size={11} /> : <ChevronDown size={11} />}{configuredSorts.length > 1 && <span>{index + 1}</span>}</span>;
+    if (index < 0) return <ArrowUpDown size={12} aria-hidden="true" className="opacity-0 group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100" />;
+    return <span className="flex items-center gap-0.5">{configuredSorts[index]?.direction === 'asc' ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}{configuredSorts.length > 1 && <span>{index + 1}</span>}</span>;
   };
 
   const columns = TASK_TABLE_COLUMNS
@@ -302,7 +292,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
 
   const cellState = (taskId: string, field: string) => {
     const key = `${taskId}:${field}`;
-    if (savingCells.has(key)) return <Loader2 size={12} className="shrink-0 animate-spin" aria-label="Saving" style={{ color: 'var(--muted)' }} />;
+    if (savingCells.has(key)) return <Loader2 size={12} className="shrink-0 animate-spin" aria-label="Saving" style={{ color: 'var(--outline)' }} />;
     if (cellErrors[key]) return <span title={cellErrors[key]}><AlertCircle size={12} className="shrink-0" aria-label={cellErrors[key]} style={{ color: 'var(--danger)' }} /></span>;
     if (savedCells.has(key)) return <Check size={12} className="shrink-0" aria-label="Saved" style={{ color: 'var(--success)' }} />;
     return null;
@@ -320,9 +310,9 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
 
   const inlineCreateRow = (key: string, defaults: TaskPatch = {}) => !onInlineCreate ? null : (
     <tr key={`create:${key}`} className="task-table-create-row">
-      <td colSpan={columns.length + (selectionMode ? 1 : 0)} className="px-3 py-2" style={{ borderBottom: '1px solid var(--border)' }}>
+      <td colSpan={columns.length + (selectionMode ? 1 : 0)} className={`${CELL} py-1.5`}>
         <div className="sticky left-3 z-[2] flex w-[min(720px,calc(100vw-3rem))] max-w-full items-center gap-2">
-          {creatingKey === key ? <Loader2 size={14} className="shrink-0 animate-spin" style={{ color: 'var(--accent)' }} /> : <Plus size={14} className="shrink-0" style={{ color: 'var(--muted)' }} />}
+          {creatingKey === key ? <Loader2 size={14} aria-hidden="true" className="shrink-0 animate-spin text-[var(--primary)]" /> : <Plus size={14} aria-hidden="true" className="shrink-0 text-[var(--outline)]" />}
           <input
           value={newTask?.key === key ? newTask.title : ''}
           disabled={creatingKey !== null}
@@ -349,59 +339,36 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
           }}
           placeholder="Add a task"
           aria-label={`Add task${key === 'all' ? '' : ` to ${key}`}`}
-          className="min-w-0 flex-1 bg-transparent py-1 text-[12px] outline-none disabled:opacity-60"
-          style={{ color: 'var(--foreground)' }}
+          className="min-h-8 min-w-0 flex-1 rounded-[var(--radius-sm)] bg-transparent px-1.5 text-[13px] text-[var(--on-surface)] placeholder:text-[var(--outline)] disabled:opacity-60"
         />
-          {newTask?.key === key && newTask.title && <span className="hidden shrink-0 text-[10px] md:block" style={{ color: 'var(--muted)' }}>Enter to create</span>}
-          {createError && newTask?.key === key && <span className="shrink-0 text-[11px]" role="alert" style={{ color: 'var(--danger)' }}>{createError}</span>}
+          {newTask?.key === key && newTask.title && <span className="hidden shrink-0 text-[12px] text-[var(--outline)] md:block">Enter to create</span>}
+          {createError && newTask?.key === key && <span className="shrink-0 text-[12px] text-[var(--danger)]" role="alert">{createError}</span>}
         </div>
       </td>
     </tr>
   );
 
+  const menuTask = inlineDropdown ? tasks.find((task) => task.id === inlineDropdown.taskId) : undefined;
+
   const paginationControls = pagination && (pagination.hasPrevious || pagination.hasNext) ? (
-    <div className="flex items-center justify-center gap-3 py-3 text-[12px]" style={{ color: 'var(--muted)' }}>
-      <button
-        disabled={!pagination.hasPrevious || pagination.loading}
-        onClick={pagination.onPrevious}
-        className="rounded-full px-3 py-1.5 font-medium disabled:opacity-35"
-        style={{ border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
-      >
-        Previous
-      </button>
-      <span>Page {pagination.page} · {pagination.total} tasks</span>
-      <button
-        disabled={!pagination.hasNext || pagination.loading}
-        onClick={pagination.onNext}
-        className="rounded-full px-3 py-1.5 font-medium disabled:opacity-35"
-        style={{ border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
-      >
-        Next
-      </button>
+    <div className="flex items-center justify-center gap-3 py-3 text-[12px] text-[var(--outline)]">
+      <button type="button" disabled={!pagination.hasPrevious || pagination.loading} onClick={pagination.onPrevious} className="deft-btn deft-btn-secondary deft-btn-sm">Previous</button>
+      <span className="deft-num">Page {pagination.page} · {pagination.total} tasks</span>
+      <button type="button" disabled={!pagination.hasNext || pagination.loading} onClick={pagination.onNext} className="deft-btn deft-btn-secondary deft-btn-sm">Next</button>
     </div>
   ) : null;
 
   if (isMobile) {
     return (
-      <div className="h-full overflow-auto px-4 py-2 space-y-2">
+      <div className="h-full space-y-2 overflow-auto px-4 py-3.5">
         {sorted.length === 0 && (
-          <div className="flex items-center justify-center py-16" style={{ color: 'var(--muted)' }}>
-            <p className="text-[14px]" style={{ fontFamily: 'var(--font-body)' }}>No tasks match the current filters</p>
-          </div>
+          <p className="px-4 py-16 text-center text-[13px] leading-5 text-[var(--outline)]">No tasks match the current filters</p>
         )}
         {visibleRows.map((task) => {
           const isSelected = task.id === selectedTaskId;
           const isChecked = selectionMode && selectedTaskIds?.has(task.id);
           return (
-            <div
-              key={task.id}
-              className="overflow-hidden rounded-lg"
-              style={{
-                border: `1px solid ${isSelected || isChecked ? 'var(--accent)' : 'var(--border)'}`,
-                background: 'var(--card-bg)',
-                boxShadow: isSelected || isChecked ? '0 0 0 1px var(--accent-subtle)' : undefined,
-              }}
-            >
+            <div key={task.id}>
               <TaskCardUnified
                 variant="list"
                 task={task as any}
@@ -413,17 +380,16 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 onToggleSelect={onToggleSelect}
                 hidePrefixIds={hidePrefixIds}
               />
-              <div className="grid grid-cols-2 gap-2 px-3 pb-3" onClick={(event) => event.stopPropagation()}>
+              <div className="grid grid-cols-2 gap-2 px-3.5 pb-2 pt-2" onClick={(event) => event.stopPropagation()}>
                 <label className="min-w-0 space-y-1">
-                  <span className="block text-[9px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Status</span>
+                  <span className="deft-label block">Status</span>
                   <span className="flex items-center gap-1">
                   <select
                   aria-label={`Status for ${task.title}`}
                   value={task.status}
                   disabled={savingCells.has(`${task.id}:status`)}
                   onChange={(event) => void save(task.id, 'status', { status: event.target.value })}
-                  className="task-table-select min-w-0 flex-1 rounded-md px-2 py-2 text-[11px]"
-                  style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
+                  className="deft-input task-table-select min-h-11 flex-1 px-2 text-[13px]"
                 >
                   {statusOptionsFor(task.status).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                 </select>
@@ -431,15 +397,14 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                   </span>
                 </label>
                 <label className="min-w-0 space-y-1">
-                  <span className="block text-[9px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Priority</span>
+                  <span className="deft-label block">Priority</span>
                   <span className="flex items-center gap-1">
                   <select
                   aria-label={`Priority for ${task.title}`}
                   value={task.priority}
                   disabled={savingCells.has(`${task.id}:priority`)}
                   onChange={(event) => void save(task.id, 'priority', { priority: event.target.value as Task['priority'] })}
-                  className="task-table-select min-w-0 flex-1 rounded-md px-2 py-2 text-[11px]"
-                  style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
+                  className="deft-input task-table-select min-h-11 flex-1 px-2 text-[13px]"
                 >
                   {(['p0', 'p1', 'p2', 'p3'] as const).map((priority) => <option key={priority} value={priority}>{priorityLabel(priority, priorityVocab)}</option>)}
                 </select>
@@ -447,7 +412,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                   </span>
                 </label>
                 <label className="col-span-2 min-w-0 space-y-1">
-                  <span className="block text-[9px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Due date</span>
+                  <span className="deft-label block">Due date</span>
                   <span className="flex items-center gap-1">
                   <input
                   type="date"
@@ -455,8 +420,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                   value={dateInputValue(task.due_date)}
                   disabled={savingCells.has(`${task.id}:due_date`)}
                   onChange={(event) => void save(task.id, 'due_date', { due_date: event.target.value || null })}
-                  className="min-w-0 flex-1 rounded-md px-2 py-2 text-[11px]"
-                  style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)', colorScheme: 'dark light' }}
+                  className="deft-input task-table-select min-h-11 flex-1 px-2 text-[13px]"
                 />
                   {cellState(task.id, 'due_date')}
                   </span>
@@ -468,11 +432,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
         {paginationControls}
         {!pagination && visibleCount < sorted.length && (
           <div className="flex justify-center py-3">
-            <button
-              onClick={() => setVisibleCount(c => c + PAGE_SIZE)}
-              className="text-[12px] font-medium px-4 py-1.5 rounded-md"
-              style={{ color: 'var(--accent)', border: '1px solid var(--border)', fontFamily: 'var(--font-heading)' }}
-            >
+            <button type="button" onClick={() => setVisibleCount(c => c + PAGE_SIZE)} className="deft-btn deft-btn-secondary">
               Load more ({sorted.length - visibleCount} remaining)
             </button>
           </div>
@@ -482,57 +442,48 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
   }
 
   return (
-    <div className="task-table-shell h-full overflow-auto">
-      {/* Click-away */}
-      {inlineDropdown && <div className="fixed inset-0 z-10" onClick={() => setInlineDropdown(null)} />}
-
+    <div className="task-table-shell h-full overflow-auto bg-[var(--surface)]">
       <table className="task-table-grid w-full min-w-[900px]" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
         <thead>
           <tr>
             {selectionMode && (
               <th
-                className="sticky left-0 top-0 px-2 py-2"
-                style={{
-                  background: 'var(--surface)',
-                  borderBottom: '1px solid var(--border)',
-                  width: '32px',
-                  minWidth: '32px',
-                  maxWidth: '32px',
-                  zIndex: 5,
-                }}
+                aria-label="Selected"
+                className="sticky left-0 top-0 z-[5] border-b border-[var(--outline-variant)] bg-[var(--surface)]"
+                style={{ width: CHECK_WIDTH, minWidth: CHECK_WIDTH, maxWidth: CHECK_WIDTH }}
               />
             )}
             {columns.map((col) => (
-              <React.Fragment key={col.id}>
-                <th
+              <th
+                key={col.id}
+                aria-sort={configuredSorts[0]?.field === col.id ? (configuredSorts[0].direction === 'asc' ? 'ascending' : 'descending') : undefined}
+                className={`sticky top-0 border-b border-[var(--outline-variant)] bg-[var(--surface)] p-0 text-left ${col.id === 'title' ? 'task-table-frozen-title' : ''}`}
+                style={{
+                  width: col.id === 'number' ? KEY_WIDTH : typeof col.width === 'number' ? `${col.width}px` : col.width === '1fr' ? undefined : col.width,
+                  minWidth: col.id === 'number' ? KEY_WIDTH : col.id === 'status' ? 124 : undefined,
+                  maxWidth: col.id === 'number' ? KEY_WIDTH : undefined,
+                  left: col.id === 'number' ? (selectionMode ? CHECK_WIDTH : 0) : col.id === 'title' ? (selectionMode ? CHECK_WIDTH : 0) + KEY_WIDTH : undefined,
+                  zIndex: col.id === 'number' || col.id === 'title' ? 4 : 2,
+                }}
+              >
+                <button
+                  type="button"
                   onClick={(event) => handleSort(col.id, event.shiftKey)}
                   title="Click to sort; Shift-click to add up to three sorts"
-                  className={`cursor-pointer select-none sticky top-0 px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide ${col.id === 'title' ? 'task-table-frozen-title' : ''}`}
-                  style={{
-                    color: 'var(--muted)',
-                    fontFamily: 'var(--font-heading)',
-                    background: 'var(--surface)',
-                    borderBottom: '1px solid var(--border)',
-                    width: typeof col.width === 'number' ? `${col.width}px` : col.width === '1fr' ? undefined : col.width,
-                    whiteSpace: col.id === 'status' ? 'nowrap' : undefined,
-                    minWidth: col.id === 'number' ? '80px' : col.id === 'status' ? '100px' : undefined,
-                    maxWidth: col.id === 'number' ? '80px' : undefined,
-                    left: col.id === 'number' ? (selectionMode ? 32 : 0) : col.id === 'title' ? (selectionMode ? 112 : 80) : undefined,
-                    zIndex: col.id === 'number' || col.id === 'title' ? 4 : 2,
-                  }}
+                  className="deft-label group/sort flex min-h-9 w-full select-none items-center gap-1 whitespace-nowrap px-3 text-left hover:text-[var(--on-surface)]"
                 >
-                  <div className="flex items-center gap-1">
-                    {col.label}
-                    <SortIcon field={col.id} />
-                  </div>
-                </th>
-              </React.Fragment>
+                  {col.label}
+                  <SortIcon field={col.id} />
+                </button>
+              </th>
             ))}
           </tr>
         </thead>
         <tbody>
           {visibleRows.map((task) => {
             const priorityStyle = PRIORITY_VISUALS[task.priority];
+            const due = taskDue(task.due_date, task.status);
+            const recordKey = `${projectPrefix || task.project_prefix}-${task.number}`;
             const isSelected = task.id === selectedTaskId;
             const isChecked = selectionMode && selectedTaskIds?.has(task.id);
 
@@ -550,7 +501,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
               <React.Fragment key={task.id}>
               {showGroup && (
                 <tr>
-                  <td colSpan={columns.length + (selectionMode ? 1 : 0)} className="sticky left-0 px-3 py-1.5 text-[11px] font-semibold uppercase" style={{ color: 'var(--muted)', background: 'var(--surface-container-low)', borderBottom: '1px solid var(--border)' }}>
+                  <td colSpan={columns.length + (selectionMode ? 1 : 0)} className={`sticky left-0 bg-[var(--surface-container-low)] py-1.5 text-[12px] font-semibold leading-4 text-[var(--on-surface-variant)] ${CELL}`}>
                     {group}
                   </td>
                 </tr>
@@ -572,35 +523,18 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                     onTaskClick(task);
                   }
                 }}
-                className="task-table-row cursor-pointer group outline-none"
+                className="task-table-row group cursor-pointer focus-visible:outline-offset-[-2px]"
                 data-selected={isSelected || isChecked ? 'true' : 'false'}
-                style={{
-                  '--task-row-bg': isSelected || isChecked ? 'var(--accent-subtle)' : 'var(--surface)',
-                } as React.CSSProperties}
+                style={isSelected || isChecked ? { '--task-row-bg': 'var(--bg-active)' } as React.CSSProperties : undefined}
               >
                 {/* Checkbox (selection mode) */}
                 {selectionMode && (
                   <td
-                    className="sticky left-0 z-[3] px-2 py-2.5"
-                    style={{ borderBottom: '1px solid var(--border)', width: '32px', minWidth: '32px', maxWidth: '32px', background: 'var(--task-row-bg)' }}
+                    className="sticky left-0 z-[3] border-b border-[var(--ghost-border)] text-center"
+                    style={{ width: CHECK_WIDTH, minWidth: CHECK_WIDTH, maxWidth: CHECK_WIDTH, background: 'var(--task-row-bg)' }}
+                    onClick={(event) => event.stopPropagation()}
                   >
-                    <button
-                      type="button"
-                      aria-label={`${isChecked ? 'Deselect' : 'Select'} ${task.title}`}
-                      aria-pressed={Boolean(isChecked)}
-                      className="w-5 h-5 md:w-4 md:h-4 min-w-[20px] min-h-[20px] rounded border flex items-center justify-center"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onToggleSelect?.(task.id);
-                      }}
-                      style={{
-                        borderColor: isChecked ? 'var(--accent-fill)' : 'var(--border)',
-                        background: isChecked ? 'var(--accent-fill)' : 'transparent',
-                        transition: 'all 150ms',
-                      }}
-                    >
-                      {isChecked && <Check size={10} strokeWidth={3} style={{ color: 'white' }} />}
-                    </button>
+                    <Checkbox checked={Boolean(isChecked)} onChange={() => onToggleSelect?.(task.id)} ariaLabel={`Select ${task.title}`} />
                   </td>
                 )}
 
@@ -609,18 +543,18 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 <td
                   data-column-id="number"
                   hidden={!columnVisible('number')}
-                  className={`px-3 ${rowPadding} text-[12px] font-medium`}
-                  style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)', borderBottom: '1px solid var(--border)', position: 'sticky', left: selectionMode ? 32 : 0, zIndex: 2, width: '80px', minWidth: '80px', maxWidth: '80px', background: 'var(--task-row-bg)' }}
+                  className={`${CELL} ${rowPadding}`}
+                  style={{ position: 'sticky', left: selectionMode ? CHECK_WIDTH : 0, zIndex: 2, width: KEY_WIDTH, minWidth: KEY_WIDTH, maxWidth: KEY_WIDTH, background: 'var(--task-row-bg)' }}
                 >
-                  {hidePrefixIds ? '' : `${projectPrefix || task.project_prefix}-${task.number}`}
+                  {!hidePrefixIds && <RecordKey value={recordKey} />}
                 </td>
 
                 {/* Title */}
                 <td
                   data-column-id="title"
                   hidden={!columnVisible('title')}
-                  className={`task-table-frozen-title px-3 ${rowPadding} text-[13px]`}
-                  style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)', borderBottom: '1px solid var(--border)', position: 'sticky', left: selectionMode ? 112 : 80, zIndex: 2, background: 'var(--task-row-bg)' }}
+                  className={`task-table-frozen-title min-w-[220px] max-w-[560px] ${CELL} ${rowPadding} text-[13px] leading-5 text-[var(--on-surface)]`}
+                  style={{ position: 'sticky', left: (selectionMode ? CHECK_WIDTH : 0) + KEY_WIDTH, zIndex: 2, background: 'var(--task-row-bg)' }}
                   onClick={(event) => event.stopPropagation()}
                 >
                   {editingTitle?.taskId === task.id ? (
@@ -628,7 +562,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                     <input
                       autoFocus
                       value={editingTitle.value}
-                      aria-label={`Title for ${projectPrefix || task.project_prefix}-${task.number}`}
+                      aria-label={`Title for ${recordKey}`}
                       onChange={(event) => setEditingTitle({ taskId: task.id, value: event.target.value })}
                       onBlur={() => void commitTitle(task)}
                       onKeyDown={async (event) => {
@@ -639,15 +573,15 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                         }
                       }}
                       disabled={savingCells.has(`${task.id}:title`)}
-                      className="w-full rounded-md px-2 py-1 text-[13px] outline-none disabled:opacity-70"
-                      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--accent)', color: 'var(--foreground)' }}
+                      className="deft-input min-h-8 px-2 text-[13px]"
                     />
                     {cellState(task.id, 'title')}
                     </div>
                   ) : (
                     <button
                       disabled={savingCells.has(`${task.id}:title`)}
-                      className="w-full truncate text-left rounded px-1 py-1"
+                      type="button"
+                      className="min-h-7 w-full truncate rounded-[var(--radius-sm)] px-1 text-left font-medium"
                       onClick={() => setEditingTitle({ taskId: task.id, value: task.title })}
                       onDoubleClick={() => onTaskClick(task)}
                       title="Edit title; double-click for task details"
@@ -661,69 +595,27 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 <td
                   data-column-id="status"
                   hidden={!columnVisible('status')}
-                  className={`px-3 ${rowPadding}`}
-                  style={{ borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap', minWidth: '100px' }}
+                  className={`${CELL} ${rowPadding} min-w-[124px] whitespace-nowrap`}
                 >
-                  <div className="relative">
-                    <button
-                      disabled={savingCells.has(`${task.id}:status`)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setInlineDropdown(
-                          inlineDropdown?.taskId === task.id && inlineDropdown?.field === 'status'
-                            ? null
-                            : { taskId: task.id, field: 'status' }
-                        );
-                      }}
-                      className="flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] font-medium disabled:opacity-60"
-                      style={{
-                        color: 'var(--foreground)',
-                        fontFamily: 'var(--font-body)',
-                        transition: 'background 150ms',
-                      }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <StatusMark status={task.status} decorative />
-                      {STATUS_OPTIONS.find((s) => s.value === task.status)?.label ?? statusLabel(task.status)}
-                      {cellState(task.id, 'status')}
-                    </button>
-                    {inlineDropdown?.taskId === task.id && inlineDropdown?.field === 'status' && (
-                      <div
-                        className="absolute top-full left-0 mt-1 w-40 rounded-lg py-1 z-20"
-                        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                      >
-                        {statusOptionsFor(task.status).map((opt) => (
-                          <button
-                            key={opt.value}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void save(task.id, 'status', { status: opt.value });
-                              setInlineDropdown(null);
-                            }}
-                            className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[12px]"
-                            style={{
-                              color: task.status === opt.value ? 'var(--accent)' : 'var(--foreground)',
-                              fontFamily: 'var(--font-body)',
-                            }}
-                            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                          >
-                            <StatusMark status={opt.value} decorative />
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <button
+                    type="button"
+                    disabled={savingCells.has(`${task.id}:status`)}
+                    aria-haspopup="menu"
+                    aria-expanded={inlineDropdown?.taskId === task.id && inlineDropdown.field === 'status'}
+                    onClick={(event) => toggleMenu(event, task.id, 'status')}
+                    className="-mx-1 flex min-h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-1 text-[13px] text-[var(--on-surface)] hover:bg-[var(--surface-container-high)] disabled:opacity-60"
+                  >
+                    <StatusMark status={task.status} size={14} decorative />
+                    {STATUS_OPTIONS.find((s) => s.value === task.status)?.label ?? statusLabel(task.status)}
+                    {cellState(task.id, 'status')}
+                  </button>
                 </td>
 
                 {/* Priority */}
                 <td
                   data-column-id="priority"
                   hidden={!columnVisible('priority')}
-                  className={`px-3 ${rowPadding}`}
-                  style={{ borderBottom: '1px solid var(--border)' }}
+                  className={`${CELL} ${rowPadding}`}
                   onClick={(event) => event.stopPropagation()}
                 >
                   <div className="flex items-center gap-1.5">
@@ -732,13 +624,8 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                     value={task.priority}
                     disabled={savingCells.has(`${task.id}:priority`)}
                     onChange={(event) => void save(task.id, 'priority', { priority: event.target.value as Task['priority'] })}
-                    className="task-table-select rounded-md px-2 py-1 text-[11px] font-semibold outline-none"
-                    style={{
-                      background: priorityStyle.bg,
-                      color: priorityStyle.fg,
-                      border: 0,
-                      fontFamily: 'var(--font-heading)',
-                    }}
+                    className="task-table-select min-h-[22px] rounded-[var(--radius-sm)] border-0 px-1 text-[11px] font-semibold"
+                    style={{ background: priorityStyle.bg, color: priorityStyle.fg }}
                   >
                     {(['p0', 'p1', 'p2', 'p3'] as const).map((priority) => (
                       <option key={priority} value={priority}>{priorityLabel(priority, priorityVocab)}</option>
@@ -752,19 +639,18 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 <td
                   data-column-id="assignee"
                   hidden={!columnVisible('assignee')}
-                  className={`px-3 ${rowPadding}`}
-                  style={{ borderBottom: '1px solid var(--border)' }}
+                  className={`${CELL} ${rowPadding}`}
                   onClick={(event) => event.stopPropagation()}
                 >
                   <div className="flex items-center gap-1.5">
-                    {task.assignee_name && <PersonAvatar name={task.assignee_name} avatarUrl={task.assignee_avatar} size={20} />}
+                    {task.assignee_name && <PersonAvatar name={task.assignee_name} avatarUrl={task.assignee_avatar} kind={task.assignee_kind} isDefty={task.assignee_is_defty} size={22} />}
                     <select
                       aria-label={`Assignee for ${task.title}`}
                       value={task.assignee_id ?? ''}
                       disabled={savingCells.has(`${task.id}:assignee`)}
                       onChange={(event) => void save(task.id, 'assignee', { assignee_id: event.target.value || null })}
-                      className="task-table-select min-w-0 max-w-[110px] bg-transparent text-[12px] outline-none"
-                      style={{ color: task.assignee_name ? 'var(--foreground)' : 'var(--muted)' }}
+                      className={`${FIELD} min-w-0 max-w-[120px] text-[13px]`}
+                      style={{ color: task.assignee_name ? 'var(--on-surface)' : 'var(--outline)' }}
                     >
                       <option value="">Unassigned</option>
                       {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
@@ -774,7 +660,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 </td>
 
                 {/* Start Date */}
-                <td data-column-id="start_date" hidden={!columnVisible('start_date')} className={`px-3 ${rowPadding}`} style={{ borderBottom: '1px solid var(--border)' }} onClick={(event) => event.stopPropagation()}>
+                <td data-column-id="start_date" hidden={!columnVisible('start_date')} className={`${CELL} ${rowPadding}`} onClick={(event) => event.stopPropagation()}>
                   <div className="flex items-center gap-1.5">
                   <input
                     type="date"
@@ -782,8 +668,8 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                     value={dateInputValue(task.start_date)}
                     disabled={savingCells.has(`${task.id}:start_date`)}
                     onChange={(event) => void save(task.id, 'start_date', { start_date: event.target.value || null })}
-                    className="w-[104px] bg-transparent text-[11px] outline-none"
-                    style={{ color: task.start_date ? 'var(--foreground-secondary)' : 'var(--muted)', colorScheme: 'dark light' }}
+                    className={`${FIELD} deft-num w-[116px]`}
+                    style={{ color: task.start_date ? 'var(--on-surface-variant)' : 'var(--outline)' }}
                   />
                   {cellState(task.id, 'start_date')}
                   </div>
@@ -793,11 +679,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 <td
                   data-column-id="due_date"
                   hidden={!columnVisible('due_date')}
-                  className={`px-3 ${rowPadding} text-[12px]`}
-                  style={{
-                    fontFamily: 'var(--font-body)',
-                    borderBottom: '1px solid var(--border)',
-                  }}
+                  className={`${CELL} ${rowPadding}`}
                   onClick={(event) => event.stopPropagation()}
                 >
                   <div className="flex items-center gap-1.5">
@@ -807,23 +689,24 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                     value={dateInputValue(task.due_date)}
                     disabled={savingCells.has(`${task.id}:due_date`)}
                     onChange={(event) => void save(task.id, 'due_date', { due_date: event.target.value || null })}
-                    className="w-[104px] bg-transparent text-[11px] outline-none"
-                    style={{ color: formatDueDate(task.due_date, task.status)?.color ?? 'var(--muted)', colorScheme: 'dark light' }}
+                    title={due?.badge ?? due?.text}
+                    className={`${FIELD} deft-num w-[116px]`}
+                    style={{ color: due ? (due.badge ? due.color : 'var(--on-surface-variant)') : 'var(--outline)' }}
                   />
                   {cellState(task.id, 'due_date')}
                   </div>
                 </td>
 
                 {/* Estimate */}
-                <td data-column-id="estimation" hidden={!columnVisible('estimation')} className={`px-3 ${rowPadding}`} style={{ borderBottom: '1px solid var(--border)' }} onClick={(event) => event.stopPropagation()}>
+                <td data-column-id="estimation" hidden={!columnVisible('estimation')} className={`${CELL} ${rowPadding}`} onClick={(event) => event.stopPropagation()}>
                   <div className="flex items-center gap-1.5">
                   <select
                     aria-label={`Estimate for ${task.title}`}
                     value={task.estimation ?? ''}
                     disabled={savingCells.has(`${task.id}:estimation`)}
                     onChange={(event) => void save(task.id, 'estimation', { estimation: event.target.value || null })}
-                    className="task-table-select rounded-md bg-transparent px-1 py-1 text-[11px] outline-none"
-                    style={{ color: task.estimation ? 'var(--foreground-secondary)' : 'var(--muted)' }}
+                    className={FIELD}
+                    style={{ color: task.estimation ? 'var(--on-surface-variant)' : 'var(--outline)' }}
                   >
                     <option value="">None</option>
                     {['xs', 's', 'm', 'l', 'xl'].map((estimate) => <option key={estimate} value={estimate}>{estimate.toUpperCase()}</option>)}
@@ -833,50 +716,30 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 </td>
 
                 {/* Labels */}
-                <td data-column-id="labels" hidden={!columnVisible('labels')} className={`px-3 ${rowPadding}`} style={{ borderBottom: '1px solid var(--border)' }} onClick={(event) => event.stopPropagation()}>
-                  <div className="relative">
-                    <button
-                      aria-label={`Labels for ${task.title}`}
-                      onClick={() => setInlineDropdown(inlineDropdown?.taskId === task.id && inlineDropdown.field === 'labels' ? null : { taskId: task.id, field: 'labels' })}
-                      className="flex max-w-[160px] items-center gap-1 overflow-hidden rounded-md px-1 py-1 text-[11px]"
-                      style={{ color: task.labels.length ? 'var(--foreground-secondary)' : 'var(--muted)' }}
-                    >
-                      <Tags size={12} />
-                      <span className="truncate">{task.labels.length ? task.labels.map((label) => label.name).join(', ') : 'Add labels'}</span>
-                      {cellState(task.id, 'labels')}
-                    </button>
-                    {inlineDropdown?.taskId === task.id && inlineDropdown.field === 'labels' && (
-                      <div className="absolute right-0 top-full z-20 mt-1 max-h-56 w-52 overflow-auto rounded-lg p-1" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}>
-                        {availableLabels.map((label) => {
-                          const checked = task.labels.some((current) => current.id === label.id);
-                          return (
-                            <label key={label.id} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-[12px] hover:bg-[var(--hover-tint)]">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                disabled={savingCells.has(`${task.id}:labels`)}
-                                onChange={() => void save(task.id, 'labels', { label_ids: checked ? task.labels.filter((current) => current.id !== label.id).map((current) => current.id) : [...task.labels.map((current) => current.id), label.id] })}
-                              />
-                              <span className="h-2 w-2 rounded-full" style={{ background: label.color }} />
-                              <span className="truncate">{label.name}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                <td data-column-id="labels" hidden={!columnVisible('labels')} className={`${CELL} ${rowPadding}`} onClick={(event) => event.stopPropagation()}>
+                  <button
+                    type="button"
+                    aria-label={`Labels for ${task.title}`}
+                    aria-haspopup="dialog"
+                    aria-expanded={inlineDropdown?.taskId === task.id && inlineDropdown.field === 'labels'}
+                    title={task.labels.map((label) => label.name).join(', ') || undefined}
+                    onClick={(event) => toggleMenu(event, task.id, 'labels')}
+                    className="-mx-1 flex min-h-7 max-w-[180px] items-center gap-1.5 overflow-hidden rounded-[var(--radius-sm)] px-1 text-[12px] hover:bg-[var(--surface-container-high)]"
+                    style={{ color: task.labels.length ? 'var(--on-surface-variant)' : 'var(--outline)' }}
+                  >
+                    {task.labels.length
+                      ? task.labels.slice(0, 3).map((label) => <span key={label.id} aria-hidden="true" className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: label.color }} />)
+                      : <Tags size={13} aria-hidden="true" className="flex-shrink-0" />}
+                    <span className="truncate">{task.labels.length ? task.labels.map((label) => label.name).join(', ') : 'Add labels'}</span>
+                    {cellState(task.id, 'labels')}
+                  </button>
                 </td>
 
                 {/* Updated */}
                 <td
                   data-column-id="updated_at"
                   hidden={!columnVisible('updated_at')}
-                  className={`px-3 ${rowPadding} text-[12px]`}
-                  style={{
-                    color: 'var(--muted)',
-                    fontFamily: 'var(--font-body)',
-                    borderBottom: '1px solid var(--border)',
-                  }}
+                  className={`${CELL} ${rowPadding} deft-num text-[12px] text-[var(--outline)]`}
                 >
                   <span className="flex items-center gap-1.5">
                     {new Date(task.updated_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
@@ -892,19 +755,43 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
         </tbody>
       </table>
 
+      <AppMenu
+        open={Boolean(menuTask) && inlineDropdown?.field === 'status'}
+        onClose={() => setInlineDropdown(null)}
+        anchorRef={menuAnchor}
+        width={190}
+        ariaLabel="Status"
+        items={menuTask ? statusOptionsFor(menuTask.status).map((option) => ({
+          label: option.label,
+          icon: <StatusMark status={option.value} size={14} decorative />,
+          disabled: option.value === menuTask.status,
+          onSelect: () => { void save(menuTask.id, 'status', { status: option.value }); },
+        })) : []}
+      />
+      <AnchoredOverlay open={Boolean(menuTask) && inlineDropdown?.field === 'labels'} onClose={() => setInlineDropdown(null)} anchorRef={menuAnchor} width={230} ariaLabel="Labels">
+        {availableLabels.length === 0 && <p className="px-3 py-2 text-[12px] leading-4 text-[var(--outline)]">No labels yet. Create one from a task.</p>}
+        {menuTask && availableLabels.map((label) => {
+          const checked = menuTask.labels.some((current) => current.id === label.id);
+          return (
+            <Checkbox
+              key={label.id}
+              className="deft-menu-item mx-1 !flex w-[calc(100%-0.5rem)] !justify-start px-2 text-[13px]"
+              checked={checked}
+              disabled={savingCells.has(`${menuTask.id}:labels`)}
+              onChange={() => void save(menuTask.id, 'labels', { label_ids: checked ? menuTask.labels.filter((current) => current.id !== label.id).map((current) => current.id) : [...menuTask.labels.map((current) => current.id), label.id] })}
+              label={<><span aria-hidden="true" className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: label.color }} /><span className="min-w-0 truncate">{label.name}</span></>}
+            />
+          );
+        })}
+      </AnchoredOverlay>
+
       {sorted.length === 0 && (
-        <div className="flex items-center justify-center py-16" style={{ color: 'var(--muted)' }}>
-          <p className="text-[14px]" style={{ fontFamily: 'var(--font-body)' }}>No tasks match the current filters</p>
-        </div>
+        <p className="px-4 py-16 text-center text-[13px] leading-5 text-[var(--outline)]">No tasks match the current filters</p>
       )}
       {paginationControls}
       {!pagination && visibleCount < sorted.length && (
         <div className="flex justify-center py-4">
-          <button
-            onClick={() => setVisibleCount(c => c + PAGE_SIZE)}
-            className="text-[12px] font-medium px-4 py-1.5 rounded-md"
-            style={{ color: 'var(--accent)', border: '1px solid var(--border)', fontFamily: 'var(--font-heading)' }}
-          >
+          <button type="button" onClick={() => setVisibleCount(c => c + PAGE_SIZE)} className="deft-btn deft-btn-secondary">
             Load more ({sorted.length - visibleCount} remaining)
           </button>
         </div>
