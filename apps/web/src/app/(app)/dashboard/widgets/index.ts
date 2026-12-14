@@ -17,6 +17,7 @@ import { focusDefinition } from './focus';
 import { linksDefinition } from './links';
 import { reviewDefinition } from './review';
 import { agentSuggestionsDefinition } from './agent-suggestions';
+import { needsYouDefinition } from './needs-you';
 
 let registered = false;
 
@@ -24,6 +25,7 @@ export function registerBuiltInWidgets(): void {
   if (registered) return;
   registered = true;
   // Core widgets (shipped by default in the layout)
+  registerWidget(needsYouDefinition);
   registerWidget(todayDefinition);
   registerWidget(myWorkDefinition);
   registerWidget(calendarDefinition);

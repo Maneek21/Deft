@@ -33,12 +33,7 @@ export class WidgetErrorBoundary extends Component<
       return (
         <div
           role="alert"
-          style={{
-            padding: '16px 4px',
-            textAlign: 'center',
-            fontSize: 12,
-            color: 'var(--text-tertiary)',
-          }}
+          className="px-1 py-4 text-center text-[13px] leading-[18px] text-[var(--on-surface-variant)]"
         >
           This widget couldn’t load.
         </div>
@@ -62,47 +57,19 @@ export function WidgetShell({
 }: WidgetShellProps) {
   return (
     <div
-      className="widget-shell"
+      className="widget-shell deft-soft-card flex h-full min-h-0 w-full flex-col overflow-hidden px-[18px] pb-2 pt-4"
       data-edit={editMode || undefined}
-      style={{
-        display: 'flex', flexDirection: 'column', minHeight: 0,
-        height: '100%', width: '100%',
-        background: 'var(--bg-surface)',
-        border: editMode
-          ? '1px dashed var(--border-strong)'
-          : '1px solid var(--border-default)',
-        borderRadius: 12,
-        padding: 16,
-        overflow: 'hidden',
-        transition: 'border-color 140ms, box-shadow 140ms',
-      }}
+      style={editMode ? { borderStyle: 'dashed', borderColor: 'var(--outline-variant)' } : undefined}
     >
       <header
-        className={editMode ? 'widget-drag-handle' : undefined}
-        style={{
-          display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10,
-          cursor: editMode ? 'grab' : undefined,
-          userSelect: editMode ? 'none' : undefined,
-        }}
+        className={`mb-1 flex items-center gap-2${editMode ? ' widget-drag-handle cursor-grab select-none' : ''}`}
       >
         {editMode && (
-          <GripVertical
-            size={13}
-            strokeWidth={1.8}
-            style={{ color: 'var(--text-tertiary)', marginLeft: -2 }}
-          />
+          <GripVertical size={14} strokeWidth={1.8} aria-hidden="true" className="-ml-0.5 shrink-0 text-[var(--outline)]" />
         )}
-        <h3 style={{
-          fontSize: 11, fontWeight: 700, letterSpacing: '0.12em',
-          textTransform: 'uppercase', color: 'var(--text-secondary)', margin: 0,
-        }}>{title}</h3>
-        {typeof count === 'number' && count > 0 && (
-          <span style={{
-            fontSize: 10, fontFamily: 'var(--font-mono)',
-            color: 'var(--text-tertiary)',
-          }}>{count}</span>
-        )}
-        <span style={{ flex: 1 }} />
+        <h3 className="deft-section-title m-0 min-w-0 truncate text-[var(--on-surface)]">{title}</h3>
+        {typeof count === 'number' && count > 0 && <span className="deft-count">{count}</span>}
+        <span className="flex-1" />
         {editMode ? (
           onRemove && (
             <button
@@ -111,40 +78,23 @@ export function WidgetShell({
               onMouseDown={e => e.stopPropagation()}
               aria-label={`Remove ${title} widget`}
               title="Remove widget"
-              className="dash-touch-target"
-              style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                width: 22, height: 22, borderRadius: 6,
-                color: 'var(--text-tertiary)', background: 'transparent',
-                border: '1px solid var(--border-default)', cursor: 'pointer',
-                transition: 'background 140ms, color 140ms',
-              }}
-              onMouseEnter={e => {
-                e.currentTarget.style.background = 'var(--bg-hover)';
-                e.currentTarget.style.color = 'var(--status-red)';
-              }}
-              onMouseLeave={e => {
-                e.currentTarget.style.background = 'transparent';
-                e.currentTarget.style.color = 'var(--text-tertiary)';
-              }}
+              className="deft-icon-button dash-touch-target hover:text-[var(--danger)]"
             >
-              <X size={12} strokeWidth={1.8} />
+              <X size={14} strokeWidth={1.8} />
             </button>
           )
         ) : href ? (
-          <Link href={href} className="dash-touch-target" style={{
-            fontSize: 11, color: 'var(--text-tertiary)', textDecoration: 'none',
-            transition: 'color 140ms',
-          }}
-            onMouseEnter={e => (e.currentTarget.style.color = 'var(--text-primary)')}
-            onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-tertiary)')}>
+          <Link
+            href={href}
+            className="dash-touch-target shrink-0 text-[12px] font-medium leading-4 text-[var(--outline)] no-underline hover:text-[var(--on-surface)]"
+          >
             View →
           </Link>
         ) : null}
       </header>
       <div
+        className="min-h-0 flex-1 overflow-auto"
         style={{
-          flex: 1, minHeight: 0, overflow: 'auto',
           pointerEvents: editMode ? 'none' : undefined,
           opacity: editMode ? 0.7 : 1,
         }}

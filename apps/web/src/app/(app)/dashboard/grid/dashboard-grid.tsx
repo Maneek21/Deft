@@ -182,7 +182,7 @@ export function DashboardGrid({
           breakpoints={{ lg: 1200, md: 996, sm: 768, xs: 480, xxs: 0 }}
           cols={{ lg: 12, md: 12, sm: 6, xs: 4, xxs: 2 }}
           rowHeight={60}
-          margin={[16, 16]}
+          margin={[12, 12]}
           containerPadding={[0, 0]}
           compactor={verticalCompactor}
           dragConfig={dragConfig}
@@ -199,7 +199,7 @@ export function DashboardGrid({
                   title={def.title}
                   href={hrefResolved || undefined}
                   editMode={editMode}
-                  onRemove={onRemove ? () => onRemove(p.instanceId) : undefined}
+                  onRemove={onRemove && !def.fixed ? () => onRemove(p.instanceId) : undefined}
                 >
                   <Component
                     instanceId={p.instanceId}
