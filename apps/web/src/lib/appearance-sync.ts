@@ -36,9 +36,13 @@ let session: Session | null = null;
 let status: SaveStatus = 'idle';
 const listeners = new Set<() => void>();
 
+function changed() {
+  for (const listener of listeners) listener();
+}
+
 function setStatus(next: SaveStatus) {
   status = next;
-  for (const listener of listeners) listener();
+  changed();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -184,6 +188,7 @@ export function adoptAppearanceFor(userId: string, account: Appearance | null | 
     session.account = account;
     dropOutdated(session);
     show(session);
+    changed();
   }
   void send(session);
 }
@@ -215,6 +220,22 @@ export function appearanceStatus(): SaveStatus {
 }
 
 const serverStatus = (): SaveStatus => 'idle';
+
+/** Who is signed in, and what their account says their look is (null until the server has said). */
+export type SignedInLook = { userId: string; account: Appearance | null };
+let seen: SignedInLook | null = null;
+
+function signedInLook(): SignedInLook | null {
+  if (!session) return null;
+  if (seen?.userId !== session.userId || seen.account !== session.account) seen = { userId: session.userId, account: session.account };
+  return seen;
+}
+
+const serverLook = () => null;
+
+export function useSignedInLook(): SignedInLook | null {
+  return useSyncExternalStore(subscribe, signedInLook, serverLook);
+}
 
 export function useSaveAppearance() {
   const current = useSyncExternalStore(subscribe, appearanceStatus, serverStatus);
