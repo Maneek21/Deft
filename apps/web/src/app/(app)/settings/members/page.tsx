@@ -28,6 +28,10 @@ import { buySeatsHref, buySeatsHrefForRefusal } from '@/lib/buy-seats';
 import { INVITE_VALIDATION_GUIDANCE, isValidInviteEmail } from '@/lib/bulk-invite';
 import { BulkInvitePanel } from '@/components/bulk-invite-panel';
 import { PersonalDriveNote } from './personal-drive-note';
+import { PersonAvatar } from '@/components/person-avatar';
+import { AIBadge } from '@/components/ai-badge';
+import { useAgentStates } from '@/hooks/use-agent-states';
+import { currentAgentState } from '@/lib/agent-state';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
 const FILTERS = ['all', 'humans', 'agents', 'pending', 'inactive'] as const;
@@ -228,21 +232,18 @@ function roleLabel(role: string) {
   return role ? role.charAt(0).toUpperCase() + role.slice(1) : 'Member';
 }
 
-function Avatar({ member, size = 'md' }: { member: Pick<DirectoryMember, 'name' | 'avatar_url' | 'kind'>; size?: 'sm' | 'md' | 'lg' }) {
-  const classes = size === 'lg' ? 'h-14 w-14 text-[17px]' : size === 'sm' ? 'h-8 w-8 text-[11px]' : 'h-9 w-9 text-[12px]';
+const AVATAR_PX = { sm: 32, md: 36, lg: 56 } as const;
+
+function Avatar({ member, deftyUserId, size = 'md' }: { member: Pick<DirectoryMember, 'id' | 'name' | 'avatar_url' | 'kind'>; deftyUserId: string | null; size?: 'sm' | 'md' | 'lg' }) {
   return (
-    <div
-      className={`${classes} shrink-0 overflow-hidden rounded-full flex items-center justify-center font-semibold text-white`}
-      style={{ background: member.kind === 'agent' ? 'var(--accent-fill)' : 'var(--avatar-bg)' }}
-    >
-      {member.avatar_url ? (
-        <img src={member.avatar_url} alt="" className="h-full w-full object-cover" />
-      ) : member.kind === 'agent' ? (
-        <Bot size={size === 'lg' ? 24 : 16} />
-      ) : (
-        member.name.charAt(0).toUpperCase()
-      )}
-    </div>
+    <PersonAvatar
+      name={member.name}
+      avatarUrl={member.avatar_url}
+      kind={member.kind}
+      isDefty={member.id === deftyUserId}
+      size={AVATAR_PX[size]}
+      fontSize={size === 'lg' ? 17 : 12}
+    />
   );
 }
 
@@ -327,8 +328,12 @@ function seatLine(status: SeatStatus): string {
 }
 
 export default function MembersPage() {
-  const { user } = useAuth();
+  const { user, org } = useAuth();
+  const deftyUserId = org?.defty_user_id ?? null;
   const [members, setMembers] = useState<DirectoryMember[]>([]);
+  // The directory says paused and stopped; the agents' own list adds over budget.
+  const agentStates = useAgentStates(members.some((member) => member.agent));
+  const agentStateOf = (member: DirectoryMember) => (member.agent ? currentAgentState(agentStates, member.id, member.agent) : null);
   const [invites, setInvites] = useState<InviteRow[]>([]);
   const [summary, setSummary] = useState<DirectoryResponse['summary']>({ active: 0, pending: 0, inactive: 0, agents: 0 });
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -921,7 +926,7 @@ export default function MembersPage() {
                     className="group flex w-full min-w-0 items-start gap-3 border-b px-3 py-2 text-left transition last:border-b-0 hover:bg-[var(--bg-hover)]"
                     style={{ background: selected ? 'var(--hover-tint)' : 'transparent', borderColor: 'var(--border-default)' }}
                   >
-                    <Avatar member={m} />
+                    <Avatar member={m} deftyUserId={deftyUserId} />
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <p className="truncate text-[14px] font-semibold" style={{ color: 'var(--foreground)' }}>
@@ -929,7 +934,7 @@ export default function MembersPage() {
                           {m.id === user?.id && <span className="ml-1 text-[11px] font-normal" style={{ color: 'var(--muted)' }}>(you)</span>}
                         </p>
                         <Pill tone={tone}>{tone.label}</Pill>
-                        {m.kind === 'agent' && <Pill><Bot size={11} className="mr-1" />Agent</Pill>}
+                        {m.kind === 'agent' && <AIBadge />}
                       </div>
                       <p className="mt-0.5 truncate text-[12px]" style={{ color: 'var(--muted)' }}>
                         {m.title || m.email || 'No role title yet'}
@@ -938,7 +943,7 @@ export default function MembersPage() {
                         <Pill>{roleLabel(m.role)}</Pill>
                         <Pill>{m.stats.assigned_tasks_open} open tasks</Pill>
                         <Pill className="hidden sm:inline-flex">{m.stats.spaces} spaces</Pill>
-                        {m.agent?.unhealthy && <Pill tone={{ color: 'var(--error)', bg: 'var(--danger-subtle)' }}>Unhealthy</Pill>}
+                        {agentStateOf(m) && <Pill tone={agentStateOf(m) === 'Stopped' ? { color: 'var(--error)', bg: 'var(--danger-subtle)' } : undefined}>{agentStateOf(m)}</Pill>}
                       </div>
                     </div>
                     <ChevronDown size={14} className="-rotate-90 opacity-40" />
@@ -997,13 +1002,15 @@ export default function MembersPage() {
             ) : (
               <div className="space-y-4">
                 <div className="flex min-w-0 items-start gap-3">
-                  <Avatar member={detail.member} size="lg" />
+                  <Avatar member={detail.member} deftyUserId={deftyUserId} size="lg" />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="truncate text-[18px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
                         {detail.member.name}
                       </h3>
                       <Pill tone={lifecycleTone(detail.member.lifecycle_status)}>{lifecycleTone(detail.member.lifecycle_status).label}</Pill>
+                      {detail.member.kind === 'agent' && <AIBadge />}
+                      {agentStateOf(detail.member) && <Pill>{agentStateOf(detail.member)}</Pill>}
                     </div>
                     <p className="mt-1 truncate text-[12px]" style={{ color: 'var(--muted)' }}>{detail.member.email || 'Agent employee'}</p>
                     <p className="mt-1 text-[13px]" style={{ color: 'var(--foreground-secondary)' }}>{detail.member.title || 'No title set'}</p>
