@@ -10,6 +10,7 @@ import { PersonAvatar } from './person-avatar';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { useAgentStates } from '@/hooks/use-agent-states';
+import { messageSender } from '@/lib/message-sender';
 import { X, MessageSquare, Clock, MapPin, Pencil } from 'lucide-react';
 
 type ProfileData = {
@@ -38,15 +39,20 @@ function getLocalTime(timezone: string | null): string {
   } catch { return ''; }
 }
 
+/** What the message the card was opened from already says about its sender. */
+type KnownSender = Parameters<typeof messageSender>[0] & { user_name: string; user_avatar?: string | null };
+
 export function UserProfileCard({
-  userId, anchorRect, onClose,
+  userId, known, anchorRect, onClose,
 }: {
   userId: string;
+  known?: KnownSender;
   anchorRect: { top: number; left: number; bottom: number };
   onClose: () => void;
 }) {
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [missing, setMissing] = useState(false);
   const { presence, openDmWith } = useChatContext();
   const { user, org } = useAuth();
   const cardRef = useRef<HTMLDivElement>(null);
@@ -54,7 +60,9 @@ export function UserProfileCard({
   const status = presence.get(userId) || 'offline';
   const isSelf = user?.id === userId;
   const isDefty = Boolean(org?.defty_user_id) && userId === org?.defty_user_id;
-  const isAgent = isDefty || profile?.kind === 'agent';
+  // A paused agent and a webhook are in no member list: show what the message said, and nothing to do.
+  const sender = missing && known ? messageSender(known, org?.defty_user_id) : null;
+  const isAgent = isDefty || (profile?.kind ?? sender?.kind) === 'agent';
   // Only a person is online or away; an agent says in words why it is not working.
   const isPerson = !isAgent && profile?.kind !== 'system';
   const agentState = useAgentStates(isAgent && !isDefty).get(userId);
@@ -62,6 +70,7 @@ export function UserProfileCard({
   useEffect(() => {
     api.get(`/api/members/${userId}`).then(async (res) => {
       if (res.ok) setProfile(await res.json());
+      else if (res.status === 404) setMissing(true);
     }).finally(() => setLoading(false));
   }, [userId]);
 
@@ -208,6 +217,19 @@ export function UserProfileCard({
             )}
           </div>
         </>
+      ) : sender && known ? (
+        <div className="p-4 flex items-start gap-3">
+          <PersonAvatar name={known.user_name} avatarUrl={known.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={48} />
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <div className="min-w-0 truncate text-[14px] font-semibold" style={{ color: 'var(--text-primary)' }}>{known.user_name}</div>
+            {isAgent && <AIBadge />}
+            {isAgent && <AgentStateNote state={agentState} />}
+          </div>
+          <button onClick={onClose} aria-label="Close" className="p-1 rounded hover:opacity-70 flex-shrink-0"
+            style={{ color: 'var(--text-tertiary)' }}>
+            <X size={14} />
+          </button>
+        </div>
       ) : (
         <div className="p-6 text-center text-[12px]" style={{ color: 'var(--text-tertiary)' }}>User not found</div>
       )}
