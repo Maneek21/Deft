@@ -93,6 +93,21 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     let focused: GraphNode | null = null;
     let zoom = 1;
 
+    // What is pressed: at least 44 px, unseen. It is one layer behind every drawn circle, so that no page's press area
+    // lies over another page's circle. Each is pressed, pointed at and dragged as its page is.
+    const presses = g.append('g')
+      .attr('aria-hidden', 'true')
+      .selectAll('circle')
+      .data(simNodes)
+      .enter()
+      .append('circle')
+      .attr('data-hit', '')
+      .attr('fill', 'transparent')
+      .attr('cursor', 'pointer')
+      .on('click', (_event, d) => openRef.current(d.slug))
+      .on('mouseenter', (_event, d) => { nodeGroup.filter(n => n === d).dispatch('mouseenter'); })
+      .on('mouseleave', (_event, d) => { nodeGroup.filter(n => n === d).dispatch('mouseleave'); });
+
     // Draw nodes
     const nodeGroup = g.append('g')
       .selectAll('g')
@@ -147,6 +162,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
 
     nodeGroup.append('circle')
       .attr('data-focus-ring', '')
+      .attr('pointer-events', 'none')
       .attr('fill', 'none')
       .attr('opacity', 0)
       .style('stroke', 'var(--primary-container)')
@@ -157,6 +173,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     nodeGroup.filter(d => d.confidence < 0.5)
       .append('circle')
       .attr('data-low', '')
+      .attr('pointer-events', 'none')
       .attr('fill', 'none')
       .style('stroke', d => wikiTypeVisual(d.type).fg)
       .attr('stroke-width', 1)
@@ -174,7 +191,11 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .append('text')
       .attr('data-name', '')
       .attr('cursor', 'pointer')
-      .on('click', (_event, d) => openRef.current(d.slug))
+      // A circle drawn under the name wins: only the name of the page with the most links can lie over one.
+      .on('click', (event: MouseEvent, d) => {
+        const under = document.elementsFromPoint(event.clientX, event.clientY).find(el => el.hasAttribute('data-mark'));
+        openRef.current((under ? (select(under).datum() as GraphNode) : d).slug);
+      })
       .on('mouseenter', (_event, d) => { nodeGroup.filter(n => n === d).dispatch('mouseenter'); })
       .on('mouseleave', (_event, d) => { nodeGroup.filter(n => n === d).dispatch('mouseleave'); })
       .text(d => d.title.length > 20 ? d.title.slice(0, 18) + '...' : d.title)
@@ -188,14 +209,11 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .attr('font-family', 'inherit')
       .each(function (d) { d.wide = this.getComputedTextLength(); });
 
-    // What is pressed: at least 44 px, unseen. It stays after the drawn circle, which the hover rules pick first.
-    nodeGroup.append('circle')
-      .attr('data-hit', '')
-      .attr('fill', 'transparent');
-
     /** Draws the names that have room, and the one that is pointed at or has the focus. */
     function showNames() {
-      names.attr('display', d => (d.named || d === pointed || d === focused ? null : 'none'));
+      // A name shown only while its page is pointed at or has the focus may lie over another page: it takes no press.
+      names.attr('display', d => (d.named || d === pointed || d === focused ? null : 'none'))
+        .attr('pointer-events', d => (d.named ? null : 'none'));
     }
 
     /**
@@ -226,7 +244,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       nodeGroup.select('[data-mark]').attr('r', d => onScreen(d, zoom) / zoom);
       nodeGroup.select('[data-focus-ring]').attr('r', d => (onScreen(d, zoom) + 8) / zoom);
       nodeGroup.select('[data-low]').attr('r', d => (onScreen(d, zoom) + 4) / zoom);
-      nodeGroup.select('[data-hit]').attr('r', d => Math.max(onScreen(d, zoom), PRESS) / zoom);
+      presses.attr('r', d => Math.max(onScreen(d, zoom), PRESS) / zoom);
       names.attr('font-size', 12 / zoom).attr('dy', d => (onScreen(d, zoom) + 14) / zoom);
       giveNames();
     }
@@ -290,6 +308,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       });
 
     nodeGroup.call(dragBehavior as any);
+    presses.call(dragBehavior as any);
     names.call(dragBehavior as any);
 
     const draw = () => {
@@ -300,6 +319,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
         .attr('y2', d => (d.target as GraphNode).y!);
 
       nodeGroup.attr('transform', d => `translate(${d.x},${d.y})`);
+      presses.attr('transform', d => `translate(${d.x},${d.y})`);
       names.attr('transform', d => `translate(${d.x},${d.y})`);
     };
 

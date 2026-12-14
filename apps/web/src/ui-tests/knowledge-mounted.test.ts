@@ -20,13 +20,20 @@ import KnowledgePage from './src/app/(app)/knowledge/page';
 import SkillsPage from './src/app/(app)/skills/page';
 import SkillPage from './src/app/(app)/skills/[slug]/page';
 import { KnowledgePanel } from './src/components/knowledge-panel';
+import KnowledgeGraph from './src/app/(app)/knowledge/graph';
 import { usePathname } from 'next/navigation';
 const at = window.location.pathname;
+// The graph by itself, keeping what it was asked to open: the page would leave the graph at the first press.
+function GraphAlone() {
+  const [data, setData] = React.useState(null);
+  React.useEffect(() => { fetch('/api/wiki/graph').then((r) => r.json()).then(setData); }, []);
+  return data && <KnowledgeGraph nodes={data.nodes} edges={data.edges} onNodeClick={(slug) => { (window.__opened ||= []).push(slug); }}/>;
+}
 window.__deftTestParams = { slug: at.split('/')[2] };
 // The stand-in's useParams does not re-render by itself; a navigation here does, as it does in the app.
 function SkillRoute() { usePathname(); return <SkillPage/>; }
 createRoot(document.getElementById('root')).render(<div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
-  {at === '/knowledge' ? <KnowledgePage/> : at === '/panel' ? <KnowledgePanel spaceId="s1" onClose={() => {}}/> : at === '/skills' ? <SkillsPage/> : <SkillRoute/>}
+  {at === '/graph' ? <GraphAlone/> : at === '/knowledge' ? <KnowledgePage/> : at === '/panel' ? <KnowledgePanel spaceId="s1" onClose={() => {}}/> : at === '/skills' ? <SkillsPage/> : <SkillRoute/>}
 </div>);`;
 
 const SOURCES = [
@@ -341,7 +348,8 @@ for (const size of [{ width: 390, height: 844, touch: true }, { width: 1280, hei
   const labels: number[] = await page.locator('svg text').evaluateAll((found: Element[]) => found.map((el) => parseFloat(getComputedStyle(el).fontSize) * (el as SVGTextElement).getScreenCTM()!.a));
   for (const label of labels) assert.ok(label >= 11, `a label is ${label}px`);
   if (size.touch) {
-    const sizes: number[] = await page.locator('svg [role="button"]').evaluateAll((found: Element[]) => found.map((el) => Math.min(...[...el.querySelectorAll('circle')].map((c) => c.getBoundingClientRect().width).sort((a, b) => b - a).slice(0, 1))));
+    const sizes: number[] = await page.locator('svg [data-hit]').evaluateAll((found: Element[]) => found.map((el) => el.getBoundingClientRect().width));
+    assert.equal(sizes.length, 8, 'every page has its press area');
     for (const press of sizes) assert.ok(press >= 43.5, `${press}px to press`);
   }
   assert.deepEqual(errors, []);
@@ -611,5 +619,22 @@ for (const width of [360, 320]) test(`${width} px: a decision keeps its whole da
     assert.ok(at.x + at.width <= facts.x + facts.width + 0.5, `${words} ends at ${at.x + at.width}, the line at ${facts.x + facts.width}`);
     assert.ok(await part.evaluate((el: Element) => el.scrollWidth <= el.clientWidth + 1 || getComputedStyle(el).display === 'inline'), `${words} is not cut`);
   }
+  assert.deepEqual(errors, []);
+});
+
+test('360 px: among 200 pages a press on the visible centre of each one opens that one', async (t) => {
+  const { page, errors } = await open(t, '/graph', { width: 360, height: 800, touch: true, answers: (_m, url) => (url.pathname === '/api/wiki/graph' ? { body: hub(200, 150) } : undefined) });
+  await page.locator('svg [role="button"]').nth(199).waitFor();
+  const centres: { x: number; y: number }[] = await page.locator('svg [role="button"]').evaluateAll((found: Element[]) => found.map((el) => {
+    const r = el.querySelector('circle')!.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }));
+  // Each press stands alone: taps this quick would else be taken as double presses, which zoom the drawing.
+  await page.evaluate(() => { document.addEventListener('dblclick', (e) => e.stopPropagation(), true); });
+  for (const { x, y } of centres) await page.touchscreen.tap(x, y);
+  const opened: string[] = await page.evaluate(() => (window as any).__opened ?? []);
+  assert.equal(opened.length, centres.length, 'every press opened a page');
+  const wrong = opened.flatMap((slug, i) => (slug === `n-${i}` ? [] : [`${i} opened ${slug}`]));
+  assert.deepEqual(wrong, []);
   assert.deepEqual(errors, []);
 });
