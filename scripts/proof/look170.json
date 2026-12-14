@@ -1,12 +1,36 @@
 {
-  "asked_at": "2026-12-14T21:20:02.435Z",
+  "asked_at": "2026-12-14T21:39:58.673Z",
   "jobs": [
     {
-      "name": "sweep-t4-hard",
+      "name": "t4-people",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "f4a420a91936f46b13589feb4acb6fa8c040f237",
+      "after": "1602dc324b2cb183e189ad4ed0706db5510061a0",
       "pages": [
-        "layouts"
+        "chat",
+        "chat-dm",
+        "thread",
+        "home",
+        "notifications",
+        "notifications-needs-you",
+        "tasks",
+        "my-tasks",
+        "task-detail",
+        "calendar",
+        "calendar-month",
+        "knowledge",
+        "knowledge-page",
+        "drive",
+        "drive-folder",
+        "drive-shared",
+        "doc",
+        "sheet",
+        "file",
+        "settings",
+        "appearance",
+        "profile",
+        "members",
+        "agents",
+        "apps"
       ],
       "modes": [
         "light",
@@ -20,10 +44,10 @@
         "violet"
       ],
       "as": [
-        "owner"
+        "member",
+        "guest"
       ],
-      "kind": "sweep",
-      "content": "hard"
+      "kind": "pictures"
     }
   ]
 }
