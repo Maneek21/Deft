@@ -302,25 +302,32 @@ test('a task held by its raw id is said by its key and title, or as "a task", an
   const all = (action: string, params: Record<string, unknown>, known: Record<string, string>, target?: AgentAction['target']) => {
     const before = structuredClone(params);
     const card = { id: 'a', action, params, target, proposer: 'defty' };
+    // Nothing is looked up yet: no id, and "a task".
+    assert.doesNotMatch(`${approvalRequest(card).headline} ${blocksText(approvalContent(card).blocks)}`, /986c32e8|33333333/, action);
     const shown = { headline: approvalRequest({ ...card, names: known }).headline.replace('Defty wants to ', ''), body: blocksText(approvalContent(card, { key: 'k', names: known }).blocks) };
-    assert.doesNotMatch(`${shown.headline} ${shown.body}`, /986c32e8|33333333/, action);
+    for (const id of [one, two]) if (known[`tasks:${id}`]) assert.ok(!`${shown.headline} ${shown.body}`.includes(id.slice(0, 8)), action);
     assert.deepEqual(params, before, 'what is sent stays as it was');
     return [shown.headline, shown.body];
   };
   const beacon = { kind: 'project', id: 'p', name: 'Beacon' } as const;
   for (const [action, params] of [['task_update', { task_id: one, patch: { comment: 'Ten.' } }], ['add_task_comment', { task_id: one, comment: 'Ten.' }], ['comment_on_task', { task_identifier: one, content: 'Ten.' }]] as const) {
     assert.deepEqual(all(action, params, names, beacon), ['comment on BCN-11, Press embargo list, in Beacon', 'Ten.'], action);
-    assert.deepEqual(all(action, params, {}, beacon), ['comment on a task in Beacon', 'Ten.'], `${action}: no name`);
+    assert.deepEqual(all(action, params, {}, beacon), ['comment on task 986c32e8… in Beacon', 'Ten.'], `${action}: no name`);
   }
   assert.deepEqual(all('set_due_date', { task_identifier: one, due_date: '' }, names)[0], 'clear when BCN-11, Press embargo list, is due');
   const ends = { source_task_identifier: one, target_task_identifier: two, type: 'blocks' };
   assert.equal(all('add_dependency', ends, names)[0], 'make BCN-3, Call the venue, wait for BCN-11, Press embargo list');
-  assert.equal(all('add_dependency', ends, {})[0], 'make another task wait for one task');
-  assert.equal(all('remove_dependency', ends, { [`tasks:${one}`]: names[`tasks:${one}`]! })[0], 'unlink BCN-11, Press embargo list, and another task');
+  assert.equal(all('add_dependency', ends, {})[0], 'make task 33333333… wait for task 986c32e8…');
+  assert.equal(approvalRequest({ action: 'add_dependency', params: ends, proposer: 'defty' }).headline, 'Defty wants to make another task wait for one task');
+  assert.equal(approvalRequest({ action: 'remove_dependency', params: ends, proposer: 'defty', names: {} }, undefined, true).headline, `Defty wants to unlink task ${one} and task ${two}`);
+  assert.equal(all('remove_dependency', ends, { [`tasks:${one}`]: names[`tasks:${one}`]! })[0], 'unlink BCN-11, Press embargo list, and task 33333333…');
   assert.match(all('link_decision_to_tasks', { decision_id: 'd', task_ids: [one, two, 'BCN-9'] }, names)[1]!, /Tasks: BCN-11, Press embargo list; BCN-3, Call the venue; BCN-9/);
-  assert.match(all('bulk_update_tasks', { task_identifiers: [one, two], updates: { status: 'done' } }, { [`tasks:${two}`]: 'BCN-3, Call the venue' })[1]!, /Tasks: a task; BCN-3, Call the venue/);
+  assert.match(all('bulk_update_tasks', { task_identifiers: [one, two], updates: { status: 'done' } }, { [`tasks:${two}`]: 'BCN-3, Call the venue' })[1]!, new RegExp(`Tasks: ${one}; BCN-3, Call the venue`));
+  const fifty = Array.from({ length: 50 }, (_, i) => `${String(i).padStart(8, '0')}-3333-4333-8333-333333333333`);
+  const inBox = namedIn(approvalContent({ id: 'a', action: 'bulk_update_tasks', params: { task_identifiers: fifty }, proposer: 'defty' }, { key: 'k', names: {} }).blocks);
+  assert.ok(fifty.every((id) => inBox.includes(id)), 'the box holds every id whole');
   assert.match(all('create_task', { title: 'Book it', parent_task_id: one }, names)[1]!, /Parent task: BCN-11, Press embargo list/);
-  assert.match(all('create_task', { title: 'Book it', parent_task_id: one }, {})[1]!, /Parent task: a task/);
+  assert.match(all('create_task', { title: 'Book it', parent_task_id: one }, {})[1]!, new RegExp(`Parent task: ${one}`));
   assert.match(all('update_task_status', { task_identifier: 'the embargo one', resolved_task_id: one, new_status: 'done' }, names)[1]!, /Changes the task: BCN-11, Press embargo list/);
   assert.match(all('create_plan', { title: 'P', steps: [{ description: 'S', tool: 'x', params: { task_identifier: one } }] }, names)[1]!, /Task: BCN-11, Press embargo list/);
   // Its receipt keeps the name, and an older one that looked nothing up does not show the id.

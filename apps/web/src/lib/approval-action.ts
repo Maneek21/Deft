@@ -23,6 +23,8 @@ export type ApprovalFacts = {
   content_redacted: boolean;
   /** Who asked for it, when this person may be told. */
   requested_by_name?: string | null;
+  /** Whether this person asked for it. Absent from a server that does not say. */
+  requested_by_viewer?: boolean;
   /** Null when the action posts, sends and creates nothing; absent from a server that does not say. */
   target?: ApprovalTarget | null;
 };

@@ -18,6 +18,9 @@ export function taskReviewTargets(params: RecordValue): TaskReviewTarget[] {
   return targets.slice(0, 32);
 }
 
+/** As many as the tasks of one bulk change. One that was not looked up is said by its id. */
+const LOOK_UPS = 50;
+
 /** Which of an action's fields hold a task by its raw id, each task once. */
 export type TaskIdField = { key: string; id: string };
 type MayHoldTasks = { action: string; params: RecordValue; connected_tool?: boolean; content_redacted?: boolean; content_withheld?: boolean };
@@ -101,7 +104,7 @@ export function loadTaskReviewLabels(options: {
   const finished = (async () => {
     const names: Record<string, string> = {};
     const targets = options.targets.filter((target, index, all) => UUID.test(target.id)
-      && all.findIndex(other => other.kind === target.kind && other.id === target.id) === index).slice(0, 32);
+      && all.findIndex(other => other.kind === target.kind && other.id === target.id) === index).slice(0, LOOK_UPS);
     await Promise.all(targets.map(async target => {
       try {
         if (!current()) return;

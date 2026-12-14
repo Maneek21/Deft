@@ -201,9 +201,9 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   const route = new Set(MESSAGE_ACTIONS.has(action.action) || (target && !unnamed) ? ROUTE_KEYS[action.action] : []);
   const hidden = (key: string) => HOST_KEYS.has(key) || route.has(key) || HOST_PREFIXES.some((prefix) => key.startsWith(prefix));
   const before = isRecord(action.before_state) ? action.before_state : {};
-  // A raw id tells nobody which task it is, so it is said by name, or as "a task", and stands under Details.
+  // A raw id tells nobody which task it is, so it is said by name. It stands here only when the look-up found none.
   const deftTasks = namesDeftTasks(action);
-  const taskName = (value: unknown) => isRawId(value) ? labels?.names[`tasks:${value.trim()}`] ?? 'a task' : valueText('', value);
+  const taskName = (value: unknown) => isRawId(value) ? labels?.names[`tasks:${value.trim()}`] ?? (labels ? value.trim() : 'a task') : valueText('', value);
   const taskNamed = (key: string, value: unknown): string | null => {
     if (!deftTasks || !isTaskField(key)) return null;
     // A title can hold a comma, so named tasks in a list are parted by more than one.
@@ -318,8 +318,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   // A status change acts on this id, not on the name beside it.
   const namedTask = params.task_identifier ?? params.task_id;
   if (filled(params.resolved_task_id) && params.resolved_task_id !== namedTask && !(filled(namedTask) && /^[A-Z][A-Z0-9]*-\d+$/i.test(namedTask))) {
-    facts.push({ kind: 'field', name: 'resolved_task_id', label: 'Changes the task',
-      value: isRawId(params.resolved_task_id) ? labels?.names[`tasks:${params.resolved_task_id.trim()}`] ?? 'with the ID under Details' : params.resolved_task_id });
+    facts.push({ kind: 'field', name: 'resolved_task_id', label: 'Changes the task', value: taskName(params.resolved_task_id) });
   }
   // The server keeps the document's title for the person who asked; anyone else is not told which one it is.
   if (action.action === 'note_to_wiki' && !filled(params.resolved_note_title)) part = 'You are not shown which document this is.';
@@ -335,12 +334,13 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
  * What a box that asks once more names: the thing being made, or every end of
  * it ("Task BCN-3, Other task BCN-9"). For a connected tool that box shows
  * every field whole instead, because Deft cannot tell which of them matter.
+ * Tasks are never cut short: each of them is changed.
  */
 export function namedIn(blocks: ReviewBlock[]): string {
   const short = (value: string) => { const line = value.replace(/\s+/g, ' ').trim(); return line.length > 120 ? `${line.slice(0, 119).trimEnd()}…` : line; };
   const lead = blocks.find((block) => block.kind === 'text' && block.lead);
   if (lead?.kind === 'text') return short(lead.text);
-  const fields = blocks.flatMap((block) => block.kind === 'field' ? [`${block.label} ${short(block.value)}`] : block.kind === 'text' && block.label ? [`${block.label} ${short(block.text)}`] : []);
+  const fields = blocks.flatMap((block) => block.kind === 'field' ? [`${block.label} ${isTaskField(block.name) ? block.value : short(block.value)}`] : block.kind === 'text' && block.label ? [`${block.label} ${short(block.text)}`] : []);
   return fields.length > NAMED_FIELDS ? `${fields.slice(0, NAMED_FIELDS).join(', ')} and ${fields.length - NAMED_FIELDS} more` : fields.join(', ');
 }
 const NAMED_FIELDS = 6;

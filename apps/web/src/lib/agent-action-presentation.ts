@@ -19,7 +19,10 @@ export type AgentActionForPresentation = {
   created_at?: string;
   /** Where it lands, as the server says. Absent from a server that does not say. */
   target?: ApprovalTarget | null;
-  /** What the card has looked up for this reader (lib/agent-task-review-labels.ts), by `kind:id`. Never from the proposal. */
+  /**
+   * What the card has looked up for this reader (lib/agent-task-review-labels.ts), by `kind:id`. Never from the
+   * proposal. Absent until the look-up has ended; a task that is not in it has no name this reader can be told.
+   */
   names?: Record<string, string>;
 };
 
@@ -655,11 +658,12 @@ const plural = (count: number, one: string) => `${count || 'some'} ${one}${count
 /**
  * What is asked, in one line that starts with who asks ("Defty wants to post
  * in #beacon-2-launch"), and the verb on the button that does it. A place
- * nobody can name is left out of the line; the card says so on its own.
+ * nobody can name is left out of the line; the card says so on its own. A task
+ * without a name goes by its id: its start on the card, `wholeIds` in the box.
  */
-export function approvalRequest(action: AgentActionForPresentation, directory?: MessageDirectory): { headline: string; verb: string } {
+export function approvalRequest(action: AgentActionForPresentation, directory?: MessageDirectory, wholeIds = false): { headline: string; verb: string } {
   const who = action.proposer === 'user' ? cleanText(action.requested_by_name) || 'A workspace member' : getAgentActionProposerName(action);
-  const [wants, verb] = requestWords(action, directory);
+  const [wants, verb] = requestWords(action, directory, wholeIds);
   return { headline: `${who} wants to ${wants}`, verb: retriesImport(action) ? 'Try again' : verb };
 }
 
@@ -694,13 +698,17 @@ function commentsOnly({ params }: AgentActionForPresentation): boolean {
     && !['status', 'new_status', 'title', 'description', 'priority', 'assignee_id', 'assignee_name', 'due_date'].some((key) => params[key] !== undefined);
 }
 
-function requestWords(action: AgentActionForPresentation, directory?: MessageDirectory): [string, string] {
+function requestWords(action: AgentActionForPresentation, directory?: MessageDirectory, wholeIds = false): [string, string] {
   const { params, target } = action;
   const name = action.action;
   const place = cleanText(target?.name);
   const into = (preposition: string, fallback = '') => place ? ` ${preposition} ${place}` : fallback ? ` ${preposition} ${fallback}` : '';
   // "BCN-11, Press embargo list," : the comma closes the title inside a sentence, and goes at the end of one (`ended`).
-  const called = (id: string) => { const known = isRawId(id) ? action.names?.[`tasks:${id}`] : ''; return known ? `${truncateApprovalText(known, 120)},` : ''; };
+  const called = (id: string) => {
+    if (!isRawId(id) || !action.names) return '';
+    const known = action.names[`tasks:${id}`];
+    return known ? `${truncateApprovalText(known, 120)},` : `task ${wholeIds ? id : `${id.slice(0, 8)}…`}`;
+  };
   const ended = (words: string, ...tasks: string[]) => tasks.some((one) => one.endsWith(',') && words.endsWith(one)) ? words.slice(0, -1) : words;
   const key = taskActedOn(params);
   const task = TASK_KEY.test(key) ? key : called(key) || 'a task';
@@ -799,6 +807,10 @@ function inThePast(words: string): string {
   const said = PAST[verb] ?? (verb.endsWith('e') ? `${verb}d` : /[^aeiou]y$/.test(verb) ? `${verb.slice(0, -1)}ied` : `${verb}ed`);
   return [said, ...rest].join(' ');
 }
+
+/** The level that asks for more care. */
+export const stricterLevel = (one: ApprovalReviewLevel, other: ApprovalReviewLevel): ApprovalReviewLevel =>
+  one === 'confirm' || other === 'confirm' ? 'confirm' : one === 'open' ? one : other;
 
 /** What was done, in one line that starts with who did it ("Defty posted in #beacon-2-launch"), without a full stop. */
 export function agentActionDone(action: AgentActionForPresentation & { result?: unknown }, directory?: MessageDirectory): string {
