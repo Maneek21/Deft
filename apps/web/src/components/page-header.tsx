@@ -9,7 +9,7 @@ type Props = {
   actions?: ReactNode;
   /** Below the title: SegmentedTabs for views, or a row of filters. */
   tabs?: ReactNode;
-  /** Hides the title and the note on a phone, for a page whose name is already in the bar above it. */
+  /** Hides the title and the note on a phone, for a page whose name is already in the bar above it. The actions stay. */
   compact?: boolean;
   /** @deprecated Older names of `note`, `actions` and `tabs`. */
   description?: string;
@@ -23,8 +23,9 @@ type Props = {
 export function PageHeader({ title, description, primary, secondary, compact, note = description, actions = primary, tabs = secondary }: Props) {
   return (
     <div className="flex flex-col gap-3 px-4 pb-3 pt-2">
-      <div className={`${compact ? 'hidden md:flex' : 'flex'} flex-wrap items-start justify-between gap-x-4 gap-y-2`}>
-        <div className="min-w-0 max-w-full flex-1 basis-60">
+      <div className={`${compact && !actions ? 'hidden md:flex' : 'flex'} flex-wrap items-start justify-between gap-x-4 gap-y-2`}>
+        {/* 128 px before the actions go below: a short title and its one button share a line on a phone. */}
+        <div className={`${compact ? 'hidden md:block ' : ''}min-w-0 max-w-full flex-1 basis-32`}>
           <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">{title}</h1>
           {note && <p className="mt-1 text-[13px] leading-[18px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">{note}</p>}
         </div>

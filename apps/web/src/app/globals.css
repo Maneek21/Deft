@@ -706,11 +706,11 @@ button.deft-soft-card:disabled { opacity: .5; cursor: not-allowed; }
 .deft-icon-button:active { background: var(--surface-container-highest); }
 .deft-icon-button:disabled, .deft-icon-button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 .deft-icon-button[aria-busy="true"] { cursor: progress; }
-.deft-icon-button[aria-busy="true"] > svg { display: none; }
-
-/* Busy: a small ring before the label, or in place of the icon. */
+/* Busy: a small ring before the label, or in place of the icon. Not for a toggle: its icon is its state, and shows the
+   new one at once. */
+.deft-icon-button[aria-busy="true"]:not([aria-pressed]) > svg { display: none; }
 .deft-btn[aria-busy="true"]::before,
-.deft-icon-button[aria-busy="true"]::before {
+.deft-icon-button[aria-busy="true"]:not([aria-pressed])::before {
   content: "";
   flex: none;
   width: 12px;
@@ -931,7 +931,7 @@ textarea.deft-input { padding-block: 7px; }
 
 @media (prefers-reduced-motion: reduce) {
   .deft-btn[aria-busy="true"]::before,
-  .deft-icon-button[aria-busy="true"]::before { animation: none; }
+  .deft-icon-button[aria-busy="true"]:not([aria-pressed])::before { animation: none; }
 }
 
 /* Forced colours take fills and shadows away, so what is chosen gets a line, inside its edge, and an underline that
