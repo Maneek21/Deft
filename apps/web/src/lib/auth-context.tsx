@@ -10,7 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
-import { adoptAppearanceFor } from './appearance-sync';
+import { adoptAppearanceFor, onSaveRefused } from './appearance-sync';
 import type { Appearance } from '@deft/shared';
 import { signupRequestBody } from './setup-link';
 import { readSignInResponse } from './sign-in-response';
@@ -249,7 +249,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const credentialPage = pathname === '/reset-password' || pathname === '/invite' || pathname?.startsWith('/invite/');
   const authGeneration = useRef(new AuthRequestGeneration());
   const sessionCacheEpoch = useRef(0);
-  const identityRequest = useRef<number | null>(null);
+  const identityRequest = useRef<string | null>(null);
 
   const { mutate: mutateCache } = useSWRConfig();
   /** True once a signed-in session's cache was dropped, until the next session is established (see fetchMe). */
@@ -271,16 +271,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const fetchMe = useCallback(async () => {
     const generation = authGeneration.current.capture();
-    if (identityRequest.current === generation) return;
-    identityRequest.current = generation;
+    // An invitation accepted over a signed-in browser changes the session without a new generation: an answer counts
+    // only for the session that asked, and the new one asks for itself.
+    const asked = storedSessionIdentity();
+    const request = `${generation}:${asked}`;
+    if (identityRequest.current === request) return;
+    identityRequest.current = request;
     let retryingQuietly = false;
+    let superseded = false;
+    const replaced = () => {
+      const now = storedSessionIdentity();
+      superseded = now !== null && now !== asked;
+      return superseded;
+    };
     try {
       // Each request times out on its own: a refresh that waits out a 429 must not use up /me's time.
       const res = await api.fetch('/api/auth/me', { requestTimeoutMs: 10_000 });
-      if (!authGeneration.current.isCurrent(generation)) return;
+      if (!authGeneration.current.isCurrent(generation) || replaced()) return;
       if (res.ok) {
         const data = await res.json();
-        if (!authGeneration.current.isCurrent(generation)) return;
+        if (!authGeneration.current.isCurrent(generation) || replaced()) return;
         const cacheScope = createSessionCacheScope({
           accessToken: localStorage.getItem('deft-access-token'),
           authenticatedUserId: data.user.id,
@@ -318,7 +328,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setConnectionInterrupted(true);
       }
     } catch (error) {
-      if (!authGeneration.current.isCurrent(generation)) return;
+      if (!authGeneration.current.isCurrent(generation) || replaced()) return;
       const failure = identityCheckFailure(error);
       if (failure.kind === 'retry-quietly') {
         // Keep what is on screen (or the loading screen on a first load, so
@@ -335,13 +345,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Hide workspace content while retrying, retaining credentials and drafts.
       setConnectionInterrupted(true);
     } finally {
-      if (identityRequest.current === generation) identityRequest.current = null;
-      if (authGeneration.current.isCurrent(generation) && !retryingQuietly) setLoading(false);
+      if (identityRequest.current === request) identityRequest.current = null;
+      if (authGeneration.current.isCurrent(generation) && !retryingQuietly && !superseded) setLoading(false);
     }
   }, [clearSessionCacheScope, mutateCache]);
 
   useEffect(() => {
-    const token = localStorage.getItem('deft-access-token') ?? localStorage.getItem('deft-refresh-token');
+    let token: string | null = null;
+    try {
+      token = localStorage.getItem('deft-access-token') ?? localStorage.getItem('deft-refresh-token');
+    } catch {
+      // Storage is refused: nobody is signed in here.
+    }
     if (token) {
       fetchMe();
     } else {
@@ -351,6 +366,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [clearSessionCacheScope, fetchMe]);
 
   useEffect(() => subscribeRefreshWaiting(setRefreshWaiting), []);
+  useEffect(() => onSaveRefused(() => { void fetchMe(); }), [fetchMe]);
 
   useEffect(() => {
     if (quietRetryMs === null) return;
@@ -555,6 +571,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const replaceUser = useCallback((nextUser: User) => {
+    // A profile saved under a sign-in that has since gone is not the person now here.
+    const signedInAs = storedSessionIdentity()?.split(':')[0];
+    if (signedInAs && signedInAs !== nextUser.id) return;
     setUser(nextUser);
     adoptAppearanceFor(nextUser.id, nextUser.appearance);
     const storedTz = nextUser.timezone;

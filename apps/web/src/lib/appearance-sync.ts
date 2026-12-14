@@ -1,44 +1,42 @@
 'use client';
 
-// Keeps the browser's look and the account's in step. A choice shows at once and saves by itself. The account's
-// choice wins when it has one. A save that failed is kept and tried again, but never over a newer choice made
-// somewhere else, and nothing is ever sent for, or shown to, the next person on this browser.
+// Keeps the browser's look and the account's in step. A choice shows at once and saves by itself. The last choice
+// wins; one that could not be saved is sent again only while the account has not changed since it was made; and
+// nothing is sent for, or shown to, the next person on this browser.
 
 import { useSyncExternalStore } from 'react';
 import { isHighlight, isThemeMode, type Appearance } from '@deft/shared';
 import { api, isSameWebSession } from './api';
-import { onSessionEnd, UNSAVED_KEYS } from './session-local-data';
+import {
+  dropWaiting, LOOK_KEY, onSessionEnd, readKept, readWaiting, sessionHeldBy, UNSAVED_KEY, writeKept, type KeptLook,
+  type Waiting,
+} from './session-local-data';
 import { followStoredHighlight, setHighlight, setMode } from './theme-store';
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'unsaved' | 'paused';
 
-type Field = keyof typeof UNSAVED_KEYS;
-const FIELDS: Field[] = ['mode', 'accent'];
-const KNOWN: Record<Field, (value: unknown) => boolean> = { mode: isThemeMode, accent: isHighlight };
 const SAVE_TIMEOUT_MS = 15_000;
+const NOTHING: Appearance = { mode: null, accent: null, rev: 0 };
 
-/** A choice the account does not have yet. `rev` and `replaced` are what the account had when it was made. */
-type Unsaved = { id: string; userId: string; value: string; replaced: string | null; rev: number; at: number };
-type Waiting = { field: Field; entry: Unsaved };
-
-/** Who is signed in, and the sign-in it belongs to. Nothing is sent once that has changed. */
+// Who is signed in, and the sign-in it belongs to. `account` is the newest the server has said. `fresh`: the waiting
+// choice was made on this page and has not been sent. `stopped`: the server will not take it, only "Try now" asks again.
 type Session = {
-  userId: string;
-  anchor: string;
-  /** Null until the server has said. */
-  account: Appearance | null;
-  busy: boolean;
-  /** Choices made on this page and not yet sent: these win over whatever the account has. */
-  fresh: Set<string>;
+  userId: string; anchor: string; account: Appearance | null; waiting: Waiting | null;
+  fresh: boolean; stopped: boolean; busy: boolean;
 };
 
 let session: Session | null = null;
 let status: SaveStatus = 'idle';
+let onRefused: (() => void) | null = null;
 const listeners = new Set<() => void>();
+
+function changed() {
+  for (const listener of listeners) listener();
+}
 
 function setStatus(next: SaveStatus) {
   status = next;
-  for (const listener of listeners) listener();
+  changed();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -56,114 +54,119 @@ function currentToken(): string | null {
 
 const isCurrent = (s: Session) => session === s && isSameWebSession(s.anchor, currentToken());
 
-function unsavedFor(userId: string, field: Field): Unsaved | null {
-  try {
-    const entry = JSON.parse(localStorage.getItem(UNSAVED_KEYS[field]) ?? 'null') as Unsaved | null;
-    return entry && entry.userId === userId && KNOWN[field](entry.value) ? entry : null;
-  } catch {
-    return null;
-  }
+function keep(s: Session, waiting: Waiting) {
+  s.waiting = waiting;
+  writeKept(UNSAVED_KEY, waiting);
 }
 
-function keepUnsaved(field: Field, entry: Unsaved | null) {
-  try {
-    if (entry) localStorage.setItem(UNSAVED_KEYS[field], JSON.stringify(entry));
-    else localStorage.removeItem(UNSAVED_KEYS[field]);
-  } catch {
-    // Storage is refused: the choice holds for this page only.
-  }
+/** The waiting choice while it still counts: made just now, or on the account as it still is. */
+const live = (s: Session): Waiting | null =>
+  s.waiting && (s.fresh || !s.account || s.account.rev === s.waiting.rev) ? s.waiting : null;
+
+/** Takes what the server says, unless it is older than what this page already knows. */
+function learn(s: Session, account: Appearance): boolean {
+  if (s.account && account.rev < s.account.rev) return false;
+  s.account = account;
+  writeKept(LOOK_KEY, { userId: s.userId, ...account });
+  return true;
 }
 
-const waitingFor = (userId: string): Waiting[] => FIELDS.flatMap((field) => {
-  const entry = unsavedFor(userId, field);
-  return entry ? [{ field, entry }] : [];
-});
-
-/** Forgets older choices the account already has, or has since replaced with another. */
-function dropOutdated(s: Session) {
-  if (!s.account) return;
-  for (const { field, entry } of waitingFor(s.userId)) {
-    if (s.fresh.has(entry.id)) continue;
-    const now = s.account[field];
-    if (now === entry.value || (s.account.rev > entry.rev && now !== entry.replaced)) keepUnsaved(field, null);
-  }
-}
-
-/** Puts on screen what the account has, and over it what it does not have yet. */
+/** Puts on screen what the account has, and over it the choice it does not have yet. */
 function show(s: Session) {
-  const mode = unsavedFor(s.userId, 'mode')?.value ?? s.account?.mode;
+  const waiting = live(s);
+  const mode = waiting?.mode ?? s.account?.mode;
   if (isThemeMode(mode)) setMode(mode);
-  const accent = unsavedFor(s.userId, 'accent')?.value ?? s.account?.accent;
+  const accent = waiting?.accent ?? s.account?.accent;
   if (isHighlight(accent)) setHighlight(accent);
   else followStoredHighlight();
 }
 
-async function patch(body: Record<string, unknown>): Promise<{ status: number; answer: any }> {
+async function patch(body: Record<string, unknown>): Promise<{ code: number; answer: any }> {
   try {
     const response = await api.patch('/api/auth/me/appearance', body, { signal: AbortSignal.timeout(SAVE_TIMEOUT_MS) });
-    return { status: response.status, answer: await response.json().catch(() => null) };
+    return { code: response.status, answer: await response.json().catch(() => null) };
   } catch {
-    return { status: 0, answer: null };
+    return { code: 0, answer: null };
   }
 }
 
-/** Sends what is waiting, one request at a time. */
+/** Sends the waiting choice, one request at a time. */
 async function send(s: Session): Promise<void> {
-  if (s.busy) return;
+  if (s.busy || s.stopped) return;
   s.busy = true;
-  let failure: SaveStatus | null = null;
   let resent = false;
   try {
-    while (isCurrent(s)) {
-      const waiting = waitingFor(s.userId);
-      // New choices go as they are: the last one wins. An older one that failed says what it was made against.
-      let batch = waiting.filter(({ entry }) => s.fresh.has(entry.id));
-      const retrying = batch.length === 0;
-      if (retrying) batch = failure ? [] : waiting;
-      if (batch.length === 0) break;
-      for (const { entry } of batch) s.fresh.delete(entry.id);
+    do {
+      const sent = s.waiting;
+      if (!sent || !isCurrent(s)) break;
+      // An older choice goes only while the account is as it was then. Anything else: it is dropped.
+      if (!live(s)) {
+        s.waiting = null;
+        dropWaiting(sent);
+        setStatus('idle');
+        show(s);
+        break;
+      }
+      const now = s.fresh;
+      s.fresh = false;
       setStatus('saving');
-
-      const body: Record<string, unknown> = Object.fromEntries(batch.map(({ field, entry }) => [field, entry.value]));
-      if (retrying) body.if_rev = Math.min(...batch.map(({ entry }) => entry.rev));
-      const { status: code, answer } = await patch(body);
+      const { userId: _owner, rev, ...choice } = sent;
+      const { code, answer } = await patch({ ...choice, if_rev: now ? s.account?.rev ?? 0 : rev });
       // A late answer is for a session that has gone.
       if (!isCurrent(s)) return;
 
-      if (code === 200 && answer) {
-        const saved = answer as Appearance;
-        s.account = saved;
-        for (const { field, entry } of batch) {
-          const now = unsavedFor(s.userId, field);
-          if (now?.id === entry.id) keepUnsaved(field, null);
-          // A later choice of the same thing was made while this one was on its way.
-          else if (now) keepUnsaved(field, { ...now, replaced: saved[field], rev: saved.rev });
+      const taken = code === 200 && answer;
+      if (taken || (code === 409 && answer?.appearance)) {
+        const newer = learn(s, taken ? answer : answer.appearance);
+        // A choice made while this one was on its way was made on top of it.
+        if (s.waiting !== sent) {
+          if (s.waiting && s.fresh) keep(s, { ...s.waiting, rev: s.account!.rev });
+          if (taken) setStatus('saved');
+        } else if (taken || !now) {
+          s.waiting = null;
+          dropWaiting(sent);
+          setStatus(taken ? 'saved' : 'idle');
+        } else {
+          // The newest choice: once more, against the new count.
+          keep(s, { ...sent, rev: s.account!.rev });
+          if (resent) setStatus('unsaved');
+          else resent = s.fresh = true;
         }
-        show(s);
-        continue;
+        if (newer) show(s);
+      } else {
+        if (s.waiting === sent && (code === 400 || code === 403 || code === 404)) {
+          s.stopped = true;
+          dropWaiting(sent);
+        }
+        setStatus(answer?.code === 'PAUSED' ? 'paused' : 'unsaved');
+        // No longer a member, perhaps: the identity check says, and ends the session if so.
+        if (code === 403) onRefused?.();
       }
-      if (code === 409 && answer?.appearance) {
-        s.account = answer.appearance as Appearance;
-        dropOutdated(s);
-        // What the account has not touched since is sent once more, against its new count.
-        for (const { field } of batch) {
-          const now = unsavedFor(s.userId, field);
-          if (now) keepUnsaved(field, { ...now, rev: s.account.rev });
-        }
-        show(s);
-        if (!resent) {
-          resent = true;
-          continue;
-        }
-      }
-      failure = answer?.code === 'PAUSED' ? 'paused' : 'unsaved';
-    }
+    } while (s.fresh);
   } finally {
     s.busy = false;
   }
-  if (!isCurrent(s)) return;
-  if (waitingFor(s.userId).length > 0) setStatus(failure ?? 'unsaved');
-  else if (status !== 'idle') setStatus('saved');
+}
+
+/** Another tab of the same person saved, chose or dropped something: this one takes it over. */
+function onStorage(event: StorageEvent) {
+  const s = session;
+  if (!s) return;
+  if (event.key === LOOK_KEY) {
+    const look = readKept<KeptLook>(LOOK_KEY);
+    if (look?.userId !== s.userId || look.rev < (s.account?.rev ?? 0)) return;
+    s.account = { mode: look.mode, accent: look.accent, rev: look.rev };
+    changed();
+  } else if (event.key === UNSAVED_KEY) {
+    s.waiting = readWaiting(s.userId);
+    s.fresh = false;
+    s.stopped = false;
+    if (!s.waiting && (status === 'unsaved' || status === 'paused')) setStatus('idle');
+  }
+}
+
+function backOnline() {
+  if (session) void send(session);
 }
 
 /**
@@ -173,18 +176,25 @@ async function send(s: Session): Promise<void> {
 export function adoptAppearanceFor(userId: string, account: Appearance | null | undefined): void {
   const anchor = currentToken();
   if (!anchor) return;
+  sessionHeldBy(userId);
   if (!session || session.userId !== userId || !isSameWebSession(session.anchor, anchor)) {
-    session = { userId, anchor, account: null, busy: false, fresh: new Set() };
+    // A colour that is someone else's goes, whatever this account says. One nobody owns is this browser's own.
+    const look = readKept<KeptLook>(LOOK_KEY);
+    if (look && look.userId !== userId) {
+      setHighlight(null);
+      writeKept(LOOK_KEY, null);
+    }
+    // What another tab has already heard counts as known: an older answer does not undo it.
+    const known = look?.userId === userId ? { mode: look.mode, accent: look.accent, rev: look.rev } : null;
+    session = { userId, anchor, account: known, waiting: readWaiting(userId), fresh: false, stopped: false, busy: false };
+    if (!session.waiting) writeKept(UNSAVED_KEY, null);
     setStatus('idle');
-    // The same function each time, so it is only ever added once.
-    window.addEventListener('online', retryAppearance);
+    // The same functions each time, so each is only ever added once.
+    window.addEventListener('online', backOnline);
+    window.addEventListener('storage', onStorage);
   }
-  // An answer that left the server before a later save says nothing new.
-  if (account && account.rev >= (session.account?.rev ?? 0)) {
-    session.account = account;
-    dropOutdated(session);
-    show(session);
-  }
+  if (account && learn(session, account)) show(session);
+  changed();
   void send(session);
 }
 
@@ -194,30 +204,32 @@ export function saveAppearance(change: Partial<Appearance>): void {
   if (change.mode) setMode(change.mode);
   if (change.accent) setHighlight(change.accent);
   if (!s) return;
-  for (const field of FIELDS) {
-    const value = change[field];
-    if (!value) continue;
-    const at = Date.now();
-    const id = `${at}-${Math.random().toString(36).slice(2)}`;
-    s.fresh.add(id);
-    keepUnsaved(field, { id, userId: s.userId, value, replaced: s.account?.[field] ?? null, rev: s.account?.rev ?? 0, at });
-  }
+  // Whatever colour is stored from now on is this person's.
+  if (!s.account) writeKept(LOOK_KEY, { userId: s.userId, ...NOTHING });
+  const { mode, accent } = change;
+  keep(s, { ...live(s), userId: s.userId, rev: s.account?.rev ?? 0, ...(mode && { mode }), ...(accent && { accent }) });
+  s.fresh = true;
+  s.stopped = false;
   void send(s);
 }
 
 /** Tries again what could not be saved. */
 export function retryAppearance(): void {
-  if (session) void send(session);
+  if (!session) return;
+  session.stopped = false;
+  void send(session);
 }
 
-export function appearanceStatus(): SaveStatus {
-  return status;
+/** Hear when the server refuses a save for this person (403). Returns what stops it. */
+export function onSaveRefused(listener: () => void): () => void {
+  onRefused = listener;
+  return () => { if (onRefused === listener) onRefused = null; };
 }
 
-const serverStatus = (): SaveStatus => 'idle';
+export const appearanceStatus = (): SaveStatus => status;
 
 export function useSaveAppearance() {
-  const current = useSyncExternalStore(subscribe, appearanceStatus, serverStatus);
+  const current = useSyncExternalStore(subscribe, appearanceStatus, (): SaveStatus => 'idle');
   return { save: saveAppearance, status: current, retry: retryAppearance };
 }
 
@@ -229,5 +241,6 @@ onSessionEnd(forget);
 
 /** A test's stand-in for loading the page again: what was in memory goes, what is in storage stays. */
 export function resetAppearanceSyncForTest(): void {
+  sessionHeldBy(undefined);
   forget();
 }

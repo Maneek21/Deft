@@ -17,11 +17,26 @@ export type Page = {
   deviceDark(dark: boolean): void;
   /** Storage refuses every read and write from now on. */
   blockStorage(): void;
+  /** Storage is full: it can be read and emptied, and nothing more can be written. */
+  fillStorage(): void;
+  /** Makes this page's `window`, `document` and storage the current ones again (for tests with two tabs). */
+  use(): void;
+  /** Gives this page the `storage` events for what other tabs have written since it last looked. */
+  deliver(): void;
   close(): void;
 };
 
+type Written = { key: string; oldValue: string | null; newValue: string | null };
+
+/** The browser's storage as two tabs share it: a write by one is an event, later, for the other. */
+export function sharedStorage() {
+  return { tabs: [] as Written[][], real: null as any };
+}
+
 /** Sets this process's `window`, `document`, `localStorage` and `matchMedia` to a new page's. */
-export function openPage({ dark = false, path = '/chat' }: { dark?: boolean; path?: string } = {}): Page {
+export function openPage({ dark = false, path = '/chat', shared }: {
+  dark?: boolean; path?: string; shared?: ReturnType<typeof sharedStorage>;
+} = {}): Page {
   const window = new Window({ url: `https://deft.test${path}` });
   let prefersDark = dark;
   const deviceListeners = new Set<() => void>();
@@ -30,25 +45,45 @@ export function openPage({ dark = false, path = '/chat' }: { dark?: boolean; pat
     addEventListener: (_type: string, listener: () => void) => { deviceListeners.add(listener); },
     removeEventListener: (_type: string, listener: () => void) => { deviceListeners.delete(listener); },
   });
-  const real = window.localStorage;
+  const real = shared ? (shared.real ??= window.localStorage) : window.localStorage;
+  const unseen: Written[] = [];
+  shared?.tabs.push(unseen);
+  const write = (key: string, change: () => void) => {
+    const oldValue = real.getItem(key);
+    change();
+    const newValue = real.getItem(key);
+    if (newValue === oldValue) return;
+    for (const tab of shared?.tabs ?? []) if (tab !== unseen) tab.push({ key, oldValue, newValue });
+  };
+  let full = false;
   let blocked = false;
   const refuse = () => { throw new window.DOMException('The operation is insecure.', 'SecurityError'); };
   const storage = {
     getItem: (key: string) => (blocked ? refuse() : real.getItem(key)),
-    setItem: (key: string, value: string) => (blocked ? refuse() : real.setItem(key, value)),
-    removeItem: (key: string) => (blocked ? refuse() : real.removeItem(key)),
+    setItem: (key: string, value: string) => (blocked || full ? refuse() : write(key, () => real.setItem(key, value))),
+    removeItem: (key: string) => (blocked ? refuse() : write(key, () => real.removeItem(key))),
   };
 
   const globals: Record<string, unknown> = {
-    window, document: window.document, localStorage: storage, sessionStorage: window.sessionStorage, matchMedia,
+    window, self: window, document: window.document, localStorage: storage, sessionStorage: window.sessionStorage, matchMedia,
     HTMLElement: window.HTMLElement, getComputedStyle: window.getComputedStyle.bind(window),
     MutationObserver: window.MutationObserver, Event: window.Event,
     IS_REACT_ACT_ENVIRONMENT: true,
   };
   const previous = new Map(Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
-  for (const [key, value] of Object.entries(globals)) {
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
+  const use = () => {
+    for (const [key, value] of Object.entries(globals)) {
+      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    }
+  };
+  use();
+  const storageEvent = ({ key, oldValue, newValue }: Written) => {
+    const event = new window.Event('storage');
+    Object.defineProperties(event, {
+      key: { value: key }, oldValue: { value: oldValue }, newValue: { value: newValue }, storageArea: { value: storage },
+    });
+    window.dispatchEvent(event);
+  };
 
   const html = window.document.documentElement as HTMLElement;
   return {
@@ -61,17 +96,18 @@ export function openPage({ dark = false, path = '/chat' }: { dark?: boolean; pat
       const oldValue = real.getItem(key);
       if (value === null) real.removeItem(key);
       else real.setItem(key, value);
-      const event = new window.Event('storage');
-      Object.defineProperties(event, {
-        key: { value: key }, oldValue: { value: oldValue }, newValue: { value }, storageArea: { value: storage },
-      });
-      window.dispatchEvent(event);
+      storageEvent({ key, oldValue, newValue: value });
+    },
+    use,
+    deliver() {
+      for (const written of unseen.splice(0)) storageEvent(written);
     },
     deviceDark(value) {
       prefersDark = value;
       for (const listener of [...deviceListeners]) listener();
     },
     blockStorage() { blocked = true; },
+    fillStorage() { full = true; },
     close() {
       window.close();
       for (const [key, descriptor] of previous) {
