@@ -1,6 +1,7 @@
 // Two tabs of one browser: each its own page and its own copy of the app, sharing storage. What one writes reaches
 // the other as a `storage` event; the tests only say when each tab gets its turn.
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { act, createElement } from 'react';
@@ -10,17 +11,18 @@ import { openPage, sharedStorage, type Page } from './appearance-dom';
 import { lookServer, router, settled, token } from './appearance-server';
 
 const APP = path.join(__dirname, '..');
+const load = createRequire(__filename);
 
 /** A fresh copy of the app's own modules, so that two tabs share nothing in memory. */
 function loadApp() {
-  for (const file of Object.keys(require.cache)) {
+  for (const file of Object.keys(load.cache)) {
     const inside = path.relative(APP, file);
-    if (!inside.startsWith('..') && !path.isAbsolute(inside) && !inside.startsWith('ui-tests')) delete require.cache[file];
+    if (!inside.startsWith('..') && !path.isAbsolute(inside) && !inside.startsWith('ui-tests')) delete load.cache[file];
   }
   return {
-    theme: require('../components/theme-provider') as typeof import('@/components/theme-provider'),
-    auth: require('../lib/auth-context') as typeof import('@/lib/auth-context'),
-    sync: require('../lib/appearance-sync') as typeof import('@/lib/appearance-sync'),
+    theme: load('../components/theme-provider') as typeof import('@/components/theme-provider'),
+    auth: load('../lib/auth-context') as typeof import('@/lib/auth-context'),
+    sync: load('../lib/appearance-sync') as typeof import('@/lib/appearance-sync'),
   };
 }
 
@@ -32,7 +34,7 @@ function browser(t: TestContext) {
   const opened: { page: Page; unmount(): Promise<void> }[] = [];
   t.after(async () => {
     for (const tab of opened.reverse()) {
-      tab.page.use();
+      tab.page.activate();
       await tab.unmount();
       tab.page.close();
     }
@@ -48,7 +50,7 @@ function browser(t: TestContext) {
     const root = createRoot(page.window.document.body.appendChild(page.window.document.createElement('div')));
     /** This tab gets its turn: the events it has not seen, then `fn`, then whatever that sets off. */
     const run = async (fn: () => unknown = () => {}) => {
-      page.use();
+      page.activate();
       await act(async () => {
         page.deliver();
         await fn();
