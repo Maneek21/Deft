@@ -33,10 +33,10 @@ export function decorateSpaceChatHtml(text: string, broadcasts = true, doc = typ
   // Process mentions within HTML: replace <@id|name> with styled spans
   const processed = text.replace(
     /&lt;@([^|]+)\|([^&]+)&gt;/g,
-    '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>'
+    '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--accent)">@$2</span>'
   ).replace(
     /<@([^|]+)\|([^>]+)>/g,
-    '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>'
+    '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--accent)">@$2</span>'
   );
   const tokens = broadcasts ? /#([A-Z]{2,6}-\d+)|@(here|all|channel)\b/g : /#([A-Z]{2,6}-\d+)/g;
   if (processed.search(tokens) === -1) return processed;
@@ -60,7 +60,7 @@ export function decorateSpaceChatHtml(text: string, broadcasts = true, doc = typ
         chip.className = 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium';
         chip.setAttribute('style', 'background:var(--accent-subtle);color:var(--accent);text-decoration:none');
       } else {
-        chip.setAttribute('style', 'background:rgba(234,179,8,0.2);color:var(--accent);font-weight:600;padding:1px 4px;border-radius:3px');
+        chip.setAttribute('style', 'background:var(--accent-subtle);color:var(--accent);font-weight:600;padding:1px 4px;border-radius:3px');
       }
       chip.textContent = task ?? match[0];
       parts.appendChild(chip);
