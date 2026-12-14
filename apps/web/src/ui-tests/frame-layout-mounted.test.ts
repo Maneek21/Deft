@@ -1,86 +1,32 @@
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
 import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { bellItems, frameScript, ORIGIN, PEOPLE, SERVER, SPACES } from '../../test/mounted/frame-harness';
 
 // The frame (170) in a browser. The real app layout is mounted with the network, socket and sign-in replaced
 // (test/mounted): where the page's panel sits, and that search, the bell and the Do Not Disturb sign are there once on
-// every kind of page, with the menu open and folded, by mouse and by keyboard.
+// every page, with the menu open and folded, by mouse and by keyboard. What the frame does with a status, a failed save and
+// its windows is in frame-behaviour.test.ts, which needs no browser.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
-const { build } = require('esbuild');
-
-const ORIGIN = 'http://127.0.0.1';
-const STUBS: Record<string, string> = {
-  'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, onClick, ...rest }) { return createElement('a', { href, onClick: (e) => { onClick?.(e); e.preventDefault(); }, ...rest }, children); }",
-  'next/image': "import { createElement } from 'react'; export default function Image({ src, alt, priority, fill, ...rest }) { return createElement('img', { src: typeof src === 'string' ? src : '', alt, ...rest }); }",
-  'simple-peer': 'export default class Peer {}',
-};
-const ENTRY = `import { createElement } from 'react';
-import { createRoot } from 'react-dom/client';
-import { SWRConfig } from 'swr';
-import { setActiveSessionCacheScope } from '@/lib/session-cache';
-import { useSetPageContext } from '@/components/app-header-context';
-import AppLayout from ${JSON.stringify(path.join(web, 'src/app/(app)/layout.tsx'))};
-setActiveSessionCacheScope('mounted-session');
-localStorage.setItem('deft-access-token', 'mounted-test-token');
-function Page() {
-  useSetPageContext(window.__deftTestContext ? createElement('span', null, window.__deftTestContext) : null, []);
-  return createElement('div', { id: 'page', style: { height: '100%' } }, 'The page');
-}
-createRoot(document.getElementById('root')).render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, createElement(Page))));`;
-
-const PEOPLE = [{ id: 'u-priya', name: 'Priya Shah', kind: 'human', avatar_url: null }, ...Array.from({ length: 14 }, (_, i) => ({ id: `u-${i}`, name: `Person ${String(i).padStart(2, '0')}`, kind: 'human', avatar_url: null }))];
-const SPACES = [
-  { id: 'space-a', name: 'general', type: 'public' },
-  { id: 'space-b', name: 'design', type: 'private' },
-  ...PEOPLE.slice(1).map((person) => ({ id: `dm-${person.id}`, name: person.name, type: 'dm', member_ids: ['u-priya', person.id] })),
-].map((space) => ({ description: null, topic: null, is_default: false, is_archived: false, ...space }));
-const SERVER = `(() => { const data = window.__deftTestData; return (method, bare) => {
-  if (method !== 'GET') return { body: {} };
-  if (bare === '/api/spaces') return { body: data.spaces };
-  if (bare === '/api/members') return { body: data.people };
-  if (bare === '/api/attention') return { body: { session_scope: 'mounted-session', items: [], counts: { needs_you: { count: 3, unseen: 3 }, updates: { count: 0, unseen: 0 } }, next_cursor: null } };
-  if (bare === '/api/drives') return { body: { drives: [] } };
-  if (bare === '/api/auth/onboarding') return { body: { completed: true } };
-  if (bare === '/api/notifications') return { body: { notifications: [], unread_count: 0 } };
-  if (bare === '/api/inbox') return { body: { items: [], unread_count: 0 } };
-  if (bare === '/api/work-intents') return { body: { intents: [] } };
-  if (bare.startsWith('/api/')) return { body: [] };
-  return undefined; }; })()`;
 
 let css = '';
 let js = '';
 let browser: any;
 before(async () => {
   css = await appStyles(['src/app/(app)/layout.tsx', 'src/components']);
-  const result = await build({
-    stdin: { contents: ENTRY, resolveDir: web, loader: 'tsx' },
-    bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
-    banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
-    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
-    alias: {
-      'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'),
-      '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'),
-      '@/lib/socket': path.join(web, 'test/mounted/deft-socket.ts'),
-      '@/lib/auth-context': path.join(web, 'test/mounted/deft-auth.tsx'),
-      '@': path.join(web, 'src'),
-    },
-    plugins: [{ name: 'next-stubs', setup(b: any) {
-      b.onResolve({ filter: /^(next\/(link|image)|simple-peer)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
-      b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: STUBS[args.path], loader: 'js', resolveDir: web }));
-    } }],
-  });
-  js = result.outputFiles[0].text;
+  js = await frameScript();
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(async () => { await browser?.close(); });
 
-type Options = { at?: string; width?: number; height?: number; folded?: boolean; dnd?: boolean; context?: string; theme?: 'light' | 'dark'; touch?: boolean; scale?: number; from?: any };
-async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, folded = false, dnd = false, context = '', theme = 'light', touch = false, scale = 1, from = browser }: Options = {}) {
+type Options = { at?: string; width?: number; height?: number; folded?: boolean; dnd?: boolean; context?: string; theme?: 'light' | 'dark'; touch?: boolean; scale?: number; from?: any; data?: Record<string, unknown> };
+async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, folded = false, dnd = false, context = '', theme = 'light', touch = false, scale = 1, from = browser, data = {} }: Options = {}) {
   const session = await from.newContext({ viewport: { width, height }, hasTouch: touch, deviceScaleFactor: scale });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -90,23 +36,30 @@ async function open(t: any, { at = '/chat?space=space-a', width = 1280, height =
   await page.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
     ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) }) : route.abort());
   await page.goto(`${ORIGIN}${at}`);
+  await start(page, { spaces: SPACES, people: PEOPLE, context, dnd, folded, ...data });
+  return { page, errors };
+}
+async function start(page: any, data: Record<string, unknown>) {
   await page.evaluate((data: any) => {
     const w = window as any;
     w.__deftTestData = data;
     w.__deftTestContext = data.context;
-    w.__deftTestUser = data.dnd ? { status_text: 'Do Not Disturb' } : {};
+    w.__deftTestUser = { timezone: 'Europe/Paris', ...(data.dnd ? { status_text: 'Do Not Disturb' } : {}), ...data.user };
     localStorage.setItem('deft-sidebar-collapsed', String(data.folded));
-  }, { spaces: SPACES, people: PEOPLE, context, dnd, folded });
+  }, data);
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
   await page.addScriptTag({ content: js });
   await page.locator('#page').waitFor();
-  return { page, errors };
 }
 const box = async (locator: any) => { const b = await locator.boundingBox(); assert.ok(b, 'it is on screen'); return b as { x: number; y: number; width: number; height: number }; };
 const near = (actual: number, wanted: number, what: string) => assert.ok(Math.abs(actual - wanted) <= 1, `${what}: ${actual}, wanted ${wanted}`);
 const searchOf = (page: any, name: string | RegExp = /^Search (messages|tasks|workspace)$/) => page.getByRole('button', { name });
 const bellOf = (page: any) => page.getByRole('button', { name: /^Notifications/ });
-const signOf = (page: any) => page.getByRole('img', { name: 'Do Not Disturb is on' });
+// Beside the words in the open menu the moon is decoration; where it stands alone it has a name.
+const signOf = (page: any) => page.locator('[data-dnd-sign]:visible');
+const listOf = (page: any) => page.getByRole('dialog', { name: 'Needs your attention' });
+const apart = (a: { x: number; y: number; width: number; height: number }, b: typeof a) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+const inside = (inner: { x: number; y: number; width: number; height: number }, outer: typeof inner) => inner.x >= outer.x - 0.5 && inner.y >= outer.y - 0.5 && inner.x + inner.width <= outer.x + outer.width + 0.5 && inner.y + inner.height <= outer.y + outer.height + 0.5;
 
 for (const width of [1440, 1280, 1023, 390, 360]) test(`${width} px: the panel ${width >= 1024 ? 'is inset 10 px with an 18 px corner' : 'fills the screen'}`, async (t) => {
   const { page, errors } = await open(t, { width });
@@ -160,7 +113,7 @@ test('on paper the panel has no inset, corner or shadow', async (t) => {
 });
 
 const PAGES: Array<[string, string]> = [['/chat?space=space-a', 'Search messages'], ['/tasks', 'Search tasks'], ['/inbox', 'Search workspace'], ['/settings/profile', 'Search workspace'], ['/drive', 'Search workspace']];
-for (const width of [1440, 1023]) for (const folded of [false, true]) test(`${width} px, menu ${folded ? 'folded' : 'open'}: search, the bell and Do Not Disturb are in the menu once on every page`, async (t) => {
+for (const width of [1440, 1023]) for (const folded of [false, true]) test(`${width} px, menu ${folded ? 'folded' : 'open'}: search opens by mouse, by Enter and by its shortcut on each kind of page`, async (t) => {
   for (const [at, name] of PAGES) {
     const { page, errors } = await open(t, { at, width, folded, dnd: true });
     const menu = page.locator('aside');
@@ -192,6 +145,139 @@ for (const width of [1440, 1023]) for (const folded of [false, true]) test(`${wi
     assert.deepEqual(errors, [], at);
     await page.close();
   }
+});
+
+/** Every page this layout frames, from the files themselves; what stands in [brackets] is filled in. */
+const ROUTES = (readdirSync(path.join(web, 'src/app/(app)'), { recursive: true }) as string[])
+  .map((file) => file.replaceAll(path.sep, '/')).filter((file) => /(?:^|\/)page\.tsx$/.test(file))
+  .map((file) => `/${file.replace(/\/?page\.tsx$/, '').replace(/\[[^\]]+\]/g, 'one')}`).sort();
+
+for (const [width, folded] of [[1440, false], [1023, true]] as const) test(`${width} px, menu ${folded ? 'folded' : 'open'}: search, the bell and Do Not Disturb are in the menu once on every page`, async (t) => {
+  assert.ok(ROUTES.length >= 60 && ['/chat', '/tasks', '/drive/one', '/d/one', '/settings/apps/one'].every((route) => ROUTES.includes(route)), `${ROUTES.length} pages`);
+  const { page, errors } = await open(t, { width, folded, dnd: true });
+  for (const [i, at] of ROUTES.entries()) {
+    if (i > 0 || at !== '/chat') {
+      await page.goto(`${ORIGIN}${at}`);
+      await start(page, { spaces: SPACES, people: PEOPLE, dnd: true, folded });
+    }
+    const menu = await box(page.locator('aside'));
+    for (const [what, locator] of [['search', searchOf(page)], ['the bell', bellOf(page)], ['the sign', signOf(page)]] as const) {
+      assert.equal(await locator.count(), 1, `${at}: ${what} once`);
+      assert.ok(inside(await box(locator), menu), `${at}: ${what} is whole in the menu`);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at}: no sideways scroll`);
+    assert.deepEqual(errors, [], at);
+  }
+});
+
+const LONG = 'Quarterly planning for the whole northern region, with everyone who has ever asked to be in it';
+test('long names and a full bell: every count stays whole in the menu, rows stay one line, and the list does not scroll sideways', async (t) => {
+  const people = PEOPLE.map((person, i) => (i === 0 ? person : { ...person, name: `${person.name} ${LONG}` }));
+  const spaces = SPACES.map((space: any) => ({ ...space, name: `${space.name} ${LONG}` }));
+  const data = { people, spaces, unread: spaces.map((space: any) => ({ space_id: space.id, unread: 340 })), items: bellItems(12, LONG), unseen: 127, user: { name: `Priya Shah ${LONG}`, status_emoji: '🍕' } };
+  for (const [width, folded] of [[1440, false], [1023, false], [1023, true], [360, false]] as const) {
+    const { page, errors } = await open(t, { width, folded, touch: width < 768, dnd: true, data });
+    if (width < 768) await page.getByRole('button', { name: 'Open navigation' }).click();
+    const menu = page.locator('aside:visible, [role="dialog"][aria-label="Navigation"]:visible').first();
+    await page.waitForFunction((wanted: number) => [...document.querySelectorAll('.deft-nav-row .deft-count')].filter((el) => el.getClientRects().length > 0).length >= wanted, folded ? 2 : 10);
+    await page.waitForTimeout(300);
+    const around = await box(menu);
+    for (const count of await menu.locator('.deft-nav-row .deft-count:visible').all()) {
+      const at = await box(count);
+      assert.ok(at.x >= around.x && at.x + at.width <= around.x + around.width, `${width} px: the count ${await count.textContent()} is whole`);
+    }
+    if (!folded) for (const row of await menu.locator('.deft-nav-row:visible').all()) near((await box(row)).height, width < 768 ? 44 : 32, `${width} px: a row is one line`);
+    if (width < 768) { await page.keyboard.press('Escape'); await page.getByRole('dialog', { name: 'Navigation' }).waitFor({ state: 'detached' }).catch(() => undefined); }
+    await bellOf(page).click();
+    const list = listOf(page);
+    await list.locator('a[href^="/tasks"]').first().waitFor();
+    assert.ok(inside(await box(list), { x: 0, y: 0, width, height: 800 }), `${width} px: the list is whole on screen`);
+    assert.deepEqual(await list.evaluate((el: Element) => [el, ...el.querySelectorAll('div')].filter((part) => part.scrollWidth > part.clientWidth + 1 && ['auto', 'scroll'].includes(getComputedStyle(part).overflowX)).length), 0, `${width} px: nothing scrolls sideways in it`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width} px: no sideways scroll`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
+
+for (const [width, folded] of [[1280, false], [1280, true], [390, false], [360, false]] as const) test(`${width} px${folded ? ', menu folded' : ''}: the count stands beside the bell, not on it`, async (t) => {
+  for (const [unseen, words] of [[1, '1'], [27, '27'], [127, '99+']] as const) {
+    const { page } = await open(t, { width, folded, touch: width < 768, dnd: true, data: { unseen } });
+    const bell = bellOf(page);
+    const count = bell.locator('.deft-count');
+    await count.waitFor();
+    assert.equal(await count.textContent(), words);
+    const [glyph, number, button] = [await box(bell.locator('svg')), await box(count), await box(bell)];
+    assert.ok(apart(glyph, number), `${words}: the glyph is whole`);
+    assert.ok(inside(glyph, button) && inside(number, button), `${words}: both are in the button`);
+    near(glyph.width, 16, 'the glyph keeps its size');
+    const around = page.locator(width < 768 ? 'main [data-app-bar]' : 'aside');
+    assert.ok(inside(button, await box(around)), 'the button is whole');
+    for (const other of await around.locator('a:visible, button:visible').all()) {
+      if (await other.evaluate((el: Element) => /^Notifications/.test(el.getAttribute('aria-label') ?? '') && el.tagName === 'BUTTON')) continue;
+      assert.ok(apart(button, await box(other)), `${words}: it does not lie on ${await other.getAttribute('aria-label') ?? await other.textContent()}`);
+    }
+    await page.close();
+  }
+});
+
+for (const [width, height] of [[844, 390], [800, 320]] as const) test(`${width} × ${height}: the menu's lists scroll as one, open and folded, and the last place can be reached`, async (t) => {
+  for (const folded of [false, true]) {
+    const { page } = await open(t, { width, height, folded, data: { items: bellItems(6) } });
+    const lists = page.locator('.deft-menu-lists:visible');
+    assert.equal(await lists.count(), 1);
+    const last = folded ? lists.getByRole('link', { name: 'Settings' }) : lists.getByRole('link', { name: /Person 13/ });
+    await last.waitFor();
+    assert.ok((await box(lists)).height >= 100, `there is room to read: ${(await box(lists)).height}`);
+    assert.deepEqual(await lists.evaluate((el: Element) => [...el.querySelectorAll('div')].filter((part) => part.scrollHeight > part.clientHeight + 1 && ['auto', 'scroll'].includes(getComputedStyle(part).overflowY)).length), 0, 'no second scroll inside');
+    await last.scrollIntoViewIfNeeded();
+    assert.ok(inside(await box(last), await box(lists)), 'the last one is whole');
+    if (!folded) continue;
+    await lists.evaluate((el: Element) => { el.scrollTop = 0; });
+    await bellOf(page).click();
+    const list = listOf(page);
+    await list.locator('a[href^="/tasks"]').first().waitFor();
+    assert.ok(inside(await box(list), { x: 0, y: 0, width, height }), 'the bell\'s list is whole on screen');
+  }
+});
+
+for (const width of [390, 360]) test(`${width} px: in search nothing is smaller than 11 px, and everything to press is 44 px`, async (t) => {
+  const { page } = await open(t, { width, height: 844, touch: true });
+  await searchOf(page).click();
+  const field = page.getByPlaceholder('Search anything...');
+  await field.waitFor();
+  const measure = () => field.evaluate((el: Element) => {
+    const all = [...el.closest('.fixed')!.querySelectorAll('*')].filter((part) => part.getClientRects().length > 0);
+    return {
+      text: Math.min(...all.filter((part) => [...part.childNodes].some((node) => node.nodeType === 3 && node.textContent!.trim())).map((part) => parseFloat(getComputedStyle(part).fontSize))),
+      buttons: all.filter((part) => part.tagName === 'BUTTON').map((part) => [part.textContent!.trim(), Math.round(part.getBoundingClientRect().width), Math.round(part.getBoundingClientRect().height)] as const),
+    };
+  });
+  const look = await measure();
+  assert.ok(look.text >= 11, `the smallest text is ${look.text} px`);
+  assert.ok(look.buttons.length > 5);
+  assert.deepEqual(look.buttons.filter(([, w, h]) => w < 44 || h < 44), []);
+});
+
+test('by mouse: Mark seen keeps the keyboard in the list, and a window opened from a card lies over it and can be used', async (t) => {
+  const { page, errors } = await open(t, { data: { items: bellItems(3) } });
+  await bellOf(page).click();
+  const list = listOf(page);
+  await list.getByRole('button', { name: 'Mark seen' }).first().focus();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(400);
+  assert.ok(await list.evaluate((el: Element) => el.contains(document.activeElement)), 'still in the list');
+  await list.getByRole('button', { name: 'Inspect pending App Run' }).first().click();
+  const window = page.locator('[role="dialog"][aria-modal="true"]');
+  await window.waitFor();
+  await page.waitForTimeout(250);
+  assert.ok(await window.evaluate((el: Element) => { const r = el.getBoundingClientRect(); return [[0.5, 0.1], [0.1, 0.5], [0.5, 0.5], [0.9, 0.9]].every(([x, y]) => el.contains(document.elementFromPoint(r.left + r.width * x!, r.top + r.height * y!))); }), 'nothing lies over the window');
+  await window.getByRole('button', { name: /^Close/ }).first().click();
+  await window.waitFor({ state: 'detached' });
+  assert.equal(await list.isVisible(), true, 'the list is still there');
+  await page.keyboard.press('Control+k');
+  await page.getByPlaceholder('Search anything...').waitFor();
+  await list.waitFor({ state: 'detached' });
+  assert.deepEqual(errors, []);
 });
 
 for (const [width, height, folded] of [[1440, 900, false], [1280, 720, true], [1023, 700, false], [768, 600, false]] as const) test(`${width} × ${height}, menu ${folded ? 'folded' : 'open'}: the bell's panel is whole on screen, beside the menu, and gives the focus back`, async (t) => {
