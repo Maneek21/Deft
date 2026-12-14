@@ -52,6 +52,10 @@ test('a filled button is the shared one, so its hover, edge in dark and busy rin
 
 test('error text on a red tint sits on --danger-subtle', () => {
   for (const file of FILES) assert.doesNotMatch(source(file), /var\(--error\)|147\s*,\s*0\s*,\s*10/, file);
+  // Red words are never bare on the card: every message goes through the frame's alert, which brings the tint.
+  for (const file of FILES.filter((name) => name !== 'components/auth-screen.tsx')) {
+    assert.doesNotMatch(source(file), /<(?:p|div|span)\b[^>]*text-\[var\(--danger\)\]/, `${file}: red words with no tint`);
+  }
 });
 
 test('the frame: the logo over one floating card on the window ground', () => {

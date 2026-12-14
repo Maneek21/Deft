@@ -132,7 +132,7 @@ export default function SignupPage() {
               <RevealButton shown={showPw} onToggle={() => setShowPw(s => !s)} />
             </div>
             {passwordError && (
-              <span className="text-[12px] text-[var(--danger)]">{passwordError}</span>
+              <AuthAlert>{passwordError}</AuthAlert>
             )}
           </div>
 

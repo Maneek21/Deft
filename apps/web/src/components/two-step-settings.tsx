@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Loader2, ShieldCheck } from 'lucide-react';
 import { RecoveryCodesOnce, TwoStepEnrolment } from '@/components/two-step-enrolment';
 import { twoStepApi, type TwoStepStatus } from '@/lib/two-step';
+import { AuthAlert } from '@/components/auth-screen';
 
 const buttonClass = 'deft-btn deft-btn-secondary w-full';
 
@@ -57,7 +58,7 @@ export function TwoStepSettings() {
         Two-step verification
       </h2>
       {!status && !error && <Loader2 size={15} className="animate-spin" />}
-      {error && <div className="mb-3 text-[12px] text-[var(--danger)]" role="alert">{error}</div>}
+      {error && <div className="mb-3"><AuthAlert role="alert">{error}</AuthAlert></div>}
       {message && <div className="mb-3 text-[12px] text-[var(--status-done-fg)]">{message}</div>}
 
       {freshCodes && (
