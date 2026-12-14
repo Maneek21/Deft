@@ -1,12 +1,13 @@
 {
-  "asked_at": "2026-12-14T22:23:12.427Z",
+  "asked_at": "2026-12-14T22:33:41.950Z",
   "jobs": [
     {
-      "name": "sweep-t6-side-hard",
+      "name": "t7-profile",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "8e3dab68bd502452c86120ccf44f70216b7baba2",
+      "after": "1ac3b38da12e081887be015470c29792e4f34f04",
       "pages": [
-        "layouts"
+        "profile",
+        "settings"
       ],
       "modes": [
         "light",
@@ -20,10 +21,10 @@
         "violet"
       ],
       "as": [
+        "member",
         "owner"
       ],
-      "kind": "sweep",
-      "content": "hard"
+      "kind": "pictures"
     }
   ]
 }
