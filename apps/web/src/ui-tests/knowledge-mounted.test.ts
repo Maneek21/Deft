@@ -20,16 +20,19 @@ import KnowledgePage from './src/app/(app)/knowledge/page';
 import SkillsPage from './src/app/(app)/skills/page';
 import SkillPage from './src/app/(app)/skills/[slug]/page';
 import { KnowledgePanel } from './src/components/knowledge-panel';
+import { usePathname } from 'next/navigation';
 const at = window.location.pathname;
 window.__deftTestParams = { slug: at.split('/')[2] };
+// The stand-in's useParams does not re-render by itself; a navigation here does, as it does in the app.
+function SkillRoute() { usePathname(); return <SkillPage/>; }
 createRoot(document.getElementById('root')).render(<div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
-  {at === '/knowledge' ? <KnowledgePage/> : at === '/panel' ? <KnowledgePanel spaceId="s1" onClose={() => {}}/> : at === '/skills' ? <SkillsPage/> : <SkillPage/>}
+  {at === '/knowledge' ? <KnowledgePage/> : at === '/panel' ? <KnowledgePanel spaceId="s1" onClose={() => {}}/> : at === '/skills' ? <SkillsPage/> : <SkillRoute/>}
 </div>);`;
 
 const SOURCES = [
   'src/app/(app)/knowledge', 'src/app/(app)/skills', 'src/components/knowledge-panel.tsx', 'src/components/wiki-marks.tsx',
   'src/components/wiki-filters.tsx', 'src/components/page-header.tsx', 'src/components/segmented-tabs.tsx', 'src/components/overflow-menu.tsx',
-  'src/components/confirm-dialog.tsx', 'src/components/native-mention-markdown.tsx',
+  'src/components/confirm-dialog.tsx', 'src/components/native-mention-markdown.tsx', 'src/lib/app-experience-knowledge-citation.tsx',
 ];
 
 let css = '';
@@ -70,7 +73,7 @@ const GRAPH = {
 const ENTRY = { id: 'e1', type: 'fact', title: 'The door code changes monthly', content: 'Ask at the desk.', metadata: {}, source_message_id: null, source_space_id: null, created_by: 'u', created_at: '2026-12-01T09:00:00Z', updated_at: '2026-12-01T09:00:00Z', author_name: 'Priya', author_avatar: null, slug: 'door' };
 const SKILL = { id: 'k1', org_id: 'org-1', name: 'Release notes', slug: 'notes', description: 'Writes them.', icon: null, source: 'org', version: '1', agent_config: {}, project_config: {}, source_url: null, created_at: '2026-12-01T09:00:00Z' };
 
-type Answer = { status?: number; body?: unknown; raw?: string; abort?: boolean };
+type Answer = { status?: number; body?: unknown; raw?: string; abort?: boolean; wait?: Promise<unknown> };
 type Answers = (method: string, url: URL) => Answer | undefined;
 
 const usual: Answers = (method, url) => {
@@ -103,6 +106,7 @@ async function open(t: any, route: string, { width = 1280, height = 900, touch =
     if (!url.pathname.startsWith('/api/')) return request.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }).replace('</body>', '<script src="/bundle.js"></script></body>') });
     calls.push(`${method} ${url.pathname}`);
     const answer = answers?.(method, url) ?? usual(method, url) ?? { body: [] };
+    await answer.wait;
     if (answer.abort) return request.abort();
     return request.fulfill({ status: answer.status ?? 200, contentType: 'application/json', body: answer.raw ?? JSON.stringify(answer.body) });
   });
@@ -292,4 +296,237 @@ test('Skills: a fork that fails says so by its button; a skill opens without its
   await refused.waitFor();
   assert.ok(Math.abs((await box(refused)).y - (await box(remove)).y) < 90, 'beside the button that was pressed');
   assert.deepEqual(one.errors, []);
+});
+
+const gate = () => { let open!: () => void; const wait = new Promise<void>((resolve) => { open = resolve; }); return { wait, open }; };
+const listOf = (pages: unknown[]): Answers => (method, url) => (method === 'GET' && url.pathname === '/api/wiki' && url.searchParams.get('type') !== 'resource' ? { body: { pages, total: pages.length } } : undefined);
+
+for (const width of [390, 360]) test(`${width} px: Reverse and Re-activate have their own column, and a decision with no summary shows its state and confidence`, async (t) => {
+  const bare = { ...PAGES[0], summary: null, created_via: 'manual' };
+  const reversed = { ...bare, id: 'w9', slug: 'page-9', title: 'Weekly release train', confidence: 1, tags: ['reversed'] };
+  const { page, errors } = await open(t, '/knowledge', { width, height: 844, touch: true, answers: listOf([bare, reversed]) });
+  await page.getByText('Weekly release train').waitFor();
+  for (const [index, state, action] of [[0, 'Active', 'Reverse'], [1, 'Reversed', 'Re-activate']] as const) {
+    const row = page.locator('[data-wiki-row]').nth(index);
+    const button = await box(row.getByRole('button', { name: action, exact: true }));
+    const facts = await box(row.locator('[data-wiki-facts]'));
+    assert.ok(facts.x + facts.width <= button.x + 0.5, `${action} does not lie on the facts (${facts.x + facts.width} > ${button.x})`);
+    assert.ok(button.width >= 44 && button.height >= 44, 'and is 44 px to press');
+    const sure = await box(row.getByText(/% confidence$/));
+    assert.ok(sure.x + sure.width <= facts.x + facts.width + 0.5, 'the confidence is whole');
+    const chip = await box(row.locator('span:visible', { hasText: new RegExp(`^${state}$`) }).first());
+    assert.ok(chip.x + chip.width <= button.x + 0.5, 'the state is in sight');
+  }
+  assert.deepEqual(errors, []);
+});
+
+const EIGHT = { mode: 'org', scope_label: 'Company', edges: [], nodes: PAGES.map(({ id, slug, title, type, confidence }) => ({ id, slug, title, type, confidence })) };
+const eight: Answers = (_method, url) => (url.pathname === '/api/wiki/graph' ? { body: EIGHT } : undefined);
+/** The pages of the graph, circle or name, that do not lie inside the drawing. */
+const outside = (page: any) => page.evaluate(() => {
+  const view = document.querySelector('[data-graph-drawing]')!.getBoundingClientRect();
+  return [...document.querySelectorAll('[data-graph-drawing] text, [data-graph-drawing] circle')].filter((el) => {
+    const r = el.getBoundingClientRect();
+    return r.left < view.left - 0.5 || r.right > view.right + 0.5 || r.top < view.top - 0.5 || r.bottom > view.bottom + 0.5;
+  }).length;
+});
+
+for (const size of [{ width: 390, height: 844, touch: true }, { width: 1280, height: 800 }]) test(`${size.width} px: the graph's first view shows eight unlinked pages, names included`, async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph', { ...size, answers: eight });
+  await page.locator('svg text').nth(7).waitFor();
+  await page.waitForTimeout(6000); // as long as a layout takes to settle
+  assert.equal(await outside(page), 0);
+  const labels: number[] = await page.locator('svg text').evaluateAll((found: Element[]) => found.map((el) => parseFloat(getComputedStyle(el).fontSize) * (el as SVGTextElement).getScreenCTM()!.a));
+  for (const label of labels) assert.ok(label >= 11, `a label is ${label}px`);
+  if (size.touch) {
+    const sizes: number[] = await page.locator('svg [role="button"]').evaluateAll((found: Element[]) => found.map((el) => Math.min(...[...el.querySelectorAll('circle')].map((c) => c.getBoundingClientRect().width).sort((a, b) => b - a).slice(0, 1))));
+    for (const press of sizes) assert.ok(press >= 43.5, `${press}px to press`);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('the graph: a page that gets the focus comes into view', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph', { answers: eight });
+  await page.locator('svg text').nth(7).waitFor();
+  await page.waitForTimeout(6000);
+  const drawing = await box(page.locator('[data-graph-drawing]'));
+  await page.mouse.move(drawing.x + 8, drawing.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(drawing.x + 8 + drawing.width * 0.9, drawing.y + 8 + drawing.height * 0.9, { steps: 8 });
+  await page.mouse.up();
+  assert.ok((await outside(page)) > 0, 'the drawing was dragged away');
+  const node = page.getByRole('button', { name: /^Pricing principles \(/ });
+  await page.getByRole('button', { name: 'Refresh' }).focus();
+  await page.keyboard.press('Tab');
+  assert.ok(await node.evaluate((el: Element) => el === document.activeElement), 'the first page has the focus');
+  const mark = await box(node.locator('text'));
+  assert.ok(mark.x >= drawing.x && mark.x + mark.width <= drawing.x + drawing.width && mark.y >= drawing.y && mark.y + mark.height <= drawing.y + drawing.height, `it is in view (${Math.round(mark.x)}, ${Math.round(mark.y)})`);
+  assert.deepEqual(errors, []);
+});
+
+const DOCTOR = {
+  summary: { low_confidence: 1, stale: 0, orphaned: 0, contradictions: 0 },
+  issues: { low_confidence: [{ id: 'w3', slug: 'page-3', title: 'How we ship', type: 'procedure', scope: 'org', confidence: 0.3 }], stale: [], orphaned: [], contradictions: [] },
+};
+
+test('a screen reader gets the facts of a row one by one, in the list and in Doctor; a zero there is plain ink', async (t) => {
+  const list = await open(t, '/knowledge');
+  await list.page.getByRole('button', { name: /^Beacon architecture .* Entity 60% confidence .*ago Company memory 3 links Captured from chat$/ }).waitFor();
+
+  const doctor = await open(t, '/knowledge?view=doctor', { answers: (_m, url) => (url.pathname === '/api/wiki/doctor' ? { body: DOCTOR } : undefined) });
+  await doctor.page.getByRole('button', { name: 'How we ship procedure / org / 30%', exact: true }).waitFor();
+  const ink: string[] = await doctor.page.locator('[data-doctor-total]').evaluateAll((found: Element[]) => found.map((el) => getComputedStyle(el).color));
+  const plain: string = await doctor.page.getByRole('heading', { name: 'Knowledge Wiki' }).evaluate((el: Element) => getComputedStyle(el).color);
+  assert.notEqual(ink[0], plain, 'one page to look at is marked');
+  assert.deepEqual(ink.slice(1), [plain, plain, plain], 'nothing to look at is not');
+  assert.deepEqual(doctor.errors, []);
+});
+
+test('the channel panel and an App source: what is pressed is 44 px on touch, and an empty panel offers Add entry', async (t) => {
+  const size = { width: 390, height: 844, touch: true };
+  const panel = await open(t, '/panel', size);
+  const row = panel.page.getByRole('button', { name: new RegExp(`^${ENTRY.title}`) });
+  await row.waitFor();
+  assert.ok((await box(row)).height >= 43.5, `a row is ${(await box(row)).height}px`);
+
+  const empty = await open(t, '/panel', { ...size, answers: (_m, url) => (url.pathname === '/api/spaces/s1/knowledge' ? { body: { entries: [] } } : undefined) });
+  await empty.page.getByText('No entries yet').waitFor();
+  await empty.page.getByRole('button', { name: 'Add entry' }).filter({ hasText: 'Add entry' }).click();
+  await empty.page.getByRole('textbox', { name: 'Title' }).waitFor();
+
+  const source = { id: 'c1', source_type: 'app_integration', source_id: 'x', excerpt: null, created_at: '2026-12-01T09:00:00Z', source_url: '/apps/source/01234567-89ab-cdef-0123-456789abcdef', source_label: 'Ticket 12' };
+  const cited = await open(t, '/knowledge?slug=page-1', { ...size, answers: (_m, url) => (url.pathname === '/api/wiki/page-1' ? { body: { ...DETAIL, citations: [source] } } : undefined) });
+  const link = cited.page.getByRole('link', { name: 'Ticket 12' });
+  await link.waitFor();
+  assert.ok((await box(link)).height >= 43.5, `the App source is ${(await box(link)).height}px`);
+  assert.deepEqual([...panel.errors, ...empty.errors, ...cited.errors], []);
+});
+
+test('the channel panel: what was added is read back with the filter chosen while it saved', async (t) => {
+  const saving = gate();
+  const { page, calls, errors } = await open(t, '/panel', { answers: (method) => (method === 'POST' ? { body: {}, wait: saving.wait } : undefined) });
+  await page.getByText(ENTRY.title).waitFor();
+  await page.getByRole('button', { name: 'Add entry' }).click();
+  await page.getByRole('textbox', { name: 'Title' }).fill('A new one');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await page.getByRole('button', { name: 'Decisions' }).click();
+  await page.getByText('No pages match these filters').waitFor();
+  saving.open();
+  await page.getByRole('textbox', { name: 'Title' }).waitFor({ state: 'detached' });
+  await page.waitForTimeout(500);
+  assert.equal(await page.getByText(ENTRY.title).count(), 0, 'the Decisions list stays');
+  assert.equal(calls.filter((call) => call === 'GET /api/spaces/s1/knowledge').length, 3);
+  assert.deepEqual(errors, []);
+});
+
+test('Ask about a channel needs a channel that is in the loaded list', async (t) => {
+  let channelsUp = false;
+  let asked: unknown;
+  const { page, errors } = await open(t, '/knowledge?view=graph&space_id=gone', {
+    answers: (method, url) => (url.pathname === '/api/spaces' && !channelsUp ? { status: 500, body: { error: 'x', code: 'X' } }
+      : method === 'POST' && url.pathname === '/api/wiki/ask' ? { body: { answer: 'One queue.', mode: 'answered', model: null, sources: [] } } : undefined),
+  });
+  page.on('request', (r: any) => { if (r.url().endsWith('/api/wiki/ask')) asked = r.postDataJSON(); });
+  await page.getByText('Channels could not be loaded.').waitFor();
+  await page.getByRole('tab', { name: 'Pages' }).click();
+  await page.getByRole('textbox', { name: 'Ask what the workspace knows' }).fill('How many queues?');
+  await page.getByRole('combobox', { name: 'Ask from' }).selectOption('channel');
+  const ask = page.getByRole('button', { name: 'Ask', exact: true });
+  assert.ok(await ask.isDisabled(), 'a channel that is in no list cannot be asked about');
+  channelsUp = true;
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await page.getByRole('combobox', { name: 'Channel to ask about' }).locator('option', { hasText: 'general' }).waitFor({ state: 'attached' });
+  await ask.click();
+  await page.getByText('One queue.').waitFor();
+  assert.equal((asked as { space_id?: string }).space_id, 's1');
+  assert.deepEqual(errors, []);
+});
+
+test('the list stands in line with the search, "Saved manually" is on the quiet line, and a phone has a line under the title', async (t) => {
+  const wide = await open(t, '/knowledge');
+  await wide.page.getByText('Support hours').waitFor();
+  const search = await box(wide.page.getByRole('textbox', { name: 'Search wiki' }));
+  const ask = await box(wide.page.getByRole('textbox', { name: 'Ask what the workspace knows' }).locator('xpath=ancestor::*[contains(@class,"deft-soft-card")][1]'));
+  const list = await box(wide.page.locator('[data-wiki-row]').first().locator('xpath=ancestor::*[contains(@class,"deft-soft-card")][1]'));
+  assert.ok(Math.abs(ask.x - search.x) < 0.5 && Math.abs(list.x - search.x) < 0.5, `search ${search.x}, Ask ${ask.x}, list ${list.x}`);
+
+  const read = await open(t, '/knowledge?slug=page-1', { answers: (_m, url) => (url.pathname === '/api/wiki/page-1' ? { body: { ...DETAIL, created_via: 'manual' } } : undefined) });
+  await read.page.locator('[data-wiki-meta]').getByText('Saved manually').waitFor();
+
+  const phone = await open(t, '/knowledge', { width: 360, height: 844, touch: true });
+  const line = phone.page.locator('h1 + p');
+  await line.waitFor();
+  assert.equal((await line.innerText()).trim(), 'What your workspace knows.');
+  assert.ok((await box(line)).height <= 20, 'on one line');
+});
+
+test('360 px: all three Skills tabs fit, without their icons', async (t) => {
+  const views = await open(t, '/knowledge', { width: 360, height: 800, touch: true });
+  await views.page.getByText('Support hours').waitFor();
+  assert.ok(await views.page.getByRole('tablist', { name: 'Knowledge views' }).evaluate((el: Element) => el.scrollWidth <= el.clientWidth), 'so do the five Knowledge views');
+  const { page } = await open(t, '/skills', { width: 360, height: 800, touch: true });
+  await page.getByText('Release notes').waitFor();
+  const track = page.getByRole('tablist', { name: 'Where skills come from' });
+  assert.deepEqual(await track.evaluate((el: Element) => [el.scrollWidth <= el.clientWidth, [...el.querySelectorAll('svg')].filter((svg) => svg.getBoundingClientRect().width > 0).length]), [true, 0]);
+  const last = await box(page.getByRole('tab', { name: /Your org/ }));
+  assert.ok(last.x + last.width <= 360 - 16, `the last tab ends at ${last.x + last.width}`);
+});
+
+test('a new page form on a phone has a line above its buttons', async (t) => {
+  const { page } = await open(t, '/knowledge', { width: 390, height: 844, touch: true });
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  const foot = page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).locator('xpath=..');
+  await foot.waitFor();
+  const [line, width, dialog] = await foot.evaluate((el: Element) => [getComputedStyle(el).borderTopWidth, el.getBoundingClientRect().width, el.closest('[role="dialog"]')!.clientWidth] as const);
+  assert.equal(line, '1px');
+  assert.ok(width >= dialog - 1, 'from side to side');
+});
+
+test('another skill starts anew: "not found" does not stay, and a late answer is dropped', async (t) => {
+  const slow = gate();
+  const answers: Answers = (_m, url) => (url.pathname === '/api/skills/gone' ? { status: 404, body: { error: 'x', code: 'X' } }
+    : url.pathname === '/api/skills/slow' ? { body: { ...SKILL, slug: 'slow', name: 'The slow one' }, wait: slow.wait } : undefined);
+  const { page, errors } = await open(t, '/skills/gone', { answers });
+  const go = (slug: string) => page.evaluate((to: string) => { (window as any).__deftTestParams = { slug: to }; (window as any).__deftRouter.push(`/skills/${to}`); }, slug);
+  await page.getByText(/not found/i).first().waitFor();
+  await go('notes');
+  await page.getByRole('heading', { level: 1, name: 'Release notes' }).waitFor();
+  await go('slow');
+  await page.getByRole('heading', { level: 1, name: 'Release notes' }).waitFor({ state: 'detached' });
+  await go('notes');
+  await page.getByRole('heading', { level: 1, name: 'Release notes' }).waitFor();
+  slow.open();
+  await page.waitForTimeout(500);
+  assert.equal(await page.getByRole('heading', { level: 1 }).innerText(), 'Release notes');
+  assert.deepEqual(errors, []);
+});
+
+test('a text the server finds too long is answered in the server\'s own words, and what was written stays', async (t) => {
+  const SAID = 'This text is too long. Make it shorter and try again.';
+  const refuse: Answers = (method) => (method === 'POST' || method === 'PATCH' ? { status: 400, body: { error: SAID, code: 'TEXT_TOO_LONG' } } : undefined);
+  const list = await open(t, '/knowledge', { answers: refuse });
+  await list.page.getByRole('button', { name: 'New', exact: true }).click();
+  const form = list.page.getByRole('dialog');
+  await form.getByRole('textbox', { name: 'Title' }).fill('A long one');
+  await form.getByRole('textbox', { name: 'Content' }).fill('Words.');
+  await form.getByRole('button', { name: 'Create', exact: true }).click();
+  await form.getByRole('alert').filter({ hasText: SAID }).waitFor();
+  assert.equal(await form.getByRole('textbox', { name: 'Content' }).inputValue(), 'Words.');
+
+  const read = await open(t, '/knowledge?slug=page-1', { answers: refuse });
+  await read.page.getByRole('button', { name: 'Edit' }).click();
+  await read.page.getByRole('button', { name: 'Save' }).click();
+  await read.page.getByRole('alert').filter({ hasText: SAID }).waitFor();
+
+  const panel = await open(t, '/panel', { answers: refuse });
+  await panel.page.getByRole('button', { name: 'Add entry' }).click();
+  await panel.page.getByRole('textbox', { name: 'Title' }).fill('A long one');
+  await panel.page.getByRole('button', { name: 'Add', exact: true }).click();
+  await panel.page.getByRole('alert').filter({ hasText: SAID }).waitFor();
+  await panel.page.getByRole('button', { name: 'Cancel' }).click();
+  await panel.page.getByText(ENTRY.title).click();
+  await panel.page.getByRole('button', { name: 'Edit' }).click();
+  await panel.page.getByRole('button', { name: 'Save' }).click();
+  await panel.page.getByRole('alert').filter({ hasText: SAID }).waitFor();
+  assert.deepEqual([...list.errors, ...read.errors, ...panel.errors], []);
 });

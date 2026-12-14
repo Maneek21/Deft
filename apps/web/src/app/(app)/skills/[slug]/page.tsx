@@ -77,9 +77,17 @@ export default function SkillDetailPage() {
 
   useEffect(() => {
     if (!slug) return;
+    // Another skill starts anew, and an answer that comes after it was left is dropped.
+    let left = false;
     (async () => {
       setLoading(true);
       setLoadFailed(false);
+      setNotFound(false);
+      setStats(null);
+      setEditError(null);
+      setDeleteError(false);
+      setSaved(false);
+      setAskDelete(false);
       try {
         const [skillRes, counts] = await Promise.all([
           api.get(`/api/skills/${encodeURIComponent(slug)}`),
@@ -88,12 +96,14 @@ export default function SkillDetailPage() {
             .then((r) => (r.ok ? (r.json() as Promise<SkillStats>) : null))
             .catch(() => null),
         ]);
+        if (left) return;
         if (!skillRes.ok) {
           if (skillRes.status === 404 || skillRes.status === 403) setNotFound(true);
           else setLoadFailed(true);
           return;
         }
         const s: Skill = await skillRes.json();
+        if (left) return;
         setSkill(s);
         setName(s.name);
         setDescription(s.description ?? '');
@@ -101,11 +111,12 @@ export default function SkillDetailPage() {
         setProjectConfigText(JSON.stringify(s.project_config ?? {}, null, 2));
         setStats(counts);
       } catch {
-        setLoadFailed(true);
+        if (!left) setLoadFailed(true);
       } finally {
-        setLoading(false);
+        if (!left) setLoading(false);
       }
     })();
+    return () => { left = true; };
   }, [slug, reload]);
 
   const isEditable = skill?.source === 'org';

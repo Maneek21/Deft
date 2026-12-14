@@ -163,14 +163,15 @@ export default function SkillsPage() {
               return {
                 id: t,
                 label: SOURCE_LABEL[t],
-                icon: <Icon size={14} aria-hidden="true" />,
+                // The icons leave on a phone, so that all three names and their counts fit.
+                icon: <Icon size={14} className="max-sm:hidden" aria-hidden="true" />,
                 count: loading || loadFailed ? undefined : skills.filter((s) => s.source === t).length,
               };
             })}
             value={tab}
             onChange={setTab}
             panelId="skills-list"
-            className="max-w-full"
+            className="max-w-full max-sm:[&_.deft-tab]:px-2.5"
           />
         }
       />

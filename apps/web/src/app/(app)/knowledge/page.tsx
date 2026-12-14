@@ -28,7 +28,7 @@ import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 import { WikiFilters } from '@/components/wiki-filters';
 import {
   ConfidenceMark, DecisionState, MemoryRouteBadge, WikiTypeTag, WikiTypeTile,
-  WIKI_TYPES, WIKI_TYPE_VISUALS, wikiTypeVisual, type MemoryRoutablePage,
+  WIKI_TYPES, WIKI_TYPE_VISUALS, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
 
@@ -190,7 +190,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
       if (res.ok) {
         onCreated();
         onClose();
-      } else setError('The page could not be created. What you wrote is still here.');
+      } else setError(await refusalWords(res, 'The page could not be created. What you wrote is still here.'));
     } catch {
       setError('The page could not be created. What you wrote is still here.');
     } finally {
@@ -209,7 +209,8 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         </button>
       }
       footer={
-        <div className="flex justify-end gap-2">
+        // The line shows that the form goes on below it: on a phone a field is cut at this edge.
+        <div className="-mx-5 flex justify-end gap-2 border-t border-[var(--ghost-border)] px-5 pt-3">
           <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary">
             Cancel
           </button>
@@ -506,7 +507,7 @@ export default function KnowledgePage() {
         .filter((s: any) => s && s.type !== 'dm' && s.type !== 'group_dm')
         .map((s: any) => ({ id: s.id, name: s.name, type: s.type }));
       setSpaces(nextSpaces);
-      setGraphSpaceId(prev => prev || nextSpaces[0]?.id || '');
+      setGraphSpaceId(prev => (nextSpaces.some((s: { id: string }) => s.id === prev) ? prev : nextSpaces[0]?.id || ''));
     }).catch(() => {
       if (!cancelled) setSpacesFailed(true);
     }).finally(() => {
@@ -597,7 +598,10 @@ export default function KnowledgePage() {
         } catch {
           if (activeSlug.current === savedSlug) setDetailReloadToken((n) => n + 1);
         }
-      } else if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
+      } else {
+        const words = await refusalWords(res, 'Wiki could not be saved. Your edit is still open.');
+        if (activeSlug.current === savedSlug) setSaveError(words);
+      }
     } catch {
       if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
     } finally {
@@ -750,7 +754,8 @@ export default function KnowledgePage() {
     }
   };
 
-  const askReady = !askLoading && askQuery.trim() !== '' && (askScope !== 'channel' || graphSpaceId !== '');
+  // A link can name a channel that is not there, or the list may not have come: then there is nothing to ask about.
+  const askReady = !askLoading && askQuery.trim() !== '' && (askScope !== 'channel' || spaces.some(space => space.id === graphSpaceId));
   const askAbout = askScope === 'channel' ? `${graphSpaceId}|${graphIncludeOrg}` : 'company';
   useEffect(() => {
     askRequest.current += 1;
@@ -938,6 +943,7 @@ export default function KnowledgePage() {
                         <span key={tag} className="deft-chip !whitespace-normal [overflow-wrap:anywhere]">{tag}</span>
                       ))}
                       <span>Updated {formatRelative(detail.updated_at)}</span>
+                      {getMemoryProvenanceLabels(detail).length > 0 && <span>{getMemoryProvenanceLabels(detail).join(' / ')}</span>}
                     </div>
                     {detail.summary && (
                       <p className="mt-3 text-[14px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{detail.summary}</p>
@@ -950,11 +956,6 @@ export default function KnowledgePage() {
                         {detailResourceUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80)}
                         <ArrowUpRight size={11} className="shrink-0" aria-hidden="true" />
                       </a>
-                    )}
-                    {getMemoryProvenanceLabels(detail).length > 0 && (
-                      <p className="deft-label mt-1">
-                        {getMemoryProvenanceLabels(detail).join(' / ')}
-                      </p>
                     )}
                   </>
                 )}
@@ -1028,7 +1029,9 @@ export default function KnowledgePage() {
                     {detail.citations.map(cit => (
                       <div key={cit.id} className="px-3 py-2 text-[12px]">
                         {cit.source_type === 'app_integration' ? (
-                          <AppIntegrationKnowledgeCitation source_url={cit.source_url} source_label={cit.source_label} />
+                          <span className="max-[720px]:[&_a]:min-h-11 pointer-coarse:[&_a]:min-h-11">
+                            <AppIntegrationKnowledgeCitation source_url={cit.source_url} source_label={cit.source_label} />
+                          </span>
                         ) : cit.source_type === 'email' && cit.source_url ? (
                           <a href={cit.source_url} className={`inline-flex items-center gap-1 font-medium hover:underline ${TOUCH_LINK}`}
                             style={{ color: 'var(--primary)' }} title="Opening the original email requires mailbox access">
@@ -1132,7 +1135,7 @@ export default function KnowledgePage() {
     <div className="flex flex-col h-full overflow-y-auto md:overflow-hidden">
       <PageHeader
         title="Knowledge Wiki"
-        note={<span className="max-md:hidden">What your workspace knows: decisions, facts and how things are done.</span>}
+        note={<>What your workspace knows<span className="max-md:hidden">: decisions, facts and how things are done</span>.</>}
         actions={
           <>
             <button type="button" onClick={() => setShowCreate(true)} className="deft-btn deft-btn-primary">
@@ -1152,7 +1155,7 @@ export default function KnowledgePage() {
         tabs={
           <div className="flex flex-col items-start gap-2">
             {exportError && <p role="alert" className="text-[13px]" style={{ color: 'var(--error)' }}>{exportError}</p>}
-            <SegmentedTabs label="Knowledge views" items={VIEWS} value={activeView} onChange={openKnowledgeView} panelId="knowledge-view" className="max-w-full" />
+            <SegmentedTabs label="Knowledge views" items={VIEWS} value={activeView} onChange={openKnowledgeView} panelId="knowledge-view" className="max-w-full max-sm:[&_.deft-tab]:px-2.5" />
             {activeView === 'pages' && (
               <div className="w-full">
                 <WikiFilters
@@ -1176,7 +1179,7 @@ export default function KnowledgePage() {
 
       {/* Entries */}
       <div id="knowledge-view" role="tabpanel" aria-labelledby={segmentedTabId('knowledge-view', activeView)}
-        className={`flex flex-col px-4 pb-4 md:min-h-0 md:flex-1 md:overflow-hidden md:px-6 md:pb-6 ${showGraph ? 'min-h-[480px] flex-1' : 'shrink-0'}`}>
+        className={`flex flex-col px-4 pb-4 md:min-h-0 md:flex-1 md:overflow-hidden md:pb-6 ${showGraph ? 'min-h-[480px] flex-1' : 'shrink-0'}`}>
       {/* Graph View — interactive force-directed graph */}
       {showGraph && (
         <div data-graph-card className="deft-soft-card flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1247,7 +1250,7 @@ export default function KnowledgePage() {
 
       {/* Activity View */}
       {viewMode === 'activity' && !showGraph && (
-        <div className="px-px pb-1 md:flex-1 md:overflow-y-auto">
+        <div className="-mx-px px-px pb-1 md:flex-1 md:overflow-y-auto">
           {activityLoading ? (
             spinner('Loading activity')
           ) : activityError ? (
@@ -1293,7 +1296,7 @@ export default function KnowledgePage() {
 
       {/* Stats View */}
       {viewMode === 'stats' && !showGraph && (
-        <div className="space-y-4 px-px pb-1 md:flex-1 md:overflow-y-auto">
+        <div className="-mx-px space-y-4 px-px pb-1 md:flex-1 md:overflow-y-auto">
           {statsError ? (
             loadFailed('Stats could not be loaded.', () => void fetchStats())
           ) : statsLoading || !stats ? (
@@ -1384,7 +1387,7 @@ export default function KnowledgePage() {
 
       {/* Doctor View */}
       {viewMode === 'doctor' && !showGraph && (
-        <div className="space-y-4 px-px pb-1 md:flex-1 md:overflow-y-auto">
+        <div className="-mx-px space-y-4 px-px pb-1 md:flex-1 md:overflow-y-auto">
           {doctorError ? (
             loadFailed('The health check could not be loaded.', () => void fetchDoctor())
           ) : doctorLoading || !doctor ? (
@@ -1399,7 +1402,7 @@ export default function KnowledgePage() {
                   { key: 'contradictions', label: 'Contradictions', color: 'var(--status-blocked-fg)' },
                 ].map(item => (
                   <div key={item.key} className="deft-soft-card p-3">
-                    <div className="deft-num text-[16px] font-semibold" style={{ color: item.color }}>{doctor.summary?.[item.key] ?? 0}</div>
+                    <div data-doctor-total className="deft-num text-[16px] font-semibold" style={{ color: doctor.summary?.[item.key] ? item.color : 'var(--on-surface)' }}>{doctor.summary?.[item.key] ?? 0}</div>
                     <div className="deft-label">{item.label}</div>
                   </div>
                 ))}
@@ -1425,7 +1428,7 @@ export default function KnowledgePage() {
                         {rows.map((row: any) => (
                           <button key={row.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(row.slug); }}
                             className="deft-list-row block w-full text-left [overflow-wrap:anywhere]">
-                            <span className="text-[13px] font-medium">{row.title}</span>
+                            <span className="text-[13px] font-medium">{row.title}</span>{' '}
                             <span className="deft-num ml-2 text-[11px]" style={{ color: 'var(--outline)' }}>
                               {row.type} / {row.scope} / {Math.round((row.confidence ?? 0) * 100)}%
                             </span>
@@ -1449,7 +1452,7 @@ export default function KnowledgePage() {
                     {doctor.issues.contradictions.map((row: any) => {
                       const about = (
                         <>
-                          <span className="text-[13px] font-medium">{row.page_title || 'Knowledge contradiction'}</span>
+                          <span className="text-[13px] font-medium">{row.page_title || 'Knowledge contradiction'}</span>{' '}
                           <span className="deft-num ml-2 text-[11px]" style={{ color: 'var(--outline)' }}>
                             {formatRelative(row.created_at)}
                           </span>
@@ -1476,7 +1479,7 @@ export default function KnowledgePage() {
       )}
 
       {/* List View */}
-      <div className="space-y-2 px-px pb-1 md:flex-1 md:overflow-y-auto" style={{ display: (showGraph || viewMode !== 'pages') ? 'none' : undefined }}>
+      <div className="-mx-px space-y-2 px-px pb-1 md:flex-1 md:overflow-y-auto" style={{ display: (showGraph || viewMode !== 'pages') ? 'none' : undefined }}>
         <div className="deft-soft-card mb-3 p-2 md:p-3">
           <div className="flex flex-col md:flex-row md:items-center gap-2">
             <div className="flex items-center gap-2 flex-1 min-w-0">
@@ -1651,29 +1654,36 @@ export default function KnowledgePage() {
               const isBeingReversed = reversingId === entry.id;
               const facts = getMemoryProvenanceLabels(entry);
               return (
-                <div key={entry.id} data-wiki-row className="relative">
-                  <button type="button" className="block w-full px-3 py-2.5 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] md:p-4" onClick={() => setSelectedSlug(entry.slug)}>
+                <div key={entry.id} data-wiki-row className="flex items-start hover:bg-[var(--bg-hover)]">
+                  <button type="button" className="block min-w-0 flex-1 px-3 py-2.5 text-left focus-visible:[outline-offset:-2px] md:p-4" onClick={() => setSelectedSlug(entry.slug)}>
                     <span className="flex items-start gap-3">
                       <WikiTypeTile type={entry.type} />
                       <span className="block min-w-0 flex-1">
-                        <span className={`block text-[14px] font-medium leading-5 [overflow-wrap:anywhere] ${isDecision ? 'pr-12 md:pr-32' : ''}`} style={{ color: reversed ? 'var(--outline)' : 'var(--on-surface)', textDecoration: reversed ? 'line-through' : 'none' }}>
-                          {entry.title}
-                        </span>
+                        <span className="block text-[14px] font-medium leading-5 [overflow-wrap:anywhere]">
+                          <span style={{ color: reversed ? 'var(--outline)' : 'var(--on-surface)', textDecoration: reversed ? 'line-through' : 'none' }}>{entry.title}</span>
+                          {/* On a phone a decision's state stands by its name: beside Reverse there is no room for it below. */}
+                          {isDecision && <>{' '}<span className="ml-1 align-middle md:hidden [&_.deft-chip]:!py-0"><DecisionState reversed={reversed} /></span></>}
+                        </span>{' '}
                         {entry.summary && (
-                          <span className={`line-clamp-1 text-[13px] leading-[18px] [overflow-wrap:anywhere] md:line-clamp-2 ${isDecision ? 'pr-12 md:pr-32' : ''}`} style={{ color: 'var(--on-surface-variant)' }}>
-                            {entry.summary}
-                          </span>
+                          <>
+                            <span className="line-clamp-1 text-[13px] leading-[18px] [overflow-wrap:anywhere] md:line-clamp-2" style={{ color: 'var(--on-surface-variant)' }}>
+                              {entry.summary}
+                            </span>{' '}
+                          </>
                         )}
-                        <span className="deft-label deft-num mt-1 block truncate md:whitespace-normal [&>*]:mr-3 [&>.deft-chip]:!py-0">
-                          <span>{wikiTypeVisual(entry.type).label}</span>
-                          {isDecision && <DecisionState reversed={reversed} />}
-                          <ConfidenceMark value={entry.confidence} />
-                          <span>{formatRelative(entry.updated_at)}</span>
-                          <MemoryRouteBadge page={entry} />
+                        {/* The spaces are read out: without them a screen reader runs one fact into the next. */}
+                        <span data-wiki-facts className="deft-label deft-num mt-1 block truncate md:whitespace-normal [&>*]:mr-2 [&_.deft-chip]:!py-0">
+                          <span>{wikiTypeVisual(entry.type).label}</span>{' '}
+                          {isDecision && <><span className="max-md:hidden"><DecisionState reversed={reversed} /></span>{' '}</>}
+                          <ConfidenceMark value={entry.confidence} />{' '}
+                          <span>{formatRelative(entry.updated_at)}</span>{' '}
+                          <MemoryRouteBadge page={entry} />{' '}
                           {entry.link_count > 0 && (
-                            <span className="inline-flex items-center gap-0.5">
-                              <Link2 size={10} aria-hidden="true" /> {entry.link_count} links
-                            </span>
+                            <>
+                              <span className="inline-flex items-center gap-0.5">
+                                <Link2 size={10} aria-hidden="true" /> {entry.link_count} links
+                              </span>{' '}
+                            </>
                           )}
                           {facts.length > 0 && <span>{facts.join(' / ')}</span>}
                         </span>
@@ -1682,7 +1692,7 @@ export default function KnowledgePage() {
                   </button>
                   {/* Decision reverse / re-activate actions */}
                   {isDecision && (
-                    <div className="absolute right-2 top-1 md:right-4 md:top-3">
+                    <div className="flex-shrink-0 pr-1 pt-1 md:pr-4 md:pt-3">
                       <button type="button"
                         onClick={() => setReversing({ entry, title: entry.title, to: !reversed })}
                         disabled={isBeingReversed}

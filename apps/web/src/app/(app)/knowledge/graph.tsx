@@ -2,12 +2,12 @@
 
 import { useEffect, useRef, useCallback } from 'react';
 import {
-  forceSimulation, forceLink, forceManyBody, forceCenter, forceCollide,
+  forceSimulation, forceLink, forceManyBody, forceCollide, forceX, forceY,
   type SimulationNodeDatum, type SimulationLinkDatum,
 } from 'd3-force';
 import { select } from 'd3-selection';
 import { drag as d3Drag } from 'd3-drag';
-import { zoom as d3Zoom, zoomIdentity } from 'd3-zoom';
+import { zoom as d3Zoom, zoomIdentity, zoomTransform } from 'd3-zoom';
 import { WIKI_TYPES, WikiTypeTag, wikiTypeVisual } from '@/components/wiki-marks';
 
 interface GraphNode extends SimulationNodeDatum {
@@ -24,6 +24,11 @@ interface GraphEdge extends SimulationLinkDatum<GraphNode> {
   target: string | GraphNode;
   context: string | null;
 }
+
+/** The circle of a page grows with its links. */
+const radius = (node: GraphNode) => 12 + node.linkCount * 4;
+/** Half of the 44 px a finger needs. */
+const PRESS = 22;
 
 interface Props {
   nodes: { id: string; slug: string; title: string; type: string; confidence: number }[];
@@ -73,12 +78,10 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .scaleExtent([0.3, 3])
       .on('zoom', (event) => {
         g.attr('transform', event.transform);
+        g.selectAll<SVGCircleElement, GraphNode>('[data-hit]').attr('r', d => Math.max(radius(d), PRESS / event.transform.k));
       });
 
     svgEl.call(zoomBehavior);
-
-    // Center initial view
-    svgEl.call(zoomBehavior.transform, zoomIdentity.translate(width / 2, height / 2));
 
     // Draw edges
     const link = g.append('g')
@@ -107,8 +110,17 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
         event.preventDefault();
         onNodeClick(d.slug);
       })
-      .on('focus', function () {
-        if ((this as SVGGElement).matches(':focus-visible')) select(this).select('[data-focus-ring]').attr('opacity', 1);
+      .on('focus', function (_event, d) {
+        const node = this as SVGGElement;
+        if (!node.matches(':focus-visible')) return;
+        select(node).select('[data-focus-ring]').attr('opacity', 1);
+        // A page that was moved or zoomed out of the box comes back into it, or its ring is not seen.
+        const view = zoomTransform(svg);
+        const mark = node.getBBox();
+        if (view.applyX(d.x! + mark.x) < 0 || view.applyX(d.x! + mark.x + mark.width) > width
+          || view.applyY(d.y! + mark.y) < 0 || view.applyY(d.y! + mark.y + mark.height) > height) {
+          svgEl.call(zoomBehavior.translateTo, d.x!, d.y!);
+        }
       })
       .on('blur', function () {
         select(this).select('[data-focus-ring]').attr('opacity', 0);
@@ -116,7 +128,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
 
     // Node circles
     nodeGroup.append('circle')
-      .attr('r', d => Math.max(8, 12 + d.linkCount * 4))
+      .attr('r', radius)
       .style('fill', d => wikiTypeVisual(d.type).bg)
       .attr('fill-opacity', d => 0.5 + d.confidence * 0.5)
       .style('stroke', d => wikiTypeVisual(d.type).fg)
@@ -128,7 +140,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
 
     nodeGroup.append('circle')
       .attr('data-focus-ring', '')
-      .attr('r', d => Math.max(8, 12 + d.linkCount * 4) + 8)
+      .attr('r', d => radius(d) + 8)
       .attr('fill', 'none')
       .attr('opacity', 0)
       .style('stroke', 'var(--primary-container)')
@@ -137,7 +149,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     // Dashed ring for low confidence
     nodeGroup.filter(d => d.confidence < 0.5)
       .append('circle')
-      .attr('r', d => Math.max(8, 12 + d.linkCount * 4) + 4)
+      .attr('r', d => radius(d) + 4)
       .attr('fill', 'none')
       .style('stroke', d => wikiTypeVisual(d.type).fg)
       .attr('stroke-width', 1)
@@ -147,10 +159,16 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     nodeGroup.append('text')
       .text(d => d.title.length > 20 ? d.title.slice(0, 18) + '...' : d.title)
       .attr('text-anchor', 'middle')
-      .attr('dy', d => Math.max(8, 12 + d.linkCount * 4) + 14)
+      .attr('dy', d => radius(d) + 14)
       .attr('font-size', '12px')
       .style('fill', 'var(--on-surface-variant)')
       .attr('font-family', 'inherit');
+
+    // What is pressed: at least 44 px, unseen. It stays after the drawn circle, which the hover rules pick first.
+    nodeGroup.append('circle')
+      .attr('data-hit', '')
+      .attr('r', d => Math.max(radius(d), PRESS))
+      .attr('fill', 'transparent');
 
     // Hover effects
     nodeGroup
@@ -197,24 +215,38 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
 
     nodeGroup.call(dragBehavior as any);
 
-    // Force simulation
+    const draw = () => {
+      link
+        .attr('x1', d => (d.source as GraphNode).x!)
+        .attr('y1', d => (d.source as GraphNode).y!)
+        .attr('x2', d => (d.target as GraphNode).x!)
+        .attr('y2', d => (d.target as GraphNode).y!);
+
+      nodeGroup.attr('transform', d => `translate(${d.x},${d.y})`);
+    };
+
+    // Force simulation. Each page is drawn towards the middle, so that pages with no links do not drift out of the box;
+    // the pull is stronger across the box's short side.
     const simulation = forceSimulation(simNodes)
       .force('link', forceLink<GraphNode, GraphEdge>(simEdges)
         .id(d => d.id)
         .distance(100)
         .strength(0.5))
       .force('charge', forceManyBody().strength(-200))
-      .force('center', forceCenter(0, 0))
-      .force('collide', forceCollide<GraphNode>().radius(d => Math.max(8, 12 + d.linkCount * 4) + 20))
-      .on('tick', () => {
-        link
-          .attr('x1', d => (d.source as GraphNode).x!)
-          .attr('y1', d => (d.source as GraphNode).y!)
-          .attr('x2', d => (d.target as GraphNode).x!)
-          .attr('y2', d => (d.target as GraphNode).y!);
+      .force('x', forceX<GraphNode>(0).strength(0.1 * Math.max(1, height / width)))
+      .force('y', forceY<GraphNode>(0).strength(0.1 * Math.max(1, width / height)))
+      .force('collide', forceCollide<GraphNode>().radius(d => radius(d) + 36))
+      .stop()
+      .on('tick', draw);
 
-        nodeGroup.attr('transform', d => `translate(${d.x},${d.y})`);
-      });
+    // The layout is worked out before it is shown, and the first view holds all of it, names included.
+    simulation.tick(300);
+    draw();
+    const all = g.node()!.getBBox();
+    const scale = Math.max(0.3, Math.min(1, (width - 16) / all.width, (height - 16) / all.height));
+    svgEl.call(zoomBehavior.transform, zoomIdentity
+      .translate(width / 2 - scale * (all.x + all.width / 2), height / 2 - scale * (all.y + all.height / 2))
+      .scale(scale));
 
     return () => {
       simulation.stop();
