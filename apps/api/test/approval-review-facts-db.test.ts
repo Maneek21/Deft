@@ -32,7 +32,7 @@ const project = { first: randomUUID(), second: randomUUID() };
 const connection = { described: randomUUID(), bare: randomUUID() };
 const draftText = `Nobody else reads this ${s}`;
 const roles: Record<string, string> = { [asker]: 'member', [admin]: 'admin' };
-const FACTS = ['review_level', 'connected_tool', 'content_withheld', 'target', 'proposer'] as const;
+const FACTS = ['review_level', 'connected_tool', 'content_withheld', 'target', 'proposer', 'requested_by_viewer'] as const;
 
 let client: pg.Client;
 let app: Hono;
@@ -148,7 +148,7 @@ test('every route says the same about the same action, and the post goes where t
     { conversation: room.conversation, message: question });
   const expected = {
     review_level: 'card', connected_tool: false, content_withheld: false,
-    target: { kind: 'space', id: room.launch, name: 'beacon-2-launch' }, proposer: 'defty',
+    target: { kind: 'space', id: room.launch, name: 'beacon-2-launch' }, proposer: 'defty', requested_by_viewer: true,
   };
   for (const path of [
     '/api/agent/actions', '/api/agent/actions/pending', `/api/agent/actions/pending-by-space?space_id=${room.conversation}`,
@@ -169,6 +169,11 @@ test('an approval names who asked for it, to a reader who may see that person', 
   const id = await action('create_document', { title: 'Plan', markdown: 'Draft' });
   assert.equal((await facts(id)).requested_by_name, 'Asha');
   assert.equal((await facts(id, admin)).requested_by_name, 'Asha');
+  // The reader's own request is told by who they are, not by what they are called.
+  const { rows: [{ name }] } = await q('SELECT name FROM users WHERE id=$1', [admin]);
+  await q(`UPDATE users SET name='Asha' WHERE id=$1`, [admin]);
+  assert.deepEqual([(await facts(id)).requested_by_viewer, (await facts(id, admin)).requested_by_viewer], [true, false], 'a reviewer with the same name');
+  await q('UPDATE users SET name=$2 WHERE id=$1', [admin, name]);
   const guest = randomUUID();
   await q(`INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,'Gus','human',false)`, [guest, `${guest}@example.test`]);
   await q(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'guest',true)`, [randomUUID(), orgId, guest]);
@@ -176,6 +181,7 @@ test('an approval names who asked for it, to a reader who may see that person', 
   // A task Defty found in a chat belongs to the person who wrote the message, not to the account that stored it.
   const found = await action('create_task', { title: 'Call the printer', source_user_id: asker }, { source: 'defty_capture', user: admin });
   assert.equal((await facts(found)).requested_by_name, 'Asha');
+  assert.deepEqual([(await facts(found)).requested_by_viewer, (await facts(found, admin)).requested_by_viewer], [true, false], 'the account that stored it did not ask');
   // What a person asked a connected agent to do in a chat is theirs too.
   const asked = randomUUID();
   await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room.launch, helperUser]);
@@ -464,7 +470,7 @@ test('a connected tool is read by what its connection says of it', skip, async (
   const level = async (name: string, connectionId: string | null, tier = 'full') => facts(await action(name, {}, { tier, connection: connectionId }));
   for (const tier of ['quick', 'full']) {
     assert.deepEqual(await level('mcp__books__send_invoice', connection.described, tier),
-      { review_level: 'open', connected_tool: true, content_withheld: false, target: null, proposer: 'defty', requested_by_name: 'Asha' });
+      { review_level: 'open', connected_tool: true, content_withheld: false, target: null, proposer: 'defty', requested_by_name: 'Asha', requested_by_viewer: true });
   }
   assert.equal((await level('mcp__books__void_invoice', connection.described)).review_level, 'confirm');
   assert.equal((await level('mcp__books__gone', connection.described)).review_level, 'confirm');
