@@ -74,7 +74,8 @@ function ToastCard({ toast }: { toast: Toast }) {
       await action.run();
       dismiss(id);
     } catch (error) {
-      setReason(error instanceof Error ? error.message : '');
+      const said = (error as { message?: unknown } | null)?.message;
+      setReason(typeof said === 'string' ? said : '');
       setState('failed');
     } finally {
       running.current = false;
