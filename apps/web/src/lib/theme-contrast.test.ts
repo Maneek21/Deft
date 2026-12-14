@@ -247,7 +247,36 @@ const below = (theme: Theme, floor: number, pairs: Array<[string, string]>) => b
 
 for (const theme of ['dark', 'light'] as const) {
   test(`170 (${theme}): every text role reads on every surface, every status fill and the agent-edit fill`, () => {
-    assert.deepEqual(below(theme, 4.5, cross(TEXT_ROLES, [...SURFACES, ...STATUS_FILLS, '--agent-edit-bg', '--raised-bg', '--bg-hover', '--muted-bg', '--input-bg'])), []);
+    assert.deepEqual(below(theme, 4.5, cross(TEXT_ROLES, [...SURFACES, ...STATUS_FILLS, '--agent-edit-bg', '--raised-bg', '--muted-bg', '--input-bg'])), []);
+  });
+
+  test(`170 (${theme}): a hovered area shows on the page, a well, a card and the ground, and its text still reads`, () => {
+    for (const name of ['--bg-hover', '--hover-tint', '--sidebar-hover']) {
+      const tint = color(theme, name);
+      assert.ok(tint[3] > 0 && tint[3] < 0.2, `${name} is see-through, so it shows on any ground`);
+      for (const surface of SURFACES) {
+        const ground = color(theme, surface);
+        const hovered = over(tint, ground);
+        assert.ok(Math.max(...[0, 1, 2].map((i) => Math.abs(hovered[i]! - ground[i]!))) >= 8, `${name} shows on ${surface}`);
+        // Quiet text is not used on a hovered chip or side-menu row.
+        const quiet = ['--surface', '--surface-container-low', '--surface-container'].includes(surface);
+        for (const ink of quiet ? TEXT_ROLES : ['--on-surface', '--on-surface-variant']) assert.ok(ratio(color(theme, ink), hovered) >= 4.5, `${ink} on ${name} over ${surface}`);
+      }
+    }
+  });
+
+  test(`170 (${theme}): code reads on its ground, and a suggestion that is off keeps its text at full strength`, () => {
+    const inks = [...css.matchAll(/\n\.hljs-[^{}]*\{([^}]*)\}/g)].map((rule) => /color:\s*([^;]+);/.exec(rule[1]!)![1]!.trim());
+    assert.ok(inks.length >= 10, `${inks.length} code rules`);
+    assert.match(css, /\.deft-editor \.deft-code-block \{\s*background: var\(--surface-container-low\);/);
+    for (const ink of inks) assert.match(ink, /^var\(--code-/, 'a code colour is a named one, with a value per mode');
+    assert.deepEqual(below(theme, 4.5, inks.map((ink): [string, string] => [ink, '--surface-container-low'])), []);
+    const off = /\n\.deft-sg-new--off \{([^}]*)\}/.exec(css)![1]!;
+    assert.doesNotMatch(off, /opacity/);
+    assert.match(off, /outline: 1px dashed var\(--diff-ins-fg\)/);
+    const ground = /background:\s*([^;]+);/.exec(off)![1]!;
+    assert.notDeepEqual(color(theme, ground), color(theme, '--diff-ins-bg'));
+    assert.deepEqual(below(theme, 4.5, [['--diff-ins-fg', ground]]), []);
   });
 
   test(`170 (${theme}): a status colour reads on its own fill and on every surface`, () => {

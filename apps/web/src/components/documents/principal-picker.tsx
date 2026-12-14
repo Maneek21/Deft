@@ -140,7 +140,7 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
       />
       {expanded && (
         <ul id={listId} role="listbox" aria-label="Matches" className="flex max-h-56 min-w-0 flex-col overflow-y-auto rounded-[10px] p-1"
-          style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}>
+          style={{ background: 'var(--surface-container)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}>
           {candidates.map((candidate, index) => {
             const person = candidate.type === 'user' ? avatars.get(candidate.id) : undefined;
             return (
@@ -154,7 +154,7 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
                 onMouseEnter={() => setActive(index)}
                 onClick={() => pick(candidate)}
                 className="deft-control deft-control-md flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px]"
-                style={index === current ? { background: 'var(--bg-hover, var(--surface-container-high))' } : undefined}
+                style={index === current ? { background: 'var(--bg-active)' } : undefined}
               >
                 {candidate.type === 'space'
                   ? <HashTile size={24} />
