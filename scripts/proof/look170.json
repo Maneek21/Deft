@@ -1,17 +1,18 @@
 {
-  "asked_at": "2026-12-14T13:20:53.911Z",
+  "asked_at": "2026-12-14T13:22:40.150Z",
   "jobs": [
     {
-      "name": "status-3",
-      "before": "abc8aa77ac6644a230ee50d7e4ba54ae8c88be80",
-      "after": "2ece3c87514f97b25abb3c332cee6534f60b7cdc",
+      "name": "people-3",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "b82ac9f04534602d0dce82e9df7ef7adf8cba7ea",
       "pages": [
-        "tasks",
-        "my-tasks",
+        "chat",
+        "thread",
+        "chat-dm",
+        "members",
+        "agents",
         "task-detail",
-        "home",
-        "calendar",
-        "tags"
+        "notifications"
       ],
       "modes": [
         "light",
