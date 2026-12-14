@@ -136,12 +136,11 @@ function RingCard({
   return (
     <div
       role="status"
-      className="rounded-xl overflow-hidden"
+      className="rounded-xl overflow-hidden motion-safe:animate-[ringSlideIn_200ms_ease-out]"
       style={{
         background: 'var(--surface-container-highest, #1e1e2e)',
         border: '1px solid var(--border-default)',
         boxShadow: '0 8px 32px rgba(0,0,0,0.3)',
-        animation: 'ringSlideIn 200ms ease-out',
       }}
       onMouseEnter={() => { pausedRef.current = true; }}
       onMouseLeave={() => { pausedRef.current = false; }}
@@ -155,7 +154,7 @@ function RingCard({
           </div>
           <div className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full border-2"
             style={{ background: '#22c55e', borderColor: 'var(--surface-container-highest, #1e1e2e)' }}>
-            <div className="w-full h-full rounded-full animate-ping opacity-40" style={{ background: '#22c55e' }} />
+            <div className="w-full h-full rounded-full motion-safe:animate-ping opacity-40" style={{ background: '#22c55e' }} />
           </div>
         </div>
 
@@ -166,7 +165,7 @@ function RingCard({
             {' started a huddle in '}
             <strong>#{ring.space_name}</strong>
           </p>
-          <p className="text-[10px] mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
+          <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
             {ring.participants.length} {ring.participants.length === 1 ? 'person' : 'people'} in huddle
           </p>
 
