@@ -245,7 +245,7 @@ function MetricCard({ icon: Icon, label, value, tone = 'neutral' }: { icon: any;
   };
   return (
     <div className="deft-soft-card min-h-[74px] p-3">
-      <div className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
+      <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
         <Icon size={12} />
         <span className="truncate">{label}</span>
       </div>
@@ -260,8 +260,8 @@ function SectionTitle({ icon: Icon, title, eyebrow }: { icon: any; title: string
   return (
     <div className="mb-3 flex items-center justify-between gap-3">
       <div className="min-w-0">
-        {eyebrow && <p className="text-[10px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>{eyebrow}</p>}
-        <h3 className="mt-0.5 flex items-center gap-2 truncate text-[15px] font-semibold" style={{ color: 'var(--on-surface)', fontFamily: 'var(--font-heading)' }}>
+        {eyebrow && <p className="text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>{eyebrow}</p>}
+        <h3 className="mt-0.5 flex items-center gap-2 truncate text-[14px] font-semibold" style={{ color: 'var(--on-surface)', fontFamily: 'var(--font-heading)' }}>
           <Icon size={15} />
           {title}
         </h3>
@@ -871,12 +871,12 @@ export default function TeamsSettingsPage() {
                       <SectionTitle icon={Briefcase} title="Team Workload" eyebrow="Action surface" />
                       <div className="grid gap-3 md:grid-cols-[140px_minmax(0,1fr)]">
                         <div>
-                          <p className="text-[34px] font-semibold leading-none" style={{ color: 'var(--on-surface)' }}>{dashboard?.workload.open_tasks ?? 0}</p>
+                          <p className="text-[34px] font-semibold leading-none" style={{ color: 'var(--on-surface)' }}>{dashboard?.workload.open_tasks ?? '—'}</p>
                           <p className="mt-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>open tasks in linked projects</p>
                         </div>
                         <div className="space-y-2">
                           {Object.entries(dashboard?.workload.by_status ?? {}).length === 0 ? (
-                            <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Link a project to this team to populate workload.</p>
+                            <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{dashboard ? 'Link a project to this team to populate workload.' : 'Could not load the workload.'}</p>
                           ) : Object.entries(dashboard?.workload.by_status ?? {}).map(([status, count]) => (
                             <div key={status} className="flex items-center justify-between gap-3 rounded-md px-3 py-2" style={{ background: 'var(--surface)' }}>
                               <span className="text-[12px] font-medium" style={{ color: 'var(--on-surface)' }}>{STATUS_LABELS[status] ?? status}</span>
@@ -891,7 +891,7 @@ export default function TeamsSettingsPage() {
                       <SectionTitle icon={CircleDot} title="Needs Attention" eyebrow="Manager view" />
                       <div className="space-y-2">
                         {(dashboard?.attention.top_tasks ?? []).length === 0 ? (
-                          <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No linked task needs attention right now.</p>
+                          <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{dashboard ? 'No linked task needs attention right now.' : 'Could not load these tasks.'}</p>
                         ) : dashboard!.attention.top_tasks.map((task) => (
                           <div key={task.id} className="rounded-md p-3" style={{ background: 'var(--surface)' }}>
                             <div className="flex flex-wrap items-center gap-2">

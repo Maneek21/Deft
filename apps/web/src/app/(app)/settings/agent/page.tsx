@@ -459,7 +459,7 @@ export default function AgentSettingsPage() {
                         {emp.name}
                       </p>
                       <span
-                        className="text-[10px] px-1.5 py-0.5 rounded font-medium"
+                        className="text-[11px] px-1.5 py-0.5 rounded font-medium"
                         style={{ background: PROPOSER_STYLE.employee.bg, color: PROPOSER_STYLE.employee.fg }}
                       >
                         {PROPOSER_STYLE.employee.label}
@@ -467,7 +467,7 @@ export default function AgentSettingsPage() {
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
                       {triggers.length === 0 ? (
-                        <span className="text-[10px]" style={{ color: 'var(--muted)' }}>
+                        <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                           No triggers
                         </span>
                       ) : (
@@ -484,7 +484,7 @@ export default function AgentSettingsPage() {
                     </div>
                   </div>
                   <div
-                    className="text-right flex flex-col gap-0.5 flex-shrink-0 text-[10px] relative z-10 pointer-events-none"
+                    className="text-right flex flex-col gap-0.5 flex-shrink-0 text-[11px] relative z-10 pointer-events-none"
                     style={{ color: 'var(--muted)' }}
                   >
                     <span>{emp.recent_turn_count_24h ?? 0} turns / 24h</span>
@@ -494,7 +494,7 @@ export default function AgentSettingsPage() {
                     <Link
                       href="/approvals"
                       onClick={(e) => e.stopPropagation()}
-                      className="text-[10px] px-2 py-0.5 rounded-full font-medium flex-shrink-0 relative z-10"
+                      className="text-[11px] px-2 py-0.5 rounded-full font-medium flex-shrink-0 relative z-10"
                       style={{
                         background: 'var(--accent-fill)',
                         color: 'white',
@@ -607,7 +607,7 @@ export default function AgentSettingsPage() {
                 className="deft-soft-card flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 text-[12px] sm:flex-nowrap sm:py-2"
               >
                 <span
-                  className="text-[10px] px-1.5 py-0.5 rounded flex-shrink-0 font-medium"
+                  className="text-[11px] px-1.5 py-0.5 rounded flex-shrink-0 font-medium"
                   style={{
                     background: a.agent_employee_id
                       ? PROPOSER_STYLE.employee.bg
@@ -624,7 +624,7 @@ export default function AgentSettingsPage() {
                   {a.params?.title || a.params?.task_identifier || a.params?.space_name || ''}
                 </span>
                 <span
-                  className="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                  className="px-1.5 py-0.5 rounded text-[11px] font-medium"
                   style={{ color: statusColors[a.approval_status] || 'var(--muted)' }}
                 >
                   {a.approval_status}
@@ -739,14 +739,14 @@ export default function AgentSettingsPage() {
               <PersonAvatar name={drawerEmp.name} avatarUrl={drawerEmp.avatar_url} kind="agent" size={40} />
               <div className="flex-1 min-w-0">
                 <p
-                  className="text-[15px] font-semibold truncate"
+                  className="text-[14px] font-semibold truncate"
                   style={{ color: 'var(--foreground)' }}
                 >
                   {drawerEmp.name}
                 </p>
                 <div className="flex items-center gap-2 mt-0.5">
                   <span
-                    className="text-[10px] px-1.5 py-0.5 rounded font-medium"
+                    className="text-[11px] px-1.5 py-0.5 rounded font-medium"
                     style={{
                       background: PROPOSER_STYLE.employee.bg,
                       color: PROPOSER_STYLE.employee.fg,

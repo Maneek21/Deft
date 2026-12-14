@@ -117,10 +117,7 @@ export default function AISettingsPage() {
     return (
       <div className="h-full overflow-y-auto">
         <div className="p-6 max-w-[600px]">
-          <h2
-            className="text-[18px] font-semibold mb-3"
-            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-          >
+          <h2 className="deft-section-title mb-3">
             AI configuration
           </h2>
           <div
@@ -909,7 +906,7 @@ function TranscriptionSection({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => 
           <div className="flex items-center gap-2 flex-wrap">
             <p className="text-sm font-medium" style={{ color: 'var(--foreground)' }}>Transcription provider</p>
             <span
-              className="text-[10px] px-1.5 py-0.5 rounded font-mono"
+              className="text-[11px] px-1.5 py-0.5 rounded font-mono"
               style={{ background: 'var(--surface)', color: 'var(--foreground-secondary)' }}
             >
               currently: {cfg.transcription.effective}

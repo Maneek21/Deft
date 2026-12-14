@@ -488,14 +488,14 @@ export function BulkInvitePanel({
                       </span>
                       {r.alreadyMember ? (
                         <span
-                          className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
                           style={{ background: 'var(--card-bg)', color: 'var(--muted)' }}
                         >
                           Already a member · 0 seats
                         </span>
                       ) : (
                         <span
-                          className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
                           style={{ background: 'var(--status-done-bg)', color: 'var(--success)' }}
                         >
                           {role === 'guest' ? '0 paid seats' : '1 seat'}
@@ -522,7 +522,7 @@ export function BulkInvitePanel({
                         {bad}
                       </span>
                       <span
-                        className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                        className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
                         style={{ background: 'var(--status-review-bg)', color: 'var(--warning)' }}
                       >
                         Invalid

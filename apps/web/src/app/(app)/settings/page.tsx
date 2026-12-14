@@ -55,7 +55,7 @@ export default function SettingsPage() {
             <Settings2 size={13} /> Workspace controls
           </div>
           <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">Settings</h1>
-          <p className="mt-2 max-w-2xl text-[15px] leading-6" style={{ color: 'var(--text-secondary)' }}>
+          <p className="mt-2 max-w-2xl text-[14px] leading-6" style={{ color: 'var(--text-secondary)' }}>
             Manage your account and the parts of the workspace you are responsible for.
           </p>
         </header>

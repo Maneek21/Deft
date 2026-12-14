@@ -250,7 +250,7 @@ function Avatar({ member, deftyUserId, size = 'md' }: { member: Pick<DirectoryMe
 function StatCard({ icon: Icon, label, value }: { icon: any; label: string; value: number | string }) {
   return (
     <div className="deft-soft-card p-2.5">
-      <div className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
+      <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
         <Icon size={12} />
         {label}
       </div>
@@ -265,7 +265,7 @@ function SummaryCard({ icon: Icon, label, value }: { icon: any; label: string; v
       className="deft-soft-card flex min-h-[62px] items-center justify-between gap-2 px-3 py-2"
     >
       <div className="min-w-0">
-        <div className="flex items-center gap-1.5 text-[10px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
           <Icon size={12} />
           <span className="truncate">{label}</span>
         </div>

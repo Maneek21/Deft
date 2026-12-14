@@ -167,14 +167,14 @@ export function SessionTurnCard({
         aria-expanded={expanded}
       >
         <span
-          className="px-1.5 py-0.5 rounded text-[9px] font-medium"
+          className="px-1.5 py-0.5 rounded text-[11px] font-medium"
           style={{ background: resultStyle.bg, color: resultStyle.fg }}
           data-testid={`turn-result-${turn.id}`}
         >
           {resultStyle.label}
         </span>
         <span
-          className="font-mono text-[10px]"
+          className="font-mono text-[11px]"
           style={{ color: 'var(--foreground)' }}
         >
           {turn.trigger_kind}
@@ -252,13 +252,13 @@ export function SessionTurnCard({
                       }}
                     >
                       <span
-                        className="text-[9px] font-medium"
+                        className="text-[11px] font-medium"
                         style={{ color: 'var(--muted)' }}
                       >
                         {role}
                       </span>
                       <pre
-                        className="text-[10px] whitespace-pre-wrap mt-1"
+                        className="text-[11px] whitespace-pre-wrap mt-1"
                         style={{
                           color: 'var(--foreground-secondary, var(--foreground))',
                           fontFamily: isSystem
@@ -293,7 +293,7 @@ export function SessionTurnCard({
             <>
               {turn.raw_reply_text ? (
                 <pre
-                  className="text-[10px] whitespace-pre-wrap p-2 rounded"
+                  className="text-[11px] whitespace-pre-wrap p-2 rounded"
                   style={{
                     background: 'var(--surface-container)',
                     color: 'var(--foreground-secondary)',
@@ -310,7 +310,7 @@ export function SessionTurnCard({
           )}
 
           {tab === 'metrics' && (
-            <table className="w-full text-[10px]">
+            <table className="w-full text-[11px]">
               <tbody>
                 <MetricRow label="model" value={turn.model_name ?? '—'} />
                 <MetricRow label="tokens in" value={String(turn.tokens_in ?? '—')} />
@@ -388,7 +388,7 @@ function ToolCallBlock({ call }: { call: ToolCallShape }) {
     >
       <div className="flex items-center gap-2">
         <span
-          className="text-[9px] font-medium"
+          className="text-[11px] font-medium"
           style={{ color: fg, fontFamily: 'var(--font-mono, monospace)' }}
         >
           {name}
@@ -409,7 +409,7 @@ function ToolCallBlock({ call }: { call: ToolCallShape }) {
       </div>
       {showInput && (
         <pre
-          className="text-[9px] mt-1 p-1.5 rounded whitespace-pre-wrap"
+          className="text-[11px] mt-1 p-1.5 rounded whitespace-pre-wrap"
           style={{
             background: 'var(--surface)',
             color: 'var(--foreground-secondary)',
@@ -422,7 +422,7 @@ function ToolCallBlock({ call }: { call: ToolCallShape }) {
       )}
       {showOutput && (
         <pre
-          className="text-[9px] mt-1 p-1.5 rounded whitespace-pre-wrap"
+          className="text-[11px] mt-1 p-1.5 rounded whitespace-pre-wrap"
           style={{
             background: 'var(--surface)',
             color: 'var(--foreground-secondary)',

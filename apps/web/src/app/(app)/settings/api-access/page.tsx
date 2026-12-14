@@ -149,7 +149,7 @@ export default function ApiAccessPage() {
                   </p>
                   {!k.is_active && (
                     <span
-                      className="text-[10px] px-1.5 py-0.5 rounded"
+                      className="text-[11px] px-1.5 py-0.5 rounded"
                       style={{ background: 'var(--surface)', color: 'var(--muted)' }}
                     >
                       Inactive

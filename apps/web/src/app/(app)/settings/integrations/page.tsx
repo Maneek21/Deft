@@ -322,7 +322,7 @@ export default function IntegrationsPage() {
 
                     {/* Transport badge */}
                     <span
-                      className="text-[10px] font-medium px-1.5 py-0.5 rounded"
+                      className="text-[11px] font-medium px-1.5 py-0.5 rounded"
                       style={{ background: 'var(--surface)', color: 'var(--foreground-secondary)', border: '1px solid var(--border)' }}
                     >
                       {transportLabel(conn.transport)}

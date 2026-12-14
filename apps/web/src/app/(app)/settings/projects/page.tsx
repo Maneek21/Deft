@@ -67,7 +67,7 @@ export default function ProjectsRecoveryPage() {
     <div className="max-w-4xl mx-auto px-6 py-8">
       <div className="mb-5">
         <span
-          className="text-[10px] font-semibold"
+          className="text-[11px] font-semibold"
           style={{ color: 'var(--muted)' }}
         >
           Recovery
@@ -119,7 +119,7 @@ export default function ProjectsRecoveryPage() {
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="text-[13px] font-medium truncate" style={{ color: 'var(--foreground)' }}>{p.name}</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{ background: 'var(--surface-container)', color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>
+                  <span className="text-[11px] px-1.5 py-0.5 rounded-full" style={{ background: 'var(--surface-container)', color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>
                     {p.prefix}
                   </span>
                 </div>

@@ -84,7 +84,7 @@ function SkillDetailModal({ skill, onClose }: { skill: Skill; onClose: () => voi
                 </span>
               {skill.version && (
                 <span
-                  className="text-[10px] font-medium"
+                  className="text-[11px] font-medium"
                   style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}
                 >
                   v{skill.version}
@@ -346,7 +346,7 @@ function TemplateDetailModal({
                     >
                       {p.prefix && (
                         <span
-                          className="text-[10px] font-medium mr-1.5"
+                          className="text-[11px] font-medium mr-1.5"
                           style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}
                         >
                           [{p.prefix}]
@@ -519,14 +519,14 @@ export default function LibraryPage() {
                     {s.name}
                   </div>
                   <div
-                    className="text-[10px] font-semibold mt-0.5"
+                    className="text-[11px] font-semibold mt-0.5"
                     style={{ color: 'var(--text-tertiary)' }}
                   >
                     {s.source ?? ((s as any).org_id ? 'org' : 'bundled')}
                   </div>
                 </div>
                 <span
-                  className="text-[10px] font-medium px-2 py-0.5 rounded-full flex-shrink-0"
+                  className="text-[11px] font-medium px-2 py-0.5 rounded-full flex-shrink-0"
                   style={{
                     background:
                       s.source === 'bundled' || !(s as any).org_id
@@ -607,7 +607,7 @@ export default function LibraryPage() {
                     {t.name}
                   </div>
                   <div
-                    className="text-[10px] font-semibold mt-0.5"
+                    className="text-[11px] font-semibold mt-0.5"
                     style={{ color: 'var(--text-tertiary)' }}
                   >
                     {t.source ?? (t.org_id ? 'org' : 'bundled')}

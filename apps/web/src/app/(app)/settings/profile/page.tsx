@@ -3,6 +3,7 @@
 import { useRef, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
+import { PersonAvatar } from '@/components/person-avatar';
 import { useAuth } from '@/lib/auth-context';
 import { Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
@@ -438,13 +439,7 @@ export default function ProfileSettingsPage() {
                 Preview
               </h2>
               <div className="flex items-start gap-3">
-                {avatarUrl ? (
-                  <img src={avatarUrl} alt="" className="h-12 w-12 rounded-full object-cover" />
-                ) : (
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full text-[18px] font-semibold text-white" style={{ background: 'var(--accent-fill)' }}>
-                    {name.charAt(0).toUpperCase() || '?'}
-                  </div>
-                )}
+                <PersonAvatar name={name} avatarUrl={avatarUrl} size={48} />
                 <div className="min-w-0">
                   <div className="truncate text-[14px] font-semibold" style={{ color: 'var(--foreground)' }}>{name || 'Unnamed'}</div>
                   <div className="truncate text-[12px]" style={{ color: 'var(--muted)' }}>{title || 'No title set'}</div>

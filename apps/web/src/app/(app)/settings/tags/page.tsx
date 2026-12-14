@@ -271,7 +271,7 @@ export default function TagsPage() {
                               <span className="text-[11px]" style={{ color: 'var(--muted)' }}>{entity.author}</span>
                             )}
                           </div>
-                          <span className="text-[10px] flex-shrink-0 px-1.5 py-0.5 rounded"
+                          <span className="text-[11px] flex-shrink-0 px-1.5 py-0.5 rounded"
                             style={{ color: 'var(--muted)', background: 'var(--surface-container)' }}>
                             {entity.entity_type.replace('_', ' ')}
                           </span>
