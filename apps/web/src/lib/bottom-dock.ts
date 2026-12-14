@@ -57,13 +57,13 @@ const ofKind = (kind: Kind) => [...parts].filter((part) => part[1] === kind).map
 
 /**
  * Where a message box stands: its parent, and on from a parent that is only a wrapper without a box of its own
- * (`display: contents`, as in a channel).
+ * (`display: contents`, as in a channel, or `none` while its Docs tab shows).
  */
 function homes(element: HTMLElement): HTMLElement[] {
   const found: HTMLElement[] = [];
   for (let home = element.parentElement; home; home = home.parentElement) {
     found.push(home);
-    if (getComputedStyle(home).display !== 'contents') break;
+    if (!/^(contents|none)$/.test(getComputedStyle(home).display)) break;
   }
   return found;
 }

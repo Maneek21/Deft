@@ -138,7 +138,8 @@ export function HuddleOverlayView({
           ref={panel}
           data-huddle-view="panel-laptop"
           className="hidden md:block fixed right-4 z-[60] overflow-y-auto rounded-xl"
-          style={{ bottom: `calc(${CALL_BOTTOM} + 56px)`, maxHeight: `calc(100dvh - ${CALL_BOTTOM} - 56px - 16px)`, boxShadow: 'var(--shadow-pop)' }}
+          // --call-room is the strip's height with 8px on either side.
+          style={{ bottom: `calc(${CALL_BOTTOM} + var(--call-room, 64px) - 8px)`, maxHeight: `calc(100dvh - ${CALL_BOTTOM} - var(--call-room, 64px) - 8px)`, boxShadow: 'var(--shadow-pop)' }}
         >
           <ExpandedPanelDesktop call={call} onMinimize={onToggleExpanded} />
         </div>
@@ -551,8 +552,8 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
   const { participants, orgMembers, speakingMap, muted, cameraOn } = call;
   return (
     <div
-      // Wider on touch, where its buttons are 44px.
-      className="flex w-[344px] items-center gap-2 px-3 py-2 rounded-xl cursor-pointer select-none pointer-coarse:w-[400px]"
+      // As wide as the notice column, so the time and "5 people" fit; wider on touch, where its buttons are 44px.
+      className="flex w-[360px] items-center gap-2 px-3 py-2 rounded-xl cursor-pointer select-none pointer-coarse:w-[440px]"
       style={{
         background: 'var(--surface-container)',
         border: '1px solid var(--ghost-border)',
@@ -642,7 +643,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
       style={{
         background: 'var(--surface-container)',
         border: '1px solid var(--ghost-border)',
-        width: call.anyVideo ? 400 : 344,
+        width: call.anyVideo ? 400 : 360,
       }}
     >
       <div className="flex items-center justify-between px-4 py-3"
