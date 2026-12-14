@@ -1,8 +1,8 @@
 {
-  "asked_at": "2026-12-14T19:36:17.115Z",
+  "asked_at": "2026-12-14T19:36:45.353Z",
   "jobs": [
     {
-      "name": "film-t2-approval",
+      "name": "film-t2-theme",
       "before": "7f191f5235ff4090f7c9edbc1ef751976311a9ac",
       "after": "7f191f5235ff4090f7c9edbc1ef751976311a9ac",
       "pages": [
@@ -22,7 +22,7 @@
         "owner"
       ],
       "kind": "video",
-      "journey": "approval"
+      "journey": "theme"
     }
   ]
 }
