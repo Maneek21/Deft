@@ -1,21 +1,15 @@
 {
-  "asked_at": "2026-12-14T19:19:35.491Z",
+  "asked_at": "2026-12-14T19:26:26.583Z",
   "jobs": [
     {
-      "name": "darker-2",
-      "before": "f48648e802fa0dc6e18a7705153006f8e9a513e9",
-      "after": "8304509ab17152ac6e073a05aa5e98168c392e96",
+      "name": "appearance-5",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "4bade6a52bd15290fb09c375f379bbf1e0e2eae0",
       "pages": [
-        "home",
-        "tasks",
-        "task-detail",
-        "chat",
-        "doc-suggestion",
-        "notifications",
-        "settings",
-        "control-confirm"
+        "appearance"
       ],
       "modes": [
+        "light",
         "dark"
       ],
       "devices": [
@@ -23,7 +17,12 @@
         "phone"
       ],
       "accents": [
-        "violet"
+        "violet",
+        "moss",
+        "blue",
+        "plum",
+        "teal",
+        "graphite"
       ],
       "as": [
         "owner"
