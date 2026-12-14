@@ -70,6 +70,16 @@ await step('a waiting approval for a task', async () => {
   await tool('request_human_approval', { action: 'add_task_comment', summary: 'Add the three missing answers to the launch post task', params: { task_id: task.id, comment: 'Pricing answers are still missing from Larkspur Health, Brindle & Co and Quayside Freight.' } });
 });
 
+// ---- what the Tasks and Drive pictures need ----
+await step('subtasks and a changed description', async () => {
+  const id = state.ids.tasks['Status page: public page with 90-day uptime strip'].id;
+  for (const t of ['Check the colours in dark mode', 'Write the tooltip text']) await nadia.post(`/api/projects/${state.ids.projects.launch}/tasks`, { parent_task_id: id, title: t, status: 'todo', priority: 'p2' });
+  await nadia.patch(`/api/tasks/${id}`, { description: '<p>A public page per workspace with a 90-day strip per check. Colours follow the incident severity.</p>' });
+});
+await step('agents in the company drive', async () => {
+  for (const [id, role] of [[scout.userId, 'edit'], [state.ids.defty, 'edit']]) await nadia.post(`/api/drives/${state.ids.drives.company}/members`, { principal_type: 'user', principal_id: id, role });
+});
+
 // ---- Defty ----
 await step('a Defty answer', async () => {
   const defty = state.ids.defty ?? sql("SELECT id FROM users WHERE email = 'deft-agent@system.local' LIMIT 1;");
@@ -101,7 +111,12 @@ await step('background work finished', () => eventually(() => Number(sql("SELECT
 // ---- what the page paths need ----
 const one = (q) => { try { return sql(q).split('\n')[0] || null; } catch { return null; } };
 const title = 'Status page: public page with 90-day uptime strip';
+const spaceOf = (key, type) => Object.entries(state.ids.spaces).find(([k]) => k.startsWith('dm:') === (type === 'dm') && k.slice(type === 'dm' ? 3 : 0).split('+').includes(key))?.[1];
 const vars = {
+  // What a member and a guest open where the owner opens something of their own.
+  member: { dm: spaceOf('mei', 'dm') },
+  guest: { space: state.ids.spaces.copy, general: state.ids.spaces.copy, doc: state.ids.docs.voice, dm: spaceOf('aria', 'dm') },
+  agentSlug: scout?.slug, log: state.ids.files.probeLog,
   space: launch, general: state.ids.spaces.general, dm: state.ids.spaces['dm:nadia+kai'],
   thread: one(`SELECT parent_id FROM messages WHERE space_id = ${lit(launch)} AND parent_id IS NOT NULL AND is_deleted = false GROUP BY parent_id ORDER BY count(*) DESC, min(created_at) DESC LIMIT 1;`),
   project: state.ids.projects.launch, task: state.ids.tasks[title]?.id, doc: state.ids.docs.brief, sheet: state.ids.sheets.pricing,

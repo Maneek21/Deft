@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { storyTime } from './time.mjs';
+import { pick, PEOPLE } from './pages.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = arg('base');
@@ -15,11 +16,10 @@ const SIDE = arg('side');
 const PRIVATE = path.resolve(arg('private'));
 const OUT = path.resolve(arg('out'));
 const job = JSON.parse(process.env.JOB);
-const all = JSON.parse(fs.readFileSync(new URL('../routes170.json', import.meta.url), 'utf8'));
 const vars = JSON.parse(fs.readFileSync(path.join(PRIVATE, 'vars.json'), 'utf8'));
 const tokens = JSON.parse(fs.readFileSync(path.join(PRIVATE, 'look-tokens.json'), 'utf8'));
 const clock = new Date(JSON.parse(fs.readFileSync(path.join(OUT, 'fixed-times.json'), 'utf8')).clock) ?? storyTime();
-const pages = job.pages[0] === 'all' ? all.filter((r) => !r.needs) : job.pages.map((n) => all.find((r) => r.name === n));
+const pages = pick(job.pages);
 const phone = (width, height) => ({ viewport: { width, height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 const DEVICES = {
   laptop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 },
@@ -73,52 +73,82 @@ const scroller = (page) => page.evaluate(() => {
   return best;
 });
 
-// Opens a state that has no address of its own (a dialog, a side panel). A step is
-//   { "click": "New" } or { "fill": "name@company.com", "with": "..." }   or { "see": "words that must show" }.
-// A name may be a list: the two sides, or the two sizes, can call one thing by different names.
-// It looks in the open dialog first, then in the page, then everywhere.
-const DIALOG = '[role="dialog"], [role="alertdialog"]';
-async function find(page, names, kinds) {
-  for (let i = 0; i < 40; i += 1) {
-    for (const name of [names].flat()) {
-      for (const box of [page.locator(DIALOG).last(), page.locator('main').first(), page.locator('body')]) {
-        for (const kind of kinds) {
+// Opens a state that has no address of its own (a dialog, a menu, a side panel). One step is one of
+//   { "click" | "hover" | "focus": "New" }     focus shows the ring a keyboard gives
+//   { "fill": "name@company.com", "with": "..." }
+//   { "press": "ArrowDown" }
+//   { "see": "words that must show" }
+// A name ends with * to match the start only. A name may be a list: the two sides, or the two sizes, can call one
+// thing by different names. { "css": "...", "nth": 1 } stands in for a name. "optional": true is for a step only one
+// side needs. It looks in the open dialog or menu first, then in the page, then everywhere.
+const OVER = '[role="dialog"], [role="alertdialog"], [role="menu"]';
+const starts = (n) => (n.endsWith('*') ? new RegExp(`^\\s*${n.slice(0, -1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) : n);
+const exact = (n) => ({ exact: !n.endsWith('*') });
+async function find(page, wanted, kinds, { nth = 0, tries = 40 } = {}) {
+  for (let i = 0; i < tries; i += 1) {
+    for (const name of [wanted].flat()) {
+      for (const box of [page.locator(OVER).last(), page.locator('main').first(), page.locator('body')]) {
+        for (const kind of typeof name === 'string' ? kinds : [(b, n) => b.locator(n.css)]) {
           const found = kind(box, name).filter({ visible: true });
-          if (await found.count()) return found.first();
+          const at = typeof name === 'string' ? nth : name.nth ?? 0;
+          if (await found.count() > at) return found.nth(at);
         }
       }
     }
     await pause(200);
   }
-  throw new Error(`could not find "${[names].flat().join('" or "')}" on the page`);
+  throw new Error(`could not find "${[wanted].flat().map((n) => n.css ?? n).join('" or "')}" on the page`);
 }
-const BY_TEXT = [(b, n) => b.getByText(n, { exact: true }), (b, n) => b.getByText(n)];
-const BY_ROLE = ['button', 'link', 'menuitem', 'tab'].map((role) => (b, n) => b.getByRole(role, { name: n, exact: true }));
-async function doStep(page, step) {
-  if (step.see) await find(page, step.see, BY_TEXT);
-  else if (step.fill) await (await find(page, step.fill, [(b, n) => b.getByLabel(n, { exact: true }), (b, n) => b.getByPlaceholder(n, { exact: true })])).fill(step.with);
-  else await (await find(page, step.click, [...BY_ROLE, ...BY_TEXT])).click({ timeout: 8000 });
+const BY_TEXT = [(b, n) => b.getByText(starts(n), exact(n)), (b, n) => b.getByText(starts(n))];
+const BY_ROLE = ['button', 'link', 'menuitem', 'tab', 'checkbox', 'radio', 'option'].map((role) => (b, n) => b.getByRole(role, { name: starts(n), ...exact(n) }));
+const BY_LABEL = [(b, n) => b.getByLabel(starts(n), exact(n)), (b, n) => b.getByPlaceholder(starts(n), exact(n))];
+async function doStep(page, written, say) {
+  const step = JSON.parse(say(JSON.stringify(written)));
+  const look = { nth: step.nth, tries: step.optional ? 8 : 40 };
+  const any = [...BY_ROLE, ...BY_TEXT];
+  try {
+    if (step.see) await find(page, step.see, BY_TEXT, look);
+    else if (step.press) await page.keyboard.press(step.press);
+    else if (step.fill) await (await find(page, step.fill, BY_LABEL, look)).fill(step.with);
+    else if (step.hover) await (await find(page, step.hover, any, look)).hover({ timeout: 8000 });
+    else if (step.focus) {
+      await page.keyboard.press('Shift'); // the browser shows the ring only after a key
+      await (await find(page, step.focus, any, look)).focus();
+    } else await (await find(page, step.click, any, look)).click({ timeout: 8000 });
+  } catch (e) { if (!step.optional) throw e; }
 }
+
+// {task} and the like in a page row: ids of the made-up company, with a person's own ones first.
+const fillIn = (text, as, how = String) => String(text).replace(/\{(\w+)\}/g, (_, k) => {
+  const v = vars[as]?.[k] ?? vars[k];
+  if (!v) throw new Error(`the made-up company has no ${k}`);
+  return how(v);
+});
 
 const browser = await chromium.launch({ args: ['--font-render-hinting=none', '--disable-lcd-text', '--force-color-profile=srgb', '--disable-spell-checking'] });
 const results = [];
 for (const device of job.devices) {
   for (const accent of job.accents) {
     for (const mode of job.modes) {
-      for (const route of pages) {
-        const id = `${route.name}-${device}-${mode}${accent === 'violet' ? '' : `-${accent}`}`;
-        const r = { id, page: route.name, device, mode, accent, errors: [], writes: [] };
+      for (const [route, as] of pages.flatMap((p) => job.as.map((who) => [p, who]))) {
+        // Some states exist in one mode or on one size only; a signed-out page is the same for everyone.
+        if ((route.devices && !route.devices.includes(device)) || (route.modes && !route.modes.includes(mode))) continue;
+        if (route.who === 'signed out' && as !== job.as[0]) continue;
+        const id = `${route.name}-${device}-${mode}${accent === 'violet' ? '' : `-${accent}`}${as === 'owner' ? '' : `-${as}`}`;
+        const r = { id, page: route.name, as, device, mode, accent, errors: [], writes: [] };
         const context = await browser.newContext({
           ...DEVICES[device], baseURL: BASE, ignoreHTTPSErrors: true, colorScheme: mode, reducedMotion: 'reduce', locale: 'en-GB', timezoneId: 'Europe/London', serviceWorkers: 'block',
         });
         try {
-          const token = route.who === 'signed out' ? null : tokens.nadia;
-          await context.addInitScript(({ t, m, a }) => {
+          const token = route.who === 'signed out' ? null : tokens[PEOPLE[as]];
+          await context.addInitScript(({ t, m, a, unchosen, storage }) => {
             try {
               if (t) { localStorage.setItem('deft-access-token', t.access); localStorage.setItem('deft-refresh-token', t.refresh); }
-              localStorage.setItem('deft-theme', m); localStorage.setItem('deft-accent', a); localStorage.setItem('deft-ios-install-hint-dismissed', '1');
+              if (!unchosen) { localStorage.setItem('deft-theme', m); localStorage.setItem('deft-accent', a); }
+              for (const [k, v] of Object.entries(storage)) localStorage.setItem(k, v);
+              localStorage.setItem('deft-ios-install-hint-dismissed', '1');
             } catch { /* storage off */ }
-          }, { t: token, m: mode, a: accent });
+          }, { t: token, m: mode, a: accent, unchosen: Boolean(route.unchosen), storage: route.storage ?? {} });
           const page = await context.newPage();
           await page.clock.setFixedTime(clock);
           const open = new Set();
@@ -133,7 +163,7 @@ for (const device of job.devices) {
           await context.route((u) => u.pathname.startsWith('/api/'), (h) => {
             const q = h.request(); const p = new URL(q.url()).pathname;
             // A page row can make one answer fail, or come late, to show what the page does then.
-            if (route.fail?.some((f) => p.startsWith(f))) return h.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Something went wrong","code":"INTERNAL_ERROR"}' });
+            if (route.fail?.some((f) => p.startsWith(fillIn(f, as)))) return h.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Something went wrong","code":"INTERNAL_ERROR"}' });
             const late = Object.entries(route.late ?? {}).find(([f]) => p.startsWith(f));
             if (late) return pause(late[1]).then(() => h.continue()).catch(() => {});
             if (['GET', 'HEAD', 'OPTIONS'].includes(q.method())) return h.continue();
@@ -146,7 +176,7 @@ for (const device of job.devices) {
             while (Date.now() - t0 < max) { if (open.size) calm = Date.now(); else if (Date.now() - calm > 700) return true; await pause(60); }
             return false;
           };
-          const target = route.path.replace(/\{(\w+)\}/g, (_, k) => { if (!vars[k]) throw new Error(`the made-up company has no ${k}`); return encodeURIComponent(vars[k]); });
+          const target = fillIn(route.path, as, encodeURIComponent);
           const answer = await page.goto(target, { waitUntil: 'load', timeout: 45_000 });
           r.quiet = await quiet();
           r.landed = new URL(page.url()).pathname;
@@ -156,7 +186,7 @@ for (const device of job.devices) {
           // Grey placeholders and spinners first give way to the content.
           r.loaded = await page.waitForFunction(() => ![...document.querySelectorAll('.animate-pulse, .animate-spin, [aria-busy="true"]')].some((e) => { const b = e.getBoundingClientRect(); return b.width > 3 && b.height > 3; }), null, { timeout: 8000, polling: 200 }).then(() => true, () => false);
           await quiet(6000);
-          for (const step of route.do ?? []) { await doStep(page, step); await pause(300); await quiet(6000); }
+          for (const step of route.do ?? []) { await doStep(page, step, (t) => fillIn(t, as)); await pause(300); await quiet(6000); }
           // A chat opens at its newest message. Never scroll it there: say how far off it is.
           if (route.opens_at_end) r.below = (await scroller(page)).below;
           r.same_twice = await still(page, path.join(DIR, `${id}.png`));

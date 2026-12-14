@@ -1,40 +1,21 @@
 {
-  "asked_at": "2026-12-14T13:15:15.216Z",
+  "asked_at": "2026-12-14T13:17:27.994Z",
   "jobs": [
     {
-      "name": "settings-1",
+      "name": "try-states",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "3990d1c6276f784b2e97ac7fd8d4ecae37672b2c",
+      "after": "86521ce70",
       "pages": [
-        "settings",
-        "profile",
-        "members",
-        "teams",
-        "settings-documents",
-        "personal-ai",
-        "settings-calendar",
-        "settings-drives",
-        "mention-groups",
-        "agents",
-        "agent-create",
-        "agent",
-        "agent-access",
-        "agent-developer",
-        "agent-heartbeats",
-        "agent-webhooks",
-        "ai-configuration",
-        "tool-connections",
-        "policies",
-        "task-templates",
-        "task-rules",
-        "tags",
-        "project-recovery",
-        "api-access",
-        "private-resources"
+        "controls",
+        "all-tasks",
+        "all-drive",
+        "all-knowledge",
+        "all-calendar",
+        "members-invite",
+        "agents-row-menu"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
       ],
       "devices": [
         "laptop",
@@ -42,6 +23,9 @@
       ],
       "accents": [
         "violet"
+      ],
+      "as": [
+        "owner"
       ]
     }
   ]

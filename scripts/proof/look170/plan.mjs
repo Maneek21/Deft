@@ -2,10 +2,10 @@
 // two matrices the workflow needs: distinct commits to build, and the jobs.
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { names, PEOPLE } from './pages.mjs';
 
 const read = (f) => JSON.parse(fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'));
 const { jobs } = read('look170.json');
-const routes = new Set(read('routes170.json').map((r) => r.name));
 const MODES = ['light', 'dark'];
 const DEVICES = ['laptop', 'phone', 'w360', 'w768', 'w1280'];
 const ACCENTS = ['violet', 'moss', 'blue', 'plum', 'teal', 'graphite'];
@@ -27,9 +27,10 @@ const out = jobs.map((j) => {
   if (!/^[a-z0-9-]{1,40}$/.test(j.name ?? '')) stop('a job name is not lower-case letters, digits and dashes');
   return {
     name: j.name, before: full(j.before), after: full(j.after),
-    pages: j.pages?.[0] === 'all' ? ['all'] : only(j.pages, routes, 'pages'),
+    pages: j.pages?.[0] === 'all' ? ['all'] : only(j.pages, names, 'pages'),
     modes: only(j.modes ?? MODES, new Set(MODES), 'modes'),
     devices: only(j.devices ?? ['laptop', 'phone'], new Set(DEVICES), 'devices'),
+    as: only(j.as ?? ['owner'], new Set(Object.keys(PEOPLE)), 'people'),
     accents: only(j.accents ?? ['violet'], new Set(ACCENTS), 'accents'),
   };
 });
