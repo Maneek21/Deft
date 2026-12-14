@@ -199,6 +199,7 @@ export default function ApiAccessPage() {
                   className="relative w-8 h-[18px] rounded-full transition-colors"
                   style={{
                     background: k.is_active ? 'var(--accent-fill)' : 'var(--border)',
+                    boxShadow: `inset 0 0 0 1px var(${k.is_active ? '--primary-container' : '--input-border'})`,
                   }}
                   title={k.is_active ? 'Deactivate' : 'Activate'}
                 >
@@ -217,7 +218,7 @@ export default function ApiAccessPage() {
                     <button
                       onClick={() => handleDelete(k.id)}
                       className="text-[11px] px-2 py-0.5 rounded"
-                      style={{ background: 'var(--error)', color: 'white' }}
+                      style={{ background: 'var(--danger-fill)', color: 'white' }}
                     >
                       Confirm
                     </button>

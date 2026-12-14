@@ -248,7 +248,7 @@ export function ModuleSavedViews({
             <button type="button" onClick={() => setMode('closed')} disabled={saving} className="min-h-10 rounded-full px-4 text-[0.75rem] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
               Cancel
             </button>
-            <button type="button" onClick={() => void remove()} disabled={saving} className="flex min-h-10 items-center gap-1.5 rounded-full px-4 text-[0.75rem] font-medium text-white disabled:opacity-50" style={{ background: 'var(--error)' }}>
+            <button type="button" onClick={() => void remove()} disabled={saving} className="flex min-h-10 items-center gap-1.5 rounded-full px-4 text-[0.75rem] font-medium text-white disabled:opacity-50" style={{ background: 'var(--danger-fill)' }}>
               {saving ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} Delete
             </button>
           </div>

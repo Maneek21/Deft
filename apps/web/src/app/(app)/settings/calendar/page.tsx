@@ -198,7 +198,7 @@ function OutboundSection() {
           {error && (
             <div
               className="mb-2 px-3 py-2 text-sm rounded"
-              style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}
+              style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}
             >
               {error}
             </div>
@@ -289,7 +289,7 @@ function OutboundSection() {
                   onClick={regenerate}
                   disabled={regenerating}
                   className="h-8 px-3 flex items-center gap-1.5 text-sm font-medium rounded-md disabled:opacity-50"
-                  style={{ background: 'var(--error)', color: 'white' }}
+                  style={{ background: 'var(--danger-fill)', color: 'white' }}
                 >
                   <RefreshCw size={12} className={regenerating ? 'animate-spin' : ''} />
                   {regenerating ? 'Rotating…' : 'Confirm regenerate'}
@@ -491,7 +491,7 @@ function AddSubscriptionForm({
       style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
     >
       {err && (
-        <div className="px-3 py-2 text-sm rounded" style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}>
+        <div className="px-3 py-2 text-sm rounded" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
           {err}
         </div>
       )}
@@ -721,7 +721,7 @@ function SubscriptionRow({
               style={{
                 background:
                   status.tone === 'error'
-                    ? 'rgba(147,0,10,0.15)'
+                    ? 'var(--danger-subtle)'
                     : status.tone === 'ok'
                       ? 'rgba(34,197,94,0.15)'
                       : 'var(--surface)',
