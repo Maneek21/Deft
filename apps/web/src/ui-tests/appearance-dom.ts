@@ -42,7 +42,7 @@ export function openPage({ dark = false, path = '/chat' }: { dark?: boolean; pat
   const globals: Record<string, unknown> = {
     window, document: window.document, localStorage: storage, sessionStorage: window.sessionStorage, matchMedia,
     HTMLElement: window.HTMLElement, getComputedStyle: window.getComputedStyle.bind(window),
-    MutationObserver: window.MutationObserver,
+    MutationObserver: window.MutationObserver, Event: window.Event,
     IS_REACT_ACT_ENVIRONMENT: true,
   };
   const previous = new Map(Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));

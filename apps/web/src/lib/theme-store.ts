@@ -63,6 +63,8 @@ function signedInHighlight(): Highlight | null {
 }
 
 function paintHighlight() {
+  // A sign-out can run where there is no page (a test of the API client).
+  if (typeof document === 'undefined') return;
   const root = document.documentElement;
   const highlight = publicPage ? null : chosen === undefined ? signedInHighlight() : chosen;
   if (highlight) root.setAttribute('data-accent', highlight);
@@ -88,6 +90,12 @@ export function setMode(mode: ThemeMode): void {
 export function setHighlight(highlight: Highlight | null): void {
   chosen = highlight;
   store(HIGHLIGHT_STORAGE_KEY, highlight);
+  paintHighlight();
+}
+
+/** Goes back to what storage says, for a session that brought no choice of its own. */
+export function followStoredHighlight(): void {
+  chosen = undefined;
   paintHighlight();
 }
 

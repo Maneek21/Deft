@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff } from 'lucide-react';
 import { api } from '@/lib/api';
-import { clearAllChatDrafts } from '@/lib/chat-drafts';
+import { clearSessionLocalData } from '@/lib/session-local-data';
 import { readTwoStepPending, storeEnrolToken } from '@/lib/two-step';
 import { useAuth } from '@/lib/auth-context';
 import { Logo } from '@/components/brand/logo';
@@ -112,8 +112,8 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
         router.push('/two-step-setup');
         return;
       }
-      // A new person's session: whoever used this tab before leaves no kept chat drafts, even if /me then fails.
-      clearAllChatDrafts();
+      // A new person's session: whoever used this tab before leaves no kept drafts or colour, even if /me then fails.
+      clearSessionLocalData();
       api.setTokens(data.accessToken, data.refreshToken);
       await refreshUser();
       router.push('/welcome');

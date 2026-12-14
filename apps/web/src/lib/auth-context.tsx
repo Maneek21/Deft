@@ -8,7 +8,10 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useSWRConfig } from 'swr';
 import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
-import { clearAllChatDrafts, keepOnlyChatDraftsFor } from './chat-drafts';
+import { keepOnlyChatDraftsFor } from './chat-drafts';
+import { clearSessionLocalData } from './session-local-data';
+import { adoptAppearanceFor } from './appearance-sync';
+import type { Appearance } from '@deft/shared';
 import { signupRequestBody } from './setup-link';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
@@ -52,6 +55,8 @@ type User = {
   notification_preferences: NotificationPreferences | null;
   show_read_receipts: boolean;
   role: 'owner' | 'admin' | 'member' | 'guest';
+  /** The saved mode and highlight. Missing or null: not known, so the browser's stays. */
+  appearance?: Appearance | null;
 };
 
 type Org = {
@@ -257,7 +262,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
     // A 401/403 from /me (removed from the workspace) ends the session without clearTokens.
-    clearAllChatDrafts();
+    clearSessionLocalData();
     setSessionCacheScope(null);
     if (!hadSession) return;
     cacheDropped.current = true;
@@ -285,6 +290,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setActiveSessionCacheScope(cacheScope);
         // Every way into a session ends here (an invitation's direct session too).
         keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
+        adoptAppearanceFor(data.user.id, data.user.appearance);
         setSessionCacheScope(cacheScope);
         if (cacheDropped.current) {
           // The first session after a dropped one: forget the request dedupe the previous session's reads left behind
@@ -550,6 +556,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const replaceUser = useCallback((nextUser: User) => {
     setUser(nextUser);
+    adoptAppearanceFor(nextUser.id, nextUser.appearance);
     const storedTz = nextUser.timezone;
     const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
     setUserTimezone(storedTz && storedTz !== 'UTC' ? storedTz : browserTz);

@@ -3,10 +3,9 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import { usePathname } from 'next/navigation';
 import { DEFAULT_HIGHLIGHT, type Highlight, type ThemeMode } from '@deft/shared';
+import { saveAppearance } from '@/lib/appearance-sync';
 import { DEFAULT_MODE, type Theme } from '@/lib/theme-first-paint';
-import {
-  enterPage, followBrowser, setHighlight, setMode, shownHighlight, shownMode, shownTheme, subscribe,
-} from '@/lib/theme-store';
+import { enterPage, followBrowser, shownHighlight, shownMode, shownTheme, subscribe } from '@/lib/theme-store';
 
 type ThemeContextValue = {
   /** What the person chose: light, dark, or match the device. */
@@ -35,6 +34,10 @@ export function useTheme() {
 const serverMode = (): ThemeMode => DEFAULT_MODE;
 const serverTheme = (): Theme => 'dark';
 const serverHighlight = (): Highlight => DEFAULT_HIGHLIGHT;
+
+// Each shows at once, and is saved to the account of whoever is signed in (lib/appearance-sync.ts).
+const setMode = (mode: ThemeMode) => saveAppearance({ mode });
+const setHighlight = (accent: Highlight) => saveAppearance({ accent });
 
 /** The opposite of what is on screen; used on match system, it leaves match system. */
 function toggleTheme() {
