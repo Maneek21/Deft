@@ -5,7 +5,17 @@ import { getSocket } from '@/lib/socket';
 import { X, Plus, BookOpen, Pencil, Trash2, ExternalLink, ChevronDown, RefreshCw, CircleCheck, RotateCcw } from 'lucide-react';
 import { Callout } from '@/components/controls/callout';
 import { WikiTypeTile, refusalWords, wikiTypeVisual } from '@/components/wiki-marks';
-import { usePanelFillsScreen } from './side-panel-place';
+
+function useIsMobile(breakpoint = 768) {
+  const [isMobile, setIsMobile] = useState(false);
+  useEffect(() => {
+    const check = () => setIsMobile(window.innerWidth < breakpoint);
+    check();
+    window.addEventListener('resize', check);
+    return () => window.removeEventListener('resize', check);
+  }, [breakpoint]);
+  return isMobile;
+}
 
 // Wiki's 7 canonical types
 type KnowledgeType = 'concept' | 'entity' | 'decision' | 'resource' | 'procedure' | 'preference' | 'fact';
@@ -55,7 +65,7 @@ function timeAgo(dateStr: string): string {
 type Props = { spaceId: string; onClose: () => void };
 
 export function KnowledgePanel({ spaceId, onClose }: Props) {
-  const isMobile = usePanelFillsScreen();
+  const isMobile = useIsMobile();
   const [entries, setEntries] = useState<KnowledgeEntry[]>([]);
   const [filter, setFilter] = useState('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
