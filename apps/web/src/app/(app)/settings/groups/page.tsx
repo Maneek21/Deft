@@ -3,6 +3,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AtSign, Check, Plus, Trash2, Users, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import ConfirmDialog from '@/components/confirm-dialog';
+import { EmptyState } from '@/components/empty-state';
+import { PersonAvatar } from '@/components/person-avatar';
 
 type GroupMember = {
   user_id: string;
@@ -41,15 +44,6 @@ function normalizeMembers(value: any): Member[] {
     .filter((row: Member) => !!row.id);
 }
 
-function initials(name: string) {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join('') || '?';
-}
-
 export default function GroupsPage() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
@@ -61,6 +55,8 @@ export default function GroupsPage() {
   const [description, setDescription] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [groupToDelete, setGroupToDelete] = useState<Group | null>(null);
 
   async function loadGroups() {
     const res = await api.get('/api/groups');
@@ -78,10 +74,11 @@ export default function GroupsPage() {
 
   useEffect(() => {
     Promise.all([
-      api.get('/api/groups').then(async (r) => r.ok ? r.json() : []),
+      api.get('/api/groups').then(async (r) => r.ok ? r.json() : null),
       api.get('/api/members').then(async (r) => r.ok ? r.json() : []),
     ]).then(([groupRows, memberRows]) => {
-      setGroups(Array.isArray(groupRows) ? groupRows : groupRows.groups ?? groupRows.data ?? []);
+      setLoadFailed(groupRows === null);
+      setGroups(Array.isArray(groupRows) ? groupRows : groupRows?.groups ?? groupRows?.data ?? []);
       setMembers(normalizeMembers(memberRows));
       setLoading(false);
     });
@@ -125,7 +122,7 @@ export default function GroupsPage() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('Delete this group?')) return;
+    setGroupToDelete(null);
     const res = await api.delete(`/api/groups/${id}`);
     if (res.ok) {
       setGroups((prev) => prev.filter((group) => group.id !== id));
@@ -163,27 +160,26 @@ export default function GroupsPage() {
       <div className="mx-auto max-w-[860px] p-4 sm:p-6">
         <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-[1.125rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Mention groups</h1>
-            <p className="mt-0.5 text-[0.8125rem]" style={{ color: 'var(--outline)' }}>
+            <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">Mention groups</h1>
+            <p className="mt-0.5 text-[0.8125rem] text-[var(--on-surface-variant)]">
               Notify the same coworkers with one reusable @mention. Mention groups never grant access to private spaces.
             </p>
           </div>
           <button
             onClick={() => setCreating(true)}
-            className="inline-flex h-9 items-center justify-center gap-2 rounded-md px-3 text-[0.75rem] font-medium text-white"
-            style={{ background: 'var(--accent-fill)' }}
+            className="deft-btn deft-btn-primary"
           >
             <Plus size={14} strokeWidth={2} /> Create
           </button>
         </div>
 
         <div className="grid grid-cols-2 gap-2 mb-5">
-          <GroupStat label="Groups" value={groups.length} />
-          <GroupStat label="Memberships" value={totalMemberships} />
+          <GroupStat label="Groups" value={loading || loadFailed ? '—' : groups.length} />
+          <GroupStat label="Memberships" value={loading || loadFailed ? '—' : totalMemberships} />
         </div>
 
         {creating && (
-          <div className="mb-4 rounded-lg border p-4" style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}>
+          <div className="deft-soft-card mb-4 p-4">
             <div className="grid gap-3 sm:grid-cols-[1fr_180px]">
               <input
                 value={name}
@@ -192,37 +188,32 @@ export default function GroupsPage() {
                   setHandle(event.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
                 }}
                 placeholder="Group name"
-                className="h-10 rounded-md px-3 text-[0.8125rem] outline-none"
-                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
+                className="deft-input"
               />
               <input
                 value={handle}
                 onChange={(event) => setHandle(event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
                 placeholder="handle"
-                className="h-10 rounded-md px-3 text-[0.8125rem] outline-none"
-                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)', fontFamily: 'var(--font-mono)' }}
+                className="deft-input font-mono"
               />
               <input
                 value={description}
                 onChange={(event) => setDescription(event.target.value)}
                 placeholder="What this group is for"
-                className="h-10 rounded-md px-3 text-[0.8125rem] outline-none sm:col-span-2"
-                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
+                className="deft-input sm:col-span-2"
               />
             </div>
             <div className="mt-3 flex gap-2">
               <button
                 onClick={handleCreate}
                 disabled={saving}
-                className="inline-flex h-8 items-center gap-2 rounded-md px-3 text-[0.75rem] font-medium text-white disabled:opacity-60"
-                style={{ background: 'var(--accent-fill)' }}
+                className="deft-btn deft-btn-primary"
               >
                 <Check size={13} strokeWidth={2} /> Create group
               </button>
               <button
                 onClick={() => setCreating(false)}
-                className="inline-flex h-8 items-center gap-2 rounded-md px-3 text-[0.75rem]"
-                style={{ color: 'var(--outline)' }}
+                className="deft-btn deft-btn-ghost"
               >
                 <X size={13} strokeWidth={2} /> Cancel
               </button>
@@ -230,37 +221,40 @@ export default function GroupsPage() {
           </div>
         )}
 
+        {loadFailed && (
+          <p role="alert" className="mb-3 text-[13px] text-[var(--danger)]">Could not load mention groups. Reload the page to try again.</p>
+        )}
+
         <div className="space-y-3">
           {groups.map((group) => {
             const expanded = expandedGroupId === group.id;
             return (
-              <div key={group.id} className="rounded-lg border" style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}>
+              <div key={group.id} className="deft-soft-card">
                 <div className="flex items-center gap-3 p-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md" style={{ background: 'var(--surface-container-high)', color: 'var(--outline)' }}>
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--surface-container-high)] text-[var(--on-surface-variant)]">
                     <Users size={16} strokeWidth={1.5} />
                   </div>
                   <button onClick={() => handleExpand(group.id)} className="min-w-0 flex-1 text-left">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="text-[0.8125rem] font-medium" style={{ color: 'var(--on-surface)' }}>{group.name}</span>
-                      <span className="text-[0.6875rem]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>@{group.handle}</span>
+                      <span className="text-[0.8125rem] font-medium text-[var(--on-surface)] [overflow-wrap:anywhere]">{group.name}</span>
+                      <span className="text-[0.6875rem] font-mono text-[var(--on-surface-variant)]">@{group.handle}</span>
                     </div>
-                    <div className="mt-0.5 truncate text-[0.6875rem]" style={{ color: 'var(--outline)' }}>
+                    <div className="mt-0.5 truncate text-[0.6875rem] text-[var(--on-surface-variant)]">
                       {group.member_count ?? group.members?.length ?? 0} members{group.description ? ` - ${group.description}` : ''}
                     </div>
                   </button>
-                  <button onClick={() => handleDelete(group.id)} className="rounded-md p-2" style={{ color: 'var(--outline)' }} aria-label={`Delete ${group.name}`}>
+                  <button onClick={() => setGroupToDelete(group)} className="deft-icon-button" aria-label={`Delete ${group.name}`}>
                     <Trash2 size={14} strokeWidth={1.5} />
                   </button>
                 </div>
 
                 {expanded && (
-                  <div className="border-t p-3" style={{ borderColor: 'var(--outline-variant)' }}>
+                  <div className="border-t border-[var(--ghost-border)] p-3">
                     <div className="mb-3 flex flex-col gap-2 sm:flex-row">
                       <select
                         value={memberPicker[group.id] ?? ''}
                         onChange={(event) => setMemberPicker((prev) => ({ ...prev, [group.id]: event.target.value }))}
-                        className="h-9 min-w-0 flex-1 rounded-md px-3 text-[0.75rem] outline-none"
-                        style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
+                        className="deft-input min-w-0 flex-1"
                       >
                         <option value="">Add a member</option>
                         {addableMembers.map((member) => (
@@ -270,8 +264,7 @@ export default function GroupsPage() {
                       <button
                         onClick={() => handleAddMember(group.id)}
                         disabled={!memberPicker[group.id]}
-                        className="inline-flex h-9 items-center justify-center gap-2 rounded-md px-3 text-[0.75rem] font-medium disabled:opacity-50"
-                        style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
+                        className="deft-btn deft-btn-secondary"
                       >
                         <Plus size={13} strokeWidth={2} /> Add
                       </button>
@@ -279,22 +272,16 @@ export default function GroupsPage() {
 
                     <div className="flex flex-wrap gap-2">
                       {(group.members ?? []).map((member) => (
-                        <div key={member.user_id} className="inline-flex max-w-full items-center gap-2 rounded-full border px-2 py-1" style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}>
-                          {member.avatar_url ? (
-                            <img src={member.avatar_url} alt="" className="h-6 w-6 rounded-full object-cover" />
-                          ) : (
-                            <span className="flex h-6 w-6 items-center justify-center rounded-full text-[0.625rem] font-semibold" style={{ background: 'var(--accent-fill)', color: 'white' }}>
-                              {initials(member.name)}
-                            </span>
-                          )}
+                        <div key={member.user_id} className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--outline-variant)] px-2 py-1 text-[var(--on-surface)]">
+                          <PersonAvatar name={member.name} avatarUrl={member.avatar_url} size={24} />
                           <span className="max-w-[180px] truncate text-[0.75rem]">{member.name}</span>
-                          <button onClick={() => handleRemoveMember(group.id, member.user_id)} className="rounded-full p-1" style={{ color: 'var(--outline)' }} aria-label={`Remove ${member.name}`}>
+                          <button onClick={() => handleRemoveMember(group.id, member.user_id)} className="deft-icon-button" aria-label={`Remove ${member.name}`}>
                             <X size={12} strokeWidth={2} />
                           </button>
                         </div>
                       ))}
                       {(group.members ?? []).length === 0 && (
-                        <span className="text-[0.75rem]" style={{ color: 'var(--outline)' }}>No members yet.</span>
+                        <span className="text-[0.75rem] text-[var(--on-surface-variant)]">No members yet.</span>
                       )}
                     </div>
                   </div>
@@ -302,30 +289,39 @@ export default function GroupsPage() {
               </div>
             );
           })}
-          {!loading && groups.length === 0 && !creating && (
-            <div
-              className="py-12 px-6 text-center rounded-xl"
-              style={{ background: 'var(--surface-container-low)', border: '1px dashed var(--outline-variant)' }}
-            >
-              <AtSign size={28} className="mx-auto mb-3" style={{ color: 'var(--outline)' }} />
-              <p className="text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>No mention groups yet.</p>
-              <p className="text-[12px] mt-1" style={{ color: 'var(--outline)' }}>Create a group when the same people are repeatedly mentioned together.</p>
+          {loading && (
+            <p role="status" className="py-8 text-center text-[13px] text-[var(--on-surface-variant)]">Loading mention groups…</p>
+          )}
+          {!loading && !loadFailed && groups.length === 0 && !creating && (
+            <div className="deft-soft-card">
+              <EmptyState
+                icon={<AtSign size={18} />}
+                title="No mention groups yet."
+                description="Create a group when the same people are repeatedly mentioned together."
+              />
             </div>
           )}
         </div>
+        {groupToDelete && (
+          <ConfirmDialog
+            danger
+            title="Delete mention group?"
+            message={`"${groupToDelete.name}" (@${groupToDelete.handle}) will be deleted, and mentioning it will no longer notify anyone.`}
+            confirmLabel="Delete group"
+            onCancel={() => setGroupToDelete(null)}
+            onConfirm={() => void handleDelete(groupToDelete.id)}
+          />
+        )}
       </div>
     </div>
   );
 }
 
-function GroupStat({ label, value }: { label: string; value: number }) {
+function GroupStat({ label, value }: { label: string; value: number | string }) {
   return (
-    <div
-      className="rounded-xl px-3 py-3"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)' }}
-    >
-      <p className="text-[20px] font-semibold tabular-nums" style={{ color: 'var(--on-surface)', fontFamily: 'var(--font-heading)' }}>{value}</p>
-      <p className="text-[11px] mt-0.5" style={{ color: 'var(--outline)' }}>{label}</p>
+    <div className="deft-soft-card px-3 py-3">
+      <p className="text-[20px] font-semibold tabular-nums text-[var(--on-surface)]">{value}</p>
+      <p className="text-[11px] mt-0.5 text-[var(--on-surface-variant)]">{label}</p>
     </div>
   );
 }
