@@ -1,40 +1,22 @@
 {
-  "asked_at": "2026-12-14T15:03:27.321178+00:00",
+  "asked_at": "2026-12-14T15:09:34.955Z",
   "jobs": [
     {
-      "name": "try-long",
+      "name": "people-4",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "f424c171c78c4599be5e9dea9f7bf2e6bf6ddd56",
+      "after": "276056a748a9deccfdbe72c2b573c1c87ec76bbd",
       "pages": [
-        "long",
-        "apps-installed"
+        "chat",
+        "chat-dm",
+        "thread",
+        "agents",
+        "members",
+        "notifications",
+        "task-detail"
       ],
       "modes": [
-        "light"
-      ],
-      "devices": [
-        "laptop",
-        "phone",
-        "small"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ]
-    },
-    {
-      "name": "try-film-2",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "pages": [
-        "chat"
-      ],
-      "kind": "video",
-      "journey": "approval",
-      "modes": [
-        "light"
+        "light",
+        "dark"
       ],
       "devices": [
         "laptop",
@@ -45,7 +27,8 @@
       ],
       "as": [
         "owner"
-      ]
+      ],
+      "kind": "pictures"
     }
   ]
 }
