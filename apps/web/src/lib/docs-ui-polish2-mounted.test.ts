@@ -10,7 +10,7 @@ import { appStyles, appHtml } from '../../test/mounted/app-styles';
 // harnesses (the component alone, with U1's appStyles in appHtml({ theme })).
 // - D1: the chat header. At 390 nothing clips: the name and three 44 px icon actions (Catch up, Knowledge, More) on
 //   one row; Members and the channel's notification level (All messages, Mentions only, Mute) are in More.
-//   At 1280 one 48 px row, as before, with the level's picker.
+//   At 1280 one row with the level's picker, and the topic on a line under the name (170).
 // - D1 phone views (167): on a phone there is no Chat/Docs tab row. More lists the views first (Chat and Docs, the
 //   current one checked), then Members and the notification level. In Docs a small "Docs" chip follows the name and
 //   goes back to Chat.
@@ -116,17 +116,20 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
       assert.deepEqual(errors, []);
       await phone.close();
 
-      // Desktop: one 48 px row, the tabs beside the name, the members pill and the level picker shown, More hidden.
+      // Desktop: one row (the name and the topic under it), the tabs beside the name, the members pill and the level picker shown, More hidden.
       const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const wide = await desktop.newPage();
       await wide.setContent(appHtml({ theme, css }));
       await wide.addScriptTag({ content: js });
       const row = wide.locator('[data-chat-header]');
       await row.waitFor();
-      assert.equal(Math.round((await row.boundingBox())!.height), 48, `${theme}: the desktop row is 48 px`);
+      const rowHeight = (await row.boundingBox())!.height;
+      assert.ok(rowHeight <= 64, `${theme}: the desktop header is one row (${rowHeight})`);
       const title = (await wide.getByRole('heading', { name: 'docs-room' }).boundingBox())!;
       const chat = (await wide.getByRole('tab', { name: 'Chat' }).boundingBox())!;
-      assert.ok(Math.abs((chat.y + chat.height / 2) - (title.y + title.height / 2)) <= 2 && chat.x > title.x + title.width, `${theme}: the tabs follow the name on one row`);
+      assert.ok(chat.y < title.y + title.height && chat.y + chat.height > title.y && chat.x > title.x + title.width, `${theme}: the tabs follow the name on one row`);
+      const topic = (await wide.getByText('Where the docs live').boundingBox())!;
+      assert.ok(topic.y >= title.y + title.height - 1, `${theme}: the topic is under the name`);
       assert.equal(await wide.locator('button[title="View members"]').isVisible(), true);
       assert.match(await wide.locator('button[title="View members"]').innerText(), /3/);
       const picker = wide.getByRole('combobox', { name: 'Channel alerts' });
@@ -137,9 +140,9 @@ test('polish2 D1: at 390 px the chat header clips nothing (no tab row, 44 px ico
       await picker.selectOption('nothing');
       assert.equal(await wide.evaluate(() => (window as any).__level), 'nothing', `${theme}: the picker sets the level`);
       assert.equal(await picker.inputValue(), 'nothing');
-      assert.equal(Math.round((await row.boundingBox())!.height), 48, `${theme}: the row stays 48 px with the picker`);
+      assert.equal((await row.boundingBox())!.height, rowHeight, `${theme}: the row keeps its height with the picker`);
       assert.equal(await wide.getByText('Where the docs live').isVisible(), true, `${theme}: the topic shows on a desktop`);
-      assert.match(await wide.getByRole('button', { name: 'Catch up on this space' }).innerText(), /Catch Up/);
+      assert.match(await wide.getByRole('button', { name: 'Catch up on this space' }).innerText(), /Catch up/);
       assert.equal(await wide.getByRole('button', { name: 'More channel actions' }).isVisible(), false);
       await desktop.close();
     }
@@ -260,7 +263,8 @@ test('#769 r4: the level picker is an icon pill the size of the old mute toggle;
             assert.equal(await pill.getAttribute('title'), `Channel alerts: ${label}`, `${at}: the tooltip`);
             assert.equal(await picker.getAttribute('aria-label'), `Channel alerts: ${label}`, `${at}: the name`);
           }
-          if (!c.touch) assert.equal(Math.round((await header.boundingBox())!.height), 48, `${at}: one 48 px row`);
+          // A full row also has the topic under the name (170).
+          if (!c.touch) assert.ok((await header.boundingBox())!.height <= (c.width === '100%' ? 64 : 48), `${at}: one row`);
           // A full row: nothing overflows; no control sits over another.
           if (c.width === '100%') {
             const fit = await header.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
@@ -501,7 +505,7 @@ test('polish2 r1 (M3, M4): a long channel name truncates with the whole name in 
       assert.ok(box.x + box.width <= 1040 + 0.5, `${name} is inside the header`);
       assert.equal(Math.round(box.height), 30, `${name} keeps its 30 px desktop height`);
     }
-    assert.equal(Math.round((await tab.getByRole('tab', { name: 'Chat' }).boundingBox())!.height), 30, 'the Chat tab keeps 30 px');
+    assert.equal(Math.round((await tab.getByRole('tab', { name: 'Chat' }).boundingBox())!.height), 28, 'the Chat tab is the shared tab');
     assert.equal(Math.round((await tab.locator('button[title="View members"]').boundingBox())!.height), 30, 'the members pill keeps 30 px');
     await heading.dblclick();
     assert.equal(await tab.evaluate(() => (window as any).__rename), true, 'double-click starts a rename');

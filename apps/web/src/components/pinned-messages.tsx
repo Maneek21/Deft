@@ -4,8 +4,9 @@ import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
 import { getSocket } from '@/lib/socket';
 import { formatShortDate } from '@/lib/time';
-import { X, Pin, ChevronDown } from 'lucide-react';
+import { Pin, ChevronDown } from 'lucide-react';
 import { stripHtml } from '@/lib/strip-html';
+import { useOverlayDismiss } from './overlay-primitives';
 
 type PinnedMessage = {
   id: string;
@@ -54,17 +55,7 @@ export function PinnedBar({ spaceId }: Props) {
     }
   }, [expanded]);
 
-  useEffect(() => {
-    if (!expanded) return;
-    const handler = (e: MouseEvent) => {
-      if (
-        barRef.current && !barRef.current.contains(e.target as Node) &&
-        dropdownRef.current && !dropdownRef.current.contains(e.target as Node)
-      ) setExpanded(false);
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [expanded]);
+  useOverlayDismiss({ open: expanded, onClose: () => setExpanded(false), refs: [barRef, dropdownRef] });
 
   const handleUnpin = async (messageId: string) => {
     const { done } = await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${messageId}`));
@@ -84,23 +75,26 @@ export function PinnedBar({ spaceId }: Props) {
       {/* Pinned bar — one step up from chat bg, minimal and clean */}
       <div ref={barRef} className="flex-shrink-0 pinned-bar">
         <button
+          type="button"
           onClick={() => setExpanded(!expanded)}
-          className="w-full flex items-center gap-2.5 px-4 h-9 text-left"
+          aria-expanded={expanded}
+          className="deft-control flex min-h-9 w-full items-center gap-2 px-3 text-left focus-visible:!outline-offset-[-2px] md:px-5"
         >
-          <Pin size={11} strokeWidth={2} style={{ color: 'var(--primary)' }} />
-          <span className="text-[0.75rem] truncate flex-1" style={{ color: 'var(--on-surface-variant)' }}>
+          <Pin size={14} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--primary)' }} />
+          <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
             <span className="font-medium" style={{ color: 'var(--on-surface)' }}>{latest.author_name}</span>
             <span className="mx-1" style={{ color: 'var(--outline)' }}>·</span>
             {plainContent.slice(0, 80)}
           </span>
           {pins.length > 1 && (
-            <span className="text-[0.6875rem]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
               +{pins.length - 1}
             </span>
           )}
           <ChevronDown
-            size={11} strokeWidth={2}
-            style={{ color: 'var(--outline)', transform: expanded ? 'rotate(180deg)' : 'none', transition: '150ms' }}
+            size={14} strokeWidth={1.5} aria-hidden="true"
+            className={`flex-shrink-0 transition-transform duration-150 motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`}
+            style={{ color: 'var(--outline)' }}
           />
         </button>
       </div>
@@ -109,45 +103,43 @@ export function PinnedBar({ spaceId }: Props) {
       {expanded && dropdownPos && (
         <div
           ref={dropdownRef}
-          className="fixed max-h-[320px] overflow-y-auto pinned-dropdown"
+          className="pinned-dropdown fixed z-50 max-h-[320px] overflow-y-auto rounded-b-[var(--radius-md)]"
           style={{
             top: dropdownPos.top,
             left: dropdownPos.left,
             width: dropdownPos.width,
-            boxShadow: '0px 8px 24px rgba(0, 0, 0, 0.5)',
-            zIndex: 9999,
-            borderRadius: '0 0 0.375rem 0.375rem',
+            boxShadow: 'var(--shadow-pop)',
           }}
         >
           {unpinFailed && (
-            <div role="alert" className="px-4 pt-3 text-[0.75rem]" style={{ color: 'var(--danger)' }}>
+            <div role="alert" className="px-3 pt-3 text-[13px] md:px-5" style={{ color: 'var(--danger)' }}>
               Couldn&apos;t unpin the message. Try again.
             </div>
           )}
-          {pins.map((pin, i) => {
+          {pins.map((pin) => {
             const text = stripHtml(pin.content).replace(/\[\[file:[^\]]+\]\]/g, '').trim();
             return (
               <div
                 key={pin.id}
-                className="px-4 py-3 flex gap-3 pinned-dropdown-item"
+                className="pinned-dropdown-item flex gap-3 px-3 py-3 md:px-5"
               >
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-0.5">
-                    <span className="text-[0.75rem] font-medium" style={{ color: 'var(--on-surface)' }}>
+                    <span className="truncate text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>
                       {pin.author_name}
                     </span>
-                    <span className="text-[0.6875rem]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+                    <span className="deft-num flex-shrink-0 text-[12px]" style={{ color: 'var(--outline)' }}>
                       {formatShortDate(pin.created_at)}
                     </span>
                   </div>
-                  <p className="text-[0.8125rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
+                  <p className="text-[14px] leading-[21px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
                     {text.slice(0, 200)}{text.length > 200 ? '…' : ''}
                   </p>
                 </div>
                 <button
-                  onClick={(e) => { e.stopPropagation(); handleUnpin(pin.message_id); }}
-                  className="flex-shrink-0 px-2 py-1 rounded text-[0.6875rem] self-start"
-                  style={{ color: 'var(--outline)' }}
+                  type="button"
+                  onClick={() => { void handleUnpin(pin.message_id); }}
+                  className="deft-btn deft-btn-sm deft-btn-ghost flex-shrink-0 self-start"
                 >
                   Unpin
                 </button>
