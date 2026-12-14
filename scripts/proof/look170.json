@@ -1,15 +1,22 @@
 {
-  "asked_at": "2026-12-14T20:35:05.002Z",
+  "asked_at": "2026-12-14T20:35:53.552Z",
   "jobs": [
     {
-      "name": "film-t3-approval",
-      "before": "8053fa87923890f5411f5ec15bfc8833296b34cd",
+      "name": "t3-files",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "8053fa87923890f5411f5ec15bfc8833296b34cd",
       "pages": [
-        "chat"
+        "all-drive",
+        "all-docs",
+        "all-knowledge",
+        "all-sign-in",
+        "apps-installed",
+        "apps",
+        "app-detail"
       ],
       "modes": [
-        "light"
+        "light",
+        "dark"
       ],
       "devices": [
         "laptop",
@@ -21,8 +28,7 @@
       "as": [
         "owner"
       ],
-      "kind": "video",
-      "journey": "approval"
+      "kind": "pictures"
     }
   ]
 }
