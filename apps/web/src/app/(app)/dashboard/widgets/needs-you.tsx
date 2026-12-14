@@ -32,7 +32,7 @@ function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
         <Link href="/inbox?tab=approvals" className={`${HOME_ROW} ${HOME_ROW_LINK}`}>
           <Inbox size={15} aria-hidden="true" className="shrink-0 text-[var(--outline)]" />
           <span className="min-w-0 flex-1">
-            {needs.waiting === 1 ? 'An approval is waiting in your Inbox.' : 'Approvals are waiting in your Inbox.'}
+            {needs.waiting === 1 ? 'An approval is waiting in Notifications.' : 'Approvals are waiting in Notifications.'}
           </span>
           <span className="deft-btn deft-btn-secondary deft-btn-sm shrink-0">Review</span>
         </Link>
@@ -66,8 +66,8 @@ export function NeedsYouCard() {
   const needs = useNeedsYou();
   if (!needs.any) return null;
   return (
-    <section aria-labelledby="home-needs-you" className="deft-soft-card mb-3 px-[18px] pb-2 pt-4">
-      <h2 id="home-needs-you" className="deft-section-title m-0 mb-1 text-[var(--on-surface)]">Needs you</h2>
+    <section aria-labelledby="home-needs-you" className="deft-soft-card mb-3 px-[18px] pb-4 pt-4">
+      <h2 id="home-needs-you" className="deft-section-title m-0 mb-3.5 text-[var(--on-surface)]">Needs you</h2>
       <Rows needs={needs} />
     </section>
   );

@@ -84,6 +84,9 @@ function Hero({
   const inProgressN = core?.in_progress.length ?? 0;
   const { count: pendingApprovals, isLoading: approvalsLoading, failed: approvalsFailed } = usePendingApprovals();
   const ledeState = heroLedeState(core, coreError, pendingApprovals);
+  const waiting = waitingApprovalCount(core, pendingApprovals);
+  const tasksAre = (n: number) => (n === 1 ? 'One task is' : `${n} tasks are`);
+  const spaces = core?.unread_spaces.length ?? 0;
 
   const handleRetry = async () => {
     if (retrying) return;
@@ -98,7 +101,7 @@ function Hero({
   return (
     <header className="pb-4">
       <h1 className="deft-page-title m-0 text-[var(--on-surface)] [overflow-wrap:anywhere]">{formatFullDateLong(new Date())}</h1>
-      <p className="lede" style={{ margin: '2px 0 14px', maxWidth: 720 }}>
+      <p className="lede" style={{ margin: '16px 0 14px', maxWidth: 720 }}>
         {ledeState === 'error' ? (
           <span role="alert" className="inline-flex flex-wrap items-center gap-2.5">
             <span>We couldn’t load your dashboard.</span>
@@ -111,33 +114,34 @@ function Hero({
               {retrying ? 'Retrying…' : 'Retry'}
             </button>
           </span>
-        ) : ledeState === 'empty' && !approvalsLoading && !approvalsFailed ? (
-          <>A clear slate today. No tasks pending, your inbox is empty, and nothing is mid-flight. A rare kind of quiet.</>
+        ) : ledeState === 'empty' ? (
+          // Nothing to name. It is only said once the approvals are known to be none.
+          !approvalsLoading && !approvalsFailed && <>A clear slate today: nothing is waiting on you.</>
         ) : (
           <>
-            You have{' '}
-            {overdueN > 0 && (
+            {/* What needs the person comes first, and only what is there is named. */}
+            {hasWaitingApproval(core, pendingApprovals) && (
               <>
-                {overdueN}{' '}
-                <Link href="/tasks?view=my&dueDate=overdue" className={SENTENCE_LINK}>overdue</Link>,{' '}
+                <Link href="/inbox?tab=approvals" className={SENTENCE_LINK}>
+                  {waiting === 1 ? 'One thing needs you.' : `${waiting} things need you.`}
+                </Link>{' '}
               </>
             )}
-            {dueTodayN}{' '}
-            due today, and{' '}
-            {inProgressN}{' '}
-            in progress.
+            {overdueN > 0 && (
+              <>
+                {tasksAre(overdueN)}{' '}
+                <Link href="/tasks?view=my&dueDate=overdue" className={SENTENCE_LINK}>overdue</Link>.{' '}
+              </>
+            )}
+            {dueTodayN > 0 && <>{tasksAre(dueTodayN)}{' '}due today.{' '}</>}
+            {inProgressN > 0 && <>{tasksAre(inProgressN)}{' '}in progress.{' '}</>}
             {totalUnread > 0 && (
-              <>{' '}Across the workspace,{' '}
+              <>
+                Across the workspace,{' '}
                 <Link href="/chat" className={SENTENCE_LINK}>
                   {totalUnread}{' '}unread message{totalUnread === 1 ? '' : 's'}
                 </Link>{' '}
-                across {core?.unread_spaces.length ?? 0} space{(core?.unread_spaces.length ?? 0) === 1 ? '' : 's'}.
-              </>
-            )}
-            {hasWaitingApproval(core, pendingApprovals) && (
-              <>{' '}
-                <Link href="/inbox?tab=approvals" className={SENTENCE_LINK}>{waitingApprovalCount(core, pendingApprovals) === 1
-                  ? 'An approval is waiting in your Inbox.' : 'Approvals are waiting in your Inbox.'}</Link>
+                across {spaces} space{spaces === 1 ? '' : 's'}.
               </>
             )}
           </>
@@ -538,7 +542,7 @@ function DashboardBody() {
       `}</style>
 
       {/* The end padding keeps the last widget above whatever covers the bottom of the screen. */}
-      <div className="mx-auto w-full max-w-[1320px] px-4 pt-3.5 md:px-6 md:pt-[18px]" style={{ paddingBottom: 'calc(64px + var(--bottom-clear, 0px))' }}>
+      <div className="mx-auto w-full max-w-[1320px] px-4 pt-10 md:px-6" style={{ paddingBottom: 'calc(64px + var(--bottom-clear, 0px))' }}>
         <AIProviderBanner />
         <Hero
           onStandup={handleStandup}

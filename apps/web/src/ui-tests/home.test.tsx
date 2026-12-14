@@ -115,22 +115,45 @@ test('Home opens with the date as its title, and greets nobody', () => {
   assert.doesNotMatch(markup, /Good (morning|afternoon|evening)|Still up|Hello|Ines/);
 });
 
-test('the sentence under the date keeps its links and wording, with no coloured or giant numbers', () => {
-  const data = core({ overdue: [task('a')], in_progress: [task('b')], unread_spaces: [{ space_id: 's', unread_count: 2 }] });
-  const lede = home({ data, queue: approvals({ count: 1 }) }).match(/<p class="lede[^"]*"[^]*?<\/p>/)?.[0];
-  assert.ok(lede);
-  assert.match(lede, /You have/);
+/** The sentence under the date: its markup, and its words as read. */
+function sentence(options: Parameters<typeof home>[0]) {
+  const lede = /<p class="lede"[^>]*>([^]*?)<\/p>/.exec(home(options))![1]!;
+  const words = [...`>${lede}<`.matchAll(/>([^<]*)</g)].map((match) => match[1]).join('').replace(/\s+/g, ' ').trim();
+  return { lede, words };
+}
+const unread = [{ space_id: 's', unread_count: 22 }];
+const waiting = (count: number) => approvals({ count });
+
+test('the sentence starts with what needs the person, then what is overdue, then unread, with their links', () => {
+  const { lede, words } = sentence({ data: core({ overdue: [task('a')], unread_spaces: unread }), queue: waiting(3) });
+  assert.equal(words, '3 things need you. One task is overdue. Across the workspace, 22 unread messages across 1 space.');
+  assert.match(lede, /href="\/inbox\?tab=approvals"[^>]*>3 things need you\.<\/a>/);
   assert.match(lede, /href="\/tasks\?view=my&amp;dueDate=overdue"/);
   assert.match(lede, /href="\/chat"/);
-  assert.match(lede, /href="\/inbox\?tab=approvals"/);
-  assert.match(lede, /An approval is waiting in your Inbox\./);
   assert.doesNotMatch(lede, /var\(--status-|var\(--accent\)|font-size:22px/);
 });
 
-test('the sentence never calls the inbox empty while approvals could not load', () => {
-  assert.match(home(), /your inbox is empty/);
-  const failed = home({ queue: approvals({ failed: true }) });
-  assert.doesNotMatch(failed, /inbox is empty|clear slate/i);
+test('the sentence names only what is there, never a nought', () => {
+  const data = core({ overdue: [task('a'), task('b')], due_today: [task('c')], in_progress: [task('d'), task('e'), task('f')] });
+  assert.equal(sentence({ data, queue: waiting(1) }).words, 'One thing needs you. 2 tasks are overdue. One task is due today. 3 tasks are in progress.');
+  assert.equal(sentence({ data: core({ due_today: [task('a'), task('b')] }) }).words, '2 tasks are due today.');
+  assert.equal(sentence({ data: core({ in_progress: [task('a')] }) }).words, 'One task is in progress.');
+  assert.doesNotMatch(sentence({ data: core({ unread_spaces: unread }) }).words, /(^| )0 /);
+});
+
+test('with nothing at all it is one calm sentence, and never that while approvals could not load', () => {
+  assert.equal(sentence({}).words, 'A clear slate today: nothing is waiting on you.');
+  assert.doesNotMatch(home({ queue: approvals({ failed: true }) }), /nothing is waiting|clear slate/i);
+});
+
+test('Home says Notifications, never Inbox', () => {
+  const agent = widget('agent', 'agentDefinition', {
+    agentActivity: [{ id: 'p', action: 'post_message', params: {}, approval_status: 'pending', viewer_can_review: true, executed_at: null, created_at: '2026-12-14T08:00:00Z', error: null, agent_employee_id: null }],
+    agentLoading: false, agentError: null, agentEmployees: [],
+  });
+  const card = html(React.createElement(agent, {}));
+  assert.match(card, /href="\/inbox\?tab=approvals"[^>]*>Review<\/a>/);
+  assert.doesNotMatch(card + home() + widgetHtml(core(), approvals({ count: 1 })), />[^<]*\bInbox\b/);
 });
 
 test('one main button, then Message, Ask Defty, Standup and Customize, each with its name in view', () => {
@@ -224,7 +247,7 @@ test('Needs you shows who asks for approval, Defty only where the server says so
   assert.equal([...markup.matchAll(/data-avatar="agent"/g)].length, 2);
   assert.equal([...markup.matchAll(/data-avatar="defty"/g)].length, 1);
   assert.equal([...markup.matchAll(/>Review</g)].length, 3);
-  assert.doesNotMatch(markup, /is waiting in your Inbox|are waiting in your Inbox/, 'the rows already say it');
+  assert.doesNotMatch(markup, /is waiting in|are waiting in/, 'the rows already say it');
 });
 
 test('a request a person made themselves shows that person, not an agent', () => {
@@ -237,7 +260,7 @@ test('a request a person made themselves shows that person, not an agent', () =>
 test('an approval older than the recent list still has a row', () => {
   const markup = widgetHtml(core(), approvals({ count: 1 }));
   assert.match(markup, /href="\/inbox\?tab=approvals"/);
-  assert.match(markup, /An approval is waiting in your Inbox\./);
+  assert.match(markup, /An approval is waiting in Notifications\./);
   assert.doesNotMatch(markup, /Nothing needs you/);
 });
 
@@ -400,9 +423,27 @@ test('a Needs you row shows its whole title on a narrow screen, on up to two lin
 test('the month’s days have their own height, so a wide Calendar card still shows every week', () => {
   const source = readFileSync(new URL('../app/(app)/dashboard/widgets/calendar.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /aspectRatio|aspect-square/);
-  assert.match(source, /className=\{`relative flex h-11 /);
+  // A little lower with a mouse, so six weeks fit the card; a full 44 px touch target on a phone or a touch screen.
+  assert.match(source, /className=\{`relative flex h-10 [^`]*\bmax-md:h-11 pointer-coarse:h-11 /);
 });
 
 test('the page takes the drawing’s edges, narrower on a phone', () => {
   assert.match(home(), /class="[^"]*\bpx-4\b[^"]*\bmd:px-6\b/);
+});
+
+test('a new layout gives Needs you and Today the height of three rows', () => {
+  const placed = buildDefaultLayout(true).placements;
+  const of = (id: string) => placed.find((p) => p.widgetId === id)!;
+  assert.deepEqual([of('deft.needs-you').h, of('deft.today').h, of('deft.calendar').y, of('deft.agent').y], [3, 3, 3, 3]);
+});
+
+test('the date has air above and below, and a card’s title stands off its content', () => {
+  const markup = home();
+  assert.match(markup, /class="[^"]*\bpt-10\b[^"]*"/);
+  assert.match(markup, /<p class="lede" style="margin:16px 0 14px/);
+  const shell = html(<WidgetShell title="Projects">rows</WidgetShell>);
+  assert.match(shell, /<header class="mb-3\.5 /);
+  assert.match(shell, /\bpb-4\b/);
+  // The 44 px “View” link of a phone reaches into the space around the title instead of adding to it.
+  assert.match(html(<WidgetShell title="Projects" href="/tasks">rows</WidgetShell>), /<a[^>]*class="dash-touch-target -my-3 /);
 });

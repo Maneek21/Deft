@@ -71,7 +71,7 @@ function AgentWidget(_props: WidgetProps) {
                     // the decision is made on the full card in the inbox,
                     // which lists the approvals this viewer can review.
                     <Link href="/inbox?tab=approvals" onClick={e => e.stopPropagation()}
-                      className="deft-btn deft-btn-secondary deft-btn-sm mt-1.5 no-underline">Review in Inbox</Link>
+                      className="deft-btn deft-btn-secondary deft-btn-sm mt-1.5 no-underline">Review</Link>
                   )}
                 </div>
               </div>

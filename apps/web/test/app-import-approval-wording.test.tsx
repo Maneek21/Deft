@@ -133,10 +133,10 @@ test('Home waits for the approval queue before calling the inbox empty', () => {
     }));
   }
 
-  assert.match(message(false, []), /your inbox is empty/);
-  assert.match(message(false, [{ id: 'waiting' }]), /An approval is waiting in your Inbox/);
+  assert.match(message(false, []), /nothing is waiting on you/);
+  assert.match(message(false, [{ id: 'waiting' }]), /One thing needs you\./);
   const loading = message(true, []);
-  assert.doesNotMatch(loading, /your inbox is empty|approval is waiting/i);
+  assert.doesNotMatch(loading, /nothing is waiting|needs you/i);
   // A failed request is not a queue of none (170).
-  assert.doesNotMatch(message(false, [], new Error('down')), /your inbox is empty/);
+  assert.doesNotMatch(message(false, [], new Error('down')), /nothing is waiting/);
 });

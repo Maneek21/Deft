@@ -50,19 +50,21 @@ export type WidgetShellProps = {
   children: ReactNode;
   editMode?: boolean;
   onRemove?: () => void;
+  /** In a single column the card is as tall as what is in it, up to a height it then scrolls inside. */
+  fit?: boolean;
 };
 
 export function WidgetShell({
-  title, count, href, children, editMode = false, onRemove,
+  title, count, href, children, editMode = false, onRemove, fit = false,
 }: WidgetShellProps) {
   return (
     <div
-      className="widget-shell deft-soft-card flex h-full min-h-0 w-full flex-col overflow-hidden px-[18px] pb-2 pt-4"
+      className={`widget-shell deft-soft-card flex min-h-0 w-full flex-col overflow-hidden px-[18px] pb-4 pt-4 ${fit ? 'max-h-[480px]' : 'h-full'}`}
       data-edit={editMode || undefined}
       style={editMode ? { borderStyle: 'dashed', borderColor: 'var(--outline-variant)' } : undefined}
     >
       <header
-        className={`mb-1 flex items-center gap-2${editMode ? ' widget-drag-handle cursor-grab select-none' : ''}`}
+        className={`mb-3.5 flex items-center gap-2${editMode ? ' widget-drag-handle cursor-grab select-none' : ''}`}
       >
         {editMode && (
           <GripVertical size={14} strokeWidth={1.8} aria-hidden="true" className="-ml-0.5 shrink-0 text-[var(--outline)]" />
@@ -78,7 +80,7 @@ export function WidgetShell({
               onMouseDown={e => e.stopPropagation()}
               aria-label={`Remove ${title} widget`}
               title="Remove widget"
-              className="deft-icon-button dash-touch-target hover:text-[var(--danger)]"
+              className="deft-icon-button dash-touch-target -my-3 hover:text-[var(--danger)]"
             >
               <X size={14} strokeWidth={1.8} />
             </button>
@@ -86,7 +88,7 @@ export function WidgetShell({
         ) : href ? (
           <Link
             href={href}
-            className="dash-touch-target shrink-0 text-[12px] font-medium leading-4 text-[var(--outline)] no-underline hover:text-[var(--on-surface)]"
+            className="dash-touch-target -my-3 shrink-0 text-[12px] font-medium leading-4 text-[var(--outline)] no-underline hover:text-[var(--on-surface)]"
           >
             View →
           </Link>

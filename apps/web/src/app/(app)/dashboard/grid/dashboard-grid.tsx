@@ -23,9 +23,12 @@ import {
   dashboardGridInteractionConfig,
   type StackedLayoutSource,
 } from './responsive-layout';
-import type { BreakpointLayoutEntry, DashboardLayout, WidgetContext } from '../lib/widget-types';
+import type { BreakpointLayoutEntry, DashboardLayout, WidgetContext, WidgetPlacement } from '../lib/widget-types';
 
 type ViewLinkResolver = (widgetId: string) => string | undefined;
+
+/** Narrower than this the cards stand in one column. 900 keeps two columns on a 1280 px laptop beside the side menu. */
+const ONE_COLUMN_BELOW = 900;
 
 const DEFAULT_VIEW_LINKS: Record<string, string> = {
   'deft.today': '/tasks',
@@ -172,14 +175,51 @@ export function DashboardGrid({
 
   const { dragConfig, resizeConfig } = dashboardGridInteractionConfig(editMode);
 
+  /** `fit`: in one column the card takes the height of what is in it. */
+  const card = (p: WidgetPlacement, fit: boolean) => {
+    const def = getWidget(p.widgetId)!;
+    const Component = def.Component;
+    const hrefResolved = viewLink?.(p.widgetId) ?? DEFAULT_VIEW_LINKS[p.widgetId];
+    return (
+      <WidgetShell
+        title={def.title}
+        href={hrefResolved || undefined}
+        editMode={editMode}
+        fit={fit}
+        onRemove={onRemove && !def.fixed ? () => onRemove(p.instanceId) : undefined}
+      >
+        <Component
+          instanceId={p.instanceId}
+          size={{ w: p.w, h: p.h }}
+          config={(p.config ?? null) as any}
+          onConfigChange={onConfigChange ? (c: unknown) => onConfigChange(p.instanceId, c) : undefined}
+          editMode={editMode}
+        />
+      </WidgetShell>
+    );
+  };
+
+  // Outside edit mode a single column is plain flow, in the order the narrow layout keeps (a person's own, if they moved
+  // cards there). The grid's fixed heights stay for two columns, and for moving and resizing.
+  const stacked = containerWidth >= 768 ? layouts.sm : containerWidth >= 480 ? layouts.xs : layouts.xxs;
+  const column = containerWidth < ONE_COLUMN_BELOW && !editMode ? [...stacked].sort((a, b) => a.y - b.y) : null;
+
   return (
     <div ref={containerRef} className="dashboard4-grid" data-edit={editMode || undefined}>
-      {containerWidth > 0 && (
+      {containerWidth > 0 && column && (
+        <div className="flex flex-col gap-3">
+          {column.map(entry => {
+            const p = placements.find(candidate => candidate.instanceId === entry.i);
+            return p ? <div key={p.instanceId}>{card(p, true)}</div> : null;
+          })}
+        </div>
+      )}
+      {containerWidth > 0 && !column && (
         <Responsive
           className="dashboard4-responsive-grid"
           width={containerWidth}
           layouts={layouts}
-          breakpoints={{ lg: 1200, md: 996, sm: 768, xs: 480, xxs: 0 }}
+          breakpoints={{ lg: 1200, md: ONE_COLUMN_BELOW, sm: 768, xs: 480, xxs: 0 }}
           cols={{ lg: 12, md: 12, sm: 6, xs: 4, xxs: 2 }}
           rowHeight={60}
           margin={[12, 12]}
@@ -189,29 +229,7 @@ export function DashboardGrid({
           resizeConfig={resizeConfig}
           onLayoutChange={handleChange}
         >
-          {placements.map(p => {
-            const def = getWidget(p.widgetId)!;
-            const Component = def.Component;
-            const hrefResolved = viewLink?.(p.widgetId) ?? DEFAULT_VIEW_LINKS[p.widgetId];
-            return (
-              <div key={p.instanceId}>
-                <WidgetShell
-                  title={def.title}
-                  href={hrefResolved || undefined}
-                  editMode={editMode}
-                  onRemove={onRemove && !def.fixed ? () => onRemove(p.instanceId) : undefined}
-                >
-                  <Component
-                    instanceId={p.instanceId}
-                    size={{ w: p.w, h: p.h }}
-                    config={(p.config ?? null) as any}
-                    onConfigChange={onConfigChange ? (c: unknown) => onConfigChange(p.instanceId, c) : undefined}
-                    editMode={editMode}
-                  />
-                </WidgetShell>
-              </div>
-            );
-          })}
+          {placements.map(p => <div key={p.instanceId}>{card(p, false)}</div>)}
         </Responsive>
       )}
     </div>
