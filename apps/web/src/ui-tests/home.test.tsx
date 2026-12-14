@@ -63,7 +63,11 @@ const approvals = (over: Partial<Approvals> = {}): Approvals => ({ count: 0, isL
 
 // ───── the page ─────
 
-const marker = (name: string) => () => React.createElement('div', { 'data-stub': name });
+const marker = (name: string) => {
+  const Stub = () => React.createElement('div', { 'data-stub': name });
+  Stub.displayName = name;
+  return Stub;
+};
 
 function home({ role = 'member', data = core(), queue = approvals(), placements = [] as { widgetId: string }[] } = {}) {
   const state = {
@@ -283,14 +287,14 @@ test('a new layout reads Needs you, Today, Calendar, Agent, and keeps every widg
 });
 
 test('a widget is a floating card with a title in sentence case', () => {
-  const markup = html(React.createElement(WidgetShell, { title: 'Today', href: '/tasks', children: 'rows' }));
+  const markup = html(<WidgetShell title="Today" href="/tasks">rows</WidgetShell>);
   assert.match(markup, /class="widget-shell[^"]*deft-soft-card/);
   assert.match(markup, /<h3[^>]*class="[^"]*deft-section-title[^"]*"[^>]*>Today<\/h3>/);
   assert.match(markup, /href="\/tasks"/);
   assert.doesNotMatch(markup, /text-transform|uppercase/);
-  const editing = html(React.createElement(WidgetShell, { title: 'Today', editMode: true, onRemove: () => {}, children: 'rows' }));
+  const editing = html(<WidgetShell title="Today" editMode onRemove={() => {}}>rows</WidgetShell>);
   assert.match(editing, /aria-label="Remove Today widget"/);
-  assert.doesNotMatch(html(React.createElement(WidgetShell, { title: 'Needs you', editMode: true, children: 'rows' })), /<button/);
+  assert.doesNotMatch(html(<WidgetShell title="Needs you" editMode>rows</WidgetShell>), /<button/);
 });
 
 test('nothing on Home is under 11px, shouted in capitals, a raw colour or a browser confirm', () => {
