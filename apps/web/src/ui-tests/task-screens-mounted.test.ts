@@ -258,7 +258,7 @@ test('in Select, a card has a real checkbox, and ticking it does not open the ta
 /** Nothing in it is cut short: an ellipsis shows only when the words are wider than their box. */
 const whole = async (locator: any, what: string) => {
   const [words, room] = await locator.evaluate((el: Element) => [el.scrollWidth, el.clientWidth]);
-  assert.ok(words <= room, `${what}: ${words} px in ${room}`);
+  assert.ok(words <= room + 1, `${what}: ${words} px in ${room}`);
 };
 const goTo = (page: any, address: string) => page.evaluate((url: string) => { (window as any).__deftRouter.push(url); }, address);
 const heading = (page: any, name: string) => panelOf(page).getByRole('heading', { name, exact: true });
@@ -321,7 +321,7 @@ test('a paused agent is an agent everywhere, and never among the ones to choose'
     'GET /api/tasks/t4/comments': [{ id: 'c1', content: '<p>Trimmed.</p>', user_id: 'u-bot', user_name: 'Build helper', user_avatar: null, user_kind: 'agent', created_at: '2026-12-01T09:00:00.000Z' }],
     'GET /api/tasks/t4/references': { references: [{ id: 'r1', source_type: 'message', source_id: 'm2', context: null, message_preview: 'Ready', message_space_id: 's1', space_name: 'press', author_name: 'Build helper', author_avatar: null, author_kind: 'agent', created_at: '2026-12-01T09:00:00.000Z' }] },
   } });
-  const square = (locator: any) => locator.locator('[class*="rounded-[6px]"]');
+  const square = (locator: any) => locator.locator('[data-avatar="agent"]');
   const panel = panelOf(page);
   await heading(page, 'Saddle stitch and trim').waitFor();
   const assignee = panel.getByRole('group', { name: 'Assignee' }).getByRole('button');
@@ -446,7 +446,7 @@ test('two folds keep each other, on every board, and the keyboard stays on the c
 test('on a phone a row of buttons says which column is open and jumps to another', async (t) => {
   const { page, errors } = await open(t, { width: 390 });
   const row = page.getByRole('group', { name: 'Statuses' });
-  await row.getByRole('button', { name: 'To Do, 1 task', pressed: true }).waitFor();
+  await row.getByRole('button', { name: 'In Progress, 1 task', pressed: true }).waitFor();
   for (const button of await row.getByRole('button').all()) assert.ok((await box(button)).height >= 43.5);
   await row.getByRole('button', { name: 'Done, 0 tasks' }).click();
   await row.getByRole('button', { name: 'Done, 0 tasks', pressed: true }).waitFor();

@@ -1290,7 +1290,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     api.get('/api/agent-employees?expand=stats').then(async (res) => {
       if (res.ok) {
         const data = await res.json();
-        setAgentEmployees(data);
+        if (Array.isArray(data)) setAgentEmployees(data);
       }
     });
   }, []);
