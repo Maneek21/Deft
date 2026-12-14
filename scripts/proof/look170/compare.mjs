@@ -64,7 +64,7 @@ for (const id of ids) {
 }
 write('controls.json', controls);
 
-const notes = (r) => (r ? [...(r.failed ? [`not taken: ${r.failed}`] : []), ...(r.missing ? ['this page does not exist here'] : []), ...(r.redirect_ok === false ? [`landed on ${r.landed}`] : []), ...(r.loaded === false ? ['a loading placeholder was still on screen'] : []), ...(r.same_twice === false ? ['the page kept moving'] : []), ...(r.sideways > 0 ? [`scrolls sideways by ${r.sideways}px`] : []), ...r.errors] : ['not reached']);
+const notes = (r) => (r ? [...(r.failed ? [`not taken: ${r.failed}`] : []), ...(r.missing ? ['this page does not exist here'] : []), ...(r.redirect_ok === false ? [`landed on ${r.landed}`] : []), ...(r.loaded === false ? ['a loading placeholder was still on screen'] : []), ...(r.same_twice === false ? ['the page kept moving'] : []), ...(r.browser_box ? [`the browser's own box asked: ${r.browser_box}`] : []), ...(r.below > 4 ? [`opened ${r.below}px above the newest message`] : []), ...(r.sideways > 0 ? [`scrolls sideways by ${r.sideways}px`] : []), ...r.errors] : ['not reached']);
 const errors = Object.fromEntries(ids.map((id) => [id, { before: notes(B.get(id)), after: notes(A.get(id)) }]).filter(([, v]) => v.before.length || v.after.length));
 write('console.json', errors);
 
@@ -77,6 +77,7 @@ const lines = [
   ...(twin ? [changed.length || !both.length || both.length !== diff.length ? 'SAME COMMIT, NOT STABLE: see below' : 'SAME COMMIT: 0 changed pixels, the pictures are stable'] : []),
   `controls gone after: ${missing}; new: ${added}; switched on or off: ${switched}`,
   `pages with errors: before ${sides.before.filter((r) => r.errors.length || r.failed).length}, after ${sides.after.filter((r) => r.errors.length || r.failed).length}`,
+  ...['before', 'after'].flatMap((side) => sides[side].filter((r) => r.below > 4 || r.failed).map((r) => `  ${side}: ${r.id} ${r.failed ? `not taken: ${r.failed}` : `opened ${r.below}px above the newest message (the app did this, not the camera)`}`)),
   ...diff.filter((d) => d.only).map((d) => `  only ${d.only}: ${d.file}`),
   ...changed.sort((x, y) => y.changed_pixels - x.changed_pixels).slice(0, 60).map((d) => `  ${String(d.changed_pixels).padStart(9)} px  ${(d.share * 100).toFixed(2)}%  ${d.file}`),
 ];

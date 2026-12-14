@@ -59,18 +59,46 @@ async function still(page, file) {
 }
 
 // The part of the page that scrolls: the largest scrolling box that covers a good part of the screen.
-const overflow = (page) => page.evaluate(() => {
+// `extra` is how much does not fit, `below` how far it is from its end.
+const scroller = (page) => page.evaluate(() => {
   const area = innerWidth * innerHeight;
-  let best = { extra: Math.max(0, document.documentElement.scrollHeight - innerHeight), size: 0 };
+  let best = { extra: Math.max(0, document.documentElement.scrollHeight - innerHeight), below: 0, size: 0 };
   for (const el of document.querySelectorAll('body *')) {
     if (el.scrollHeight - el.clientHeight < 24) continue;
     if (!/(auto|scroll)/.test(getComputedStyle(el).overflowY) || el.closest('nav, aside')) continue;
     const b = el.getBoundingClientRect();
     const size = b.width * b.height;
-    if (size > area * 0.3 && size > best.size) best = { extra: el.scrollHeight - el.clientHeight, size };
+    if (size > area * 0.3 && size > best.size) best = { extra: el.scrollHeight - el.clientHeight, below: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop), size };
   }
-  return best.extra;
+  return best;
 });
+
+// Opens a state that has no address of its own (a dialog, a side panel). A step is
+//   { "click": "New" } or { "fill": "name@company.com", "with": "..." }   or { "see": "words that must show" }.
+// A name may be a list: the two sides, or the two sizes, can call one thing by different names.
+// It looks in the open dialog first, then in the page, then everywhere.
+const DIALOG = '[role="dialog"], [role="alertdialog"]';
+async function find(page, names, kinds) {
+  for (let i = 0; i < 40; i += 1) {
+    for (const name of [names].flat()) {
+      for (const box of [page.locator(DIALOG).last(), page.locator('main').first(), page.locator('body')]) {
+        for (const kind of kinds) {
+          const found = kind(box, name).filter({ visible: true });
+          if (await found.count()) return found.first();
+        }
+      }
+    }
+    await pause(200);
+  }
+  throw new Error(`could not find "${[names].flat().join('" or "')}" on the page`);
+}
+const BY_TEXT = [(b, n) => b.getByText(n, { exact: true }), (b, n) => b.getByText(n)];
+const BY_ROLE = ['button', 'link', 'menuitem', 'tab'].map((role) => (b, n) => b.getByRole(role, { name: n, exact: true }));
+async function doStep(page, step) {
+  if (step.see) await find(page, step.see, BY_TEXT);
+  else if (step.fill) await (await find(page, step.fill, [(b, n) => b.getByLabel(n, { exact: true }), (b, n) => b.getByPlaceholder(n, { exact: true })])).fill(step.with);
+  else await (await find(page, step.click, [...BY_ROLE, ...BY_TEXT])).click({ timeout: 8000 });
+}
 
 const browser = await chromium.launch({ args: ['--font-render-hinting=none', '--disable-lcd-text', '--force-color-profile=srgb', '--disable-spell-checking'] });
 const results = [];
@@ -98,10 +126,16 @@ for (const device of job.devices) {
           page.on('requestfinished', (q) => open.delete(q));
           page.on('requestfailed', (q) => open.delete(q));
           page.on('pageerror', (e) => r.errors.push(`page error: ${String(e.message).slice(0, 300)}`));
+          // The browser's own question box is not part of a picture: its words are kept, and it is cancelled.
+          page.on('dialog', (d) => { r.browser_box = d.message().slice(0, 300); d.dismiss().catch(() => {}); });
           page.on('console', (m) => { if (m.type() === 'error') r.errors.push(`console: ${m.text().slice(0, 300)}`); });
           page.on('response', (s) => { if (s.status() >= 400) r.errors.push(`answer ${s.status()}: ${s.request().method()} ${new URL(s.url()).pathname}`); });
           await context.route((u) => u.pathname.startsWith('/api/'), (h) => {
             const q = h.request(); const p = new URL(q.url()).pathname;
+            // A page row can make one answer fail, or come late, to show what the page does then.
+            if (route.fail?.some((f) => p.startsWith(f))) return h.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Something went wrong","code":"INTERNAL_ERROR"}' });
+            const late = Object.entries(route.late ?? {}).find(([f]) => p.startsWith(f));
+            if (late) return pause(late[1]).then(() => h.continue()).catch(() => {});
             if (['GET', 'HEAD', 'OPTIONS'].includes(q.method())) return h.continue();
             if (READ_MARK.test(p)) return h.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
             r.writes.push(`${q.method()} ${p}`);
@@ -116,12 +150,15 @@ for (const device of job.devices) {
           const answer = await page.goto(target, { waitUntil: 'load', timeout: 45_000 });
           r.quiet = await quiet();
           r.landed = new URL(page.url()).pathname;
-          if (answer?.status() === 404) { r.missing = true; results.push(r); console.log(`none ${id}`); continue; }
+          if (answer?.status() === 404 && !route.not_found) { r.missing = true; results.push(r); console.log(`none ${id}`); continue; }
           if (route.redirects) { r.redirect_ok = r.landed.startsWith(route.redirects); results.push(r); console.log(`${r.redirect_ok ? 'ok  ' : 'LAND'} ${id} -> ${r.landed}`); continue; }
           await page.evaluate(() => document.fonts.ready);
           // Grey placeholders and spinners first give way to the content.
           r.loaded = await page.waitForFunction(() => ![...document.querySelectorAll('.animate-pulse, .animate-spin, [aria-busy="true"]')].some((e) => { const b = e.getBoundingClientRect(); return b.width > 3 && b.height > 3; }), null, { timeout: 8000, polling: 200 }).then(() => true, () => false);
           await quiet(6000);
+          for (const step of route.do ?? []) { await doStep(page, step); await pause(300); await quiet(6000); }
+          // A chat opens at its newest message. Never scroll it there: say how far off it is.
+          if (route.opens_at_end) r.below = (await scroller(page)).below;
           r.same_twice = await still(page, path.join(DIR, `${id}.png`));
           r.files = [`${id}.png`];
           r.controls = await controls(context, page);
@@ -132,7 +169,7 @@ for (const device of job.devices) {
             const most = typeof route.full === 'number' ? route.full : MAX_EXTRA;
             let height = size.height;
             for (let i = 0; i < 3; i += 1) {
-              const extra = await overflow(page);
+              const { extra } = await scroller(page);
               if (extra < 24 || height - size.height >= most) break;
               height = Math.min(size.height + most, height + extra);
               await page.setViewportSize({ width: size.width, height });
