@@ -1,27 +1,101 @@
 {
-  "asked_at": "2026-12-14T13:31:25.443Z",
+  "asked_at": "2026-12-14T13:31:01Z",
   "jobs": [
     {
-      "name": "knowledge-2",
+      "name": "try-more",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "0bccf93fbb1e2acc7833666e7692f566c1f7591e",
+      "after": "58e07437b",
       "pages": [
-        "knowledge",
-        "knowledge-page",
-        "knowledge-graph",
-        "knowledge-activity",
-        "knowledge-stats",
-        "knowledge-doctor",
-        "knowledge-new",
-        "knowledge-decisions",
-        "knowledge-reverse",
-        "chat-knowledge-panel",
-        "skills",
-        "skill"
+        "all-sign-in",
+        "appearance",
+        "keep-dark",
+        "two-step-setting-up",
+        "two-step-on",
+        "members-bulk-invite",
+        "tool-add",
+        "mention-group-delete",
+        "task-rule-new",
+        "task-rule-delete",
+        "teams",
+        "agent-save-template",
+        "mention-groups"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ]
+    },
+    {
+      "name": "try-accents",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "58e07437b",
+      "pages": [
+        "appearance"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop"
+      ],
+      "accents": [
+        "violet",
+        "moss",
+        "blue",
+        "plum",
+        "teal",
+        "graphite"
+      ],
+      "as": [
+        "owner"
+      ]
+    },
+    {
+      "name": "try-people",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "58e07437b",
+      "pages": [
+        "chat",
+        "tasks",
+        "drive-folder",
+        "settings",
+        "doc"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "w360",
+        "w768",
+        "w1280"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner",
+        "member",
+        "guest"
+      ]
+    },
+    {
+      "name": "try-sweep",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "58e07437b",
+      "pages": [
+        "layouts"
+      ],
+      "modes": [
+        "light"
       ],
       "devices": [
         "laptop",
@@ -33,7 +107,54 @@
       "as": [
         "owner"
       ],
-      "kind": "pictures"
+      "kind": "sweep",
+      "content": "hard"
+    },
+    {
+      "name": "try-theme",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "58e07437b",
+      "pages": [
+        "appearance"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ],
+      "kind": "video",
+      "journey": "theme"
+    },
+    {
+      "name": "try-approval",
+      "before": "53b3840e2",
+      "after": "53b3840e2",
+      "pages": [
+        "chat"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ],
+      "kind": "video",
+      "journey": "approval"
     }
   ]
 }

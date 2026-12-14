@@ -25,7 +25,12 @@ const full = (sha) => {
 if (!Array.isArray(jobs) || !jobs.length || jobs.length > 12) stop('1 to 12 jobs');
 const out = jobs.map((j) => {
   if (!/^[a-z0-9-]{1,40}$/.test(j.name ?? '')) stop('a job name is not lower-case letters, digits and dashes');
+  const kind = j.kind ?? 'pictures';
+  if (!['pictures', 'sweep', 'video'].includes(kind)) stop('a job is pictures, sweep or video');
+  if (kind === 'video' && !['approval', 'theme'].includes(j.journey)) stop('a video names the journey approval or theme');
+  if (![undefined, 'hard'].includes(j.content)) stop('content is hard, or left out');
   return {
+    kind, journey: j.journey ?? '', content: j.content ?? '',
     name: j.name, before: full(j.before), after: full(j.after),
     pages: j.pages?.[0] === 'all' ? ['all'] : only(j.pages, names, 'pages'),
     modes: only(j.modes ?? MODES, new Set(MODES), 'modes'),
@@ -35,6 +40,6 @@ const out = jobs.map((j) => {
   };
 });
 if (new Set(out.map((j) => j.name)).size !== out.length) stop('two jobs share a name');
-const commits = [...new Set(out.flatMap((j) => [j.before, j.after]))];
+const commits = [...new Set(out.flatMap((j) => (j.kind === 'video' ? [j.after] : [j.before, j.after])))];
 fs.appendFileSync(process.env.GITHUB_OUTPUT, `commits=${JSON.stringify(commits)}\njobs=${JSON.stringify(out)}\n`);
 console.log(JSON.stringify(out, null, 2));

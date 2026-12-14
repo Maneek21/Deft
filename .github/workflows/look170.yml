@@ -76,10 +76,10 @@ jobs:
           compression-level: 0
 
   pictures:
-    name: pictures ${{ matrix.job.name }}
+    name: ${{ matrix.job.kind }} ${{ matrix.job.name }}
     needs: [plan, image]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +98,8 @@ jobs:
     env:
       BASE: https://localhost:8443
       JOB: ${{ toJSON(matrix.job) }}
-      BEFORE: ${{ matrix.job.before }}
+      # A video shows one commit, so the company is seeded on that one.
+      BEFORE: ${{ matrix.job.kind == 'video' && matrix.job.after || matrix.job.before }}
       AFTER: ${{ matrix.job.after }}
       NODE_TLS_REJECT_UNAUTHORIZED: '0'
     steps:
@@ -131,7 +132,7 @@ jobs:
         working-directory: scripts/proof
         run: |
           set -euo pipefail
-          npm install --no-save --no-fund --no-audit playwright@1.64.1 pngjs@7.0.0
+          npm install --no-save --no-fund --no-audit playwright@1.64.1 pngjs@7.0.0 axe-core@4.10.3
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           for attempt in 1 2 3; do npx playwright install --with-deps chromium && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
       - name: The pictures' day (2026-12-14) on the whole runner
@@ -152,6 +153,7 @@ jobs:
           PGPASSWORD=postgres psql -h localhost -U postgres -d deft_proof -v ON_ERROR_STOP=1 -q -f "$PRIVATE/backdate.sql"
           node standup.mjs --base "$BASE" --state "$PRIVATE/state.json"
           node look170/more.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT"
+          [ "${{ matrix.job.content }}" != hard ] || node look170/hard.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT"
           bash look170/stack.sh stop
       - name: Two copies of it, at one fixed time
         working-directory: scripts/proof
@@ -160,6 +162,7 @@ jobs:
           node look170/prepare.mjs --private "$PRIVATE" --out "$OUT"
           bash look170/stack.sh upgrade "look170:$AFTER" look_after
       - name: Pictures of "before"
+        if: matrix.job.kind == 'pictures'
         working-directory: scripts/proof
         run: |
           set -euo pipefail
@@ -167,11 +170,35 @@ jobs:
           node look170/shoot.mjs --side before --base "$BASE" --private "$PRIVATE" --out "$OUT"
           bash look170/stack.sh stop
       - name: Pictures of "after"
+        if: matrix.job.kind == 'pictures'
         working-directory: scripts/proof
         run: |
           set -euo pipefail
           bash look170/stack.sh start "look170:$AFTER" look_after after
           node look170/shoot.mjs --side after --base "$BASE" --private "$PRIVATE" --out "$OUT"
+          bash look170/stack.sh stop
+      - name: Sweep
+        if: matrix.job.kind == 'sweep'
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          sweep() { node look170/sweep.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT" "$@"; }
+          if [ "$BEFORE" != "$AFTER" ]; then
+            bash look170/stack.sh start "look170:$BEFORE" look_before before
+            sweep --pass controls --side before
+            bash look170/stack.sh stop
+          fi
+          bash look170/stack.sh start "look170:$AFTER" look_after after
+          [ "$BEFORE" = "$AFTER" ] || sweep --pass controls --side after
+          sweep --pass sweep
+          bash look170/stack.sh stop
+      - name: Videos
+        if: matrix.job.kind == 'video'
+        working-directory: scripts/proof
+        run: |
+          set -euo pipefail
+          bash look170/stack.sh start "look170:$AFTER" look_after after live
+          node look170/journeys.mjs --base "$BASE" --private "$PRIVATE" --out "$OUT"
           bash look170/stack.sh stop
       - name: Back to the real time
         if: always()
@@ -181,7 +208,10 @@ jobs:
         if: always()
         working-directory: scripts/proof
         run: |
-          node look170/compare.mjs --out "$OUT"
+          case "${{ matrix.job.kind }}" in
+            pictures) node look170/compare.mjs --out "$OUT" ;;
+            sweep) node look170/sweep.mjs --pass report --out "$OUT" ;;
+          esac
           { echo '```'; cat "$OUT/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Secret check (this run's secrets must not appear in anything uploaded)
         id: secretcheck
@@ -195,3 +225,6 @@ jobs:
           path: ${{ runner.temp }}/look-out
           retention-days: 30
           compression-level: 0
+      - name: The sweep must be clean
+        if: matrix.job.kind == 'sweep'
+        run: grep -qx clean "$OUT/verdict.txt"

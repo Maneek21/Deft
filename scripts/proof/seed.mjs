@@ -102,7 +102,8 @@ async function seedAvatars() {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 256, height: 256 } });
   fs.mkdirSync(path.join(OUT, 'avatars'), { recursive: true });
-  for (const key of Object.keys(people)) {
+  // One person has a photo; the others show what Deft draws for a person without one.
+  for (const key of ['jonah']) {
     await step(`avatar ${key}`, async () => {
       const svg = avatarSvg(people[key], 256);
       fs.writeFileSync(path.join(OUT, 'avatars', `${key}.svg`), svg);

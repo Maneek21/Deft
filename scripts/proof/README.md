@@ -67,3 +67,16 @@ runner. Pages are named in `routes170.json`, one row per page file of the app.
 3. `shoot.mjs` visits every page in the same order with a fixed browser clock and
    no background jobs, and keeps a still only when two in a row are the same.
 4. `compare.mjs` writes `diff.json`, `controls.json`, `console.json`, `index.html`.
+
+A row in `routes170.json` can also open a state: `do` (click, hover, focus, fill,
+press, see), `fail` and `late` (one answer fails or comes late), `storage`, and
+`answers` (a made-up reply, for a state the company is not in; its note says so).
+`group` names a set of rows. A job chooses `as` (owner, member, guest), `devices`
+and `accents`, and can be another `kind`:
+
+- `sweep`: `sweep.mjs` walks the `layouts` group at 360, 390, 768, 1280 and 1440,
+  light and dark, as owner, member and guest, and lists sideways scroll, text under
+  11px, small or covered touch targets, serious accessibility findings, console
+  errors, and controls the "before" commit has and this one has not. The job is red
+  when it finds something. `content: "hard"` adds long names, other scripts and big counts.
+- `video`: `journeys.mjs` films the journey `approval` or `theme` on "after".

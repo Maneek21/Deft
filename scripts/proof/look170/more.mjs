@@ -76,6 +76,13 @@ await step('subtasks and a changed description', async () => {
   for (const t of ['Check the colours in dark mode', 'Write the tooltip text']) await nadia.post(`/api/projects/${state.ids.projects.launch}/tasks`, { parent_task_id: id, title: t, status: 'todo', priority: 'p2' });
   await nadia.patch(`/api/tasks/${id}`, { description: '<p>A public page per workspace with a 90-day strip per check. Colours follow the incident severity.</p>' });
 });
+await step('a mention group, a task rule and a team', async () => {
+  const id = (key) => state.sessions[key].userId;
+  await nadia.post('/api/groups', { name: 'Launch crew', handle: 'launch-crew', description: 'Everyone working on Beacon 2.0', member_ids: [nadia.userId, id('kai'), id('mei')] });
+  await nadia.post('/api/workflows', { name: 'Tell Kai when a task is done', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' }, action_type: 'notify', action_config: { kind: 'notify', user_id: id('kai') }, is_active: true });
+  const team = await nadia.post('/api/teams', { name: 'Product', handle: 'product', description: 'Plans and builds Beacon.', lead_user_id: nadia.userId, member_ids: [id('kai'), id('mei'), id('jonah')] });
+  await nadia.post(`/api/teams/${(team.team ?? team).id}/resources`, { resource_type: 'project', resource_id: state.ids.projects.launch });
+});
 await step('agents in the company drive', async () => {
   for (const [id, role] of [[scout.userId, 'edit'], [state.ids.defty, 'edit']]) await nadia.post(`/api/drives/${state.ids.drives.company}/members`, { principal_type: 'user', principal_id: id, role });
 });
