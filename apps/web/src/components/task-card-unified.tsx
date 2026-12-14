@@ -360,8 +360,8 @@ function BoardVariant({
           <div
             className="mt-0.5 flex-shrink-0 w-4 h-4 rounded border flex items-center justify-center cursor-pointer"
             style={{
-              borderColor: isChecked ? 'var(--accent)' : 'var(--border)',
-              background: isChecked ? 'var(--accent)' : 'transparent',
+              borderColor: isChecked ? 'var(--primary-container)' : 'var(--input-border)',
+              background: isChecked ? 'var(--accent-fill)' : 'transparent',
               transition: 'all 150ms',
             }}
             onClick={(e) => {
@@ -606,8 +606,8 @@ function ListVariant({
           <div
             className="mt-0.5 flex-shrink-0 w-5 h-5 md:w-4 md:h-4 min-w-[20px] min-h-[20px] rounded border flex items-center justify-center"
             style={{
-              borderColor: isChecked ? 'var(--accent)' : 'var(--border)',
-              background: isChecked ? 'var(--accent)' : 'transparent',
+              borderColor: isChecked ? 'var(--primary-container)' : 'var(--input-border)',
+              background: isChecked ? 'var(--accent-fill)' : 'transparent',
             }}
             onClick={(e) => {
               e.stopPropagation();

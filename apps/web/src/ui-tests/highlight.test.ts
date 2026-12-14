@@ -104,7 +104,7 @@ const USER_COLOURS = ['components/label-picker.tsx', 'app/(app)/settings/tags/pa
 /** A set of colours that tells kinds of things apart (record groups, calendar sources). */
 const CATEGORY_COLOURS = ['components/modules/module-record-explorer.tsx', 'lib/calendar.ts'];
 /** Allowed for now; emptied when the status map and the people and agents change are both in. */
-const HELD_STATUS = ['app/(app)/tasks/timeline.tsx', 'components/board-column.tsx', 'components/task-board.tsx', 'components/task-calendar-view.tsx', 'components/task-card-unified.tsx', 'components/task-detail.tsx', 'components/task-table.tsx', 'components/task-filters.tsx', 'components/calendar/day-detail-panel.tsx', 'components/calendar/day-view.tsx', 'hooks/use-project-resolved-config.ts'];
+const HELD_STATUS: string[] = [];
 const HELD_CHAT = ['components/space-chat.tsx', 'components/thread-panel.tsx', 'components/rich-composer.tsx', 'components/person-avatar.tsx'];
 /** The App renderer's fill, hover and white text, used together when a page has no tokens. Measured in its own test. */
 const RENDERER = { file: 'lib/app-experience-renderer.ts', values: ['5F4FD1', '5647BC'] };
