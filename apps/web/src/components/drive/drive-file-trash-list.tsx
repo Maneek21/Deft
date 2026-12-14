@@ -40,12 +40,13 @@ export function DriveFileTrashList({ items, error, busy, canDeleteForever, onRet
               <DriveFileIcon name={item.name} mimeType={item.mime_type} />
             </span>
             <div className="min-w-0 flex-1 py-1">
-              <div title={item.name} className="truncate text-[14px]" style={{ color: 'var(--on-surface)' }}>{item.name}</div>
-              <div className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }} title={item.deleted_at ? formatDateTime(item.deleted_at) : undefined}>
+              <div title={item.name} className="truncate text-[14px] max-md:whitespace-normal max-md:[overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{item.name}</div>
+              <div className="truncate text-[12px] max-md:whitespace-normal" style={{ color: 'var(--on-surface-variant)' }} title={item.deleted_at ? formatDateTime(item.deleted_at) : undefined}>
                 {[formatBytes(item.size_bytes), item.deleted_at ? `Deleted ${formatRelative(item.deleted_at)}` : null].filter(Boolean).join(' · ')}
               </div>
             </div>
-            <div className="flex shrink-0 gap-2">
+            {/* On a phone the two buttons take their own line, so the name beside them can be read. */}
+            <div className={`flex shrink-0 gap-2${canDeleteForever ? ' max-md:basis-full max-md:pb-1 max-md:pl-8' : ''}`}>
               <button type="button" disabled={busy} onClick={() => onRestore(item.id)} className="deft-btn deft-btn-secondary" aria-label={`Restore ${item.name}`}>
                 Restore
               </button>

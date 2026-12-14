@@ -370,7 +370,7 @@ export function DeleteDocumentDialog({ busy, onConfirm, onClose }: {
       danger
       footer={(
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-ghost">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-secondary">Cancel</button>
           <button type="button" onClick={onConfirm} disabled={busy} aria-busy={busy} className="deft-btn deft-btn-danger">
             {busy ? 'Deleting…' : 'Delete'}
           </button>

@@ -873,9 +873,22 @@ test('Drive page (170): with every action offered, the row of actions stays on t
         const box = (await button.boundingBox())!;
         assert.ok(box.x >= 0 && box.x + box.width <= width && box.height >= 44, `${width}: ${name} is on screen and 44 px (${JSON.stringify(box)})`);
       }
+      const tops: number[] = [];
+      for (const name of ['New folder', 'Upload files', 'Import documents', 'New spreadsheet', 'New document', 'More ways to start']) tops.push((await tab.getByRole('button', { name, exact: true }).boundingBox())!.y);
+      assert.ok(Math.max(...tops) - Math.min(...tops) <= 1, `${width}: the actions are one row (${tops.join(', ')})`);
       assert.ok(await tab.evaluate((w: number) => document.documentElement.scrollWidth <= w, width), `${width}: no sideways scroll`);
       await tab.close();
     }
+    // A laptop: one button form for the whole row, so every button is as tall and as high as the next.
+    const { tab } = await open(browser, mode, { width: 1280, height: 800 });
+    const boxes: Array<{ y: number; height: number }> = [];
+    for (const name of ['New folder', 'Upload files', 'Import documents', 'New spreadsheet', 'New document', 'More ways to start']) {
+      const button = tab.getByRole('button', { name, exact: true });
+      await button.waitFor();
+      boxes.push((await button.boundingBox())!);
+    }
+    for (const box of boxes) assert.ok(Math.abs(box.height - boxes[0]!.height) <= 0.5 && Math.abs(box.y - boxes[0]!.y) <= 0.5, JSON.stringify(boxes));
+    await tab.close();
   } finally {
     await browser.close();
   }

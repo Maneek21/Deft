@@ -50,11 +50,11 @@ export function NewDriveDialog({ onClose, onCreated }: { onClose: () => void; on
         <fieldset className="flex flex-col gap-1 text-[0.8125rem]" style={{ color: 'var(--on-surface)' }}>
           <legend className="font-medium mb-1">Who can open it</legend>
           <label className="flex items-center gap-2 max-[721px]:min-h-11 pointer-coarse:min-h-11">
-            <input type="radio" name="drive-access" checked={kind === 'private'} onChange={() => setKind('private')} />
+            <input type="radio" name="drive-access" className="accent-[var(--accent-fill)]" checked={kind === 'private'} onChange={() => setKind('private')} />
             Only people you add
           </label>
           <label className="flex items-center gap-2 max-[721px]:min-h-11 pointer-coarse:min-h-11">
-            <input type="radio" name="drive-access" checked={kind === 'open'} onChange={() => setKind('open')} />
+            <input type="radio" name="drive-access" className="accent-[var(--accent-fill)]" checked={kind === 'open'} onChange={() => setKind('open')} />
             Everyone in the workspace
           </label>
         </fieldset>

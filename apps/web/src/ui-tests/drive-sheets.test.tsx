@@ -11,11 +11,13 @@ import { act, createElement, type ComponentProps, type ReactElement } from 'reac
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SWRConfig } from 'swr';
-import { SHEET_YDOC_KEYS, cellKey, createEmptySnapshot, evaluateSheet, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
+import { SHEET_YDOC_KEYS, cellKey, createEmptySnapshot, evaluateSheet, generateRowId, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
 import { DriveTable } from '@/components/drive/drive-table';
 import { TreeNodes } from '@/components/drive/drive-sidebar';
 import { trashTabCount } from '@/components/drive/trash-count';
+import { DriveFileDeleteDialog } from '@/components/drive/drive-file-dialogs';
+import { DriveFileTrashList } from '@/components/drive/drive-file-trash-list';
 import { DriveTrashList } from '@/components/drive/drive-trash-list';
 import { DriveUploadButton } from '@/components/drive/drive-upload';
 import { SheetEditor, SheetReadOnly } from '@/components/sheets/sheet-editor';
@@ -574,4 +576,194 @@ test('the small parts: touch targets, busy buttons, progress marks, plain lines,
   assert.match(read('components/drive/drive-table.tsx'), /grid h-10 [^`]*pointer-coarse:h-\[44px\]/);
   assert.match(read('app/(app)/drive/page.tsx'), /flex flex-col gap-6 px-4 pb-8 pt-2/);
   assert.match(read('components/drive/drive-sidebar.tsx'), /pathname === '\/drive\/favorites' \? undefined : \{ color: 'var\(--warning\)' \}/);
+});
+
+test("the delete question's Cancel has an edge, and New folder and Upload take the row's one button form", () => {
+  assert.match(read('components/drive/drive-table.tsx'), /onClick=\{onClose\} disabled=\{busy\} className="deft-btn deft-btn-secondary">Cancel</);
+  const page = read('app/(app)/drive/[driveId]/page.tsx');
+  assert.match(page, /aria-label="New folder"[\s\S]{0,200}className="deft-btn deft-btn-secondary deft-control-md px-3"/);
+  assert.match(renderToStaticMarkup(createElement(DriveUploadButton, { onFiles: () => {} })), /class="deft-btn deft-btn-secondary deft-control-md px-3"/);
+});
+
+test('every choice dot and tick in Drive and Sheets is the highlight colour', () => {
+  for (const file of ['components/drive/new-drive-dialog.tsx', 'components/sheets/sheet-editor.tsx', 'components/sheets/sheet-grid.tsx']) {
+    const inputs = [...read(file).matchAll(/<input\b(?:[^>]|=>)*?type="(?:radio|checkbox)"(?:[^>]|=>)*?\/>/g)];
+    assert.ok(inputs.length > 0, file);
+    for (const [input] of inputs) assert.match(input, /accent-\[var\(--accent-fill\)\]/, `${file}: ${input}`);
+  }
+});
+
+test("a long drive name takes two lines at every width", () => {
+  const heading = /<h1[^>]*?className="([^"]*)"/.exec(read('app/(app)/drive/[driveId]/page.tsx'))![1]!.split(' ');
+  assert.ok(heading.includes('line-clamp-2'), heading.join(' '));
+  assert.ok(!heading.includes('md:truncate') && !heading.includes('md:block'), heading.join(' '));
+});
+
+test("on a phone a trashed file's two buttons go on their own line under its name", () => {
+  const list = (canDeleteForever: boolean) => renderToStaticMarkup(createElement(DriveFileTrashList, {
+    items: [{ id: 'f1', name: 'scan-of-the-signed-agreement.pdf', size_bytes: 10, mime_type: 'application/pdf', deleted_at: null } as never],
+    error: false, busy: false, canDeleteForever, onRetry: () => {}, onRestore: () => {}, onDeleteForever: () => {},
+  }));
+  assert.match(list(true), /class="flex shrink-0 gap-2 max-md:basis-full max-md:pb-1 max-md:pl-8"/);
+  assert.doesNotMatch(list(false), /max-md:basis-full/, 'one button stays beside the name');
+});
+
+test("on a phone the drive's actions are one flowing row of equal buttons", () => {
+  const row = /\{canEdit && \(\s*<div className="([^"]*)"/.exec(read('app/(app)/drive/[driveId]/page.tsx'))![1]!.split(' ');
+  for (const name of [
+    // The create menu's two wrappers step aside, so its buttons flow with New folder and Upload.
+    'max-md:[&>div]:contents', 'max-md:[&>div>div]:contents', 'max-md:[&>div>p]:basis-full',
+    "max-md:[&_[aria-label='New_spreadsheet']>span]:hidden",
+  ]) assert.ok(row.includes(name), `${name} in ${row.join(' ')}`);
+});
+
+/* ── Two people in one sheet ───────────────────────────────────── */
+
+/** Opens the chosen cell's editor in the formula bar, typing nothing. */
+async function openUntouched(doc: Document) {
+  const input = doc.querySelector<HTMLInputElement>('[data-sheet-formula-input]')!;
+  await act(async () => { input.focus(); reactProps(input).onFocus!(); });
+}
+
+/** Another person, in the same sheet. */
+function theirs(ydoc: ReturnType<typeof sheet>['ydoc']) {
+  return {
+    write: (row: string, col: string, value: string) => act(async () => { applyCellBatchToYDoc(ydoc, { [cellKey(row, col)]: value }, 'remote'); }),
+    insertRowAt: (index: number) => act(async () => { ydoc.transact(() => ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).insert(index, [generateRowId(new Set())]), 'remote'); }),
+    deleteRow: (index: number) => act(async () => { ydoc.transact(() => ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).delete(index, 1), 'remote'); }),
+  };
+}
+
+test("an open edit nobody touched never writes its old text over another person's change", async (t) => {
+  for (const opener of ['Row menu', 'Column menu']) {
+    const { snapshot, ydoc, at } = sheet();
+    await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+      await openUntouched(page.doc);
+      await theirs(ydoc).write(snapshot.rows[0]!, snapshot.cols[0]!, 'Coffee');
+      await page.press(opener);
+      assert.equal(at(0, 0), 'Coffee', opener);
+      assert.doesNotMatch(page.doc.body.textContent ?? '', /was not saved/, 'nothing was typed, so there is nothing to say');
+    });
+    ydoc.destroy();
+  }
+});
+
+test('typed text goes to the cell it was typed in, and is not saved over a change or into another row', async (t) => {
+  for (const change of ['changed', 'inserted above', 'deleted']) {
+    const { snapshot, ydoc } = sheet();
+    const value = (row: number) => yDocToSnapshot(ydoc).cells[cellKey(snapshot.rows[row]!, snapshot.cols[0]!)] ?? null;
+    await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+      await page.type('Mine');
+      if (change === 'changed') await theirs(ydoc).write(snapshot.rows[0]!, snapshot.cols[0]!, 'Theirs');
+      else if (change === 'inserted above') await theirs(ydoc).insertRowAt(0);
+      else await theirs(ydoc).deleteRow(0);
+      await page.press('Column menu');
+      const said = page.doc.body.textContent ?? '';
+      if (change === 'inserted above') {
+        assert.equal(value(0), 'Mine');
+        assert.equal(Object.values(yDocToSnapshot(ydoc).cells).filter((v) => v === 'Mine').length, 1);
+      } else {
+        assert.ok(!Object.values(yDocToSnapshot(ydoc).cells).includes('Mine'), `${change}: nothing is written`);
+        if (change === 'changed') assert.equal(value(0), 'Theirs');
+        assert.match(said, /was not saved.*Mine/, `${change}: it says so, with the text`);
+      }
+    });
+    ydoc.destroy();
+  }
+});
+
+test('Cut compares and clears against the sheet as it is, not as it was last drawn', async (t) => {
+  const { snapshot, ydoc, at } = sheet();
+  let release = () => {};
+  const clipboard: Clipboard = { text: '', hold: new Promise<void>((done) => { release = done; }) };
+  await mounted(t, editor(ydoc), clipboard, async (page) => {
+    await page.press('Cut');
+    // The change arrives and the clipboard answers before anything is drawn again.
+    await act(async () => {
+      applyCellBatchToYDoc(ydoc, { [cellKey(snapshot.rows[0]!, snapshot.cols[0]!)]: 'Theirs' }, 'remote');
+      release();
+      for (let i = 0; i < 20; i += 1) await null;
+    });
+    assert.equal(at(0, 0), 'Theirs');
+    assert.match(page.doc.body.textContent ?? '', /changed while/);
+  });
+  ydoc.destroy();
+});
+
+test('the row menu stays with its row when another row is inserted above, and closes when its row goes', async (t) => {
+  const { snapshot, ydoc } = sheet();
+  const teaRow = () => yDocToSnapshot(ydoc).rows.includes(snapshot.rows[0]!);
+  await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+    await page.press('Row menu');
+    await theirs(ydoc).insertRowAt(0);
+    await page.click('[role="menuitem"]', 'Delete row 2');
+    assert.equal(teaRow(), false, 'the row the menu was opened on');
+    assert.equal(yDocToSnapshot(ydoc).rows.length, 4);
+    await page.press('Row menu');
+    assert.ok(page.doc.querySelector('[role="menu"]'));
+    const first = yDocToSnapshot(ydoc).rows[0]!;
+    await theirs(ydoc).deleteRow(0);
+    assert.ok(!yDocToSnapshot(ydoc).rows.includes(first));
+    assert.equal(page.doc.querySelector('[role="menu"]'), null, 'no menu for a row that is gone');
+  });
+  ydoc.destroy();
+});
+
+test('Paste after the clipboard was emptied or given a picture never writes the old formula that showed nothing', async (t) => {
+  const { snapshot, ydoc, at } = sheet();
+  applyCellBatchToYDoc(ydoc, { [cellKey(snapshot.rows[2]!, snapshot.cols[0]!)]: '=""' }, 'seed');
+  const clipboard: Clipboard = { text: '' };
+  await mounted(t, editor(ydoc), clipboard, async (page) => {
+    await page.pick('2:0');
+    await page.press('Copy');
+    // A picture, or nothing at all, reads as no text.
+    clipboard.text = '';
+    await page.pick('0:0');
+    await page.press('Paste');
+    assert.equal(at(0, 0), 'Tea');
+    assert.match(page.doc.querySelector('[data-sheet-flash]')?.textContent ?? '', /clipboard is empty/);
+    await page.pick('2:0');
+    await page.press('Copy');
+    await page.pick('3:0');
+    await page.press('Paste');
+    assert.equal(at(3, 0), '=""', 'its own copy still pastes');
+  });
+  ydoc.destroy();
+});
+
+test('Delete and Backspace end "Select range" like Clear does', async (t) => {
+  for (const key of ['Delete', 'Backspace']) {
+    const { ydoc, at } = sheet();
+    await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+      await page.press('Select range');
+      await page.pick('1:1');
+      const grid = page.doc.querySelector('[role="grid"]')!;
+      await act(async () => (reactProps(grid) as unknown as { onKeyDown: (e: unknown) => void })
+        .onKeyDown({ key, preventDefault() {}, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }));
+      assert.equal(at(0, 0), null, `${key} clears`);
+      assert.equal(page.action('Select range')!.getAttribute('aria-pressed'), 'false', key);
+      await page.pick('2:2');
+      assert.equal(page.selection(), 'C3', key);
+    });
+    ydoc.destroy();
+  }
+});
+
+test('the "Delete forever" question names the file, and a trashed name wraps on a phone', async (t) => {
+  const { ydoc } = sheet();
+  const dialog = createElement(DriveFileDeleteDialog, { forever: true, name: 'invoice-2026-097.txt', busy: false, onConfirm: () => {}, onClose: () => {} });
+  await mounted(t, dialog, { text: '' }, async (page) => {
+    assert.match(page.doc.body.textContent ?? '', /invoice-2026-097\.txt/);
+  });
+  ydoc.destroy();
+  assert.match(read('app/(app)/drive/[driveId]/page.tsx'), /<DriveFileDeleteDialog forever name=\{/);
+  const html = renderToStaticMarkup(createElement(DriveFileTrashList, {
+    items: [{ id: 'f1', name: 'invoice-2026-097.txt', size_bytes: 10, mime_type: 'text/plain', deleted_at: null } as never],
+    error: false, busy: false, canDeleteForever: true, onRetry: () => {}, onRestore: () => {}, onDeleteForever: () => {},
+  }));
+  assert.equal(html.match(/truncate [^"]*max-md:whitespace-normal/g)?.length, 2, 'the name and the line under it');
+  for (const [file, start] of [['components/drive/drive-file-dialogs.tsx', 'function DriveFileDeleteDialog'], ['components/drive/drive-table.tsx', 'function DeleteDocumentDialog']] as const) {
+    const source = read(file);
+    assert.match(source.slice(source.indexOf(start)), /className="deft-btn deft-btn-secondary">Cancel</, `${file}: a confirm's Cancel has an edge`);
+  }
 });

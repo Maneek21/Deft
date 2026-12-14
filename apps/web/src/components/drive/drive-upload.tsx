@@ -176,7 +176,7 @@ export function DriveUploadButton({ disabled, onFiles, compact = false }: {
         aria-label="Upload files"
         disabled={disabled}
         onClick={() => input.current?.click()}
-        className="deft-btn deft-btn-secondary"
+        className="deft-btn deft-btn-secondary deft-control-md px-3"
       >
         <FileUp size={14} strokeWidth={1.5} aria-hidden="true" />
         <span className={compact ? 'hidden md:inline' : undefined}>Upload</span>

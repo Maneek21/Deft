@@ -318,8 +318,8 @@ export default function DriveDetailPage() {
           <div aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[20px] md:row-span-2" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
             {icon ?? <HardDrive size={20} strokeWidth={1.5} />}
           </div>
-          {/* Polish3 P17: on a phone a long name gets two lines before it is cut short; one line from md, as before. */}
-          <h1 title={title} className="deft-page-title -mb-1 line-clamp-2 min-w-0 pb-1 pr-0.5 [overflow-wrap:anywhere] md:col-start-2 md:row-start-1 md:block md:truncate" style={{ color: 'var(--on-surface)' }}>{title}</h1>
+          {/* A long name gets two lines before it is cut short, on a phone and on a laptop. */}
+          <h1 title={title} className="deft-page-title -mb-1 line-clamp-2 min-w-0 pb-1 pr-0.5 [overflow-wrap:anywhere] md:col-start-2 md:row-start-1" style={{ color: 'var(--on-surface)' }}>{title}</h1>
           {(accessLine || (role && !adminPath)) && (
             <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 md:col-span-1 md:col-start-2 md:row-start-2 md:mt-1">
               {accessLine && <span data-access-line="" className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{accessLine}</span>}
@@ -331,14 +331,15 @@ export default function DriveDetailPage() {
               )}
             </div>
           )}
+          {/* On a phone the create menu's two wrappers step aside, so all the buttons flow as one row of equal ones. */}
           {canEdit && (
-            <div className="col-span-2 flex min-w-0 flex-wrap items-start gap-1 md:col-span-1 md:col-start-3 md:row-span-2 md:row-start-1 md:flex-nowrap md:gap-2">
+            <div className="col-span-2 flex min-w-0 flex-wrap items-start gap-1 max-md:[&>div]:contents max-md:[&>div>div]:contents max-md:[&>div>p]:basis-full max-md:[&_[aria-label='New_spreadsheet']>span]:hidden md:col-span-1 md:col-start-3 md:row-span-2 md:row-start-1 md:flex-nowrap md:gap-2">
               <button
                 type="button"
                 aria-label="New folder"
                 disabled={busy}
                 onClick={() => setFolderName(folderName === null ? '' : null)}
-                className="deft-btn deft-btn-secondary"
+                className="deft-btn deft-btn-secondary deft-control-md px-3"
               >
                 <FolderPlus size={14} strokeWidth={1.5} aria-hidden="true" /><span className="hidden md:inline">New folder</span>
               </button>
@@ -487,7 +488,7 @@ export default function DriveDetailPage() {
         <DriveFileDeleteDialog busy={busy} onConfirm={() => { void trashFile(deletingFile); }} onClose={() => setDeletingFile(null)} />
       )}
       {purgingFile !== null && canEdit && (
-        <DriveFileDeleteDialog forever busy={busy} onConfirm={() => { void purgeFile(purgingFile); }} onClose={() => setPurgingFile(null)} />
+        <DriveFileDeleteDialog forever name={fileTrash.data?.files.find((file) => file.id === purgingFile)?.name} busy={busy} onConfirm={() => { void purgeFile(purgingFile); }} onClose={() => setPurgingFile(null)} />
       )}
       {canUpload && (
         <input

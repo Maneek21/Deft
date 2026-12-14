@@ -122,20 +122,21 @@ export function DriveFileRenameDialog({ name, busy, onRename, onClose }: {
 }
 
 /** Confirm moving a file to the trash, or (`forever`) deleting it and all its versions for good. */
-export function DriveFileDeleteDialog({ forever = false, busy, onConfirm, onClose }: {
-  forever?: boolean; busy: boolean; onConfirm: () => void; onClose: () => void;
+export function DriveFileDeleteDialog({ forever = false, name, busy, onConfirm, onClose }: {
+  forever?: boolean; /** Named in the question: there is no undo after "forever". */ name?: string;
+  busy: boolean; onConfirm: () => void; onClose: () => void;
 }): JSX.Element {
   return (
     <AppDialog
       onClose={onClose}
       title={forever ? 'Delete this file forever?' : 'Delete this file?'}
       description={forever
-        ? 'The file and every version of it are deleted for good. This can’t be undone.'
+        ? `${name ? `“${name}”` : 'The file'} and every version of it are deleted for good. This can’t be undone.`
         : 'It moves to the drive’s trash with all its versions. Someone with edit access can restore it from there for 30 days.'}
       danger
       footer={(
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-ghost">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-secondary">Cancel</button>
           <button type="button" onClick={onConfirm} disabled={busy} aria-busy={busy} className="deft-btn deft-btn-danger">
             {busy ? 'Deleting…' : forever ? 'Delete forever' : 'Delete'}
           </button>

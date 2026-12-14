@@ -54,6 +54,20 @@ const GUTTER_WIDTH = 48;
 /** How long "Copied." and its like stay. */
 const FLASH_MS = 2500;
 
+/**
+ * What goes to the clipboard when the copied cells show nothing but do hold something (a formula such as =""):
+ * a zero-width space, so that an emptied clipboard or a picture, which read as no text, are never taken for it.
+ */
+const BLANK_COPY = '\u200B';
+type Copied = { tsv: string; internal: InternalClipboardPayload };
+function clipboardTextFor({ tsv, internal }: Copied): string {
+  return !tsv && internal.matrix.some((row) => row.some((value) => value !== null)) ? BLANK_COPY : tsv;
+}
+/** Whether the clipboard still holds what this sheet put there. */
+function isOwnCopy(text: string, copied: Copied): boolean {
+  return text !== '' && text.replace(/\r\n/g, '\n') === clipboardTextFor(copied);
+}
+
 type FormulaPickDrag = {
   startRow: number;
   startCol: number;
@@ -99,11 +113,13 @@ export function SheetGrid({
   const draftRef = useRef('');
   const cellBarRef = useRef<HTMLDivElement>(null);
   const rowMenuAnchor = useRef<HTMLElement | null>(null);
+  // The cell being edited by its own ids, and what it held when the editor opened: others may move or change it.
+  const editTargetRef = useRef<{ rowId: string; colId: string; raw: CellRawValue | null; text: string } | null>(null);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [openColMenuId, setOpenColMenuId] = useState<string | null>(null);
-  const [rowMenuIdx, setRowMenuIdx] = useState<number | null>(null);
+  const [rowMenuId, setRowMenuId] = useState<string | null>(null);
   const [draggingSelection, setDraggingSelection] = useState(false);
   const [formulaPicking, setFormulaPicking] = useState(false);
   // Touch has no Shift key: while this is on, the next cell tapped extends the selection.
@@ -262,10 +278,16 @@ export function SheetGrid({
       cancellingRef.current = false;
       editingRef.current = true;
       editSourceRef.current = source;
+      editTargetRef.current = {
+        rowId: activeRowId,
+        colId: activeColId,
+        raw: snapshot.cells[cellKey(activeRowId, activeColId)] ?? null,
+        text: activeCellFormulaOrRaw,
+      };
       setDraft(seed !== undefined ? seed : activeCellFormulaOrRaw);
       setEditing(true);
     },
-    [canEdit, activeRowId, activeColId, activeCellFormulaOrRaw],
+    [canEdit, activeRowId, activeColId, activeCellFormulaOrRaw, snapshot.cells],
   );
 
   const commitEdit = useCallback(
@@ -273,8 +295,12 @@ export function SheetGrid({
       if (!editingRef.current || cancellingRef.current) return;
       editingRef.current = false;
       stopFormulaPick();
-      if (canEdit && activeRowId && activeColId) {
-        model.setCellInput(activeRowId, activeColId, draftRef.current);
+      // An edit that changed nothing just ends: writing it back could undo someone else's change.
+      const target = editTargetRef.current;
+      const typed = draftRef.current;
+      if (canEdit && target && typed !== target.text
+        && !model.setCellInputIfUnchanged(target.rowId, target.colId, typed, target.raw)) {
+        model.showNotice(`Someone else changed or removed that cell, so your text was not saved: “${typed}”`);
       }
       setEditing(false);
       if (moveDown) {
@@ -287,7 +313,7 @@ export function SheetGrid({
         focusPendingRef.current = false;
       }
     },
-    [stopFormulaPick, canEdit, activeRowId, activeColId, model, setSelection, visibleRowIndices.length, snapshot.cols.length, focusActiveCell],
+    [stopFormulaPick, canEdit, model, setSelection, visibleRowIndices.length, snapshot.cols.length, focusActiveCell],
   );
 
   const cancelEdit = useCallback(() => {
@@ -363,7 +389,7 @@ export function SheetGrid({
       setRangeMode(false);
       const { tsv, internal } = serializeSelectionForClipboard(snapshot, computed, effectiveSelection, visibleRowIndices);
       setInternalClipFallback({ tsv, internal });
-      e.clipboardData.setData('text/plain', tsv);
+      e.clipboardData.setData('text/plain', clipboardTextFor({ tsv, internal }));
       try {
         e.clipboardData.setData(DEFT_SHEET_CLIPBOARD_MIME, JSON.stringify(internal));
       } catch {
@@ -419,13 +445,15 @@ export function SheetGrid({
         const rawInternal = e.clipboardData.getData(DEFT_SHEET_CLIPBOARD_MIME);
         if (rawInternal) {
           internal = JSON.parse(rawInternal) as InternalClipboardPayload;
-        } else if (internalClipFallback && text === internalClipFallback.tsv) {
+        } else if (internalClipFallback && isOwnCopy(text, internalClipFallback)) {
           internal = internalClipFallback.internal;
         }
       } catch {
         internal = null;
       }
-      pasteText(text, internal);
+      // The mark of a blank formula copied elsewhere, without what it stood for: nothing to paste.
+      if (text === BLANK_COPY && !internal) return;
+      pasteText(text === BLANK_COPY ? '' : text, internal);
     },
     [editing, canEdit, internalClipFallback, normSel, pasteText],
   );
@@ -435,7 +463,7 @@ export function SheetGrid({
     if (!effectiveSelection) return null;
     const copied = serializeSelectionForClipboard(snapshot, computed, effectiveSelection, visibleRowIndices);
     try {
-      await navigator.clipboard.writeText(copied.tsv);
+      await navigator.clipboard.writeText(clipboardTextFor(copied));
     } catch {
       model.showNotice('Could not copy: the browser did not allow clipboard access.');
       return null;
@@ -453,22 +481,21 @@ export function SheetGrid({
     setRangeMode(false);
     if (!canEdit || !normSel) return;
     // The cells as they are now, by their own ids: the choice and the sheet may both move while the clipboard answers.
-    const held: Array<[string, CellRawValue | undefined]> = [];
+    const held: Array<[string, CellRawValue | null]> = [];
     for (let vr = normSel.minRow; vr <= normSel.maxRow; vr += 1) {
       const rowId = snapshot.rows[visibleRowIndices[vr] ?? -1];
       for (let c = normSel.minCol; c <= normSel.maxCol; c += 1) {
         const colId = snapshot.cols[c];
-        if (rowId && colId) held.push([cellKey(rowId, colId), snapshot.cells[cellKey(rowId, colId)]]);
+        if (rowId && colId) held.push([cellKey(rowId, colId), snapshot.cells[cellKey(rowId, colId)] ?? null]);
       }
     }
     // Nothing is removed unless it reached the clipboard first, and nothing that is no longer what was copied.
     if (!await writeSelection()) return;
     const now = latestRef.current;
-    if (held.some(([key, raw]) => now.snapshot.cells[key] !== raw)) {
+    const empty = Object.fromEntries(held.map(([key]) => [key, null]));
+    if (!now.applyCellBatchIfUnchanged(empty, Object.fromEntries(held))) {
       now.showNotice('Those cells changed while they were being copied, so nothing was removed.');
-      return;
     }
-    now.applyCellBatch(Object.fromEntries(held.map(([key]) => [key, null])));
   }, [canEdit, normSel, snapshot, visibleRowIndices, writeSelection]);
 
   const pasteFromToolbar = useCallback(async () => {
@@ -481,15 +508,13 @@ export function SheetGrid({
       model.showNotice('Could not read the clipboard: the browser did not allow access.');
       return;
     }
-    const own = internalClipFallback && text.replace(/\r\n/g, '\n') === internalClipFallback.tsv
-      ? internalClipFallback.internal
-      : null;
-    // A formula that shows nothing copies as no text; only the sheet's own copy still has it.
-    if (!text && !own?.matrix.some((row) => row.some((value) => value !== null))) {
+    const own = internalClipFallback && isOwnCopy(text, internalClipFallback) ? internalClipFallback.internal : null;
+    // No text is an emptied clipboard or a picture: never an old copy.
+    if (!text || (text === BLANK_COPY && !own)) {
       setFlash('The clipboard is empty.');
       return;
     }
-    pasteText(text, own);
+    pasteText(text === BLANK_COPY ? '' : text, own);
   }, [canEdit, internalClipFallback, model, pasteText]);
 
   const clearFromToolbar = () => {
@@ -513,24 +538,18 @@ export function SheetGrid({
   }, [canEdit, activeRowId, activeColId, activeChecked, model]);
 
   // A menu can move rows and columns, so what is being typed goes into its own cell first.
-  // An edit that changed nothing just ends: writing it back could change how the value is stored.
-  const finishEdit = () => {
-    if (editingRef.current && draftRef.current === activeCellFormulaOrRaw) {
-      editingRef.current = false;
-      stopFormulaPick();
-      setEditing(false);
-    } else commitEdit(false, false);
-  };
+  const finishEdit = () => commitEdit(false, false);
   const openColumnMenu = (colId: string) => {
     finishEdit();
-    setRowMenuIdx(null);
+    setRowMenuId(null);
     setOpenColMenuId((cur) => (cur === colId ? null : colId));
   };
   const openRowMenu = (rowIndex: number, button: HTMLElement) => {
     finishEdit();
     rowMenuAnchor.current = button;
     setOpenColMenuId(null);
-    setRowMenuIdx((cur) => (cur === rowIndex ? null : rowIndex));
+    const rowId = snapshot.rows[rowIndex] ?? null;
+    setRowMenuId((cur) => (cur === rowId ? null : rowId));
   };
 
   const editFromToolbar = () => {
@@ -590,6 +609,7 @@ export function SheetGrid({
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
+        setRangeMode(false);
         model.clearSelectionCells();
         return;
       }
@@ -726,11 +746,15 @@ export function SheetGrid({
   const openColIdx = openColMenuId ? (model.colIndexMap.get(openColMenuId) ?? -1) : -1;
   const openColMeta = openColMenuId ? snapshot.colMeta[openColMenuId] : undefined;
 
-  const rowMenuRowId = rowMenuIdx !== null ? snapshot.rows[rowMenuIdx] : undefined;
-  const rowMenuItems: AppMenuItem[] = rowMenuIdx === null || !rowMenuRowId ? [] : [
+  // The menu belongs to the row it was opened on, wherever that row has moved to since.
+  const rowMenuIdx = rowMenuId === null ? null : (model.rowIndexMap.get(rowMenuId) ?? null);
+  useEffect(() => {
+    if (rowMenuId !== null && rowMenuIdx === null) setRowMenuId(null);
+  }, [rowMenuId, rowMenuIdx]);
+  const rowMenuItems: AppMenuItem[] = rowMenuIdx === null || rowMenuId === null ? [] : [
     { label: 'Insert row above', onSelect: () => model.insertRow(rowMenuIdx) },
     { label: 'Insert row below', onSelect: () => model.insertRow(rowMenuIdx + 1) },
-    { label: `Delete row ${rowMenuIdx + 1}`, danger: true, onSelect: () => model.deleteRows([rowMenuRowId]) },
+    { label: `Delete row ${rowMenuIdx + 1}`, danger: true, onSelect: () => model.deleteRows([rowMenuId]) },
   ];
 
   const liveStatusText = `${selectionLabel}${activeValue && activeValue.t !== 'empty' ? `: ${activeValue.d}` : ': empty'}${model.sort ? `, sorted ${model.sort.direction}` : ''}${model.filters.length > 0 ? `, ${model.filters.length} filter${model.filters.length === 1 ? '' : 's'} active` : ''}`;
@@ -784,7 +808,7 @@ export function SheetGrid({
             setDraggingSelection(true);
           }
           setOpenColMenuId(null);
-          setRowMenuIdx(null);
+          setRowMenuId(null);
         }}
         onMouseEnter={() => {
           if (formulaPickRef.current && editing && draftRef.current.startsWith('=')) {
@@ -1244,7 +1268,7 @@ export function SheetGrid({
 
       <AppMenu
         open={rowMenuItems.length > 0 && canEdit}
-        onClose={() => setRowMenuIdx(null)}
+        onClose={() => setRowMenuId(null)}
         anchorRef={rowMenuAnchor}
         items={rowMenuItems}
         ariaLabel={rowMenuIdx === null ? 'Row actions' : `Row ${rowMenuIdx + 1} actions`}
