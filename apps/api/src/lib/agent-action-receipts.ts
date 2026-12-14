@@ -273,6 +273,8 @@ export type ActionReceipt = {
   can_undo: boolean;
   /** When the screen stops offering Undo. Null unless `can_undo`. */
   undo_until: string | null;
+  /** The agent the task went to, which may have started on it: "an agent" to a reader who cannot see it. Null when none did. */
+  handed_to_name: string | null;
 };
 
 type Viewer = { id: string; org_id: string; role?: string };
@@ -296,7 +298,8 @@ export async function agentActionReceipts(viewer: Viewer, actionIds: readonly st
 
   const { approvers, approved } = await approversOf(viewer.org_id, actions);
   const undoers = await undoersOf(viewer.org_id, actions);
-  const nameOf = await namesFor(viewer, [...approvers.values(), ...undoers.values()]);
+  const agents = await agentsHanded(viewer.org_id, actions);
+  const nameOf = await namesFor(viewer, [...approvers.values(), ...undoers.values(), ...agents.values()]);
   const now = Date.now();
   const undoable = new Set<string>();
   // Few: only what Defty did in the last five minutes is looked at.
@@ -308,6 +311,7 @@ export async function agentActionReceipts(viewer: Viewer, actionIds: readonly st
   }
   return new Map(actions.map((action): [string, ActionReceipt] => {
     const canUndo = undoable.has(action.id);
+    const agent = nameOf(agents.get(action.id));
     return [action.id, {
       approved_by_name: nameOf(approvers.get(action.id)),
       ran_without_approval: action.approval_status === 'approved' && action.executed_at !== null && !approved.has(action.id),
@@ -316,6 +320,7 @@ export async function agentActionReceipts(viewer: Viewer, actionIds: readonly st
       undone_by_name: nameOf(undoers.get(action.id)),
       can_undo: canUndo,
       undo_until: canUndo ? new Date(action.executed_at!.getTime() + UNDO_OFFER_MS).toISOString() : null,
+      handed_to_name: agent === HIDDEN_PERSON_NAME ? 'an agent' : agent,
     }];
   }));
 }
@@ -371,6 +376,29 @@ async function undoersOf(
       inArray(actionId, undone.map((action) => action.id)),
     ));
   return new Map(entries.map((entry) => [entry.action_id, entry.actor_id]));
+}
+
+/** The agent each action gave its task to, read from what the action recorded or from the task it made. */
+async function agentsHanded(orgId: string, actions: ReadonlyArray<{
+  id: string; action: string; params: unknown; result: unknown; after_state: unknown;
+  approval_status: string | null; executed_at: Date | null; error: string | null;
+}>): Promise<Map<string, string>> {
+  const done = actions.filter((action) => action.approval_status === 'approved' && action.executed_at !== null && !action.error);
+  const assignees = new Map(done.filter((action) => undoKindOf(action.action) === 'assign_task')
+    .flatMap((action) => { const id = idIn(record(action.after_state).assignee_id); return id ? [[action.id, id] as const] : []; }));
+  const made = new Map(done.filter((action) => undoKindOf(action.action) === 'create_task' && idIn(record(action.params).assignee_name))
+    .flatMap((action) => { const id = idIn(record(action.result).task_id); return id ? [[action.id, id] as const] : []; }));
+  if (made.size > 0) {
+    const rows = await db.select({ id: tasks.id, assignee_id: tasks.assignee_id }).from(tasks)
+      .where(and(inArray(tasks.id, [...new Set(made.values())]), eq(tasks.org_id, orgId)));
+    const assigneeOf = new Map(rows.map((row) => [row.id, row.assignee_id]));
+    for (const [id, taskId] of made) { const assignee = assigneeOf.get(taskId); if (assignee) assignees.set(id, assignee); }
+  }
+  if (assignees.size === 0) return new Map();
+  const agents = new Set((await db.select({ id: users.id }).from(users).where(and(
+    inArray(users.id, [...new Set(assignees.values())]), eq(users.is_agent, true), sql`${users.agent_employee_id} IS NOT NULL`,
+  ))).map((row) => row.id));
+  return new Map([...assignees].filter(([, assignee]) => agents.has(assignee)));
 }
 
 /** A person's name as this reader may read it. */
