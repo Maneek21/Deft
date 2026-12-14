@@ -808,7 +808,7 @@ export function AgentActionCard({
             {note && <p className="mt-0.5">{note}</p>}
             {isAppRunAction ? appRunInspectorButton : isCapture ? (
               <Link href="/inbox?lane=activity" className={LINE_LINK} style={{ color: 'var(--primary)' }}>
-                Open Inbox activity
+                Open Notifications
                 <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
               </Link>
             ) : null}
