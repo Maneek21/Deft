@@ -116,7 +116,7 @@ export function SheetCellActions({
       }}
     >
       {canEdit && (checked === null
-        ? <Action label="Edit cell" text="Edit" icon={<Pencil size={15} />} onClick={onEdit} disabled={!hasCell} />
+        ? <Action label="Edit cell" text="Edit" icon={<Pencil size={15} />} onClick={onEdit} disabled={editing || !hasCell} />
         : (
           <Action
             label={checked ? 'Untick cell' : 'Tick cell'}

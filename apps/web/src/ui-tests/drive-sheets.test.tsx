@@ -21,7 +21,7 @@ import { DriveFileTrashList } from '@/components/drive/drive-file-trash-list';
 import { DriveTrashList } from '@/components/drive/drive-trash-list';
 import { DriveUploadButton } from '@/components/drive/drive-upload';
 import { SheetEditor, SheetReadOnly } from '@/components/sheets/sheet-editor';
-import { applyCellBatchToYDoc } from '@/components/sheets/use-sheet-model';
+import { applyCellBatchToYDoc, applyCellBatchToYDocIfUnchanged } from '@/components/sheets/use-sheet-model';
 import { membersKey } from '@/components/documents/document-keys';
 import { AuthContext } from '@/lib/auth-context';
 import { driveMembersKey } from '@/lib/drive-actions';
@@ -788,4 +788,60 @@ test('the "Delete forever" question names the file, and a trashed name wraps on 
     const source = read(file);
     assert.match(source.slice(source.indexOf(start)), /className="deft-btn deft-btn-secondary">Cancel</, `${file}: a confirm's Cancel has an edge`);
   }
+});
+
+test('in "Select range" a press on a tick box ends the range there and leaves the value', async (t) => {
+  const { snapshot, ydoc } = sheet();
+  ydoc.destroy();
+  snapshot.colMeta[snapshot.cols[2]!] = { ...snapshot.colMeta[snapshot.cols[2]!]!, name: 'Done', type: 'checkbox', width: 120 };
+  const doc = snapshotToYDoc(snapshot);
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    const box = () => page.doc.querySelector<HTMLInputElement>('[data-cell="1:2"] input[type="checkbox"]')!;
+    assert.ok(!box().classList.contains('pointer-events-none'), 'the box is pressable as ever');
+    await page.press('Select range');
+    // The press goes through the box to its cell.
+    assert.ok(box().classList.contains('pointer-events-none'), 'the box lets the press through');
+    await page.pick('1:2');
+    assert.equal(page.selection(), 'A1:C2');
+    assert.equal(yDocToSnapshot(doc).cells[cellKey(snapshot.rows[1]!, snapshot.cols[2]!)], undefined, 'the value stays');
+  });
+  doc.destroy();
+});
+
+test('the "was not saved" line holds a long text without running off the screen', async (t) => {
+  const { snapshot, ydoc } = sheet();
+  await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+    await page.type('x'.repeat(600));
+    await theirs(ydoc).write(snapshot.rows[0]!, snapshot.cols[0]!, 'Theirs');
+    await page.press('Column menu');
+    const line = [...page.doc.querySelectorAll<HTMLElement>('[role="alert"] span')].find((el) => /was not saved/.test(el.textContent ?? ''))!;
+    for (const name of ['min-w-0', '[overflow-wrap:anywhere]', 'max-h-24', 'overflow-y-auto']) {
+      assert.ok(line.classList.contains(name), `${name} in ${line.className}`);
+    }
+  });
+  ydoc.destroy();
+});
+
+test('a sheet over the filled-cell limit still takes a change to a cell it has, and still sees a change made meanwhile', () => {
+  const snapshot = createEmptySnapshot(2001, 20);
+  const ydoc = snapshotToYDoc(snapshot);
+  // Two people adding at once can pass the limit; nothing but the named cells is read.
+  const cells = ydoc.getMap<string>(SHEET_YDOC_KEYS.cells);
+  ydoc.transact(() => { for (const row of snapshot.rows) for (const col of snapshot.cols) cells.set(cellKey(row, col), 'x'); });
+  const key = cellKey(snapshot.rows[0]!, snapshot.cols[0]!);
+  assert.deepEqual(applyCellBatchToYDocIfUnchanged(ydoc, { [key]: 'Mine' }, { [key]: 'x' }), { ok: true });
+  assert.equal(cells.get(key), 'Mine');
+  assert.deepEqual(applyCellBatchToYDocIfUnchanged(ydoc, { [key]: 'Late' }, { [key]: 'x' }), { ok: false, changed: true });
+  assert.equal(cells.get(key), 'Mine');
+  ydoc.destroy();
+});
+
+test('"Edit cell" is off while a cell is being edited', async (t) => {
+  const { ydoc } = sheet();
+  await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+    assert.equal(page.action('Edit cell')!.disabled, false);
+    await openUntouched(page.doc);
+    assert.equal(page.action('Edit cell')!.disabled, true);
+  });
+  ydoc.destroy();
 });

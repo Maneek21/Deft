@@ -814,7 +814,10 @@ export function SheetGrid({
           if (editing && !isAnchor) commitEdit(false, false);
           focusPendingRef.current = true;
           const bar = cellBarRef.current;
-          if (e.shiftKey || (rangeMode && bar !== null && window.getComputedStyle(bar).display !== 'none')) {
+          const barShown = bar !== null && window.getComputedStyle(bar).display !== 'none';
+          // A range choice left on when its bar went (a wider window) is over: tick boxes take presses again.
+          if (rangeMode && !barShown) setRangeMode(false);
+          if (e.shiftKey || (rangeMode && barShown)) {
             setSelection((prev) => ({ ...prev, focusRow: vRowIndex, focusCol: col.index }));
           } else {
             setSelection({ anchorRow: vRowIndex, anchorCol: col.index, focusRow: vRowIndex, focusCol: col.index });
@@ -916,7 +919,8 @@ export function SheetGrid({
             disabled={!canEdit}
             onChange={(e) => model.setCellRaw(rowId, colId, e.target.checked)}
             onMouseDown={(e) => e.stopPropagation()}
-            className="mx-auto h-4 w-4 accent-[var(--accent-fill)]"
+            // While a range is being chosen a press goes through the box to its cell, and ends the range there.
+            className={`mx-auto h-4 w-4 accent-[var(--accent-fill)]${rangeMode ? ' pointer-events-none' : ''}`}
           />
         ) : meta?.type === 'select' && val && val.t !== 'empty' ? (
           <span className="deft-chip min-w-0">
@@ -1073,7 +1077,8 @@ export function SheetGrid({
           className="flex items-center justify-between border-b px-3 py-1.5 text-[12px]"
           style={{ background: 'var(--surface-container-high)', borderColor: 'var(--outline-variant)', color: 'var(--danger)' }}
         >
-          <span>{model.notice}</span>
+          {/* It can quote what was typed, which may be one long link or many lines. */}
+          <span className="max-h-24 min-w-0 overflow-y-auto [overflow-wrap:anywhere]">{model.notice}</span>
           <button type="button" onClick={model.clearNotice} className="deft-btn deft-btn-ghost deft-btn-sm shrink-0">Dismiss</button>
         </div>
       )}

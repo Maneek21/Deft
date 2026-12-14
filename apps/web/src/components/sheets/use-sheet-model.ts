@@ -148,12 +148,18 @@ export function applyCellBatchToYDocIfUnchanged(
   expected: Record<string, CellRawValue | null>,
   origin: unknown = LOCAL_UNDO_ORIGIN,
 ): { ok: true } | { ok: false; changed: true } | { ok: false; changed: false; message: string } {
-  const live = yDocToSnapshot(ydoc);
-  const rows = new Set(live.rows);
-  const cols = new Set(live.cols);
+  // Only the named cells are read: reading the whole sheet refuses one that has grown past its limits.
+  const rows = new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray());
+  const cols = new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray());
+  const deletedRows = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedRows);
+  const deletedCols = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedCols);
+  const cells = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
   const moved = Object.entries(expected).some(([key, was]) => {
-    const [rowId, colId] = key.split(':');
-    return !rows.has(rowId!) || !cols.has(colId!) || (live.cells[key] ?? null) !== was;
+    const [rowId, colId] = key.split(':') as [string, string];
+    if (!rows.has(rowId) || deletedRows.get(rowId) === true) return true;
+    if (!cols.has(colId) || deletedCols.get(colId) === true) return true;
+    const now = cells.get(key);
+    return (now === undefined || now === '' ? null : now) !== was;
   });
   if (moved) return { ok: false, changed: true };
   const res = applyCellBatchToYDoc(ydoc, updates, origin);
