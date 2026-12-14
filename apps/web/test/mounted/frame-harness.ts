@@ -18,12 +18,13 @@ import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { useSetPageContext } from '@/components/app-header-context';
+import { AIProviderBanner } from '@/components/ai-provider-banner';
 import AppLayout from ${JSON.stringify(path.join(web, 'src/app/(app)/layout.tsx'))};
 setActiveSessionCacheScope('mounted-session');
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 function Page() {
   useSetPageContext(window.__deftTestContext ? createElement('span', null, window.__deftTestContext) : null, []);
-  return createElement('div', { id: 'page', style: { height: '100%' } }, 'The page');
+  return createElement('div', { id: 'page', style: { height: '100%' } }, 'The page', window.__deftTestData.aiNote ? createElement(AIProviderBanner) : null);
 }
 createRoot(document.getElementById('root')).render(createElement(SWRConfig, { value: { dedupingInterval: 0 } }, createElement(AppLayout, null, createElement(Page))));`;
 
@@ -46,7 +47,7 @@ export const bellItems = (count: number, title = 'A task was handed to you') => 
 }));
 /**
  * What the server answers, as a script for the page. It reads window.__deftTestData ({ spaces, people, unread?, items?,
- * unseen?, agents?, fail? }) on each request, and changes it as the real one would. `fail` holds, by address, an HTTP status, or
+ * unseen?, agents?, aiNote?, fail? }) on each request, and changes it as the real one would. `fail` holds, by address, an HTTP status, or
  * 'network-error' for a server that cannot be reached.
  */
 export const SERVER = `(() => { return (method, bare) => {

@@ -334,31 +334,30 @@ for (const width of [390, 360]) test(`${width} px: the bar stays, and the menu d
   assert.deepEqual(errors, []);
 });
 
-test('on a phone the open menu and its dimmed ground lie over the notices at the bottom, which are back when it closes', async (t) => {
-  const { page } = await open(t, { width: 390, height: 844, touch: true });
-  await page.evaluate(() => {
-    const notice = document.createElement('div');
-    notice.id = 'a-notice';
-    notice.style.cssText = 'height:96px;flex:none;pointer-events:auto;background:var(--surface-container-low)';
-    document.getElementById('deft-bottom-notices')!.append(notice);
-  });
-  // At its left end is the menu's foot, at its right end the dimmed page.
-  const onTop = () => page.evaluate(() => {
-    const notice = document.getElementById('a-notice')!;
-    const r = notice.getBoundingClientRect();
-    return [r.left + 30, r.right - 30].map((x) => document.elementFromPoint(x, r.top + r.height / 2) === notice);
-  });
-  assert.deepEqual(await onTop(), [true, true]);
-  await page.getByRole('button', { name: 'Open navigation' }).click();
+test('on a phone the open menu lies over the note at the bottom, so the person\'s own row can be touched, and the note is back when the menu closes', async (t) => {
+  const { page } = await open(t, { width: 390, height: 844, touch: true, data: { aiNote: true, user: { role: 'owner' } } });
+  const note = page.locator('#deft-bottom-notices [role="status"]').filter({ hasText: 'AI features are off' });
+  await note.waitFor();
+  // Whether the note is what a finger would reach at its left end (over the menu) and at its right end (over the dimmed page).
+  const reached = () => note.evaluate((el: Element) => { const r = el.getBoundingClientRect(); return [r.left + 20, r.right - 6].map((x) => el.contains(document.elementFromPoint(x, r.top + r.height / 2))); });
+  assert.deepEqual(await reached(), [true, true]);
+  await page.getByRole('button', { name: 'Open navigation' }).tap();
   const drawer = page.getByRole('dialog', { name: 'Navigation' });
   await drawer.waitFor();
   await page.waitForTimeout(350);
-  assert.deepEqual(await onTop(), [false, false]);
+  assert.deepEqual(await reached(), [false, false]);
   const more = drawer.getByRole('button', { name: 'More options' });
-  assert.ok(await more.evaluate((el: Element) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); }), "the person's row can be pressed");
-  await drawer.getByRole('button', { name: 'Close navigation' }).click();
+  assert.equal(apart(await box(more), await box(note)), false, "the note stands where the person's row is");
+  for (const part of [more, drawer.getByRole('link', { name: 'Settings', exact: true }), drawer.getByRole('button', { name: /^Priya Shah/ })]) {
+    assert.ok(await part.evaluate((el: Element) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); }), 'nothing covers it');
+  }
+  await more.tap();
+  await page.getByRole('menuitem', { name: 'Log out' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('menuitem', { name: 'Log out' }).waitFor({ state: 'detached' });
+  await drawer.getByRole('button', { name: 'Close navigation' }).tap();
   await page.waitForTimeout(350);
-  assert.deepEqual(await onTop(), [true, true]);
+  assert.deepEqual(await reached(), [true, true]);
 });
 
 test('a page that names itself gets one line at the top of the panel; other pages get none', async (t) => {
