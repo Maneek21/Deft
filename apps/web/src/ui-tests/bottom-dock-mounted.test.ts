@@ -35,7 +35,7 @@ const noop = () => {};
 const none = new Map();
 function Page() {
   const [threadMessage, setThreadMessage] = useState(null);
-  const [show, setShow] = useState({ call: false, expanded: false, muted: false, alerts: 0, ring: false, hint: false, error: false });
+  const [show, setShow] = useState({ call: false, expanded: false, muted: false, alerts: 0, ring: false, hint: false });
   window.__show = (next) => setShow((now) => ({ ...now, ...next }));
   window.__toast = useToast();
   const chat = useMemo(() => ({
@@ -60,7 +60,6 @@ function Page() {
         <BottomNotices>
           {show.hint && <IosInstallHint />}
           {show.ring && <HuddleRingToast rings={[{ id: 'r1', huddle_id: 'h2', space_id: 's1', space_name: 'launch', created_by_name: 'Rahul Mehta', participants: [{}] }]} busy={false} onJoin={noop} onDismiss={noop} />}
-          {show.error && <div id="shortcut-error" role="alert" className="pointer-events-auto flex-shrink-0 rounded-xl p-3 text-[12px]" style={{ border: '1px solid' }}>The document could not be made.</div>}
           <Toasts />
           <NotificationToasts stack={{ cards, more: 0 }} onOpen={noop} onDismiss={noop} onMore={noop} />
         </BottomNotices>
@@ -93,7 +92,7 @@ before(async () => {
     },
   });
   js = result.outputFiles[0].text;
-  css = await appStyles(['src/components', 'src/app/(app)/chat', 'src/ui-tests/bottom-dock-mounted.test.ts']);
+  css = await appStyles(['src/components', 'src/app/(app)/chat', 'src/lib/bottom-dock.ts', 'src/ui-tests/bottom-dock-mounted.test.ts']);
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(() => browser?.close());
@@ -101,9 +100,11 @@ after(() => browser?.close());
 type Shape = { width: number; height: number };
 const SHAPES: Shape[] = [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 390, height: 480 }];
 
-async function open(shape: Shape, { thread = false, home = false } = {}) {
+async function open(shape: Shape, { thread = false, home = false, long = false, touch = false, motion = false } = {}) {
   const phone = shape.width < 768;
-  const context = await browser.newContext({ viewport: shape, ...(phone ? { userAgent: IPHONE } : {}), reducedMotion: 'reduce' });
+  const context = await browser.newContext({
+    viewport: shape, ...(phone ? { userAgent: IPHONE } : {}), ...(touch ? { isMobile: true, hasTouch: true } : {}), reducedMotion: motion ? 'no-preference' : 'reduce',
+  });
   // tsx wraps named functions in this helper, also the ones sent to the page.
   await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
@@ -113,10 +114,24 @@ async function open(shape: Shape, { thread = false, home = false } = {}) {
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=t1' : ''}`);
   if (home) await page.evaluate(() => { (window as any).__home = true; });
+  // Thirty messages, and as many replies; somebody has reacted to the last of each.
+  if (long) await page.evaluate(() => {
+    const many = (kind: string) => Array.from({ length: 30 }, (_, i) => ({
+      id: `${kind}-${i + 1}`, space_id: 's1', content: i === 29 ? `The last ${kind}` : `Line ${i + 1} of the ${kind}`, user_id: i % 2 ? 'u-rahul' : 'u-mei', user_name: i % 2 ? 'Rahul Mehta' : 'Mei Tan',
+      user_avatar: null, is_deleted: false, edited_at: null, created_at: new Date(Date.UTC(2026, 9, 22, 11, i * 2)).toISOString(),
+      reactions: i === 29 ? [{ emoji: '👍', count: 1, users: ['u-mei'] }] : [], reply_count: 0, latest_reply_at: null, file_ids: [],
+    }));
+    const root = { ...many('message')[0]!, id: 't1', content: 'Destination message from Priya', reply_count: 30 };
+    (window as any).__deftApiOverride = (method: string, path: string) => {
+      if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: [root, ...many('message')] } };
+      if (method === 'GET' && path === '/api/messages/t1/thread') return { body: { parent: root, replies: many('reply') } };
+      return undefined;
+    };
+  });
   await page.addScriptTag({ content: js });
   if (!home) {
     await page.getByText('Destination message from Priya').first().waitFor({ state: 'attached' });
-    if (thread) await page.getByText('for the detail.').first().waitFor();
+    if (thread) await page.getByText(long ? 'The last reply' : 'for the detail.').first().waitFor();
     await page.locator('.deft-editor').last().waitFor();
   }
   return { page, errors, close: () => context.close() };
@@ -139,7 +154,7 @@ const look = (page: any) => page.evaluate(() => {
   const rect = (element: Element) => { const { left, right, top, bottom } = element.getBoundingClientRect(); return { left, right, top, bottom }; };
   const visible = (element: Element) => { const r = element.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const column = rect(document.getElementById('deft-bottom-notices')!);
-  const leaves = [...document.querySelectorAll('#deft-bottom-notices [data-notification-toast], #deft-bottom-notices [data-toast], #deft-bottom-notices [role="status"], #shortcut-error')]
+  const leaves = [...document.querySelectorAll('#deft-bottom-notices [data-notification-toast], #deft-bottom-notices [data-toast], #deft-bottom-notices [role="status"]')]
     .filter(visible).map((element) => {
       const r = rect(element);
       // Only what the scrolling column shows.
@@ -180,7 +195,10 @@ for (const shape of SHAPES) {
       const f = await open(shape, { thread });
       try {
         await draft(f.page);
-        await f.page.evaluate(() => { (window as any).__show({ call: true, hint: true, error: true, alerts: 2 }); });
+        await f.page.evaluate(() => {
+          (window as any).__show({ call: true, hint: true, alerts: 2 });
+          (window as any).__toast({ message: 'The document could not be made.', tone: 'error' });
+        });
         await f.page.getByText('A task was assigned to you').waitFor({ state: 'attached' });
         await frames(f.page);
         const seen = await look(f.page);
@@ -199,13 +217,20 @@ for (const shape of SHAPES) {
     const f = await open(shape);
     try {
       await draft(f.page);
-      const places = () => f.page.evaluate(() => [...document.querySelectorAll('.message-content, .deft-editor')].map((element) => element.getBoundingClientRect().top));
+      // Where each stands in its list, and how far the list is scrolled.
+      const places = () => f.page.evaluate(() => [...document.querySelectorAll('.message-content, .deft-editor')]
+        .map((element) => Math.round(element.getBoundingClientRect().top + (element.closest('.overflow-y-auto:has(> .deft-call-room)')?.scrollTop ?? 0))));
+      const scrolled = () => f.page.evaluate(() => [...document.querySelectorAll('.deft-call-room')].map((room) => Math.round(room.parentElement!.scrollTop)));
       const start = await places();
       assert.ok(start.length >= 2);
+      let reading = await scrolled();
       for (const step of [{ alerts: 1 }, { alerts: 2 }, { ring: true }, { call: true }, { ring: false }, { alerts: 0 }, { call: false }]) {
         await f.page.evaluate((next: object) => (window as any).__show(next), step);
         await frames(f.page);
         assert.deepEqual(await places(), start, JSON.stringify(step));
+        // Only the call may move it: a conversation that stood at its end goes up off the strip.
+        if (!('call' in step)) assert.deepEqual(await scrolled(), reading, JSON.stringify(step));
+        reading = await scrolled();
         if ('ring' in step) await f.page.waitForTimeout(250);
         nothingCovered(await look(f.page), JSON.stringify(step));
       }
@@ -281,6 +306,156 @@ test('390×844: the list of names opened from the message box is kept clear too'
     nothingCovered(await look(f.page), 'after choosing');
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
+});
+
+test('1440×900: every choice of the schedule menu can be pressed during a call', async () => {
+  const f = await open({ width: 1440, height: 900 });
+  try {
+    await draft(f.page);
+    await f.page.evaluate(() => (window as any).__show({ call: true, alerts: 2 }));
+    await f.page.getByTitle('Schedule send').click();
+    for (const name of ['In 30 minutes', 'In 1 hour', 'In 3 hours', 'Tomorrow 9:00 AM', 'View scheduled messages']) await f.page.getByRole('button', { name, exact: true }).click({ trial: true });
+    const menu = await f.page.getByText('Schedule for', { exact: true }).evaluate((element: Element) => {
+      const r = element.parentElement!.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    });
+    const seen = await look(f.page);
+    for (const over of [...seen.leaves, ...seen.call]) assert.equal(cross(over, menu), false, `"${over.name}" over the schedule menu`);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+for (const shape of SHAPES.slice(0, 2)) {
+  for (const thread of [false, true]) {
+    test(`${shape.width}×${shape.height}, ${thread ? 'a thread' : 'a channel'}: during a call the last message and its buttons can be pressed`, async () => {
+      const f = await open(shape, { thread, long: true });
+      try {
+        const said = f.page.getByText(thread ? 'The last reply' : 'The last message').last();
+        const atEnd = () => f.page.waitForFunction((words: string) => {
+          const found = [...document.querySelectorAll('.deft-call-room')].map((room) => room.parentElement!).find((list) => list.textContent!.includes(words));
+          return found && found.scrollHeight - found.scrollTop - found.clientHeight <= 2;
+        }, thread ? 'The last reply' : 'The last message');
+        await atEnd();
+        await f.page.evaluate(() => (window as any).__show({ call: true }));
+        await f.page.locator('[data-huddle-view^="compact-"]:visible').waitFor();
+        await frames(f.page);
+        await atEnd();
+        // Where they stand, without scrolling to them.
+        const free = (element: Element) => { const r = element.getBoundingClientRect(); return element.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)); };
+        assert.equal(await said.evaluate(free), true, 'the message');
+        assert.equal(await f.page.getByRole('button').filter({ hasText: '👍' }).last().evaluate(free), true, 'its reaction');
+        if (shape.width >= 768 && !thread) {
+          await said.hover();
+          assert.equal(await f.page.getByTitle('Reply', { exact: true }).last().evaluate(free), true, 'Reply');
+        }
+        await f.page.evaluate(() => (window as any).__show({ call: false }));
+        await frames(f.page);
+        assert.equal(await f.page.locator('.deft-call-room').last().evaluate((room: Element) => room.getBoundingClientRect().height), 0, 'no room is left after the call');
+        assert.deepEqual(f.errors, []);
+      } finally { await f.close(); }
+    });
+  }
+}
+
+test('390×844: "is typing" in a channel is kept clear too', async () => {
+  const f = await open({ width: 390, height: 844 });
+  try {
+    await draft(f.page);
+    await f.page.evaluate(() => {
+      (window as any).__show({ call: true, alerts: 1 });
+      (window as any).__deftDeliver('typing:start', { space_id: 's1', user_id: 'u-rahul', user_name: 'Rahul Mehta' });
+    });
+    const line = f.page.getByText('is typing...');
+    await line.waitFor();
+    await frames(f.page);
+    const typing = await line.evaluate((element: Element) => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; });
+    const seen = await look(f.page);
+    for (const over of [...seen.leaves, ...seen.call]) assert.equal(cross(over, typing), false, `"${over.name}" over "is typing"`);
+    nothingCovered(seen, 'while somebody types');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test('390×480: an invitation that arrives in a full column is seen, unless somebody is on another notice: then once they leave it', async () => {
+  const f = await open({ width: 390, height: 480 });
+  try {
+    await draft(f.page);
+    await f.page.evaluate(() => {
+      (window as any).__show({ alerts: 2 });
+      for (const which of ['first', 'second', 'third', 'fourth', 'fifth', 'sixth']) (window as any).__toast({ message: `The ${which} thing failed`, tone: 'error' });
+    });
+    await f.page.getByText('The sixth thing failed').waitFor();
+    await frames(f.page);
+    const ring = () => f.page.evaluate(() => {
+      const column = document.getElementById('deft-bottom-notices')!;
+      const view = column.getBoundingClientRect();
+      const card = column.querySelector('[aria-label="Huddle invitations"]')!.getBoundingClientRect();
+      return { full: column.scrollHeight > column.clientHeight, seen: card.top >= view.top - 1 && card.bottom <= view.bottom + 1 };
+    });
+    await f.page.evaluate(() => (window as any).__show({ ring: true }));
+    await frames(f.page);
+    assert.deepEqual(await ring(), { full: true, seen: true });
+
+    await f.page.evaluate(() => (window as any).__show({ ring: false }));
+    const card = f.page.locator('[data-notification-toast]').first();
+    const close = card.getByRole('button', { name: 'Dismiss notification' });
+    await close.focus();
+    await frames(f.page);
+    const place = () => card.evaluate((element: Element) => Math.round(element.getBoundingClientRect().top));
+    const before = await place();
+    await f.page.evaluate(() => (window as any).__show({ ring: true }));
+    await frames(f.page);
+    assert.ok(Math.abs(await place() - before) <= 1, 'the one in use stays where it is');
+    await close.evaluate((element: HTMLElement) => element.blur());
+    await frames(f.page);
+    await f.page.waitForTimeout(50);
+    assert.equal((await ring()).seen, true, 'shown afterwards');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+for (const shape of [{ width: 1024, height: 768 }, { width: 390, height: 844 }]) {
+  test(`${shape.width}×${shape.height} by touch: the strip's buttons and every close button are 44px`, async () => {
+    const f = await open(shape, { touch: true });
+    try {
+      await f.page.evaluate(() => {
+        (window as any).__show({ call: true, alerts: 1, hint: true });
+        (window as any).__toast({ message: 'The document could not be made.', tone: 'error' });
+      });
+      await f.page.getByText('The document could not be made.').waitFor();
+      await frames(f.page);
+      const seen = await f.page.evaluate(() => {
+        const visible = (element: Element) => element.getBoundingClientRect().width > 0;
+        const strip = [...document.querySelectorAll('[data-huddle-view^="compact-"]')].find(visible)!;
+        return {
+          fits: strip.getBoundingClientRect().left >= 0 && strip.getBoundingClientRect().right <= innerWidth && strip.firstElementChild!.scrollWidth <= strip.firstElementChild!.clientWidth,
+          buttons: [...strip.querySelectorAll('button'), ...document.querySelectorAll('#deft-bottom-notices button[aria-label^="Dismiss"]')].filter(visible).map((button) => {
+            const r = button.getBoundingClientRect();
+            return { name: button.getAttribute('aria-label')!, width: r.width, height: r.height };
+          }),
+        };
+      });
+      assert.equal(seen.fits, true, 'the strip fits');
+      assert.ok(seen.buttons.length >= 6, JSON.stringify(seen.buttons));
+      for (const button of seen.buttons) assert.ok(button.width >= 44 && button.height >= 44, JSON.stringify(button));
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
+test('with reduced motion the call and an invitation neither slide nor pulse', async () => {
+  for (const motion of [true, false]) {
+    for (const shape of SHAPES.slice(0, 2)) {
+      const f = await open(shape, { home: true, motion });
+      try {
+        await f.page.evaluate(() => (window as any).__show({ call: true, expanded: true, ring: true }));
+        await f.page.getByText('started a huddle in').waitFor();
+        const names: string[] = await f.page.evaluate(() => [...new Set([...document.querySelectorAll('[data-huddle-view], [data-huddle-view] *, [aria-label="Huddle invitations"] *')]
+          .filter((element) => element.getBoundingClientRect().width > 0).map((element) => getComputedStyle(element).animationName).filter((name) => name !== 'none'))].sort());
+        assert.deepEqual(names, motion ? ['huddleSlideUp', 'ping', 'ringSlideIn'] : [], `${shape.width}px, motion ${motion}`);
+      } finally { await f.close(); }
+    }
+  }
 });
 
 test('the keyboard of a phone that does not resize the page: alerts stand above it', async () => {
