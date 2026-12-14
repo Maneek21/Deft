@@ -558,7 +558,7 @@ export default function DeveloperPage() {
           value={newToken ?? (data.mcp_token_masked ?? '(no token yet)')}
           mono
           trailing={(
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
                 onClick={regenerateToken}
@@ -630,7 +630,7 @@ export default function DeveloperPage() {
           value={newChannelToken ?? (data.channel_token_masked ?? '(no channel token yet)')}
           mono
           trailing={(
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
                 onClick={regenerateChannelToken}
@@ -703,11 +703,11 @@ export default function DeveloperPage() {
       )}
 
       <section className="mt-6">
-        <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-medium text-[var(--on-surface-variant)]">
             Certification
           </div>
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
               onClick={() => certificationAction('start')}
@@ -959,7 +959,7 @@ function Field({
         {value}
       </div>
       {trailing
-        ? <div className="sm:col-span-3">{trailing}</div>
+        ? <div className="w-full sm:col-span-3 sm:w-auto">{trailing}</div>
         : onCopy ? (
           <div className="sm:col-span-1">
             <button

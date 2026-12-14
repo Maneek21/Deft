@@ -115,7 +115,7 @@ const broken = (page: any) => page.evaluate(() => [...document.querySelectorAll(
   return [];
 }));
 
-for (const width of [320, 390]) {
+for (const width of [320, 360, 390]) {
   test(`${width} px, Tool connections: quick-connect buttons wrap, and a server’s actions have a row of their own`, async (t) => {
     const { page, errors } = await open(t, 'connections', CONNECTIONS, width);
     const name = page.locator('button[aria-expanded]');
@@ -133,10 +133,12 @@ for (const width of [320, 390]) {
     assert.deepEqual(errors, []);
   });
 
-  test(`${width} px, Developer: “Save access” keeps its size with the sentence under it, and a code block keeps room for Copy`, async (t) => {
+  test(`${width} px, Developer: “Save access” keeps its size with the sentence under it, every button is whole and a code block keeps room for Copy`, async (t) => {
     const { page, errors } = await open(t, 'developer', DEVELOPER, width);
     const save = page.getByRole('button', { name: 'Save access' });
     await save.waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Regenerate' }).count(), 2);
+    assert.deepEqual(await broken(page), []);
     const button = await box(save);
     assert.ok(button.height >= 44 && button.height <= 48, `one line, 44 px: ${button.height}`);
     assert.ok(await save.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1), 'not squeezed');
