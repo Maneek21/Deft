@@ -175,11 +175,11 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
 
   return (
     <div ref={ref}
-      className="fixed rounded-xl z-[9999] flex flex-col"
+      role="dialog"
+      aria-label="Emoji"
+      className="deft-menu-surface fixed z-[110] flex flex-col"
       style={{
-        background: 'var(--card-bg)',
-        border: '1px solid var(--border)',
-        boxShadow: 'var(--shadow-lg)',
+        borderRadius: 'var(--radius-lg)',
         width: `min(${PICKER_WIDTH}px, calc(100vw - 1rem))`,
         maxHeight: `${PICKER_HEIGHT}px`,
         top: pos ? `${pos.top}px` : '-9999px',
@@ -188,34 +188,30 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
       }}
     >
       {/* Search input */}
-      <div className="px-2 pt-2 flex-shrink-0">
+      <div className="flex-shrink-0 px-2 pt-2">
         <input ref={searchRef}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search emoji..."
-          className="w-full px-2.5 py-1.5 rounded-lg text-[12px] outline-none"
-          style={{
-            background: 'var(--surface-container-highest, var(--bg-surface))',
-            border: '1px solid var(--border)',
-            color: 'var(--on-surface)',
-          }}
+          placeholder="Search emoji…"
+          aria-label="Search emoji"
+          className="deft-input"
         />
       </div>
 
       {/* Category tabs (hidden during search) */}
       {!searchResults && (
-        <div className="flex items-center gap-0.5 px-1.5 pt-1.5 pb-1 flex-shrink-0 overflow-x-auto"
-          style={{ borderBottom: '1px solid var(--border)' }}>
+        <div className="no-scrollbar flex flex-shrink-0 items-center gap-0.5 overflow-x-auto px-2 py-1.5"
+          style={{ borderBottom: '1px solid var(--ghost-border)' }}>
           {CATEGORY_NAMES.map((cat) => {
             if (cat === 'Frequent' && !showFrequentTab) return null;
             return (
               <button key={cat}
+                type="button"
                 onClick={(e) => { e.stopPropagation(); setActiveCategory(cat); }}
-                className="px-1.5 py-1 rounded-md text-[14px] transition-colors flex-shrink-0"
-                style={{
-                  background: activeCategory === cat ? 'var(--accent-subtle)' : 'transparent',
-                  opacity: activeCategory === cat ? 1 : 0.5,
-                }}
+                className="deft-icon-button flex-shrink-0 text-[16px]"
+                style={activeCategory === cat ? { background: 'var(--bg-active)', borderRadius: 'var(--radius-sm)' } : undefined}
+                aria-pressed={activeCategory === cat}
+                aria-label={cat}
                 title={cat}
               >
                 {EMOJI_DATA[cat]?.icon}
@@ -226,18 +222,16 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
       )}
 
       {/* Emoji grid */}
-      <div className="overflow-y-auto p-2 flex-1">
+      <div className="flex-1 overflow-y-auto p-2">
         {searchResults && searchResults.length === 0 && (
-          <div className="text-center py-4 text-[11px]" style={{ color: 'var(--muted)' }}>No emoji found</div>
+          <div className="py-4 text-center text-[13px]" style={{ color: 'var(--outline)' }}>No emoji found</div>
         )}
-        <div className="grid grid-cols-8 gap-0.5">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(32px,1fr))] gap-0.5 max-[720px]:grid-cols-[repeat(auto-fill,minmax(44px,1fr))] pointer-coarse:grid-cols-[repeat(auto-fill,minmax(44px,1fr))]">
           {displayEmoji.map((emoji, i) => (
             <button key={`${emoji}-${i}`}
+              type="button"
               onClick={(e) => { e.stopPropagation(); handleSelect(emoji); }}
-              className="w-8 h-8 flex items-center justify-center rounded-md text-[18px] hover:scale-110 transition-transform"
-              style={{ background: 'transparent' }}
-              onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--hover-tint)'; }}
-              onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+              className="deft-control flex h-8 items-center justify-center rounded-[var(--radius-sm)] text-[18px] transition-colors hover:bg-[var(--bg-hover)]"
             >
               {emoji}
             </button>

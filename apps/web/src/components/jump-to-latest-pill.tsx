@@ -6,7 +6,9 @@
 // sticky `right-4`), so it never covers a card's "Review in document"; from
 // `md` up it is centred (sticky `left-1/2`, then shifted back by half its
 // width). It is a `deft-btn deft-btn-sm`: 30 px on desktop as designed, and
-// the 44 px floor on coarse pointers and phones (final review I5).
+// the 44 px floor on coarse pointers and phones (final review I5). It is a
+// raised card, not a solid button: the message box's Send is the one solid
+// button of the screen.
 
 export const JUMP_TO_LATEST_CLASS = [
   'deft-btn deft-btn-sm',
@@ -18,7 +20,7 @@ export const JUMP_TO_LATEST_CLASS = [
 export function JumpToLatestPill({ onClick }: { onClick: () => void }) {
   return (
     <button type="button" onClick={onClick} className={JUMP_TO_LATEST_CLASS}
-      style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)', boxShadow: 'var(--glass-shadow)' }}>
+      style={{ background: 'var(--surface-container)', color: 'var(--primary)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}>
       ↓ Jump to latest
     </button>
   );

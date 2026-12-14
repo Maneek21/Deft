@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
-import { statusLabel } from '@/lib/task-status-labels';
 import { priorityVisual } from '@/lib/task-visuals';
+import { RecordKey } from './record-key';
+import { StatusMark } from './status-mark';
 
 type TaskResult = {
   id: string;
@@ -13,10 +14,6 @@ type TaskResult = {
   priority: string;
   project_prefix: string;
 };
-
-function formatStatus(status: string): string {
-  return statusLabel(status);
-}
 
 type Props = {
   query: string;
@@ -70,7 +67,7 @@ export function TaskAutocomplete({ query, onSelect, onClose, anchorRef, onResult
   if (results.length === 0) return null;
 
   // Position above the anchor
-  let style: React.CSSProperties = { position: 'fixed', zIndex: 9999 };
+  let style: React.CSSProperties = { position: 'fixed', zIndex: 110 };
   if (anchorRef?.current) {
     const rect = anchorRef.current.getBoundingClientRect();
     style.bottom = window.innerHeight - rect.top + 4;
@@ -78,25 +75,17 @@ export function TaskAutocomplete({ query, onSelect, onClose, anchorRef, onResult
   }
 
   return (
-    <div ref={ref} style={{ ...style, background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-      className="w-[360px] max-h-[300px] overflow-y-auto rounded-xl py-1">
+    <div ref={ref} style={style} className="deft-menu-surface max-h-[300px] w-[360px] max-w-[calc(100vw-1rem)] overflow-y-auto p-1">
       {results.map((task, i) => (
         <button key={task.id} onClick={() => onSelect(task)}
-          className="w-full text-left px-3 py-2 flex items-center gap-2"
-          style={{
-            background: i === selectedIndex ? 'var(--hover-tint)' : 'transparent',
-            color: 'var(--foreground)',
-          }}>
-          <span className="text-[12px] font-mono font-medium" style={{ color: 'var(--accent)' }}>
-            {task.project_prefix}-{task.number}
-          </span>
-          <span className="text-[13px] flex-1 truncate" style={{ fontFamily: 'var(--font-body)' }}>
+          type="button"
+          className={`deft-menu-item flex w-full items-center gap-2 px-2 py-1 text-left !text-[var(--on-surface)]${i === selectedIndex ? ' !bg-[var(--bg-hover)]' : ''}`}>
+          <RecordKey value={`${task.project_prefix}-${task.number}`} />
+          <span className="min-w-0 flex-1 truncate text-[13px]">
             {task.title}
           </span>
-          <span className="text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>
-            {formatStatus(task.status)}
-          </span>
-          <span className="text-[11px] font-semibold" style={{ color: priorityVisual(task.priority).fg }}>{priorityVisual(task.priority).label}</span>
+          <StatusMark status={task.status} label className="text-[12px]" />
+          <span className="flex-shrink-0 text-[12px] font-semibold" style={{ color: priorityVisual(task.priority).fg }}>{priorityVisual(task.priority).label}</span>
         </button>
       ))}
     </div>

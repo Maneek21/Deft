@@ -1,9 +1,9 @@
 'use client';
 
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Play, Pause, FileText, Check, AlertTriangle, Loader2, ChevronDown, ChevronUp } from 'lucide-react';
+import { ArrowRight, Play, Pause, FileText, Check, AlertTriangle, Loader2, ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '@/lib/api';
-import { formatRelative } from '@/lib/time';
+import { ChatLoadError } from './chat-load-error';
 
 type ClipSummary = {
   tldr: string;
@@ -46,6 +46,8 @@ type ClipCardProps = {
 export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUserName, clipHasTranscript }: ClipCardProps) {
   const [clip, setClip] = useState<ClipData | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [playFailed, setPlayFailed] = useState(false);
   const [showTranscript, setShowTranscript] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -69,10 +71,11 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
     setLoading(true);
     try {
       const res = await api.get(`/api/clips/${clipId}`);
-      if (res.ok) {
-        setClip(await res.json());
-      }
-    } catch {} finally {
+      if (res.ok) setClip(await res.json());
+      setLoadFailed(!res.ok);
+    } catch {
+      setLoadFailed(true);
+    } finally {
       setLoading(false);
     }
   }, [clipId, clip]);
@@ -91,6 +94,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
   };
 
   const togglePlay = useCallback(async () => {
+    setPlayFailed(false);
     if (!audioRef.current) {
       // The /api/clips/:id/audio route is auth-gated under app.use('/api/*', authMiddleware).
       // The HTML <audio> element doesn't send Authorization headers, so a direct
@@ -101,6 +105,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
         const res = await api.get(`/api/clips/${clipId}/audio`);
         if (!res.ok) {
           console.error('[clip-card] audio fetch failed', res.status);
+          setPlayFailed(true);
           return;
         }
         const blob = await res.blob();
@@ -130,6 +135,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
         };
       } catch (err) {
         console.error('[clip-card] failed to load audio', err);
+        setPlayFailed(true);
         return;
       }
     }
@@ -143,6 +149,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
         setPlaying(true);
       } catch (err) {
         console.error('[clip-card] play failed', err);
+        setPlayFailed(true);
       }
     }
   }, [clipId, playing]);
@@ -182,25 +189,25 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
   // ─── Processing state ───
   if (status === 'processing' || status === 'transcribing' || status === 'summarizing' || status === 'uploading') {
     return (
-      <div className="rounded-xl overflow-hidden" style={{ background: 'var(--surface-container)', maxWidth: '420px' }}>
+      <div className="deft-soft-card max-w-[420px] overflow-hidden">
         <div className="flex items-center gap-3 px-4 py-3">
-          <div className="w-9 h-9 rounded-full flex items-center justify-center"
-            style={{ background: 'rgba(var(--primary-rgb, 124,107,79), 0.12)' }}>
-            <Loader2 size={16} className="animate-spin" style={{ color: 'var(--primary)' }} />
+          <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full"
+            style={{ background: 'var(--surface-container-high)' }}>
+            <Loader2 size={16} aria-hidden="true" className="animate-spin" style={{ color: 'var(--on-surface-variant)' }} />
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>
               Audio clip
             </p>
-            <p className="text-[11px]" style={{ color: 'var(--outline)' }}>
-              {status === 'transcribing' ? 'Transcribing...' :
-               status === 'summarizing' ? 'Generating summary...' :
-               'Processing...'}
+            <p className="text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
+              {status === 'transcribing' ? 'Transcribing…' :
+               status === 'summarizing' ? 'Generating summary…' :
+               'Processing…'}
             </p>
           </div>
         </div>
         <div className="h-1" style={{ background: 'var(--surface-container-high)' }}>
-          <div className="h-full rounded-r-full animate-pulse"
+          <div className="h-full rounded-r-full animate-pulse motion-reduce:animate-none"
             style={{ background: 'var(--primary-container)', width: status === 'summarizing' ? '75%' : '40%' }} />
         </div>
       </div>
@@ -210,12 +217,11 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
   // ─── Failed state ───
   if (status === 'failed') {
     return (
-      <div className="rounded-xl overflow-hidden px-4 py-3 flex items-center gap-3"
-        style={{ background: 'var(--surface-container)', maxWidth: '420px' }}>
-        <AlertTriangle size={16} style={{ color: 'var(--status-amber)' }} />
+      <div className="deft-soft-card flex max-w-[420px] items-center gap-3 px-4 py-3">
+        <AlertTriangle size={16} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--status-amber)' }} />
         <div>
           <p className="text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>Clip processing failed</p>
-          <p className="text-[11px]" style={{ color: 'var(--outline)' }}>Please record and send the clip again.</p>
+          <p className="text-[12px] leading-4" style={{ color: 'var(--outline)' }}>Please record and send the clip again.</p>
         </div>
       </div>
     );
@@ -223,20 +229,19 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
 
   // ─── Ready state — full clip card ───
   return (
-    <div className="rounded-xl overflow-hidden" style={{ background: 'var(--surface-container)', maxWidth: '420px' }}>
+    <div className="deft-soft-card max-w-[420px] overflow-hidden">
       {/* Header */}
-      <div className="flex items-center gap-2 px-4 pt-3 pb-1">
-        <div className="w-2 h-2 rounded-full" style={{ background: 'var(--status-green)' }} />
-        <span className="text-[11px] font-medium uppercase tracking-wide" style={{ color: 'var(--outline)' }}>
+      <div className="deft-label flex min-w-0 items-center gap-1 px-4 pt-3 pb-1">
+        <span className="flex-shrink-0">
           Audio clip
         </span>
         {clipUserName && (
-          <span className="text-[11px]" style={{ color: 'var(--outline)' }}>
+          <span className="min-w-0 truncate">
             · {clipUserName}
           </span>
         )}
         {durationS > 0 && (
-          <span className="text-[11px] font-mono" style={{ color: 'var(--outline)' }}>
+          <span className="deft-num flex-shrink-0">
             · {formatTime(durationS)}
           </span>
         )}
@@ -245,7 +250,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
       {/* Summary */}
       {summary?.tldr && (
         <div className="px-4 py-2">
-          <p className="text-[13px] leading-relaxed" style={{ color: 'var(--on-surface)' }}>
+          <p className="text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }}>
             {summary.tldr}
           </p>
         </div>
@@ -255,23 +260,23 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
       {summary && (summary.decisions.length > 0 || summary.actions.length > 0 || summary.blockers.length > 0) && (
         <div className="px-4 pb-2 space-y-1.5">
           {summary.decisions.map((d, i) => (
-            <div key={`d-${i}`} className="flex items-start gap-2 text-[12px]"
+            <div key={`d-${i}`} className="flex items-start gap-2 text-[13px] leading-[18px]"
               style={{ color: 'var(--on-surface-variant)' }}>
-              <Check size={13} className="flex-shrink-0 mt-0.5" style={{ color: 'var(--status-green)' }} />
+              <Check size={14} strokeWidth={1.5} className="flex-shrink-0 mt-0.5" style={{ color: 'var(--status-green)' }} />
               <span>{d}</span>
             </div>
           ))}
           {summary.actions.map((a, i) => (
-            <div key={`a-${i}`} className="flex items-start gap-2 text-[12px]"
+            <div key={`a-${i}`} className="flex items-start gap-2 text-[13px] leading-[18px]"
               style={{ color: 'var(--on-surface-variant)' }}>
-              <span className="flex-shrink-0 mt-0.5" style={{ color: 'var(--accent)' }}>→</span>
+              <ArrowRight size={14} strokeWidth={1.5} aria-hidden="true" className="mt-0.5 flex-shrink-0" style={{ color: 'var(--on-surface-variant)' }} />
               <span>{a}</span>
             </div>
           ))}
           {summary.blockers.map((b, i) => (
-            <div key={`b-${i}`} className="flex items-start gap-2 text-[12px]"
+            <div key={`b-${i}`} className="flex items-start gap-2 text-[13px] leading-[18px]"
               style={{ color: 'var(--on-surface-variant)' }}>
-              <AlertTriangle size={12} className="flex-shrink-0 mt-0.5" style={{ color: 'var(--status-amber)' }} />
+              <AlertTriangle size={14} strokeWidth={1.5} className="flex-shrink-0 mt-0.5" style={{ color: 'var(--status-amber)' }} />
               <span>{b}</span>
             </div>
           ))}
@@ -281,12 +286,11 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
       {/* Player */}
       <div className="px-4 py-2">
         <div className="flex items-center gap-2.5">
-          <button onClick={togglePlay} aria-label={playing ? 'Pause voice message' : 'Play voice message'}
-            className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0"
-            style={{ background: 'var(--accent-fill)' }}>
+          <button type="button" onClick={togglePlay} aria-label={playing ? 'Pause voice message' : 'Play voice message'}
+            className="deft-btn deft-btn-secondary min-w-8 flex-shrink-0 !px-0">
             {playing
-              ? <Pause size={14} fill="white" stroke="white" />
-              : <Play size={14} fill="white" stroke="white" style={{ marginLeft: '1px' }} />
+              ? <Pause size={14} strokeWidth={1.5} fill="currentColor" />
+              : <Play size={14} strokeWidth={1.5} fill="currentColor" style={{ marginLeft: '1px' }} />
             }
           </button>
 
@@ -299,28 +303,28 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
           </div>
 
           {/* Time */}
-          <span className="text-[11px] font-mono tabular-nums flex-shrink-0" style={{ color: 'var(--outline)' }}>
+          <span className="deft-num flex-shrink-0 text-[12px]" style={{ color: 'var(--outline)' }}>
             {playing ? formatTime(currentTime) : formatTime(durationS)}
           </span>
         </div>
       </div>
 
+      {playFailed && <p role="alert" className="px-4 pb-2 text-[13px]" style={{ color: 'var(--danger)' }}>Couldn&apos;t play the voice message. Try again.</p>}
+
       {/* Action buttons */}
       <div className="flex items-center gap-1 px-3 pb-2.5">
         <button
+          type="button"
           onClick={() => {
             if (!clip) fetchClip();
             setShowTranscript(!showTranscript);
           }}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors"
-          style={{
-            color: showTranscript ? 'var(--primary)' : 'var(--outline)',
-            background: showTranscript ? 'var(--bg-active)' : 'transparent',
-          }}
+          aria-expanded={showTranscript}
+          className="deft-btn deft-btn-sm deft-btn-ghost"
         >
-          <FileText size={12} />
+          <FileText size={14} strokeWidth={1.5} />
           Transcript
-          {showTranscript ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
+          {showTranscript ? <ChevronUp size={14} strokeWidth={1.5} /> : <ChevronDown size={14} strokeWidth={1.5} />}
         </button>
       </div>
 
@@ -330,16 +334,18 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
           style={{ borderColor: 'var(--ghost-border)' }}>
           {loading ? (
             <div className="flex items-center gap-2 py-2">
-              <Loader2 size={12} className="animate-spin" style={{ color: 'var(--outline)' }} />
-              <span className="text-[12px]" style={{ color: 'var(--outline)' }}>Loading transcript...</span>
+              <Loader2 size={14} aria-hidden="true" className="animate-spin" style={{ color: 'var(--outline)' }} />
+              <span className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading transcript…</span>
             </div>
           ) : clip?.segments && clip.segments.length > 0 ? (
             <div className="space-y-2">
               {(clip.segments as { start: number; end: number; text: string }[]).map((seg, i) => (
                 <div key={i} className="flex gap-2">
                   <button
-                    className="text-[10px] font-mono flex-shrink-0 mt-0.5 tabular-nums"
-                    style={{ color: 'var(--primary)', minWidth: '32px' }}
+                    type="button"
+                    aria-label={`Play from ${formatTime(seg.start)}`}
+                    className="deft-control deft-num min-w-9 flex-shrink-0 self-start rounded-[var(--radius-sm)] text-left text-[12px] leading-[18px] hover:underline"
+                    style={{ color: 'var(--primary)' }}
                     onClick={() => {
                       if (audioRef.current) {
                         audioRef.current.currentTime = seg.start;
@@ -349,19 +355,21 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
                   >
                     {formatTime(seg.start)}
                   </button>
-                  <span className="text-[12px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
+                  <span className="text-[13px] leading-[18px]" style={{ color: 'var(--on-surface-variant)' }}>
                     {seg.text}
                   </span>
                 </div>
               ))}
             </div>
           ) : clip?.transcript ? (
-            <p className="text-[12px] leading-relaxed whitespace-pre-wrap"
+            <p className="text-[13px] leading-[18px] whitespace-pre-wrap"
               style={{ color: 'var(--on-surface-variant)' }}>
               {clip.transcript}
             </p>
+          ) : loadFailed ? (
+            <ChatLoadError message="Could not load the transcript." onRetry={() => { void fetchClip(); }} />
           ) : (
-            <p className="text-[12px]" style={{ color: 'var(--outline)' }}>
+            <p className="text-[13px]" style={{ color: 'var(--outline)' }}>
               No transcript available.
             </p>
           )}

@@ -35,11 +35,11 @@ test('final review I5: the pill is a deft button, so the 44 px coarse-pointer fl
   assert.ok(!list.some((name) => /^py-/.test(name)), 'the height comes from the deft classes, not padding');
 });
 
-test('DOCS-UI polish (U14): the fill and the text colour are tokens (--accent-fill under --on-primary-container), never a hex colour', () => {
+test('the pill is a raised card with highlight text, not a second solid button beside Send; every colour is a name', () => {
   const html = renderToStaticMarkup(createElement(JumpToLatestPill, { onClick: () => {} }));
   const style = /style="([^"]*)"/.exec(html)?.[1] ?? '';
-  assert.match(style, /background:var\(--accent-fill\)/);
-  assert.match(style, /(^|;)color:var\(--on-primary-container\)/);
+  assert.match(style, /background:var\(--surface-container\)/);
+  assert.match(style, /(^|;)color:var\(--primary\)/);
   assert.doesNotMatch(style, /#[0-9a-fA-F]{3,8}\b/, 'no hex colour');
 });
 

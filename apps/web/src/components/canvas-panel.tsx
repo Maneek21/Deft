@@ -89,8 +89,8 @@ export function CanvasPanel({ spaceId, onClose }: Props) {
             className="text-[0.875rem] font-semibold bg-transparent outline-none"
             style={{ color: 'var(--on-surface)' }} />
         </div>
-        <button onClick={onClose} className="p-2 md:p-1 rounded-md min-w-[36px] min-h-[36px] flex items-center justify-center" style={{ color: 'var(--outline)' }}>
-          <X size={14} strokeWidth={1.5} />
+        <button type="button" onClick={onClose} className="deft-icon-button" aria-label="Close canvas">
+          <X size={16} strokeWidth={1.5} />
         </button>
       </div>
       <div className="flex-1 overflow-y-auto px-4 py-3">
@@ -98,7 +98,7 @@ export function CanvasPanel({ spaceId, onClose }: Props) {
       </div>
       <div className="px-4 py-2 flex items-center justify-between flex-shrink-0"
         style={{ borderTop: '1px solid var(--ghost-border)' }}>
-        <span className="text-[0.6875rem]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+        <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
           {saving ? 'Saving...' : lastEdited ? `Last edited ${lastEdited}` : ''}
         </span>
       </div>

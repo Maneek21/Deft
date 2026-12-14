@@ -331,19 +331,19 @@ function EntryCard({
               {entry.title}
             </span>
             {entry.type === 'procedure' && entry.metadata?.status === 'done' && (
-              <span className="text-[9px] px-1.5 py-0.5 rounded-full font-medium"
+              <span className="text-[11px] px-1.5 py-0.5 rounded-full font-medium"
                 style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}>Done</span>
             )}
             {entry.type === 'decision' && entry.metadata?.status === 'revisited' && (
-              <span className="text-[9px] px-1.5 py-0.5 rounded-full font-medium"
+              <span className="text-[11px] px-1.5 py-0.5 rounded-full font-medium"
                 style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>Revisited</span>
             )}
           </div>
           <div className="flex items-center gap-2 mt-0.5">
-            <span className="text-[10px]" style={{ color: cfg.color }}>{cfg.label}</span>
-            <span className="text-[10px]" style={{ color: 'var(--muted)' }}>{timeAgo(entry.created_at)}</span>
+            <span className="text-[11px]" style={{ color: cfg.color }}>{cfg.label}</span>
+            <span className="text-[11px]" style={{ color: 'var(--muted)' }}>{timeAgo(entry.created_at)}</span>
             {entry.author_name && (
-              <span className="text-[10px]" style={{ color: 'var(--muted)' }}>· {entry.author_name}</span>
+              <span className="text-[11px]" style={{ color: 'var(--muted)' }}>· {entry.author_name}</span>
             )}
           </div>
         </div>
@@ -368,22 +368,22 @@ function EntryCard({
           )}
           {sourceHref && (
             <a href={sourceHref}
-              className="inline-flex max-w-full items-center gap-1 text-[10px] mb-2 rounded px-1.5 py-0.5 hover:underline"
+              className="inline-flex max-w-full items-center gap-1 text-[11px] mb-2 rounded px-1.5 py-0.5 hover:underline"
               style={{ color: 'var(--primary)', background: 'var(--bg-active)' }}>
               <ExternalLink size={9} className="flex-shrink-0" />
               <span className="truncate">Source message</span>
             </a>
           )}
           <div className="flex items-center gap-2 mt-1">
-            <button onClick={onEdit} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1"
+            <button onClick={onEdit} className="text-[11px] px-1.5 py-0.5 rounded flex items-center gap-1"
               style={{ color: 'var(--muted)' }}>
               <Pencil size={9} /> Edit
             </button>
-            <button onClick={onDelete} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1"
+            <button onClick={onDelete} className="text-[11px] px-1.5 py-0.5 rounded flex items-center gap-1"
               style={{ color: 'var(--status-red, #f87171)' }}>
               <Trash2 size={9} /> Delete
             </button>
-            <a href={`/knowledge?slug=${entry.slug}`} className="text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1"
+            <a href={`/knowledge?slug=${entry.slug}`} className="text-[11px] px-1.5 py-0.5 rounded flex items-center gap-1"
               style={{ color: 'var(--accent)' }}>
               <ExternalLink size={9} /> View in Wiki
             </a>
@@ -436,11 +436,11 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
         style={{ color: 'var(--foreground)', lineHeight: '1.5' }} />
       {(entry.type === 'decision' || entry.type === 'procedure') && (
         <div className="flex items-center gap-2 mb-2">
-          <span className="text-[10px]" style={{ color: 'var(--muted)' }}>Status:</span>
+          <span className="text-[11px]" style={{ color: 'var(--muted)' }}>Status:</span>
           {entry.type === 'decision' ? (
             ['proposed', 'accepted', 'revisited'].map(s => (
               <button key={s} onClick={() => setStatus(s)}
-                className="text-[10px] px-1.5 py-0.5 rounded capitalize"
+                className="text-[11px] px-1.5 py-0.5 rounded capitalize"
                 style={{ color: status === s ? 'var(--accent)' : 'var(--muted)', background: status === s ? 'var(--accent-subtle)' : 'transparent' }}>
                 {s}
               </button>
@@ -448,7 +448,7 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
           ) : (
             ['open', 'done'].map(s => (
               <button key={s} onClick={() => setStatus(s)}
-                className="text-[10px] px-1.5 py-0.5 rounded capitalize"
+                className="text-[11px] px-1.5 py-0.5 rounded capitalize"
                 style={{ color: status === s ? 'var(--accent)' : 'var(--muted)', background: status === s ? 'var(--accent-subtle)' : 'transparent' }}>
                 {s}
               </button>
