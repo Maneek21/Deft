@@ -23,6 +23,20 @@ export function receiptsByMessage(list: readonly (Parameters<typeof actionFromAp
   return map;
 }
 
+/**
+ * The actions under a message: what waits, then what is finished. A finished
+ * one wins over a waiting copy of itself, which is only an older read.
+ */
+export function roomActions(waiting: readonly AgentAction[] = [], receipts: readonly AgentAction[], kept: readonly AgentAction[]): AgentAction[] {
+  const said = new Map(kept.map((action) => [action.id, action.decision_note]));
+  const done = new Set(receipts.map((action) => action.id));
+  const finished = [
+    ...receipts.map((action) => said.get(action.id) ? { ...action, decision_note: said.get(action.id) } : action),
+    ...kept.filter((action) => !done.has(action.id)),
+  ];
+  return [...waiting.filter((action) => !finished.some((other) => other.id === action.id)), ...finished];
+}
+
 export function useRoomReceipts(spaceId: string | null | undefined) {
   const key = roomReceiptsKey(spaceId);
   const { data } = useSWR(key, async (url: string) => {
@@ -32,8 +46,6 @@ export function useRoomReceipts(spaceId: string | null | undefined) {
   }, { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, shouldRetryOnError: false });
   useRoomPendingApprovalsRefresh(key);
 
-  /** The finished actions of a message that `live` does not list. */
-  const receiptsFor = useCallback((messageId: string, live: readonly { id: string }[] = []) =>
-    (data?.[messageId] ?? []).filter((action) => !live.some((other) => other.id === action.id)), [data]);
+  const receiptsFor = useCallback((messageId: string): readonly AgentAction[] => data?.[messageId] ?? [], [data]);
   return { receiptsKey: key, receiptsFor };
 }

@@ -71,7 +71,7 @@ import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent-message-blocks';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
-import { useRoomReceipts } from '@/hooks/use-room-receipts';
+import { roomActions, roomReceiptsKey, useRoomReceipts } from '@/hooks/use-room-receipts';
 import { actionFromApproval } from '@/lib/approval-action';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
@@ -678,7 +678,7 @@ export function SpaceChat({
 
   // P4-4 — pending agent_actions keyed by message_id for this space, re-read
   // when the viewer's approval Inbox events arrive (hooks/use-room-pending-approvals-refresh.ts).
-  const { retain: retainFailure, retainedFor: retainedFailures } = useRetainedApprovalFailures();
+  const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   const pendingBySpaceKey = spaceId
     ? `/api/agent/actions/pending-by-space?space_id=${spaceId}`
     : null;
@@ -701,9 +701,11 @@ export function SpaceChat({
   useRoomPendingApprovalsRefresh(pendingBySpaceKey);
   // What waits under a message, then the receipts of what is finished.
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
-  const actionsUnder = (msgId: string): AgentAction[] => {
-    const live = [...(pendingByMessage?.[msgId] ?? []), ...receiptsFor(msgId, pendingByMessage?.[msgId])];
-    return [...live, ...retainedFailures(msgId, live)];
+  const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
+  const refreshApprovals = () => {
+    if (receiptsKey) swrMutate(receiptsKey);
+    if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
+    if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
   };
   const pendingActionsLoaded = pendingByMessage !== undefined
     && !pendingActionsLoading
@@ -1294,6 +1296,7 @@ export function SpaceChat({
       const ticket = reads.begin();
       const releaseCatchUp = trackReplacingRead(reads);
       void swrMutate(`/api/agent/actions/pending-by-space?space_id=${spaceId}`).catch(() => undefined);
+      void swrMutate(roomReceiptsKey(spaceId)).catch(() => undefined);
       try {
         // Page back until the read reaches the oldest shown message (bounded by
         // CATCH_UP_MAX_PAGES), so a long outage leaves no hole and older shown
@@ -2193,24 +2196,8 @@ export function SpaceChat({
                                 key={action.id}
                                 action={action}
                                 variant="compact"
-                                onApprove={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'approved' }));
-                                  retainFailure(msg.id, action, body);
-                                  if (receiptsKey) swrMutate(receiptsKey);
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
-                                  return body;
-                                }}
-                                onReject={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/reject`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'rejected' }));
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
-                                  return body;
-                                }}
+                                onApprove={() => decide(msg.id, action, 'approve', refreshApprovals)}
+                                onReject={() => decide(msg.id, action, 'reject', refreshApprovals)}
                               />
                             ))}
                             <MessageReactions
@@ -2358,24 +2345,8 @@ export function SpaceChat({
                                 key={action.id}
                                 action={action}
                                 variant="compact"
-                                onApprove={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'approved' }));
-                                  retainFailure(msg.id, action, body);
-                                  if (receiptsKey) swrMutate(receiptsKey);
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
-                                  return body;
-                                }}
-                                onReject={async () => {
-                                  const res = await api.post(`/api/agent/actions/${action.id}/reject`, {});
-                                  if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
-                                  const body = await res.json().catch(() => ({ status: 'rejected' }));
-                                  if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-                                  if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
-                                  return body;
-                                }}
+                                onApprove={() => decide(msg.id, action, 'approve', refreshApprovals)}
+                                onReject={() => decide(msg.id, action, 'reject', refreshApprovals)}
                               />
                             ))}
                             <MessageReactions

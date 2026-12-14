@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { approvalContent, compactBlocks, type ReviewBlock } from '../lib/approval-content';
+import { approvalContent, namedIn, compactBlocks, type ReviewBlock } from '../lib/approval-content';
 import { approvalRequest } from '../lib/agent-action-presentation';
 import type { AgentAction } from '../components/agent-action-card';
 import { blocksText, contentText } from './approval-content-text';
@@ -271,4 +271,17 @@ test('what the server writes for itself is not read out, except to a connected t
   const sent = contentText('mcp__x__send', params);
   assert.match(sent, /hidden-key[\s\S]*hidden-node[\s\S]*hidden-message/);
   assert.doesNotMatch(sent, /hidden-client/);
+});
+
+test('the box that asks once more names both ends of a link between tasks, and what a connected tool takes away', () => {
+  const named = (action: string, params: Record<string, unknown>) => namedIn(approvalContent({ id: 'a', action, params }).blocks);
+  const both = { source_task_identifier: 'BCN-3', target_task_identifier: 'BCN-9' };
+  assert.match(named('remove_dependency', { ...both, type: 'blocks' }), /BCN-3.*BCN-9/);
+  assert.match(named('mcp__store__delete_file', { folder: 'Contracts', file: 'lease.pdf', permanent: true }), /Contracts.*lease\.pdf.*true/);
+  assert.equal(named('create_task', { title: 'Book the crane', priority: 'p1' }), 'Book the crane');
+  assert.match(named('mcp__store__delete', Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`field_${i}`, i + 100]))), /and 3 more$/);
+  for (const [type, words] of [['blocks', 'make BCN-9 wait for BCN-3'], ['blocked_by', 'make BCN-3 wait for BCN-9'], ['relates_to', 'link BCN-3 with BCN-9'], ['duplicates', 'mark BCN-3 as a duplicate of BCN-9']] as const) {
+    assert.equal(approvalRequest({ action: 'add_dependency', params: { ...both, type }, proposer: 'defty' }).headline, `Defty wants to ${words}`);
+  }
+  assert.equal(approvalRequest({ action: 'remove_dependency', params: both, proposer: 'defty' }).headline, 'Defty wants to unlink BCN-3 and BCN-9');
 });

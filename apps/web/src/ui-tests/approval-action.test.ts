@@ -84,10 +84,10 @@ test('someone nobody can name is an agent, never Defty', () => {
   // Without the server's word nothing is guessed from where the action came from.
   for (const source of ['native', 'mention', 'app_run', undefined]) {
     const action = { action: 'module_record_create', params: { module_name: 'Contacts' }, source };
-    assert.equal(getAgentActionProposerName(action), 'An agent', source);
+    assert.equal(getAgentActionProposerName(action), 'An agent', String(source));
     const { headline, sourceLabel } = getAgentActionPresentation(action);
-    assert.match(headline, /^An /, source);
-    assert.doesNotMatch(`${headline} ${sourceLabel}`, /Defty/, source);
+    assert.match(headline, /^An /, String(source));
+    assert.doesNotMatch(`${headline} ${sourceLabel}`, /Defty/, String(source));
   }
 });
 

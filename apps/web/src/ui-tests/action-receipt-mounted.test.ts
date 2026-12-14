@@ -24,7 +24,9 @@ import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthContext } from './src/lib/auth-context';
 import { ChatContext } from './src/lib/chat-context';
+import { setActiveSessionCacheScope } from './src/lib/session-cache';
 import { AgentActionCard } from './src/components/agent-action-card';
+setActiveSessionCacheScope('org:u1:s:0');
 function Places({ action }) {
   const [chat, setChat] = useState(true);
   window.__chat = setChat;
@@ -68,8 +70,8 @@ const posted = (undoForMs = 4 * 60_000) => ({
 });
 
 type Reply = { status: number; body: unknown };
-async function open(t: any, { width = 1440, undoForMs, answer = () => ({ status: 200, body: { undone: true } }) }: {
-  width?: number; undoForMs?: number; answer?: () => Reply | Promise<Reply>;
+async function open(t: any, { width = 1440, undoForMs, answer = () => ({ status: 200, body: { undone: true } }), now = () => ({ status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } }) }: {
+  width?: number; undoForMs?: number; answer?: () => Reply | Promise<Reply>; /** The action, read again. */ now?: () => Reply;
 } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width === 390 });
   t.after(() => context.close());
@@ -84,6 +86,10 @@ async function open(t: any, { width = 1440, undoForMs, answer = () => ({ status:
     if (url.pathname.endsWith('/undo')) {
       undos.push(`${route.request().method()} ${url.pathname}`);
       const { status, body } = await answer();
+      return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    }
+    if (url.pathname === '/api/agent/actions/a1') {
+      const { status, body } = now();
       return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     }
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Not found","code":"NOT_FOUND"}' });
@@ -116,6 +122,7 @@ for (const width of [1440, 390]) {
       assert.equal(await undo(place).count(), 0);
       assert.equal(await at(place).getByRole('link', { name: 'Open post' }).count(), 0, 'the post is gone');
     }
+    assert.match(await page.evaluate(() => (document.activeElement as HTMLElement).innerText), /Undone by Nadia/, 'Undo went, and its line has the focus');
     assert.deepEqual(undos, ['POST /api/agent/actions/a1/undo']);
     // Leaving the place and coming back does not offer it again.
     await page.evaluate(() => (window as any).__chat(false));
@@ -128,8 +135,8 @@ for (const width of [1440, 390]) {
   });
 }
 
-test('a refusal shows the reason the server gave, and the receipt stays as it was', async (t) => {
-  const { at, errors, undos, undo } = await open(t, { answer: () => ({ status: 409, body: { error: 'Someone has replied to this post.', code: 'UNDO_REFUSED' } }) });
+test('a refusal shows the reason the server gave, and the receipt stays as it was; Undo stays while nothing says it is over', async (t) => {
+  const { at, errors, undos, undo } = await open(t, { answer: () => ({ status: 409, body: { error: 'Someone has replied to this post.', code: 'UNDO_REFUSED' } }), now: () => ({ status: 503, body: {} }) });
   await undo('Chat').click();
   await at('Chat').getByRole('alert').getByText('Someone has replied to this post.').waitFor();
   for (const place of ['Chat', 'Bell']) {
@@ -138,6 +145,19 @@ test('a refusal shows the reason the server gave, and the receipt stays as it wa
   }
   assert.equal(undos.length, 1);
   assert.equal(await undo('Chat').isEnabled(), true);
+  assert.deepEqual(errors, []);
+});
+
+test('somebody undid it first: both places say who, and Undo goes', async (t) => {
+  const row = posted();
+  const { at, errors, undo } = await open(t, { answer: () => ({ status: 409, body: { error: 'Already undone', code: 'UNDO_REFUSED' } }),
+    now: () => ({ status: 200, body: { ...row, receipt: { ...row.receipt, can_undo: false, undo_until: null, undone_at: new Date().toISOString(), undone_by_name: 'Ines' } } }) });
+  await undo('Chat').click();
+  for (const place of ['Chat', 'Bell']) {
+    await at(place).getByText(/Undone by Ines, /).waitFor();
+    assert.equal(await undo(place).count(), 0);
+  }
+  await at('Chat').getByText('Already undone.').waitFor();
   assert.deepEqual(errors, []);
 });
 

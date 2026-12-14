@@ -186,7 +186,7 @@ function rowOf(item: unknown, named: (key: string, value: unknown) => string): R
  */
 export function approvalContent(action: AgentAction, labels?: TaskReviewLabels | null): ApprovalContent {
   const target = action.target;
-  const unnamed = target !== undefined && target !== null && !filled(target.name);
+  const unnamed = target !== undefined && target !== null && (!filled(target.name) || (target.kind === 'thread' && !filled(target.starts_with)));
   // What this person may not see is never drawn, whatever the server sent with it.
   if (action.content_redacted) return { blocks: [], unnamed, withheld: true, part: null };
   const params: Params = isRecord(action.params) ? action.params : {};
@@ -307,6 +307,16 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   }
   return { blocks: changes ? [...lead, ...facts, ...texts, ...lists] : [...lead, ...texts, ...facts, ...lists], unnamed, withheld, part };
 }
+
+/** What a box that asks once more names: the thing being made, or every end of it ("Task BCN-3, Other task BCN-9"). */
+export function namedIn(blocks: ReviewBlock[]): string {
+  const short = (value: string) => { const line = value.replace(/\s+/g, ' ').trim(); return line.length > 120 ? `${line.slice(0, 119).trimEnd()}…` : line; };
+  const lead = blocks.find((block) => block.kind === 'text' && block.lead);
+  if (lead?.kind === 'text') return short(lead.text);
+  const fields = blocks.flatMap((block) => block.kind === 'field' ? [`${block.label} ${short(block.value)}`] : block.kind === 'text' && block.label ? [`${block.label} ${short(block.text)}`] : []);
+  return fields.length > NAMED_FIELDS ? `${fields.slice(0, NAMED_FIELDS).join(', ')} and ${fields.length - NAMED_FIELDS} more` : fields.join(', ');
+}
+const NAMED_FIELDS = 6;
 
 const sees = (shown: number, all: number, what: string) => `You see ${shown.toLocaleString('en-US')} of ${all.toLocaleString('en-US')} ${what}.`;
 
