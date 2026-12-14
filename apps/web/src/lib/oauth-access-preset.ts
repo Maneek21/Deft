@@ -21,6 +21,7 @@ export function accessSummary(selected: readonly string[], actor: string): strin
       ? `This connector acts as ${actor} and can read your accessible workspace context plus perform the approved write actions shown below.`
       : `This connector acts as ${actor} and can perform the approved actions shown below.`;
   }
+  if (!reads && selected.length > 0) return 'Choose a read permission or an action to continue.';
   return reads
     ? `This read-only connector acts as ${actor} and can only see Deft data your account can access.`
     : `This connector would act as ${actor}. Nothing is chosen yet.`;

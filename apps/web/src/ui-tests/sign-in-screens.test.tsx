@@ -198,6 +198,7 @@ test('the access summary names only what is ticked', () => {
   assert.match(of('invoke:apps'), /can perform the approved actions shown below/);
   assert.match(of('read:tasks', 'offline_access'), /^This read-only connector/);
   for (const nothing of [[], ['offline_access']]) assert.doesNotMatch(of(...nothing), /can (?:read|see|perform)/);
+  assert.equal(of('offline_access'), 'Choose a read permission or an action to continue.');
 });
 
 test('the access page: the count has its own line, the heading fits both kinds of line, and the card starts at the top', () => {

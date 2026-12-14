@@ -390,7 +390,7 @@
 :root[data-accent]:has([data-default-highlight]) {
   --hl-fill: #6F60DC;
   --hl-fill-hover: #6456C6;
-  --hl-soft: #26223D;
+  --hl-soft: #1F1B36;
   --hl-text: #C3BBFA;
   --hl-ring: #C3BBFA;
 }
