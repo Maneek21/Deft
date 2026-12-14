@@ -1,12 +1,14 @@
 {
-  "asked_at": "2026-12-14T23:07:22.799Z",
+  "asked_at": "2026-12-14T23:07:49.843Z",
   "jobs": [
     {
-      "name": "t9-apps",
+      "name": "t9-skills",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "ac2d3910564fa224041d888a0bf5c53548ca03c2",
+      "after": "e85c4fd935c54c40c667ef15bc35a22e43db16f3",
       "pages": [
-        "apps"
+        "skills",
+        "skills-marketplace",
+        "skills-org"
       ],
       "modes": [
         "light"
