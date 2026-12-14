@@ -10,7 +10,7 @@
 import { useId, useSyncExternalStore } from 'react';
 import { X } from 'lucide-react';
 import { AppBottomSheet } from '@/components/overlay-primitives';
-import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
+import { SegmentedTabs } from '@/components/segmented-tabs';
 import { DocumentHistoryPanel } from './document-history-panel';
 import { CommentsPanel } from './comments-panel';
 import { MentionsPanel } from './mentions-panel';
@@ -64,7 +64,7 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
           <X size={16} aria-hidden="true" />
         </button>
       </div>
-      <div role="tabpanel" id={panelId} aria-labelledby={segmentedTabId(panelId, shown)} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <div role="tabpanel" id={panelId} aria-label={TAB_LABEL[shown]} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {shown === 'changes' ? (
           <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} liveContent={liveContent} isSpreadsheet={isSpreadsheet} />
         ) : shown === 'comments' ? (

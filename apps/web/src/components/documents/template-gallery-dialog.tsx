@@ -66,8 +66,8 @@ function Thumbnail({ headings, actionItems = false, contents = false, compact = 
   return (
     <span
       aria-hidden="true"
-      className={`flex h-[52px] w-[72px] shrink-0 flex-col gap-[3px] overflow-hidden rounded-lg border p-1.5 ${compact ? '' : 'sm:h-[84px] sm:w-full sm:gap-[5px] sm:px-2.5 sm:py-2'}`}
-      style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
+      className={`flex h-[52px] w-[72px] shrink-0 flex-col gap-[3px] overflow-hidden rounded-md border p-1.5 ${compact ? '' : 'sm:h-[84px] sm:w-full sm:gap-[5px] sm:px-2.5 sm:py-2'}`}
+      style={{ background: 'var(--surface-container-low)', borderColor: 'var(--ghost-border)' }}
     >
       {contents && <Bar width={30} tint="var(--primary)" />}
       {bars.map((heading, index) => <Bar key={`${index}-${heading}`} width={barWidth(heading, index)} strong={index === 0} />)}
@@ -98,8 +98,8 @@ function Card({ title, description, thumbnail, creating, disabled, onPick, wide 
       aria-disabled={creating || undefined}
       disabled={disabled}
       onClick={() => { if (!creating) onPick(); }}
-      className={`flex h-16 w-full min-w-0 items-center gap-3 rounded-xl border p-1.5 pr-3 text-left disabled:cursor-not-allowed disabled:opacity-50 ${wide ? '' : 'sm:h-auto sm:flex-col sm:items-stretch sm:gap-0 sm:p-2.5'}`}
-      style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface-container-low)', color: 'var(--on-surface)' }}
+      className={`flex h-16 w-full min-w-0 items-center gap-3 rounded-lg border p-1.5 pr-3 text-left transition-colors enabled:hover:!border-[var(--input-border)] disabled:cursor-not-allowed disabled:opacity-50 ${wide ? '' : 'sm:h-auto sm:flex-col sm:items-stretch sm:gap-0 sm:p-2.5'}`}
+      style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface-container)', color: 'var(--on-surface)' }}
     >
       {thumbnail}
       <span className={`block min-w-0 flex-1 ${wide ? '' : 'sm:mt-2'}`}>
@@ -127,7 +127,7 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 
 function Hint({ children }: { children: ReactNode }) {
   return (
-    <p className="rounded-[10px] border border-dashed p-3 text-[12.5px]" style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}>
+    <p className="rounded-md border border-dashed p-3 text-[13px]" style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}>
       {children}
     </p>
   );
@@ -163,7 +163,7 @@ export function TemplateGallery({ templates, error = false, creating = null, ref
         <Callout tone="warn">{LOAD_ERROR}</Callout>
       ) : !templates ? (
         <div className={GRID} role="status" aria-label="Loading templates…">
-          {Array.from({ length: 6 }, (_, index) => <div key={index} className="skeleton h-16 rounded-xl sm:h-[138px]" />)}
+          {Array.from({ length: 6 }, (_, index) => <div key={index} className="skeleton h-16 rounded-lg sm:h-[138px]" />)}
         </div>
       ) : (
         <>
@@ -222,7 +222,7 @@ export function TemplateGalleryDialog({ open, onClose, scope, creating, refusal,
       placement="center"
       headerActions={(
         <button type="button" aria-label="Close" onClick={close}
-          className="deft-control deft-control-sm inline-flex items-center justify-center rounded-lg" style={{ color: 'var(--on-surface-variant)' }}>
+          className="deft-icon-button">
           <X size={16} aria-hidden="true" />
         </button>
       )}

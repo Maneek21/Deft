@@ -59,7 +59,7 @@ export function SuggestionChangeList({ blocks, selected, onToggle, onActivate, a
                 activate();
               }
             } : undefined}>
-            {numbered && <span aria-hidden="true" data-change-number="" className="flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-[6px] bg-[var(--surface-container-high)] text-[11px]">{index + 1}</span>}
+            {numbered && <span aria-hidden="true" data-change-number="" className="flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-sm bg-[var(--surface-container-high)] text-[11px]">{index + 1}</span>}
             <div id={contentId} className="min-w-0 flex-1">
               {rows[index]!.state !== 'changed' && <p className="mb-1 text-[11px] font-semibold text-[var(--on-surface-variant)]">
                 {rows[index]!.state === 'added' ? CHANGE_NEW : CHANGE_REMOVED}

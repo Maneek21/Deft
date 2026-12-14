@@ -46,7 +46,7 @@ export function PendingCommentPreview({ actionId, canReview, scope }: {
   if (!key) return null;
   const comment = refused ? undefined : preview.data?.comment;
   return (
-    <section aria-label="Comment to add" className="mt-3 min-w-0 rounded-xl border px-3 py-2.5 text-[12px]" style={{ borderColor: 'var(--border)' }}>
+    <section aria-label="Comment to add" className="mt-3 min-w-0 rounded-xl border px-3 py-2.5 text-[12px]" style={{ borderColor: 'var(--ghost-border)' }}>
       {refused ? (
         <p style={{ color: 'var(--on-surface-variant)' }}>{COMMENT_PREVIEW_UNAVAILABLE}</p>
       ) : comment ? (
@@ -61,7 +61,7 @@ export function PendingCommentPreview({ actionId, canReview, scope }: {
             </p>
           )}
           <CommentBody body={comment.body_json} className="mt-1.5 max-h-72 min-w-0 overflow-y-auto whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]"
-            style={{ color: 'var(--foreground)' }} />
+            style={{ color: 'var(--on-surface)' }} />
         </>
       ) : (
         <p style={{ color: 'var(--on-surface-variant)' }}>{preview.error ? 'Could not load the comment. Try again later.' : 'Loading the comment…'}</p>

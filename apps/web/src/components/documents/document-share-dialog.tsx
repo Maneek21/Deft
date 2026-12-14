@@ -262,7 +262,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
     <div className="flex min-w-0 flex-col gap-2">
       {note && (
         <p role={note.tone === 'error' ? 'alert' : 'status'} className={note.quiet ? 'sr-only' : 'text-[12px]'}
-          style={{ color: note.tone === 'error' ? 'var(--danger)' : 'var(--on-surface-variant)' }}>
+          style={{ color: note.tone === 'error' ? 'var(--error)' : 'var(--on-surface-variant)' }}>
           {note.text}
         </p>
       )}
@@ -351,9 +351,9 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
               )}
             </div>
             {access.roleText
-              ? <span className="flex-shrink-0 text-[12.5px]" style={muted}>{access.roleText}</span>
+              ? <span className="flex-shrink-0 text-[13px]" style={muted}>{access.roleText}</span>
               : access.manageHref && (
-                <Link href={access.manageHref} className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-[10px] px-2 text-[12.5px]" style={{ color: 'var(--primary)' }}>
+                <Link href={access.manageHref} className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-md px-2 text-[13px]" style={{ color: 'var(--primary)' }}>
                   Manage
                 </Link>
               )}
@@ -367,7 +367,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
               ) : (
                 <ul aria-label="Drive members" className="flex min-w-0 flex-col">
                   {driveMembers.data.members.map((member) => (
-                    <li key={member.id} className="flex min-w-0 items-center gap-2 py-1 text-[12.5px]">
+                    <li key={member.id} className="flex min-w-0 items-center gap-2 py-1 text-[13px]">
                       <span className="min-w-0 flex-1 truncate" style={{ color: member.name ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}>{driveMemberLabel(member)}</span>
                       {member.role in ROLE_LABEL && <span className="flex-shrink-0 text-[12px]" style={muted}>{ROLE_LABEL[member.role as keyof typeof ROLE_LABEL]}</span>}
                     </li>
@@ -408,7 +408,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
                       <div className="truncate text-[12px]" style={muted}>{sharer ? `Shared by ${sharer} · ${when}` : `Shared ${when}`}</div>
                     </div>
                     {item.role === 'full' ? (
-                      <span className="flex-shrink-0 text-[12.5px]" style={muted}>{ROLE_LABEL.full}</span>
+                      <span className="flex-shrink-0 text-[13px]" style={muted}>{ROLE_LABEL.full}</span>
                     ) : (
                       <MenuSelect<ShareRole>
                         value={item.role}

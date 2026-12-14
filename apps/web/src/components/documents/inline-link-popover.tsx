@@ -159,12 +159,10 @@ export function InlineLinkPopover({
       role="dialog"
       aria-label="Insert or edit link"
       onSubmit={handleSubmit}
-      className="fixed z-40 w-[320px] max-w-[calc(100vw-24px)] rounded-xl border p-2 shadow-xl"
+      className="deft-menu-surface fixed z-40 w-[320px] max-w-[calc(100vw-24px)] p-2"
       style={{
         top: state.top,
         left: state.left,
-        background: 'var(--surface-container-low)',
-        borderColor: 'var(--outline-variant)',
       }}
     >
       <div className="flex items-center gap-1.5">
@@ -186,7 +184,7 @@ export function InlineLinkPopover({
           type="submit"
           aria-label="Apply link"
           title="Apply link"
-          className="deft-btn deft-btn-primary flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md p-0"
+          className="deft-btn deft-btn-primary h-8 w-8 flex-shrink-0 p-0"
         >
           <Check size={14} strokeWidth={2} />
         </button>
@@ -196,8 +194,7 @@ export function InlineLinkPopover({
             onClick={handleRemove}
             aria-label="Remove link"
             title="Remove link"
-            className="deft-control flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
-            style={{ color: 'var(--on-surface-variant)' }}
+            className="deft-icon-button flex-shrink-0"
           >
             <Trash2 size={14} strokeWidth={1.75} />
           </button>
@@ -210,14 +207,13 @@ export function InlineLinkPopover({
           }}
           aria-label="Cancel"
           title="Cancel"
-          className="deft-control flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]"
-          style={{ color: 'var(--on-surface-variant)' }}
+          className="deft-icon-button flex-shrink-0"
         >
           <X size={14} strokeWidth={1.75} />
         </button>
       </div>
       {error && (
-        <p role="alert" className="mt-1.5 px-1 text-[11px]" style={{ color: 'var(--danger-text, #dc2626)' }}>
+        <p role="alert" className="mt-1.5 px-1 text-[12px]" style={{ color: 'var(--error)' }}>
           {error}
         </p>
       )}

@@ -249,9 +249,9 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-w-0 items-center gap-2 px-4 pb-1 pt-3">
-        <h2 className="min-w-0 flex-1 text-[14px] font-semibold" style={{ color: 'var(--on-surface)' }}>{SUGGESTED_CHANGES}</h2>
+        <h2 className="deft-section-title min-w-0 flex-1" style={{ color: 'var(--on-surface)' }}>{SUGGESTED_CHANGES}</h2>
         <button type="button" onClick={onClose} aria-label="Close review"
-          className="deft-control deft-control-md inline-flex flex-shrink-0 items-center justify-center rounded-lg" style={{ color: 'var(--on-surface-variant)' }}>
+          className="deft-icon-button flex-shrink-0">
           <X size={16} aria-hidden="true" />
         </button>
       </div>
@@ -276,7 +276,7 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
         )}
       </div>
       {pending && !state && (
-        <div className="min-w-0 px-4 pb-3 pt-3" style={{ borderTop: '1px solid var(--outline-variant)', background: 'var(--surface)' }}>
+        <div className="min-w-0 px-4 pb-3 pt-3" style={{ borderTop: '1px solid var(--ghost-border)', background: 'var(--surface)' }}>
           <div className="flex flex-wrap items-center gap-2">
             {primary}
             {rejectButton}
@@ -295,14 +295,14 @@ export function SuggestionReviewBar(props: SuggestionReviewProps) {
   const [listOpen, setListOpen] = useState(false);
   const close = (
     <button type="button" onClick={onClose} aria-label="Close review"
-      className="deft-btn deft-btn-ghost flex-shrink-0 px-0" style={{ color: 'var(--on-surface-variant)' }}>
+      className="deft-icon-button flex-shrink-0">
       <X size={16} aria-hidden="true" />
     </button>
   );
   return (
     <>
       <div role="region" aria-label={SUGGESTED_CHANGES} className="fixed inset-x-0 bottom-0 z-40 min-w-0 px-4 pt-2.5"
-        style={{ background: 'var(--surface-container)', borderTop: '1px solid var(--outline-variant)', paddingBottom: 'max(env(safe-area-inset-bottom), 10px)' }}>
+        style={{ background: 'var(--surface-container)', borderTop: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)', paddingBottom: 'max(env(safe-area-inset-bottom), 10px)' }}>
         {notice && <div className="mb-2"><Callout tone="warn" urgent>{notice}</Callout></div>}
         {pending && !state ? (
           // Fix round 1 (U6 review): the count is never cut short. When it and the buttons don't fit on one line (the

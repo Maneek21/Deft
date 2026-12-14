@@ -47,7 +47,7 @@ export function MentionsPanel({ documentId, scope }: { documentId: string; scope
     return <p className="p-4 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Nothing you can see mentions this document yet.</p>;
   }
   return (
-    <ul aria-label="Mentioned in" className="flex min-w-0 flex-col gap-1 p-3">
+    <ul aria-label="Mentioned in" className="flex min-w-0 flex-col gap-1 p-2">
       {items.map((item) => {
         const kind = KIND[item.source_kind] ?? { label: 'Mention', icon: FileText };
         const Icon = kind.icon;
@@ -65,9 +65,9 @@ export function MentionsPanel({ documentId, scope }: { documentId: string; scope
         return (
           <li key={`${item.source_kind}:${item.source_id}`} className="min-w-0">
             {inApp(item.link) ? (
-              <Link href={item.link} className="flex min-w-0 items-start gap-2 rounded-lg px-2 py-2 hover:bg-[var(--surface-container)]">{body}</Link>
+              <Link href={item.link} className="flex min-w-0 items-start gap-2 rounded-md px-2 py-2 hover:bg-[var(--bg-hover)]">{body}</Link>
             ) : (
-              <div className="flex min-w-0 items-start gap-2 rounded-lg px-2 py-2">{body}</div>
+              <div className="flex min-w-0 items-start gap-2 rounded-md px-2 py-2">{body}</div>
             )}
           </li>
         );
