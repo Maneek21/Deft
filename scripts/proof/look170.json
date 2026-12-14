@@ -1,14 +1,16 @@
 {
-  "asked_at": "2026-12-14T23:07:49.843Z",
+  "asked_at": "2026-12-14T23:12:10.243Z",
   "jobs": [
     {
-      "name": "t9-skills",
+      "name": "t9-pins",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "e85c4fd935c54c40c667ef15bc35a22e43db16f3",
+      "after": "74aebc3213b71745be434501b261ef26674435dd",
       "pages": [
-        "skills",
-        "skills-marketplace",
-        "skills-org"
+        "chat",
+        "chat-dm",
+        "chat-pinned",
+        "chat-mixed",
+        "chat-knowledge-panel"
       ],
       "modes": [
         "light"
