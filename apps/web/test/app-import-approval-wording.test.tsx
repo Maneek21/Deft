@@ -125,11 +125,11 @@ test('Home waits for the approval queue before calling the inbox empty', () => {
   const script = ts.transpileModule(`${queue}\n${counts}\n(${lede})`, {
     compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  function message(isLoading: boolean, data: { id: string }[]) {
+  function message(isLoading: boolean, data: { id: string }[], error?: Error) {
     return renderToStaticMarkup(vm.runInNewContext(script, {
-      React, Link: 'a', Stat: () => null, core: core(), coreError: null,
+      React, Link: 'a', SENTENCE_LINK: '', core: core(), coreError: null,
       heroLedeState, hasWaitingApproval, waitingApprovalCount,
-      useSWR: () => ({ data, isLoading }),
+      useSWR: () => ({ data, isLoading, error }),
     }));
   }
 
@@ -137,4 +137,6 @@ test('Home waits for the approval queue before calling the inbox empty', () => {
   assert.match(message(false, [{ id: 'waiting' }]), /An approval is waiting in your Inbox/);
   const loading = message(true, []);
   assert.doesNotMatch(loading, /your inbox is empty|approval is waiting/i);
+  // A failed request is not a queue of none (170).
+  assert.doesNotMatch(message(false, [], new Error('down')), /your inbox is empty/);
 });

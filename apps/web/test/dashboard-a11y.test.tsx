@@ -151,10 +151,11 @@ test('3e: Light theme replaces dark-only rgba(255,255,255,...) widget background
   }
 });
 
-test('3f: Agent status icon background uses valid color-mix CSS instead of var(--status-*)14', () => {
+test('3f: the Agent card emits no invalid var(--status-*)14 CSS, and shows who asked', () => {
   const agentSrc = readDashboardFile('widgets/agent.tsx');
   assert.doesNotMatch(agentSrc, /\$\{color\}14/, 'agent.tsx must not emit invalid var(--status-*)14 CSS');
-  assert.match(agentSrc, /color-mix\(in srgb, \$\{color\} 12%, transparent\)/, 'agent.tsx must use color-mix()');
+  // 170 replaced the tinted status tile with the proposer's own avatar.
+  assert.match(agentSrc, /<PersonAvatar/);
 });
 
 test('3a + 3b helpers: Tab-trap cycling wraps at boundaries and calendar day aria-labels include full date and item counts', () => {

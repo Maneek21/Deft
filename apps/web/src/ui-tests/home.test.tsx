@@ -1,0 +1,364 @@
+// Home opens with the date and what needs the person today, on white cards, and says when something could not load (170).
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import * as React from 'react';
+import * as jsxRuntime from 'react/jsx-runtime';
+import * as icons from 'lucide-react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { PersonAvatar } from '@/components/person-avatar';
+import { StatusMark } from '@/components/status-mark';
+import { RecordKey } from '@/components/record-key';
+import * as shared from '@/app/(app)/dashboard/lib/shared';
+import * as helpers from '@/app/(app)/dashboard/lib/dashboard-helpers';
+import { AttentionChips } from '@/app/(app)/dashboard/attention-chips';
+import { WidgetShell } from '@/app/(app)/dashboard/grid/widget-shell';
+import { buildDefaultLayout } from '@/app/(app)/dashboard/grid/default-layout';
+import * as presentation from '@/lib/agent-action-presentation';
+import * as time from '@/lib/time';
+
+const html = (element: React.ReactElement) => renderToStaticMarkup(element);
+const plain = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+/** Loads a file of src with every import answered by `modules`: an import the test does not know fails it. */
+function load(file: string, modules: Record<string, unknown>): Record<string, any> {
+  const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText;
+  const known: Record<string, unknown> = {
+    react: React,
+    'react/jsx-runtime': jsxRuntime,
+    'lucide-react': icons,
+    'next/link': { __esModule: true, default: 'a' },
+    ...modules,
+  };
+  const exports: Record<string, any> = {};
+  vm.runInNewContext(code, {
+    exports,
+    require: (id: string) => {
+      assert.ok(id in known, `the test knows the import ${id} of ${file}`);
+      return known[id];
+    },
+  });
+  return exports;
+}
+
+const task = (id: string, priority: 'p0' | 'p1' | 'p2' | 'p3' = 'p1', status = 'todo') => ({
+  id, title: `Task ${id}`, status, priority, number: 4, project_prefix: 'FEST', project_name: 'Fest', due_date: '2026-12-10',
+});
+
+const core = (over: Record<string, unknown> = {}) => ({
+  greeting: 'Good morning', standup: null, due_today: [], due_this_week: [], overdue: [], in_progress: [], my_work: [],
+  unread_spaces: [], recent_activity: [], projects: [], attention: [], ...over,
+});
+
+type Approvals = { count: number; isLoading: boolean; failed: boolean; retry: () => void };
+const approvals = (over: Partial<Approvals> = {}): Approvals => ({ count: 0, isLoading: false, failed: false, retry: () => {}, ...over });
+
+// ───── the page ─────
+
+const marker = (name: string) => () => React.createElement('div', { 'data-stub': name });
+
+function home({ role = 'member', data = core(), queue = approvals(), placements = [] as { widgetId: string }[] } = {}) {
+  const state = {
+    loading: false, core: data, coreError: null, refreshCore: async () => {}, setStandup: () => {}, setStandupHandler: () => {},
+    widgetContext: { user: { id: 'u1', name: 'Ines Okafor', role }, api: {} },
+  };
+  const page = load('app/(app)/dashboard/page.tsx', {
+    '@/lib/auth-context': { useAuth: () => ({ user: state.widgetContext.user }) },
+    '@/lib/chat-context': { useChatContext: () => ({ openDmWith: () => {} }) },
+    '@/components/ai-provider-banner': { AIProviderBanner: marker('ai-banner') },
+    '@/components/confirm-dialog': { __esModule: true, default: marker('confirm') },
+    '@/lib/sanitize': { sanitizeHtml: (value: string) => value },
+    '@/lib/time': time,
+    '@/lib/api': { api: {} },
+    '@/lib/quick-actions': { openDeftyDm: async () => true },
+    './lib/data-provider': { DashboardDataProvider: ({ children }: { children: React.ReactNode }) => children, useDashboardData: () => state },
+    './grid/dashboard-grid': { DashboardGrid: marker('grid') },
+    './grid/add-widget-drawer': { AddWidgetDrawer: marker('drawer') },
+    './lib/use-layout-storage': { useLayoutStorage: () => ({ layout: { version: 2, placements }, setLayout: () => {}, reset: () => {} }) },
+    './lib/use-dialog-a11y': { useDialogA11y: () => {} },
+    './lib/registry': { getWidget: () => undefined },
+    './lib/dashboard-helpers': helpers,
+    '@/hooks/use-pending-approvals': { usePendingApprovals: () => queue },
+    './widgets': { registerBuiltInWidgets: () => {} },
+    './widgets/needs-you': { NeedsYouCard: marker('needs-you-card') },
+    './starter-cards': { StarterCards: marker('starter') },
+  });
+  return html(React.createElement(page.default));
+}
+
+/** The opening tag and the text of the button or link that reads `label`. */
+function control(markup: string, label: string): string {
+  const found = [...markup.matchAll(/<(a|button)\b[^>]*>(?:(?!<\/\1>)[^])*<\/\1>/g)].map((match) => match[0]);
+  const hit = found.find((candidate) => [...candidate.matchAll(/>([^<]+)</g)].some((text) => text[1]!.trim() === label));
+  assert.ok(hit, `a control reads ${label}`);
+  return hit;
+}
+
+test('Home opens with the date as its title, and greets nobody', () => {
+  const markup = home();
+  const title = markup.match(/<h1 class="([^"]*)"[^>]*>([^<]*)<\/h1>/);
+  assert.ok(title, 'the page has one title');
+  assert.match(title[1]!, /(^| )deft-page-title( |$)/);
+  assert.equal(title[2], time.formatFullDateLong(new Date()));
+  assert.doesNotMatch(markup, /Good (morning|afternoon|evening)|Still up|Hello|Ines/);
+});
+
+test('the sentence under the date keeps its links and wording, with no coloured or giant numbers', () => {
+  const data = core({ overdue: [task('a')], in_progress: [task('b')], unread_spaces: [{ space_id: 's', unread_count: 2 }] });
+  const lede = home({ data, queue: approvals({ count: 1 }) }).match(/<p class="lede[^"]*"[^]*?<\/p>/)?.[0];
+  assert.ok(lede);
+  assert.match(lede, /You have/);
+  assert.match(lede, /href="\/tasks\?view=my&amp;dueDate=overdue"/);
+  assert.match(lede, /href="\/chat"/);
+  assert.match(lede, /href="\/inbox\?tab=approvals"/);
+  assert.match(lede, /An approval is waiting in your Inbox\./);
+  assert.doesNotMatch(lede, /var\(--status-|var\(--accent\)|font-size:22px/);
+});
+
+test('the sentence never calls the inbox empty while approvals could not load', () => {
+  assert.match(home(), /your inbox is empty/);
+  const failed = home({ queue: approvals({ failed: true }) });
+  assert.doesNotMatch(failed, /inbox is empty|clear slate/i);
+});
+
+test('one main button, then Message, Ask Defty, Standup and Customize, each with its name in view', () => {
+  const markup = home();
+  const main = control(markup, 'New task');
+  assert.match(main, /href="\/tasks\?new=1"/);
+  assert.match(main, /class="[^"]*deft-btn deft-btn-primary/);
+  assert.equal([...markup.matchAll(/deft-btn-primary/g)].length, 1, 'one main button');
+  assert.match(control(markup, 'Message'), /href="\/chat"/);
+  for (const label of ['Message', 'Ask Defty', 'Standup']) assert.match(control(markup, label), /deft-btn-secondary/);
+  const customize = control(markup, 'Customize');
+  assert.match(customize, /deft-btn-ghost/);
+  assert.match(customize, /aria-label="Customize dashboard"/);
+  assert.doesNotMatch(markup, /class="hidden md:inline"/);
+});
+
+test('a guest has no Standup', () => {
+  assert.doesNotMatch(home({ role: 'guest' }), />Standup</);
+});
+
+test('the last widget can be reached above whatever covers the bottom of the screen', () => {
+  assert.match(home(), /calc\(64px \+ var\(--bottom-clear, 0px\)\)/);
+});
+
+test('a saved layout without the Needs you widget still shows what needs the person, above the grid', () => {
+  const without = home({ placements: [{ widgetId: 'deft.today' }] });
+  assert.match(without, /data-stub="needs-you-card"[^]*data-stub="grid"/);
+  assert.doesNotMatch(home({ placements: [{ widgetId: 'deft.needs-you' }] }), /data-stub="needs-you-card"/);
+});
+
+// ───── approvals that cannot load ─────
+
+test('a failed approvals request is an error, never a count of none', async () => {
+  let fetcher!: () => Promise<unknown>;
+  let reply: { ok: boolean; json: () => Promise<unknown> } = { ok: false, json: async () => ({ error: 'no' }) };
+  let swr: { data?: unknown[]; error?: Error; isLoading: boolean; mutate: () => void } = { isLoading: false, mutate: () => {} };
+  const hook = load('hooks/use-pending-approvals.ts', {
+    swr: { __esModule: true, default: (_key: string, given: () => Promise<unknown>) => { fetcher = given; return swr; } },
+    '@/lib/api': { api: { get: async () => reply } },
+  });
+
+  let retried = 0;
+  swr = { data: [], error: new Error('down'), isLoading: false, mutate: () => { retried++; } };
+  const failed = hook.usePendingApprovals();
+  assert.equal(failed.failed, true);
+  failed.retry();
+  assert.equal(retried, 1);
+  await assert.rejects(fetcher());
+
+  reply = { ok: true, json: async () => ({ actions: [{ id: 'a' }] }) };
+  assert.deepEqual(plain(await fetcher()), [{ id: 'a' }]);
+  swr = { data: [{ id: 'a' }], isLoading: false, mutate: () => {} };
+  const loaded = hook.usePendingApprovals();
+  assert.equal(loaded.failed, false);
+  assert.equal(loaded.count, 1);
+});
+
+// ───── Needs you ─────
+
+function needsYou(data: unknown, queue = approvals(), coreError: string | null = null) {
+  return load('app/(app)/dashboard/widgets/needs-you.tsx', {
+    '../lib/data-provider': { useDashboardData: () => ({ core: data, coreError }) },
+    '@/hooks/use-pending-approvals': { usePendingApprovals: () => queue },
+    '../attention-chips': { AttentionChips },
+    '../lib/dashboard-helpers': helpers,
+    '../lib/shared': shared,
+  });
+}
+const widgetHtml = (...args: Parameters<typeof needsYou>) => html(React.createElement(needsYou(...args).needsYouDefinition.Component, {}));
+const cardHtml = (...args: Parameters<typeof needsYou>) => html(React.createElement(needsYou(...args).NeedsYouCard, {}));
+
+const approvalItem = (slug?: string) => ({
+  kind: 'agent_approval', severity: 'warning', title: 'Forge needs approval: create_task', href: '/inbox?tab=approvals',
+  action_id: slug ?? 'own', employee_slug: slug ?? null, at: null,
+});
+const overdueItem = { kind: 'overdue_task', severity: 'critical', title: 'Task a', href: '/tasks?task=FEST-4', task_id: 'a', at: null };
+
+test('Needs you shows an overdue task with its status, priority and the word Overdue', () => {
+  const markup = widgetHtml(core({ overdue: [task('a', 'p0')], attention: [overdueItem] }));
+  assert.match(markup, /href="\/tasks\?task=FEST-4"/);
+  assert.match(markup, /aria-label="To Do"/);
+  assert.match(markup, />P0</);
+  assert.match(markup, />Overdue</);
+});
+
+test('Needs you shows who asks for approval, an agent apart from Defty, with a way to review', () => {
+  const markup = widgetHtml(core({ attention: [approvalItem('forge'), approvalItem()] }), approvals({ count: 2 }));
+  assert.equal([...markup.matchAll(/data-avatar="agent"/g)].length, 1);
+  assert.equal([...markup.matchAll(/data-avatar="defty"/g)].length, 1);
+  assert.equal([...markup.matchAll(/>Review</g)].length, 2);
+  assert.doesNotMatch(markup, /is waiting in your Inbox|are waiting in your Inbox/, 'the rows already say it');
+});
+
+test('an approval older than the recent list still has a row', () => {
+  const markup = widgetHtml(core(), approvals({ count: 1 }));
+  assert.match(markup, /href="\/inbox\?tab=approvals"/);
+  assert.match(markup, /An approval is waiting in your Inbox\./);
+  assert.doesNotMatch(markup, /Nothing needs you/);
+});
+
+test('when approvals cannot load it says so, with a way to try again, and never that nothing needs you', () => {
+  for (const markup of [widgetHtml(core(), approvals({ failed: true })), cardHtml(core(), approvals({ failed: true }))]) {
+    assert.match(markup, /role="alert"[^]*Couldn’t load approvals\./);
+    assert.match(markup, />Retry</);
+    assert.doesNotMatch(markup, /Nothing needs you/);
+  }
+});
+
+test('with nothing waiting the widget says so and the card above a saved layout is not there', () => {
+  assert.match(widgetHtml(core()), /Nothing needs you right now\./);
+  assert.equal(cardHtml(core()), '');
+  assert.equal(cardHtml(core(), approvals({ isLoading: true })), '');
+  assert.match(widgetHtml(null, approvals(), 'down'), /Couldn’t load what needs you\./);
+});
+
+test('the card is a named white card, and the widget cannot be removed', () => {
+  const markup = cardHtml(core({ overdue: [task('a')], attention: [overdueItem] }));
+  assert.match(markup, /<section[^>]*class="[^"]*deft-soft-card/);
+  assert.match(markup, /<h2[^>]*class="[^"]*deft-section-title[^"]*"[^>]*>Needs you<\/h2>/);
+  const definition = needsYou(core()).needsYouDefinition;
+  assert.equal(definition.id, 'deft.needs-you');
+  assert.equal(definition.fixed, true);
+  const grid = readFileSync(new URL('../app/(app)/dashboard/grid/dashboard-grid.tsx', import.meta.url), 'utf8');
+  assert.match(grid, /onRemove && !def\.fixed/);
+});
+
+// ───── the cards ─────
+
+test('a new layout reads Needs you, Today, Calendar, Agent, and keeps every widget Home had', () => {
+  const placed = [...buildDefaultLayout(true).placements].sort((a, b) => a.y - b.y || a.x - b.x);
+  assert.deepEqual(placed.slice(0, 4).map((p) => p.widgetId), ['deft.needs-you', 'deft.today', 'deft.calendar', 'deft.agent']);
+  assert.deepEqual(
+    placed.map((p) => p.widgetId).sort(),
+    ['deft.activity', 'deft.agent', 'deft.calendar', 'deft.insights', 'deft.my-work', 'deft.needs-you', 'deft.projects', 'deft.team', 'deft.today', 'deft.unread'],
+  );
+  assert.ok(!buildDefaultLayout(false).placements.some((p) => p.widgetId === 'deft.team'));
+  for (const a of placed) {
+    for (const b of placed) {
+      if (a === b) continue;
+      assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.widgetId} and ${b.widgetId} do not overlap`);
+    }
+  }
+  assert.ok(placed.find((p) => p.widgetId === 'deft.calendar')!.h >= 5, 'the month still fits');
+});
+
+test('a widget is a floating card with a title in sentence case', () => {
+  const markup = html(React.createElement(WidgetShell, { title: 'Today', href: '/tasks', children: 'rows' }));
+  assert.match(markup, /class="widget-shell[^"]*deft-soft-card/);
+  assert.match(markup, /<h3[^>]*class="[^"]*deft-section-title[^"]*"[^>]*>Today<\/h3>/);
+  assert.match(markup, /href="\/tasks"/);
+  assert.doesNotMatch(markup, /text-transform|uppercase/);
+  const editing = html(React.createElement(WidgetShell, { title: 'Today', editMode: true, onRemove: () => {}, children: 'rows' }));
+  assert.match(editing, /aria-label="Remove Today widget"/);
+  assert.doesNotMatch(html(React.createElement(WidgetShell, { title: 'Needs you', editMode: true, children: 'rows' })), /<button/);
+});
+
+test('nothing on Home is under 11px, shouted in capitals, a raw colour or a browser confirm', () => {
+  const root = fileURLToPath(new URL('../app/(app)/dashboard/', import.meta.url));
+  // Pinned and Mentions are not registered, so nobody sees them.
+  const skipped = new Set(['pinned.tsx', 'mentions.tsx']);
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (/\.tsx?$/.test(entry.name) && !entry.name.includes('.test.') && !skipped.has(entry.name)) {
+        const source = readFileSync(file, 'utf8');
+        const found = [
+          ...[...source.matchAll(/fontSize:\s*(\d+(?:\.\d+)?)/g)].filter((match) => Number(match[1]) < 11),
+          ...source.matchAll(/text-\[(?:[0-9]|10)(?:\.\d+)?px\]/g),
+          ...source.matchAll(/textTransform:\s*'uppercase'|\buppercase\b/g),
+          ...source.matchAll(/rgba?\(|#[0-9a-fA-F]{6}\b/g),
+          ...source.matchAll(/window\.confirm\(/g),
+        ];
+        offenders.push(...found.map((match) => `${path.relative(root, file)}: ${match[0]}`));
+      }
+    }
+  };
+  walk(root);
+  assert.deepEqual(offenders, []);
+});
+
+test('the in-review nudge takes the review colour, not the highlight', () => {
+  const nudges = helpers.buildDashboardNudges(core({ my_work: [task('r', 'p2', 'in_review')] }) as never, { isGuest: true });
+  assert.equal(nudges.find((nudge) => nudge.id === 'review')!.accent, 'var(--status-review-fg)');
+});
+
+// ───── people and agents on the cards ─────
+
+function widget(file: string, name: string, data: unknown) {
+  return load(`app/(app)/dashboard/widgets/${file}.tsx`, {
+    '../lib/data-provider': { useDashboardData: () => data },
+    '../lib/shared': shared,
+    '../lib/dashboard-helpers': helpers,
+    '../lib/use-dialog-a11y': { useDialogA11y: () => {} },
+    '@/lib/time': time,
+    '@/lib/strip-html': { stripHtml: (value: string) => value },
+    '@/lib/agent-action-presentation': presentation,
+    '@/components/person-avatar': { PersonAvatar },
+    '@/components/status-mark': { StatusMark },
+    '@/components/record-key': { RecordKey },
+  })[name].Component as React.ComponentType<Record<string, unknown>>;
+}
+
+test('a person on a card is their round avatar, silent beside the written name', () => {
+  const unread = widget('unread', 'unreadDefinition', {
+    core: core({ unread_spaces: [{ space_id: 's', space_name: 'Ravi Lund', space_type: 'dm', unread_count: 2, last_message: null }] }),
+    coreError: null,
+  });
+  const activity = widget('activity', 'activityDefinition', {
+    core: core({ recent_activity: [{ id: '1', action: 'created', user_name: 'Ravi Lund', task_number: 3, task_prefix: 'FEST', created_at: '2026-12-14T09:00:00Z' }] }),
+    coreError: null,
+  });
+  const team = widget('team', 'teamDefinition', {
+    teamHealth: { healthCards: [{ userId: 'u', name: 'Ravi Lund', status: 'green', activeTasks: 1 }] },
+    teamLoading: false, teamError: null, oneonePreps: [],
+  });
+  for (const component of [unread, activity, team]) {
+    const markup = html(React.createElement(component, {}));
+    assert.match(markup, /<div aria-hidden="true" data-avatar="person" class="rounded-full/);
+  }
+});
+
+test('an agent on the Agent card is the agent square, Defty the reversed one', () => {
+  const action = (id: string, proposer: string) => ({
+    id, proposer, action: 'create_task', params: {}, approval_status: 'approved', executed_at: '2026-12-14T09:00:00Z',
+    created_at: '2026-12-14T09:00:00Z', error: null, agent_employee_id: proposer === 'employee' ? 'e1' : null,
+  });
+  const agent = widget('agent', 'agentDefinition', {
+    agentActivity: [action('1', 'employee'), action('2', 'defty')], agentLoading: false, agentError: null,
+    agentEmployees: [{ id: 'e1', name: 'Forge' }],
+  });
+  const markup = html(React.createElement(agent, {}));
+  assert.match(markup, /data-avatar="agent"/);
+  assert.match(markup, /data-avatar="defty"/);
+});
