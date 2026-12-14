@@ -1,12 +1,13 @@
 {
-  "asked_at": "2026-12-14T18:28:45.344Z",
+  "asked_at": "2026-12-14T18:39:11.068Z",
   "jobs": [
     {
-      "name": "knowledge-4",
+      "name": "tasks-6",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "3f4dd08fcc18c034568302d7dff297e85bd29490",
+      "after": "e8ece14f56610dcbf4728e1c6859e167713f56ea",
       "pages": [
-        "knowledge-graph"
+        "all-tasks",
+        "tasks-folded"
       ],
       "modes": [
         "light",
