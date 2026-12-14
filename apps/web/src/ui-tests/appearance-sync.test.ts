@@ -13,7 +13,7 @@ import { lookServer, NONE, router, settled, token } from './appearance-server';
 import SettingsPage from '@/app/(app)/settings/page';
 import { ThemeProvider, useTheme } from '@/components/theme-provider';
 import { api } from '@/lib/api';
-import { AuthContext, AuthProvider, useAuth, type User } from '@/lib/auth-context';
+import { AuthContext, AuthProvider, useAuth } from '@/lib/auth-context';
 import {
   adoptAppearanceFor, appearanceStatus, resetAppearanceSyncForTest, retryAppearance, saveAppearance,
 } from '@/lib/appearance-sync';
@@ -436,7 +436,8 @@ test('a profile saved under a sign-in that has gone is not taken', async (t) => 
   const f = setup(t);
   f.back.rows.set('b', { mode: null, accent: 'blue', rev: 1 });
   const auth = await f.signedInApp('b');
-  await f.run(() => auth().replaceUser({ id: 'a', appearance: { mode: 'light', accent: 'moss', rev: 9 } } as unknown as User));
+  const profile = { id: 'a', appearance: { mode: 'light', accent: 'moss', rev: 9 } };
+  await f.run(() => auth().replaceUser(profile as unknown as Parameters<ReturnType<typeof useAuth>['replaceUser']>[0]));
   assert.equal(auth().user?.id, 'b');
   assert.equal(f.accent(), 'blue');
 });
