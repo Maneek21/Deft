@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Logo } from '@/components/brand/logo';
+import { AuthCard, AuthScreen } from '@/components/auth-screen';
 import { TwoStepEnrolment } from '@/components/two-step-enrolment';
 import { safePostLoginDestination } from '@/lib/auth-context';
 import { takeEnrolReason, takeEnrolToken } from '@/lib/two-step';
@@ -33,31 +33,27 @@ export default function TwoStepSetupPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4" style={{ background: 'var(--surface-lowest)' }}>
-      <main className="w-full max-w-[440px] flex flex-col items-center gap-8">
-        <div className="flex flex-col items-center gap-4 text-center">
-          <Logo variant="wordmark" className="h-12 w-auto" priority />
-          <h1 className="text-[1.125rem] font-semibold" style={{ color: 'var(--foreground)' }}>
+    <AuthScreen width="md">
+      <AuthCard>
+        <div className="flex flex-col gap-2 text-center">
+          <h1 className="deft-page-title text-[var(--on-surface)]">
             {afterRecoveryCode ? 'Set up a new authenticator' : 'Set up two-step verification'}
           </h1>
-          <p className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>
+          <p className="text-[14px] text-[var(--on-surface-variant)]">
             {afterRecoveryCode
               ? 'You signed in with a recovery code. Set up two-step verification on a new authenticator before you continue. Until you finish, your old authenticator still works and nothing else opens.'
               : 'Owners and admins of this workspace need it before they can sign in.'}
           </p>
         </div>
-        <div className="w-full p-8 flex flex-col gap-6"
-          style={{ background: 'var(--surface-dim)', borderRadius: '0.75rem', outline: '1px solid var(--ghost-border)' }}>
-          {enrolToken === undefined ? null : enrolToken ? (
-            <TwoStepEnrolment enrolToken={enrolToken} onFinished={finish} />
-          ) : (
-            <p className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>
-              This page opens after you sign in.{' '}
-              <Link href="/login" className="underline underline-offset-4" style={{ color: 'var(--primary)' }}>Sign in</Link>
-            </p>
-          )}
-        </div>
-      </main>
-    </div>
+        {enrolToken === undefined ? null : enrolToken ? (
+          <TwoStepEnrolment enrolToken={enrolToken} onFinished={finish} />
+        ) : (
+          <p className="text-[14px] text-[var(--on-surface-variant)]">
+            This page opens after you sign in.{' '}
+            <Link href="/login" className="text-[var(--primary)] underline underline-offset-4">Sign in</Link>
+          </p>
+        )}
+      </AuthCard>
+    </AuthScreen>
   );
 }

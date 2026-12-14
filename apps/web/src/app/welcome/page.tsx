@@ -6,7 +6,9 @@ import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { Logo } from '@/components/brand/logo';
-import { Sparkles, MessageSquare, ListChecks, Users, ArrowRight, Check } from 'lucide-react';
+import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
+import { PersonAvatar } from '@/components/person-avatar';
+import { MessageSquare, ListChecks, Users, ArrowRight, Check } from 'lucide-react';
 
 type StepKey = 'welcome' | 'profile' | 'tour' | 'agent' | 'first_message';
 
@@ -103,7 +105,7 @@ export default function WelcomePage() {
 
   if (!user) {
     return (
-      <div className="min-h-screen flex items-center justify-center" style={{ background: 'var(--surface-lowest)' }}>
+      <div className="flex min-h-screen items-center justify-center bg-[var(--surface-lowest)]">
         <Logo variant="icon" className="h-9 w-auto" />
       </div>
     );
@@ -112,199 +114,174 @@ export default function WelcomePage() {
   const orgName = org?.name ?? 'your workspace';
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 relative overflow-hidden" style={{ background: 'var(--surface-lowest)' }}>
-      <div className="fixed top-0 left-1/4 w-[500px] h-[500px] rounded-full pointer-events-none -z-10"
-        style={{ background: 'var(--accent-muted)', filter: 'blur(120px)', opacity: 0.3 }} />
-      <div className="fixed bottom-0 right-1/4 w-[600px] h-[600px] rounded-full pointer-events-none -z-10"
-        style={{ background: 'var(--accent-muted)', filter: 'blur(140px)', opacity: 0.2 }} />
+    <AuthScreen width="lg">
+      {/* Progress dots */}
+      <div className="flex items-center gap-2">
+        {STEP_ORDER.map((_, i) => (
+          <div
+            key={i}
+            className={`h-1.5 rounded-full transition-all ${i === stepIdx ? 'w-6' : 'w-2'} ${i <= stepIdx ? 'bg-[var(--primary-container)]' : 'bg-[var(--outline-variant)]'}`}
+          />
+        ))}
+      </div>
 
-      <main className="w-full max-w-[520px] flex flex-col items-center gap-6">
-        <Logo variant="wordmark" className="h-10 w-auto" priority />
+      <AuthCard>
+        {step === 'welcome' && (
+          <>
+            <div className="flex flex-col gap-3">
+              <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
+                Welcome to {orgName}, {user.name.split(' ')[0]}
+              </h1>
+              <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
+                Deft is the team workspace where chat, tasks, and your AI agent live in one place. We'll walk you through it in under a minute.
+              </p>
+            </div>
+            <FeatureRow icon={<MessageSquare size={16} />} title="Talk in spaces" body="Team channels and DMs. Your team is here." />
+            <FeatureRow icon={<ListChecks size={16} />} title="Track tasks" body="Kanban, list, calendar — pick the view, the data follows." />
+            <FeatureRow mark={<PersonAvatar isDefty name="Defty" size={32} />} title="Defty, your built-in agent" body="Mention @defty anywhere to ask questions or kick off work." />
+            <button onClick={advance} className="deft-btn deft-btn-primary mt-2 self-end">
+              Let's go <ArrowRight size={14} />
+            </button>
+          </>
+        )}
 
-        {/* Progress dots */}
-        <div className="flex items-center gap-2">
-          {STEP_ORDER.map((_, i) => (
-            <div
-              key={i}
-              className="h-1.5 rounded-full transition-all"
-              style={{
-                width: i === stepIdx ? '24px' : '8px',
-                background: i <= stepIdx ? 'var(--primary)' : 'var(--ghost-border)',
-              }}
-            />
-          ))}
-        </div>
+        {step === 'profile' && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <h2 className="deft-page-title text-[var(--on-surface)]">Make it yours</h2>
+              <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
+                Confirm your display name and time zone — these show up on messages and tasks.
+              </p>
+            </div>
 
-        <div className="w-full p-8 flex flex-col gap-5"
-          style={{
-            background: 'var(--surface-dim)',
-            borderRadius: '0.75rem',
-            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.5)',
-            outline: '1px solid var(--ghost-border)',
-          }}>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="welcome-name" className="deft-label">Display name</label>
+              <input id="welcome-name" type="text" value={name} onChange={(e) => setName(e.target.value)}
+                className="deft-input" />
+            </div>
 
-          {step === 'welcome' && (
-            <>
-              <div className="flex flex-col gap-3">
-                <h1 className="text-[1.5rem] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>
-                  Welcome to {orgName}, {user.name.split(' ')[0]}
-                </h1>
-                <p className="text-[0.9375rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-                  Deft is the team workspace where chat, tasks, and your AI agent live in one place. We'll walk you through it in under a minute.
-                </p>
-              </div>
-              <FeatureRow icon={<MessageSquare size={16} />} title="Talk in spaces" body="Team channels and DMs. Your team is here." />
-              <FeatureRow icon={<ListChecks size={16} />} title="Track tasks" body="Kanban, list, calendar — pick the view, the data follows." />
-              <FeatureRow icon={<Sparkles size={16} />} title="Defty, your built-in agent" body="Mention @defty anywhere to ask questions or kick off work." />
-              <button onClick={advance} className="self-end mt-2 h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold"
-                style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
-                Let's go <ArrowRight size={14} />
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="welcome-timezone" className="deft-label">Time zone</label>
+              <input id="welcome-timezone" type="text"
+                value={timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || ''}
+                onChange={(e) => setTimezone(e.target.value)}
+                placeholder="America/Los_Angeles"
+                className="deft-input font-mono" />
+              <p className="text-[12px] text-[var(--on-surface-variant)]">
+                We auto-detect this from your browser. Leave it as-is unless it's wrong.
+              </p>
+            </div>
+
+            <StepActions skip={skip}>
+              <button onClick={saveProfile} disabled={savingProfile} aria-busy={savingProfile}
+                className="deft-btn deft-btn-primary ml-auto">
+                {savingProfile ? 'Saving…' : <>Save and continue <ArrowRight size={14} /></>}
               </button>
-            </>
-          )}
+            </StepActions>
+          </>
+        )}
 
-          {step === 'profile' && (
-            <>
-              <div className="flex flex-col gap-1.5">
-                <h2 className="text-[1.25rem] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>Make it yours</h2>
-                <p className="text-[0.875rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-                  Confirm your display name and time zone — these show up on messages and tasks.
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <label className="text-[0.6875rem] font-semibold uppercase" style={{ color: 'var(--on-surface-variant)', letterSpacing: '0.05em' }}>Display name</label>
-                <input type="text" value={name} onChange={(e) => setName(e.target.value)}
-                  className="w-full h-11 px-4 text-[0.875rem] outline-none"
-                  style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)', borderRadius: '0.5rem', color: 'var(--on-surface)' }} />
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <label className="text-[0.6875rem] font-semibold uppercase" style={{ color: 'var(--on-surface-variant)', letterSpacing: '0.05em' }}>Time zone</label>
-                <input type="text"
-                  value={timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || ''}
-                  onChange={(e) => setTimezone(e.target.value)}
-                  placeholder="America/Los_Angeles"
-                  className="w-full h-11 px-4 text-[0.875rem] outline-none font-mono"
-                  style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)', borderRadius: '0.5rem', color: 'var(--on-surface)' }} />
-                <p className="text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
-                  We auto-detect this from your browser. Leave it as-is unless it's wrong.
-                </p>
-              </div>
-
-              <div className="flex justify-between mt-2">
-                <button onClick={skip} className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Skip onboarding</button>
-                <button onClick={saveProfile} disabled={savingProfile}
-                  className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold disabled:opacity-50"
-                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
-                  {savingProfile ? 'Saving…' : <>Save and continue <ArrowRight size={14} /></>}
-                </button>
-              </div>
-            </>
-          )}
-
-          {step === 'tour' && (
-            <>
-              <div className="flex flex-col gap-1.5">
-                <h2 className="text-[1.25rem] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>How Deft is laid out</h2>
-                <p className="text-[0.875rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-                  Three surfaces and one sidebar. The sidebar is where you live; everything else opens from there.
-                </p>
-              </div>
-              <FeatureRow icon={<MessageSquare size={16} />} title="Chat" body="Public spaces, private spaces, and DMs. Threads keep the noise low." />
-              <FeatureRow icon={<ListChecks size={16} />} title="Tasks" body="Every project has a board. Tasks can be created from chat with @defty create task." />
-              <FeatureRow icon={<Users size={16} />} title="Knowledge" body="A wiki, decisions log, and notes. Defty pulls from these to answer questions." />
-              <p className="text-[0.8125rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-                Use <kbd style={{ background: 'var(--surface-container-low)', padding: '1px 6px', borderRadius: '4px', fontSize: '0.75rem' }}>Cmd/Ctrl + K</kbd> to jump anywhere.
+        {step === 'tour' && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <h2 className="deft-page-title text-[var(--on-surface)]">How Deft is laid out</h2>
+              <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
+                Three surfaces and one sidebar. The sidebar is where you live; everything else opens from there.
               </p>
-              <div className="flex justify-between mt-2">
-                <button onClick={skip} className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Skip onboarding</button>
-                <button onClick={advance} className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold"
-                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
-                  Continue <ArrowRight size={14} />
-                </button>
-              </div>
-            </>
-          )}
+            </div>
+            <FeatureRow icon={<MessageSquare size={16} />} title="Chat" body="Public spaces, private spaces, and DMs. Threads keep the noise low." />
+            <FeatureRow icon={<ListChecks size={16} />} title="Tasks" body="Every project has a board. Tasks can be created from chat with @defty create task." />
+            <FeatureRow icon={<Users size={16} />} title="Knowledge" body="A wiki, decisions log, and notes. Defty pulls from these to answer questions." />
+            <p className="text-[13px] leading-relaxed text-[var(--on-surface-variant)]">
+              Use <kbd className="deft-key rounded-sm bg-[var(--surface-container-high)] px-1.5 py-0.5">Cmd/Ctrl + K</kbd> to jump anywhere.
+            </p>
+            <StepActions skip={skip}>
+              <button onClick={advance} className="deft-btn deft-btn-primary ml-auto">
+                Continue <ArrowRight size={14} />
+              </button>
+            </StepActions>
+          </>
+        )}
 
-          {step === 'agent' && (
-            <>
-              <div className="flex flex-col gap-1.5">
-                <h2 className="text-[1.25rem] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>Meet Defty</h2>
-                <p className="text-[0.875rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-                  Defty is the agent built into your workspace. It reads your team's data directly — chat, tasks, decisions, the wiki — and can take action on your behalf.
-                </p>
-              </div>
-              <div className="p-4 rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)' }}>
-                <p className="text-[0.8125rem] mb-2 font-semibold" style={{ color: 'var(--on-surface)' }}>Try Defty by:</p>
-                <ul className="text-[0.8125rem] leading-relaxed space-y-1.5" style={{ color: 'var(--on-surface-variant)' }}>
-                  <li>• Mentioning <code style={{ color: 'var(--on-surface)' }}>@defty</code> in any space</li>
-                  <li>• Asking it to summarize a thread or draft a task</li>
-                  <li>• Letting it nudge stalled tasks for you</li>
-                </ul>
-              </div>
-              <p className="text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-                Defty's autonomy level is set per workspace by your admin — by default it asks before doing anything outside chat.
+        {step === 'agent' && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <h2 className="deft-page-title text-[var(--on-surface)]">Meet Defty</h2>
+              <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
+                Defty is the agent built into your workspace. It reads your team's data directly — chat, tasks, decisions, the wiki — and can take action on your behalf.
               </p>
-              <div className="flex justify-between mt-2">
-                <button onClick={skip} className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Skip onboarding</button>
-                <button
-                  onClick={() => { api.patch('/api/auth/onboarding', { agent_tried: true }).catch(() => {}); advance(); }}
-                  className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold"
-                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
-                  Got it <ArrowRight size={14} />
-                </button>
-              </div>
-            </>
-          )}
+            </div>
+            <div className="rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
+              <p className="mb-2 text-[13px] font-semibold text-[var(--on-surface)]">Try Defty by:</p>
+              <ul className="space-y-1.5 text-[13px] leading-relaxed text-[var(--on-surface-variant)]">
+                <li>• Mentioning <code className="text-[var(--on-surface)]">@defty</code> in any space</li>
+                <li>• Asking it to summarize a thread or draft a task</li>
+                <li>• Letting it nudge stalled tasks for you</li>
+              </ul>
+            </div>
+            <p className="text-[12px] leading-relaxed text-[var(--on-surface-variant)]">
+              Defty's autonomy level is set per workspace by your admin — by default it asks before doing anything outside chat.
+            </p>
+            <StepActions skip={skip}>
+              <button
+                onClick={() => { api.patch('/api/auth/onboarding', { agent_tried: true }).catch(() => {}); advance(); }}
+                className="deft-btn deft-btn-primary ml-auto">
+                Got it <ArrowRight size={14} />
+              </button>
+            </StepActions>
+          </>
+        )}
 
-          {step === 'first_message' && (
-            <>
-              <div className="flex flex-col gap-1.5">
-                <h2 className="text-[1.25rem] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>Say hello in #general</h2>
-                <p className="text-[0.875rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-                  Post a quick intro so your team knows you're here. You can always edit or delete it later.
-                </p>
-              </div>
-              <textarea
-                value={firstMessage}
-                onChange={(e) => setFirstMessage(e.target.value)}
-                rows={3}
-                className="w-full px-4 py-3 text-[0.875rem] outline-none resize-none"
-                style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)', borderRadius: '0.5rem', color: 'var(--on-surface)' }}
-                placeholder="Hi team — excited to be here!"
-              />
-              {postError && (
-                <p role="alert" className="text-[0.8125rem] leading-relaxed" style={{ color: 'var(--error)' }}>
-                  {postError}
-                </p>
-              )}
-              <div className="flex justify-between mt-2">
-                <button onClick={finish} className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Skip — finish onboarding</button>
-                <button onClick={postFirstMessage} disabled={posting}
-                  className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold disabled:opacity-50"
-                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
-                  {posting ? 'Posting…' : <>Post and finish <Check size={14} /></>}
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      </main>
+        {step === 'first_message' && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <h2 className="deft-page-title text-[var(--on-surface)]">Say hello in #general</h2>
+              <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
+                Post a quick intro so your team knows you're here. You can always edit or delete it later.
+              </p>
+            </div>
+            <textarea
+              value={firstMessage}
+              onChange={(e) => setFirstMessage(e.target.value)}
+              rows={3}
+              className="deft-input resize-none"
+              placeholder="Hi team — excited to be here!"
+            />
+            {postError && <AuthAlert role="alert">{postError}</AuthAlert>}
+            <StepActions skip={finish} skipLabel="Skip — finish onboarding">
+              <button onClick={postFirstMessage} disabled={posting} aria-busy={posting} className="deft-btn deft-btn-primary ml-auto">
+                {posting ? 'Posting…' : <>Post and finish <Check size={14} /></>}
+              </button>
+            </StepActions>
+          </>
+        )}
+      </AuthCard>
+    </AuthScreen>
+  );
+}
+
+/** The quiet way out on the left, the step's one button on the right; they wrap on a narrow phone. */
+function StepActions({ skip, skipLabel = 'Skip onboarding', children }: { skip: () => void; skipLabel?: string; children: React.ReactNode }) {
+  return (
+    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+      <button onClick={skip} className="deft-btn deft-btn-ghost">{skipLabel}</button>
+      {children}
     </div>
   );
 }
 
-function FeatureRow({ icon, title, body }: { icon: React.ReactNode; title: string; body: string }) {
+/** One thing Deft does: an icon in a well, or a mark of its own such as Defty's square. */
+function FeatureRow({ icon, mark, title, body }: { icon?: React.ReactNode; mark?: React.ReactNode; title: string; body: string }) {
   return (
     <div className="flex items-start gap-3">
-      <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0"
-        style={{ background: 'var(--surface-container-low)', color: 'var(--primary)' }}>
-        {icon}
-      </div>
+      {mark ?? (
+        <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-[var(--surface-container-low)] text-[var(--primary)]">
+          {icon}
+        </div>
+      )}
       <div className="flex-1">
-        <p className="text-[0.875rem] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>{title}</p>
-        <p className="text-[0.8125rem] leading-relaxed mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>{body}</p>
+        <p className="text-[14px] font-semibold leading-tight text-[var(--on-surface)]">{title}</p>
+        <p className="mt-0.5 text-[13px] leading-relaxed text-[var(--on-surface-variant)]">{body}</p>
       </div>
     </div>
   );

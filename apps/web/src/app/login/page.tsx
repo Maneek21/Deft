@@ -4,10 +4,8 @@ import { useEffect, useState, Suspense } from 'react';
 import { dropUnbackedOAuthMarker } from '@/lib/oauth-popup-marker';
 import { useAuth } from '@/lib/auth-context';
 import Link from 'next/link';
-import { Eye, EyeOff } from 'lucide-react';
-import { Logo } from '@/components/brand/logo';
+import { AuthAlert, AuthCard, AuthScreen, RevealButton } from '@/components/auth-screen';
 import { TwoStepError, type TwoStepPending } from '@/lib/two-step';
-
 
 export default function LoginPage() {
   return (
@@ -70,168 +68,96 @@ function LoginContent() {
   };
 
   return (
-    <div
-      className="min-h-screen flex items-center justify-center p-4 relative overflow-hidden"
-      style={{ background: 'var(--surface-lowest)' }}
-    >
-      {/* Decorative backdrop gradients — soft atmospheric light */}
-      <div className="fixed top-0 left-1/4 w-[500px] h-[500px] rounded-full pointer-events-none -z-10"
-        style={{ background: 'var(--accent-muted)', filter: 'blur(120px)', opacity: 0.3 }} />
-      <div className="fixed bottom-0 right-1/4 w-[600px] h-[600px] rounded-full pointer-events-none -z-10"
-        style={{ background: 'var(--accent-muted)', filter: 'blur(140px)', opacity: 0.2 }} />
+    <AuthScreen>
+      <AuthCard>
+        <h1 className="deft-page-title text-center text-[var(--on-surface)]">Sign in to your workspace</h1>
 
-      <main className="w-full max-w-[400px] flex flex-col items-center gap-8">
-        {/* Brand identity */}
-        <div className="flex flex-col items-center gap-4 text-center">
-          <Logo variant="wordmark" className="h-12 w-auto" priority />
-          <p className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>
-            Sign in to your workspace
-          </p>
-        </div>
-
-        {/* Auth card */}
-        <div className="w-full p-8 flex flex-col gap-6"
-          style={{
-            background: 'var(--surface-dim)',
-            borderRadius: '0.75rem',
-            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.5)',
-            outline: '1px solid var(--ghost-border)',
-          }}>
-          {pending && (
-            <form onSubmit={handleCode} className="flex flex-col gap-4">
-              {error && (
-                <div className="px-4 py-3 text-[0.8125rem] rounded-lg" role="alert"
-                  style={{ background: 'rgba(147,0,10,0.3)', color: 'var(--error)' }}>
-                  {error}
-                </div>
-              )}
-              <div className="flex flex-col gap-2">
-                <label htmlFor="login-two-step-code" className="text-[0.6875rem] font-semibold uppercase"
-                  style={{ color: 'var(--on-surface-variant)', letterSpacing: '0.05em' }}>
-                  {useRecoveryCode ? 'Recovery code' : 'Code from your authenticator app'}
-                </label>
-                <input id="login-two-step-code" value={code} onChange={e => setCode(e.target.value)}
-                  placeholder={useRecoveryCode ? 'XXXX-XXXX-XXXX-XXXX' : '123456'}
-                  inputMode={useRecoveryCode ? 'text' : 'numeric'}
-                  autoComplete="one-time-code"
-                  autoFocus
-                  className="w-full h-11 px-4 text-[0.875rem] outline-none"
-                  style={{
-                    background: 'var(--surface-container)',
-                    border: '1px solid var(--outline-variant)',
-                    borderRadius: '0.5rem',
-                    color: 'var(--foreground)',
-                  }}
-                  required />
-                {useRecoveryCode && (
-                  <p className="text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
-                    A recovery code works once, and using one signs you out everywhere else.
-                    You will then set up a new authenticator before you can continue.
-                  </p>
-                )}
-              </div>
-              <button type="submit" disabled={loading || code.trim().length < 6}
-                className="w-full h-11 font-semibold text-[0.875rem] mt-2 disabled:opacity-50 active:scale-[0.98]"
-                style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem', border: 'none' }}>
-                {loading ? 'Checking...' : 'Continue'}
-              </button>
-              <button type="button" onClick={() => { setUseRecoveryCode(v => !v); setCode(''); setError(''); }}
-                className="min-h-[44px] text-[0.8125rem] underline underline-offset-4" style={{ color: 'var(--primary)' }}>
-                {useRecoveryCode ? 'Use a code from your authenticator app' : 'Use a recovery code instead'}
-              </button>
-              <button type="button" onClick={() => { setPending(null); setCode(''); setError(''); }}
-                className="min-h-[44px] text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>
-                Back to sign in
-              </button>
-            </form>
-          )}
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4" hidden={pending !== null}>
-            {error && (
-              <div className="px-4 py-3 text-[0.8125rem] rounded-lg"
-                style={{ background: 'rgba(147,0,10,0.3)', color: 'var(--error)' }}>
-                {error}
-              </div>
-            )}
-
-            <div className="flex flex-col gap-2">
-              <label htmlFor="login-email" className="text-[0.6875rem] font-semibold uppercase"
-                style={{ color: 'var(--on-surface-variant)', letterSpacing: '0.05em' }}>
-                Email Address
+        {pending && (
+          <form onSubmit={handleCode} className="flex flex-col gap-4">
+            {error && <AuthAlert role="alert">{error}</AuthAlert>}
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="login-two-step-code" className="deft-label">
+                {useRecoveryCode ? 'Recovery code' : 'Code from your authenticator app'}
               </label>
-              <input id="login-email" type="email" value={email} onChange={e => setEmail(e.target.value)}
-                placeholder="name@company.com"
-                autoComplete="email"
-                inputMode="email"
+              <input id="login-two-step-code" value={code} onChange={e => setCode(e.target.value)}
+                placeholder={useRecoveryCode ? 'XXXX-XXXX-XXXX-XXXX' : '123456'}
+                inputMode={useRecoveryCode ? 'text' : 'numeric'}
+                autoComplete="one-time-code"
                 autoFocus
-                className="w-full h-11 px-4 text-[0.875rem] outline-none"
-                style={{
-                  background: 'var(--surface-container)',
-                  border: '1px solid var(--outline-variant)',
-                  borderRadius: '0.5rem',
-                  color: 'var(--foreground)',
-                }}
+                className="deft-input"
                 required />
+              {useRecoveryCode && (
+                <p className="text-[12px] leading-4 text-[var(--on-surface-variant)]">
+                  A recovery code works once, and using one signs you out everywhere else.
+                  You will then set up a new authenticator before you can continue.
+                </p>
+              )}
             </div>
-
-            <div className="flex flex-col gap-2">
-              <div className="flex justify-between items-center">
-                <label htmlFor="login-password" className="text-[0.6875rem] font-semibold uppercase"
-                  style={{ color: 'var(--on-surface-variant)', letterSpacing: '0.05em' }}>
-                  Password
-                </label>
-                <Link href="/forgot-password"
-                  className="inline-flex items-center min-h-[44px] px-2 -mx-2 text-[0.75rem]"
-                  style={{ color: 'var(--primary)' }}>
-                  Forgot?
-                </Link>
-              </div>
-              <div className="relative">
-                <input id="login-password" type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  autoComplete="current-password"
-                  className="w-full h-11 px-4 pr-10 text-[0.875rem] outline-none"
-                  style={{
-                    background: 'var(--surface-container)',
-                    border: '1px solid var(--outline-variant)',
-                    borderRadius: '0.5rem',
-                    color: 'var(--foreground)',
-                  }}
-                  required />
-                <button type="button" onClick={() => setShowPw(s => !s)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center"
-                  aria-label={showPw ? 'Hide password' : 'Show password'}
-                  style={{ color: 'var(--on-surface-variant)' }}>
-                  {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-            </div>
-
-            <button type="submit" disabled={loading}
-              className="w-full h-11 font-semibold text-[0.875rem] mt-2 disabled:opacity-50 active:scale-[0.98]"
-              style={{
-                background: 'var(--accent-fill)',
-                color: '#FFFFFF',
-                borderRadius: '0.5rem',
-                border: 'none',
-              }}>
-              {loading ? 'Signing in...' : 'Sign in'}
+            <button type="submit" disabled={loading || code.trim().length < 6} aria-busy={loading}
+              className="deft-btn deft-btn-primary mt-2 w-full">
+              {loading ? 'Checking...' : 'Continue'}
+            </button>
+            <button type="button" onClick={() => { setUseRecoveryCode(v => !v); setCode(''); setError(''); }}
+              className="min-h-[44px] text-[13px] text-[var(--primary)] underline underline-offset-4">
+              {useRecoveryCode ? 'Use a code from your authenticator app' : 'Use a recovery code instead'}
+            </button>
+            <button type="button" onClick={() => { setPending(null); setCode(''); setError(''); }}
+              className="min-h-[44px] text-[13px] text-[var(--on-surface-variant)]">
+              Back to sign in
             </button>
           </form>
+        )}
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4" hidden={pending !== null}>
+          {error && <AuthAlert>{error}</AuthAlert>}
 
-        </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="login-email" className="deft-label">
+              Email address
+            </label>
+            <input id="login-email" type="email" value={email} onChange={e => setEmail(e.target.value)}
+              placeholder="name@company.com"
+              autoComplete="email"
+              inputMode="email"
+              autoFocus
+              className="deft-input"
+              required />
+          </div>
 
-        {/* Footer */}
-        <div className="flex flex-col items-center gap-2 text-[0.875rem]" style={{ color: 'var(--outline)' }}>
-          <p>
-            Don&apos;t have an account?{' '}
-            <Link href="/signup" className="underline underline-offset-4"
-              style={{ color: 'var(--primary)' }}>
-              Sign up
-            </Link>
-          </p>
-          <Link href="/license" className="text-[0.75rem] underline underline-offset-4">License &amp; source</Link>
-        </div>
-      </main>
-    </div>
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between">
+              <label htmlFor="login-password" className="deft-label">
+                Password
+              </label>
+              <Link href="/forgot-password"
+                className="-mx-2 inline-flex min-h-[44px] items-center px-2 text-[12px] text-[var(--primary)]">
+                Forgot?
+              </Link>
+            </div>
+            <div className="relative">
+              <input id="login-password" type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)}
+                placeholder="••••••••"
+                autoComplete="current-password"
+                className="deft-input pr-12"
+                required />
+              <RevealButton shown={showPw} onToggle={() => setShowPw(s => !s)} />
+            </div>
+          </div>
+
+          <button type="submit" disabled={loading} aria-busy={loading} className="deft-btn deft-btn-primary mt-2 w-full">
+            {loading ? 'Signing in...' : 'Sign in'}
+          </button>
+        </form>
+      </AuthCard>
+
+      <div className="flex flex-col items-center gap-2 text-[14px] text-[var(--outline)]">
+        <p>
+          Don&apos;t have an account?{' '}
+          <Link href="/signup" className="text-[var(--primary)] underline underline-offset-4">
+            Sign up
+          </Link>
+        </p>
+        <Link href="/license" className="text-[12px] underline underline-offset-4">License &amp; source</Link>
+      </div>
+    </AuthScreen>
   );
 }
