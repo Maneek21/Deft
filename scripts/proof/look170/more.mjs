@@ -15,6 +15,7 @@ import { storyTime } from './time.mjs';
 import { longContent } from './long.mjs';
 import { installApp } from './app.mjs';
 import { papers } from './papers.mjs';
+import { talk } from './talk.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = arg('base');
@@ -95,6 +96,7 @@ const app = await installApp({ nadia, step });
 // ---- documents with comments, versions and a suggestion, and an outside app that asks for access ----
 const others = Object.fromEntries(['kai', 'mei'].map((k) => [k, sharedSession(state, BASE, k, people[k])]));
 const paper = await papers({ base: BASE, nadia, as: (k) => others[k], state, scout, tool, sql, lit, step, drive: long.longDrive });
+const chat = await talk({ base: BASE, nadia, as: (k) => others[k], state, sql, lit, step, newId });
 
 // ---- Defty ----
 await step('a Defty answer', async () => {
@@ -140,7 +142,7 @@ const vars = {
   skill: one('SELECT slug FROM skills WHERE org_id IS NULL ORDER BY slug LIMIT 1;'),
   wiki: one('SELECT slug FROM wiki_pages WHERE is_deleted = false ORDER BY slug LIMIT 1;') ?? one('SELECT slug FROM wiki_pages ORDER BY slug LIMIT 1;'),
   contact: Object.values(state.ids.contacts)[0]?.contactId,
-  ...long, ...app, ...paper,
+  ...long, ...app, ...paper, ...chat,
 };
 state.sessions = { ...state.sessions, nadia: nadia.toJSON(), ...Object.fromEntries(Object.entries(others).map(([k, s]) => [k, s.toJSON()])) };
 delete state.password;

@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { createHash, randomBytes } from 'node:crypto';
 import { eventually } from '../lib/api.mjs';
 
-const TITLE = 'Beacon 2.0 launch day: who does what, hour by hour, and whom to call when a check turns amber';
+const TITLE = 'Beacon 2.0 launch day: who does what, hour by hour, and whom to call';
 const PAPER = `# Launch day runbook
 
 Wednesday, 15:00 UTC. Everyone listed here is online from 14:00 until the first hour is over.
@@ -76,7 +76,7 @@ export async function papers({ base, nadia, as, state, scout, tool, sql, lit, st
       await page.goto(`/d/${vars.paper}`);
       const editor = page.locator('.ProseMirror[contenteditable="true"]').first();
       await editor.getByText('We switch the plan page back').click({ timeout: 45_000 });
-      await page.keyboard.press('End');
+      await page.keyboard.press('Control+End');
       await page.keyboard.press('Enter');
       await page.keyboard.type('Still open before launch day:', { delay: 15 });
       await page.keyboard.press('Enter');

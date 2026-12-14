@@ -28,7 +28,7 @@ const arrives = (page, events) => page.evaluate((list) => {
   for (const e of list) live.at(-1).dispatchEvent(new MessageEvent('message', { data: `42${JSON.stringify(e)}` }));
 }, events);
 // The call's clock and a card's six seconds stop here, so two pictures in a row can be the same.
-const stopTimers = (page) => page.evaluate(() => { const last = window.setTimeout(() => {}, 0); for (let i = Math.max(0, last - 20000); i <= last; i += 1) { try { window.clearInterval(i); } catch { /* another kind of timer */ } } });
+export const stopTimers = (page) => page.evaluate(() => { const last = window.setTimeout(() => {}, 0); for (let i = Math.max(0, last - 20000); i <= last; i += 1) { try { window.clearInterval(i); } catch { /* another kind of timer */ } } });
 const RING = '[aria-label="Huddle invitations"]';
 const shows = (page, text) => page.waitForFunction((t) => [...document.querySelectorAll('[data-huddle-view]')].some((e) => e.getClientRects().length && e.innerText.includes(t)), text, { timeout: 45_000, polling: 100 });
 

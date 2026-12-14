@@ -47,6 +47,8 @@ export const scroller = (page) => page.evaluate(() => {
 //   { "click" | "hover" | "focus": "New" }     focus shows the ring a keyboard gives
 //   { "fill": "name@company.com", "with": "..." }
 //   { "press": "ArrowDown" }
+//   { "type": "words, key by key, where the caret is" }
+//   { "attach": "a file name" }          a small made-up file, chosen in the page's own file box
 //   { "see": "words that must show" }
 // A name ends with * to match the start only. A name may be a list: the two sides, or the two sizes, can call one
 // thing by different names. { "css": "...", "nth": 1 } stands in for a name. "optional": true is for a step only one
@@ -79,6 +81,8 @@ async function doStep(page, written, say) {
   try {
     if (step.see) await find(page, step.see, BY_TEXT, look);
     else if (step.press) await page.keyboard.press(step.press);
+    else if (step.type) await page.keyboard.type(step.type, { delay: 40 });
+    else if (step.attach) await page.locator('input[type="file"]').first().setInputFiles({ name: step.attach, mimeType: 'text/csv', buffer: Buffer.from('Day,Colour\nAmber,#b45309\n'.repeat(40)) });
     else if (step.fill) await (await find(page, step.fill, BY_LABEL, look)).fill(step.with);
     else if (step.hover) await (await find(page, step.hover, any, look)).hover({ timeout: 8000 });
     else if (step.focus) {
@@ -141,7 +145,7 @@ export function camera({ base, privateDir, clock }) {
         // A page row can make one answer fail, or come late, to show what the page does then.
         if (route.fail?.some((f) => p.startsWith(fillIn(f, as)))) return h.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Something went wrong","code":"INTERNAL_ERROR"}' });
         // `answers` gives the page a made-up reply for a state the company is not in (a first day, an expired invite).
-        const made = route.answers?.[`${q.method()} ${p}`];
+        const made = Object.entries(route.answers ?? {}).find(([k]) => fillIn(k, as) === `${q.method()} ${p}`)?.[1];
         if (made) return h.fulfill({ status: made.status ?? 200, contentType: 'application/json', body: JSON.stringify(made.body ?? {}) });
         // `change` keeps the real reply and changes a few of its values.
         const change = route.change?.[`${q.method()} ${p}`];
