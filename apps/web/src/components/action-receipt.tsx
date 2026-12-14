@@ -33,14 +33,15 @@ export function pressedAction(id: string): void { pressed = { id, until: Date.no
 const focusIsLost = () => document.activeElement === null || document.activeElement === document.body;
 const useBeforePaint = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
-/** Gives the focus on when the card or line in `ref` goes while it holds it: to the next card of the list, or the one before. */
+/** Gives the focus on when the card or line in `ref` goes while it holds it: to the next card of the list, the one before, or the panel they were in. */
 export function usePassFocusOn(ref: { current: HTMLElement | null }): void {
   useBeforePaint(() => {
     const own = ref.current;
     return () => {
       if (!own || !own.contains(document.activeElement)) return;
       const cards = [...document.querySelectorAll<HTMLElement>('[data-approval-card]')].filter((card) => card !== own);
-      const next = cards.find((card) => own.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) ?? cards.at(-1);
+      const next = cards.find((card) => own.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) ?? cards.at(-1)
+        ?? own.parentElement?.closest<HTMLElement>('[role="dialog"][tabindex]');
       setTimeout(() => { if (focusIsLost() && next?.isConnected) next.focus({ preventScroll: false }); }, 0);
     };
   }, [ref]);

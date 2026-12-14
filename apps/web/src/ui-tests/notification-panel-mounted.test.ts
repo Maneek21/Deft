@@ -20,7 +20,7 @@ const NEXT_STUBS: Record<string, string> = {
   'next/dynamic': "export default function dynamic() { return () => null; }",
 };
 const HARNESS = `
-import { createElement, useState } from 'react';
+import { createElement, useCallback, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthContext } from './src/lib/auth-context';
 import { ChatContext } from './src/lib/chat-context';
@@ -29,7 +29,10 @@ import { NotificationPanel } from './src/components/notification-panel';
 setActiveSessionCacheScope('org:u1:s:0');
 function Header() {
   const [open, setOpen] = useState(true);
-  return createElement('div', { style: { position: 'relative', height: 48 } }, open && createElement(NotificationPanel, { onClose: () => setOpen(false) }));
+  const bell = useRef(null);
+  const close = useCallback(() => setOpen(false), []);
+  return createElement('div', { style: { height: 48 } }, createElement('button', { ref: bell, onClick: () => setOpen((now) => !now) }, 'Bell'),
+    open && createElement(NotificationPanel, { onClose: close, anchorRef: bell }));
 }
 createRoot(document.getElementById('root')).render(
   createElement(AuthContext.Provider, { value: { user: { id: 'u1', name: 'Nadia' }, org: { id: 'org' }, sessionCacheScope: 'org:u1:s:0' } },
@@ -165,6 +168,7 @@ test('Escape closes the box first, then the bell', async (t) => {
   assert.equal(await panel.count(), 1);
   await page.keyboard.press('Escape');
   await panel.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => (document.activeElement as HTMLElement).innerText), 'Bell', 'the keyboard is back on the bell');
   assert.deepEqual(sent, []);
 });
 
@@ -181,4 +185,8 @@ test('dismissed, the card leaves the list and the keyboard is on the next one', 
   await page.waitForFunction(() => document.activeElement?.matches('[data-approval-card]'));
   assert.match(await page.evaluate(() => (document.activeElement as HTMLElement).innerText), /Words of two\./);
   assert.deepEqual(sent, ['reject one']);
+  // With none left the bell itself keeps the keyboard, so Tab goes on inside it.
+  await button(panel, 'Dismiss').evaluate((el: HTMLElement) => { el.focus(); el.click(); });
+  await panel.getByText('Nothing is waiting on you.').waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Needs your attention');
 });
