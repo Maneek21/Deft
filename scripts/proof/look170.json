@@ -1,13 +1,25 @@
 {
-  "asked_at": "2026-12-14T21:16:43.133Z",
+  "asked_at": "2026-12-14T21:17:10.738Z",
   "jobs": [
     {
-      "name": "t4-home",
+      "name": "t4-chat-a",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "f4a420a91936f46b13589feb4acb6fa8c040f237",
       "pages": [
-        "all-home",
-        "all-notifications"
+        "chat",
+        "chat-late-approvals",
+        "chat-knowledge-panel",
+        "thread",
+        "chat-dm",
+        "reminders",
+        "chat-mixed",
+        "thread-late-approvals",
+        "chat-empty",
+        "chat-not-loaded",
+        "chat-message-hover",
+        "chat-message-menu",
+        "chat-message-edit",
+        "chat-edit-history"
       ],
       "modes": [
         "light",
