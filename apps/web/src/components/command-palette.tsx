@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { api } from '@/lib/api';
 import { moduleSearchNotice } from '@/lib/module-search-notice';
@@ -230,17 +230,16 @@ export function CommandPalette() {
   useEffect(() => {
     const openHandler = () => {
       setOpen(true);
-      setTimeout(() => inputRef.current?.focus(), 0);
+      // Already open: back to the field.
+      inputRef.current?.focus();
     };
     document.addEventListener(OPEN_COMMAND_PALETTE_EVENT, openHandler as EventListener);
     return () => document.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, openHandler as EventListener);
   }, []);
 
-  // Focus input when opened
-  useEffect(() => {
-    if (open) {
-      setTimeout(() => inputRef.current?.focus(), 0);
-    }
+  // The keyboard is in the field before the palette is drawn, so no key pressed right after opening is lost.
+  useLayoutEffect(() => {
+    if (open) inputRef.current?.focus();
   }, [open]);
 
   // Debounced search
@@ -344,23 +343,32 @@ export function CommandPalette() {
     setSelectedIndex(keep !== null && keep < flatItems.length ? keep : 0);
   }, [flatItems.length]);
 
+  // Escape from a prompt rolls back to the commands list, not all the
+  // way out — gives the user a way to cancel without re-typing `>`.
+  const escape = useCallback(() => {
+    if (!activePrompt) { close(); return; }
+    setActivePrompt(null);
+    setPromptError(null);
+    promptSubmission.current += 1;
+    setQuery('/');
+    inputRef.current?.focus();
+  }, [activePrompt, close]);
+
+  // Escape is heard wherever the keyboard is: a click on an empty part of the palette, or Tab, leaves the field.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const handler = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      e.preventDefault();
+      escape();
+    };
+    document.addEventListener('keydown', handler);
+    return () => document.removeEventListener('keydown', handler);
+  }, [open, escape]);
+
   // Keyboard navigation
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        // Escape from a prompt rolls back to the commands list, not all the
-        // way out — gives the user a way to cancel without re-typing `>`.
-        if (activePrompt) {
-          setActivePrompt(null);
-          setPromptError(null);
-          promptSubmission.current += 1;
-          setQuery('/');
-          return;
-        }
-        close();
-        return;
-      }
       if (e.key === 'ArrowDown') {
         if (activePrompt) return;
         e.preventDefault();

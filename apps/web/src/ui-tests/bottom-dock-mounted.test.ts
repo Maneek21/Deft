@@ -21,6 +21,7 @@ const HARNESS = `
 import { useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import ChatPage from '@/app/(app)/chat/page';
+import { api } from '@/lib/api';
 import { ChatContext } from '@/lib/chat-context';
 import { BottomNotices } from '@/components/bottom-notices';
 import { HuddleOverlay } from '@/components/huddle-overlay';
@@ -68,6 +69,9 @@ function Page() {
   );
 }
 localStorage.setItem('deft-access-token', 'mounted-test-token');
+// The list of names keeps what it loads only for the same signed-in session.
+const token = 'h.' + btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 'test' })) + '.s';
+api.getAccessToken = () => token;
 createRoot(document.getElementById('root')).render(<Page />);
 `;
 
@@ -216,6 +220,8 @@ for (const shape of SHAPES) {
   test(`${shape.width}×${shape.height}: the strip keeps its controls, and opens`, async () => {
     const f = await open(shape);
     try {
+      // With nothing written, a phone's message box has a microphone where Send is.
+      await draft(f.page);
       await f.page.evaluate(() => (window as any).__show({ call: true, alerts: 1 }));
       const phone = shape.width < 768;
       const strip = f.page.locator(`[data-huddle-view="compact-${phone ? 'phone' : 'laptop'}"]`);
