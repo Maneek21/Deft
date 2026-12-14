@@ -1,27 +1,15 @@
 {
-  "asked_at": "2026-12-14T18:25:55.931Z",
+  "asked_at": "2026-12-14T18:28:45.344Z",
   "jobs": [
     {
-      "name": "darker-1",
-      "before": "d01b93eca25f280273600e58aa346e4fefafe046",
-      "after": "02290f4dc21dbb50ba7b18a6fc8e0cb9ecb59959",
+      "name": "knowledge-4",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "3f4dd08fcc18c034568302d7dff297e85bd29490",
       "pages": [
-        "home",
-        "chat",
-        "thread",
-        "tasks",
-        "task-detail",
-        "calendar",
-        "drive",
-        "doc",
-        "doc-suggestion",
-        "knowledge-page",
-        "notifications",
-        "settings",
-        "control-menu",
-        "control-confirm"
+        "knowledge-graph"
       ],
       "modes": [
+        "light",
         "dark"
       ],
       "devices": [
