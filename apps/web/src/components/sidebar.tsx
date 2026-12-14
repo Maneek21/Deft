@@ -374,7 +374,9 @@ function ChatSidebarContent({
                         avatarUrl={primary?.avatar_url}
                         kind={primary?.kind}
                         isDefty={primary !== undefined && primary.id === deftyUserId}
-                        size={24}
+                        // Defty is the slash alone here; the pixel around it keeps it in line.
+                        size={primary !== undefined && primary.id === deftyUserId ? 22 : 24}
+                        className={primary !== undefined && primary.id === deftyUserId ? 'm-px' : ''}
                       />
                       {!isAgent && memberStatus !== 'offline' && (
                         <div
