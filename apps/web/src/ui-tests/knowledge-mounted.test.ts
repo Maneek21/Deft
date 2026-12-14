@@ -355,6 +355,16 @@ for (const size of [{ width: 390, height: 844, touch: true }, { width: 1280, hei
   assert.deepEqual(errors, []);
 });
 
+const LONG = ['Status page colours', 'We answer every beta customer within one working day', 'Customer call summaries', 'Beacon architecture', 'Incident write-ups', 'Glossary', 'Pricing principles', 'Ideal customer', 'On-call', 'How we deploy'];
+for (const count of [3, 5, 10]) test(`1280 px: ${count} pages with long names have room for every name at first`, async (t) => {
+  const nodes = LONG.slice(0, count).map((title, i) => ({ id: `l${i}`, slug: `l-${i}`, title, type: TYPES[i % TYPES.length]!, confidence: 1 }));
+  const { page, errors } = await open(t, '/knowledge?view=graph', { width: 1280, height: 800, answers: (_m, url) => (url.pathname === '/api/wiki/graph' ? { body: { ...EIGHT, nodes } } : undefined) });
+  await page.locator('svg text').nth(count - 1).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('svg text:visible').count(), count);
+  assert.equal(await outside(page), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('the graph: a page that gets the focus comes into view', async (t) => {
   const { page, errors } = await open(t, '/knowledge?view=graph', { answers: eight });
   await page.locator('svg text').nth(7).waitFor();

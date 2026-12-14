@@ -338,7 +338,10 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     simulation.tick(300);
     draw();
 
-    /** Shows all of the graph, names included, at the largest zoom up to 1. The pages stay where they are. */
+    /**
+     * Shows all of the graph, names included, at the largest zoom up to 1. A few pages in a wide box start further in,
+     * as far as gives the most names room. The pages stay where they are.
+     */
     const fit = () => {
       const width = container.clientWidth;
       const height = container.clientHeight;
@@ -369,6 +372,14 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
           if (fits(mid)) low = mid; else high = mid;
         }
         scale = low;
+      } else {
+        let most = 0;
+        for (let k = 1; k <= 2 && fits(k) && most < simNodes.length; k += 0.1) {
+          zoom = k;
+          giveNames();
+          const named = simNodes.filter(node => node.named).length;
+          if (named > most) { most = named; scale = k; }
+        }
       }
       const edge = reach(scale);
       // A large graph starts further out than the usual least zoom, and can be brought back there.
