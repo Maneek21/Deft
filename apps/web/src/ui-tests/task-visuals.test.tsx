@@ -130,7 +130,6 @@ function localMaps(source: string): number[] {
 const HELD: Record<string, [count: number, owner: string]> = {
   'app/(app)/settings/teams/page.tsx': [1, 'Settings: P0 and P1 both take the warning tone'],
   'app/(app)/dashboard/lib/dashboard-helpers.ts': [1, 'Home: the in-review nudge takes the highlight'],
-  'components/task-detail.tsx': [2, 'Tasks: the finished-subtask tick and title'],
 };
 
 test('the scan reads a local map across line breaks, for every status and priority', () => {
