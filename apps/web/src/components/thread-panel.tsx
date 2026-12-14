@@ -42,6 +42,7 @@ import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor } from './documents/document-card';
 import { useChatContext } from '@/lib/chat-context';
 import { PersonAvatar } from './person-avatar';
+import { usePanelFillsScreen } from './side-panel-place';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { CALL_ROOM } from '@/lib/bottom-dock';
@@ -304,7 +305,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const listContentRef = useRef<HTMLDivElement>(null);
   // As in the channel: the thread stays at its newest reply while approvals and pictures arrive.
   const listEnd = useKeepAtEnd(listRef, listContentRef);
-  const [isMobile, setIsMobile] = useState(false);
+  const isMobile = usePanelFillsScreen();
   const [pendingFiles, setPendingFiles] = useState<{ id: string; url: string; name: string; type: string; size: number }[]>([]);
   const activeMessageIdRef = useRef(messageId);
   activeMessageIdRef.current = messageId;
@@ -337,13 +338,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, fallbackData: {} },
   );
   useRoomPendingApprovalsRefresh(pendingBySpaceKey);
-
-  useEffect(() => {
-    const check = () => setIsMobile(window.innerWidth < 768);
-    check();
-    window.addEventListener('resize', check);
-    return () => window.removeEventListener('resize', check);
-  }, []);
 
   const closeThread = useCallback(() => {
     router.replace(spaceId ? `/chat?space=${spaceId}` : '/chat');

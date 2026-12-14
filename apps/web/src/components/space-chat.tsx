@@ -63,7 +63,7 @@ import { SpaceMembersPanel } from './space-members-panel';
 import { TaskQuickCreate } from './task-quick-create';
 import { PinnedBar } from './pinned-messages';
 import { MenuKeys, moveInToolbar } from './message-tools';
-import { SidePanelPlace, besidePanel, type PanelLies } from './side-panel-place';
+import { SidePanelPlace, type PanelLies } from './side-panel-place';
 import { usePins } from '@/hooks/use-pins';
 import { ScheduledPanel } from './scheduled-panel';
 import { KnowledgePanel } from './knowledge-panel';
@@ -78,6 +78,7 @@ import useSWR, { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
 import { PersonAvatar } from './person-avatar';
+import { personName } from '@/lib/person-name';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { useAgentStates } from '@/hooks/use-agent-states';
@@ -1544,7 +1545,11 @@ export function SpaceChat({
     : spaceName;
   // The panel, the thread's or Knowledge, that lies over this conversation.
   const lies = threadLies === 'beside' ? knowledgeLies : threadLies;
-  const clearOfPanel = besidePanel(lies);
+  const over = lies === 'over';
+  // The messages go on under a panel that lies over them. What can be pressed there, and what is centred, keeps clear of it.
+  const clearOfPanel = over ? 'md:pr-[400px]' : '';
+  // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
+  const clearInFocus = over ? 'md:has-[:focus-visible]:pr-[400px]' : '';
   // In a sentence: "#" is for a channel only.
   const here = isDm ? displayName : `#${spaceName}`;
 
@@ -1556,10 +1561,11 @@ export function SpaceChat({
         if (isThreadlessChannelMessageDestination(href, window.location.origin)) setThreadMessage(null);
         router.push(href);
       })}>
-      <div className="flex flex-col h-full flex-1 min-w-0">
+      {/* Everything but the messages stands beside a panel that lies over them; behind one that covers them nothing can be reached. */}
+      <div className={`flex flex-col h-full flex-1 min-w-0 ${clearOfPanel}`} inert={lies === 'covers'}>
         {/* Header */}
         <div
-          className="px-3 md:px-5 flex-shrink-0 border-b"
+          className="@container px-3 md:px-5 flex-shrink-0 border-b"
           style={{ borderColor: 'var(--ghost-border)' }}
         >
           <SpaceChatHeader
@@ -1699,10 +1705,10 @@ export function SpaceChat({
         {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} />}
 
         {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
-        <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
+        <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${over ? 'md:-mr-[400px]' : ''} ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
           <div ref={listContentRef}>
           {recapSummary && (
-            <div className="deft-soft-card sticky top-2 z-10 mx-1 mb-4 mt-2 p-4">
+            <div className={`deft-soft-card sticky top-2 z-10 mx-1 mb-4 mt-2 p-4 ${over ? 'md:mr-[400px]' : ''}`}>
               <div className="flex items-center justify-between mb-2">
                 <span className="deft-section-title">Catch up</span>
                 <button type="button" onClick={() => setRecapSummary(null)} aria-label="Dismiss catch up summary" className="deft-icon-button -my-1 -mr-2">
@@ -1712,6 +1718,7 @@ export function SpaceChat({
               <div className="max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(recapSummary)) }} />
             </div>
           )}
+          <div className={clearOfPanel}>
           {historyStatus === 'error' && (
             <ChatLoadError message="Could not load messages." onRetry={() => { void retryHistory(); }} retrying={historyRetrying} />
           )}
@@ -1719,7 +1726,7 @@ export function SpaceChat({
             <ChatLoadError message="Could not load new messages." onRetry={retryCatchUp} retrying={catchUpRetrying} />
           )}
           {hasEarlierHistory && (
-            <div className={`flex justify-center py-2 ${clearOfPanel}`}>
+            <div className="flex justify-center py-2">
               <button
                 type="button"
                 onClick={() => { void loadEarlierHistory(); }}
@@ -1743,6 +1750,7 @@ export function SpaceChat({
               description="Send a message to kick things off."
             />
           )}
+          </div>
           {messages
             .filter((m) => {
               const meta = ((m as any).metadata ?? {}) as Record<string, unknown>;
@@ -1840,7 +1848,7 @@ export function SpaceChat({
                     <button
                       type="button"
                       aria-label="Open message actions"
-                      className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0"
+                      className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0 z-[1]"
                       style={{ color: 'var(--outline)' }}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1859,7 +1867,7 @@ export function SpaceChat({
                       role={isHovered ? 'toolbar' : undefined}
                       aria-label={isHovered ? 'Message actions' : undefined}
                       onKeyDown={moveInToolbar}
-                      className={`absolute -top-5 right-3 z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
+                      className={`absolute -top-5 right-3 ${over ? 'md:right-[412px]' : ''} z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
                       style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
                     >
                       {isHovered && <>
@@ -2071,7 +2079,7 @@ export function SpaceChat({
                   )}
 
                   {grouped ? (
-                    <div className="flex gap-3 py-[2px]">
+                    <div className={`flex gap-3 py-[2px] ${clearInFocus}`}>
                       <div className="w-8 flex-shrink-0 flex items-start justify-center">
                         <div className="flex items-center justify-center gap-1 pt-[3px]">
                           {isHovered && (
@@ -2207,7 +2215,7 @@ export function SpaceChat({
                       </div>
                     </div>
                   ) : (
-                    <div className="flex gap-3 py-1.5">
+                    <div className={`flex gap-3 py-1.5 ${clearInFocus}`}>
                       <div className="relative h-8 w-8 flex-shrink-0 self-start">
                         <div
                           className="cursor-pointer hover:opacity-80"
@@ -2234,14 +2242,14 @@ export function SpaceChat({
                           <button
                             type="button"
                             // By touch the name and the picture are one target, 44px high at the picture; the message's words lie over its end.
-                            className="relative min-w-0 break-words text-left text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline pointer-coarse:before:absolute pointer-coarse:before:-left-11 pointer-coarse:before:-top-1.5 pointer-coarse:before:right-0 pointer-coarse:before:h-11 pointer-coarse:before:content-['']"
+                            className="min-w-0 break-words text-left text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-left-11 pointer-coarse:before:-top-1.5 pointer-coarse:before:right-0 pointer-coarse:before:h-11 pointer-coarse:before:content-['']"
                             style={{ color: 'var(--on-surface)' }}
                             onClick={(e) => {
                               const rect = e.currentTarget.getBoundingClientRect();
                               setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
                             }}
                           >
-                            {msg.user_name}
+                            {personName(msg.user_name)}
                           </button>
                           {sender.isAgent && <AIBadge />}
                           {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
@@ -2254,8 +2262,8 @@ export function SpaceChat({
                             <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
                           )}
                         </div>
-                        {/* Over the end of the name's touch target, so a link in the first line is pressed as itself. */}
-                        <div className="relative">
+                        {/* By touch over the end of the name's target, so a link in the first line is pressed as itself. */}
+                        <div className="pointer-coarse:relative">
                         {msg.is_deleted ? (
                           <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
@@ -2382,13 +2390,10 @@ export function SpaceChat({
             );
           })}
           <div ref={messagesEndRef} className={CALL_ROOM} />
-          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} />}
+          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} besidePanel={over} />}
           </div>
         </div>
 
-        {/* The message box and what stands on it keep clear of a panel over the conversation; with no room left beside the
-            panel they are behind it, and nothing there can be reached. */}
-        <div className={`flex flex-col ${clearOfPanel}`} inert={lies === 'covers'}>
         {visibleDeftyWork(deftyWork, spaceId, null, messages.filter(message => !message.is_deleted).map(message => message.id)).length > 0 && <DeftyWorkingIndicator />}
 
         {/* Typing indicator */}
@@ -2562,7 +2567,6 @@ export function SpaceChat({
         />
         )}
         </div>
-        </div>
 
         {documentPickerOpen && (
           <DocumentPicker
@@ -2594,14 +2598,14 @@ export function SpaceChat({
         )}
       </div>
       {showKnowledge && (
-        <SidePanelPlace onLies={setKnowledgeLies}>
+        <SidePanelPlace onLies={setKnowledgeLies} behind={threadLies !== 'beside'}>
           <KnowledgePanel spaceId={spaceId} onClose={() => setShowKnowledge(false)} />
         </SidePanelPlace>
       )}
       <MobileActionSheet
         open={!!mobileActionMsg}
         onClose={() => setMobileActionMsg(null)}
-        title={mobileActionMsg ? `${mobileActionMsg.user_name}'s message` : 'Message actions'}
+        title={mobileActionMsg ? `${personName(mobileActionMsg.user_name)}'s message` : 'Message actions'}
       >
         {mobileActionMsg && (
           <div className="space-y-1">

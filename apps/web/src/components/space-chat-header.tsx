@@ -76,8 +76,9 @@ export function SpaceChatHeader({
   // at the line, and on a phone in More.
   const about = isDm ? [] : [topic, spaceDescription].filter((line, index, lines): line is string => Boolean(line) && lines.indexOf(line) === index);
   return (
-      /* The name with the quiet line under it, the tabs (desktop) and the actions. On a phone the views are in More. */
-      <div data-chat-header="" className="@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:flex-nowrap md:gap-x-4 md:py-1.5">
+      /* The name with the quiet line under it, the tabs (desktop) and the actions. On a phone the views are in More. Where a
+         panel leaves a tablet less room than one row needs, the actions go to a second one. */
+      <div data-chat-header="" className="@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:flex-nowrap md:gap-x-4 md:py-1.5 md:@max-[480px]:flex-wrap">
         {/* The name takes what is left of the first row on a phone, and its own width on a desktop. */}
         <div className="flex min-w-0 flex-1 basis-0 flex-col md:flex-initial md:basis-auto">
           <div className="flex min-w-0 items-center">

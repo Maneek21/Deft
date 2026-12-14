@@ -244,7 +244,7 @@ for (const panel of ['Thread', 'Knowledge'] as const) {
         await title.waitFor();
         const at = await title.evaluate((element: HTMLElement) => {
           const box = element.closest('[data-side-panel]')!.firstElementChild!.getBoundingClientRect();
-          const talk = document.querySelector('[data-chat-header]')!.parentElement!.getBoundingClientRect();
+          const talk = document.querySelector('[data-message-id]')!.closest('.overflow-y-auto')!.getBoundingClientRect();
           return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, talk: talk.width, talkRight: talk.right };
         });
         const about = `${width}px: ${JSON.stringify(at)}`;
@@ -261,9 +261,12 @@ for (const panel of ['Thread', 'Knowledge'] as const) {
   });
 }
 
-/** Opens Knowledge from the header, or the thread that the address names. */
+/** Opens Knowledge from the header (on a phone from its menu), or the thread that the address names. */
 async function panelOpen(page: any, panel: 'Thread' | 'Knowledge') {
-  if (panel === 'Knowledge') await page.getByRole('button', { name: 'Open knowledge panel' }).click();
+  if (panel === 'Knowledge' && page.viewportSize().width < 768) {
+    await page.getByRole('button', { name: 'More channel actions' }).click();
+    await page.getByRole('menuitem', { name: 'Open knowledge panel' }).click();
+  } else if (panel === 'Knowledge') await page.getByRole('button', { name: 'Open knowledge panel' }).click();
   await page.getByText(panel, { exact: true }).last().waitFor();
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(null)))));
 }
@@ -297,11 +300,40 @@ for (const panel of ['Thread', 'Knowledge'] as const) {
     }
   });
 
-  test(`${panel} with no room left beside it: the message box behind it cannot be reached, and works again when it closes`, async () => {
-    const { page, errors, close } = await open({ width: 820, room: 570, thread: panel === 'Thread' });
+  test(`${panel} over the conversation: Tab only reaches what is clear of it, in the header, the messages and the message box`, async () => {
+    for (const [width, room] of [[1280, 1030], [1024, 774]] as const) {
+      const { page, errors, close } = await open({ width, room, thread: panel === 'Thread' });
+      try {
+        await page.locator('.deft-editor').first().click();
+        await page.keyboard.type('See you Friday');
+        await panelOpen(page, panel);
+        await page.locator('[data-chat-tabs] button').first().focus();
+        const names: string[] = [];
+        for (let i = 0; i < 40; i++) {
+          await page.keyboard.press('Tab');
+          const at = await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => {
+            const element = document.activeElement as HTMLElement;
+            const left = document.querySelector('[data-side-panel="over"]')!.getBoundingClientRect().left;
+            const r = element.getBoundingClientRect();
+            const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            done({ name: element.getAttribute('aria-label') ?? element.title ?? element.textContent, box: !!element.closest('.deft-editor') || !!element.querySelector('.deft-editor'), right: r.right, left, seen: r.width > 0 && !!hit && !hit.closest('[data-side-panel]') });
+          }))));
+          if (at.box) break;
+          names.push(at.name);
+          assert.ok(at.right <= at.left + 0.5 && at.seen, `${width}px, "${at.name}": ${JSON.stringify(at)}`);
+        }
+        for (const name of ['Catch up on this space', panel === 'Knowledge' ? 'Close knowledge panel' : 'Open knowledge panel', 'More message actions']) assert.ok(names.includes(name), `${width}px, ${name}: ${names.join(' | ')}`);
+        assert.deepEqual(errors, []);
+      } finally { await close(); }
+    }
+  });
+
+  // 570px is what a page of 820px leaves beside the sidebar; 760px is a phone held sideways, where the panel fills the screen.
+  for (const [width, room] of [[820, 570], [760, 760]] as const) test(`${panel} at ${width}px: the whole room behind it cannot be reached, and works again when it closes`, async () => {
+    const { page, errors, close } = await open({ width, room, phone: width === 760, thread: panel === 'Thread' });
     try {
       await panelOpen(page, panel);
-      assert.equal(await page.locator('.deft-editor').first().evaluate((editor: HTMLElement) => !!editor.closest('[inert]')), true);
+      assert.deepEqual(await page.evaluate(() => ['.deft-editor', '[data-chat-header]', '[data-message-id]'].map((part) => !!document.querySelector(part)!.closest('[inert]'))), [true, true, true]);
       if (panel === 'Thread') await page.keyboard.press('Escape');
       else await page.getByRole('button', { name: 'Close', exact: true }).click();
       await page.getByText(panel, { exact: true }).last().waitFor({ state: 'detached' });
@@ -330,11 +362,32 @@ test('by touch: a name with its picture is one target of 44px, "(edited)" has it
       while (walker.nextNode()) if (walker.currentNode.textContent!.trim() === 'Thanks') { const range = document.createRange(); range.selectNodeContents(walker.currentNode); thanks = range.getBoundingClientRect(); }
       const e = edited.getBoundingClientRect();
       const over = hit((thanks!.left + thanks!.right) / 2, (thanks!.top + thanks!.bottom) / 2);
-      return { square, edited: [e.width, e.height], apart: e.left >= thanks!.right || e.top >= thanks!.bottom, words: over !== name && over !== edited };
+      // The message's "…" lies over all of it: near its corners and in the middle.
+      const more = said.querySelector('[aria-label="Open message actions"]')!;
+      const m = more.getBoundingClientRect();
+      const pressable = [[12, 6], [32, 6], [22, 22], [12, 40], [32, 40]].map(([x, y]) => more.contains(hit(m.left + x!, m.top + y!)));
+      return { pressable, square, edited: [e.width, e.height], apart: e.left >= thanks!.right || e.top >= thanks!.bottom, words: over !== name && over !== edited };
     });
     assert.deepEqual(seen.square, [true, true, true, true, true], JSON.stringify(seen));
+    assert.deepEqual(seen.pressable, [true, true, true, true, true], JSON.stringify(seen));
     assert.ok(seen.edited[0] >= 44 && seen.edited[1] >= 44, JSON.stringify(seen));
     assert.deepEqual([seen.apart, seen.words], [true, true], JSON.stringify(seen));
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('on a touch tablet the tools of a message lie over the name and the words, and each can be pressed', async () => {
+  const { page, errors, close } = await open({ width: 1024, phone: true });
+  try {
+    await page.locator('[data-message-id="m4"]').getByRole('button', { name: 'More message actions' }).focus();
+    await page.keyboard.press('ArrowLeft');
+    const tools = page.locator('[data-message-id="m4"]').getByRole('toolbar', { name: 'Message actions' });
+    await tools.waitFor();
+    const covered = await tools.evaluate((bar: HTMLElement) => [...bar.querySelectorAll('button')].filter((button) => {
+      const r = button.getBoundingClientRect();
+      return !button.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2));
+    }).map((button) => button.title));
+    assert.deepEqual(covered, []);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

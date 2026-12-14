@@ -212,15 +212,18 @@ test('170: Forward writes "#" or a lock for a channel, and a direct message by t
       { id: 'd', name: 'Priya Shah, Rahul Mehta, Forge', type: 'group_dm', member_ids: ['u-priya', 'u-rahul', 'u-forge'] },
       // Someone this screen does not know: the stored name, whole, and a group message still reads as one.
       { id: 'e', name: 'Priya Shah, Mei Tan', type: 'dm', member_ids: ['u-priya', 'u-mei'] },
+      // One other person is left in it: the same name and picture as the direct message above, so the word says which.
+      { id: 'g', name: 'Priya Shah, Rahul Mehta, Ada Park', type: 'group_dm', member_ids: ['u-priya', 'u-rahul'] },
       { id: 'f', name: 'Priya Shah, Priya Shah, Lee Moreau', type: 'group_dm', member_ids: ['u-priya', 'u-other', 'u-lee'] },
     ],
   });
   const rows = f.buttons().filter((button) => button.hasAttribute('aria-pressed'));
-  assert.deepEqual(rows.map((row) => row.lastElementChild.textContent), ['orchard', 'pricing', 'Rahul Mehta', 'Rahul Mehta, Forge', 'Priya Shah, Mei Tan', 'Priya Shah, Priya Shah, Lee Moreau']);
+  assert.deepEqual(rows.map((row) => [...row.querySelectorAll(':scope > .flex-1')].map((label) => label.textContent).join()), ['orchard', 'pricing', 'Rahul Mehta', 'Rahul Mehta, Forge', 'Priya Shah, Mei Tan', 'Rahul Mehta', 'Priya Shah, Priya Shah, Lee Moreau']);
+  assert.deepEqual(rows.map((row) => /Group$/.test(row.textContent)), [false, false, false, true, false, true, true]);
   assert.equal(f.text().includes('#'), false);
-  assert.deepEqual(rows.map((row) => row.querySelectorAll('[aria-label="Private channel"]').length), [0, 1, 0, 0, 0, 0]);
-  assert.deepEqual(rows.map((row) => row.querySelectorAll('[data-avatar]').length), [0, 0, 1, 2, 1, 1]);
-  assert.match(rows[5].textContent, /\+2/);
+  assert.deepEqual(rows.map((row) => row.querySelectorAll('[aria-label="Private channel"]').length), [0, 1, 0, 0, 0, 0, 0]);
+  assert.deepEqual(rows.map((row) => row.querySelectorAll('[data-avatar]').length), [0, 0, 1, 2, 1, 1, 1]);
+  assert.match(rows[6].textContent, /\+2/);
   rows[2].click();
   await f.until(() => f.dialog().querySelector('[role="alert"]'), 'says it failed');
   assert.equal(f.dialog().querySelector('[role="alert"] span').textContent, 'The message was not forwarded to Rahul Mehta.');

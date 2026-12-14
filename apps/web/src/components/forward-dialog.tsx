@@ -102,6 +102,8 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
               </span>
             )}
             <span className="min-w-0 flex-1 break-words">{label}</span>
+            {/* With one other person left it has the same name and picture as the direct message with them. */}
+            {space.type === 'group_dm' && <span className="flex-shrink-0 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Group</span>}
           </button>
           );
         })}

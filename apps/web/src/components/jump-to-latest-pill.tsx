@@ -17,9 +17,10 @@ export const JUMP_TO_LATEST_CLASS = [
   'rounded-full px-3 text-[0.75rem] font-medium',
 ].join(' ');
 
-export function JumpToLatestPill({ onClick }: { onClick: () => void }) {
+/** `besidePanel`: a 400px panel lies over the right of the list, and the pill is centred in what is left. */
+export function JumpToLatestPill({ onClick, besidePanel = false }: { onClick: () => void; besidePanel?: boolean }) {
   return (
-    <button type="button" onClick={onClick} className={JUMP_TO_LATEST_CLASS}
+    <button type="button" onClick={onClick} className={besidePanel ? JUMP_TO_LATEST_CLASS.replace('md:left-1/2', 'md:left-[calc(50%-200px)]') : JUMP_TO_LATEST_CLASS}
       style={{ background: 'var(--surface-container)', color: 'var(--primary)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}>
       ↓ Jump to latest
     </button>
