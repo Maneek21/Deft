@@ -330,7 +330,7 @@ function TimelineRow({
             aria-label={title}
           >
             {!dragDisabled && <ResizeHandle taskId={task.id} edge="start" color={fg} />}
-            {!dragDisabled && <GripVertical size={12} className="mr-1 flex-shrink-0 opacity-70" aria-hidden="true" />}
+            {!dragDisabled && <GripVertical size={12} className="mr-1 flex-shrink-0" aria-hidden="true" />}
             {geometry.before && <span className="mr-1" aria-hidden="true">‹</span>}
             {barWidth >= 72 && <StatusMark status={task.status} size={12} decorative className="mr-1" />}
             <span className="truncate text-[12px] font-semibold">{task.title}</span>

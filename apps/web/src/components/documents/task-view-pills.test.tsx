@@ -15,7 +15,7 @@ const OPTIONS = [
 
 /** Each tab's name with its aria-selected value, in order. */
 const pills = (html: string) => [...html.matchAll(/<button([^>]*)>(.*?)<\/button>/g)].map((m) => ({
-  name: m[2]!.replace(/<[^>]+>/g, ''),
+  name: [...m[2]!.matchAll(/>([^<]+)</g)].map((text) => text[1]).join(''),
   selected: m[1]!.match(/aria-selected="([^"]*)"/)?.[1] ?? null,
 }));
 const render = (docsView: boolean, docsOffered = true) => pills(renderToStaticMarkup(createElement(TaskViewPills<'board' | 'table'>, {

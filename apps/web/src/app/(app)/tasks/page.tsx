@@ -1019,7 +1019,8 @@ export default function TasksPage() {
 
   return (
     // A container: an open task sits beside the list while the list keeps 640px, and lies over it when there is less room.
-    <div className="@container relative flex h-full overflow-hidden">
+    // Not on a phone: some browsers pin what is fixed inside a container to the container, and the open task fills the screen.
+    <div className="relative flex h-full overflow-hidden md:@container">
       <div className="flex-1 flex flex-col min-w-0">
         {/* Where you are, and what you can add */}
         <header className="flex flex-shrink-0 items-start justify-between gap-3 px-4 pb-3 pt-2.5 md:pl-6 md:pr-[18px] md:pt-4">

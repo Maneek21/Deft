@@ -19,14 +19,19 @@ const STUBS: Record<string, string> = {
   'next/image': "import { createElement } from 'react'; export default function Image({ src, alt, priority, fill, ...rest }) { return createElement('img', { src: typeof src === 'string' ? src : '', alt, ...rest }); }",
   'next/dynamic': 'export default function dynamic() { return () => null; }',
 };
+const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+const TOKEN = `${part({ alg: 'none' })}.${part({ id: 'u-priya', org_id: 'org-1', sid: 'mounted-session' })}.x`;
 const ENTRY = `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
+import { api } from '@/lib/api';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { Toasts } from '@/components/toast';
 import TasksPage from ${JSON.stringify(path.join(web, 'src/app/(app)/tasks/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
-localStorage.setItem('deft-access-token', 'mounted-test-token');
+// The page drops an answer that is not for the session that asked, so the token has to name one.
+api.getAccessToken = () => ${JSON.stringify(TOKEN)};
+localStorage.setItem('deft-access-token', api.getAccessToken());
 createRoot(document.getElementById('root')).render(createElement(SWRConfig, { value: { dedupingInterval: 0 } },
   createElement('div', { id: 'panel', style: { width: window.__deftTestData.width + 'px', height: '760px', overflow: 'hidden' } }, createElement(TasksPage)),
   createElement(Toasts)));`;
