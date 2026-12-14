@@ -76,7 +76,7 @@ function fixture({ long = false, recordOf = 'loans' as 'loans' | 'items' } = {})
   return {
     installation: { id: 'inst-1', slug: SLUG, module_id: manifest.id, source: 'upload', enabled: true, agent_access: 'none', manifest_digest: 'digest-1', manifest },
     record,
-    label: long ? `${LONG} Mailbox` : 'Mailbox',
+    label: long ? `${LONG} Desk` : 'Front desk',
     status: 'Connected',
   };
 }
