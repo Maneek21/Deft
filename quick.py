@@ -40,7 +40,7 @@ elif part == 'apps':
     res += [run(*s) for s in browser + [s for s in steps if app.search(s[0])]]
 elif part == 'chat':
     res += [run(*s) for s in browser + [s for s in steps if chat.search(s[0]) and 'playwright install' not in s[1] and not app.search(s[0])]]
-elif part == 'api':
+elif part.startswith('api'):
     shard = jobs['test-shard']; env = {k: str(v) for k, v in shard['env'].items()}
     env.update(DEFT_APPS_ENABLED='true', DEFT_APP_DEVELOPER_PAIRING_ENABLED='true')
     img = shard['services']['postgres']['image']
@@ -56,6 +56,7 @@ elif part == 'api':
         g = subprocess.run(['git', 'grep', '-lE', r"/%s(\.js|\.ts)?['\"]" % re.escape(n), '--', 'apps/api/test/*.test.ts', 'apps/api/src/*.test.ts'], capture_output=True, text=True).stdout.split()
         if len(g) <= 60: tests |= {f[9:] for f in g}
     tests = sorted(t for t in tests if not re.search(r'email-(mailbox|stage)|automation-renewal', t))
+    tests = tests[int(part[3]) - 1::3]
     print(len(tests), 'API test files', flush=True)
     for i in range(0, len(tests), 25):
         res.append(run(f'API tests {i + 1}–{min(len(tests), i + 25)}', 'cd apps/api && pnpm exec tsx --experimental-test-module-mocks --test --test-concurrency=1 --test-force-exit ' + ' '.join(tests[i:i + 25]), env, 600))

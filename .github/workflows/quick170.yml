@@ -26,7 +26,7 @@ jobs:
           node -e '
             const q = JSON.parse(require("fs").readFileSync("quick.json", "utf8")), hex = /^[0-9a-f]{40}$/;
             if (!hex.test(q.sha) || !hex.test(q.base)) throw new Error("bad sha");
-            const parts = ["first", "apps", "chat"]; if (q.api) parts.push("api");
+            const parts = ["first", "apps", "chat"]; if (q.api) parts.push("api1", "api2", "api3");
             require("fs").appendFileSync(process.env.GITHUB_OUTPUT, `sha=${q.sha}\nbase=${q.base}\nparts=${JSON.stringify(parts)}\n`);'
   part:
     name: quick ${{ matrix.part }}
