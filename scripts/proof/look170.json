@@ -1,12 +1,12 @@
 {
-  "asked_at": "2026-12-14T19:26:26.583Z",
+  "asked_at": "2026-12-14T19:26:54.296Z",
   "jobs": [
     {
-      "name": "appearance-5",
+      "name": "settings-3",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "4bade6a52bd15290fb09c375f379bbf1e0e2eae0",
+      "after": "7a857a0144cb5e66964ec385efa430e1643d03b7",
       "pages": [
-        "appearance"
+        "all-settings"
       ],
       "modes": [
         "light",
@@ -17,12 +17,7 @@
         "phone"
       ],
       "accents": [
-        "violet",
-        "moss",
-        "blue",
-        "plum",
-        "teal",
-        "graphite"
+        "violet"
       ],
       "as": [
         "owner"
