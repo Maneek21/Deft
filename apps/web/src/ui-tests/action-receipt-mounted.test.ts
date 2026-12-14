@@ -136,7 +136,7 @@ for (const width of [1440, 390]) {
 }
 
 test('a refusal shows the reason the server gave, and the receipt stays as it was; Undo stays while nothing says it is over', async (t) => {
-  const { at, errors, undos, undo } = await open(t, { answer: () => ({ status: 409, body: { error: 'Someone has replied to this post.', code: 'UNDO_REFUSED' } }), now: () => ({ status: 503, body: {} }) });
+  const { at, errors, undos, undo } = await open(t, { answer: () => ({ status: 409, body: { error: 'Someone has replied to this post.', code: 'UNDO_CONFLICT' } }), now: () => ({ status: 503, body: {} }) });
   await undo('Chat').click();
   await at('Chat').getByRole('alert').getByText('Someone has replied to this post.').waitFor();
   for (const place of ['Chat', 'Bell']) {
@@ -150,7 +150,7 @@ test('a refusal shows the reason the server gave, and the receipt stays as it wa
 
 test('somebody undid it first: both places say who, and Undo goes', async (t) => {
   const row = posted();
-  const { at, errors, undo } = await open(t, { answer: () => ({ status: 409, body: { error: 'Already undone', code: 'UNDO_REFUSED' } }),
+  const { at, errors, undo } = await open(t, { answer: () => ({ status: 400, body: { error: 'Already undone', code: 'ALREADY_UNDONE' } }),
     now: () => ({ status: 200, body: { ...row, receipt: { ...row.receipt, can_undo: false, undo_until: null, undone_at: new Date().toISOString(), undone_by_name: 'Ines' } } }) });
   await undo('Chat').click();
   for (const place of ['Chat', 'Bell']) {

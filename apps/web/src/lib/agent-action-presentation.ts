@@ -2,7 +2,7 @@ import { stripHtml } from '@/lib/strip-html';
 import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-copy';
 import { formatDueDate } from '@/lib/due-date';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
-import type { ApprovalTarget } from '@/lib/approval-action';
+import type { ApprovalReviewLevel, ApprovalTarget } from '@/lib/approval-action';
 import { humanizeToolName } from '@/lib/tool-display';
 
 export type AgentActionForPresentation = {
@@ -211,15 +211,16 @@ export function failedApprovalSnapshot<T extends { id: string }>(action: T, resu
  * reason, done with its receipt, still running, or with an answer nobody could
  * read. One that somebody else had already decided is kept however it ended,
  * with the line that says so. Null when there is nothing to show: it still
- * waits, or was dismissed here.
+ * waits, or was dismissed here. `replaces`: something of it already stands on
+ * the screen ("Running…"), so a dismissal is said too.
  */
-export function settledApprovalSnapshot<T extends { id: string; action?: string; source?: string | null; params?: Record<string, unknown> }>(action: T, answer: unknown) {
+export function settledApprovalSnapshot<T extends { id: string; action?: string; source?: string | null; params?: Record<string, unknown> }>(action: T, answer: unknown, replaces = false) {
   const body = objectValue(answer);
   const note = typeof body?.decision_note === 'string' ? { decision_note: body.decision_note } : {};
   const failed = failedApprovalSnapshot(action, answer);
   if (failed) return { ...failed, ...note };
   if (!body || typeof body.status !== 'string' || body.status === 'pending') return null;
-  if (!['approved', 'executing', 'unknown'].includes(body.status) && !body.decision_note) return null;
+  if (!['approved', 'executing', 'unknown', 'expired', 'undone'].includes(body.status) && !replaces && !body.decision_note) return null;
   return {
     ...action,
     ...note,
@@ -654,11 +655,14 @@ const plural = (count: number, one: string) => `${count || 'some'} ${one}${count
  * nobody can name is left out of the line; the card says so on its own.
  */
 export function approvalRequest(action: AgentActionForPresentation, directory?: MessageDirectory): { headline: string; verb: string } {
-  const { params } = action;
   const who = action.proposer === 'user' ? cleanText(action.requested_by_name) || 'A workspace member' : getAgentActionProposerName(action);
   const [wants, verb] = requestWords(action, directory);
-  return { headline: `${who} wants to ${wants}`, verb: typeof params.__deft_bulk_retry_of_action_id === 'string' ? 'Try again' : verb };
+  return { headline: `${who} wants to ${wants}`, verb: retriesImport(action) ? 'Try again' : verb };
 }
+
+/** Deft's own key on its own import. In a connected tool's input the same name is a field like any other. */
+export const retriesImport = ({ action, params }: Pick<AgentActionForPresentation, 'action' | 'params'>): boolean =>
+  action === 'module_record_bulk_create' && typeof params.__deft_bulk_retry_of_action_id === 'string';
 
 /** Both ends of a dependency, as it names them. */
 function bothTasks(params: Record<string, any>): [string, string] {
@@ -703,7 +707,7 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     case 'create_task': case 'task_create':
       return [`create a task${into('in', getNestedStringParam(params, target === undefined ? ['project_name'] : []))}`, 'Create task'];
     case 'task_update': case 'update_task': case 'task_transition':
-      return commentsOnly(action) ? [`comment on ${task}${into('in')}`, 'Post comment'] : [`change ${task}`, 'Update task'];
+      return commentsOnly(action) ? [`comment on ${task}${into('in')}`, 'Post comment'] : [`change ${task}${into('in')}`, 'Update task'];
     case 'bulk_update_tasks': return [`change ${plural(Array.isArray(params.task_identifiers) ? params.task_identifiers.length : 0, 'task')}`, 'Update tasks'];
     case 'update_task_status': return [`move ${task}`, 'Update task'];
     case 'assign_task': return [params.assignee_name ? `assign ${task}` : `clear who has ${task}`, params.assignee_name ? 'Assign task' : 'Clear assignee'];
@@ -790,6 +794,28 @@ export function agentActionDone(action: AgentActionForPresentation & { result?: 
 
 const KNOWLEDGE_ACTIONS = new Set(['wiki_create', 'wiki_write', 'wiki_update', 'memory_update', 'add_knowledge']);
 
+/**
+ * Who a new page is for, as the server takes it (apps/api lib/mcp-tools/wiki-create.ts):
+ * `user` is a page of the agent itself, which the person who asked cannot open
+ * either, and a word the server does not know (`unknown`) is the whole workspace.
+ */
+export function newPageScope({ scope }: Record<string, unknown>): 'org' | 'space' | 'user' | 'unknown' {
+  if (scope === undefined || scope === null || scope === '') return 'org';
+  return scope === 'org' || scope === 'space' || scope === 'user' ? scope : 'unknown';
+}
+
+/** The one who keeps a page of its own, inside a sentence. */
+export function pageKeeper(action: AgentActionForPresentation): string {
+  if (action.proposer === 'user') return cleanText(action.requested_by_name) || 'the person who asked';
+  const name = getAgentActionProposerName(action);
+  return name === 'An agent' || name === 'Connected agent' ? 'the agent' : name;
+}
+
+/** How far the server lets this go without asking again. A page that will be open to more people than its proposal says always asks. */
+export function approvalLevel(action: AgentActionForPresentation & { review_level?: ApprovalReviewLevel }): ApprovalReviewLevel {
+  return action.action === 'wiki_create' && newPageScope(action.params) === 'unknown' ? 'confirm' : action.review_level ?? 'confirm';
+}
+
 /** Who will see it once it is there, as far as the place says. */
 export function approvalAudience(action: AgentActionForPresentation): string {
   const { target } = action;
@@ -803,9 +829,9 @@ export function approvalAudience(action: AgentActionForPresentation): string {
   }
   if (!target || !cleanText(target.name)) return '';
   if (KNOWLEDGE_ACTIONS.has(action.action)) {
-    const scope = cleanText(action.params.scope);
-    if (scope === 'user' || scope === 'private') return `only ${cleanText(action.requested_by_name) || 'the person who asked'} will see it`;
-    if (scope === 'space' || target.kind === 'space') return 'the people in the chat will see it';
+    const scope = action.action === 'wiki_create' ? newPageScope(action.params) : null;
+    if (scope === 'user') return `only ${pageKeeper(action)} will see it`;
+    if (scope === 'space' || (scope !== 'unknown' && target.kind === 'space')) return 'the people in the chat will see it';
     return 'everyone in the workspace will see it';
   }
   if (target.kind === 'space' || target.kind === 'thread') return target.direct ? 'everyone in the conversation will see it' : 'everyone in the channel will see it';

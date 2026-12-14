@@ -189,6 +189,8 @@ async function mount(browser: any, server: Server, config: Record<string, unknow
       calls.rejects += 1;
       return send(server.reject ? await server.reject() : { status: 200, body: { status: 'rejected' } });
     }
+    // The action itself, as this viewer is sent it: the card reads it when the list had only a part of it (170).
+    if (url.pathname === '/api/agent/actions/a1' && method === 'GET' && config.action) return send({ status: 200, body: config.action });
     return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Not found', code: 'NOT_FOUND' }) });
   });
   await tab.goto(`${ORIGIN}/page`);
