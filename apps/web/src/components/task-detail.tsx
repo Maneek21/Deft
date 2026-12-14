@@ -14,9 +14,9 @@ import { api, isSameWebSession } from '@/lib/api';
 import { hasUnsavedDescription, saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
-import { useEditor, EditorContent } from '@tiptap/react';
+import { useEditor, EditorContent, type EditorEvents } from '@tiptap/react';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
-import { removeSent } from '@/lib/editor/remove-sent';
+import { SentText } from '@/lib/editor/remove-sent';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerAICommands } from '@/lib/editor/ai-commands';
 import { AILoadingListener } from '@/components/editor/ai-loading-listener';
@@ -268,6 +268,8 @@ type AgentEmployee = {
 type Props = {
   taskId: string;
   projectPrefix: string;
+  /** Set while the list behind the task does not hold it: a new value for each time the list was read. */
+  unlisted?: object;
   onClose: () => void;
   onUpdated: (task: Task) => void;
   onDuplicate?: (taskId: string) => void;
@@ -733,7 +735,7 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
   );
 }
 
-export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplicate, onDelete, onTaskNavigate }: Props) {
+export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated, onDuplicate, onDelete, onTaskNavigate }: Props) {
   const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
   const router = useRouter();
@@ -994,12 +996,28 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   }, []);
   const depSearchDebounce = useRef<ReturnType<typeof setTimeout>>(undefined);
 
+  // A task on the screen that this person may no longer see closes and says so. With a comment half written the panel
+  // stays, without the task, so the words are not lost.
+  const leaveIfGone = useRef<(res: Response) => void>(() => {});
+  leaveIfGone.current = (res) => {
+    if ((res.status !== 403 && res.status !== 404) || !panelOpen.current || task?.id !== taskId) return;
+    setTask(null);
+    if (newComment.trim()) return;
+    toast({ message: `${task.project_prefix || projectPrefix}-${task.number} is no longer available.` });
+    onClose();
+  };
+  useEffect(() => {
+    if (!unlisted) return;
+    void api.get(`/api/tasks/${taskId}`).then((res) => { if (activeTaskId.current === taskId) leaveIfGone.current(res); }, () => {});
+  }, [taskId, unlisted]);
+
   // Load task
   const loadTask = useCallback(async (background = false) => {
     if (!background) setLoading(true);
     const revision = descriptionRevision.current;
     const res = await api.get(`/api/tasks/${taskId}`);
     if (activeTaskId.current !== taskId) return;
+    leaveIfGone.current(res);
     if (res.ok) {
       const data = await res.json();
       if (activeTaskId.current !== taskId) return;
@@ -1060,7 +1078,9 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const refreshAgentProgress = useMemo(() => createCoalescedRefresh(async () => {
     const isCurrent = progressSnapshots.capture();
     const res = await api.get(`/api/tasks/${taskId}`);
-    if (activeTaskId.current !== taskId || !res.ok || !isCurrent()) return;
+    if (activeTaskId.current !== taskId) return;
+    leaveIfGone.current(res);
+    if (!res.ok || !isCurrent()) return;
     const data = await res.json();
     if (activeTaskId.current !== taskId || !isCurrent()) return;
     setAgentOutcome(data.agent_outcome || null);
@@ -1382,10 +1402,11 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   };
 
   const handleAddComment = async () => {
-    const sent = commentEditor?.state.doc;
-    const html = commentEditor?.getHTML() ?? '';
-    const text = commentEditor?.getText() ?? '';
-    if (!text.trim() || submittingComment) return;
+    if (!commentEditor?.getText().trim() || submittingComment) return;
+    const html = commentEditor.getHTML();
+    const sent = new SentText(commentEditor.state.doc);
+    const follow = ({ transaction, appendedTransactions }: EditorEvents['transaction']) => sent.see(transaction, ...appendedTransactions);
+    commentEditor.on('transaction', follow);
     const submittedIdentity = commentIdentity;
     const session = api.getAccessToken();
     setSubmittingComment(true);
@@ -1401,7 +1422,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
           problem = { text: body.error, retry: false };
         }
       }
-    } catch { /* no connection: not saved */ }
+    } catch { /* no connection: not saved */ } finally { commentEditor.off('transaction', follow); }
     if (!panelOpen.current || commentIdentityRef.current !== submittedIdentity) {
       if (problem && isSameWebSession(session, api.getAccessToken())) {
         toastRef.current({ message: `Your comment on ${task?.project_prefix || projectPrefix}-${task?.number} was not saved.${problem.retry ? '' : ` ${problem.text}`}`, tone: 'error' });
@@ -1410,7 +1431,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     }
     if (!problem) {
       // What was typed while it was on its way stays.
-      if (commentEditor && sent) commentEditor.view.dispatch(removeSent(commentEditor.state.tr, sent));
+      commentEditor.view.dispatch(sent.remove(commentEditor.state.tr));
       loadComments();
     }
     setCommentProblem(problem);
@@ -1429,7 +1450,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
           <div role="alert" className="min-h-0 flex-1">
             <EmptyState
               icon={<CircleAlert size={20} aria-hidden="true" />}
-              title="This task could not load"
+              title={newComment.trim() ? 'This task is no longer available' : 'This task could not load'}
               description="It may have been deleted, or you may not have access to it. Check your connection and try again."
               action={{ label: 'Retry', onClick: () => void openTask() }}
             />
@@ -1437,6 +1458,12 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
         ) : (
           <div role="status" aria-label="Loading the task" className="flex flex-1 items-center justify-center text-[var(--outline)]">
             <Loader2 size={20} className="animate-spin" aria-hidden="true" />
+          </div>
+        )}
+        {failed && newComment.trim() && (
+          <div className="flex-shrink-0 px-5 pb-5">
+            <p className="deft-label mb-1.5">Your comment, not sent</p>
+            <div className={`${EDITOR_BOX} max-h-[200px] overflow-y-auto px-3 py-2`}><EditorContent editor={commentEditor} /></div>
           </div>
         )}
       </PanelFrame>

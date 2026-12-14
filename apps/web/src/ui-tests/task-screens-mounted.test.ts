@@ -590,20 +590,87 @@ test('a comment the server explains is shown its sentence without Retry; a bare 
   assert.equal(await bare.panel.getByRole('button', { name: 'Retry' }).count(), 1);
 });
 
-test('what is typed while a comment is on its way stays when it arrives, also after Retry', async (t) => {
-  const { page, panel } = await refusedComment(t, { refused: { 'POST /api/tasks/t4/comments': { status: 500, body: { error: 'Unavailable' } } } }, NOT_SAVED);
-  await works(page);
-  await hold(page, 'POST /api/tasks/t4/comments');
-  await panel.getByRole('button', { name: 'Retry' }).click();
-  const words = panel.getByRole('textbox', { name: 'Add a comment' });
-  await words.click();
-  await page.keyboard.press('Control+End');
-  await page.keyboard.type(' and trim it');
-  await letGo(page);
-  await page.waitForFunction(() => document.querySelector('[aria-label="Add a comment"]')?.textContent?.trim() === 'and trim it');
-  await panel.getByRole('button', { name: 'Comment', exact: true }).waitFor();
-  assert.equal(await panel.getByRole('button', { name: 'Comment', exact: true }).isEnabled(), true);
-  assert.equal(await sent(page, 'POST', '/api/tasks/t4/comments'), 2);
+// "No" is sent. While it is on its way the box is changed; `left` is what it holds once the comment is saved.
+const WHILE_SENT = [
+  { how: 'replaced', keys: ['Control+A'], type: 'Yes, all of it', left: 'Yes, all of it' },
+  { how: 'replaced with the same beginning', keys: ['Control+A'], type: 'Nothing is ready', left: 'Nothing is ready' },
+  { how: 'changed in the middle', keys: ['Control+End', 'ArrowLeft'], type: 'ot', left: 'Noto' },
+  { how: 'typed on in the last line', keys: ['Control+End'], type: ' and trim it', left: 'and trim it' },
+  { how: 'a new line after it', keys: ['Control+End', 'Enter'], type: 'Then trim it', left: 'Then trim it' },
+];
+for (const retry of [false, true]) {
+  test(`what is written while a comment is on its way is never lost, ${retry ? 'after Retry' : 'the first time'}`, async (t) => {
+    const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4' });
+    const panel = panelOf(page);
+    await panel.getByRole('tab', { name: /^Comments/ }).click();
+    const words = panel.getByRole('textbox', { name: 'Add a comment' });
+    const send = panel.getByRole('button', { name: 'Comment', exact: true });
+    for (const { how, keys, type, left } of WHILE_SENT) {
+      await words.click();
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Delete');
+      await page.keyboard.type('No');
+      if (retry) {
+        await page.evaluate(() => { (window as any).__deftTestData.refused = { 'POST /api/tasks/t4/comments': { status: 500, body: { error: 'Unavailable' } } }; });
+        await send.click();
+        await panel.getByText(NOT_SAVED).waitFor();
+        await works(page);
+      }
+      await hold(page, 'POST /api/tasks/t4/comments');
+      await (retry ? panel.getByRole('button', { name: 'Retry' }) : send).click();
+      await panel.getByRole('button', { name: 'Sending...' }).waitFor();
+      await words.click();
+      for (const key of keys) await page.keyboard.press(key);
+      await page.keyboard.type(type);
+      await letGo(page);
+      await send.waitFor();
+      assert.equal((await words.textContent()).trim(), left, how);
+      assert.equal(await words.locator('p').count(), 1, how);
+      assert.equal(await send.isEnabled(), true, how);
+    }
+    assert.equal(await sent(page, 'POST', '/api/tasks/t4/comments'), WHILE_SENT.length * (retry ? 2 : 1));
+  });
+}
+
+test('an open task that the person may no longer see closes and says so; a half-written comment is kept', async (t) => {
+  // Told of the task itself, or only of a list that no longer holds it.
+  const told: Array<[string, unknown]> = [['task:updated', { id: 't4' }], ['task:bulk_updated', { task_ids: ['t4'], project_id: 'p1' }]];
+  for (const [event, payload] of told) for (const status of [403, 404]) for (const writing of [false, true]) {
+    const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4' });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await page.locator('[data-task-card="t4"]').first().waitFor();
+    if (writing) {
+      await panelOf(page).getByRole('tab', { name: /^Comments/ }).click();
+      await panelOf(page).getByRole('textbox', { name: 'Add a comment' }).click();
+      await page.keyboard.type('Half a thought');
+    }
+    await page.evaluate(([name, body, code]: any[]) => {
+      const data = (window as any).__deftTestData;
+      data.refused = { 'GET /api/tasks/t4': { status: code, body: { error: 'Task not found' } } };
+      data.tasks = data.tasks.filter((row: any) => row.id !== 't4');
+      (window as any).__deftDeliver(name, body);
+    }, [event, payload, status]);
+    if (writing) {
+      await panelOf(page).getByText('This task is no longer available').waitFor();
+      assert.equal((await panelOf(page).getByRole('textbox', { name: 'Add a comment' }).textContent()).trim(), 'Half a thought');
+      assert.equal(await heading(page, 'Saddle stitch and trim').count(), 0);
+    } else {
+      await page.getByText('FEST-4 is no longer available.').waitFor();
+      await panelOf(page).waitFor({ state: 'detached' });
+      assert.equal(await page.evaluate(() => new URLSearchParams(location.search).get('task')), null);
+    }
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('the first project of a workspace, made in the side menu, opens', async (t) => {
+  const { page } = await open(t, { at: '/tasks', projects: [], projectsLater: [PROJECT] });
+  const none = page.getByText('Create a project to start tracking work');
+  await none.waitFor();
+  await goTo(page, '/tasks?project=p1');
+  await page.locator('[data-task-card="t4"]').first().waitFor();
+  assert.equal(await none.count(), 0);
+  assert.equal(await sent(page, 'GET', '/api/projects'), 2);
 });
 
 test('a comment that fails after another task was opened, or the task was closed, says so', async (t) => {
