@@ -5,7 +5,7 @@ import { Clock } from 'lucide-react';
 import { Callout } from '@/components/controls/callout';
 import { EmptyState } from '@/components/empty-state';
 import { PageHeader } from '@/components/page-header';
-import { ReminderCard, type Reminder } from '@/components/reminder-card';
+import { DeleteUnknown, ReminderCard, type Reminder } from '@/components/reminder-card';
 import { useRowFocus } from '@/hooks/use-notification-place';
 import { api } from '@/lib/api';
 import { isNoAccess, LoadError } from '@/lib/load-error';
@@ -34,17 +34,16 @@ export default function RemindersPage() {
 
   const handleDelete = async (id: string) => {
     const deleted = await api.delete(`/api/reminders/${id}`).then((res) => res.ok, () => false);
-    if (deleted) {
-      setReminders((prev) => prev.filter((r) => r.id !== id));
-      return;
+    if (!deleted) {
+      // Its answer may have been lost on the way: the list knows whether it is still there. Only this one is judged by it;
+      // another may have been deleted since it was asked for.
+      const now = await readReminders().catch((error: unknown) => {
+        if (isNoAccess(error)) setLoadError(error);
+        throw new DeleteUnknown();
+      });
+      if (now.some((r) => r.id === id)) throw new Error('Reminder was not deleted');
     }
-    // Its answer may have been lost on the way: the list knows whether it is still there.
-    const now = await readReminders().catch((error: unknown) => {
-      if (isNoAccess(error)) setLoadError(error);
-      throw error;
-    });
-    setReminders(now);
-    if (now.some((r) => r.id === id)) throw new Error('Reminder was not deleted');
+    setReminders((prev) => prev.filter((r) => r.id !== id));
   };
 
   const now = new Date();

@@ -77,7 +77,7 @@ function usePressed(boxRef: RefObject<HTMLElement | null>, buttons: string) {
   const pressed = useRef<Pressed | null>(null);
   // Heard on the document, so before `record`.
   useEffect(() => {
-    const elsewhere = (event: globalThis.MouseEvent) => { if (!(event.target as Element).closest(buttons)) pressed.current = null; };
+    const elsewhere = (event: globalThis.MouseEvent) => { if (!(event.target as Element | null)?.closest?.(buttons)) pressed.current = null; };
     document.addEventListener('click', elsewhere, true);
     return () => document.removeEventListener('click', elsewhere, true);
   }, [buttons]);

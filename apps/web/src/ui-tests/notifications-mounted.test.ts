@@ -383,6 +383,25 @@ for (const at of ['/inbox', '/bell']) {
   });
 }
 
+test('Needs you was refused, Updates works: a failed read of Needs you still shows none of its old rows', async (t) => {
+  let needsYou: boolean | number = false;
+  const { page } = await open(t, { width: 1280, height: 800, rows: listOf(2) });
+  await page.route((url: URL) => url.pathname === '/api/attention' && url.searchParams.get('lane') === 'needs_you', (route: any) => (needsYou
+    ? route.fulfill({ status: needsYou, contentType: 'application/json', body: '{"error":"x","code":"TEST"}' }) : route.fallback()));
+  await row(page, 'n1').waitFor();
+  needsYou = 403;
+  await readAgain(page);
+  await page.getByText("You don't have access to these notifications.").waitFor();
+  await page.getByRole('tab', { name: /^Updates/ }).click();
+  await row(page, 'n1').waitFor();
+  needsYou = 500;
+  await page.getByRole('tab', { name: /^Needs you/ }).click();
+  await page.waitForTimeout(100);
+  await readAgain(page);
+  assert.equal(await page.locator('[data-notification]').count(), 0);
+  await page.getByText("You don't have access to these notifications.").waitFor();
+});
+
 test('in Activity a read that only failed does not hide that the other was refused', async (t) => {
   for (const [notifications, work] of [[500, 403], [403, 500]]) {
     const { page } = await open(t, { width: 1280, height: 800, at: '/inbox?lane=activity', fails: (p) => (p === '/api/attention' ? notifications! : p === '/api/work-intents' && work!) });
@@ -696,6 +715,38 @@ test('Reminders: a delete that fails says so on its card; one that worked passes
   const none = await open(t, { width: 1280, height: 800, at: '/reminders', fails: (p) => p === '/api/reminders' && 403 });
   await none.page.getByText("You don't have access to these reminders.").waitFor();
   assert.equal(await button(none.page, 'Try again').count(), 0);
+});
+
+test('Reminders: a late check of one brings no other back, and a check that fails says that nobody knows', async (t) => {
+  let broken = false;
+  const { page, server } = await open(t, { width: 1280, height: 800, at: '/reminders', fails: (p) => broken && p.startsWith('/api/reminders') });
+  const remove = (id: string) => button(row(page, id), 'Delete reminder').click();
+  await row(page, 'r1').waitFor();
+  // The first one's answer is lost, and the list that tells is held: it was read while the second was still there.
+  let go = () => {};
+  const held = new Promise<void>((resolve) => { go = resolve; });
+  await page.route('**/api/reminders/r1', (route: any) => {
+    server.reminders = server.reminders.filter((each) => each.id !== 'r1');
+    return route.abort();
+  });
+  await page.route('**/api/reminders', async (route: any) => {
+    const read = JSON.stringify(server.reminders);
+    await held;
+    return route.fulfill({ contentType: 'application/json', body: read });
+  });
+  const asked = page.waitForRequest((r: any) => r.method() === 'GET' && r.url().endsWith('/api/reminders'));
+  await remove('r1');
+  await asked;
+  await remove('r2');
+  await row(page, 'r2').waitFor({ state: 'detached' });
+  go();
+  await row(page, 'r1').waitFor({ state: 'detached' });
+  assert.equal(await row(page, 'r2').count(), 0);
+  await page.unroute('**/api/reminders');
+  broken = true;
+  await remove('r3');
+  await row(page, 'r3').getByRole('alert').getByText('It is not known whether this was deleted. Try again.').waitFor();
+  assert.equal(await row(page, 'r4').count(), 1);
 });
 
 test('a touch tablet: every row is a 44 px target, a short one too, and Mark seen is one', async (t) => {

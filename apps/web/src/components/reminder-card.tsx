@@ -12,14 +12,17 @@ export type Reminder = {
   source_message_id: string | null;
 };
 
+/** The delete had no answer, and neither had the list that could tell. */
+export class DeleteUnknown extends Error {}
+
 export function ReminderCard({ reminder, onDelete }: { reminder: Reminder; /** Rejects when it was not deleted, and the card says so. */ onDelete: (id: string) => unknown }) {
   const isPast = new Date(reminder.remind_at) <= new Date();
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const failedRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (failed) failedRef.current?.scrollIntoView({ block: 'nearest' }); }, [failed]);
   const remove = () => {
-    setFailed(false);
-    Promise.resolve(onDelete(reminder.id)).catch(() => setFailed(true));
+    setFailed(null);
+    Promise.resolve(onDelete(reminder.id)).catch((error: unknown) => setFailed(error instanceof DeleteUnknown ? 'It is not known whether this was deleted. Try again.' : 'It was not deleted. Try again.'));
   };
   return (
     <div data-reminder={reminder.id} data-notification={reminder.id} className="deft-soft-card flex min-w-0 items-start gap-3 px-4 py-3">
@@ -33,7 +36,7 @@ export function ReminderCard({ reminder, onDelete }: { reminder: Reminder; /** R
           {isPast ? `Was due ${formatRelative(reminder.remind_at)}` : formatDateTime(reminder.remind_at)}
         </p>
         {failed && (
-          <p ref={failedRef} role="alert" className="mt-1 text-[12px] leading-4" style={{ color: 'var(--error)' }}>It was not deleted. Try again.</p>
+          <p ref={failedRef} role="alert" className="mt-1 text-[12px] leading-4" style={{ color: 'var(--error)' }}>{failed}</p>
         )}
       </div>
       <button type="button" data-row-action="delete" onClick={remove}

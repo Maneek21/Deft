@@ -20,7 +20,7 @@ import { accessRequestRow } from '@/lib/access-requests';
 import { sharedWithYouRow } from '@/lib/shared-with-you';
 import { readSpaceListThroughLedger } from '@/lib/space-access';
 import { api } from '@/lib/api';
-import { isNoAccess, keepingRefusal, LoadError } from '@/lib/load-error';
+import { isNoAccess, keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { approvalRowId, inCards, inListOrder, type NotificationEntry } from '@/lib/notification-order';
 import { useAuth } from '@/lib/auth-context';
@@ -55,7 +55,8 @@ type WorkIntent = {
   updated_at: string;
 };
 
-const fetchWorkIntents = (url: string): Promise<{ intents: WorkIntent[] }> => keepingRefusal(`work ${getActiveSessionCacheScope()}`, async () => {
+const workFeed = () => `work ${getActiveSessionCacheScope()}`;
+const fetchWorkIntents = (url: string): Promise<{ intents: WorkIntent[] }> => keepingRefusal(workFeed(), 'intents', async () => {
   const response = await api.get(url);
   if (!response.ok) throw new LoadError(response.status, 'Could not load activity history');
   return response.json() as Promise<{ intents: WorkIntent[] }>;
@@ -115,7 +116,7 @@ export default function InboxPage() {
   const { data: activityData, error: activityError, isLoading: activityLoading, mutate: refreshActivity } = useSWR(
     tab === 'activity' ? '/api/work-intents?limit=40' : null,
     fetchWorkIntents,
-    { refreshInterval: 30_000, revalidateOnFocus: true },
+    { refreshInterval: 30_000, revalidateOnFocus: true, onSuccess: () => listWorked(workFeed(), 'intents') },
   );
 
   useEffect(() => {

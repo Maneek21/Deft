@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
-import { keepingRefusal, LoadError } from '@/lib/load-error';
+import { keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
 import { getSocket } from '@/lib/socket';
 import { useAuth } from '@/lib/auth-context';
 import type { ApprovalFacts } from '@/lib/approval-action';
@@ -79,8 +79,12 @@ async function fetchAttention(key: string): Promise<AttentionResponse> {
   if (!isActiveSessionCacheKey(key)) throw new Error('Attention access changed.');
   return { ...value, session_scope: sessionSWRScope(key)! } as AttentionResponse;
 }
-/** The page and the bell read the same thing: a refusal of one holds for the other. */
-const readAttention = (key: string) => keepingRefusal(`attention ${sessionSWRScope(key)}`, () => fetchAttention(key));
+/** The page's lists and the bell's read the same thing: a refusal of one holds for the others. */
+const feedOf = (scope: string | null) => `attention ${scope}`;
+const readAttention = (key: string) => {
+  const [list, cursor] = sessionSWRPath(key).split('&cursor=');
+  return keepingRefusal(feedOf(sessionSWRScope(key)), list!, () => fetchAttention(key), cursor !== undefined);
+};
 
 export function useAttention(options: {
   lane?: AttentionLane;
@@ -104,7 +108,10 @@ export function useAttention(options: {
   const { data, error, isLoading, isValidating, mutate, size, setSize } = useSWRInfinite<AttentionResponse>(getKey, readAttention, {
     refreshInterval: 30_000,
     revalidateOnFocus: true,
-    onSuccess: () => setReads((read) => read + 1),
+    onSuccess: () => {
+      listWorked(feedOf(sessionCacheScope), `/api/attention?${baseQuery}`);
+      setReads((read) => read + 1);
+    },
   });
   const pages = data?.filter((page) => page.session_scope === sessionCacheScope) ?? [];
   const firstPage = pages[0];
