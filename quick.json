@@ -1,7 +1,7 @@
 {
-  "lane": "signin",
-  "sha": "d8715378249f72022d6d76d1c825a49ba375e130",
+  "lane": "trial",
+  "sha": "0e3f71cc9d6bf078b0da311889526f30d8a39f47",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-  "api": false,
-  "at": "2026-12-14T19:01:41.057Z"
+  "api": true,
+  "at": "2026-12-14T19:09:18.586Z"
 }
