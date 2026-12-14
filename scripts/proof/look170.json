@@ -1,16 +1,13 @@
 {
-  "asked_at": "2026-12-14T19:11:42.683Z",
+  "asked_at": "2026-12-14T19:18:26.702Z",
   "jobs": [
     {
-      "name": "t1-rest",
+      "name": "chat-all-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "0e3f71cc9d6bf078b0da311889526f30d8a39f47",
+      "after": "d202474324515f88e18d5f55072228170a03aa94",
       "pages": [
-        "all-knowledge",
-        "all-sign-in",
-        "controls",
-        "home",
-        "notifications"
+        "all-chat",
+        "calls"
       ],
       "modes": [
         "light",
