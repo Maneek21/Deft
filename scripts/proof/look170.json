@@ -1,12 +1,18 @@
 {
-  "asked_at": "2026-12-14T17:45:03.179Z",
+  "asked_at": "2026-12-14T17:49:05.044Z",
   "jobs": [
     {
-      "name": "calls-4",
+      "name": "card-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "6de5388c209c47c7fe4eff7199cd4b9d98a19593",
+      "after": "a4523cd8c685bd3a838bd8178e079ab2c3f15f5c",
       "pages": [
-        "calls"
+        "approvals",
+        "notifications-needs-you",
+        "chat-late-approvals",
+        "thread-late-approvals",
+        "receipt",
+        "receipt-changed",
+        "chat"
       ],
       "modes": [
         "light",
