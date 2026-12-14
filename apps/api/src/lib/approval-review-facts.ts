@@ -93,7 +93,8 @@ export function approvalReviewLevel(
   }
   // The table itself: getApprovalTier answers `full` for a tool it has no entry for.
   const ownTier = Object.hasOwn(TOOL_APPROVAL_TIERS, row.action) ? TOOL_APPROVAL_TIERS[row.action] : undefined;
-  return row.approval_tier === 'full' && ownTier !== 'full' ? 'open' : 'card';
+  if (row.approval_tier === 'full') return ownTier === 'full' ? 'card' : 'open';
+  return ownTier === undefined ? 'confirm' : 'card';
 }
 
 // ── Who proposed it ──

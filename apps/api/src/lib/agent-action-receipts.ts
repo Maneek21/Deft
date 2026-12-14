@@ -6,8 +6,9 @@
 import { and, eq, exists, gte, inArray, like, ne, not, or, sql } from 'drizzle-orm';
 import {
   actionReceipts as signedReceipts, agentActions, agentEmployees, auditLog, messages, taskActivity, taskAssignees,
-  taskAttachments, taskComments, taskLabels, taskRelationships, tasks, taskWatchers, users,
+  taskAttachments, taskComments, taskLabels, taskReactions, taskRelationships, tasks, taskWatchers, users, wikiCitations,
 } from '@deft/db/schema';
+import { taskDocumentLinks } from '@deft/db/documents';
 import { approvalProposer } from './approval-review-facts.js';
 import { canUndoAgentAction } from './agent-action-visibility.js';
 import { db } from './db.js';
@@ -97,7 +98,7 @@ export async function checkUndo(executor: Executor, kind: UndoKind, action: Undo
   const orgId = action.org_id;
   switch (kind) {
     case 'create_task':
-      return checkCreatedTask(executor, orgId, result, lock);
+      return checkCreatedTask(executor, orgId, action.id, result, lock);
     case 'post_message':
       return checkPost(executor, orgId, idIn(result.message_id), lock);
     case 'update_task_status': {
@@ -153,7 +154,9 @@ async function fieldSince(
   return later ? 'changed' : 'same';
 }
 
-async function checkCreatedTask(executor: Executor, orgId: string, result: Record<string, unknown>, lock: boolean): Promise<UndoCheck> {
+async function checkCreatedTask(
+  executor: Executor, orgId: string, actionId: string, result: Record<string, unknown>, lock: boolean,
+): Promise<UndoCheck> {
   const taskId = idIn(result.task_id);
   if (!taskId) return NOTHING_RECORDED;
   const recorded = (Array.isArray(result.subtasks) ? result.subtasks : [])
@@ -164,6 +167,9 @@ async function checkCreatedTask(executor: Executor, orgId: string, result: Recor
   if (!task || task.is_deleted) return conflict('The task was already deleted.');
   const agent = await agentAmong(executor, made.map((row) => row.assignee_id));
   if (agent) return handedTo(agent);
+
+  // Undo takes the task with every part it was made with, so a part somebody already deleted is theirs to keep deleted.
+  if (made.some((row) => row.is_deleted)) return conflict('A subtask of this task has been deleted since.');
 
   const ids = made.map((row) => row.id);
   const [comment] = await executor.select({ id: taskComments.id }).from(taskComments)
@@ -185,16 +191,24 @@ async function checkCreatedTask(executor: Executor, orgId: string, result: Recor
     exists(executor.select({ one: sql`1` }).from(taskAssignees).where(eq(taskAssignees.task_id, tasks.id))),
     exists(executor.select({ one: sql`1` }).from(taskWatchers).where(eq(taskWatchers.task_id, tasks.id))),
     exists(executor.select({ one: sql`1` }).from(taskAttachments).where(eq(taskAttachments.task_id, tasks.id))),
+    exists(executor.select({ one: sql`1` }).from(taskReactions).where(eq(taskReactions.task_id, tasks.id))),
+    exists(executor.select({ one: sql`1` }).from(taskDocumentLinks).where(eq(taskDocumentLinks.task_id, tasks.id))),
+    exists(executor.select({ one: sql`1` }).from(wikiCitations).where(and(eq(wikiCitations.source_type, 'task'), eq(wikiCitations.source_id, tasks.id)))),
     exists(executor.select({ one: sql`1` }).from(taskRelationships).where(and(
       or(eq(taskRelationships.source_task_id, tasks.id), eq(taskRelationships.target_task_id, tasks.id)), not(ownLink),
     ))),
   ))).limit(1);
   if (added) return conflict('Something has been added to this task since: a label, a person, a file or a link. Undo would throw it away.');
-  // A new task has both times equal, and every later change moves one of
-  // them, also a change that writes no activity (repeat, dates, order).
-  if (made.some((row) => row.changed)) return conflict('This task has changed since it was made. Undo would throw that work away.');
+  // A new task has both times equal. A person's change moves one of them, also
+  // a change that writes no activity (repeat, dates, order). Defty's own tools
+  // leave the times alone and write the activity.
+  const [later] = await executor.select({ id: taskActivity.id }).from(taskActivity).where(and(
+    eq(taskActivity.org_id, orgId), inArray(taskActivity.task_id, ids), ne(taskActivity.action, 'created'),
+    sql`${taskActivity.agent_action_id} IS DISTINCT FROM ${actionId}`,
+  )).limit(1);
+  if (later || made.some((row) => row.changed)) return conflict('This task has changed since it was made. Undo would throw that work away.');
   // Only subtasks still under this task go with it: an id that is not one is never touched.
-  return { ok: true, ids: [taskId, ...made.filter((row) => row.parent_task_id === taskId && !row.is_deleted).map((row) => row.id)] };
+  return { ok: true, ids: [taskId, ...made.filter((row) => row.parent_task_id === taskId).map((row) => row.id)] };
 }
 
 async function checkPost(executor: Executor, orgId: string, messageId: string | null, lock: boolean): Promise<UndoCheck> {

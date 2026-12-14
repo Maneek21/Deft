@@ -131,6 +131,40 @@ test('a created task somebody added something to since is not undone', skip, asy
   }
 });
 
+test('a change that does not move the time of a created task still stops its undo', skip, async () => {
+  const moved = (id: string) => f.client.query('SELECT updated_at IS DISTINCT FROM created_at AS moved FROM tasks WHERE id=$1', [id]);
+  const { executeAction } = await import('../src/lib/agent-actions.js');
+  const { rows: [admin] } = await f.client.query('SELECT name FROM users WHERE id=$1', [f.adminId]);
+  const key = async (id: string) => {
+    const { rows: [task] } = await f.client.query('SELECT p.prefix, t.number FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=$1', [id]);
+    return `${task.prefix}-${task.number}`;
+  };
+  // Defty's own tools write the task and its activity, and leave its time alone.
+  const changes: Record<string, (task: string) => [string, Record<string, unknown>]> = {
+    status: (task) => ['update_task_status', { task_identifier: task, new_status: 'in_progress' }],
+    owner: (task) => ['assign_task', { task_identifier: task, assignee_name: admin.name }],
+    date: (task) => ['set_due_date', { task_identifier: task, due_date: '2026-12-31' }],
+    priority: (task) => ['set_priority', { task_identifier: task, priority: 'p1' }],
+  };
+  for (const [what, change] of Object.entries(changes)) {
+    const made = await createdTask(`${what} set by Defty`);
+    const [name, params] = change(await key(made.child));
+    const done = await executeAction(await f.insertAction({ action: name, params, executed: false }), name, params, f.orgId, f.requesterId);
+    assert.equal(done.success, true, `${what}: ${JSON.stringify(done)}`);
+    await refused(made.id, /changed/i, made, `${what} set by Defty`);
+  }
+  // A part of it somebody deleted: an undo would count it as its own.
+  const shrunk = await createdTask('with a part deleted');
+  assert.ok((await route('DELETE', `/api/tasks/${shrunk.child}`, {})).ok);
+  await refused(shrunk.id, /subtask/i, { tasks: [shrunk.parent] }, 'a subtask was deleted');
+  // What the action wrote about its own tasks is not a later change.
+  const untouched = await createdTask('untouched');
+  await f.client.query(`INSERT INTO task_activity(id,org_id,task_id,user_id,action,agent_action_id) VALUES($1,$2,$3,$4,'assigned',$5)`,
+    [randomUUID(), f.orgId, untouched.parent, f.requesterId, untouched.id]);
+  assert.equal((await undo(untouched.id)).status, 200);
+  for (const id of untouched.tasks) assert.equal((await moved(id)).rows[0].moved, true, 'an undo moves the time');
+});
+
 test('a dependency the action made itself does not stop its undo', skip, async () => {
   const made = await createdTask('with its own dependency');
   const second = await f.insertTask({ title: 'part two', parentId: made.parent });
