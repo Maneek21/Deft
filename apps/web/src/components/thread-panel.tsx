@@ -30,7 +30,7 @@ import { Lightbox } from './lightbox';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
-import { useRoomReceipts } from '@/hooks/use-room-receipts';
+import { roomActions, useRoomReceipts } from '@/hooks/use-room-receipts';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
 import useSWR, { mutate as swrMutate } from 'swr';
@@ -310,7 +310,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     if (noteToast) { const t = setTimeout(() => setNoteToast(null), 3000); return () => clearTimeout(t); }
   }, [noteToast]);
 
-  const { retain: retainFailure, retainedFor: retainedFailures } = useRetainedApprovalFailures();
+  const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   const pendingBySpaceKey = spaceId
     ? `/api/agent/actions/pending-by-space?space_id=${spaceId}`
     : null;
@@ -699,10 +699,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     }
   };
 
+  const refreshApprovals = () => {
+    if (receiptsKey) swrMutate(receiptsKey);
+    if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
+  };
   const renderPendingActions = (msgId: string) => {
-    const waiting = pendingByMessage?.[msgId] ?? [];
-    const liveActions = [...waiting, ...receiptsFor(msgId, waiting)];
-    const actions = [...liveActions, ...retainedFailures(msgId, liveActions)];
+    const actions = roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
     if (actions.length === 0) return null;
     return (
       <div className="mt-3 space-y-2">
@@ -711,22 +713,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             key={action.id}
             action={action}
             variant="compact"
-            onApprove={async () => {
-              const res = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-              if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
-              const body = await res.json().catch(() => ({ status: 'approved' }));
-              retainFailure(msgId, action, body);
-              if (receiptsKey) swrMutate(receiptsKey);
-              if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-              return body;
-            }}
-            onReject={async () => {
-              const res = await api.post(`/api/agent/actions/${action.id}/reject`, {});
-              if (!res.ok) throw new Error(await apiErrorMessage(res, `Reject failed (${res.status})`));
-              const body = await res.json().catch(() => ({ status: 'rejected' }));
-              if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-              return body;
-            }}
+            onApprove={() => decide(msgId, action, 'approve', refreshApprovals)}
+            onReject={() => decide(msgId, action, 'reject', refreshApprovals)}
           />
         ))}
       </div>

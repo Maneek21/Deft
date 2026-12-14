@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { approvalContent, compactBlocks, type ReviewBlock } from '../lib/approval-content';
+import { approvalContent, namedIn, compactBlocks, type ReviewBlock } from '../lib/approval-content';
 import { approvalRequest } from '../lib/agent-action-presentation';
 import type { AgentAction } from '../components/agent-action-card';
 import { blocksText, contentText } from './approval-content-text';
@@ -27,14 +27,28 @@ test('a message with blank lines and a code block is unchanged', () => {
 
 test('an import of 240 rows lists all 240', () => {
   const rows = Array.from({ length: 240 }, (_, index) => ({ data: { name: `Person ${index + 1}`, email: `p${index + 1}@example.test`, notes: 'n'.repeat(300) } }));
-  const { blocks, partial } = approvalContent({ id: 'a', action: 'module_record_bulk_create', params: { module_id: 'contacts', module_name: 'Contacts', rows } });
+  const { blocks, withheld, part } = approvalContent({ id: 'a', action: 'module_record_bulk_create', params: { module_id: 'contacts', module_name: 'Contacts', rows } });
   const shown = rowsOf(blocks, 'rows');
   assert.equal(shown.length, 240);
   assert.equal(shown[239]!.title, 'Person 240');
   assert.deepEqual(shown[239]!.cells, [{ label: 'Email', value: 'p240@example.test' }, { label: 'Notes', value: 'n'.repeat(300) }]);
-  assert.equal(partial, false);
-  assert.equal(approvalContent({ id: 'a', action: 'module_record_bulk_create', params: { module_name: 'Contacts', row_count: 240 } }).partial, true,
-    'a count without its rows is not the whole import');
+  assert.deepEqual([withheld, part], [false, null]);
+});
+
+test('a first part is not a draft kept for someone else, and says how much of it is here', () => {
+  const part = (action: string, params: Record<string, unknown>) => {
+    const { withheld, part: said } = approvalContent({ id: 'a', action, params });
+    assert.equal(withheld, false, action);
+    return said;
+  };
+  const rows = ['Ada', 'Bo', 'Cy'].map((name) => ({ data: { name } }));
+  const some = { module_name: 'Contacts', rows, row_count: 240 };
+  assert.equal(part('module_record_bulk_create', some), 'You see 3 of 240 rows.');
+  assert.match(approvalRequest({ action: 'module_record_bulk_create', params: some, proposer: 'defty' }).headline, /import 240 records/, 'the line says the true count');
+  assert.equal(part('module_record_bulk_create', { module_name: 'Contacts', row_count: 240 }), 'You see 0 of 240 rows.');
+  assert.equal(part('workspace_plan_import', { projects: [{ name: 'Site', task_count: 12, tasks: [{ title: 'One' }] }] }), 'You see 1 of 12 tasks.');
+  assert.equal(part('document_send', { filename: 'a.md', content_preview: 'Start' }), 'You see only the start of the text.');
+  assert.equal(part('document_send', { filename: 'a.md', content: 'All of it', content_preview: 'All' }), null);
 });
 
 test('what a change clears says cleared, and old values stand beside new ones', () => {
@@ -43,7 +57,53 @@ test('what a change clears says cleared, and old values stand beside new ones', 
   assert.match(contentText('assign_task', { task_identifier: 'ENG-2', assignee_name: '' }), /Assignee: cleared/);
   assert.match(contentText('bulk_update_tasks', { task_identifiers: ['ENG-1', 'ENG-2'], updates: { due_date: null } }), /Tasks: ENG-1, ENG-2[\s\S]*Due date: cleared/);
   assert.doesNotMatch(contentText('create_task', { title: 'New', due_date: null }), /Due/, 'a new thing has nothing to clear');
+  // An emptied list, text or owner is a change like any other.
+  const page = contentText('wiki_update', { slug: 'lease', expected_version: 3, patch: { tags: [], content: '', metadata: {} } });
+  assert.match(page, /Tags: cleared/);
+  assert.match(page, /Content: cleared/);
+  assert.match(page, /Metadata: cleared/);
+  assert.match(contentText('module_record_update', { record_id: 'r', patch: { tags: [], owner: null }, relations: { company: [] } }), /tags: cleared[\s\S]*owner: cleared[\s\S]*company: cleared/);
+  assert.match(contentText('task_update', { task_id: 'ENG-7', patch: { description: '<p></p>' } }), /Description: cleared/);
+  assert.match(contentText('wiki_write', { slug: 'lease', content: 'Text', related_slugs: [] }), /Related slugs: cleared/);
+  assert.match(contentText('edit_document', { document_id: 'd', ops: [{ op: 'replace', block_id: 'b', markdown: '' }] }), /Text: cleared/);
+  assert.doesNotMatch(contentText('bulk_update_tasks', { task_identifiers: ['ENG-1'], updates: { add_label_names: [] } }), /cleared/, 'nothing to add changes nothing');
+  assert.equal(contentText('task_update', { task_id: 'ENG-7', patch: { assignee_id: null, assignee_name: null } }).match(/cleared/g)?.length, 1, 'one person is one field');
+  assert.doesNotMatch(contentText('task_update', { task_id: 'ENG-7', patch: { assignee_id: null, assignee_name: 'Junie' } }), /cleared/);
   assert.match(contentText('task_update', { task_id: 'ENG-7', patch: { priority: 'p1' } }, { before_state: { priority: 'p3' } }), /Priority: P3 -> P1/);
+});
+
+test('a connected tool shows every field and value as it is sent', () => {
+  const lines = contentText('mcp__x__update', {
+    id: 7, note: null, title: '', options: {}, people: [], count: '12', dry: false, html: '<p>One</p>', status: 'in_progress', due_date: '2026-12-17',
+    updates: [{ id: 'r1', owner: null, name: 'Ada', data: { name: 'Bo' } }], tags: ['a, b', 'c'],
+  });
+  for (const line of ['Id: 7', 'Note: null', 'Title: ""', 'Options: {}', 'People: []', 'Count: "12"', 'Dry: false', 'Html: <p>One</p>', 'Status: in_progress', 'Due date: 2026-12-17']) {
+    assert.ok(lines.split('\n').includes(line), `${line}\n${lines}`);
+  }
+  assert.match(lines, /"owner": null/);
+  assert.match(lines, /"data": \{\s+"name": "Bo"/);
+  assert.match(lines, /"a, b",\s+"c"/);
+});
+
+test('markup is taken away only from a text kept as the editor wrote it', () => {
+  const markup = '<p>One</p>\n\n<p>Two</p>';
+  assert.equal(contentText('create_document', { title: 'T', markdown: markup }), `T\n\n${markup}`);
+  assert.equal(contentText('post_message', { content: markup }), markup);
+  assert.equal(contentText('comment_on_task', { task_identifier: 'ENG-2', content: markup }).includes('<p>'), false);
+});
+
+test('a status change says which task it acts on when that is not the one it names', () => {
+  const text = (params: Record<string, unknown>) => contentText('update_task_status', { new_status: 'done', ...params });
+  assert.match(text({ task_identifier: 'k3a-one', resolved_task_id: 'k3a-two' }), /Changes the task: k3a-two/);
+  for (const same of [{ task_identifier: 'k3a-one', resolved_task_id: 'k3a-one' }, { task_identifier: 'WEB-1', resolved_task_id: 'k3a-one' }]) {
+    assert.doesNotMatch(text(same), /Changes the task/);
+  }
+});
+
+test('who can read a page is said in the words of the app', () => {
+  for (const [scope, words] of [['org', 'Team-wide'], ['user', 'Personal'], ['private', 'Private']]) {
+    assert.match(contentText('wiki_create', { title: 'T', scope }), new RegExp(`Who can read it: ${words}`));
+  }
 });
 
 test('a sheet write shows every cell, and a first table every value', () => {
@@ -95,11 +155,10 @@ test('what was withheld, or may not be seen, is never among the blocks', () => {
   const withheld = approvalContent({ id: 'a', action: 'create_document', params, content_withheld: true });
   assert.doesNotMatch(JSON.stringify(withheld), /SECRET/);
   assert.match(blocksText(withheld.blocks), /Size: 1,200 bytes/);
-  assert.equal(withheld.partial, true);
+  assert.equal(withheld.withheld, true);
   assert.deepEqual(approvalContent({ id: 'a', action: 'create_document', params, content_redacted: true }).blocks, []);
-  assert.equal(approvalContent({ id: 'a', action: 'document_send', params: { filename: 'a.md', content_preview: 'Start' } }).partial, true);
   // Only the person who asked is sent which document a publish is of; the card names it above the content.
-  assert.equal(approvalContent({ id: 'a', action: 'note_to_wiki', params: { note_id: 'n', type: 'fact' } }).partial, true);
+  assert.equal(approvalContent({ id: 'a', action: 'note_to_wiki', params: { note_id: 'n', type: 'fact' } }).part, 'You are not shown which document this is.');
 });
 
 test('a compact card says when it left something out', () => {
@@ -107,6 +166,8 @@ test('a compact card says when it left something out', () => {
   assert.deepEqual(compactBlocks(short), { blocks: short, cut: false });
   const long = compactBlocks([{ kind: 'text', name: 'content', text: 'x'.repeat(5000) }]);
   assert.equal(long.cut, true);
+  const words = compactBlocks([{ kind: 'text', name: 'content', text: 'harbor '.repeat(200) }]).blocks[0]!;
+  assert.ok(words.kind === 'text' && words.text.endsWith('harbor…'), 'cut after a word');
   assert.equal(compactBlocks(Array.from({ length: 9 }, (_, i) => ({ kind: 'field' as const, name: `f${i}`, label: 'F', value: 'v' }))).cut, true);
   assert.equal(compactBlocks([{ kind: 'rows', name: 'r', label: 'R', rows: Array.from({ length: 4 }, () => ({ cells: [] })) }]).cut, true);
 });
@@ -168,7 +229,7 @@ const SAMPLES: Record<string, Sample> = {
   module_record_bulk_create: { target: { kind: 'place', id: 'a', name: 'marker app' }, params: { module_id: 'com.marker', collection_key: 'marker_list', source_file_name: M('file'), rows: [{ data: { name: M('first'), score: 41 } }, { data: { name: M('second') }, relations: { owner: ['marker-owner'] } }] }, elsewhere: ['com.marker'] },
   module_record_update: { params: { record_id: 'marker-record', patch: { role: M('role'), old: null }, unset_fields: ['marker_unset'], relations: { owner: ['marker-owner'] }, expected_revision: 4 } },
   module_record_archive: { params: { record_id: 'marker-record', expected_revision: 4 } },
-  mcp__books__send_invoice: { params: { org_id: 'marker-org', user_id: 'marker-user', confidence: 0.41, source_content: M('source'), idempotency_key: 'marker-key', to: [M('to')], lines: [{ item: M('item'), price: 12 }], options: { currency: 'MRK' }, note: null, send_at: 'not a date', dry: false }, elsewhere: ['null'] },
+  mcp__books__send_invoice: { params: { org_id: 'marker-org', user_id: 'marker-user', confidence: 0.41, source_content: M('source'), idempotency_key: 'marker-key', to: [M('to')], lines: [{ item: M('item'), price: 12 }], options: { currency: 'MRK' }, note: null, send_at: 'not a date', dry: false } },
 };
 /** They only read, or keep the agent's own log: none is ever an approval. */
 const NEVER_PENDING = ['list_agent_employees', 'get_agent_activity', 'get_agent_economics', 'space_memory_get', 'delegation_self_report', 'module_record_task_links',
@@ -182,7 +243,7 @@ function leaves(value: unknown): string[] {
 }
 const asShown = (leaf: string): string[] => ({
   '2026-12-17': ['December 17, 2026', '17 December 2026'], '2026-12-16': ['December 16, 2026', '16 December 2026'], '2026-12-15': ['December 15, 2026', '15 December 2026'],
-  '2026-12-17T09:30:00Z': ['2026'], true: ['Yes', 'true'], false: ['No', 'false'], null: ['cleared'],
+  '2026-12-17T09:30:00Z': ['2026'], true: ['Yes', 'true'], false: ['No', 'false'], null: ['cleared', 'null'], org: ['Team-wide'], space: ['The people in the chat'],
 }[leaf] ?? (/^p\d$/.test(leaf) ? [leaf.toUpperCase()] : [leaf, leaf.replaceAll('_', ' '), leaf[0]!.toUpperCase() + leaf.slice(1).replaceAll('_', ' ')]));
 
 test('every action that can wait for an approval has all of its parameters on the full card', () => {
@@ -200,7 +261,7 @@ test('every action that can wait for an approval has all of its parameters on th
       if (elsewhere.includes(leaf) || elsewhere.includes(`"${leaf}"`)) continue;
       assert.ok(asShown(leaf).some((text) => shown.includes(text)), `${action}: ${leaf} is not on the card:\n${shown}`);
     }
-    assert.equal(content.partial, false, action);
+    assert.deepEqual([content.withheld, content.part], [false, null], action);
   }
 });
 
@@ -210,4 +271,17 @@ test('what the server writes for itself is not read out, except to a connected t
   const sent = contentText('mcp__x__send', params);
   assert.match(sent, /hidden-key[\s\S]*hidden-node[\s\S]*hidden-message/);
   assert.doesNotMatch(sent, /hidden-client/);
+});
+
+test('the box that asks once more names both ends of a link between tasks, and what a connected tool takes away', () => {
+  const named = (action: string, params: Record<string, unknown>) => namedIn(approvalContent({ id: 'a', action, params }).blocks);
+  const both = { source_task_identifier: 'BCN-3', target_task_identifier: 'BCN-9' };
+  assert.match(named('remove_dependency', { ...both, type: 'blocks' }), /BCN-3.*BCN-9/);
+  assert.match(named('mcp__store__delete_file', { folder: 'Contracts', file: 'lease.pdf', permanent: true }), /Contracts.*lease\.pdf.*true/);
+  assert.equal(named('create_task', { title: 'Book the crane', priority: 'p1' }), 'Book the crane');
+  assert.match(named('mcp__store__delete', Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`field_${i}`, i + 100]))), /and 3 more$/);
+  for (const [type, words] of [['blocks', 'make BCN-9 wait for BCN-3'], ['blocked_by', 'make BCN-3 wait for BCN-9'], ['relates_to', 'link BCN-3 with BCN-9'], ['duplicates', 'mark BCN-3 as a duplicate of BCN-9']] as const) {
+    assert.equal(approvalRequest({ action: 'add_dependency', params: { ...both, type }, proposer: 'defty' }).headline, `Defty wants to ${words}`);
+  }
+  assert.equal(approvalRequest({ action: 'remove_dependency', params: both, proposer: 'defty' }).headline, 'Defty wants to unlink BCN-3 and BCN-9');
 });

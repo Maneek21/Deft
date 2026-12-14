@@ -140,7 +140,7 @@ export function getAppRunInspectorLabel(approvalStatus: string, runState: string
   return 'Inspect App Run receipts';
 }
 
-export type AgentActionDisplayStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'undone' | 'failed' | 'executing' | string;
+export type AgentActionDisplayStatus = 'pending' | 'unknown' | 'approved' | 'rejected' | 'expired' | 'undone' | 'failed' | 'executing' | string;
 
 /**
  * The state an approval surface shows for an action row. An approved
@@ -171,10 +171,10 @@ export function getAgentActionDisplayStatus(action: {
 export function getApprovalMutationStatus(
   result: unknown,
   fallback: 'approved' | 'rejected',
-): 'approved' | 'rejected' | 'failed' | 'executing' {
+): 'approved' | 'rejected' | 'failed' | 'executing' | 'unknown' | 'undone' | 'expired' {
   const body = objectValue(result);
   const status = body?.status ?? body?.approval_status;
-  if (status === 'rejected' || status === 'failed' || status === 'executing') return status;
+  if (status === 'rejected' || status === 'failed' || status === 'executing' || status === 'unknown' || status === 'undone' || status === 'expired') return status;
   if (status === 'approved') return body?.success === false ? 'failed' : 'approved';
   return fallback;
 }
@@ -207,23 +207,24 @@ export function failedApprovalSnapshot<T extends { id: string }>(action: T, resu
 }
 
 /**
- * The action to keep on screen after its approve answered: failed with its
- * reason, or done with its receipt. Null when there is nothing finished to
- * show: it is still waiting, still running, or was dismissed. An App action
- * is kept only once its run says it succeeded; until then the run itself is
- * the place to look.
+ * The action to keep on screen after a decision was answered: failed with its
+ * reason, done with its receipt, still running, or with an answer nobody could
+ * read. One that somebody else had already decided is kept however it ended,
+ * with the line that says so. Null when there is nothing to show: it still
+ * waits, or was dismissed here.
  */
 export function settledApprovalSnapshot<T extends { id: string; action?: string; source?: string | null; params?: Record<string, unknown> }>(action: T, answer: unknown) {
-  const failed = failedApprovalSnapshot(action, answer);
-  if (failed) return failed;
   const body = objectValue(answer);
-  if (!body || body.status !== 'approved' || getApprovalMutationStatus(answer, 'approved') !== 'approved') return null;
-  if ((action.action === 'app_run_invoke' || action.source === 'app_run')
-    && getAppRunReference(action.params ?? {}, body.result)?.runState !== 'succeeded') return null;
+  const note = typeof body?.decision_note === 'string' ? { decision_note: body.decision_note } : {};
+  const failed = failedApprovalSnapshot(action, answer);
+  if (failed) return { ...failed, ...note };
+  if (!body || typeof body.status !== 'string' || body.status === 'pending') return null;
+  if (!['approved', 'executing', 'unknown'].includes(body.status) && !body.decision_note) return null;
   return {
     ...action,
-    status: 'approved',
-    approval_status: 'approved',
+    ...note,
+    status: body.status,
+    approval_status: body.status === 'executing' ? 'approved' : body.status,
     ...(body.result === undefined ? {} : { result: body.result }),
     ...(body.target === undefined ? {} : { target: body.target as ApprovalTarget | null }),
     ...(objectValue(body.receipt) ? { receipt: body.receipt as AgentActionReceipt } : {}),
@@ -607,10 +608,12 @@ function getMessageTarget(action: AgentActionForPresentation, directory?: Messag
   const { params, target } = action;
   if (target !== undefined) {
     const name = cleanText(target?.name);
-    if (!target || !name) return target?.kind === 'thread' ? 'thread' : 'chat';
+    const start = target?.kind === 'thread' ? cleanText(target.starts_with) : '';
+    if (!target || (!name && !start)) return target?.kind === 'thread' ? 'thread' : 'chat';
     if (target.kind !== 'space' && target.kind !== 'thread') return name;
-    const destination = target.direct ? name : `#${name}`;
-    return target.kind === 'thread' ? `a thread in ${destination}` : destination;
+    const destination = !name || target.direct ? name : `#${name}`;
+    if (target.kind !== 'thread') return destination;
+    return `${start ? `the thread that starts with “${start}”` : 'a thread'}${destination ? ` in ${destination}` : ''}`;
   }
   const spaceId = getNestedStringParam(params, action.action === 'post_message' || action.action === 'message_post'
     ? ['space_id', 'resolved_space_id']
@@ -630,14 +633,13 @@ function getMessageTarget(action: AgentActionForPresentation, directory?: Messag
   return 'chat';
 }
 
-/** Who proposed it, as the server says. Without its word, an agent: never Defty, whatever the source. */
+/** Who proposed it, as the server says. Without its word, an agent: whatever the source or a name that came along, nobody is named. */
 export function getAgentActionProposerName(action: AgentActionForPresentation): string {
   const employee = cleanText(action.employee_name);
   if (action.proposer === 'user') return cleanText(action.requested_by_name) || 'Workspace user';
   if (action.proposer === 'employee') return employee || 'Connected agent';
   if (action.proposer === 'defty') return 'Defty';
-  if (action.proposer === 'unknown') return 'An agent';
-  return employee || (action.source === 'mcp' ? 'Connected agent' : 'An agent');
+  return 'An agent';
 }
 
 const TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
@@ -656,6 +658,20 @@ export function approvalRequest(action: AgentActionForPresentation, directory?: 
   const who = action.proposer === 'user' ? cleanText(action.requested_by_name) || 'A workspace member' : getAgentActionProposerName(action);
   const [wants, verb] = requestWords(action, directory);
   return { headline: `${who} wants to ${wants}`, verb: typeof params.__deft_bulk_retry_of_action_id === 'string' ? 'Try again' : verb };
+}
+
+/** Both ends of a dependency, as it names them. */
+function bothTasks(params: Record<string, any>): [string, string] {
+  return [getStringParam(params, ['source_task_identifier', 'source_task_id']) || 'one task',
+    getStringParam(params, ['target_task_identifier', 'target_task_id']) || 'another task'];
+}
+
+/** A task update that changes nothing and adds a comment. */
+function commentsOnly({ params }: AgentActionForPresentation): boolean {
+  const patch = objectValue(params.patch);
+  return Boolean(cleanText(params.comment) || cleanText(patch?.comment))
+    && Object.entries(patch ?? {}).every(([key, value]) => key === 'comment' || value === undefined)
+    && !['status', 'new_status', 'title', 'description', 'priority', 'assignee_id', 'assignee_name', 'due_date'].some((key) => params[key] !== undefined);
 }
 
 function requestWords(action: AgentActionForPresentation, directory?: MessageDirectory): [string, string] {
@@ -680,24 +696,31 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
       const file = name === 'document_send';
       if (to === 'chat') return [file ? 'send a file' : 'post', file ? 'Send file' : 'Post message'];
       if (to === 'thread') return [file ? 'send a file in a thread' : 'reply in a thread', file ? 'Send file' : 'Post reply'];
-      if (to.startsWith('a thread in ')) return [file ? `send a file in ${to}` : `reply in ${to}`, file ? 'Send file' : 'Post reply'];
+      if (/^(?:a|the) thread /.test(to)) return [file ? `send a file in ${to}` : `reply in ${to}`, file ? 'Send file' : 'Post reply'];
       if (to.startsWith('#')) return [file ? `send a file in ${to}` : `post in ${to}`, file ? 'Send file' : 'Post message'];
       return [file ? `send a file to ${to}` : `send a message to ${to}`, file ? 'Send file' : 'Send message'];
     }
     case 'create_task': case 'task_create':
       return [`create a task${into('in', getNestedStringParam(params, target === undefined ? ['project_name'] : []))}`, 'Create task'];
-    case 'task_update': case 'update_task': case 'task_transition': return [`change ${task}`, 'Update task'];
+    case 'task_update': case 'update_task': case 'task_transition':
+      return commentsOnly(action) ? [`comment on ${task}${into('in')}`, 'Post comment'] : [`change ${task}`, 'Update task'];
     case 'bulk_update_tasks': return [`change ${plural(Array.isArray(params.task_identifiers) ? params.task_identifiers.length : 0, 'task')}`, 'Update tasks'];
     case 'update_task_status': return [`move ${task}`, 'Update task'];
     case 'assign_task': return [params.assignee_name ? `assign ${task}` : `clear who has ${task}`, params.assignee_name ? 'Assign task' : 'Clear assignee'];
-    case 'comment_on_task': return [`comment on ${task}`, 'Post comment'];
+    case 'comment_on_task': case 'add_task_comment': return [`comment on ${task}${into('in')}`, 'Post comment'];
     case 'set_due_date': return [params.due_date ? `set when ${task} is due` : `clear when ${task} is due`, params.due_date ? 'Set due date' : 'Clear due date'];
     case 'set_priority': return [`set the priority of ${task}`, 'Set priority'];
     case 'add_label': return [`label ${task}`, 'Add label'];
     case 'close_task': return [`close ${task}`, 'Close task'];
     case 'reopen_task': return [`reopen ${task}`, 'Reopen task'];
-    case 'add_dependency': return ['make one task wait for another', 'Add dependency'];
-    case 'remove_dependency': return ['unlink two tasks', 'Remove dependency'];
+    case 'add_dependency': {
+      const [one, other] = bothTasks(params);
+      // "blocks": the first has to be finished before the other.
+      const words = params.type === 'blocks' ? `make ${other} wait for ${one}` : params.type === 'blocked_by' ? `make ${one} wait for ${other}`
+        : params.type === 'duplicates' ? `mark ${one} as a duplicate of ${other}` : `link ${one} with ${other}`;
+      return [words, 'Add dependency'];
+    }
+    case 'remove_dependency': return [`unlink ${bothTasks(params).join(' and ')}`, 'Remove dependency'];
     case 'workspace_plan_import': return [`import a plan${into('into')}`, 'Import plan'];
     case 'wiki_create': case 'wiki_write': case 'add_knowledge': {
       const kind = params.capture_kind === 'decision_candidate' ? 'decision' : params.capture_kind === 'resource_candidate' ? 'resource' : '';
@@ -717,7 +740,7 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     case 'create_reminder': return [`set a reminder${into('for')}`, 'Set reminder'];
     case 'module_record_create': return [`add a record${into('to', getNestedStringParam(params, ['module_name']))}`, 'Add record'];
     case 'module_record_bulk_create': {
-      const count = Array.isArray(params.rows) ? params.rows.length : typeof params.row_count === 'number' ? params.row_count : 0;
+      const count = Math.max(Array.isArray(params.rows) ? params.rows.length : 0, typeof params.row_count === 'number' ? params.row_count : 0);
       return [`import ${plural(count, 'record')}${into('into', getNestedStringParam(params, ['module_name']))}`, 'Import records'];
     }
     case 'module_record_update': return [`change a record${into('in', getNestedStringParam(params, ['module_name']))}`, 'Update record'];
@@ -765,6 +788,8 @@ export function agentActionDone(action: AgentActionForPresentation & { result?: 
   return `${who} ${inThePast(wants)}`;
 }
 
+const KNOWLEDGE_ACTIONS = new Set(['wiki_create', 'wiki_write', 'wiki_update', 'memory_update', 'add_knowledge']);
+
 /** Who will see it once it is there, as far as the place says. */
 export function approvalAudience(action: AgentActionForPresentation): string {
   const { target } = action;
@@ -772,7 +797,17 @@ export function approvalAudience(action: AgentActionForPresentation): string {
     const { connection } = humanizeToolName(action.action);
     return connection ? `with the connected tool ${connection}` : 'with a connected tool';
   }
+  // A task can be closed to part of its project, so a comment never says "the project".
+  if (action.action === 'comment_on_task' || action.action === 'add_task_comment' || (action.action === 'task_update' && cleanText(objectValue(action.params.patch)?.comment))) {
+    return 'people with access to this task will see it';
+  }
   if (!target || !cleanText(target.name)) return '';
+  if (KNOWLEDGE_ACTIONS.has(action.action)) {
+    const scope = cleanText(action.params.scope);
+    if (scope === 'user' || scope === 'private') return `only ${cleanText(action.requested_by_name) || 'the person who asked'} will see it`;
+    if (scope === 'space' || target.kind === 'space') return 'the people in the chat will see it';
+    return 'everyone in the workspace will see it';
+  }
   if (target.kind === 'space' || target.kind === 'thread') return target.direct ? 'everyone in the conversation will see it' : 'everyone in the channel will see it';
   if (target.kind === 'person') return `${cleanText(target.name)} will see it`;
   if (target.kind === 'project') return 'everyone in the project will see it';

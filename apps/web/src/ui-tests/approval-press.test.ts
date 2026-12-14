@@ -5,14 +5,16 @@ import assert from 'node:assert/strict';
 import { approvalPress, type ApprovalContentState, type ApprovalPress } from '../lib/approval-press';
 
 const VIEWS = ['compact', 'full'] as const;
-const CONTENT: ApprovalContentState[] = ['complete', 'cut', 'withheld', 'unseen', 'loading', 'failed'];
+const CONTENT: ApprovalContentState[] = ['complete', 'cut', 'part', 'withheld', 'refused', 'unseen', 'loading', 'failed'];
 const LEVELS = ['card', 'open', 'confirm'] as const;
 
 // The rule as the plan's table writes it, by [content][level], for a place that is named.
 const COMPACT: Record<ApprovalContentState, Record<(typeof LEVELS)[number], ApprovalPress>> = {
   complete: { card: 'approve', open: 'review', confirm: 'review' },
   cut: { card: 'review', open: 'review', confirm: 'review' },
+  part: { card: 'review', open: 'review', confirm: 'review' },
   withheld: { card: 'review', open: 'review', confirm: 'review' },
+  refused: { card: 'none', open: 'none', confirm: 'none' },
   unseen: { card: 'review', open: 'review', confirm: 'review' },
   loading: { card: 'wait', open: 'wait', confirm: 'wait' },
   failed: { card: 'wait', open: 'wait', confirm: 'wait' },
@@ -20,7 +22,9 @@ const COMPACT: Record<ApprovalContentState, Record<(typeof LEVELS)[number], Appr
 const FULL: Record<ApprovalContentState, Record<(typeof LEVELS)[number], ApprovalPress | 'bug'>> = {
   complete: { card: 'approve', open: 'approve', confirm: 'confirm' },
   cut: { card: 'bug', open: 'bug', confirm: 'bug' },
+  part: { card: 'confirm', open: 'confirm', confirm: 'confirm' },
   withheld: { card: 'confirm', open: 'confirm', confirm: 'confirm' },
+  refused: { card: 'none', open: 'none', confirm: 'none' },
   unseen: { card: 'none', open: 'none', confirm: 'none' },
   loading: { card: 'wait', open: 'wait', confirm: 'wait' },
   failed: { card: 'wait', open: 'wait', confirm: 'wait' },
@@ -40,7 +44,7 @@ test('every combination gets the press the table gives it', () => {
     else assert.equal(approvalPress({ view, content, level, unnamed }), expected, name);
     walked += 1;
   }
-  assert.equal(walked, 72);
+  assert.equal(walked, 96);
 });
 
 test('in the app, a full card that was cut short asks once more instead of failing', () => {

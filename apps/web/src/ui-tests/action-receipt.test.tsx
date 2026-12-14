@@ -28,7 +28,7 @@ const inApp = (tree: React.ReactNode) => renderToStaticMarkup(
     <ChatContext.Provider value={{ spaces: [], orgMembers: [] } as unknown as ContextType<typeof ChatContext>}>{tree}</ChatContext.Provider>
   </AuthContext.Provider>,
 );
-const read = (html: string) => html.replace(/<[^>]+>/g, '').replace(/&#x27;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+const read = (html: string) => [...`>${html}<`.matchAll(/>([^<]+)</g)].map((found) => found[1]).join('').replace(/&#x27;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 const said = (extra: Partial<AgentAction> = {}) => read(inApp(<ActionReceipt action={posted(extra)} />));
 const TIME = String.raw`\d{1,2}:\d{2}(?:\s?[AP]M)?`;
 
@@ -51,7 +51,7 @@ test('a receipt says who did what and where, who approved it and when, and offer
 
 test('what needed no approval says so, and a task an agent has says who has it, with no Undo', () => {
   const alone = said({ receipt: receipt({ approved_by_name: null, ran_without_approval: true }) });
-  assert.match(alone, /Ran without approval, as this workspace allows\./);
+  assert.match(alone, new RegExp(`Ran without approval, as this workspace allows, ${TIME}\\.`, 'i'));
   assert.doesNotMatch(alone, /approved,/i);
   const handed = said({ action: 'create_task', params: { title: 'Bind it' }, target: { kind: 'project', id: 'p', name: 'Beacon' }, result: { task_id: 't1' },
     receipt: receipt({ can_undo: false, undo_until: null, handed_to_name: 'Forge' }) });
@@ -110,22 +110,31 @@ test('a room puts each receipt under its message, oldest first, with what the se
   for (const path of ['../components/space-chat.tsx', '../components/thread-panel.tsx']) {
     const source = readFileSync(new URL(path, import.meta.url), 'utf8');
     assert.match(source, /useRoomReceipts\(spaceId\)/, path);
-    assert.match(source, /receiptsFor\(msgId, /, path);
+    assert.match(source, /roomActions\(pendingByMessage\?\.\[msgId\], receiptsFor\(msgId\), retainedFailures\(msgId\)\)/, path);
     assert.match(source, /if \(receiptsKey\) swrMutate\(receiptsKey\);/, path);
   }
 });
 
-test('an approval that finished is kept with its receipt; one that waits, runs or was dismissed is not', () => {
+test('an approval that finished, still runs or could not be read is kept; one that waits or was dismissed here is not', () => {
   const action = posted({ approval_status: 'pending', receipt: undefined, result: null });
   const kept = settledApprovalSnapshot(action, { status: 'approved', success: true, result: { message_id: 'm-9' }, receipt: receipt() }) as AgentAction;
   assert.equal(kept.approval_status, 'approved');
   assert.equal(kept.receipt?.approved_by_name, 'Nadia');
   assert.deepEqual(kept.result, { message_id: 'm-9' });
   assert.equal((settledApprovalSnapshot(action, { status: 'failed', error: 'No.' }) as AgentAction).error, 'No.');
-  for (const answer of [{ status: 'pending', retryable: true, error: 'x' }, { status: 'executing' }, { status: 'rejected' }, null, undefined]) {
+  for (const answer of [{ status: 'pending', retryable: true, error: 'x' }, { status: 'rejected' }, null, undefined]) {
     assert.equal(settledApprovalSnapshot(action, answer), null, JSON.stringify(answer));
   }
   const run = { ...action, action: 'app_run_invoke', params: { run_id: 'r1' } };
-  assert.equal(settledApprovalSnapshot(run, { status: 'approved', result: { run_id: 'r1', run_state: 'running' } }), null, 'its outcome is not known yet');
-  assert.ok(settledApprovalSnapshot(run, { status: 'approved', result: { run_id: 'r1', run_state: 'succeeded' } }));
+  for (const run_state of ['running', 'succeeded']) {
+    assert.deepEqual(settledApprovalSnapshot(run, { status: 'approved', result: { run_id: 'r1', run_state } })?.result, { run_id: 'r1', run_state });
+  }
+  for (const status of ['executing', 'unknown']) assert.equal(settledApprovalSnapshot(action, { status })?.status, status);
+  const card = (answer: object) => read(inApp(<AgentActionCard action={settledApprovalSnapshot(action, answer) as AgentAction} onApprove={() => undefined} onReject={() => undefined} />));
+  assert.match(card({ status: 'executing' }), /^Approved\. Running…/);
+  assert.match(card({ status: 'unknown' }), /^We could not read the answer, so this may or may not be done\..*Check again$/);
+  // Somebody else was first: kept however it ended, and the card says so.
+  const first = { decision_note: 'Someone else already decided this.' };
+  assert.match(card({ status: 'rejected', ...first }), /rejectedSomeone else already decided this\.$/);
+  assert.match(card({ status: 'approved', result: {}, receipt: receipt({ approved_by_name: 'Ines' }), ...first }), /Ines approved, .* Someone else already decided this\./);
 });

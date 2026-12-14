@@ -26,7 +26,7 @@ function markup(action: AgentAction, variant: 'compact' | 'review') {
     </AuthContext.Provider>,
   );
 }
-const read = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+const read = (html: string) => [...`>${html}<`.matchAll(/>([^<]+)</g)].map((found) => found[1]).join(' ').replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 const buttons = (html: string) => [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((match) => read(match[1]!));
 
 test('the first line says who wants to do what, and where; the second when, and who will see it', () => {
@@ -99,4 +99,43 @@ test('the full card has the verb, Dismiss and Details, in that order, and no box
 test('a server that does not say how far to trust an action gets the box that asks, not a shortcut', () => {
   const { review_level: _level, connected_tool: _tool, content_withheld: _withheld, content_redacted: _redacted, target: _target, ...older } = post();
   assert.deepEqual(buttons(markup(older as AgentAction, 'compact')).slice(0, 2), ['Review', 'Dismiss']);
+});
+
+test('a reply says how its thread begins; a thread nobody can name is said, and asks once more', () => {
+  const thread = (extra: object) => post({ action: 'send_message', target: { kind: 'thread', id: 'm1', name: 'beacon-2-launch', room_name: 'beacon-2-launch', ...extra } });
+  const known = read(markup(thread({ starts_with: 'Who brings the list?' }), 'compact'));
+  assert.match(known, /^Defty wants to reply in the thread that starts with “Who brings the list\?” in #beacon-2-launch/);
+  assert.doesNotMatch(known, /Deft cannot tell/);
+  const unknown = read(markup(thread({}), 'compact'));
+  assert.match(unknown, /^Defty wants to reply in a thread in #beacon-2-launch/);
+  assert.match(unknown, /Deft cannot tell which thread this answers\./);
+  assert.deepEqual(buttons(markup(thread({}), 'compact')).slice(0, 1), ['Review']);
+});
+
+test('who will read it: a comment those who can open the task, Knowledge by its scope', () => {
+  const said = (extra: Partial<AgentAction>) => read(markup(post(extra), 'review'));
+  for (const extra of [{ action: 'comment_on_task', params: { task_identifier: 'BCN-4', comment: 'Done' } }, { action: 'task_update', params: { task_identifier: 'BCN-4', patch: { comment: 'Done' } } }]) {
+    const line = said({ ...extra, target: { kind: 'project', id: 'p', name: 'Beacon' } });
+    assert.match(line, /^Defty wants to comment on BCN-4 in Beacon/);
+    assert.match(line, /people with access to this task will see it/);
+  }
+  const knowledge = { action: 'wiki_create', target: { kind: 'place', id: 'knowledge', name: 'Knowledge' } } as const;
+  for (const [scope, words] of [[undefined, /everyone in the workspace will see it/], ['org', /everyone in the workspace will see it.*Team-wide/], ['user', /only Ines will see it.*Personal/], ['private', /only Ines will see it.*Private/]] as const) {
+    assert.match(said({ ...knowledge, params: { title: 'Gate times', content: 'Ten.', scope } }), words, String(scope));
+  }
+  assert.match(said({ ...knowledge, target: { kind: 'space', id: 'r', name: 'beacon' }, params: { title: 'Gate times', scope: 'space' } }), /the people in the chat will see it/);
+});
+
+test('a comment only the person who asked may read has no approve button, and says why', () => {
+  for (const variant of VARIANTS) {
+    const html = markup(post({ action: 'comment_on_document', params: { document_id: 'd', comment_id: 'c' }, target: { kind: 'place', id: 'd', name: null }, viewer_can_approve: false, viewer_can_reject: false }), variant);
+    assert.match(read(html), /Only the person who asked can review this\./, variant);
+    assert.ok(!buttons(html).some((name) => /Post|Review|Show all/.test(name)), variant);
+  }
+});
+
+test('a suggested edit taken in part says so also after a reload', () => {
+  const edit = { action: 'edit_document', approval_status: 'approved', status: 'approved', target: null, params: { document_id: 'd', suggestion_id: 's' } };
+  assert.match(read(markup(post({ ...edit, result: { status: 'partially_accepted', applied_block_ids: ['b1'] } }), 'compact')), /^Part of it accepted/);
+  assert.match(read(markup(post({ ...edit, result: { status: 'accepted' } }), 'compact')), /^Suggested edit accepted/);
 });

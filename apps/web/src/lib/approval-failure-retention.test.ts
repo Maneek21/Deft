@@ -29,14 +29,15 @@ test('every approve surface keeps its failed approvals after the refresh', () =>
     assert.match(source, /useRetainedApprovalFailures\(\)/, path);
   }
   const inbox = readFileSync(new URL('../app/(app)/inbox/page.tsx', import.meta.url), 'utf8');
-  assert.match(inbox, /retain\(tab, action, result\);\s*(\/\/[^\n]*\n\s*)?await refresh\(\);/);
+  // Kept before the list is read again (lib/approval-decision.ts; approval-decision.test.ts holds what is kept).
+  assert.match(inbox, /decide\(tab, action, 'approve', refresh\)/);
   assert.match(inbox, /items\.length === 0 && failedApprovals\.length === 0/);
   const panel = readFileSync(new URL('../components/notification-panel.tsx', import.meta.url), 'utf8');
-  assert.match(panel, /if \(action === 'approve'\) retain\('needs_you', card, result\);\s*await refresh\(\);/);
+  assert.match(panel, /decide\('needs_you', card, action, refresh\)/);
   assert.match(panel, /items\.length === 0 && failedApprovals\.length === 0/);
   for (const path of ['../components/space-chat.tsx', '../components/thread-panel.tsx']) {
     const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-    assert.match(source, /retainFailure\(msg(Id|\.id), action, body\);/, path);
-    assert.match(source, /retainedFailures\(msg(Id|\.id), /, path);
+    assert.match(source, /decide\(msg(Id|\.id), action, 'approve', refreshApprovals\)/, path);
+    assert.match(source, /retainedFailures\(msg(Id|\.id)\)/, path);
   }
 });
