@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type JSX, type ReactNode } from 'react';
 import useSWR from 'swr';
-import { CheckCircle2, Upload, X, XCircle } from 'lucide-react';
+import { CheckCircle2, FileUp, X, XCircle } from 'lucide-react';
 import { fetchJson, HttpError } from '@/lib/drive-actions';
 import {
   DRIVE_FILES_CAPABILITIES_KEY, formatBytes, uploadDriveFile, uploadProblem, type DriveFileDto,
@@ -178,7 +178,7 @@ export function DriveUploadButton({ disabled, onFiles, compact = false }: {
         onClick={() => input.current?.click()}
         className="deft-btn deft-btn-secondary"
       >
-        <Upload size={14} strokeWidth={1.5} aria-hidden="true" />
+        <FileUp size={14} strokeWidth={1.5} aria-hidden="true" />
         <span className={compact ? 'hidden md:inline' : undefined}>Upload</span>
       </button>
       <input
@@ -296,7 +296,7 @@ export function DriveUploadList({ items, onCancel, onDismiss }: {
                     className="mt-1 h-1 w-full overflow-hidden rounded-full"
                     style={{ background: 'var(--surface-container-high)' }}
                   >
-                    <div className="h-full rounded-full transition-[width]" style={{ width: `${percent}%`, background: 'var(--accent-fill)' }} />
+                    <div className="h-full rounded-full transition-[width]" style={{ width: `${percent}%`, background: 'var(--primary-container)' }} />
                   </div>
                 ) : null}
               </div>

@@ -8,6 +8,6 @@ export function trashTabCount(
   files: { count: number | undefined; pending: boolean; failed: boolean },
 ): number | undefined {
   if (documents === undefined || files.pending) return undefined;
-  const total = documents + (files.failed ? 0 : files.count ?? 0);
-  return files.failed && total === 0 ? undefined : total;
+  // A total that leaves the files out would read as the whole of it.
+  return files.failed ? undefined : documents + (files.count ?? 0);
 }

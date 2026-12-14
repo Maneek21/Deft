@@ -160,7 +160,7 @@ export function SheetEditor({
           <p className="break-words text-sm">
             Importing <strong>{pendingCsv.file.name}</strong> will replace all data in this sheet.
           </p>
-          <label className="mt-3 flex items-center gap-2 text-sm">
+          <label className="mt-3 flex items-center gap-2 text-sm max-[721px]:min-h-11 pointer-coarse:min-h-11">
             <input
               type="checkbox"
               checked={pendingCsv.hasHeader}

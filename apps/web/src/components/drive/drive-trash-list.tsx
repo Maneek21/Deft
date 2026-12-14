@@ -11,16 +11,18 @@ import { formatDateTime, formatRelative } from '@/lib/time';
 
 export type TrashItem = { id: string; title: string; icon: string | null; deleted_at: string };
 
-export function DriveTrashList({ items, error, busy, onRetry, onRestore }: {
+export function DriveTrashList({ items, files = 'empty', error, busy, onRetry, onRestore }: {
   /** undefined while loading. */
   items: TrashItem[] | undefined;
+  /** The files' half of the trash, listed below: "empty" only when known to hold nothing (or files are off). */
+  files?: 'empty' | 'pending' | 'other';
   /** The last read failed: the rows (possibly cached from before) are hidden. */
   error: boolean;
   busy: boolean;
   onRetry: () => void;
   onRestore: (id: string) => void;
 }): JSX.Element {
-  let body: JSX.Element;
+  let body: JSX.Element | null;
   // Error first: SWR keeps the last rows when a re-read fails, and those may be ones the
   // viewer can no longer see (a 403 or 404), so a failed read never shows titles or Restore.
   if (error) {
@@ -30,7 +32,7 @@ export function DriveTrashList({ items, error, busy, onRetry, onRestore }: {
         <button type="button" className="deft-btn deft-btn-secondary" onClick={onRetry}>Try again</button>
       </div>
     );
-  } else if (!items) {
+  } else if (!items || (items.length === 0 && files === 'pending')) {
     body = (
       <div aria-busy="true" aria-label="Loading" className="flex flex-col">
         {Array.from({ length: 6 }, (_, i) => (
@@ -42,7 +44,7 @@ export function DriveTrashList({ items, error, busy, onRetry, onRestore }: {
       </div>
     );
   } else if (items.length === 0) {
-    body = <p className="py-16 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Trash is empty.</p>;
+    body = files !== 'empty' ? null : <p className="py-16 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Trash is empty.</p>;
   } else {
     body = (
       <ul className="deft-soft-card flex flex-col px-3 py-1">

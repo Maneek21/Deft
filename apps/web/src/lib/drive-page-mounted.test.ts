@@ -131,6 +131,8 @@ type Mode = {
   starsStatus?: number;
   /** Files in drives on, with these files in d1, the caller's starred file ids, and the starred files GET's status (200). */
   files?: { rows: Array<Record<string, unknown>>; stars: Set<string>; status?: number };
+  /** Import and New spreadsheet are offered too (GET /api/documents/capabilities). */
+  importAndSheets?: boolean;
 };
 
 /** GET /api/document-templates: the six built-in templates, one workspace template, no personal ones. */
@@ -227,6 +229,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
         updated_at: '2026-12-07T00:00:00.000Z', favorited_at: '2026-12-07T00:00:00.000Z',
       })) });
     }
+    if (url.pathname === '/api/documents/capabilities' && mode.importAndSheets) return send(200, { sheets_enabled: true, import_export_enabled: true });
     if (url.pathname === '/api/drive-files/capabilities' && mode.files) return send(200, { files_enabled: true, max_file_bytes: 1e8 });
     if (url.pathname === '/api/drive-files' && method === 'GET' && mode.files) return send(200, { files: mode.files.rows });
     if (url.pathname === '/api/drive-files/favorites' && method === 'GET' && mode.files) {
@@ -849,6 +852,26 @@ test('Drive page (polish2 D5): at 390 px the drive name is whole, the access lin
       assert.ok(folder.y < wideAccess.y, 'desktop: the actions are on the name\'s row');
       assert.ok(folder.x > wideTitle.x + wideTitle.width, 'desktop: the actions are right of the name');
       await wide.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (170): with every action offered, the row of actions stays on the screen at 390 and at 360', async () => {
+  const browser = await launch();
+  try {
+    const mode: Mode = { ...still('full'), importAndSheets: true, files: { rows: [], stars: new Set() } };
+    for (const width of [390, 360]) {
+      const { tab } = await open(browser, mode, { width, height: 844, touch: true });
+      for (const name of ['New folder', 'Upload files', 'Import documents', 'New spreadsheet', 'New document', 'More ways to start']) {
+        const button = tab.getByRole('button', { name, exact: true });
+        await button.waitFor();
+        const box = (await button.boundingBox())!;
+        assert.ok(box.x >= 0 && box.x + box.width <= width && box.height >= 44, `${width}: ${name} is on screen and 44 px (${JSON.stringify(box)})`);
+      }
+      assert.ok(await tab.evaluate((w: number) => document.documentElement.scrollWidth <= w, width), `${width}: no sideways scroll`);
+      await tab.close();
     }
   } finally {
     await browser.close();

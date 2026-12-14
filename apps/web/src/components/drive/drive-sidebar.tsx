@@ -157,7 +157,7 @@ function QuickAccess({ pathname, onNav }: { pathname: string; onNav?: () => void
   const count = favorites.ready ? favorites.items.length : null;
   const links = [
     { href: '/drive', label: 'Drive home', icon: <Home size={14} strokeWidth={1.5} /> },
-    { href: '/drive/favorites', label: 'Favourites', icon: <Star size={14} strokeWidth={1.5} style={{ color: 'var(--warning)' }} />, count },
+    { href: '/drive/favorites', label: 'Favourites', icon: <Star size={14} strokeWidth={1.5} style={pathname === '/drive/favorites' ? undefined : { color: 'var(--warning)' }} />, count },
     { href: '/drive/shared', label: 'Shared with me', icon: <Users size={14} strokeWidth={1.5} /> },
   ];
   return (

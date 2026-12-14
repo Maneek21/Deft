@@ -30,17 +30,17 @@ export function DrivesWithoutManager({ drives, error, onRetry }: {
       <div className="mt-4">
         {drives ? (
           drives.length === 0 ? (
-            <p className="deft-soft-card px-4 py-5 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+            <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
               Every private drive has a manager.
             </p>
           ) : (
-            <ul className="deft-soft-card overflow-hidden">
+            <ul className="border-y border-[var(--ghost-border)]">
               {drives.map((drive, index) => (
                 <li key={drive.id} style={index > 0 ? { borderTop: '1px solid var(--ghost-border)' } : undefined}>
                   <Link
                     href={`/drive/${encodeURIComponent(drive.id)}?tab=members`}
                     data-unmanaged-drive=""
-                    className="flex h-16 items-center gap-3 px-4 hover:bg-[var(--bg-hover)]"
+                    className="flex h-16 items-center gap-3 px-2 hover:bg-[var(--bg-hover)]"
                     style={{ color: 'var(--on-surface)' }}
                   >
                     <span

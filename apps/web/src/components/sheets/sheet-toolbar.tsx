@@ -124,7 +124,8 @@ export function SheetToolbar({
                   aria-label="Column type"
                   value={activeColMeta.type}
                   onChange={(e) => onChangeColType(activeColId, e.target.value as ColumnType)}
-                  className="deft-input w-auto"
+                  className="deft-input w-auto py-0 text-[13px]"
+                  style={{ minHeight: '32px' }}
                 >
                   {COLUMN_TYPES.map((t) => (
                     <option key={t} value={t}>{TYPE_LABELS[t]}</option>
@@ -137,7 +138,7 @@ export function SheetToolbar({
               type="button"
               onClick={onAddRow}
               disabled={rowCount >= SHEET_LIMITS.maxRows}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
+              className="deft-btn deft-btn-secondary"
             >
               <Rows3 size={13} /> <Plus size={11} /> Row
             </button>
@@ -145,7 +146,7 @@ export function SheetToolbar({
               type="button"
               onClick={onAddCol}
               disabled={colCount >= SHEET_LIMITS.maxCols}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
+              className="deft-btn deft-btn-secondary"
             >
               <Columns3 size={13} /> <Plus size={11} /> Column
             </button>
@@ -153,7 +154,8 @@ export function SheetToolbar({
               type="button"
               onClick={onToggleFreezeHeader}
               aria-pressed={frozenRows > 0}
-              className="deft-btn deft-btn-secondary deft-btn-sm"
+              aria-label={frozenRows > 0 ? 'Row 1 frozen' : 'Freeze row 1'}
+              className="deft-btn deft-btn-secondary"
             >
               {frozenRows > 0 ? <Lock size={13} /> : <Unlock size={13} />}
               <span className="hidden sm:inline">{frozenRows > 0 ? 'Row 1 frozen' : 'Freeze row 1'}</span>
@@ -165,7 +167,8 @@ export function SheetToolbar({
           <button
             type="button"
             onClick={onComment}
-            className="deft-btn deft-btn-secondary deft-btn-sm"
+            aria-label="Comment"
+            className="deft-btn deft-btn-secondary"
           >
             <MessageSquarePlus size={13} />
             <span className="hidden sm:inline">Comment</span>
@@ -178,7 +181,7 @@ export function SheetToolbar({
             onClick={onExportCsv}
             disabled={csvBusy}
             aria-label="Export CSV"
-            className="deft-btn deft-btn-secondary deft-btn-sm"
+            className="deft-btn deft-btn-secondary"
           >
             <Download size={13} />
             <span className="hidden sm:inline">Export CSV</span>
@@ -192,7 +195,7 @@ export function SheetToolbar({
               onClick={() => fileInputRef.current?.click()}
               disabled={csvBusy}
               aria-label="Import CSV"
-              className="deft-btn deft-btn-secondary deft-btn-sm"
+              className="deft-btn deft-btn-secondary"
             >
               <Upload size={13} />
               <span className="hidden sm:inline">Import CSV</span>
@@ -215,7 +218,7 @@ export function SheetToolbar({
           <button
             type="button"
             onClick={onClearView}
-            className="deft-btn deft-btn-ghost deft-btn-sm border-[var(--primary-container)] bg-[var(--bg-active)] text-[var(--primary)]"
+            className="deft-btn deft-btn-ghost border-[var(--primary-container)] bg-[var(--bg-active)] text-[var(--primary)]"
           >
             {filters.length > 0 ? <FilterX size={13} /> : <ArrowDownUp size={13} />}
             Reset view ({[sort ? 'sorted' : null, filters.length > 0 ? `${filters.length} filter${filters.length === 1 ? '' : 's'}` : null].filter(Boolean).join(', ')})

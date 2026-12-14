@@ -11,12 +11,15 @@ import { act, createElement, type ComponentProps, type ReactElement } from 'reac
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SWRConfig } from 'swr';
-import { cellKey, createEmptySnapshot, evaluateSheet, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
+import { SHEET_YDOC_KEYS, cellKey, createEmptySnapshot, evaluateSheet, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
 import { DriveTable } from '@/components/drive/drive-table';
 import { TreeNodes } from '@/components/drive/drive-sidebar';
 import { trashTabCount } from '@/components/drive/trash-count';
+import { DriveTrashList } from '@/components/drive/drive-trash-list';
+import { DriveUploadButton } from '@/components/drive/drive-upload';
 import { SheetEditor, SheetReadOnly } from '@/components/sheets/sheet-editor';
+import { applyCellBatchToYDoc } from '@/components/sheets/use-sheet-model';
 import { membersKey } from '@/components/documents/document-keys';
 import { AuthContext } from '@/lib/auth-context';
 import { driveMembersKey } from '@/lib/drive-actions';
@@ -80,7 +83,12 @@ test('the Drive members list draws an agent and Defty as squares, a person round
 
 /* ── A sheet by touch ──────────────────────────────────────────── */
 
-type Clipboard = { text: string; fail?: boolean };
+type Clipboard = { text: string; fail?: boolean; /** A write waits for this. */ hold?: Promise<void> };
+
+/** React was loaded before there was a window, so its input events are not wired here: call the handlers. */
+const reactProps = (element: Element) => Object.entries(element).find(([key]) => key.startsWith('__reactProps'))![1] as {
+  onFocus?: () => void; onChange?: (event: unknown) => void;
+};
 
 /** Runs `body` with a browser (happy-dom) holding one mounted element. */
 async function mounted(t: TestContext, element: ReactElement, clipboard: Clipboard, body: (page: {
@@ -89,6 +97,9 @@ async function mounted(t: TestContext, element: ReactElement, clipboard: Clipboa
   press: (label: string) => Promise<void>;
   pick: (cell: string) => Promise<void>;
   selection: () => string;
+  type: (value: string) => Promise<void>;
+  click: (selector: string, text?: string) => Promise<void>;
+  win: Window & typeof globalThis;
 }) => Promise<void>) {
   const docSchema = createRequire(new URL('../../../../packages/doc-schema/package.json', import.meta.url));
   const { Window } = docSchema('happy-dom') as { Window: new () => Window & typeof globalThis };
@@ -100,12 +111,13 @@ async function mounted(t: TestContext, element: ReactElement, clipboard: Clipboa
   Object.assign(win, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
   const navigator = {
     clipboard: {
-      async writeText(text: string) { if (clipboard.fail) throw new Error('refused'); clipboard.text = text; },
+      async writeText(text: string) { if (clipboard.fail) throw new Error('refused'); await clipboard.hold; clipboard.text = text; },
       async readText() { if (clipboard.fail) throw new Error('refused'); return clipboard.text; },
     },
   };
   const globals: Record<string, unknown> = {
     window: win, document: win.document, HTMLElement: win.HTMLElement, navigator,
+    Node: win.Node, ResizeObserver: (win as unknown as { ResizeObserver: unknown }).ResizeObserver,
     requestAnimationFrame: win.requestAnimationFrame.bind(win),
     cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
     IS_REACT_ACT_ENVIRONMENT: true,
@@ -114,7 +126,7 @@ async function mounted(t: TestContext, element: ReactElement, clipboard: Clipboa
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   const root = createRoot(win.document.body.appendChild(win.document.createElement('div')));
   const dom = win.document as unknown as Document;
-  const bar = () => dom.querySelector('[role="toolbar"][aria-label="Cell actions"]');
+  const bar = () => dom.querySelector('[role="group"][aria-label="Cell actions"]');
   const action = (label: string) => bar()?.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`) ?? null;
   try {
     await act(async () => root.render(element));
@@ -129,6 +141,17 @@ async function mounted(t: TestContext, element: ReactElement, clipboard: Clipboa
         win.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true }) as never);
       }),
       selection: () => dom.querySelector('[data-sheet-selection-label]')!.textContent ?? '',
+      type: async (value) => {
+        const input = dom.querySelector<HTMLInputElement>('[data-sheet-formula-input]')!;
+        await act(async () => { input.focus(); reactProps(input).onFocus!(); });
+        await act(async () => reactProps(input).onChange!({ target: { value } }));
+      },
+      click: (selector, text) => act(async () => {
+        const target = [...dom.querySelectorAll<HTMLElement>(selector)].find((el) => !text || (el.textContent ?? '').includes(text));
+        assert.ok(target, `${selector} ${text ?? ''}`);
+        target.click();
+      }),
+      win,
     });
   } finally {
     await act(async () => root.unmount());
@@ -201,14 +224,14 @@ test('"Select range" makes the next tap extend the selection, and turns off agai
   ydoc.destroy();
 });
 
-test('"Edit cell" puts the cursor in the formula bar, "Column" and "Row" open their menus', async (t) => {
+test('"Edit cell" puts the cursor in the formula bar, "Column menu" and "Row menu" open their menus', async (t) => {
   const { ydoc } = sheet();
   await mounted(t, editor(ydoc), { text: '' }, async (page) => {
     await page.press('Edit cell');
     assert.equal(page.doc.activeElement, page.doc.querySelector('[data-sheet-formula-input]'));
-    await page.press('Column options');
+    await page.press('Column menu');
     assert.ok(page.doc.querySelector('[role="dialog"][aria-label$="options"]'), 'the column menu');
-    await page.press('Row options');
+    await page.press('Row menu');
     assert.match(page.doc.querySelector('[role="menu"]')?.textContent ?? '', /Insert row above.*Delete row 1/);
   });
   ydoc.destroy();
@@ -240,13 +263,13 @@ test('someone who can only view gets Copy and Select range, nothing that changes
   // The bar holds only buttons, so its first closing </div> is its own.
   const bar = html.slice(start, html.indexOf('</div>', start));
   const labels = [...bar.matchAll(/<button[^>]*aria-label="([^"]+)"/g)].map((m) => m[1]!);
-  for (const label of ['Copy', 'Select range', 'Column options']) assert.ok(labels.includes(label), `${label} in ${labels.join(', ')}`);
-  for (const label of ['Edit cell', 'Cut', 'Paste', 'Clear', 'Row options']) assert.ok(!labels.includes(label), `${label} is not offered to a viewer`);
+  for (const label of ['Copy', 'Select range', 'Select all', 'Column menu']) assert.ok(labels.includes(label), `${label} in ${labels.join(', ')}`);
+  for (const label of ['Edit cell', 'Cut', 'Paste', 'Clear', 'Row menu']) assert.ok(!labels.includes(label), `${label} is not offered to a viewer`);
 });
 
 test('the cell actions show on touch and narrow screens', () => {
   const source = read('components/sheets/sheet-cell-actions.tsx');
-  assert.match(source, /role="toolbar"/);
+  assert.match(source, /role="group"/);
   assert.match(source, /className="[^"]*\bhidden\b[^"]*\bpointer-coarse:flex\b/);
   assert.match(source, /\bmax-\[721px\]:flex\b/);
 });
@@ -313,7 +336,7 @@ test('the open file in the side menu is a raised row, marked for assistive techn
   assert.doesNotMatch(link('f2'), /aria-current/);
 });
 
-test('the Trash tab says 0 once both lists are in, and nothing while one loads or when a failed one would read as 0', () => {
+test('the Trash tab says 0 once both lists are in, and nothing while one loads or after one failed', () => {
   const files = (over: Partial<Parameters<typeof trashTabCount>[1]> = {}) => ({ count: 0, pending: false, failed: false, ...over });
   assert.equal(trashTabCount(0, files()), 0);
   assert.equal(trashTabCount(2, files({ count: 1 })), 3);
@@ -321,6 +344,229 @@ test('the Trash tab says 0 once both lists are in, and nothing while one loads o
   assert.equal(trashTabCount(undefined, files()), undefined, 'documents still loading, or failed');
   assert.equal(trashTabCount(2, files({ count: undefined, pending: true })), undefined);
   assert.equal(trashTabCount(0, files({ count: undefined, failed: true })), undefined, 'a failed list is never counted as 0');
-  assert.equal(trashTabCount(2, files({ count: undefined, failed: true })), 2);
+  assert.equal(trashTabCount(2, files({ count: undefined, failed: true })), undefined, 'no total without the files');
   assert.match(read('app/(app)/drive/[driveId]/page.tsx'), /<SegmentedTabs\b[\s\S]{0,120}\bshowZero\b/);
+});
+
+/* ── Fix round 1 ───────────────────────────────────────────────── */
+
+test('a row or column menu opened while a cell is being edited keeps the edit first, in its own cell', async (t) => {
+  for (const opener of ['Row menu', 'Column menu', 'gutter']) {
+    const { ydoc, at } = sheet();
+    await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+      await page.type('Coffee');
+      if (opener === 'gutter') await page.click('[aria-label="Row 1 actions"]');
+      else await page.press(opener);
+      assert.equal(at(0, 0), 'Coffee', `${opener} commits the edit`);
+      if (opener !== 'Column menu') {
+        await page.click('[role="menuitem"]', 'Insert row above');
+        assert.equal(at(0, 0), 'Coffee', 'the text stays in the row it was typed in');
+      }
+    });
+    ydoc.destroy();
+  }
+});
+
+test('"Select range" ends with Copy, Cut, Paste and Clear, so the next tap moves and Paste lands there', async (t) => {
+  for (const ending of ['Copy', 'Cut', 'Paste', 'Clear']) {
+    const { ydoc, at } = sheet();
+    const clipboard: Clipboard = { text: 'x' };
+    await mounted(t, editor(ydoc), clipboard, async (page) => {
+      await page.press('Select range');
+      await page.pick('0:1');
+      await page.press(ending);
+      assert.equal(page.action('Select range')!.getAttribute('aria-pressed'), 'false', `after ${ending}`);
+      await page.pick('2:0');
+      assert.equal(page.selection(), 'A3', `after ${ending}`);
+      if (ending === 'Copy') {
+        await page.press('Paste');
+        assert.deepEqual([at(2, 0), at(2, 1), at(0, 0)], ['Tea', 4, 'Tea']);
+      }
+    });
+    ydoc.destroy();
+  }
+});
+
+test('"Select range" does not count while its bar is hidden', async (t) => {
+  const { ydoc } = sheet();
+  await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+    await page.press('Select range');
+    page.doc.querySelector<HTMLElement>('[role="group"][aria-label="Cell actions"]')!.style.display = 'none';
+    await page.pick('1:1');
+    assert.equal(page.selection(), 'B2');
+  });
+  ydoc.destroy();
+});
+
+test('Cut removes only what it copied: a cell that changed meanwhile stays, and it says so', async (t) => {
+  const { snapshot, ydoc, at } = sheet();
+  let release = () => {};
+  const clipboard: Clipboard = { text: '', hold: new Promise<void>((done) => { release = done; }) };
+  await mounted(t, editor(ydoc), clipboard, async (page) => {
+    await page.press('Cut');
+    await act(async () => { applyCellBatchToYDoc(ydoc, { [cellKey(snapshot.rows[0]!, snapshot.cols[0]!)]: 'Theirs' }, 'remote'); });
+    await act(async () => { release(); });
+    assert.equal(at(0, 0), 'Theirs');
+    assert.match(page.doc.body.textContent ?? '', /changed while/);
+  });
+  ydoc.destroy();
+});
+
+test('Cut clears the cells it copied, also when another cell is chosen before the clipboard answers', async (t) => {
+  const { ydoc, at } = sheet();
+  let release = () => {};
+  const clipboard: Clipboard = { text: '', hold: new Promise<void>((done) => { release = done; }) };
+  await mounted(t, editor(ydoc), clipboard, async (page) => {
+    await page.press('Cut');
+    await page.pick('0:1');
+    await act(async () => { release(); });
+    assert.deepEqual([at(0, 0), at(0, 1)], [null, 4]);
+  });
+  ydoc.destroy();
+});
+
+test('a formula that shows nothing can be cut and pasted back; an empty clipboard says so and changes nothing', async (t) => {
+  const { snapshot, ydoc, at } = sheet();
+  applyCellBatchToYDoc(ydoc, { [cellKey(snapshot.rows[2]!, snapshot.cols[0]!)]: '=""' }, 'seed');
+  const clipboard: Clipboard = { text: '' };
+  await mounted(t, editor(ydoc), clipboard, async (page) => {
+    await page.press('Paste');
+    assert.equal(at(0, 0), 'Tea', 'nothing was copied, nothing changes');
+    assert.match(page.doc.querySelector('[data-sheet-flash]')?.textContent ?? '', /clipboard is empty/);
+    await page.pick('2:0');
+    await page.press('Cut');
+    assert.equal(at(2, 0), null);
+    await page.pick('3:0');
+    await page.press('Paste');
+    assert.equal(at(3, 0), '=""');
+  });
+  ydoc.destroy();
+});
+
+test('Copy says it copied', async (t) => {
+  const { ydoc } = sheet();
+  await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+    await page.press('Copy');
+    const flash = page.doc.querySelector('[data-sheet-flash]');
+    assert.equal(flash?.getAttribute('role'), 'status');
+    assert.match(flash?.textContent ?? '', /^Copied/);
+  });
+  ydoc.destroy();
+});
+
+test('"Select all" takes every visible cell; a checkbox cell is ticked and unticked from the bar', async (t) => {
+  const { snapshot, ydoc } = sheet();
+  ydoc.destroy();
+  snapshot.colMeta[snapshot.cols[2]!] = { ...snapshot.colMeta[snapshot.cols[2]!]!, name: 'Done', type: 'checkbox', width: 120 };
+  const doc = snapshotToYDoc(snapshot);
+  const value = () => yDocToSnapshot(doc).cells[cellKey(snapshot.rows[0]!, snapshot.cols[2]!)];
+  await mounted(t, editor(doc), { text: '' }, async (page) => {
+    await page.press('Select all');
+    assert.equal(page.selection(), 'A1:C4');
+    await page.pick('0:2');
+    assert.equal(page.action('Edit cell'), null, 'a checkbox has nothing to type');
+    await page.press('Tick cell');
+    assert.equal(value(), true);
+    await page.press('Untick cell');
+    assert.equal(value(), false);
+  });
+  doc.destroy();
+});
+
+test('with no cell there is nothing to act on', async (t) => {
+  // As a sheet is before its rows arrive: there is a sheet, and no cell in it.
+  const { ydoc } = sheet();
+  ydoc.getArray(SHEET_YDOC_KEYS.rows).delete(0, 4);
+  await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+    for (const label of ['Edit cell', 'Copy', 'Cut', 'Paste', 'Clear', 'Select range', 'Select all', 'Column menu', 'Row menu']) {
+      assert.equal(page.action(label)?.disabled, true, label);
+    }
+  });
+  ydoc.destroy();
+});
+
+test('the row menu is the shared menu: Escape closes it, and the row is deleted from it', async (t) => {
+  const { ydoc, at } = sheet();
+  await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+    await page.press('Row menu');
+    assert.equal(page.action('Row menu')!.getAttribute('aria-haspopup'), 'menu');
+    const item = () => [...page.doc.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === 'Delete row 1');
+    assert.ok(item()?.classList.contains('deft-menu-item'));
+    await act(async () => { page.doc.dispatchEvent(new page.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }) as unknown as Event); });
+    assert.equal(item(), undefined, 'Escape closes it');
+    await page.press('Row menu');
+    await page.click('[role="menuitem"]', 'Delete row 1');
+    assert.equal(at(0, 0), null);
+  });
+  ydoc.destroy();
+  assert.match(read('components/sheets/sheet-grid.tsx'), /<AppMenu\b/);
+});
+
+test('the cell actions fade at the right while there is more that way, and not at the end', async (t) => {
+  const { ydoc } = sheet();
+  await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+    const bar = page.doc.querySelector<HTMLElement>('[role="group"][aria-label="Cell actions"]')!;
+    const scrolledTo = async (left: number) => {
+      Object.defineProperty(bar, 'scrollWidth', { configurable: true, value: 1500 });
+      Object.defineProperty(bar, 'scrollLeft', { configurable: true, value: left });
+      await act(async () => { bar.dispatchEvent(new page.win.Event('scroll') as unknown as Event); });
+      return bar.style.maskImage || bar.style.getPropertyValue('mask-image');
+    };
+    assert.match(await scrolledTo(0), /linear-gradient/);
+    assert.equal(await scrolledTo(1500 - 1024), '');
+  });
+  ydoc.destroy();
+});
+
+test("the sheet's bar: one height, and every button keeps its name on a phone", async (t) => {
+  const { ydoc } = sheet();
+  await mounted(t, editor(ydoc, { canComment: true, onComment: () => {} }), { text: '' }, async (page) => {
+    assert.ok(page.doc.querySelector('button[aria-label="Freeze row 1"], button[aria-label="Row 1 frozen"]'), 'the freeze button');
+    assert.ok(page.doc.querySelector('button[aria-label="Comment"]'), 'the comment button');
+    await page.press('Column menu');
+    assert.ok(page.doc.querySelector('select[aria-label="Filter condition"]'), 'the filter choice');
+    assert.equal(page.doc.querySelector<HTMLElement>('select[aria-label="Column type"]')!.style.minHeight, '32px');
+  });
+  ydoc.destroy();
+  assert.doesNotMatch(read('components/sheets/sheet-toolbar.tsx'), /deft-btn-sm/);
+});
+
+test('"Trash is empty" only when the documents and the files are both known to be empty', () => {
+  const list = (files?: 'empty' | 'pending' | 'other') => renderToStaticMarkup(createElement(DriveTrashList, {
+    items: [], files, error: false, busy: false, onRetry: () => {}, onRestore: () => {},
+  }));
+  assert.match(list(), /Trash is empty/);
+  assert.match(list('empty'), /Trash is empty/);
+  assert.doesNotMatch(list('other'), /Trash is empty/);
+  assert.doesNotMatch(list('pending'), /Trash is empty/);
+  assert.match(list('pending'), /aria-busy="true"/);
+});
+
+test('both page titles leave room below the letters that hang', () => {
+  for (const file of ['app/(app)/drive/[driveId]/page.tsx', 'components/drive/drive-file-page.tsx']) {
+    const heading = /<h1[^>]*?className="([^"]*)"/.exec(read(file))![1]!;
+    for (const name of ['pb-1', '-mb-1', 'pr-0.5']) assert.ok(heading.split(' ').includes(name), `${file}: ${name} in ${heading}`);
+  }
+});
+
+test("the drive's row of actions wraps on a narrow phone, and Upload has its own icon", () => {
+  const page = read('app/(app)/drive/[driveId]/page.tsx');
+  const row = /\{canEdit && \(\s*<div className="([^"]*)"/.exec(page)![1]!.split(' ');
+  for (const name of ['flex-wrap', 'gap-1', 'md:gap-2']) assert.ok(row.includes(name), `${name} in ${row.join(' ')}`);
+  assert.ok(!row.includes('shrink-0'));
+  assert.match(renderToStaticMarkup(createElement(DriveUploadButton, { onFiles: () => {} })), /lucide-file-up/);
+});
+
+test('the small parts: touch targets, busy buttons, progress marks, plain lines, air and loading rows', () => {
+  assert.equal(read('components/drive/new-drive-dialog.tsx').match(/name="drive-access"/g)?.length, 2, 'one radio group');
+  assert.equal(read('components/drive/new-drive-dialog.tsx').match(/<label className="[^"]*pointer-coarse:min-h-11/g)?.length, 2);
+  assert.match(read('components/drive/new-drive-dialog.tsx'), /aria-busy=\{busy\}/);
+  assert.match(read('components/sheets/sheet-editor.tsx'), /<label className="[^"]*pointer-coarse:min-h-11/);
+  for (const file of ['components/drive/drive-upload.tsx', 'components/drive/drive-file-page.tsx']) {
+    assert.match(read(file), /%`, background: 'var\(--primary-container\)'/, file);
+  }
+  assert.doesNotMatch(read('components/drive/drives-without-manager.tsx'), /deft-soft-card/);
+  assert.match(read('components/drive/drive-table.tsx'), /grid h-10 [^`]*pointer-coarse:h-\[44px\]/);
+  assert.match(read('app/(app)/drive/page.tsx'), /flex flex-col gap-6 px-4 pb-8 pt-2/);
+  assert.match(read('components/drive/drive-sidebar.tsx'), /pathname === '\/drive\/favorites' \? undefined : \{ color: 'var\(--warning\)' \}/);
 });

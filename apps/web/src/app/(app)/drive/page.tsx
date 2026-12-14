@@ -201,7 +201,7 @@ export default function DrivePage() {
             </button>
           ) : undefined}
         />
-        <div className="flex flex-col gap-6 px-4 pb-8">
+        <div className="flex flex-col gap-6 px-4 pb-8 pt-2">
           {unmanagedCount >= 1 && (
             <Callout tone="warn">
               {unmanagedCount} private drive{unmanagedCount === 1 ? '' : 's'} {unmanagedCount === 1 ? 'has' : 'have'} no manager.{' '}

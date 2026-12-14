@@ -262,7 +262,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
               <DriveFileIcon name={file.name} mimeType={file.mime_type} size={20} />
             </div>
             <div className="min-w-0">
-              <h1 title={file.name} className="deft-page-title line-clamp-2 [overflow-wrap:anywhere] md:truncate" style={{ color: 'var(--on-surface)' }}>{file.name}</h1>
+              <h1 title={file.name} className="deft-page-title -mb-1 line-clamp-2 pb-1 pr-0.5 [overflow-wrap:anywhere] md:truncate" style={{ color: 'var(--on-surface)' }}>{file.name}</h1>
               <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{CATEGORY_LABEL[category]} · {formatBytes(file.size_bytes)}</p>
             </div>
           </div>
@@ -309,7 +309,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
             <div role="progressbar" aria-label="Uploading the new version" aria-valuemin={0} aria-valuemax={100}
               aria-valuenow={uploading.total > 0 ? Math.round((uploading.sent / uploading.total) * 100) : 0}
               className="h-1 w-full overflow-hidden rounded-full" style={{ background: 'var(--surface-container-high)' }}>
-              <div className="h-full rounded-full" style={{ width: `${uploading.total > 0 ? (uploading.sent / uploading.total) * 100 : 0}%`, background: 'var(--accent-fill)' }} />
+              <div className="h-full rounded-full" style={{ width: `${uploading.total > 0 ? (uploading.sent / uploading.total) * 100 : 0}%`, background: 'var(--primary-container)' }} />
             </div>
           </div>
         )}

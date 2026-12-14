@@ -49,12 +49,12 @@ export function NewDriveDialog({ onClose, onCreated }: { onClose: () => void; on
         </label>
         <fieldset className="flex flex-col gap-1 text-[0.8125rem]" style={{ color: 'var(--on-surface)' }}>
           <legend className="font-medium mb-1">Who can open it</legend>
-          <label className="flex items-center gap-2">
-            <input type="radio" checked={kind === 'private'} onChange={() => setKind('private')} />
+          <label className="flex items-center gap-2 max-[721px]:min-h-11 pointer-coarse:min-h-11">
+            <input type="radio" name="drive-access" checked={kind === 'private'} onChange={() => setKind('private')} />
             Only people you add
           </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" checked={kind === 'open'} onChange={() => setKind('open')} />
+          <label className="flex items-center gap-2 max-[721px]:min-h-11 pointer-coarse:min-h-11">
+            <input type="radio" name="drive-access" checked={kind === 'open'} onChange={() => setKind('open')} />
             Everyone in the workspace
           </label>
         </fieldset>
@@ -66,6 +66,7 @@ export function NewDriveDialog({ onClose, onCreated }: { onClose: () => void; on
           <button
             type="submit"
             disabled={!name.trim() || busy}
+            aria-busy={busy}
             className="deft-btn deft-btn-primary"
           >
             {busy ? 'Creating...' : 'Create drive'}

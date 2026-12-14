@@ -33,7 +33,7 @@ export default function DriveSharedPage() {
             <HomeItemTableSkeleton rows={6} />
           ) : items.length === 0 ? (
             <EmptyState icon={<Users size={20} strokeWidth={1.5} />} title="Nothing shared with you"
-              description="When someone shares a document with you from a drive you aren’t in, it shows up here." />
+              description="Ask a teammate to share a document with you, and it shows up here." />
           ) : (
             <HomeItemTable label="Shared with me" items={items} drives={drives} favorites={favorites} />
           )}

@@ -323,7 +323,7 @@ export function DriveTableSkeleton(): JSX.Element {
   return (
     <div aria-busy="true" aria-label="Loading" className="deft-soft-card flex flex-col px-2 py-1">
       {Array.from({ length: 6 }, (_, i) => (
-        <div key={i} className={`grid h-[44px] ${COLUMNS} items-center gap-x-2 px-1`}>
+        <div key={i} className={`grid h-10 ${COLUMNS} items-center gap-x-2 px-1 max-[721px]:h-[44px] pointer-coarse:h-[44px]`}>
           <div className="skeleton h-3.5 w-3/5" />
           <div className="skeleton hidden h-3 w-20 md:block" />
           <div className="skeleton hidden h-3 w-28 md:block" />

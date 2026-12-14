@@ -297,6 +297,16 @@ export default function DriveDetailPage() {
       ...(canManage ? [{ id: 'members' as const, count: membersCount }] : []),
     ];
   const hits = query.trim() ? searchDriveTree(nodes, query) : null;
+  const trashFiles = fileCaps.loading || (filesOn && !fileTrash.data && !fileTrash.error) ? 'pending'
+    : fileCaps.failed || (filesOn && (fileTrash.error !== undefined || (fileTrash.data?.files.length ?? 0) > 0)) ? 'other'
+    : 'empty';
+  // Said on Documents and on Trash: without the answer, the files are missing from both.
+  const filesUnchecked = fileCaps.failed && drive.data !== undefined && (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+      <span>Couldn&apos;t check for files in this drive.</span>
+      <button type="button" className="deft-btn deft-btn-ghost" onClick={fileCaps.retry}>Check for files again</button>
+    </div>
+  );
 
   return (
     <div className="flex-1 overflow-y-auto">
@@ -309,7 +319,7 @@ export default function DriveDetailPage() {
             {icon ?? <HardDrive size={20} strokeWidth={1.5} />}
           </div>
           {/* Polish3 P17: on a phone a long name gets two lines before it is cut short; one line from md, as before. */}
-          <h1 title={title} className="deft-page-title line-clamp-2 min-w-0 [overflow-wrap:anywhere] md:col-start-2 md:row-start-1 md:block md:truncate" style={{ color: 'var(--on-surface)' }}>{title}</h1>
+          <h1 title={title} className="deft-page-title -mb-1 line-clamp-2 min-w-0 pb-1 pr-0.5 [overflow-wrap:anywhere] md:col-start-2 md:row-start-1 md:block md:truncate" style={{ color: 'var(--on-surface)' }}>{title}</h1>
           {(accessLine || (role && !adminPath)) && (
             <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 md:col-span-1 md:col-start-2 md:row-start-2 md:mt-1">
               {accessLine && <span data-access-line="" className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{accessLine}</span>}
@@ -322,7 +332,7 @@ export default function DriveDetailPage() {
             </div>
           )}
           {canEdit && (
-            <div className="col-span-2 flex shrink-0 items-start gap-2 md:col-span-1 md:col-start-3 md:row-span-2 md:row-start-1">
+            <div className="col-span-2 flex min-w-0 flex-wrap items-start gap-1 md:col-span-1 md:col-start-3 md:row-span-2 md:row-start-1 md:flex-nowrap md:gap-2">
               <button
                 type="button"
                 aria-label="New folder"
@@ -355,12 +365,7 @@ export default function DriveDetailPage() {
             >
               <div className="flex flex-col gap-4">
               <DriveUploadList items={uploads.items} onCancel={uploads.cancel} onDismiss={uploads.dismissFinished} />
-              {fileCaps.failed && drive.data !== undefined && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
-                  <span>Couldn&apos;t check for files in this drive.</span>
-                  <button type="button" className="deft-btn deft-btn-ghost" onClick={fileCaps.retry}>Check for files again</button>
-                </div>
-              )}
+              {filesUnchecked}
               {folderName !== null && (
                 <form onSubmit={newFolder} className="flex gap-2">
                   <input
@@ -431,9 +436,11 @@ export default function DriveDetailPage() {
               </div>
             </DriveDropZone>
           )}
+          {tab === 'trash' && filesUnchecked}
           {tab === 'trash' && (
             <DriveTrashList
               items={trash.data?.items}
+              files={trashFiles}
               error={trash.error !== undefined}
               busy={busy}
               onRetry={() => { void trash.mutate(); }}

@@ -250,6 +250,7 @@ export function SheetColumnMenu({
           <Filter size={12} /> Filter column
         </span>
         <select
+          aria-label="Filter condition"
           value={filterOp}
           onChange={(e) => setFilterOp(e.target.value as ColumnFilterOp)}
           className="deft-input"
