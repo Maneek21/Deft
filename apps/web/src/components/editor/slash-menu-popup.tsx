@@ -74,7 +74,6 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
   return (
     <div
       className="deft-menu-surface min-w-[280px] overflow-y-auto p-1 max-h-[320px]"
-      style={{ background: 'var(--surface-container)' }}
     >
       {Object.entries(grouped).map(([group, cmds]) => (
         <div key={group}>

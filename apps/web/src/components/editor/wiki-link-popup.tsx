@@ -66,8 +66,7 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
       <div
         role="listbox"
         aria-label="Link a document or create a sub-page"
-        className="deft-menu-surface max-h-[340px] w-[320px] max-w-[calc(100vw-24px)] overflow-y-auto p-1 shadow-xl"
-        style={{ background: 'var(--surface-container)' }}
+        className="deft-menu-surface max-h-[340px] w-[320px] max-w-[calc(100vw-24px)] overflow-y-auto p-1"
       >
         {creating && (
           <div className="px-2.5 py-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
