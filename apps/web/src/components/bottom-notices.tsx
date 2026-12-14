@@ -55,6 +55,7 @@ export function BottomNotices({ children }: { children?: ReactNode }) {
 /**
  * With too little room for all of them, a notice that has just arrived is brought into view. One that somebody is
  * using (the pointer is on it, or the keyboard) stays where it is, and the new one is shown when they are done.
+ * An invitation (`data-notice-first`) goes before all others, for as long as it is there.
  */
 function useArrivals(column: RefObject<HTMLDivElement | null>) {
   useEffect(() => {
@@ -69,12 +70,15 @@ function useArrivals(column: RefObject<HTMLDivElement | null>) {
     const hold = () => { const on = used(); held = on && { on, up: up(on) }; };
     const reveal = () => {
       hold();
+      if (!waiting?.isConnected) waiting = null;
       if (held || !waiting) return;
-      const card = waiting.getBoundingClientRect();
+      const next = element.querySelector('[data-notice-first]') ?? waiting;
+      const card = next.getBoundingClientRect();
       const view = element.getBoundingClientRect();
       const edge = 8;
-      if (waiting.isConnected) element.scrollTop += Math.max(Math.min(0, card.top - view.top - edge), card.bottom - view.bottom + edge);
-      waiting = null;
+      element.scrollTop += Math.max(Math.min(0, card.top - view.top - edge), card.bottom - view.bottom + edge);
+      // What an invitation went before is shown after it.
+      if (next === waiting) waiting = null;
     };
     const arrivals = new MutationObserver((records) => {
       // A notice stands in the column itself or in one of its lists; what changes inside a notice is not an arrival.

@@ -145,6 +145,22 @@ test('three at most, but nothing that went wrong is pushed out for a fourth', as
   assert.deepEqual(texts(), ['Broken', 'Posted', 'Broken again', 'And again', 'Fourth'], 'what went wrong stays, and the new one is seen');
 });
 
+test('a message under the pointer is not pushed out by a new one', async (t) => {
+  const f = await page(t);
+  for (const message of ['First', 'Second', 'Third']) f.window.toast({ message });
+  await f.settle();
+  const first = f.document.querySelector('[data-toast]');
+  const pointer = (type: string) => first.dispatchEvent(new f.window.MouseEvent(type, { bubbles: true, relatedTarget: f.document.body }));
+  pointer('mouseover');
+  f.window.toast({ message: 'Fourth' });
+  await f.settle();
+  assert.deepEqual(f.toasts(), ['First', 'Third', 'Fourth']);
+  pointer('mouseout');
+  f.window.toast({ message: 'Fifth' });
+  await f.settle();
+  assert.deepEqual(f.toasts(), ['Third', 'Fourth', 'Fifth'], 'once the pointer has left it, it goes like any other');
+});
+
 test('what is said to one person is never shown to the next', async (t) => {
   const f = await page(t);
   const late = f.window.toast;
