@@ -539,6 +539,18 @@ input:focus, textarea:focus {
   outline-offset: 2px;
 }
 
+/* ── Controls ────────────────────────────────────────────────────
+   One set for the whole app. Each has rest, hover, focus, pressed and disabled; what can be chosen has a chosen state that
+   still answers to the pointer; what can wait (button, icon, pill, tab, chip, menu item) shows a ring for aria-busy="true".
+   Off is a quiet pair of colours that still reads, never half strength.
+   The focus ring keeps 2 px of air: outside the edge, or inside it where a box around the control would cut it off.
+     .deft-btn      + -primary (one per decision), -secondary, -ghost, -danger; -sm for 28 px
+     .deft-tabs     switches between views; use <SegmentedTabs>, or .deft-tab on links with aria-current
+     .deft-pill     a filter: on or off with data-active
+     .deft-chip     a tag, a reaction, a fact; .deft-count a number beside a label
+     .deft-input    inputs, text areas and selects
+     .deft-list-row a row on white; .deft-nav-row a place in the side menu
+     .deft-soft-card the one floating card; .deft-menu-surface and .deft-menu-item menus */
 .deft-pill {
   display: inline-flex;
   flex: 0 0 auto;
@@ -547,15 +559,16 @@ input:focus, textarea:focus {
   justify-content: center;
   gap: 0.375rem;
   border-radius: 999px;
-  padding: 0.375rem 0.75rem;
+  padding: 0.25rem 0.75rem;
   color: var(--text-secondary);
-  background: var(--surface-container-low);
-  border: 1px solid var(--border-default);
+  background: var(--surface-container);
+  border: 1px solid var(--outline-variant);
   font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy), filter var(--transition-snappy);
+  font-weight: 500;
+  line-height: 1rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy);
 }
 
 @media (pointer: coarse), (max-width: 720px) {
@@ -566,21 +579,48 @@ input:focus, textarea:focus {
   flex-shrink: 0;
 }
 
-/* Pills darken on hover rather than fade: a fade lets the page show through
-   a filled pill and drops its white text below 4.5:1 (4.07:1 at 0.88). */
-.deft-pill:hover { filter: brightness(0.92); }
+.deft-pill:hover:not(:where(:disabled, [aria-disabled="true"])) {
+  background: var(--bg-hover);
+  border-color: var(--input-border);
+  color: var(--on-surface);
+}
+.deft-pill:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
+.deft-pill:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-pill:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { color: var(--outline); background: var(--surface-container-low); border-color: var(--outline-variant); }
 
-.deft-pill[data-active="true"],
-.deft-pill-active {
-  color: #fff;
+/* A filter that is on. `!important`: some screens still set the old solid fill and white text inline, and the two must
+   never mix. It goes when the last of them has moved to SegmentedTabs or .deft-btn. */
+.deft-pill[data-active="true"] {
+  color: var(--primary) !important;
+  background: var(--bg-active) !important;
+  border-color: var(--primary-container) !important;
+  font-weight: 600;
+}
+.deft-pill[data-active="true"]:hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-active)) !important; }
+.deft-pill[data-active="true"]:active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-active)) !important; }
+.deft-pill[data-active="true"]:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { color: var(--outline) !important; border-color: var(--outline-variant) !important; }
+
+/* The older name of the main button, on the two screens that still use it. */
+.deft-pill-active,
+.deft-pill-active:is(:hover, :active):not(:where(:disabled, [aria-disabled="true"])) {
+  color: var(--on-primary-container);
   background: var(--accent-fill);
   border-color: var(--accent-fill-line);
+  font-weight: 600;
 }
+.deft-pill-active:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--accent-hover); }
+.deft-pill-active:active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--accent-hover) 88%, var(--deft-press-ink)); border-color: var(--deft-press-line); }
 
-/* V21 re-review: the hover fade (opacity .88) would composite the white text and the fill against the page and drop
-   the active pill below 4.5:1 (4.24 dark, 4.44 light), so the active pill keeps full opacity on hover. */
-.deft-pill[data-active="true"]:hover,
-.deft-pill-active:hover { opacity: 1; }
+/* A filled button gets darker when pressed. Only the fill does: in dark the line around it gets brighter, so the edge keeps
+   3:1 on every surface. */
+.deft-btn-primary, .deft-btn-danger, .deft-pill-active {
+  --deft-press-ink: var(--surface-lowest);
+  --deft-press-line: color-mix(in srgb, var(--on-primary-container) 30%, transparent);
+}
+.light :is(.deft-btn-primary, .deft-btn-danger, .deft-pill-active) {
+  --deft-press-ink: var(--on-surface);
+  --deft-press-line: var(--accent-fill-line);
+}
 
 .deft-pill-icon {
   width: 2.25rem;
@@ -590,10 +630,19 @@ input:focus, textarea:focus {
 }
 
 .deft-soft-card {
-  border-radius: 1rem;
-  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--ghost-border);
   background: var(--surface-container);
+  box-shadow: var(--shadow-card);
 }
+/* A card that is itself a link or a button. */
+a.deft-soft-card,
+button.deft-soft-card { transition: border-color var(--transition-snappy); }
+a.deft-soft-card:hover,
+button.deft-soft-card:hover { border-color: var(--input-border); }
+a.deft-soft-card:active,
+button.deft-soft-card:active { background: var(--surface-container-low); }
+button.deft-soft-card:disabled { background: var(--surface-container-low); color: var(--outline); box-shadow: none; cursor: not-allowed; }
 
 /* DOCS-UI polish3 P18: a change list (the phone review sheet, the approval card) on touch. The checkbox's 44 px target
    has 13 px of slack each side of its 18 px box; the target reaches 13 px into the padding on its left, so the box lines
@@ -605,33 +654,53 @@ input:focus, textarea:focus {
 }
 
 @layer components {
+/* A label is one line where there is room, and wraps where there is not, also one long word. The width keeps a crowded row
+   from squeezing a short label instead of the text beside it; in a grid or a column the control still fills its place. */
+.deft-btn, .deft-pill, .deft-chip { width: max-content; }
+:where(.grid, .flex-col) > :is(.deft-btn, .deft-pill, .deft-chip) { width: auto; }
 .deft-btn {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: .375rem;
-  min-height: 36px;
-  padding: 0 .8rem;
-  border-radius: 10px;
+  min-height: 32px;
+  padding: 6px 15px;
+  border-radius: 999px;
   font-size: 13px;
   font-weight: 500;
+  line-height: 18px;
   border: 1px solid transparent;
-  white-space: nowrap;
-  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy), filter var(--transition-snappy);
+  transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy);
 }
-.deft-btn-sm { min-height: 30px; }
+.deft-btn > svg { flex-shrink: 0; }
+.deft-btn-sm { min-height: 28px; padding: 4px 11px; }
 .deft-btn-primary { background: var(--accent-fill); color: var(--on-primary-container); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-fill-line); }
 .deft-btn-primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--accent-hover); }
-.deft-btn-secondary { background: var(--surface-container-high); border-color: var(--outline-variant); color: var(--on-surface); }
+.deft-btn-secondary { background: var(--surface-container); border-color: var(--outline-variant); color: var(--on-surface); }
+.deft-btn-secondary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-container-low); border-color: var(--input-border); }
 .deft-btn-ghost { background: transparent; color: var(--on-surface-variant); }
-.deft-btn-danger { color: var(--danger); }
-.deft-btn:disabled, .deft-btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.deft-btn-ghost:hover:not(:disabled, [aria-disabled="true"]) { background: var(--surface-container-high); color: var(--on-surface); }
+/* Deletes or removes something for good. Its label is the verb. */
+.deft-btn-danger { background: var(--danger-fill); color: var(--on-primary-container); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-fill-line); }
+.deft-btn-danger:hover:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--danger-fill) 94%, var(--deft-press-ink)); }
+.deft-btn-primary:active:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--accent-hover) 88%, var(--deft-press-ink)); box-shadow: inset 0 0 0 1px var(--deft-press-line); }
+.deft-btn-danger:active:not(:disabled, [aria-disabled="true"]) { background: color-mix(in srgb, var(--danger-fill) 82%, var(--deft-press-ink)); box-shadow: inset 0 0 0 1px var(--deft-press-line); }
+.deft-btn-secondary:active:not(:disabled, [aria-disabled="true"]),
+.deft-btn-ghost:active:not(:disabled, [aria-disabled="true"]) { background: var(--surface-container-highest); }
+/* Off. A button that is working is off too, and keeps its own colours. */
+.deft-btn:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-btn:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { background: var(--surface-container-high); border-color: transparent; color: var(--outline); box-shadow: none; }
+.deft-btn-ghost:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { background: transparent; }
 .deft-control-sm { min-height: 32px; min-width: 32px; }
 .deft-control-md { min-height: 36px; min-width: 36px; }
 .deft-control-lg { min-height: 40px; min-width: 40px; }
 /* Accessibility floor must win over utilities and desktop size modifiers. */
 @media (pointer: coarse), (max-width: 720px) {
-  .deft-btn, .deft-control, .deft-icon-button, .deft-pill {
+  .deft-btn, .deft-control, .deft-icon-button, .deft-pill, .deft-tab, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input, button.deft-chip, a.deft-chip {
     min-height: 44px !important;
     min-width: 44px !important;
   }
@@ -646,44 +715,290 @@ input:focus, textarea:focus {
 
 .deft-icon-button {
   display: inline-flex;
-  min-width: 2.5rem;
-  min-height: 2.5rem;
+  width: fit-content; /* a column would stretch it to its own width */
+  min-width: 2rem;
+  min-height: 2rem;
   align-items: center;
   justify-content: center;
-  border-radius: 0.75rem;
+  border-radius: 999px;
   color: var(--on-surface-variant);
   background: transparent;
-  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-              color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-              opacity 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color var(--transition-snappy), color var(--transition-snappy);
+}
+/* Open: its disc stays. On (a star): the icon alone says so, so a list of them is not a column of discs. */
+.deft-icon-button[aria-expanded="true"] { background: var(--surface-container-high); }
+.deft-icon-button:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); color: var(--on-surface); }
+.deft-icon-button:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
+.deft-icon-button:is([aria-expanded="true"], [aria-pressed="true"]) { color: var(--primary); }
+.deft-icon-button:is([aria-expanded="true"], [aria-pressed="true"]):hover:not(:where(:disabled, [aria-disabled="true"])) { color: var(--primary); }
+.deft-icon-button:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-icon-button:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { color: var(--outline); }
+/* Busy: a small ring before the label, or in place of the icon. Not for an icon that is a toggle: the icon is its state,
+   and shows the new one at once. */
+:is(.deft-btn, .deft-icon-button, .deft-pill, .deft-tab, .deft-chip, .deft-menu-item)[aria-busy="true"] { cursor: progress; }
+.deft-icon-button[aria-busy="true"]:not([aria-pressed]) > svg { display: none; }
+.deft-btn[aria-busy="true"]::before,
+.deft-pill[aria-busy="true"]::before,
+.deft-tab[aria-busy="true"]::before,
+.deft-chip[aria-busy="true"]::before,
+.deft-menu-item[aria-busy="true"]::before,
+.deft-icon-button[aria-busy="true"]:not([aria-pressed])::before {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 999px;
+  animation: deft-busy 800ms linear infinite;
 }
 
-.deft-icon-button:hover {
-  background: var(--bg-hover);
+/* ── Tabs: the one switch between views ──
+   The track hugs its tabs and scrolls inside itself when they do not fit. Its 4 px edge is where a tab's focus ring
+   shows. The chosen tab is raised; the bold copy of its label (::after) holds its width, so nothing shifts. */
+.deft-tabs {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--surface-container-high);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+.deft-tab {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 0 14px;
+  border-radius: 999px;
+  color: var(--on-surface-variant);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  scroll-margin-inline: 4px;   /* room for the focus ring when the browser scrolls to a link */
+  transition: color var(--transition-snappy), background-color var(--transition-snappy);
+}
+.deft-tab > svg { flex-shrink: 0; }
+.deft-tab:hover:not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); background: var(--surface-container-highest); }
+.deft-tab:active:not(:where(:disabled, [aria-disabled="true"])) { color: var(--primary); }
+.deft-tab:focus-visible { z-index: 1; }
+.deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) {
+  background: var(--raised-bg);
   color: var(--on-surface);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--ghost-border), var(--shadow-card);
+}
+.deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) > svg { color: var(--primary); }
+.deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--raised-bg)); }
+.deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--raised-bg)); color: var(--primary); }
+.deft-tab:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-tab:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { color: var(--outline); }
+.deft-tab-label { display: grid; min-width: 0; }
+.deft-tab-label > span { overflow: hidden; text-overflow: ellipsis; }
+.deft-tab-label::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+
+/* A number beside a label. */
+.deft-count {
+  display: inline-block;
+  flex: none;
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--surface-container-highest);
+  color: var(--on-surface-variant);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) > .deft-count { background: var(--surface-container-high); color: var(--on-surface); }
+
+/* A tag, a fact, a reaction. Only a button or a link answers to the pointer. */
+.deft-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 9px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 999px;
+  background: var(--surface-container);
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.deft-chip > svg { flex-shrink: 0; }
+button.deft-chip, a.deft-chip { justify-content: center; transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy); }
+button.deft-chip:hover:not(:where(:disabled, [aria-disabled="true"])), a.deft-chip:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); border-color: var(--input-border); color: var(--on-surface); }
+button.deft-chip:active:not(:where(:disabled, [aria-disabled="true"])), a.deft-chip:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
+.deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])) { background: var(--bg-active); border-color: var(--primary-container); color: var(--primary); font-weight: 600; }
+:is(button, a).deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-active)); border-color: var(--primary-container); color: var(--primary); }
+:is(button, a).deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-active)); }
+.deft-chip:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-chip:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { background: var(--surface-container-low); border-color: var(--outline-variant); color: var(--outline); }
+.deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])):is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { background: var(--bg-active); }
+
+/* Inputs, text areas, selects. data-matched: a typed word that is the one asked for. */
+.deft-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-md);
+  background: var(--input-bg);
+  color: var(--on-surface);
+  font-size: 14px;
+  line-height: 21px;
+  color-scheme: dark; /* the browser's own parts: the calendar and the clock of a date or time field */
+  transition: border-color var(--transition-snappy);
+}
+.light .deft-input { color-scheme: light; }
+textarea.deft-input { padding-block: 7px; }
+.deft-input:hover:not(:where(:disabled, [aria-disabled="true"])) { border-color: var(--on-surface-variant); }
+.deft-input:active:not(:where(:disabled, [aria-disabled="true"])), .deft-input:focus-visible { border-color: var(--primary-container); }
+.deft-input[aria-invalid="true"] { border-color: var(--error); }
+.deft-input[data-matched="true"] { border-color: var(--status-done-fg); }
+.deft-input:is(:disabled, [aria-disabled="true"]) { background: var(--surface-container-low); border-color: var(--outline-variant); color: var(--outline); -webkit-text-fill-color: currentColor; opacity: 1; cursor: not-allowed; }
+
+/* A row in a list that sits on white. Chosen: soft fill, heavier text and a bar on the leading edge. */
+.deft-list-row {
+  position: relative;
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  color: var(--on-surface);
+  font-size: 14px;
+  line-height: 20px;
+  transition: background-color var(--transition-snappy);
+}
+.deft-list-row:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); }
+.deft-list-row:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]) { background: var(--bg-active); font-weight: 600; }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"])::before {
+  content: "";
+  position: absolute;
+  inset-block: 8px;
+  inset-inline-start: 0;
+  inline-size: 2px;
+  border-radius: 2px;
+  background: var(--primary-container);
+}
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-active)); }
+.deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--bg-active)); }
+.deft-list-row:is(:disabled, [aria-disabled="true"]) { color: var(--outline); cursor: not-allowed; }
+
+/* A place in the side menu. The open one is raised off the ground, with no violet fill. */
+.deft-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  color: var(--on-surface-variant);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: start;
+  transition: color var(--transition-snappy), background-color var(--transition-snappy);
+}
+.deft-nav-row > svg { flex-shrink: 0; }
+.deft-nav-row:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); color: var(--on-surface); }
+:where(.light) .deft-nav-row:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
+.deft-nav-row:active:not(:where(:disabled, [aria-disabled="true"])) { color: var(--primary); }
+.deft-nav-row[aria-current]:not([aria-current="false"]) {
+  background: var(--raised-bg);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--ghost-border), var(--shadow-card);
+}
+.deft-nav-row[aria-current]:not([aria-current="false"]):not(:where(:disabled, [aria-disabled="true"])) { color: var(--on-surface); }
+.deft-nav-row[aria-current]:not([aria-current="false"]):not(:where(:disabled, [aria-disabled="true"])) > svg { color: var(--primary); }
+.deft-nav-row[aria-current]:not([aria-current="false"]):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--raised-bg)); }
+.deft-nav-row[aria-current]:not([aria-current="false"]):active:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 12%, var(--raised-bg)); color: var(--primary); }
+.deft-nav-row:is(:disabled, [aria-disabled="true"]) { color: var(--outline); cursor: not-allowed; }
+
+/* Behind a dialog or a sheet: the page, dimmed and not blurred. */
+.deft-scrim { background: color-mix(in srgb, var(--surface-lowest) 72%, transparent); }
+.light .deft-scrim { background: color-mix(in srgb, var(--on-surface) 40%, transparent); }
 }
 
-}
+/* Rows fill a box that scrolls and would cut the ring off, so theirs is inside the edge: 2 px of air, then the 2 px ring.
+   A field's is outside with the same air, in place of the one of `input:focus` above, which touches it. Unlayered, as the
+   rings themselves. */
+.deft-list-row:focus-visible,
+.deft-nav-row:focus-visible { outline-offset: -4px; }
+.deft-input:focus-visible { outline: 2px solid var(--primary-container); outline-offset: 2px; box-shadow: none !important; }
+
+@keyframes deft-busy { to { transform: rotate(1turn); } }
 
 .deft-menu-surface {
-  border-radius: 0.875rem;
-  border: 1px solid var(--border-default);
-  background: var(--glass-bg);
-  box-shadow: var(--glass-shadow);
-  backdrop-filter: var(--glass-blur);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--ghost-border);
+  background: var(--surface-container);
+  box-shadow: var(--shadow-pop);
 }
 
 .deft-menu-item {
   min-height: 2.25rem;
-  border-radius: 0.625rem;
+  border-radius: var(--radius-md);
   color: var(--on-surface-variant);
+  overflow-wrap: anywhere;
   transition: color var(--transition-snappy), background-color var(--transition-snappy);
 }
 
-.deft-menu-item:hover,
+.deft-menu-item:hover:not(:where(:disabled, [aria-disabled="true"])),
 .deft-menu-item:focus-visible {
   background: var(--bg-hover);
   color: var(--on-surface);
+}
+/* Inside the menu's edge, which would cut it off, with the same air as a row's. */
+.deft-menu-item:focus-visible { outline: 2px solid var(--primary-container); outline-offset: -4px; }
+.deft-menu-item:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-high); }
+.deft-menu-item[aria-checked="true"] { color: var(--on-surface); font-weight: 600; }
+.deft-menu-item[aria-checked="true"] svg { color: var(--primary); }
+.deft-menu-item:is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
+.deft-menu-item:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) { background: transparent; color: var(--outline); }
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.deft-btn, .deft-icon-button, .deft-pill, .deft-tab, .deft-chip, .deft-menu-item)[aria-busy="true"]::before { animation: none; }
+}
+
+/* Forced colours take fills and shadows away, so what is chosen gets a line, inside its edge, and an underline that
+   stays when the focus ring takes the line's place. */
+@media (forced-colors: active) {
+  /* :where keeps these weaker than the focus rule below. */
+  .deft-pill:where([data-active="true"]),
+  .deft-chip:where([aria-pressed="true"], [data-selected]:not([data-selected="false"])),
+  .deft-tab:where([aria-selected="true"], [aria-current]:not([aria-current="false"])),
+  .deft-list-row:where([data-selected]:not([data-selected="false"]), [aria-selected="true"]),
+  .deft-nav-row:where([aria-current]:not([aria-current="false"])) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    text-decoration: underline;
+  }
+  /* An icon has no text to underline: a line under the icon itself. */
+  .deft-icon-button:is([aria-pressed="true"], [aria-expanded="true"]) > svg { border-block-end: 2px solid Highlight; }
+  :is(.deft-btn, .deft-icon-button, .deft-pill, .deft-chip, .deft-tab, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input):is(:disabled, [aria-disabled="true"]) { color: GrayText; border-color: GrayText; }
+  :is(.deft-btn, .deft-icon-button, .deft-pill, .deft-chip, .deft-tab, .deft-menu-item, .deft-list-row, .deft-nav-row, .deft-input):focus-visible {
+    outline: 3px solid CanvasText;
+    outline-offset: -3px;
+  }
 }
 
 /* ── The chosen row of a floating list ───────────────────────────

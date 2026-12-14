@@ -73,6 +73,10 @@ import { isDriveNavActive } from '@/lib/drive-tree';
 import { useInboxCount } from '@/hooks/use-inbox-count';
 import { AppMenu, type AppMenuItem } from './overlay-primitives';
 import { getSocket } from '@/lib/socket';
+import { agentStatesByUser } from '@/lib/agent-state';
+import { AIBadge } from './ai-badge';
+import { AgentStateNote } from './agent-state-note';
+import { PersonAvatar } from './person-avatar';
 
 type AgentEmployee = {
   id: string;
@@ -82,6 +86,8 @@ type AgentEmployee = {
   avatar_url: string | null;
   is_active: boolean;
   unhealthy?: boolean;
+  daily_cost_cents?: number;
+  daily_budget_cents?: number;
   last_heartbeat_at?: string | null;
   last_mcp_call_at?: string | null;
   channel_last_seen_at?: string | null;
@@ -149,7 +155,8 @@ function ChatSidebarContent({
   presence: Map<string, 'online' | 'idle' | 'offline'>;
   onOpenCreateSpace: () => void;
 }) {
-  const { user } = useAuth();
+  const { user, org } = useAuth();
+  const deftyUserId = org?.defty_user_id ?? null;
   const { unreadCounts, mentionCounts, orgMembers, openDmWith, activeHuddles, huddleBusy, joinHuddleBySpace } = useChatContext();
   const pathname = usePathname();
   const router = useRouter();
@@ -185,15 +192,7 @@ function ChatSidebarContent({
     return () => { socket.off('agent:presence', onPresence); };
   }, []);
 
-  const agentStatusColor = (employee: AgentEmployee) => {
-    if (!employee.is_active || employee.unhealthy || employee.required_workspace_skill_installed === false) {
-      return 'var(--outline)';
-    }
-    const status = agentConnectionStatus(employee);
-    if (status.tone === 'green') return 'var(--status-green)';
-    if (status.tone === 'amber') return 'var(--status-amber)';
-    return 'var(--outline)';
-  };
+  const agentStates = agentStatesByUser(agentEmployees);
 
   const publicSpaces = spaces.filter((s) => s.type === 'public' || s.type === 'private');
   const dmSpaces = spaces.filter((s) => s.type === 'dm' || s.type === 'group_dm');
@@ -349,14 +348,13 @@ function ChatSidebarContent({
 
             const isGroup = space.type === 'group_dm' || others.length > 1;
             const primary = others[0];
-            const isAgent = !isGroup && primary && (primary.kind === 'agent' || primary.kind === 'system');
+            const isAgent = !isGroup && primary?.kind === 'agent';
+            const agentState = isAgent ? agentStates.get(primary.id) : undefined;
             const memberStatus = primary ? (presence.get(primary.id) || 'offline') : 'offline';
 
             const label = isGroup
               ? others.map((m) => m.name?.split(/\s+/)[0]).filter(Boolean).join(', ')
               : (primary?.name ?? 'Unknown');
-
-            const initial = primary?.name?.charAt(0).toUpperCase() ?? '?';
 
             return (
               <Link
@@ -376,36 +374,22 @@ function ChatSidebarContent({
                   {isGroup ? (
                     <div className="relative w-6 h-6">
                       {others.slice(0, 2).map((m, i) => (
-                        m.avatar_url ? (
-                          <img
-                            key={m.id}
-                            src={m.avatar_url}
-                            alt=""
-                            className="absolute w-[14px] h-[14px] rounded-full object-cover"
-                            style={{
-                              border: '1.5px solid var(--surface-container-low)',
-                              top: i === 0 ? 0 : 'auto',
-                              bottom: i === 1 ? 0 : 'auto',
-                              left: i === 0 ? 0 : 'auto',
-                              right: i === 1 ? 0 : 'auto',
-                            }}
-                          />
-                        ) : (
-                          <div
-                            key={m.id}
-                            className="absolute w-[14px] h-[14px] rounded-full flex items-center justify-center text-[8px] font-medium text-white"
-                            style={{
-                              background: 'var(--accent-fill)',
-                              border: '1.5px solid var(--surface-container-low)',
-                              top: i === 0 ? 0 : 'auto',
-                              bottom: i === 1 ? 0 : 'auto',
-                              left: i === 0 ? 0 : 'auto',
-                              right: i === 1 ? 0 : 'auto',
-                            }}
-                          >
-                            {m.name?.charAt(0).toUpperCase() ?? '?'}
-                          </div>
-                        )
+                        <PersonAvatar
+                          key={m.id}
+                          name={m.name}
+                          avatarUrl={m.avatar_url}
+                          kind={m.kind}
+                          isDefty={m.id === deftyUserId}
+                          size={16}
+                          className="absolute"
+                          style={{
+                            boxShadow: '0 0 0 1.5px var(--surface-container-low)',
+                            top: i === 0 ? 0 : 'auto',
+                            bottom: i === 1 ? 0 : 'auto',
+                            left: i === 0 ? 0 : 'auto',
+                            right: i === 1 ? 0 : 'auto',
+                          }}
+                        />
                       ))}
                       {others.length > 2 && (
                         <div
@@ -418,16 +402,15 @@ function ChatSidebarContent({
                     </div>
                   ) : (
                     <>
-                      {primary?.avatar_url ? (
-                        <img src={primary.avatar_url} alt="" className="w-6 h-6 rounded-full object-cover" />
-                      ) : (
-                        <div
-                          className="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-medium text-white"
-                          style={{ background: 'var(--accent-fill)' }}
-                        >
-                          {initial}
-                        </div>
-                      )}
+                      <PersonAvatar
+                        name={primary?.name ?? 'Unknown'}
+                        avatarUrl={primary?.avatar_url}
+                        kind={primary?.kind}
+                        isDefty={primary !== undefined && primary.id === deftyUserId}
+                        // Defty is the slash alone here; the pixel around it keeps it in line.
+                        size={primary !== undefined && primary.id === deftyUserId ? 22 : 24}
+                        className={primary !== undefined && primary.id === deftyUserId ? 'm-px' : ''}
+                      />
                       {!isAgent && memberStatus !== 'offline' && (
                         <div
                           className="absolute -bottom-0.5 -right-0.5 w-[10px] h-[10px] rounded-full"
@@ -441,14 +424,8 @@ function ChatSidebarContent({
                   )}
                 </div>
                 <span className="truncate flex-1">{label}</span>
-                {isAgent && !hasMentions && !hasUnread && (
-                  <span
-                    className="text-[9px] font-semibold px-1 py-0 rounded-full flex-shrink-0 leading-[16px]"
-                    style={{ background: 'var(--surface-variant)', color: 'var(--on-surface-variant)' }}
-                  >
-                    AI
-                  </span>
-                )}
+                <AgentStateNote state={agentState} />
+                {isAgent && !agentState && !hasMentions && !hasUnread && <AIBadge />}
                 {hasMentions ? (
                   <div
                     className="min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-bold text-white px-1 flex-shrink-0"
@@ -481,11 +458,12 @@ function ChatSidebarContent({
             </span>
           </div>
           {agentEmployees.map((employee) => {
-            const initial = employee.name.charAt(0).toUpperCase();
+            const agentState = agentStates.get(employee.user_id);
             return (
               <button
                 key={employee.id}
                 onClick={() => openDmWith(employee.user_id)}
+                title={agentConnectionStatus(employee).label}
                 className="deft-control deft-control-sm w-full text-left px-2 flex items-center gap-2"
                 style={{
                   background: 'transparent',
@@ -495,26 +473,12 @@ function ChatSidebarContent({
                   borderRadius: '999px',
                 }}
               >
-                <div className="relative flex-shrink-0">
-                  {employee.avatar_url ? (
-                    <img src={employee.avatar_url} alt="" className="w-6 h-6 rounded-full object-cover" />
-                  ) : (
-                    <div
-                      className="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-medium text-white"
-                      style={{ background: 'var(--accent-fill)' }}
-                    >
-                      {initial}
-                    </div>
-                  )}
-                  <div
-                    className="absolute -bottom-0.5 -right-0.5 w-[10px] h-[10px] rounded-full"
-                    title={agentConnectionStatus(employee).label}
-                    style={{
-                      background: agentStatusColor(employee),
-                      border: '2px solid var(--surface-container-low)',
-                    }}
-                  />
-                </div>
+                <PersonAvatar
+                  name={employee.name}
+                  avatarUrl={employee.avatar_url}
+                  kind="agent"
+                  size={24}
+                />
                 <span className="truncate flex-1">{employee.name}</span>
                 {(employee.pending_action_count ?? 0) > 0 && (
                   <span
@@ -524,16 +488,7 @@ function ChatSidebarContent({
                     {employee.pending_action_count}
                   </span>
                 )}
-                <span
-                  className="text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded flex-shrink-0"
-                  style={{
-                    background: 'var(--accent-subtle, rgba(124,107,79,0.12))',
-                    color: 'var(--accent)',
-                    borderRadius: '4px',
-                  }}
-                >
-                  AI
-                </span>
+                {agentState ? <AgentStateNote state={agentState} /> : <AIBadge />}
               </button>
             );
           })}

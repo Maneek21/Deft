@@ -4,6 +4,8 @@ import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
+import { withActionReceipts } from '../lib/agent-action-receipts.js';
+import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
@@ -341,7 +343,7 @@ dashboardRoutes.get('/', async (c) => {
       ))
       .orderBy(desc(agentActions.created_at))
       .limit(12)
-      .then((rows) => withViewerCanReview(user, rows.map(redactActionContent)));
+      .then(async (rows) => withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent))));
 
     const recentDecisions = await db.select({
       id: wikiPages.id,
@@ -690,6 +692,7 @@ dashboardRoutes.get('/agent-activity', async (c) => {
       id: agentActions.id,
       user_id: agentActions.user_id,
       action: agentActions.action,
+      source: agentActions.source,
       params: agentActions.params,
       result: agentActions.result,
       approval_status: agentActions.approval_status,
@@ -717,7 +720,8 @@ dashboardRoutes.get('/agent-activity', async (c) => {
     return shown;
   });
 
-  return c.json(await withViewerCanReview(user, recentActions.map(redactActionContent)));
+  const shownActions = await withApprovalReviewFacts(user, recentActions.map(redactActionContent));
+  return c.json(await withActionReceipts(user, await withViewerCanReview(user, shownActions)));
 });
 
 /**

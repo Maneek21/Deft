@@ -369,10 +369,10 @@ test('nothing Defty, an agent employee or a model sends makes a bulk create a pe
     assert.deepEqual([deftyReceipt.proposer, deftyReceipt.proposer_id, deftyReceipt.approver_id], ['defty', f.ownerId, f.ownerId]);
     assert.equal((await f.action(defty.actionId)).params.__deft_human_mcp_principal, undefined);
 
-    // A Defty proposal a person rejects on the web is still Defty's.
+    // One a person rejects on the web stays nobody's by name: without the marker its source proves neither Defty nor a person.
     assert.equal((await f.rejectOnWeb(f.ownerId, 'owner', viaMcp.actionId)).status, 200);
     const [rejectedReceipt] = await f.receipt(viaMcp.actionId, 'rejected');
-    assert.deepEqual([rejectedReceipt.proposer, rejectedReceipt.proposer_id], ['defty', f.ownerId]);
+    assert.deepEqual([rejectedReceipt.proposer, rejectedReceipt.proposer_id], ['unknown', f.ownerId]);
     assert.deepEqual(await f.serials(), ['DEFTY']);
   } finally {
     await f.cleanup();

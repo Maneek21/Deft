@@ -5,6 +5,8 @@ import { api, isSameWebSession } from '@/lib/api';
 import { broadcastMentionOptions, matchingMentionGroups, type MentionGroup, type MentionSelection } from '@/lib/mention-suggestions';
 import { AtSign, Users } from 'lucide-react';
 import { PersonAvatar } from './person-avatar';
+import { AIBadge } from './ai-badge';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 
 type Member = {
   id: string;
@@ -93,6 +95,7 @@ function normalizeMembers(list: ApiMember[]): Member[] {
 }
 
 export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange, peopleOnly = false, noBroadcast = false, placement = 'above' }: Props) {
+  const deftyUserId = useDeftyUserId();
   const [members, setMembers] = useState<Member[]>([]);
   const [groups, setGroups] = useState<MentionGroup[]>([]);
   const sessionRef = useRef(api.getAccessToken());
@@ -250,6 +253,7 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
     <div
       ref={ref}
       data-placement={side}
+      data-dock-popup=""
       className={`absolute ${side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 w-[260px] max-w-full max-h-[240px] overflow-y-auto rounded-xl py-1 z-30`}
       style={{
         ...(maxHeight !== undefined ? { maxHeight } : {}),
@@ -291,14 +295,9 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
             }}
             onMouseEnter={() => setSelectedIndex(idx)}
           >
-            <PersonAvatar name={agent.name} avatarUrl={agent.avatar_url} kind={agent.kind} size={24} fontSize={10} />
+            <PersonAvatar name={agent.name} avatarUrl={agent.avatar_url} kind={agent.kind} isDefty={agent.id === deftyUserId} size={24} fontSize={10} />
             <span>{agent.name}</span>
-            <span
-              className="text-[11px] ml-auto px-1.5 py-0.5 rounded-full"
-              style={{ background: 'var(--surface)', color: 'var(--muted)' }}
-            >
-              AI
-            </span>
+            <AIBadge className="ml-auto" />
           </button>
         );
       })}

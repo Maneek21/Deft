@@ -1024,7 +1024,7 @@ test('Defty module proposals without an employee approve through the signed reso
     await client.query(
       `INSERT INTO agent_actions
         (id, org_id, user_id, source, action, params, approval_tier, approval_status)
-       VALUES ($1, $2, $3, 'agent_chat', 'module_record_create', $4::jsonb, 'quick', 'pending')`,
+       VALUES ($1, $2, $3, 'native', 'module_record_create', $4::jsonb, 'quick', 'pending')`,
       [
         actionId,
         ORG_ID,

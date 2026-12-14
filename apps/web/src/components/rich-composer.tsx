@@ -12,6 +12,7 @@ import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerChatCommands } from '@/lib/editor/chat-commands';
 import { forwardMenuCommand, interceptsBare, interceptsWithArgs, offersCommand } from '@/lib/slash-command-gate';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
+import { useBottomDock, useDockPopup } from '@/lib/bottom-dock';
 
 registerChatCommands();
 registerBuiltInCommands();
@@ -20,8 +21,8 @@ registerBuiltInCommands();
 // Inline atom that renders as a styled pill in the composer and serializes
 // to `<@uuid|name>` text markers when the message is sent. Parsing back
 // from the same `span[data-mention-uuid]` format lets drafts round-trip.
-// The pill colors match the same --accent token that space-chat.tsx uses
-// for rendered mentions, so the composer preview matches the final message.
+// The pill is the soft highlight with highlight text, as chat renders a
+// mention, so the composer preview matches the final message.
 const MentionNode = Node.create({
   name: 'mention',
   inline: true,
@@ -50,7 +51,7 @@ const MentionNode = Node.create({
       'span',
       mergeAttributes(HTMLAttributes, {
         class: 'px-1 py-0.5 rounded text-[13px] font-medium',
-        style: 'background:rgba(212,168,83,0.15);color:var(--accent)',
+        style: 'background:var(--accent-subtle);color:var(--primary)',
       }),
       `@${node.attrs.name ?? ''}`,
     ];
@@ -242,6 +243,10 @@ export function RichComposer({
   const mentionRangeRef = useRef<{ from: number; to: number } | null>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
+  useBottomDock(composerRef);
+  // Drawn on the page, not in the message box, so it reports itself.
+  const scheduleMenuRef = useRef<HTMLDivElement>(null);
+  useDockPopup(scheduleMenuRef);
   const onEditLastMessageRef = useRef(onEditLastMessage);
   onEditLastMessageRef.current = onEditLastMessage;
   // Keep slash-command callback in a ref so the slash menu extension (baked
@@ -662,10 +667,10 @@ export function RichComposer({
         className={[
           'bg-transparent md:bg-[var(--surface-container-low)] rounded-none md:rounded-[28px] overflow-visible transition-[border-color,box-shadow,background] duration-150 md:border md:p-1.5',
           focused
-            ? 'md:shadow-[0_0_0_2px_rgba(144,128,250,0.22)]'
+            ? 'md:shadow-[0_0_0_2px_var(--accent-subtle)]'
             : 'md:shadow-[0_10px_30px_rgba(0,0,0,0.08)]',
         ].join(' ')}
-        style={{ borderColor: focused ? '#9080fa' : 'var(--outline-variant)' }}
+        style={{ borderColor: focused ? 'var(--primary-container)' : 'var(--outline-variant)' }}
       >
         {/* Legacy desktop formatting strip is intentionally hidden; desktop now uses the bottom work dock rail. */}
         <div
@@ -979,7 +984,7 @@ export function RichComposer({
           className={[
             'flex items-center gap-1.5 rounded-[28px] border p-1.5 bg-[var(--surface-container-low)] transition-[border-color,box-shadow,background] md:block md:rounded-none md:border-0 md:bg-transparent md:p-0 md:shadow-none',
             focused
-              ? 'border-[#9080fa] shadow-[0_0_0_2px_rgba(144,128,250,0.2)]'
+              ? 'border-[var(--primary-container)] shadow-[0_0_0_2px_var(--accent-subtle)]'
               : 'border-[var(--outline-variant)] shadow-[0_10px_30px_rgba(0,0,0,0.08)]',
           ].join(' ')}
         >
@@ -1075,8 +1080,8 @@ export function RichComposer({
                 aria-label="Open compose actions"
                 className="flex h-8 w-8 items-center justify-center rounded-full transition-colors"
                 style={{
-                  color: 'var(--on-surface-variant)',
-                  background: desktopActionsOpen ? 'var(--primary-container)' : 'var(--surface-container-high)',
+                  color: desktopActionsOpen ? 'var(--primary)' : 'var(--on-surface-variant)',
+                  background: desktopActionsOpen ? 'var(--accent-subtle)' : 'var(--surface-container-high)',
                   border: '1px solid var(--outline-variant)',
                 }}
                 title="Compose actions"
@@ -1086,6 +1091,7 @@ export function RichComposer({
               {desktopActionsOpen && (
                 <div
                   ref={desktopActionMenuRef}
+                  data-dock-popup=""
                   className="absolute bottom-full left-0 z-50 mb-2 w-72 rounded-2xl p-2"
                   style={{
                     background: 'var(--surface-container-high)',
@@ -1258,6 +1264,7 @@ export function RichComposer({
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setScheduleOpen(false)} />
                   <div
+                    ref={scheduleMenuRef}
                     className="fixed w-60 py-2 rounded-lg z-50"
                     style={{
                       top: schedulePos.top,
@@ -1440,7 +1447,7 @@ function SheetActionButton({
     >
       <span
         className="flex items-center justify-center w-9 h-9 rounded-full flex-shrink-0"
-        style={{ background: 'rgba(144,128,250,0.14)', color: 'var(--primary)' }}
+        style={{ background: 'var(--accent-subtle)', color: 'var(--primary)' }}
       >
         {icon}
       </span>
@@ -1474,7 +1481,7 @@ function DesktopActionButton({
     >
       <span
         className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full"
-        style={{ background: 'rgba(144,128,250,0.14)', color: 'var(--primary)' }}
+        style={{ background: 'var(--accent-subtle)', color: 'var(--primary)' }}
       >
         {icon}
       </span>

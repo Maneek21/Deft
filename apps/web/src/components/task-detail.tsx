@@ -21,6 +21,7 @@ import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerAICommands } from '@/lib/editor/ai-commands';
 import { AILoadingListener } from '@/components/editor/ai-loading-listener';
 import { PersonAvatar } from './person-avatar';
+import { AIBadge } from './ai-badge';
 import { Callout } from '@/lib/editor/blocks/callout';
 import { Toggle, ToggleSummary, ToggleContent } from '@/lib/editor/blocks/toggle';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
@@ -622,7 +623,7 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
 }
 
 export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplicate, onDelete, onTaskNavigate }: Props) {
-  const { user, sessionCacheScope } = useAuth();
+  const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
   const router = useRouter();
   const [task, setTask] = useState<Task | null>(null);
@@ -711,6 +712,11 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
   const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null }[]>([]);
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
+  /** An agent is drawn as a square: told by its id, as tasks and comments carry no kind. */
+  const senderOf = (userId: string | null | undefined) => {
+    const isDefty = Boolean(org?.defty_user_id) && userId === org?.defty_user_id;
+    return { isDefty, kind: isDefty || agentEmployees.some((employee) => employee.user_id === userId) ? 'agent' : undefined };
+  };
   const [agentHandoffBusy, setAgentHandoffBusy] = useState(false);
   const [agentHandoffMessage, setAgentHandoffMessage] = useState<string | null>(null);
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
@@ -1634,7 +1640,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               >
                 {task.assignee_name ? (
                   <>
-                    <PersonAvatar name={task.assignee_name} avatarUrl={task.assignee_avatar} size={20} fontSize={10} />
+                    <PersonAvatar {...senderOf(task.assignee_id)} name={task.assignee_name} avatarUrl={task.assignee_avatar} size={20} fontSize={10} />
                     {task.assignee_name}
                   </>
                 ) : (
@@ -1684,7 +1690,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
                       onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
                     >
-                      <PersonAvatar name={m.name} avatarUrl={m.avatar_url} size={20} fontSize={10} />
+                      <PersonAvatar {...senderOf(m.id)} name={m.name} avatarUrl={m.avatar_url} size={20} fontSize={10} />
                       {m.name}
                     </button>
                   ))}
@@ -1708,7 +1714,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                         >
                           <PersonAvatar name={emp.name} avatarUrl={emp.avatar_url} kind="agent" size={20} fontSize={10} />
                           {emp.name}
-                          <span className="text-[10px] px-1 py-0.5 rounded" style={{ background: 'var(--hover-tint)', color: 'var(--muted)' }}>AI</span>
+                          <AIBadge />
                         </button>
                       ))}
                     </>
@@ -2427,6 +2433,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     </select>
                     {subtask.assignee_name && (
                       <PersonAvatar
+                        {...senderOf(subtask.assignee_id)}
                         name={subtask.assignee_name}
                         avatarUrl={subtask.assignee_avatar}
                         size={16}
@@ -2884,7 +2891,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                   )}
                   {comments.map((c) => (
                     <div key={c.id} id={`task-comment-${c.id}`} className="flex gap-2.5">
-                      <PersonAvatar name={c.user_name} avatarUrl={c.user_avatar} size={24} fontSize={10} className="mt-0.5" />
+                      <PersonAvatar {...senderOf(c.user_id)} name={c.user_name} avatarUrl={c.user_avatar} size={24} fontSize={10} className="mt-0.5" />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
                           <span
