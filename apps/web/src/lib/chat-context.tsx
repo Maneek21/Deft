@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react';
 import type { ActiveHuddleInfo, HuddleClientError } from './huddle-types';
 import type { NotificationLevels } from './notification-levels';
 import type { LostSpaceLedger } from './space-access';
+import type { SenderKind } from './message-sender';
 
 type Space = {
   id: string;
@@ -26,6 +27,7 @@ type ThreadMessage = {
   user_id: string;
   user_name: string;
   user_avatar: string | null;
+  user_kind?: SenderKind;
   is_deleted: boolean;
   edited_at: string | null;
   created_at: string;

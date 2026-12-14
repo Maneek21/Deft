@@ -135,7 +135,7 @@ function ThreadMessageFiles({ files, onImageClick, onImageRevoked }: {
           key={file.id}
           file={file}
           className="flex max-w-full items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-md)] no-underline transition-colors hover:bg-[var(--bg-hover)]"
-          style={{ border: '1px solid var(--ghost-border)', color: 'var(--on-surface)' }}
+          style={{ border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
         >
           <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
           <div className="min-w-0">

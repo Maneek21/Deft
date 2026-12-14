@@ -440,7 +440,11 @@ export function RichComposer({
     if (!editor || !draftKey) return;
     const kept = readChatDraft(draftKey);
     if (editor.isEmpty) {
-      if (kept) editor.commands.setContent(kept, { emitUpdate: false });
+      if (kept) {
+        editor.commands.setContent(kept, { emitUpdate: false });
+        // Nothing hears of it otherwise: Send would stay grey beside the kept text.
+        setContentVersion((v) => v + 1);
+      }
       // The empty update the editor fires at mount must not erase a kept draft
       // later, including one a failed send puts back while this box is open.
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current);

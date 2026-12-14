@@ -45,6 +45,12 @@ test('170: a message is 14px on 21px and at most 75 characters wide, in a channe
   }
 });
 
+test('170: what can be pressed in a message has the edge of a button, not the paler one of a panel', () => {
+  const chat = read('../components/space-chat.tsx') + read('../components/thread-panel.tsx');
+  const cards = [...chat.matchAll(/<(?:ProtectedDownload|a)\s[^>]*?style=\{\{ border: '([^']+)'/g)].map((match) => match[1]);
+  assert.deepEqual(cards, Array(3).fill('1px solid var(--outline-variant)'), 'a file in a channel, a link card, a file in a thread');
+});
+
 test('170: a name tagged while typing has the pair it has once sent', () => {
   const pair = /background:var\(--accent-subtle\);color:var\(--(?:primary|accent)\)/;
   assert.match(read('../components/rich-composer.tsx'), pair);

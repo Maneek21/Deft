@@ -219,8 +219,8 @@ for (const shape of SHAPES) {
       await draft(f.page);
       // Where each stands in its list, and how far the list is scrolled.
       const places = () => f.page.evaluate(() => [...document.querySelectorAll('.message-content, .deft-editor')]
-        .map((element) => Math.round(element.getBoundingClientRect().top + (element.closest('.overflow-y-auto:has(> .deft-call-room)')?.scrollTop ?? 0))));
-      const scrolled = () => f.page.evaluate(() => [...document.querySelectorAll('.deft-call-room')].map((room) => Math.round(room.parentElement!.scrollTop)));
+        .map((element) => Math.round(element.getBoundingClientRect().top + (element.closest('.overflow-y-auto:has(.deft-call-room)')?.scrollTop ?? 0))));
+      const scrolled = () => f.page.evaluate(() => [...document.querySelectorAll('.deft-call-room')].map((room) => Math.round(room.closest('.overflow-y-auto')!.scrollTop)));
       const start = await places();
       assert.ok(start.length >= 2);
       let reading = await scrolled();
@@ -332,7 +332,7 @@ for (const shape of SHAPES.slice(0, 2)) {
       try {
         const said = f.page.getByText(thread ? 'The last reply' : 'The last message').last();
         const atEnd = () => f.page.waitForFunction((words: string) => {
-          const found = [...document.querySelectorAll('.deft-call-room')].map((room) => room.parentElement!).find((list) => list.textContent!.includes(words));
+          const found = [...document.querySelectorAll('.deft-call-room')].map((room) => room.closest('.overflow-y-auto')!).find((list) => list.textContent!.includes(words));
           return found && found.scrollHeight - found.scrollTop - found.clientHeight <= 2;
         }, thread ? 'The last reply' : 'The last message');
         await atEnd();

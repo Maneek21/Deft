@@ -1203,20 +1203,9 @@ export function SpaceChat({
       update: setMessages,
       normalize: normalizeLiveMessage,
       openThread: (parent) => {
-        setThreadMessage({
-          id: parent.id,
-          // Lets the layout close this thread if the room is lost (W2-LIFE-003).
-          space_id: spaceId,
-          content: parent.content,
-          user_id: parent.user_id,
-          user_name: parent.user_name,
-          user_avatar: parent.user_avatar,
-          is_deleted: parent.is_deleted,
-          edited_at: parent.edited_at,
-          created_at: parent.created_at,
-          reactions: parent.reactions,
-          file_ids: parent.file_ids,
-        });
+        // The whole message, as a press on it passes: who wrote it and an agent's answer show even if the thread cannot load.
+        // Its space lets the layout close this thread if the room is lost (W2-LIFE-003).
+        setThreadMessage({ ...parent, space_id: spaceId });
       },
       scroll: scrollToBottom,
       schedule: (callback, delay) => setTimeout(callback, delay),
@@ -2911,7 +2900,7 @@ function MessageFiles({
             key={file.id}
             file={file}
             className="flex max-w-full items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-md)] no-underline transition-colors hover:bg-[var(--bg-hover)]"
-            style={{ border: '1px solid var(--ghost-border)', color: 'var(--on-surface)' }}
+            style={{ border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
           >
             <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
             <div className="min-w-0">
@@ -2938,7 +2927,7 @@ function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
       target="_blank"
       rel="noopener noreferrer"
       className="block mt-2 rounded-[var(--radius-md)] overflow-hidden max-w-full md:max-w-[400px] no-underline transition-colors hover:bg-[var(--bg-hover)]"
-      style={{ border: '1px solid var(--ghost-border)' }}
+      style={{ border: '1px solid var(--outline-variant)' }}
     >
       {preview.image && (
         <img src={preview.image} alt="" className="w-full max-w-full h-[160px] object-cover" />
