@@ -40,6 +40,8 @@ after(() => browser?.close());
 /** Lee's three messages in a row, then Rahul's. `room` is the width the page has beside the sidebar. */
 async function open({ width = 1440, room = width, phone = false, thread = false }: { width?: number; room?: number; phone?: boolean; thread?: boolean } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
+  // tsx wraps named functions in this helper, also the ones sent to the page.
+  await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];

@@ -403,8 +403,9 @@ for (const shape of SHAPES.slice(0, 2)) {
   });
 }
 
-test('1024×768 by touch: the call strip, wider than the thread, keeps off a tall draft in the channel beside it', async () => {
-  const f = await open({ width: 1024, height: 768 }, { thread: true, touch: true });
+// Wide enough for the thread to stand beside the channel (components/side-panel-place.tsx).
+test('1100×768 by touch: the call strip, wider than the thread, keeps off a tall draft in the channel beside it', async () => {
+  const f = await open({ width: 1100, height: 768 }, { thread: true, touch: true });
   try {
     await f.page.locator('.deft-editor').first().click();
     for (let line = 1; line <= 6; line++) {

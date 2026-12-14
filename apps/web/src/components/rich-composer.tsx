@@ -1115,7 +1115,8 @@ export function RichComposer({
               )}
             </div>
 
-            <div className="hidden flex-wrap items-center md:flex">
+            {/* By touch the buttons are 44px: in a narrow panel they then wrap one by one, in two rows instead of four. */}
+            <div className="hidden flex-wrap items-center md:flex md:pointer-coarse:contents">
               <ToolbarBtn
                 active={editor.isActive('bold')}
                 onClick={() => editor.chain().focus().toggleBold().run()}
@@ -1178,7 +1179,7 @@ export function RichComposer({
               </ToolbarBtn>
             </div>
 
-            <div className="flex items-center">
+            <div className="flex items-center md:pointer-coarse:contents">
             <button
               type="button"
               className="deft-icon-button"

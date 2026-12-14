@@ -6,7 +6,6 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { chatPlace, type ChatPlace, type PlacePerson } from '@/lib/chat-place';
-import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { AppDialog } from './overlay-primitives';
 import { ChatLoadError } from './chat-load-error';
 import { PersonAvatar } from './person-avatar';
@@ -40,9 +39,9 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
   onClose: () => void;
 }) {
   const toast = useToast();
-  const { user } = useAuth();
+  const { user, org } = useAuth();
   const { orgMembers } = useChatContext();
-  const deftyUserId = useDeftyUserId();
+  const deftyUserId = org?.defty_user_id ?? null;
   const said = (target: Target) => chatPlace(target, user, orgMembers).said;
   const [chosen, setChosen] = useState<Target | null>(null);
   const [state, setState] = useState<'idle' | 'sending' | 'failed'>('idle');
