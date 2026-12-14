@@ -93,7 +93,7 @@ test('mounted controls: keyboard menus, native inputs, themes and target sizes',
       const targets = [page.getByRole('checkbox', { name: 'Select only' }).locator('..'), checkbox.locator('..'), trigger, page.getByRole('button', { name: 'Icon', exact: true }), page.getByRole('button', { name: 'Disclosure' }), page.getByRole('button', { name: 'Dismiss' })];
       if (mobile) for (const target of targets) { const box = (await target.boundingBox())!; assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box)); }
       else { const box = (await targets[0].boundingBox())!; assert.equal(box.width, 32); assert.equal(box.height, 32); }
-      for (const [theme, value] of [['dark', '#8FE3B4'], ['light', '#0E6B42']]) {
+      for (const [theme, value] of [['dark', '#8FD7A6'], ['light', '#1F5C38']]) {
         await page.evaluate((t: string) => document.documentElement.className = t, theme);
         assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--diff-ins-fg').trim()), value);
       }

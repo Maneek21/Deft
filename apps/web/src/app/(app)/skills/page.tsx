@@ -67,13 +67,13 @@ function estimatedTokens(skill: Pick<Skill, 'agent_config'>): number {
 function sourceBadgeStyle(src: SourceTab) {
   const bg =
     src === 'bundled'
-      ? 'rgba(139,92,246,0.12)'
+      ? 'var(--status-neutral-bg)'
       : src === 'marketplace'
         ? 'rgba(59,130,246,0.12)'
         : 'rgba(16,185,129,0.12)';
   const color =
     src === 'bundled'
-      ? '#8B5CF6'
+      ? 'var(--status-neutral-fg)'
       : src === 'marketplace'
         ? '#3B82F6'
         : '#10B981';
