@@ -1,21 +1,15 @@
 {
-  "asked_at": "2026-12-14T12:09:55.462Z",
+  "asked_at": "2026-12-14T12:17:19.813Z",
   "jobs": [
     {
-      "name": "controls-1",
-      "before": "abc8aa77ac6644a230ee50d7e4ba54ae8c88be80",
-      "after": "4ac14f78bf7effd66fc03378c62e7a69757c5830",
+      "name": "knowledge-1",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "fe4d9054357d5c152d4a1a2094cd5e719d61ccc9",
       "pages": [
-        "chat",
-        "notifications",
-        "tasks",
-        "home",
-        "settings",
-        "doc",
-        "drive",
-        "agents",
-        "apps",
-        "calendar"
+        "knowledge",
+        "knowledge-page",
+        "skills",
+        "skill"
       ],
       "modes": [
         "light",
