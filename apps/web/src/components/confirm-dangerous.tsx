@@ -10,18 +10,21 @@
  * Matching is case-SENSITIVE. If you want a case-insensitive flow, convert
  * the word upstream before passing it in.
  *
+ * It is an AppDialog: focus moves to the input and stays inside, and goes back
+ * to what opened it.
+ *
  * Keyboard:
  *   - Escape    → close (unless in-flight)
  *   - Enter     → submit, but only when the input matches and not in-flight
- *   - Auto-focuses the input on open
  *
  * Variants:
- *   - "warning" (yellow accents) for cautionary but reversible actions
- *     (e.g. trust-level upgrade)
- *   - "danger"  (red accents) for destructive actions (employee delete,
- *     org delete)
+ *   - "warning" for cautionary but reversible actions (e.g. trust-level
+ *     upgrade): the main button
+ *   - "danger" for destructive actions (employee delete, org delete): the
+ *     red button
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { AppDialog } from './overlay-primitives';
 
 export type ConfirmDangerousVariant = 'warning' | 'danger';
 
@@ -57,37 +60,20 @@ export function ConfirmDangerous({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputId = useId();
 
   useEffect(() => {
-    if (!open) {
-      setTyped('');
-      setSubmitting(false);
-      setError(null);
-      return;
-    }
-    // Auto-focus the typing input on open.
-    const t = setTimeout(() => inputRef.current?.focus(), 20);
-    return () => clearTimeout(t);
+    if (open) return;
+    setTyped('');
+    setSubmitting(false);
+    setError(null);
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [open, submitting, onClose]);
-
-  if (!open) return null;
+  // The input was disabled while the action ran, which dropped the focus out of the dialog.
+  useEffect(() => { if (error) inputRef.current?.focus(); }, [error]);
 
   const matches = typed === confirmWord;
-
-  const accent =
-    variant === 'danger' ? 'var(--danger, #ef4444)' : 'var(--warning, #f59e0b)';
+  const close = () => { if (!submitting) onClose(); };
 
   const submit = async () => {
     if (!matches || submitting) return;
@@ -108,60 +94,40 @@ export function ConfirmDangerous({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[200] flex items-center justify-center"
-      style={{ background: 'rgba(0,0,0,0.55)' }}
-      onClick={() => {
-        if (!submitting) onClose();
-      }}
-      data-testid={`${testId}-overlay`}
+    <AppDialog
+      open={open}
+      onClose={close}
+      title={title}
+      danger={variant === 'danger'}
+      width={460}
+      initialFocusRef={inputRef}
+      footer={
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={close} disabled={submitting} className="deft-btn deft-btn-secondary" data-testid={`${testId}-cancel`}>
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={!matches || submitting}
+            aria-busy={submitting}
+            className={`deft-btn ${variant === 'danger' ? 'deft-btn-danger' : 'deft-btn-primary'}`}
+            data-testid={`${testId}-confirm`}
+          >
+            {submitting ? 'Working…' : confirmLabel}
+          </button>
+        </div>
+      }
     >
-      <div
-        className="w-full max-w-[460px] rounded-xl p-6 flex flex-col gap-4"
-        style={{
-          background: 'var(--card-bg)',
-          border: `1px solid ${accent}`,
-          boxShadow: 'var(--glass-shadow, 0 12px 40px rgba(0,0,0,0.4))',
-        }}
-        onClick={(e) => e.stopPropagation()}
-        data-testid={testId}
-      >
-        <div className="flex items-center gap-2">
-          <span
-            className="inline-block w-2.5 h-2.5 rounded-full"
-            style={{ background: accent }}
-          />
-          <h3
-            className="text-[15px] font-semibold"
-            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-          >
-            {title}
-          </h3>
-        </div>
-
-        <div
-          className="text-[13px] leading-relaxed"
-          style={{ color: 'var(--foreground-secondary, var(--foreground))' }}
-        >
-          {body}
-        </div>
-
+      <div className="flex flex-col gap-4" data-testid={testId}>
+        <div className="text-[13px] leading-relaxed text-[var(--on-surface-variant)]">{body}</div>
         <div>
-          <label
-            className="text-[11px] block mb-1.5"
-            style={{ color: 'var(--muted)' }}
-          >
-            Type{' '}
-            <span
-              className="font-mono font-semibold"
-              style={{ color: accent }}
-            >
-              {confirmWord}
-            </span>{' '}
-            to confirm
+          <label htmlFor={inputId} className="deft-label mb-1.5 block">
+            Type <span className="font-mono font-semibold text-[var(--on-surface)] [overflow-wrap:anywhere]">{confirmWord}</span> to confirm
           </label>
           <input
             ref={inputRef}
+            id={inputId}
             type="text"
             value={typed}
             disabled={submitting}
@@ -175,62 +141,16 @@ export function ConfirmDangerous({
             placeholder={confirmWord}
             autoComplete="off"
             spellCheck={false}
-            className="w-full h-9 px-3 text-[13px] rounded-md outline-none font-mono"
-            style={{
-              background: 'var(--surface-container-low, var(--surface))',
-              color: 'var(--foreground)',
-              border: `1px solid ${
-                typed.length === 0
-                  ? 'var(--border)'
-                  : matches
-                    ? accent
-                    : 'var(--border)'
-              }`,
-            }}
+            className="deft-input font-mono"
             data-testid={`${testId}-input`}
           />
         </div>
-
         {error && (
-          <div
-            className="text-[12px] px-3 py-2 rounded"
-            style={{ background: 'rgba(239,68,68,0.15)', color: 'var(--danger, #ef4444)' }}
-            data-testid={`${testId}-error`}
-          >
+          <div role="alert" className="rounded-[var(--radius-md)] bg-[var(--error-container)] px-3 py-2 text-[12px] text-[var(--on-error-container)]" data-testid={`${testId}-error`}>
             {error}
           </div>
         )}
-
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={submitting}
-            className="px-4 py-2 text-[0.8125rem] rounded-lg font-medium disabled:opacity-50"
-            style={{
-              color: 'var(--foreground-secondary, var(--foreground))',
-              background: 'var(--surface-container-low, var(--surface))',
-              border: '1px solid var(--border)',
-            }}
-            data-testid={`${testId}-cancel`}
-          >
-            {cancelLabel}
-          </button>
-          <button
-            type="button"
-            onClick={submit}
-            disabled={!matches || submitting}
-            className="px-4 py-2 text-[0.8125rem] rounded-lg font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-            style={{
-              background: accent,
-              color: '#fff',
-            }}
-            data-testid={`${testId}-confirm`}
-          >
-            {submitting ? 'Working…' : confirmLabel}
-          </button>
-        </div>
       </div>
-    </div>
+    </AppDialog>
   );
 }

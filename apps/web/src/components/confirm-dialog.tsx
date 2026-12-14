@@ -37,23 +37,19 @@ export default function ConfirmDialog({
       initialFocusRef={cancelRef}
       returnFocusRef={returnFocusRef}
       footer={
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <button
             ref={cancelRef}
+            type="button"
             onClick={onCancel}
-            className="rounded-lg px-4 py-2 text-[0.8125rem] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-container)]"
-            style={{
-              color: 'var(--on-surface-variant)',
-              background: 'var(--surface-container-low)',
-              border: '1px solid var(--outline-variant)',
-            }}
+            className="deft-btn deft-btn-secondary"
           >
             {cancelLabel}
           </button>
           <button
+            type="button"
             onClick={onConfirm}
-            className="rounded-lg px-4 py-2 text-[0.8125rem] font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-container)]"
-            style={{ background: danger ? 'var(--danger-fill)' : 'var(--accent-fill)' }}
+            className={`deft-btn ${danger ? 'deft-btn-danger' : 'deft-btn-primary'}`}
           >
             {confirmLabel}
           </button>
