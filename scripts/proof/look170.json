@@ -1,16 +1,15 @@
 {
-  "asked_at": "2026-12-14T19:35:48.082Z",
+  "asked_at": "2026-12-14T19:36:17.115Z",
   "jobs": [
     {
-      "name": "sweep-t2-hard",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "name": "film-t2-approval",
+      "before": "7f191f5235ff4090f7c9edbc1ef751976311a9ac",
       "after": "7f191f5235ff4090f7c9edbc1ef751976311a9ac",
       "pages": [
-        "layouts"
+        "chat"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
       ],
       "devices": [
         "laptop",
@@ -22,8 +21,8 @@
       "as": [
         "owner"
       ],
-      "kind": "sweep",
-      "content": "hard"
+      "kind": "video",
+      "journey": "approval"
     }
   ]
 }
