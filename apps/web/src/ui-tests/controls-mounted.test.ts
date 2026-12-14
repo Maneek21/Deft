@@ -14,7 +14,7 @@ const { build } = require('esbuild');
 
 const LONG = 'Donaudampfschifffahrtsgesellschaftskapitaen';
 const HARNESS = `
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SegmentedTabs } from './src/components/segmented-tabs';
 import { RecordPath } from './src/components/record-key';
@@ -22,12 +22,14 @@ import { PageHeader } from './src/components/page-header';
 import { ConfirmDangerous } from './src/components/confirm-dangerous';
 import { OverflowMenu } from './src/components/overflow-menu';
 import { MenuSelect } from './src/components/controls/menu-select';
+import { AppBottomSheet, AppDialog, AppMenu } from './src/components/overlay-primitives';
+import { TabStrip } from './src/components/tab-strip';
 import { ChevronDown } from 'lucide-react';
 const VIEWS = [{ id: 'all', label: 'Everything waiting for you', count: 12 }, { id: 'hi', label: 'आपकी स्वीकृति की प्रतीक्षा में' }, { id: 'long', label: '${LONG}' }, { id: 'done', label: 'Finished by somebody else' }, { id: 'old', label: 'Archived conversations', count: 3 }];
 const icon = <svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6" fill="currentColor"/></svg>;
 function Harness() {
  const [view, setView] = useState('all'), [pair, setPair] = useState('chat'), [asking, setAsking] = useState(false);
- return <main style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 12 }}>
+ return <main data-ready style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 12 }}>
  <PageHeader title={'Plans for the ' + '${LONG}'.repeat(2)} note="One quiet line." actions={<button className="deft-btn deft-btn-primary">Create a drive</button>} tabs={<SegmentedTabs label="Lists" items={VIEWS} value={view} onChange={v => { window.__views = [...(window.__views || []), v]; setView(v); }} panelId="panel"/>}/>
  <div id="panel" role="tabpanel" aria-labelledby={'panel-tab-' + view}>{view}</div>
  <SegmentedTabs label="Pair" items={[{ id: 'chat', label: 'Chat', icon }, { id: 'docs', label: 'Docs', icon }]} value={pair} onChange={setPair}/>
@@ -52,13 +54,61 @@ function Harness() {
    onConfirm={async () => { window.__runs = (window.__runs || 0) + 1; if (window.__runs === 1) throw new Error('Not now'); }}/>
  <div style={{ height: 1200 }}/></main>;
 }
-createRoot(document.getElementById('root')).render(<Harness/>);`;
+const LONG = '${LONG}'.repeat(2);
+function States() {
+ return <main data-ready style={{ padding: 12 }}>
+ <section aria-label="Long" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+  <button className="deft-btn deft-btn-primary">{LONG}</button><button className="deft-btn deft-btn-secondary deft-btn-sm">Approve every change that Forge has asked for today</button>
+  <button className="deft-pill">{LONG}</button><button className="deft-pill" data-active={true}>{icon}Waiting for somebody in the product team to answer<span className="deft-count">3</span></button>
+  <button className="deft-chip">{LONG}</button><span className="deft-chip">A fact that goes on for rather longer than most of them do</span>
+  {['field', 'flat', 'filter'].map(variant => <MenuSelect key={variant} variant={variant} ariaLabel={variant} value="a" options={[{ value: 'a', label: LONG, description: 'One line about it.' }, { value: 'b', label: 'Short', description: 'Another.' }]} onChange={() => {}}/>)}
+ </section>
+ <section aria-label="Crowded" style={{ display: 'flex', gap: 8 }}><span style={{ minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' }}>{LONG}</span><div style={{ display: 'flex', gap: 8 }}><button className="deft-btn deft-btn-primary">New drive</button></div></section>
+ <section aria-label="States">
+  <div role="tablist" className="deft-tabs"><button role="tab" className="deft-tab" aria-selected={true}>On tab</button><button role="tab" className="deft-tab" aria-disabled="true">Off tab</button></div>
+  <button className="deft-pill" data-active={true}>On pill</button><button className="deft-pill" disabled>Off pill</button>
+  <button className="deft-chip" aria-pressed={true}>On chip</button><button className="deft-chip" disabled>Off chip</button>
+  <button className="deft-list-row" data-selected={true}>On row</button><button className="deft-list-row" aria-disabled="true">Off row</button>
+  <button className="deft-nav-row" aria-current="page">On place</button><button className="deft-nav-row" aria-disabled="true">Off place</button>
+  <button className="deft-btn deft-btn-danger">On delete</button><button className="deft-btn deft-btn-danger" disabled>Off delete</button>
+  <button className="deft-pill deft-pill-active">Old main</button>
+  <button className="deft-icon-button" aria-label="Toggled" aria-pressed="true">{icon}</button><button className="deft-icon-button" aria-label="Opened" aria-expanded="true">{icon}</button>
+  {['pill', 'tab', 'chip', 'menu-item'].map(kind => <button key={kind} className={'deft-' + kind} aria-busy="true">{'Busy ' + kind}</button>)}
+ </section></main>;
+}
+function Focus() {
+ const [open, setOpen] = useState(''), [rows, setRows] = useState(['Trust', 'Sheet']), [view, setView] = useState('two');
+ const trust = useRef(null), menu = useRef(null);
+ const close = () => setOpen('');
+ return <main data-ready style={{ padding: 12 }}><h1>Agents</h1>
+ {rows.includes('Trust') && <button onClick={() => setOpen('trust')}>Delete Forge</button>}
+ {rows.includes('Sheet') && <button onClick={() => setOpen('sheet')}>Open sheet</button>}
+ <button onClick={() => setOpen('dialog')}>Open dialog</button>
+ <button ref={menu} onClick={() => setOpen('menu')}>Open menu</button>
+ <ConfirmDangerous open={open === 'trust'} onClose={close} title="Delete Forge?" body="It cannot come back." confirmWord="forge" confirmLabel="Delete" variant="danger"
+   onConfirm={async () => { await new Promise(done => { window.__finish = done; }); setRows(['Sheet']); }}/>
+ <AppBottomSheet open={open === 'sheet'} onClose={close} title="Row"><button onClick={() => { setRows(['Trust']); close(); }}>Remove the row</button></AppBottomSheet>
+ <AppMenu open={open === 'menu'} onClose={() => setOpen(now => now === 'menu' ? '' : now)} anchorRef={menu} ariaLabel="Row menu" items={[{ label: 'Rename', onSelect: () => setOpen('dialog') }]}/>
+ <AppDialog open={open === 'dialog'} onClose={close} title="Edit"><SegmentedTabs label="Parts" items={[{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }]} value={view} onChange={setView}/>
+  <MenuSelect ariaLabel="Trust" value="a" options={[{ value: 'a', label: 'Careful' }, { value: 'b', label: 'Standard' }]} onChange={() => {}}/><button>Last</button><button style={{ display: 'none' }}>Hidden</button></AppDialog>
+ </main>;
+}
+function Narrow() {
+ const [full, setFull] = useState(false);
+ const items = [{ id: 'one', label: 'Everything waiting', count: full ? 101 : undefined }, { id: 'two', label: 'Finished by others', count: full ? 2048 : undefined }, { id: 'three', label: 'Open' }];
+ return <main data-ready style={{ padding: 12 }}><button onClick={() => setFull(true)}>Counts arrive</button>
+ <SegmentedTabs label="Lists" items={full ? [items[1], items[0], items[2], { id: 'four', label: 'Archived conversations' }] : items} value="three" onChange={() => {}}/>
+ <TabStrip data-strip>{['Everything waiting', 'Finished by others', 'Archived conversations', 'Last'].map(name => <button key={name} className="deft-pill">{name}</button>)}</TabStrip>
+ <TabStrip data-short><button className="deft-pill">Alone</button></TabStrip></main>;
+}
+const Part = { states: States, focus: Focus, narrow: Narrow }[window.__part] || Harness;
+createRoot(document.getElementById('root')).render(<Part/>);`;
 
 let css = '';
 let js = '';
 let browser: any;
 before(async () => {
-  css = await appStyles(['src/components/segmented-tabs.tsx', 'src/components/record-key.tsx', 'src/components/page-header.tsx', 'src/components/confirm-dangerous.tsx', 'src/components/overflow-menu.tsx', 'src/components/controls/menu-select.tsx']);
+  css = await appStyles(['src/components/segmented-tabs.tsx', 'src/components/record-key.tsx', 'src/components/page-header.tsx', 'src/components/confirm-dangerous.tsx', 'src/components/overflow-menu.tsx', 'src/components/controls/menu-select.tsx', 'src/components/tab-strip.tsx']);
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: HARNESS },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
@@ -69,7 +119,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, { width = 1280, touch = false, theme = 'light', ...options }: { width?: number; touch?: boolean; theme?: 'light' | 'dark'; forcedColors?: 'active'; reducedMotion?: 'no-preference' | 'reduce' } = {}) {
+async function open(t: any, { width = 1280, touch = false, theme = 'light', part = '', ...options }: { part?: string; width?: number; touch?: boolean; theme?: 'light' | 'dark'; forcedColors?: 'active'; reducedMotion?: 'no-preference' | 'reduce' } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: touch, ...options });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -77,8 +127,9 @@ async function open(t: any, { width = 1280, touch = false, theme = 'light', ...o
   const errors: string[] = [];
   page.on('pageerror', (e: Error) => errors.push(e.message));
   await page.setContent(appHtml({ theme, css }));
+  await page.addScriptTag({ content: `window.__part = '${part}';` });
   await page.addScriptTag({ content: js });
-  await page.getByRole('tab', { name: 'Chat' }).waitFor();
+  await page.locator('[data-ready]').waitFor();
   return { page, errors };
 }
 const style = (locator: any, ...names: string[]) => locator.evaluate((el: Element, keys: string[]) => { const s = getComputedStyle(el); return Object.fromEntries(keys.map((k) => [k, s.getPropertyValue(k)])); }, names);
@@ -181,19 +232,178 @@ for (const theme of ['light', 'dark'] as const) test(`${theme}: what is chosen i
   assert.equal(await page.getByRole('button', { name: 'Other row' }).evaluate((el: Element) => getComputedStyle(el, '::before').content), 'none');
 });
 
-test('the keyboard: every control shows the ring', async (t) => {
+test('the keyboard: every control in its order with the ring and its 2 px of air, and a menu that Tab leaves', async (t) => {
   const { page } = await open(t);
-  const bare: string[] = [];
-  for (let i = 0; i < 40; i += 1) {
+  const here = () => page.evaluate(() => { const el = document.activeElement as HTMLElement; const s = getComputedStyle(el); return { name: el.getAttribute('aria-label') || el.textContent || el.id, ring: `${s.outlineStyle} ${s.outlineWidth} ${s.outlineOffset}` }; });
+  const stops = ['Create a drive', 'Everything waiting for you12', 'Chat', 'Home', 'Tasks', 'Chosen row', 'Other row', 'Filter on', 'Filter off', 'Owner', 'Chosen owner: Owner', 'Owner', 'Any owner: Owner',
+    'Chip', 'Secondary', 'Small', 'Saving', 'Icon', 'Star', 'New drive', 'Import', 'INPUT', 'More', 'Ask'];
+  const inside = ['Home', 'Tasks', 'Chosen row', 'Other row'];
+  await page.getByRole('textbox', { name: 'Name' }).evaluate((el: Element) => { el.setAttribute('aria-label', 'INPUT'); });
+  const seen = [];
+  for (let i = 0; i < stops.length; i += 1) {
     await page.keyboard.press('Tab');
-    const seen = await page.evaluate(() => { const el = document.activeElement!; const s = getComputedStyle(el); return { name: el.textContent || el.getAttribute('aria-label') || el.tagName, field: el.tagName === 'INPUT', outline: `${s.outlineStyle} ${s.outlineWidth}`, shadow: s.boxShadow, body: el === document.body }; });
-    if (seen.body) break;
-    // A field's ring lies against its edge.
-    if (seen.field ? seen.shadow === 'none' : seen.outline !== 'solid 2px') bare.push(`${seen.name}: ${seen.outline}`);
-    if (seen.name === 'Ask') break;
-    assert.ok(i < 39, 'the last control was reached');
+    seen.push(await here());
   }
-  assert.deepEqual(bare, []);
+  assert.deepEqual(seen, stops.map((name) => ({ name, ring: `solid 2px ${inside.includes(name) ? '-4px' : '2px'}` })));
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Rename');
+  assert.deepEqual(await here(), { name: 'Rename', ring: 'solid 2px -4px' });
+  await page.keyboard.press('ArrowDown');
+  assert.equal((await here()).name, 'Delete');
+  await page.keyboard.press('Tab');
+  await page.getByRole('menu').waitFor({ state: 'detached' });
+  assert.equal((await here()).name, 'Ask', 'on from the menu button');
+});
+
+const rgb = (value: string) => { const n = value.match(/[\d.]+/g)!.map(Number); return value.startsWith('color(') ? n.slice(0, 3).map((c) => c * 255) : n.slice(0, 3); };
+const contrast = (a: string, b: string) => { const [x, y] = [a, b].map((v) => rgb(v).map((c) => { const s = c / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; })).map(([r, g, bl]) => 0.2126 * r! + 0.7152 * g! + 0.0722 * bl! + 0.05); return Math.max(x!, y!) / Math.min(x!, y!); };
+
+test('chosen answers to the pointer and to a press, off answers to neither, and the old main button stays dark from the keyboard', async (t) => {
+  const { page } = await open(t, { part: 'states' });
+  await page.addStyleTag({ content: '* { transition: none !important; }' });
+  const look = (locator: any) => style(locator, 'background-color', 'color', 'border-top-color');
+  for (const kind of ['tab', 'pill', 'chip', 'row', 'place', 'delete']) {
+    const role = kind === 'tab' ? 'tab' : 'button';
+    for (const word of ['On', 'Off']) {
+      const control = page.getByRole(role, { name: `${word} ${kind}`, exact: true });
+      await page.mouse.move(0, 0);
+      const rest = await look(control);
+      const box = (await control.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      const hover = await look(control);
+      await page.mouse.down();
+      const pressed = await look(control);
+      await page.mouse.up();
+      if (word === 'Off') assert.deepEqual([hover, pressed], [rest, rest], `off ${kind}`);
+      else assert.equal(new Set([rest, hover, pressed].map((l) => l['background-color'])).size, 3, `${kind}: ${JSON.stringify([rest, hover, pressed])}`);
+    }
+  }
+  await page.mouse.move(0, 0);
+  const old = page.getByRole('button', { name: 'Old main' });
+  await old.focus();
+  await page.keyboard.down('Space');
+  const held = await look(old);
+  await page.keyboard.up('Space');
+  assert.ok(contrast(held.color, held['background-color']) >= 4.5, JSON.stringify(held));
+  assert.equal((await style(page.getByRole('button', { name: 'Toggled' }), 'background-color'))['background-color'], 'rgba(0, 0, 0, 0)');
+  assert.notEqual((await style(page.getByRole('button', { name: 'Opened' }), 'background-color'))['background-color'], 'rgba(0, 0, 0, 0)');
+  for (const kind of ['pill', 'tab', 'chip', 'menu-item']) assert.deepEqual(await page.getByRole('button', { name: `Busy ${kind}` }).evaluate((el: Element) => { const s = getComputedStyle(el, '::before'); return [s.width, s.animationName]; }), ['12px', 'deft-busy'], kind);
+});
+
+test('high contrast: a toggled icon and an open one have a line of their own, with the focus ring around it', async (t) => {
+  const { page } = await open(t, { part: 'states', forcedColors: 'active' });
+  for (const name of ['Toggled', 'Opened']) {
+    const button = page.getByRole('button', { name });
+    assert.equal((await style(button.locator('svg'), 'border-bottom-style'))['border-bottom-style'], 'solid');
+    assert.match((await style(button, 'outline-style'))['outline-style'], /none/);
+  }
+});
+
+test('360 px: a long label stays in its box and wraps; a short button in a crowded row keeps its one line', async (t) => {
+  const { page } = await open(t, { part: 'states', width: 360, touch: true });
+  const part = page.getByRole('region', { name: 'Long' });
+  const out = await part.evaluate((box: Element) => [...box.querySelectorAll('button, span.deft-chip')].filter((el) => el.getBoundingClientRect().right > box.getBoundingClientRect().right + 0.5 || el.scrollWidth > el.clientWidth + 1).map((el) => `${el.className}: ${el.textContent}`));
+  assert.deepEqual(out, []);
+  assert.ok((await part.getByRole('button', { name: /^Approve every/ }).boundingBox())!.width > 250, 'it uses the room there is');
+  const short = page.getByRole('button', { name: 'New drive' });
+  assert.equal(await short.evaluate((el: HTMLElement) => { const r = document.createRange(); r.selectNodeContents(el); return r.getClientRects().length; }), 1);
+  for (const name of ['field', 'flat', 'filter']) assert.ok((await part.getByRole('button', { name: new RegExp(`^${name}`) }).locator('span').boundingBox())!.width <= 240, name);
+});
+
+test('a menu: a long choice can be read whole, and only the name of the chosen one is bold', async (t) => {
+  const { page } = await open(t, { part: 'states' });
+  await page.getByRole('button', { name: /^field/ }).click();
+  const chosen = page.getByRole('menuitemradio').first();
+  await chosen.waitFor();
+  assert.ok(await chosen.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= el.closest('[role="menu"]')!.getBoundingClientRect().right), 'inside the menu');
+  assert.equal(await chosen.locator('[id$="-label"]').evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).textOverflow !== 'ellipsis'), true, 'whole');
+  assert.equal((await style(chosen, 'font-weight'))['font-weight'], '600');
+  assert.equal((await style(chosen.locator('[data-description]'), 'font-weight'))['font-weight'], '400');
+});
+
+const active = (page: any, text: string) => page.waitForFunction((want: string) => document.activeElement?.textContent === want, text);
+
+for (const theme of ['light', 'dark'] as const) test(`${theme}: while a deletion runs the keyboard stays in the dialog and its button reads; then the page's title has the focus`, async (t) => {
+  const { page } = await open(t, { part: 'focus', theme });
+  await page.getByRole('button', { name: 'Delete Forge' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Delete Forge?' });
+  const input = dialog.getByRole('textbox');
+  await page.waitForFunction(() => document.activeElement?.tagName === 'INPUT');
+  await page.addStyleTag({ content: '* { transition: none !important; }' });
+  await input.fill('Forge');
+  const wrong = await style(input, 'border-top-color');
+  await input.fill('forge');
+  assert.notDeepEqual(await style(input, 'border-top-color'), wrong, 'the right word shows');
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  const working = dialog.getByRole('button', { name: 'Working…' });
+  await working.waitFor();
+  const look = await style(working, 'color', 'background-color', 'opacity');
+  assert.equal(look.opacity, '1');
+  assert.ok(contrast(look.color, look['background-color']) >= 4.5, JSON.stringify(look));
+  await page.waitForFunction(() => document.activeElement?.tagName === 'INPUT');
+  for (const key of ['Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Escape', 'Tab']) {
+    await page.keyboard.press(key);
+    assert.equal(await page.evaluate(() => document.activeElement?.closest('[role="dialog"]') !== null), true, key);
+  }
+  await page.keyboard.type('x');
+  assert.equal(await input.inputValue(), 'forge', 'read-only');
+  await page.evaluate(() => { (window as any).__finish(); });
+  await dialog.waitFor({ state: 'detached' });
+  await active(page, 'Agents');
+});
+
+test('a sheet on a phone gives the focus back to its button, or to the title when the button is gone', async (t) => {
+  const { page } = await open(t, { part: 'focus', width: 390 });
+  const opener = page.getByRole('button', { name: 'Open sheet' });
+  await opener.focus();
+  await page.keyboard.press('Enter');
+  await active(page, 'Remove the row');
+  await page.keyboard.press('Escape');
+  await active(page, 'Open sheet');
+  await page.keyboard.press('Enter');
+  await active(page, 'Remove the row');
+  await page.keyboard.press('Enter');
+  await active(page, 'Agents');
+});
+
+test('a dialog: Tab goes round only what it can reach, a menu inside closes on Tab, and a dialog from a menu gives the focus back to the menu button', async (t) => {
+  const { page } = await open(t, { part: 'focus' });
+  await page.getByRole('button', { name: 'Open menu' }).focus();
+  await page.keyboard.press('Enter');
+  await active(page, 'Rename');
+  await page.keyboard.press('Enter');
+  await active(page, 'Two');
+  await page.keyboard.press('Shift+Tab');
+  await active(page, 'Last');
+  await page.keyboard.press('Tab');
+  await active(page, 'Two');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await page.getByRole('menuitemradio', { name: 'Careful' }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'menuitemradio');
+  await page.keyboard.press('Tab');
+  await page.getByRole('menuitemradio', { name: 'Careful' }).waitFor({ state: 'detached' });
+  await active(page, 'Last');
+  await page.keyboard.press('Escape');
+  await active(page, 'Open menu');
+});
+
+test('360 px: counts that arrive and a new order leave the open tab in view; a strip fades only while there is more and nobody is in it', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360, touch: true });
+  await inView(page);
+  await page.getByRole('button', { name: 'Counts arrive' }).click();
+  await page.getByText('2048').waitFor();
+  await inView(page);
+  const mask = (which: string) => style(page.locator(which), 'mask-image').then((s: any) => s['mask-image']);
+  assert.match(await mask('[data-strip]'), /linear-gradient/);
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-short]')!).maskImage === 'none');
+  await page.getByRole('button', { name: 'Everything waiting', exact: true }).focus();
+  assert.equal(await mask('[data-strip]'), 'none', 'while the focus is inside');
+  await page.getByRole('button', { name: 'Counts arrive' }).focus();
+  assert.match(await mask('[data-strip]'), /linear-gradient/);
+  await page.locator('[data-strip]').evaluate((el: HTMLElement) => { el.scrollLeft = el.scrollWidth; });
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-strip]')!).maskImage === 'none');
 });
 
 test('high contrast: an outline for what is chosen, a thicker one for focus', async (t) => {
