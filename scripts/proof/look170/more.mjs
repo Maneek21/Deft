@@ -126,6 +126,14 @@ await step('standup at its usual time', async () => pinStandup(storyTime()));
 // Background work from all of this (notifications, search) finishes before the copy.
 await step('background work finished', () => eventually(() => Number(sql("SELECT count(*) FROM job_queue WHERE status IN ('pending','running') AND cron_key IS NULL AND run_at <= now() + interval '30 seconds';")) === 0, { tries: 40, waitMs: 3000 }));
 
+// ---- what the Notifications pictures need ----
+await step('four notifications cleared', async () => {
+  for (const [lane, many] of [['updates', 3], ['needs_you', 1]]) {
+    const { items } = await nadia.get(`/api/attention?lane=${lane}&state=open&limit=60`);
+    for (const item of items.filter((i) => !i.approval && i.source_type !== 'document_access_request').slice(-many)) await nadia.post(`/api/attention/${item.id}/resolve`, { resolution: 'dismissed' });
+  }
+});
+
 // ---- what the page paths need ----
 const one = (q) => { try { return sql(q).split('\n')[0] || null; } catch { return null; } };
 const title = 'Status page: public page with 90-day uptime strip';
@@ -142,6 +150,7 @@ const vars = {
   skill: one('SELECT slug FROM skills WHERE org_id IS NULL ORDER BY slug LIMIT 1;'),
   wiki: one('SELECT slug FROM wiki_pages WHERE is_deleted = false ORDER BY slug LIMIT 1;') ?? one('SELECT slug FROM wiki_pages ORDER BY slug LIMIT 1;'),
   contact: Object.values(state.ids.contacts)[0]?.contactId,
+  approval: one(`SELECT id FROM agent_actions WHERE approval_status = 'pending' AND params::text LIKE '%which day this week can you confirm%' ORDER BY created_at DESC LIMIT 1;`),
   ...long, ...app, ...paper, ...chat,
 };
 state.sessions = { ...state.sessions, nadia: nadia.toJSON(), ...Object.fromEntries(Object.entries(others).map(([k, s]) => [k, s.toJSON()])) };

@@ -1,12 +1,12 @@
 {
-  "asked_at": "2026-12-14T19:28:27.768Z",
+  "asked_at": "2026-12-14T19:32:10.375433+00:00",
   "jobs": [
     {
-      "name": "home-2",
+      "name": "home-states-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "97eb896540e9a357e70f0417ccf05746fee74015",
       "pages": [
-        "home"
+        "all-home"
       ],
       "modes": [
         "light",
@@ -14,19 +14,36 @@
       ],
       "devices": [
         "laptop",
-        "phone",
-        "small",
-        "w1280"
+        "phone"
       ],
       "accents": [
         "violet"
       ],
       "as": [
-        "owner",
-        "member",
-        "guest"
+        "owner"
+      ]
+    },
+    {
+      "name": "notifications-2",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "34649bc200449c9c72dcf9381ce79607f7e93938",
+      "pages": [
+        "all-notifications"
       ],
-      "kind": "pictures"
+      "modes": [
+        "light",
+        "dark"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ]
     }
   ]
 }
