@@ -17,7 +17,10 @@ def faults(out):
     L = ansi.sub('', out).split('\n'); keep = set()
     for i, l in enumerate(L):
         if re.search(r'^\s*not ok |error TS\d|^\s*\d+:\d+\s+(error|warning)\s|^/.*\.(tsx?|mjs)$|ELIFECYCLE|Cannot find module', l) and '# TODO' not in l:
-            keep.update(range(i, min(len(L), i + (34 if 'not ok' in l else 1))))
+            n = 1
+            if 'not ok' in l:
+                while n < 34 and i + n < len(L) and L[i + n].strip() != '...': n += 1
+            keep.update(range(i, min(len(L), i + n)))
     if not keep: keep = set(range(max(0, len(L) - 60), len(L)))
     r, last = [], -2
     for i in sorted(keep):
@@ -46,7 +49,7 @@ elif part.startswith('api'):
     img = shard['services']['postgres']['image']
     up = run('Start the database', f'docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=deft_test {img} && for i in $(seq 40); do docker exec pg pg_isready -U postgres -d deft_test && exit 0; sleep 2; done; exit 1')
     res.append(up)
-    res.append(run('Prepare the database', 'sleep 3; psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;" && pnpm --filter @deft/db push-full && pnpm db:seed && pnpm --filter @deft/api exec tsx src/scripts/seed-test-fixtures.ts', env))
+    res.append(run('Prepare the database', 'sleep 3; psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;" && npm exec --yes --package=pnpm@10.33.1 -- pnpm --dir examples/apps/email install --ignore-workspace --frozen-lockfile && pnpm --filter @deft/db push-full && pnpm db:seed && pnpm --filter @deft/api exec tsx src/scripts/seed-test-fixtures.ts', env))
     subprocess.run(['git', 'fetch', '-q', '--depth=1', 'origin', base], check=True)
     ch = subprocess.run(['git', 'diff', '--name-only', '--diff-filter=d', base, 'HEAD', '--', 'apps/api', 'packages'], capture_output=True, text=True).stdout.split('\n')
     tests = {f[9:] for f in ch if re.match(r'apps/api/.*\.test\.ts$', f)}
