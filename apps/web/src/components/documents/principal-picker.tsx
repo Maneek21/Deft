@@ -155,14 +155,13 @@ export function PrincipalPicker({ scope, selfId, excludeSelf, exclude, picked, o
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => setActive(index)}
                 onClick={() => pick(candidate)}
-                className="deft-control deft-control-md flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px]"
-                style={index === current ? { background: 'var(--bg-active)' } : undefined}
+                className={`deft-control deft-control-md flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px] ${index === current ? 'deft-option-chosen' : ''}`}
               >
                 {candidate.type === 'space'
                   ? <HashTile size={24} />
                   : <PersonAvatar name={candidate.label} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} isDefty={candidate.id === deftyUserId} size={24} />}
                 <span data-principal-name="true" className="min-w-0 flex-1 truncate">{candidate.label}</span>
-                <span className="flex-shrink-0 text-[12px]" style={{ color: 'var(--outline)' }}>{candidate.type === 'space' ? 'Chat' : 'Person'}</span>
+                <span className="flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{candidate.type === 'space' ? 'Chat' : 'Person'}</span>
               </li>
             );
           })}
