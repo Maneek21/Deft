@@ -1,17 +1,16 @@
 'use client';
 
 /**
- * Small "AI" pill used to mark agent users in member lists and pickers.
- * Used by CreateDmModal (Phase 4) and SpaceMembersPanel (Phase 6).
+ * The word "Agent" beside an agent's name, the same everywhere: chat, the
+ * sidebar, member lists and pickers. A channel webhook is not an agent.
  */
 export function AIBadge({ className }: { className?: string }) {
   return (
     <span
-      className={`text-[10px] px-1.5 py-0.5 rounded-full ${className ?? ''}`}
-      style={{ background: 'var(--surface)', color: 'var(--muted)' }}
-      aria-label="AI agent"
+      className={`inline-flex flex-shrink-0 items-center rounded-full px-1.5 text-[11px] font-medium leading-4 ${className ?? ''}`}
+      style={{ background: 'var(--muted-bg)', color: 'var(--on-surface-variant)' }}
     >
-      AI
+      Agent
     </span>
   );
 }

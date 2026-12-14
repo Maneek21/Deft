@@ -30,6 +30,7 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { dueDateAsLocalDay } from '@/lib/due-date';
 import { getUserTimezone } from '@/lib/time';
+import { PersonAvatar } from '@/components/person-avatar';
 
 type Team = {
   id: string;
@@ -204,15 +205,19 @@ function relativeTime(iso: string | null | undefined) {
   return `${days}d ago`;
 }
 
-function Avatar({ name, avatarUrl, kind, size = 'md' }: { name: string; avatarUrl?: string | null; kind?: string; size?: 'sm' | 'md' | 'lg' }) {
-  const classes = size === 'lg' ? 'h-14 w-14 text-[17px]' : size === 'sm' ? 'h-8 w-8 text-[11px]' : 'h-10 w-10 text-[13px]';
+const AVATAR_PX = { sm: 32, md: 40, lg: 56 } as const;
+
+function Avatar({ name, avatarUrl, kind, isDefty, size = 'md' }: { name: string; avatarUrl?: string | null; kind?: string; isDefty?: boolean; size?: 'sm' | 'md' | 'lg' }) {
   return (
-    <div
-      className={`${classes} shrink-0 overflow-hidden rounded-full flex items-center justify-center font-semibold text-white`}
-      style={{ background: kind === 'agent' ? 'var(--accent-fill)' : 'var(--avatar-bg)' }}
-    >
-      {avatarUrl ? <img src={avatarUrl} alt="" className="h-full w-full object-cover" /> : kind === 'agent' ? <Bot size={size === 'lg' ? 24 : 15} /> : initials(name)}
-    </div>
+    <PersonAvatar
+      name={name}
+      avatarUrl={avatarUrl}
+      kind={kind}
+      isDefty={isDefty}
+      initials={initials(name)}
+      size={AVATAR_PX[size]}
+      fontSize={size === 'lg' ? 17 : size === 'sm' ? 11 : 13}
+    />
   );
 }
 
@@ -265,7 +270,7 @@ function SectionTitle({ icon: Icon, title, eyebrow }: { icon: any; title: string
 }
 
 export default function TeamsSettingsPage() {
-  const { user } = useAuth();
+  const { user, org } = useAuth();
   const [teams, setTeams] = useState<Team[]>([]);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [members, setMembers] = useState<SimpleMember[]>([]);
@@ -955,7 +960,7 @@ export default function TeamsSettingsPage() {
                           <p className="text-[13px]" style={{ color: 'var(--muted)' }}>No members have been added yet.</p>
                         ) : detail.members.map((member) => (
                           <div key={member.id} className="flex min-w-0 items-center gap-3 rounded-md p-2" style={{ background: 'var(--surface)' }}>
-                            <Avatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} size="sm" />
+                            <Avatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={Boolean(org?.defty_user_id) && member.user_id === org?.defty_user_id} size="sm" />
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>{member.name}</p>
                               <p className="truncate text-[11px]" style={{ color: 'var(--muted)' }}>{member.title || member.email || member.kind}</p>

@@ -28,6 +28,7 @@ import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
+import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
@@ -38,6 +39,11 @@ import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor } from './documents/document-card';
 import { useChatContext } from '@/lib/chat-context';
+import { PersonAvatar } from './person-avatar';
+import { AIBadge } from './ai-badge';
+import { AgentStateNote } from './agent-state-note';
+import { useAgentStates } from '@/hooks/use-agent-states';
+import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
 
 type Reaction = {
@@ -61,6 +67,7 @@ type Message = {
   user_id: string;
   user_name: string;
   user_avatar: string | null;
+  user_kind?: SenderKind;
   is_deleted: boolean;
   edited_at: string | null;
   created_at: string;
@@ -149,13 +156,6 @@ async function apiErrorMessage(res: Response, fallback: string) {
 
 // formatTime imported as formatMessageTime from @/lib/time
 
-function avatarColor(name: string) {
-  const colors = ['#7C6B4F', '#5B7A6B', '#6B5D7A', '#7A5B5B', '#5B6B7A', '#7A6B5B'];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
-  return colors[Math.abs(hash) % colors.length];
-}
-
 const SHORTCODE_TO_EMOJI: Record<string, string> = {
   thumbsup: '👍', thumbsdown: '👎', heart: '❤️', tada: '🎉', fire: '🔥',
   eyes: '👀', joy: '😂', open_mouth: '😮', pray: '🙏', white_check_mark: '✅',
@@ -226,9 +226,9 @@ function renderContent(content: string, broadcasts: boolean, metadata?: Message[
     // Process mentions within HTML
     const processed = content
       .replace(/&lt;@([^|]+)\|([^&]+)&gt;/g,
-        '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>')
+        '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
       .replace(/<@([^|]+)\|([^>]+)>/g,
-        '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>');
+        '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
@@ -281,6 +281,11 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
+  const deftyUserId = org?.defty_user_id ?? null;
+  const agentStates = useAgentStates([shownParent, ...replies].some((message) => {
+    const sender = messageSender(message, deftyUserId);
+    return sender.isAgent && !sender.isDefty;
+  }));
   // An open picture belongs to its thread: another thread never shows it.
   const [lightbox, setLightbox] = useState<{ threadId: string; src: string } | null>(null);
   const lightboxSrc = lightbox?.threadId === messageId ? lightbox.src : null;
@@ -318,7 +323,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
       const map: Record<string, AgentAction[]> = {};
       for (const action of list) {
         if (!action.message_id) continue;
-        (map[action.message_id] ??= []).push(action);
+        (map[action.message_id] ??= []).push(actionFromApproval(action));
       }
       return map;
     },
@@ -725,23 +730,14 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   };
 
   const renderMessage = (msg: Message, isParent = false) => {
-    const color = avatarColor(msg.user_name || '');
+    const sender = messageSender(msg, deftyUserId);
     const legacyContent = parseLegacyFileMarkers(msg.content);
     const displayContent = inlineApprovalDisplayContent(msg, legacyContent.text, pendingByMessage);
     const messageFiles = [...(msg.files ?? []), ...legacyContent.files];
     return (
       <div className={`flex gap-3 ${isParent ? 'py-3' : 'py-2'}`}>
         <div className="flex-shrink-0">
-          {msg.user_avatar ? (
-            <img src={msg.user_avatar} className="w-9 h-9 rounded-full" alt={msg.user_name} />
-          ) : (
-            <div
-              className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-medium text-white"
-              style={{ background: color }}
-            >
-              {msg.user_name?.charAt(0).toUpperCase()}
-            </div>
-          )}
+          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={36} fontSize={12} />
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-baseline gap-2">
@@ -751,6 +747,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             >
               {msg.user_name}
             </span>
+            {sender.isAgent && <AIBadge />}
+            {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
             <span className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
               {formatMessageTime(msg.created_at)}
             </span>
@@ -807,7 +805,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
                         }}
                       >
                         <span>{displayEmoji(reaction.emoji)}</span>
-                        <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                        <span className="text-[11px]" style={{ color: userReacted ? '#fff' : 'var(--outline)' }}>
                           {reaction.count}
                         </span>
                       </button>

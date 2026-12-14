@@ -136,6 +136,7 @@ async function getVisibleMessage(messageId: string, orgId: string, userId: strin
     user_name: users.name,
     user_avatar: users.avatar_url,
     user_timezone: users.timezone,
+    user_kind: users.kind,
   })
     .from(messages)
     .leftJoin(spaceMembers, and(
@@ -298,6 +299,7 @@ messageRoutes.get('/:spaceId', async (c) => {
           is_deleted: messages.is_deleted, edited_at: messages.edited_at, metadata: messages.metadata,
           created_at: messages.created_at, user_name: users.name, user_avatar: users.avatar_url,
           user_timezone: users.timezone,
+          user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
           .where(and(eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNull(messages.parent_id), lte(messages.created_at, targetMsg.created_at)))
           .orderBy(desc(messages.created_at)).limit(25),
@@ -307,6 +309,7 @@ messageRoutes.get('/:spaceId', async (c) => {
           is_deleted: messages.is_deleted, edited_at: messages.edited_at, metadata: messages.metadata,
           created_at: messages.created_at, user_name: users.name, user_avatar: users.avatar_url,
           user_timezone: users.timezone,
+          user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
           .where(and(eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNull(messages.parent_id), gt(messages.created_at, targetMsg.created_at)))
           .orderBy(messages.created_at).limit(25),
@@ -370,6 +373,7 @@ messageRoutes.get('/:spaceId', async (c) => {
       user_name: users.name,
       user_avatar: users.avatar_url,
       user_timezone: users.timezone,
+      user_kind: users.kind,
     })
       .from(messages)
       .innerJoin(users, eq(messages.user_id, users.id))
@@ -601,12 +605,14 @@ messageRoutes.post('/:spaceId', async (c) => {
     const [userData] = await db.select({
       name: users.name,
       avatar_url: users.avatar_url,
+      kind: users.kind,
     }).from(users).where(eq(users.id, user.id)).limit(1);
 
     const messageWithUser = {
       ...message,
       user_name: userData?.name,
       user_avatar: userData?.avatar_url,
+      user_kind: userData?.kind,
       reactions: [],
       reply_count: 0,
       latest_reply_at: null,
@@ -1053,6 +1059,7 @@ messageRoutes.get('/:id/thread', async (c) => {
       user_name: users.name,
       user_avatar: users.avatar_url,
       user_timezone: users.timezone,
+      user_kind: users.kind,
     })
       .from(messages)
       .innerJoin(users, eq(messages.user_id, users.id))

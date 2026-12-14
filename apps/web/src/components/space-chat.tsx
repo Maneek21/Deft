@@ -71,9 +71,15 @@ import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent-message-blocks';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
+import { actionFromApproval } from '@/lib/approval-action';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
+import { PersonAvatar } from './person-avatar';
+import { AIBadge } from './ai-badge';
+import { AgentStateNote } from './agent-state-note';
+import { useAgentStates } from '@/hooks/use-agent-states';
+import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { parseReminderTime } from './slash-command-autocomplete';
 import ConfirmDialog from './confirm-dialog';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
@@ -141,6 +147,7 @@ type Message = {
   user_id: string;
   user_name: string;
   user_avatar: string | null;
+  user_kind?: SenderKind;
   is_deleted: boolean;
   is_pinned?: boolean;
   edited_at: string | null;
@@ -236,13 +243,6 @@ function shouldGroup(prev: Message, curr: Message) {
   if (prev.user_id !== curr.user_id) return false;
   if (prev.is_deleted || curr.is_deleted) return false;
   return new Date(curr.created_at).getTime() - new Date(prev.created_at).getTime() < 5 * 60 * 1000;
-}
-
-function avatarColor(name: string) {
-  const colors = ['#7C6B4F', '#5B7A6B', '#6B5D7A', '#7A5B5B', '#5B6B7A', '#7A6B5B'];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
-  return colors[Math.abs(hash) % colors.length];
 }
 
 const SHORTCODE_TO_EMOJI: Record<string, string> = {
@@ -578,6 +578,12 @@ export function SpaceChat({
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
+  const deftyUserId = org?.defty_user_id ?? null;
+  // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
+  const agentStates = useAgentStates(messages.some((message) => {
+    const sender = messageSender(message, deftyUserId);
+    return sender.isAgent && !sender.isDefty;
+  }));
   const messageEventScopeRef = useRef(new ChatMessageEventScope());
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
   const [typingUsers, setTypingUsers] = useState<Map<string, string>>(new Map());
@@ -685,7 +691,7 @@ export function SpaceChat({
       const map: Record<string, AgentAction[]> = {};
       for (const a of list) {
         if (!a.message_id) continue;
-        (map[a.message_id] ??= []).push(a);
+        (map[a.message_id] ??= []).push(actionFromApproval(a));
       }
       return map;
     },
@@ -1601,7 +1607,7 @@ export function SpaceChat({
                 return (
                   <button type="button" disabled aria-label={`You are in the huddle in ${displayName}`}
                     className="deft-pill"
-                    style={{ background: '#22c55e', color: 'white' }} title="You're in this huddle">
+                    style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)', borderColor: 'currentColor' }} title="You're in this huddle">
                     <Mic size={13} strokeWidth={1.5} />
                     <span className="hidden md:inline">In Huddle</span>
                   </button>
@@ -1614,7 +1620,7 @@ export function SpaceChat({
                     aria-label={`Join huddle in ${displayName} with ${huddleHere!.participants.length} participants`}
                     aria-busy={huddleBusy}
                     className="deft-pill animate-pulse disabled:cursor-wait disabled:opacity-60"
-                    style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e' }}
+                    style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}
                     title={`${huddleHere!.participants.length} in huddle — click to join`}>
                     <Mic size={13} strokeWidth={1.5} />
                     <span className="hidden md:inline">{huddleBusy ? 'Connecting…' : `Join (${huddleHere!.participants.length})`}</span>
@@ -1724,13 +1730,12 @@ export function SpaceChat({
             const grouped = prev ? shouldGroup(prev, msg) : false;
             const showDaySeparator = !prev || !isSameDay(prev.created_at, msg.created_at);
             const isHovered = hoveredId === msg.id;
-            const color = avatarColor(msg.user_name || '');
+            const sender = messageSender(msg, deftyUserId);
             const messageWorkIntents = workIntentsByMessage?.[msg.id];
 
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
             const isSystemMessage = isTrustedSystemMessage(msgMeta);
-            const isBot = msg.user_name === 'Defty' || msg.user_name === 'Deft' || (msg as any).metadata?.is_agent_reply;
             const continuationGate = approvalContinuationGate({
               spaceType,
               confirmationId: msg.id,
@@ -2223,33 +2228,20 @@ export function SpaceChat({
                   ) : (
                     <div className="flex gap-3 py-1.5">
                       <div className="relative h-9 w-9 flex-shrink-0 self-start">
-                        {msg.user_avatar ? (
-                          <img
-                            src={msg.user_avatar}
-                            alt=""
-                            className="w-9 h-9 rounded-full object-cover cursor-pointer hover:opacity-80"
-                            onClick={(e) => {
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
-                            }}
-                          />
-                        ) : (
-                          <div
-                            className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-medium text-white cursor-pointer hover:brightness-90"
-                            style={{ background: color }}
-                            onClick={(e) => {
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
-                            }}
-                          >
-                            {msg.user_name?.charAt(0).toUpperCase()}
-                          </div>
-                        )}
-                        {(presence.get(msg.user_id) === 'online' || presence.get(msg.user_id) === 'idle') && (
+                        <div
+                          className="cursor-pointer hover:opacity-80"
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
+                          }}
+                        >
+                          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={36} fontSize={12} />
+                        </div>
+                        {sender.kind === 'human' && (presence.get(msg.user_id) === 'online' || presence.get(msg.user_id) === 'idle') && (
                           <div
                             className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full"
                             style={{
-                              background: presence.get(msg.user_id) === 'online' ? 'var(--status-green)' : '#EAB308',
+                              background: presence.get(msg.user_id) === 'online' ? 'var(--status-green)' : 'var(--status-amber)',
                               border: `2px solid ${isHovered ? 'var(--surface)' : 'var(--background)'}`,
                             }}
                           />
@@ -2267,12 +2259,8 @@ export function SpaceChat({
                           >
                             {msg.user_name}
                           </span>
-                          {isBot && (
-                            <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded"
-                              style={{ background: 'var(--accent-muted)', color: 'var(--accent)' }}>
-                              BOT
-                            </span>
-                          )}
+                          {sender.isAgent && <AIBadge />}
+                          {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
                           <span className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}
                             title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
                             {formatMessageTime(msg.created_at)}
@@ -2730,6 +2718,7 @@ export function SpaceChat({
       {profileCard && (
         <UserProfileCard
           userId={profileCard.userId}
+          known={messages.find((message) => message.user_id === profileCard.userId)}
           anchorRect={profileCard.rect}
           onClose={() => setProfileCard(null)}
         />
@@ -2866,7 +2855,7 @@ function ThreadIndicator({
       style={{ color: 'var(--accent)', fontWeight: 500, transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)' }}
     >
       {hasUnread && (
-        <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--primary, #6366f1)' }} />
+        <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--primary)' }} />
       )}
       <span className="group-hover:underline inline-flex items-center gap-1">
         {replyCount} thread {replyCount === 1 ? 'reply' : 'replies'}
@@ -3050,7 +3039,7 @@ function MobileMessageAction({
       <span
         className="flex items-center justify-center w-9 h-9 rounded-full flex-shrink-0"
         style={{
-          background: danger ? 'rgba(239, 68, 68, 0.12)' : 'rgba(144,128,250,0.14)',
+          background: danger ? 'var(--status-blocked-bg)' : 'var(--accent-subtle)',
           color: danger ? 'var(--danger)' : 'var(--primary)',
         }}
       >

@@ -37,7 +37,8 @@ import { sanitizeActionParamsForReceipt, sanitizeActionResultForReceipt } from '
 type InferredReceipt = typeof actionReceipts.$inferSelect;
 export type ActionReceipt = InferredReceipt;
 
-export type ReceiptProposer = 'defty' | 'employee' | 'user' | 'cron';
+/** `unknown`: the action does not prove who proposed it. */
+export type ReceiptProposer = 'defty' | 'employee' | 'user' | 'cron' | 'unknown';
 export type ReceiptDecision =
   | 'auto_executed'
   | 'approved'

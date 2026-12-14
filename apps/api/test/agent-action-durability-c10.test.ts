@@ -1,6 +1,6 @@
 /**
  * Lane W2-a2 — C10: undoing a task creation also removes the subtasks the
- * action created, in the same org.
+ * action created, in the same org, and nothing else.
  *
  * Run only against a disposable DB:
  *   pnpm --filter @deft/api test test/agent-action-durability-c10.test.ts
@@ -31,7 +31,7 @@ test('C10: undoing create_task soft-deletes the parent and the subtasks it creat
   const parentId = await f.insertTask({ title: 'c10 parent' });
   const childA = await f.insertTask({ title: 'c10 child a', parentId });
   const childB = await f.insertTask({ title: 'c10 child b', parentId });
-  // A subtask a human added later is not part of the action and stays.
+  // A subtask a human added later is not part of the action: while it is there, nothing is undone (170).
   const laterChild = await f.insertTask({ title: 'c10 later child', parentId });
   // A forged id outside the parent is never touched.
   const unrelated = await f.insertTask({ title: 'c10 unrelated' });
@@ -45,11 +45,21 @@ test('C10: undoing create_task soft-deletes the parent and the subtasks it creat
     afterState: { id: parentId, status: 'todo' },
   });
 
-  const response = await f.as(f.requesterId, `/api/agent/actions/${actionId}/undo`, { method: 'POST' });
+  const undo = () => f.as(f.requesterId, `/api/agent/actions/${actionId}/undo`, { method: 'POST' });
+  const deletedTasks = async () => {
+    const rows = await f.client.query('SELECT id, is_deleted FROM tasks WHERE id = ANY($1::text[])',
+      [[parentId, childA, childB, laterChild, unrelated]]);
+    return new Map(rows.rows.map((row) => [row.id as string, row.is_deleted as boolean]));
+  };
+  const refused = await undo();
+  assert.equal(refused.status, 409, await refused.clone().text());
+  assert.deepEqual([...(await deletedTasks()).values()], [false, false, false, false, false]);
+
+  // The person moves their subtask out of the way, and the action can be undone.
+  await f.client.query('UPDATE tasks SET parent_task_id = NULL WHERE id = $1', [laterChild]);
+  const response = await undo();
   assert.equal(response.status, 200, await response.clone().text());
-  const rows = await f.client.query('SELECT id, is_deleted FROM tasks WHERE id = ANY($1::text[])',
-    [[parentId, childA, childB, laterChild, unrelated]]);
-  const deleted = new Map(rows.rows.map((row) => [row.id as string, row.is_deleted as boolean]));
+  const deleted = await deletedTasks();
   assert.equal(deleted.get(parentId), true);
   assert.equal(deleted.get(childA), true);
   assert.equal(deleted.get(childB), true);
