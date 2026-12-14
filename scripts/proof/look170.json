@@ -1,14 +1,14 @@
 {
-  "asked_at": "2026-12-14T19:10:16.473Z",
+  "asked_at": "2026-12-14T19:10:45.199Z",
   "jobs": [
     {
-      "name": "t1-chat",
+      "name": "t1-work",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "0e3f71cc9d6bf078b0da311889526f30d8a39f47",
       "pages": [
-        "all-chat",
-        "calls",
-        "frame"
+        "all-tasks",
+        "all-calendar",
+        "my-tasks"
       ],
       "modes": [
         "light",
