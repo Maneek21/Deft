@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { useOwnStatus } from '@/hooks/use-own-status';
 
 import { NotificationLevels } from '@/lib/notification-levels';
 import { ChatContext } from '@/lib/chat-context';
@@ -84,6 +85,7 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const { confirmStatus } = useOwnStatus();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
@@ -382,7 +384,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     // Update org members when someone changes their status
     socket.on('user:status_changed', (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
       // Do Not Disturb set in another tab, or with /dnd, holds pop-ups here at once.
-      if (data.user_id === user?.id) doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
+      // The side menu and the phone's bar follow too.
+      if (data.user_id === user?.id) {
+        doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
+        confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text });
+      }
       setOrgMembers(prev => prev.map(m =>
         m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
       ));
@@ -420,7 +426,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, pathname]);
+  }, [user?.id, pathname, confirmStatus]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone
