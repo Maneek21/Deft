@@ -98,6 +98,24 @@ test('a status set in another tab, or with a command in a chat, shows here at on
   await app.until('it goes too', () => !app.aside().textContent.includes('🍕'));
 });
 
+test('turning a phone keeps the window that was opened from its menu, with what was typed, also where the menu is folded', async (t) => {
+  const app = await open(t, { width: 390, folded: true });
+  app.click(app.named('Open navigation'));
+  await app.until('the menu', () => app.document.querySelector('aside[aria-modal="true"]'));
+  app.click(app.named('Priya ShahOnline'));
+  const text = () => app.document.querySelector('[role="dialog"] input[aria-label="Status"]') as any;
+  await app.until('the window', text);
+  const field = text();
+  Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(field, 'At the dentist');
+  field.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  app.window.happyDOM.setViewport({ width: 844, height: 390 });
+  await app.until('the menu folds', () => app.named('Expand sidebar'));
+  await settle();
+  assert.ok(text() === field && field.value === 'At the dentist', 'the same window, with the text');
+  app.click(app.named('Close', field.closest('[role="dialog"]')));
+  await app.until('its corner closes it', () => !text());
+});
+
 for (const from of ['the menu', 'search'] as const) test(`a late answer to ${from} never undoes a newer status`, async (t) => {
   const app = await open(t);
   const said = (on: boolean) => app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: on ? '🌙' : null, status_text: on ? 'Do Not Disturb' : null });
@@ -166,6 +184,56 @@ test('a phone turned sideways with the menu open closes it, and the bell works a
   await app.openBell();
   app.document.body.dispatchEvent(new app.window.PointerEvent('pointerdown', { bubbles: true }));
   await app.until('and so does a press on the page', () => !app.list());
+});
+
+for (const from of ['the menu', 'the status window'] as const) test(`an answer to ${from} that comes after signing out brings nobody back`, async (t) => {
+  const app = await open(t);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  app.data.hold = { '/api/users/dnd': held, '/api/users/status': held };
+  if (from === 'the menu') {
+    await app.userMenu();
+    app.click(app.menuItem('Do Not Disturb'));
+    await app.until('it is asked', () => !app.data.hold['/api/users/dnd']);
+  } else {
+    app.click(app.named('Priya ShahOnline'));
+    await app.until('the window', () => app.named('🤒 Out sick'));
+    app.click(app.named('🤒 Out sick'));
+    await app.until('the preset fills it', () => (app.document.querySelector('[role="dialog"] input[aria-label="Status"]') as any).value === 'Out sick');
+    app.click(app.named('Save'));
+    await app.until('it is asked', () => !app.data.hold['/api/users/status']);
+  }
+  app.window.__deftSignOut();
+  await app.until('the page goes', () => !app.document.querySelector('aside'));
+  answer();
+  await settle();
+  assert.equal(app.document.querySelector('aside'), null, 'nobody is signed in');
+  assert.ok(!app.document.body.textContent.includes('Priya Shah'));
+});
+
+test('a slow save of a status window that was closed leaves the one opened since alone, and its status shows', async (t) => {
+  const app = await open(t);
+  let answer = () => {};
+  app.data.hold = { '/api/users/status': new Promise<void>((resolve) => { answer = resolve; }) };
+  const field = () => app.document.querySelector('[role="dialog"] input[aria-label="Status"]') as any;
+  const openWindow = async () => { app.click(app.named('Priya ShahOnline')); await app.until('the window', field); };
+  await openWindow();
+  app.click(app.named('🤒 Out sick'));
+  await app.until('the preset fills it', () => field().value === 'Out sick');
+  app.click(app.named('Save'));
+  await app.until('it is asked', () => !app.data.hold['/api/users/status']);
+  app.click(app.named('Close', field().closest('[role="dialog"]')));
+  await app.until('it closes', () => !field());
+
+  await openWindow();
+  const second = field();
+  assert.equal(second.value, '');
+  Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(second, 'At the dentist');
+  second.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  answer();
+  await app.until('the saved status shows', () => app.aside().textContent.includes('🤒'));
+  await settle();
+  assert.ok(field() === second && second.value === 'At the dentist', 'the new window stays, with its text');
 });
 
 test('while Do Not Disturb is being switched off, no moon stands beside Online', async (t) => {
