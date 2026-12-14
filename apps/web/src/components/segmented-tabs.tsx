@@ -5,7 +5,7 @@ import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 export type SegmentedTab<T extends string = string> = {
   id: T;
   label: string;
-  /** A number after the label. Nothing shows for 0, or while it is unknown. */
+  /** A number after the label. Nothing shows while it is unknown, nor for 0 without `showZero`. */
   count?: number;
   icon?: ReactNode;
 };
@@ -21,7 +21,7 @@ export const segmentedTabId = (panelId: string, id: string) => `${panelId}-tab-$
  *
  * Left and Right move to the next tab and open it, Home and End to the first and last.
  */
-export function SegmentedTabs<T extends string>({ label, items, value, onChange, panelId, className = '' }: {
+export function SegmentedTabs<T extends string>({ label, items, value, onChange, panelId, showZero = false, className = '' }: {
   /** Names the list of tabs for assistive technology. */
   label: string;
   items: ReadonlyArray<SegmentedTab<T>>;
@@ -29,6 +29,8 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
   onChange: (id: T) => void;
   /** The id of the element that holds the open view. Give it role="tabpanel" and aria-labelledby={segmentedTabId(…)}. */
   panelId?: string;
+  /** Also shows a count of 0, where an empty list is worth saying: "Marketplace 0". */
+  showZero?: boolean;
   className?: string;
 }) {
   const track = useRef<HTMLDivElement>(null);
@@ -83,7 +85,7 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
         >
           {item.icon}
           <span className="deft-tab-label" data-label={item.label}><span>{item.label}</span></span>
-          {item.count !== undefined && item.count > 0 && <span className="deft-count">{item.count}</span>}
+          {item.count !== undefined && (showZero || item.count > 0) && <span className="deft-count">{item.count}</span>}
         </button>
       ))}
     </div>
