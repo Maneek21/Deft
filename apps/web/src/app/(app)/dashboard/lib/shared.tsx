@@ -20,6 +20,7 @@ export const PRI_LABEL: Record<string, string> = { p0: 'P0', p1: 'P1', p2: 'P2',
 /** The written priority on its fixed pair. P2 and P3 share a colour, so the word is what tells them apart. */
 export function PriorityTag({ priority }: { priority: string }) {
   const visual = priorityVisual(priority);
+  if (!visual.label) return null;
   return (
     <span
       className="flex-shrink-0 px-1.5 text-[11px] font-semibold"

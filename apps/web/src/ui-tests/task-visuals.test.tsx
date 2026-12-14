@@ -5,8 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PriorityTag } from '@/app/(app)/dashboard/lib/shared';
 import { StatusMark } from '@/components/status-mark';
-import { PRIORITY_VISUALS, TASK_STATUS_VISUALS, statusVisual } from '@/lib/task-visuals';
+import { PRIORITY_VISUALS, TASK_STATUS_VISUALS, priorityVisual, statusVisual } from '@/lib/task-visuals';
 import { STATUS_LABELS, type TaskStatus } from '@/lib/task-status-labels';
 
 const STATUSES = Object.keys(STATUS_LABELS) as TaskStatus[];
@@ -71,6 +72,29 @@ test('a status the app does not know keeps its own name and the neutral colour',
   assert.equal(statusVisual('won').fg, 'var(--status-neutral-fg)');
   assert.equal(statusVisual('toString').label, 'toString');
   assert.match(renderToStaticMarkup(createElement(StatusMark, { status: 'won' })), /aria-label="won"/);
+});
+
+test('the half and three-quarter fills nearly reach the ring, so they read at 11px', () => {
+  // The ring has radius 10 and a 2 unit stroke, so its inner edge is at 9. A fill of radius 8 leaves 1 unit.
+  const fill = (status: TaskStatus) => /<path d="([^"]*)"/.exec(renderToStaticMarkup(createElement(TASK_STATUS_VISUALS[status].icon)))?.[1];
+  assert.equal(fill('in_progress'), 'M12 4a8 8 0 0 1 0 16z', 'the right half');
+  assert.equal(fill('in_review'), 'M12 12V4a8 8 0 1 1-8 8z', 'all but the upper left quarter');
+});
+
+test('a missing or unknown status or priority does not break a row', () => {
+  for (const missing of [null, undefined, '']) {
+    assert.equal(priorityVisual(missing).label, '');
+    assert.equal(priorityVisual(missing).fg, 'var(--status-neutral-fg)');
+    assert.equal(statusVisual(missing).label, '');
+    assert.equal(statusVisual(missing).fg, 'var(--status-neutral-fg)');
+    // Nothing to name: the shape is decoration, not an image with an empty name.
+    const html = renderToStaticMarkup(createElement(StatusMark, { status: missing as unknown as string }));
+    assert.match(html, /<span[^>]*aria-hidden="true"/);
+    assert.doesNotMatch(html, /role="img"|aria-label|title=/);
+    assert.equal(renderToStaticMarkup(createElement(PriorityTag, { priority: missing as unknown as string })), '');
+  }
+  assert.equal(priorityVisual('urgent').label, 'URGENT');
+  assert.equal(priorityVisual('toString').label, 'TOSTRING');
 });
 
 /** A status or a priority, as written in code. */
