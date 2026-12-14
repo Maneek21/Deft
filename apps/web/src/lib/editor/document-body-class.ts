@@ -1,0 +1,88 @@
+// How a document reads on screen (170). Text is 16 on 26, headings follow the type scale, and the blocks of a document
+// stand 14px apart. Every rule here is for the screen: print and PDF keep the look `.deft-editor` gives them.
+//
+// `.deft-editor` in globals.css is unlayered and shared with chat and tasks, so a utility needs `!` to win over it. A
+// block inside a run of agent edits has no margin (`.deft-agent-edit`), so that the run's tint has no gap: the same
+// spacing is padding there.
+
+/** Margins between the blocks of a document, outside a run of agent edits. */
+const SPACING = [
+  'not-print:[&>:is(p,ul,ol,blockquote,pre,table)+:is(p,ul,ol,blockquote):not([data-agent-run=middle],[data-agent-run=end])]:mt-3.5!',
+  'not-print:[&>h1:not(:first-child,[data-agent-run=middle],[data-agent-run=end])]:mt-7!',
+  'not-print:[&>h2:not(:first-child,[data-agent-run=middle],[data-agent-run=end])]:mt-6!',
+  'not-print:[&>h3:not(:first-child,[data-agent-run=middle],[data-agent-run=end])]:mt-5.5!',
+  'not-print:[&>:is(h1,h2,h3):not([data-agent-run=start],[data-agent-run=middle])]:mb-2!',
+  'not-print:[&>hr]:my-6!',
+];
+
+/** The same distances as padding inside a run of agent edits. A heading straight after a heading adds none of its own. */
+const RUN_SPACING = [
+  'not-print:[&>:is(p,ul,ol,blockquote,pre,table)+:is(p,ul,ol,blockquote):is([data-agent-run=middle],[data-agent-run=end])]:pt-3.5!',
+  'not-print:[&>h1:is([data-agent-run=middle],[data-agent-run=end])]:pt-7!',
+  'not-print:[&>h2:is([data-agent-run=middle],[data-agent-run=end])]:pt-6!',
+  'not-print:[&>h3:is([data-agent-run=middle],[data-agent-run=end])]:pt-5.5!',
+  'not-print:[&>:is(h1,h2,h3):is([data-agent-run=start],[data-agent-run=middle]):not(:has(+:is(h1,h2,h3)))]:pb-2!',
+  'not-print:[&_[data-agent-highlight-label]]:mt-3.5!',
+];
+
+const TEXT = [
+  'not-print:text-[16px]!',
+  'not-print:leading-[26px]!',
+  'not-print:[&_h1]:text-[23px]!',
+  'not-print:[&_h1]:leading-[28px]!',
+  'not-print:[&_h1]:font-semibold!',
+  'not-print:[&_h2]:text-[20px]!',
+  'not-print:[&_h2]:leading-[26px]!',
+  'not-print:[&_h3]:text-[16px]!',
+  'not-print:[&_h3]:leading-[22px]!',
+  'not-print:[&_:is(ul,ol)]:pl-6!',
+  'not-print:[&_li]:my-1!',
+  'not-print:[&_blockquote]:pl-4!',
+  'not-print:[&_code]:rounded-sm',
+  'not-print:[&_code]:bg-[var(--surface-container-high)]',
+  'not-print:[&_code]:px-1',
+  'not-print:[&_code]:text-[14px]',
+  'not-print:[&_pre]:my-3.5',
+  'not-print:[&_pre]:overflow-x-auto',
+  'not-print:[&_pre]:rounded-md',
+  'not-print:[&_pre]:bg-[var(--surface-container-high)]',
+  'not-print:[&_pre]:px-4',
+  'not-print:[&_pre]:py-3',
+  'not-print:[&_pre]:leading-[20px]',
+  'not-print:[&_pre_code]:bg-transparent',
+  'not-print:[&_pre_code]:p-0',
+  'not-print:[&_pre_code]:text-[13px]',
+];
+
+/** A checkbox stands beside its text. */
+const CHECKLIST = [
+  'not-print:[&_ul[data-type=taskList]]:list-none!',
+  'not-print:[&_ul[data-type=taskList]]:pl-0!',
+  'not-print:[&_ul[data-type=taskList]>li]:flex',
+  'not-print:[&_ul[data-type=taskList]>li]:items-start',
+  'not-print:[&_ul[data-type=taskList]>li]:gap-2.5',
+  'not-print:[&_ul[data-type=taskList]>li>label]:shrink-0',
+  'not-print:[&_ul[data-type=taskList]>li>div]:min-w-0',
+  'not-print:[&_ul[data-type=taskList]>li>div]:flex-1',
+  'not-print:[&_ul[data-type=taskList]_input]:accent-[var(--accent-fill)]',
+];
+
+const TABLE = [
+  'not-print:[&_table]:my-3.5',
+  'not-print:[&_table]:text-[13px]!',
+  'not-print:[&_table]:leading-[18px]!',
+  'not-print:[&_:is(td,th)]:min-w-16',
+  'not-print:[&_:is(td,th)]:border-b',
+  'not-print:[&_:is(td,th)]:border-[var(--outline-variant)]',
+  'not-print:[&_:is(td,th)]:px-2.5!',
+  'not-print:[&_:is(td,th)]:py-2!',
+  'not-print:[&_:is(td,th)]:text-left',
+  'not-print:[&_:is(td,th)]:align-top',
+  'not-print:[&_th]:font-semibold',
+];
+
+/** The editor's and the read-only copy's body. */
+export const DOCUMENT_BODY_CLASS = ['deft-editor deft-document-editor min-h-[40vh] outline-none', ...TEXT, ...SPACING, ...RUN_SPACING, ...CHECKLIST, ...TABLE].join(' ');
+
+/** The page's column: 35rem of text (75 characters at 16px) and its side padding. The whole sheet of paper in print. */
+export const DOCUMENT_COLUMN_CLASS = 'mx-auto w-full min-w-0 max-w-[calc(35rem+2.5rem)] px-5 pb-16 pt-8 md:pt-14 print:max-w-none print:px-0 print:py-0';

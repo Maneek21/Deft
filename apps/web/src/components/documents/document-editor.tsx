@@ -28,6 +28,7 @@ import { collaboratorName } from '@/lib/collab-people';
 import {
   createDocumentExtensions, createDocumentReadOnlyExtensions, refreshCarets, type DocumentUser, type ImageUpload,
 } from '@/lib/editor/document-extensions';
+import { DOCUMENT_BODY_CLASS } from '@/lib/editor/document-body-class';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { refreshAgentHighlights } from '@/lib/editor/agent-highlights';
 import { setSuggestionPreview, type SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
@@ -40,8 +41,6 @@ import { InlineLinkPopover, readLinkPopoverState, type InlineLinkState } from '.
 
 registerBuiltInCommands();
 
-const BODY_CLASS = 'deft-editor deft-document-editor min-h-[40vh] outline-none';
-
 function ToolButton({ label, active, onClick, children }: { label: string; active: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button
@@ -51,8 +50,7 @@ function ToolButton({ label, active, onClick, children }: { label: string; activ
       aria-pressed={active}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
-      className="deft-control flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md md:h-8 md:w-8"
-      style={{ background: active ? 'var(--surface-container-high, var(--surface-container))' : 'transparent', color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}
+      className={`deft-control flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-sm transition-colors md:h-8 md:w-8 ${active ? 'bg-[var(--bg-active)] text-[var(--primary)]' : 'text-[var(--on-surface-variant)] hover:bg-[var(--bg-hover)] hover:text-[var(--on-surface)]'}`}
     >
       {children}
     </button>
@@ -71,26 +69,25 @@ function DocumentToolbar({ editor, onOpenLink }: { editor: Editor; onOpenLink: (
     }),
   });
   const chain = () => editor.chain().focus();
-  const divider = <span aria-hidden className="mx-1 hidden h-4 w-px md:block" style={{ background: 'var(--outline-variant)' }} />;
+  const divider = <span aria-hidden className="mx-1 hidden h-4 w-px bg-[var(--outline-variant)] md:block" />;
   // Polish3 P13: on a phone the sticky bar runs edge to edge across the document's scroll area (out over the page's
-  // 16 px side padding), square, with only a bottom border, flush under the header on its opaque fill, so no text
-  // shows above, beside or in the corners of it. From md up it is the rounded card it was.
+  // 20 px side padding), square, with only a bottom border, flush under the header on its opaque fill, so no text
+  // shows above, beside or in the corners of it. From md up it is a rounded card, 8 px wider than the
+  // text on each side, so that its sixteen tools stay on one line.
   return (
     <div
       data-testid="document-toolbar"
       role="toolbar"
       aria-label="Formatting"
-      className="sticky top-0 z-10 -mx-4 mb-3 flex min-w-0 flex-wrap items-center gap-0.5 border-b px-4 py-1 md:mx-0 md:rounded-lg md:border md:p-1"
-      style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
+      className="sticky top-0 z-10 -mx-5 mb-4 flex min-w-0 flex-wrap items-center gap-0.5 border-b border-[var(--ghost-border)] bg-[var(--surface-container)] px-5 py-1 md:-mx-2 md:rounded-md md:border md:p-1"
     >
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="deft-control flex h-9 items-center gap-1.5 rounded-md px-2 text-[13px] md:hidden"
-        style={{ color: 'var(--on-surface-variant)' }}
+        className="deft-control -ml-2 flex h-9 items-center gap-1.5 rounded-sm px-2 text-[13px] text-[var(--on-surface-variant)] md:hidden"
       >
-        <Type size={15} /> Format
+        <Type size={15} aria-hidden="true" /> Format
       </button>
       <div className={`${open ? 'flex' : 'hidden'} w-full min-w-0 flex-wrap items-center gap-0.5 md:flex md:w-auto`}>
         <ToolButton label="Bold" active={active.bold} onClick={() => chain().toggleBold().run()}><Bold size={15} /></ToolButton>
@@ -236,7 +233,7 @@ export function DocumentEditor({
     immediatelyRender: false,
     editable,
     extensions,
-    editorProps: { attributes: { class: BODY_CLASS, 'aria-label': 'Document body' } },
+    editorProps: { attributes: { class: DOCUMENT_BODY_CLASS, 'aria-label': 'Document body' } },
   }, [extensions]);
   useEffect(() => {
     editorRef.current = editor;
@@ -285,7 +282,7 @@ export function DocumentEditor({
       {editor && editable && <DocumentToolbar editor={editor} onOpenLink={openLinkEditor} />}
       <EditorContent editor={editor} />
       {editable && (
-        <MentionReachNotes notes={mentionReachState.notes} className="sticky bottom-2 z-10 mt-2 w-fit max-w-full rounded-md border border-[var(--outline-variant)] bg-[var(--surface-container)] px-3 py-1.5 shadow-sm" />
+        <MentionReachNotes notes={mentionReachState.notes} className="sticky bottom-2 z-10 mt-2 w-fit max-w-full rounded-md border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-1.5 shadow-[var(--shadow-pop)]" />
       )}
       {editor && editable && linkPopover && (
         <InlineLinkPopover
@@ -315,7 +312,7 @@ export function DocumentReadOnly({ content, onNavigateDocument }: {
     immediatelyRender: false,
     editable: false,
     extensions,
-    editorProps: { attributes: { class: BODY_CLASS, 'aria-label': 'Document body', 'aria-readonly': 'true' } },
+    editorProps: { attributes: { class: DOCUMENT_BODY_CLASS, 'aria-label': 'Document body', 'aria-readonly': 'true' } },
   }, [extensions]);
   useEffect(() => {
     if (!editor || !content) return;

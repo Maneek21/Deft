@@ -24,8 +24,9 @@
 // - Browser re-check F5: the @ list opens where it fits (placement="auto"),
 //   below the composer or above it, inside the visible sheet, so a reply box
 //   at the bottom of the phone sheet keeps its list on screen.
+// - Ctrl or ⌘ with Enter sends what is typed (sendsComment, 170). Enter adds a line, as before.
 
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { formatDateTime, formatRelative } from '@/lib/time';
@@ -84,6 +85,18 @@ const pickedPerson = (selection: MentionSelection): { id: string; name: string }
 
 const EMPTY_DRAFT: CommentComposerDraft = { text: '', mentions: [] };
 
+type SendKey = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat'> & { nativeEvent: { isComposing: boolean; keyCode: number } };
+
+/**
+ * Whether this key sends the comment (170): Ctrl or ⌘ with Enter, once per press, with something typed. Not while
+ * another write runs, while the @ list has a name to pick (Enter picks it), or while an input method is composing.
+ */
+export function sendsComment(event: SendKey, now: { text: string; busy: boolean; picking: boolean }): boolean {
+  if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat) return false;
+  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return false;
+  return !now.busy && !now.picking && now.text.trim().length > 0;
+}
+
 function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
   label: string; submitLabel: string; busy: boolean; onSubmit: (body: CommentBodyJson) => Promise<boolean>; onCancel?: () => void; autoFocus?: boolean;
 }) {
@@ -118,34 +131,49 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
     caret.current = at.from + person.name.length + 2;
     setDraft((current) => pickCommentMention(current, at, person));
   };
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!text.trim() || busy) return;
+  // How many names the @ list offers now.
+  const options = useRef(0);
+  const countOptions = useCallback((count: number) => { options.current = count; }, []);
+  // Two presses before the next render send once. What didn't go out stays in the field.
+  const sending = useRef(false);
+  const send = async () => {
+    if (!text.trim() || busy || sending.current) return;
+    sending.current = true;
     setMention(null);
-    if (await onSubmit(commentBodyFromText(draft.text, draft.mentions))) setDraft(EMPTY_DRAFT);
+    try {
+      if (await onSubmit(commentBodyFromText(draft.text, draft.mentions))) setDraft(EMPTY_DRAFT);
+    } finally {
+      sending.current = false;
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!sendsComment(event, { text, busy: busy || sending.current, picking: mention !== null && options.current > 0 })) return;
+    event.preventDefault();
+    void send();
   };
   return (
-    <form onSubmit={(event) => { void submit(event); }} className="flex min-w-0 flex-col gap-2">
+    <form onSubmit={(event) => { event.preventDefault(); void send(); }} className="flex min-w-0 flex-col gap-2">
       <div className="relative flex min-w-0 flex-col">
         <textarea
           ref={field}
           value={text}
           onChange={change}
+          onKeyDown={onKeyDown}
           aria-label={label}
+          aria-keyshortcuts="Control+Enter Meta+Enter"
           placeholder={label}
           maxLength={MAX_COMMENT_CHARS}
           rows={2}
           autoFocus={autoFocus}
-          className="min-w-0 resize-y rounded-lg px-2.5 py-1.5 text-[13px]"
-          style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
+          className="deft-input resize-y"
         />
         {mention && (
-          <MentionAutocomplete query={mention.query} onSelect={pick} onClose={() => setMention(null)} peopleOnly placement="auto" />
+          <MentionAutocomplete query={mention.query} onSelect={pick} onClose={() => setMention(null)} onOptionCountChange={countOptions} peopleOnly placement="auto" />
         )}
       </div>
       <div className="flex flex-wrap justify-end gap-2">
         {onCancel && <button type="button" disabled={busy} onClick={onCancel} className="deft-btn deft-btn-sm deft-btn-ghost">Cancel</button>}
-        <button type="submit" disabled={busy || !text.trim()} className="deft-btn deft-btn-sm deft-btn-primary">{submitLabel}</button>
+        <button type="submit" disabled={busy || !text.trim()} aria-busy={busy || undefined} title="Ctrl or ⌘ with Enter" className="deft-btn deft-btn-sm deft-btn-primary">{submitLabel}</button>
       </div>
     </form>
   );
@@ -169,15 +197,15 @@ function Thread({ thread, active, canComment, canDelete, busy, onActivate, onRep
   const quote = thread.anchor && !isSheetRangeAnchor(thread.anchor) ? thread.anchor.quote?.trim() : undefined;
   const targetLabel = sheetAnchor ? sheetAnchor.label : quote;
   const button = 'deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]';
+  const act = `${button} text-[var(--primary)]`;
   return (
-    <li data-comment-thread={thread.id} aria-current={active || undefined} className="flex min-w-0 flex-col gap-1.5 rounded-lg p-2"
-      style={{ background: active ? 'var(--surface-container)' : 'transparent', border: '1px solid var(--outline-variant)' }}>
+    <li data-comment-thread={thread.id} aria-current={active || undefined}
+      className={`flex min-w-0 flex-col gap-1.5 rounded-md border p-3 transition-colors ${active ? 'border-[var(--primary-container)] bg-[var(--bg-active)]' : 'border-[var(--ghost-border)] bg-[var(--surface-container)]'}`}>
       {/* Choosing the thread shows its text or cell range in the document. */}
       <button type="button" onClick={onActivate} aria-label={`Show in the document${targetLabel ? `: ${targetLabel}` : ''}`}
         className="flex min-w-0 flex-col gap-1 rounded-md text-left">
         {sheetAnchor && !thread.orphaned && (
-          <span className="inline-flex w-fit rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium"
-            style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}>
+          <span className="deft-chip deft-key w-fit">
             {sheetAnchor.label}
           </span>
         )}
@@ -191,7 +219,7 @@ function Thread({ thread, active, canComment, canDelete, busy, onActivate, onRep
       <Byline who={thread} at={thread.created_at} />
       <CommentBody id={thread.id} body={thread.body_json} className="min-w-0 whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }} />
       {thread.replies.length > 0 && (
-        <ol aria-label="Replies" className="ml-2 flex min-w-0 flex-col gap-1.5 border-l pl-2" style={{ borderColor: 'var(--outline-variant)' }}>
+        <ol aria-label="Replies" className="ml-2 flex min-w-0 flex-col gap-2 border-l border-[var(--ghost-border)] pl-3">
           {thread.replies.map((reply) => (
             <li key={reply.id} className="flex min-w-0 flex-col gap-0.5">
               <Byline who={reply} at={reply.created_at} />
@@ -208,21 +236,20 @@ function Thread({ thread, active, canComment, canDelete, busy, onActivate, onRep
       {(canComment || canDelete) && (
         <div className="flex flex-wrap gap-1">
           {canComment && !thread.resolved_at && !replying && (
-            <button type="button" disabled={busy} onClick={() => setReplying(true)} className={button} style={{ color: 'var(--primary)' }}>Reply</button>
+            <button type="button" disabled={busy} onClick={() => setReplying(true)} className={act}>Reply</button>
           )}
           {canComment && (
-            <button type="button" disabled={busy} onClick={() => onResolve(!thread.resolved_at)} className={button} style={{ color: 'var(--primary)' }}>
+            <button type="button" disabled={busy} onClick={() => onResolve(!thread.resolved_at)} className={act}>
               {thread.resolved_at ? 'Reopen' : 'Resolve'}
             </button>
           )}
           {canDelete && !confirmingDelete && (
-            <button type="button" disabled={busy} onClick={() => setConfirmingDelete(true)} className={button} style={{ color: 'var(--on-surface-variant)' }}>Delete</button>
+            <button type="button" disabled={busy} onClick={() => setConfirmingDelete(true)} className={button}>Delete</button>
           )}
           {canDelete && confirmingDelete && (
             <span className="inline-flex flex-wrap items-center gap-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
               Delete this thread?
-              <button type="button" disabled={busy} onClick={onDelete} className="deft-btn deft-btn-sm px-2 text-[12px] font-semibold text-white"
-                style={{ background: 'var(--danger-fill)' }}>Delete</button>
+              <button type="button" disabled={busy} onClick={onDelete} className="deft-btn deft-btn-sm deft-btn-danger px-2.5 text-[12px]">Delete</button>
               <button type="button" disabled={busy} onClick={() => setConfirmingDelete(false)} className={button}>Cancel</button>
             </span>
           )}
@@ -265,6 +292,8 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
   const open = threads.filter((thread) => !thread.resolved_at);
   const resolved = threads.filter((thread) => thread.resolved_at);
   const shown = filter === 'open' ? open : resolved;
+  // No number until the list is read: a list that failed to load never says none (170).
+  const counted = (label: string, count: number) => (comments.data ? `${label} (${count})` : label);
 
   // I4: the thread the page asks for (a ?comment= link, or its highlight clicked) is shown once it is loaded: the
   // filter it is under, then scrolled into view. Once per thread asked for, so the reader can change the filter after.
@@ -317,10 +346,9 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
   return (
     <div ref={root} className="flex min-w-0 flex-col gap-3 p-3">
       {draft && canComment && (
-        <section aria-label="New comment" className="flex min-w-0 flex-col gap-2 rounded-lg p-2" style={{ background: 'var(--surface-container)' }}>
+        <section aria-label="New comment" className="flex min-w-0 flex-col gap-2 rounded-md border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3">
           {isSheetCommentDraft(draft) ? (
-            <span className="inline-flex w-fit rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium"
-              style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}>
+            <span className="deft-chip deft-key w-fit">
               {draft.label}
             </span>
           ) : (
@@ -330,16 +358,10 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
         </section>
       )}
       {note && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{note}</p>}
-      <div role="group" aria-label="Show comments" className="flex min-w-0 gap-1 rounded-[10px] p-0.5" style={{ background: 'var(--surface-container-high)' }}>
+      <div role="group" aria-label="Show comments" className="flex min-w-0 flex-wrap gap-1.5">
         {(['open', 'resolved'] as const).map((value) => (
-          <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}
-            className="deft-control deft-control-sm min-w-0 flex-1 rounded-lg px-2 text-[12px]"
-            style={{
-              background: filter === value ? 'var(--surface)' : 'transparent',
-              color: filter === value ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-              fontWeight: filter === value ? 600 : 400,
-            }}>
-            {value === 'open' ? `Open (${open.length})` : `Resolved (${resolved.length})`}
+          <button key={value} type="button" aria-pressed={filter === value} data-active={filter === value} onClick={() => setFilter(value)} className="deft-pill">
+            {counted(value === 'open' ? 'Open' : 'Resolved', value === 'open' ? open.length : resolved.length)}
           </button>
         ))}
       </div>

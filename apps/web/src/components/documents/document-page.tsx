@@ -70,6 +70,7 @@ import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
 import { liveContentOf } from '@/lib/document-live-content';
 import type { DocumentUser } from '@/lib/editor/document-extensions';
+import { DOCUMENT_COLUMN_CLASS } from '@/lib/editor/document-body-class';
 import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
@@ -227,10 +228,10 @@ const oneLine = (value: string) => value.replace(/\s*[\r\n]+\s*/g, ' ');
 /**
  * The document's title. Polish2 P2: a long unbroken title wraps (overflow-wrap: anywhere) rather than being clipped
  * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
- * Polish2 P3: `deft-doc-title` keeps it 1.75rem on a phone, where globals.css sets every field to 16 px (iOS zoom).
+ * Its size and face are `deft-doc-title`'s, on a phone too, where globals.css sets every field to 16 px (iOS zoom).
  */
 function TitleField({ title, editable, onSave }: { title: string; editable: boolean; onSave: (next: string) => void }) {
-  const className = 'deft-doc-title block w-full min-w-0 bg-transparent text-[1.75rem] font-bold leading-tight outline-none [overflow-wrap:anywhere] md:text-[2rem]';
+  const className = 'deft-doc-title block w-full min-w-0 bg-transparent outline-none [overflow-wrap:anywhere]';
   const field = useRef<HTMLTextAreaElement>(null);
   /** The field's height follows its wrapped text. */
   const fit = useCallback(() => {
@@ -289,15 +290,46 @@ function Banner({ text, tone, onClose }: { text: string; tone: 'info' | 'warn'; 
   );
 }
 
-/** Loading (DOCS-UI U13, design 3.2): a skeleton title bar (60%, 32 px) and three lines, not "Loading…". */
+/** True once the page has scrolled past `element` (the title, 170), so the bar above shows it from there. */
+function useScrolledPast(element: HTMLElement | null): boolean {
+  const [past, setPast] = useState(false);
+  useEffect(() => {
+    if (!element || typeof IntersectionObserver === 'undefined') return;
+    // The scrolling page clips it, which the observer counts as out of view.
+    const observer = new IntersectionObserver((entries) => setPast(!entries[entries.length - 1]!.isIntersecting));
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      setPast(false);
+    };
+  }, [element]);
+  return past;
+}
+
+/** The lines a document's text will fill, while it loads. */
+function BodySkeleton() {
+  return (
+    <div role="status" aria-busy="true" aria-label="Loading the document" className="flex flex-col gap-3">
+      <div aria-hidden className="skeleton h-4 w-full" />
+      <div aria-hidden className="skeleton h-4 w-11/12" />
+      <div aria-hidden className="skeleton h-4 w-4/5" />
+    </div>
+  );
+}
+
+/** Loading (DOCS-UI U13, design 3.2): the shape of the page, its bar, title and first lines, not "Loading…". */
 function PageSkeleton() {
   return (
-    <div className="min-w-0 flex-1 overflow-y-auto">
-      <div aria-busy="true" className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-3 px-4 pb-16 pt-6 md:px-8">
-        <div aria-hidden className="skeleton h-8 w-3/5" />
-        <div aria-hidden className="skeleton mt-4 h-3.5 w-full" />
-        <div aria-hidden className="skeleton h-3.5 w-11/12" />
-        <div aria-hidden className="skeleton h-3.5 w-4/5" />
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+      <div aria-hidden className="flex items-center border-b border-[var(--ghost-border)] px-4 pb-2.5 pt-1 md:px-6 md:pt-4">
+        <div className="skeleton my-[5px] h-[22px] w-32 max-md:my-[11px]" />
+      </div>
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+        <div aria-busy="true" className={DOCUMENT_COLUMN_CLASS}>
+          <div aria-hidden className="skeleton h-8 w-3/5" />
+          <div aria-hidden className="skeleton mb-8 mt-4 h-[18px] w-44" />
+          <BodySkeleton />
+        </div>
       </div>
     </div>
   );
@@ -392,7 +424,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   }, [revalidate, loseAccess]);
   const { collab, tooLarge, dismissTooLarge } = useCollab(live ? documentId : null, onStatus);
   const present = usePresence(collab?.session ?? null, user?.id ?? null);
-  const members = useSWR<Array<{ id: string; name: string | null }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
+  const members = useSWR<Array<{ id: string; name: string | null; kind?: string | null; avatar_url?: string | null }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
   // Defty is "Defty" to every viewer, guests included (the M4 ruling; its id from GET /api/auth/me, M9 fix round 1).
   const deftyUserId = org?.defty_user_id ?? null;
   const names = useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
@@ -510,6 +542,9 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const preview = useMemo(() => (reviewing && shownReview?.id === reviewing ? suggestionPreviewModel(shownReview, selectedIds, activeIndex) : null),
     [reviewing, shownReview, selectedIds, activeIndex]);
   const phone = useIsPhone();
+  // The title shows once (170): on the page, and in the bar only once the page has scrolled past it.
+  const [titleElement, setTitleElement] = useState<HTMLElement | null>(null);
+  const titleInBar = useScrolledPast(titleElement);
   // The live editor once it exists, as a content store for History's comparison (DOCS-UI U13, fix round 1).
   const [liveEditor, setLiveEditor] = useState<Editor | null>(null);
   const liveContent = useMemo(() => (liveEditor ? liveContentOf(liveEditor) : null), [liveEditor]);
@@ -635,6 +670,13 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   }
   if (!document) return <PageSkeleton />;
 
+  // Who edited it last, for the line under the title: only someone this viewer may see.
+  const editorName = document.last_edited_by ? names.get(document.last_edited_by) ?? null : null;
+  const editorMember = Array.isArray(members.data) ? members.data.find((member) => member.id === document.last_edited_by) : undefined;
+  const editedLine = (
+    <EditedLine at={document.last_edited_at} by={editorName}
+      editor={{ kind: editorMember?.kind, avatarUrl: editorMember?.avatar_url, isDefty: !!deftyUserId && document.last_edited_by === deftyUserId }} />
+  );
   const canEdit = canEditRole(document.role);
   const history = canSeeHistory(document.role, user?.role === 'guest');
   const editable = canEdit && !!collab && !collab.readOnlyScope && (status === 'live' || status === 'offline');
@@ -725,7 +767,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
             onComment={canComment ? startComment : undefined}
           />
         )
-        : <p className="p-4 text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+        : <div className="p-4"><BodySkeleton /></div>;
     } else if (collab && everLive && me) {
       body = (
         <LazySheetEditor
@@ -745,10 +787,10 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
         />
       );
     } else {
-      body = <p className="p-4 text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+      body = <div className="p-4"><BodySkeleton /></div>;
     }
   } else if (fallback) {
-    body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} onNavigateDocument={navigateDocument} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+    body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} onNavigateDocument={navigateDocument} /> : <BodySkeleton />;
   } else if (collab && everLive && me) {
     // O5 (DOCS-UI U13): an agent's edit changed the highlight list, so the page reads the document again and the
     // "Edited" line names the agent without a reload.
@@ -761,7 +803,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
         onNavigateDocument={navigateDocument} onSubpageCreated={handleSubpageCreated} />
     );
   } else {
-    body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+    body = <BodySkeleton />;
   }
 
   // The agent that made the suggestion under review, named through the viewer's members list (unknown: omitted).
@@ -794,6 +836,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     <div data-print-doc-root="" className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <DocumentHeader
         title={document.title}
+        titleInBar={titleInBar}
         breadcrumb={document.breadcrumb}
         role={document.role}
         guest={user?.role === 'guest'}
@@ -833,30 +876,32 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       <div data-print-doc-body="" className="flex min-h-0 min-w-0 flex-1">
         {isSpreadsheet ? (
           <main className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${review && phone ? 'pb-24' : ''}`}>
-            <div className="shrink-0 border-b px-4 py-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+            <div className="shrink-0 border-b border-[var(--ghost-border)] px-4 py-2.5 md:px-6">
               {tooLarge && <Banner tone="warn" text="This spreadsheet is too large. Split older data into a separate spreadsheet." onClose={dismissTooLarge} />}
               {notice && <Banner tone="info" text={notice} />}
               {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
               {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
-                <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
+                {editedLine}
               </div>
             </div>
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">{body}</div>
           </main>
         ) : (
           <main data-print-main="" className={`min-w-0 flex-1 overflow-y-auto ${review && phone ? 'pb-24' : ''}`}>
-            <div className="mx-auto w-full min-w-0 max-w-3xl px-4 pb-16 pt-6 md:px-8 print:max-w-none print:px-0 print:py-0">
+            <div className={DOCUMENT_COLUMN_CLASS}>
               <div data-print-hide="" className="print:hidden">
                 {tooLarge && <Banner tone="warn" text="This document is too large. Split it into sub-pages." onClose={dismissTooLarge} />}
                 {notice && <Banner tone="info" text={notice} />}
                 {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
                 {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
               </div>
-              <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
-              <div className="mb-6 mt-1 flex flex-wrap items-center gap-2">
-                <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
+              <div ref={setTitleElement}>
+                <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
+              </div>
+              <div className="mb-5 mt-3 flex flex-wrap items-center gap-2.5 print:mb-6 print:mt-1">
+                {editedLine}
                 <MentionedInPill
                   count={mentionedInCount}
                   active={!review && panel === 'mentions'}
@@ -875,7 +920,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
           </main>
         )}
         {review && !phone && (
-          <aside data-print-hide="" aria-label="Suggested changes" className="w-[380px] flex-shrink-0 flex flex-col print:hidden" style={{ borderLeft: '1px solid var(--outline-variant)' }}>
+          <aside data-print-hide="" aria-label="Suggested changes" className="flex w-[380px] flex-shrink-0 flex-col border-l border-[var(--ghost-border)] print:hidden">
             <SuggestionReviewPanel key={review.suggestionId} {...review} />
           </aside>
         )}
@@ -918,8 +963,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
           footer={(
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setDialog(null)} disabled={deleting} className="deft-btn deft-btn-ghost">Cancel</button>
-              <button type="button" onClick={() => { void remove(); }} disabled={deleting}
-                className="deft-btn font-semibold text-white" style={{ background: 'var(--danger-fill)' }}>
+              <button type="button" onClick={() => { void remove(); }} disabled={deleting} aria-busy={deleting || undefined} className="deft-btn deft-btn-danger">
                 {deleting ? 'Deleting…' : 'Delete'}
               </button>
             </div>

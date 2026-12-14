@@ -7,9 +7,10 @@
 // History's "Show changes". On a desktop the panel is a column beside the
 // document; at phone width (below 768 px) it is a bottom sheet.
 
-import { useSyncExternalStore } from 'react';
+import { useId, useSyncExternalStore } from 'react';
 import { X } from 'lucide-react';
 import { AppBottomSheet } from '@/components/overlay-primitives';
+import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 import { DocumentHistoryPanel } from './document-history-panel';
 import { CommentsPanel } from './comments-panel';
 import { MentionsPanel } from './mentions-panel';
@@ -54,34 +55,16 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
 }) {
   const tabs = panelTabs(canSeeHistory);
   const shown = shownTab(tab, canSeeHistory);
+  const panelId = useId();
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex min-w-0 items-end gap-1 px-2" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
-        <div role="tablist" aria-label="Document panel tabs" className="flex min-w-0 flex-1 gap-3 overflow-x-auto px-1">
-          {tabs.map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              aria-selected={shown === t}
-              onClick={() => onTab(t)}
-              className="deft-control deft-control-md flex-shrink-0 whitespace-nowrap text-[13px]"
-              style={{
-                color: shown === t ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-                fontWeight: shown === t ? 600 : 400,
-                borderBottom: shown === t ? '2px solid var(--primary)' : '2px solid transparent',
-              }}
-            >
-              {TAB_LABEL[t]}
-            </button>
-          ))}
-        </div>
-        <button type="button" onClick={onClose} aria-label="Close panel" className="deft-control deft-control-md mb-1 flex flex-shrink-0 items-center justify-center rounded-md"
-          style={{ color: 'var(--on-surface-variant)' }}>
-          <X size={15} />
+      <div className="flex min-w-0 items-center justify-between gap-1 border-b border-[var(--ghost-border)] px-3 pb-2.5 pt-1 md:pt-3">
+        <SegmentedTabs label="Document panel tabs" items={tabs.map((id) => ({ id, label: TAB_LABEL[id] }))} value={shown} onChange={onTab} panelId={panelId} className="min-w-0" />
+        <button type="button" onClick={onClose} aria-label="Close panel" className="deft-icon-button flex-shrink-0">
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
-      <div role="tabpanel" aria-label={TAB_LABEL[shown]} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <div role="tabpanel" id={panelId} aria-labelledby={segmentedTabId(panelId, shown)} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {shown === 'changes' ? (
           <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} liveContent={liveContent} isSpreadsheet={isSpreadsheet} />
         ) : shown === 'comments' ? (
@@ -121,7 +104,7 @@ export function DocumentRightPanel(props: {
     );
   }
   return (
-    <aside aria-label="Document panel" className="flex w-[320px] min-w-0 flex-shrink-0 flex-col" style={{ borderLeft: '1px solid var(--outline-variant)' }}>
+    <aside aria-label="Document panel" className="flex w-[340px] min-w-0 flex-shrink-0 flex-col border-l border-[var(--ghost-border)]">
       <PanelBody {...props} />
     </aside>
   );
