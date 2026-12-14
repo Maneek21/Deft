@@ -565,7 +565,9 @@ type PageServer = {
   rejects: number;
 };
 
-async function openPage(browser: any, css: string, js: string, url: string, viewport: { width: number; height: number }, mobile = false) {
+async function openPage(browser: any, css: string, js: string, url: string, viewport: { width: number; height: number }, mobile = false,
+  /** GET …/suggestions, in place of the server's `mine`; may wait. */
+  list?: () => Promise<Reply>) {
   const doc = serverDoc();
   const outbound: Uint8Array[] = [];
   const server: PageServer = {
@@ -594,7 +596,7 @@ async function openPage(browser: any, css: string, js: string, url: string, view
     if (target.pathname === '/api/members' && method === 'GET') {
       return send({ status: 200, body: [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-defty', name: 'Defty', kind: 'agent' }] });
     }
-    if (target.pathname === '/api/documents/doc1/suggestions' && method === 'GET') return send({ status: 200, body: { mine: server.mine, others: [] } });
+    if (target.pathname === '/api/documents/doc1/suggestions' && method === 'GET') return send(list ? await list() : { status: 200, body: { mine: server.mine, others: [] } });
     const one = /^\/api\/documents\/doc1\/suggestions\/([^/]+)$/.exec(target.pathname);
     if (one && method === 'GET') {
       server.reviewGets[one[1]!] = (server.reviewGets[one[1]!] ?? 0) + 1;
@@ -891,6 +893,34 @@ test('mounted page (U6): the review beside the document shares its selection wit
 
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted page (170): opened from a link, the review names its agent only once the list of suggestions is in or has failed', async () => {
+  const css = await pageStyles();
+  const js = await pageBundle();
+  const browser = await launchBrowser();
+  try {
+    const cases: Array<[Reply, RegExp]> = [
+      [{ status: 200, body: { mine: [MINE_S1], others: [] } }, /^From Defty · \S/],
+      [{ status: 500, body: { error: 'Server error', code: 'INTERNAL_ERROR' } }, /^From an agent · \S/],
+    ];
+    for (const [answer, line] of cases) {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const { context, tab, errors } = await openPage(browser, css, js, '/d/doc1?review=s1', { width: 390, height: 844 }, true, async () => { await held; return answer; });
+      const bar = tab.getByRole('region', { name: 'Suggested changes' });
+      await bar.getByText('3 of 3').waitFor();
+      assert.equal(await bar.locator('[data-suggestion-byline]').count(), 0, 'nobody is named yet');
+      release();
+      const byline = bar.locator('[data-suggestion-byline]');
+      await byline.waitFor();
+      assert.match(await byline.innerText(), line);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

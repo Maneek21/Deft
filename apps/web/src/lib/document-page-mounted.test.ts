@@ -2392,8 +2392,10 @@ test('170: on paper a document with a title and a task view is what 169 printed:
         editor.querySelector('[data-task-view]')!.innerHTML = view;
         const edited = [...main.querySelectorAll('p')].find((el) => /^Edited /.test(el.textContent ?? ''))!.textContent!;
         main.style.setProperty('display', 'none', 'important');
-        main.insertAdjacentHTML('afterend', page.replace('EDITED', edited).replace('BODY', editor.outerHTML));
-      }, [paperPage('Checkout redesign for the spring launch', 'EDITED'), paperTaskView(PAPER_ROWS.map((row) => ({ ...row, due: row.due_date ? due : '' }))), PAPER_EDITOR_CLASS]);
+        main.insertAdjacentHTML('afterend', page);
+        document.querySelector('[data-paper-edited]')!.textContent = edited;
+        document.querySelector('[data-paper-body]')!.append(editor);
+      }, [paperPage('Checkout redesign for the spring launch'), paperTaskView(PAPER_ROWS.map((row) => ({ ...row, due: row.due_date ? due : '' }))), PAPER_EDITOR_CLASS]);
       const before = await read('main[data-paper-169]');
 
       // Only the faces of 169, title and task view included.

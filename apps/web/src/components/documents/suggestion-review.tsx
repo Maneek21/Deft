@@ -32,7 +32,6 @@ import useSWR, { useSWRConfig } from 'swr';
 import { List, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { HttpError } from '@/lib/drive-actions';
-import { UNKNOWN_AGENT } from '@/lib/collab-people';
 import { formatRelative } from '@/lib/time';
 import { AppBottomSheet } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
@@ -68,7 +67,8 @@ export type SuggestionReviewProps = {
   documentId: string;
   suggestionId: string;
   scope: SessionScope;
-  /** The agent that made it, named through the viewer's members list; null when unknown ("An agent"). */
+  /** The agent that made it, named through the viewer's members list; null when unknown ("an agent"), and not given
+   * while that is still being read: the line that names it waits. */
   agentName?: string | null;
   /** The changes the person unticked (the page holds the selection; every change starts ticked). */
   unticked: ReadonlySet<string>;
@@ -93,10 +93,10 @@ export type SuggestionReviewProps = {
 
 /** Who made the suggestion and when, the same line on a desktop, in the phone's bar and in its list. */
 function Byline({ agentName, suggestion, className }: { agentName?: string | null; suggestion: SuggestionReview | undefined; className: string }) {
-  if (!suggestion) return null;
+  if (!suggestion || agentName === undefined) return null;
   return (
     <p data-suggestion-byline="" className={`break-words text-[12px] leading-4 text-[var(--on-surface-variant)] ${className}`}>
-      From {agentName ?? UNKNOWN_AGENT} · {formatRelative(suggestion.created_at)}
+      From {agentName ?? 'an agent'} · {formatRelative(suggestion.created_at)}
     </p>
   );
 }

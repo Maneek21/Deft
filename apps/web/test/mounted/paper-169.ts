@@ -1,6 +1,6 @@
 // A document's page as 0.3.0-preview.169 drew it, for the paper test in src/lib/document-page-mounted.test.ts: the
 // classes are copied from that release (document-page.tsx, document-header.tsx, task-view-node.tsx, menu-select.tsx).
-// The test drops the document's own blocks into BODY and compares where every word lands on paper.
+// The test puts the document's own blocks into it and compares where every word lands on paper.
 
 export type PaperRow = { key: string; title: string; status: string; assignee: string; priority: string; due: string; project: string; menu: boolean };
 
@@ -28,5 +28,5 @@ const row = (r: PaperRow) => `<li class="flex min-h-[40px] min-w-0 items-center 
 /** What stood inside the task view's node. */
 export const paperTaskView = (rows: readonly PaperRow[]) => `<div class="min-w-0 rounded-[0.75rem] border" style="${LINE};background:var(--surface)"><div class="flex min-h-[40px] items-center justify-between gap-2 px-3 py-1"><span class="text-[13px] font-semibold" style="${INK}">Tasks</span></div><ul class="min-w-0 border-t" style="${LINE}">${rows.map(row).join('')}</ul></div>`;
 
-/** The page around the document. BODY stands for the editor. */
-export const paperPage = (title: string, edited: string) => `<main data-paper-169="" data-print-main="" class="min-w-0 flex-1 overflow-y-auto print:[&_table]:[font-variant-numeric:normal]!" style="${FACE}"><div class="mx-auto w-full min-w-0 max-w-3xl px-4 pb-16 pt-6 md:px-8 print:max-w-none print:px-0 print:py-0"><h1 class="block w-full min-w-0 bg-transparent text-[1.75rem] font-bold leading-tight outline-none [overflow-wrap:anywhere] md:text-[2rem]" style="${INK}">${title}</h1><div class="mb-6 mt-1 flex flex-wrap items-center gap-2"><p class="text-[12px]" style="${QUIET}">${edited}</p></div><div class="min-w-0"><div>BODY</div></div></div></main>`;
+/** The page around the document. The test fills the two empty places: the edited line and the editor. */
+export const paperPage = (title: string) => `<main data-paper-169="" data-print-main="" class="min-w-0 flex-1 overflow-y-auto print:[&_table]:[font-variant-numeric:normal]!" style="${FACE}"><div class="mx-auto w-full min-w-0 max-w-3xl px-4 pb-16 pt-6 md:px-8 print:max-w-none print:px-0 print:py-0"><h1 class="block w-full min-w-0 bg-transparent text-[1.75rem] font-bold leading-tight outline-none [overflow-wrap:anywhere] md:text-[2rem]" style="${INK}">${title}</h1><div class="mb-6 mt-1 flex flex-wrap items-center gap-2"><p data-paper-edited="" class="text-[12px]" style="${QUIET}"></p></div><div class="min-w-0"><div data-paper-body=""></div></div></div></main>`;

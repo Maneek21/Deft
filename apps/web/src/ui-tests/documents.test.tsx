@@ -112,20 +112,20 @@ test('a waiting suggestion is drawn as an agent edit: sand ground, dark bar, the
   assert.match(html, /Review changes/);
 });
 
-test('a suggestion under review says which agent made it and when, on a desktop and a phone; an agent the viewer cannot see is "An agent"', () => {
+test('a suggestion under review says which agent made it and when, on a desktop and a phone; an agent the viewer cannot see is "an agent", and nobody is named too early', () => {
   const scope = 'org:viewer:session:0';
   const suggestion = {
     id: 's1', status: 'pending', asker: { id: 'viewer', name: 'Viewer' }, revision: 1, summary: 'Tighten the plan',
     blocks: [{ block_id: 'b1', before: null, after: { type: 'paragraph', content: [{ type: 'text', text: 'Ship it' }] }, conflict: false }],
     created_at: new Date(Date.now() - 5 * 60_000).toISOString(), expires_at: '2026-12-31T10:00:00.000Z',
   };
-  const lines = [SuggestionReviewPanel, SuggestionReviewBar].map((Review) => [null, 'Scribe'].map((agentName) => {
+  const lines = [SuggestionReviewPanel, SuggestionReviewBar].map((Review) => [null, 'Scribe', undefined].map((agentName) => {
     const html = renderToStaticMarkup(createElement(SWRConfig, {
       value: { fallback: { [documentSuggestionKey(scope, 'doc1', 's1')!]: { suggestion } } },
     }, createElement(Review, { documentId: 'doc1', suggestionId: 's1', scope, agentName, unticked: new Set<string>(), onToggle: noop, onClose: noop, onSettled: noop } as never)));
     return /data-suggestion-byline=""[^>]*>([^<]*(?:<!-- -->[^<]*)*)</.exec(html)?.[1]?.split('<!-- -->').join('');
   }));
-  assert.deepEqual(lines[0], ['From An agent · 5m ago', 'From Scribe · 5m ago']);
+  assert.deepEqual(lines[0], ['From an agent · 5m ago', 'From Scribe · 5m ago', undefined]);
   assert.deepEqual(lines[1], lines[0], 'the same line on a phone');
 });
 

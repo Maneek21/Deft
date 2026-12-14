@@ -827,14 +827,17 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     body = <BodySkeleton />;
   }
 
-  // The agent that made the suggestion under review, named through the viewer's members list (unknown: "An agent").
+  // The agent that made the suggestion under review, named through the viewer's members list (unknown: "an agent").
+  // Opened from a link, the review can be here before those two lists: no name is given until they are in or have failed.
   const reviewAgent = reviewing && suggestions.data && Array.isArray(suggestions.data.mine)
     ? suggestions.data.mine.find((s) => s.id === reviewing)?.agent_user_id ?? null : null;
+  const reviewAgentName = reviewAgent ? names.get(reviewAgent) ?? null : null;
+  const readingAgentName = (!suggestions.data && !suggestions.error) || (!!reviewAgent && !reviewAgentName && !members.data && !members.error);
   const review: SuggestionReviewProps | null = reviewing ? {
     documentId,
     suggestionId: reviewing,
     scope,
-    agentName: reviewAgent ? names.get(reviewAgent) ?? null : null,
+    agentName: readingAgentName ? undefined : reviewAgentName,
     unticked,
     onToggle: toggleChange,
     activeIndex,
