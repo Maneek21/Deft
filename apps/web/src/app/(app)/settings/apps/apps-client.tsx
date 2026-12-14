@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import Link from 'next/link';
-import { AppWindow, Check, CheckCircle2, Copy, Download, FileUp, Loader2, Pencil, Power, ShieldCheck, X } from 'lucide-react';
+import { AppWindow, Check, Copy, Download, FileUp, Loader2, Pencil, Power, ShieldCheck, X } from 'lucide-react';
 import { EmptyState } from '@/components/empty-state';
 import { AttachmentAppUpgrade } from '@/components/apps/attachment-app-upgrade';
 import { InstallationUpgradeTrust } from '@/components/apps/installation-upgrade-trust';
@@ -22,7 +22,6 @@ import { ManifestSummary } from '@/components/apps/manifest-summary';
 import { agentAccessPatchFor } from '@/lib/module-describe';
 import { APP_TEMPLATES, installAppTemplate, type AppTemplate } from '@/lib/app-templates';
 import { checkModuleManifestEdit, saveModuleManifestEdit } from '@/lib/module-version-bump';
-import { useSetPageContext } from '@/components/app-header-context';
 import { api } from '@/lib/api';
 import { APPS_ENABLED, APP_RESOURCE_SYNC_ENABLED, APP_ATTACHMENT_BROKER_ENABLED } from '@/lib/feature-flags';
 import { useAuth } from '@/lib/auth-context';
@@ -64,7 +63,6 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
   const bundledModules = useBundledModules();
   useAppRealtime();
   useModuleRealtime();
-  useSetPageContext(<span className="text-[0.875rem] font-semibold">Settings · Apps</span>, []);
   const inputRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<{
     source: string;
@@ -304,9 +302,8 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
     <input ref={inputRef} type="file" accept="application/json,.json" onChange={(event) => void handleFile(event)} className="sr-only" aria-label="Choose an app file" tabIndex={-1} />
     <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-3 md:px-6">
       <div className="mx-auto max-w-5xl space-y-5">
-        <header className="sr-only md:not-sr-only md:pt-2"><h1 className="deft-page-title" style={{ color: 'var(--on-surface)' }}>Apps</h1><p className="mt-1 text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>Add apps that come with Deft, or build your own.</p></header>
+        <header className="md:pt-2"><h1 className="deft-page-title" style={{ color: 'var(--on-surface)' }}>Apps</h1><p className="mt-1 text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>Add apps that come with Deft, or build your own.</p></header>
         <div role="status" aria-live="polite" aria-atomic="true" className={message ? undefined : 'sr-only'}>{message && <div ref={messageRef} tabIndex={-1} className="flex items-start gap-3 rounded-lg px-3 py-2.5 text-[0.8125rem]" style={{ outline: 'none', background: message.tone === 'error' ? 'var(--danger-subtle)' : 'var(--status-done-bg)', color: message.tone === 'error' ? 'var(--on-surface)' : 'var(--status-done-fg)' }}>
-          {message.tone === 'success' && <CheckCircle2 size={16} className="mt-0.5 shrink-0" aria-hidden />}
           <p className="min-w-0 flex-1 whitespace-pre-line break-words leading-relaxed">{message.text}{message.href && <> <Link href={message.href} className="font-semibold underline underline-offset-2">{message.hrefLabel}</Link></>}</p>
           <button type="button" onClick={() => setMessage(null)} aria-label="Dismiss message" className="deft-icon-button -my-2 -mr-1 shrink-0"><X size={14} aria-hidden /></button>
         </div>}</div>
@@ -332,7 +329,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
             <Link id="apps-back-link" href="/settings/apps" className="deft-btn deft-btn-secondary">← All apps</Link>
             <AppCard key={selectedApp.id} app={selectedApp} canManage={canManage} busy={busy !== null} onActivate={() => void activate(selectedApp)} onEnable={() => void enable(selectedApp)} onDisable={() => void disable(selectedApp)} onChooseUpgrade={() => choosePackage({ kind: 'package', app: selectedApp })} attachmentUpgrade={attachmentUpgrade?.installation_id===selectedApp.id?attachmentUpgrade.target:undefined} />
             {canManage && ['3', '4', '5', '6', '7'].includes(selectedApp.manifest.schema_version) && <InstallationUpgradeTrust key={selectedApp.id} installationId={selectedApp.id} />}
-            {canManage && selectedParts.length > 0 && <section aria-labelledby="package-parts-title" className="rounded-xl p-4" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}>
+            {canManage && selectedParts.length > 0 && <section aria-labelledby="package-parts-title" className="deft-soft-card p-4">
               <h2 id="package-parts-title" className="text-sm font-semibold">Defty and agents</h2>
               <p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>Choose what Defty and agent employees may do in each app this package added.</p>
               <div className="mt-3 space-y-1.5">{selectedParts.map((part) => <AgentAccessPicker key={part.id} module={part} label={part.manifest.name || part.slug} disabled={busy !== null} onChange={(value) => void updateModule(part, { agent_access: value })} />)}</div>
@@ -349,7 +346,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
             : <>
               {(installedModules.error || (APPS_ENABLED && error) || bundledModules.error) && <p role="alert" className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-[0.75rem]" style={{ background: 'var(--warning-subtle)', color: 'var(--on-surface)' }}>
                 Some apps did not load, so this list may be incomplete.
-                <button type="button" onClick={retry} className="font-semibold underline underline-offset-2">Try again</button>
+                <button type="button" onClick={retry} className="font-semibold underline underline-offset-2 max-[720px]:min-h-11 pointer-coarse:min-h-11">Try again</button>
               </p>}
               {home.total > 4 && <AppsSearch value={query} onChange={setQuery} />}
               <AppsHomeLists home={home} query={query} canManage={canManage} busyKey={busy} handlers={{
@@ -380,7 +377,7 @@ function InspectionCard({ pending, upgradeTarget, busy, locked = false, onCancel
   const runtime = pending.manifest.compatibility.app_protocol === '3'
     || pending.manifest.compatibility.app_protocol === '4'
     || pending.manifest.compatibility.app_protocol === '5' || pending.manifest.compatibility.app_protocol === '7';
-  return <section className="rounded-xl p-4" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--primary)' }}>
+  return <section className="rounded-xl p-4 [overflow-wrap:anywhere]" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--primary)' }}>
     <div className="flex items-start gap-3"><ShieldCheck size={20} style={{ color: 'var(--status-green)' }} /><div className="min-w-0 flex-1"><h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold" style={{ outline: 'none' }}>Review {pending.manifest.name}{upgradeTarget ? ' upgrade' : ''}</h2><p className="mt-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>{pending.manifest.description ?? (pending.manifest.schema_version === '6' ? 'App with declared native Calendar actions.' : 'Declarative workspace App.')}</p></div></div>
     <dl className="mt-4 grid gap-2 text-xs sm:grid-cols-2"><Fact label="Identity" value={`${pending.manifest.id}@${pending.manifest.version}`} /><Fact label="Protocol" value={`App v${pending.manifest.compatibility.app_protocol}`} /><Fact label="Package format" value={pending.package_format} /><Fact label="License" value={pending.manifest.license} /><Fact label="Provenance" value={pending.manifest.provenance ? `Unsigned local · unverified ${pending.manifest.provenance.source_repository}@${pending.manifest.provenance.source_commit}` : 'Unsigned local package · no source attestation'} /><Fact label="Package digest" value={pending.package_digest} mono /></dl>
     {upgradeTarget && <p className="mt-3 rounded-lg px-3 py-2 text-[11px]" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>This stages {pending.manifest.version} beside active {upgradeTarget.version}. The active version and authority remain unchanged until an owner completes the exact upgrade review.</p>}
@@ -396,18 +393,18 @@ function AppCard({ app, canManage, busy, onActivate, onEnable, onDisable, onChoo
     || app.manifest.compatibility.app_protocol === '4'
     || app.manifest.compatibility.app_protocol === '5' || app.manifest.compatibility.app_protocol === '7';
   const showConnectedManagement = connected || canStageConnectedUpgrade(app);
-  return <article className={`flex min-h-56 min-w-0 flex-col rounded-xl p-4 ${connected || runtime ? 'md:col-span-2' : ''}`} style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}>
+  return <article className={`deft-soft-card flex min-h-56 min-w-0 flex-col p-4 ${connected || runtime ? 'md:col-span-2' : ''}`}>
     <div className="flex items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg" style={{ background: 'var(--bg-active)', color: 'var(--primary)' }}><AppWindow size={20} /></span><div className="min-w-0 flex-1"><h2 className="deft-section-title break-words">{app.name}</h2><AppInstallationStatus state={app.state} /><p className="mt-1 text-xs" style={{ color: 'var(--outline)' }}>Version {app.version}</p></div></div>
     {app.manifest.description && <p className="mt-3 text-xs leading-5" style={{ color: 'var(--on-surface-variant)' }}>{app.manifest.description}</p>}
     {!connected && !runtime && <div className="mt-auto flex items-center justify-between gap-3 pt-4"><span className="flex items-center gap-1 text-[11px]" style={{ color: 'var(--status-green)' }}><ShieldCheck size={13} /> {app.manifest.schema_version === '6' ? `${app.manifest.native_actions.length} declared native Calendar actions; current owner bindings govern access` : 'No connected permissions'}</span>{canManage && app.state === 'staged' ? <button type="button" className="deft-btn deft-btn-primary" disabled={busy} onClick={onActivate}>{busy && <Loader2 size={13} className="animate-spin" />} Turn on</button> : canManage && app.state === 'active' ? <button type="button" className="deft-btn deft-btn-secondary" disabled={busy} onClick={onDisable}>{busy ? <Loader2 size={13} className="animate-spin" /> : <Power size={13} />} Turn off</button> : canManage && canEnableAppWithoutReview(app) ? <button type="button" className="deft-btn deft-btn-secondary" disabled={busy} onClick={onEnable}>{busy ? <Loader2 size={13} className="animate-spin" /> : <Power size={13} />} Turn version {app.version} back on</button> : null}</div>}
     {runtime && <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
       {app.state === 'active' && (app.manifest.schema_version === '4' || app.manifest.schema_version === '5' || app.manifest.schema_version === '6' || app.manifest.schema_version === '7') && app.manifest.experiences.map((experience) =>
         <Link key={experience.key} className="deft-btn deft-btn-secondary" href={`/apps/${encodeURIComponent(app.id)}/${encodeURIComponent(experience.key)}`}>Open {experience.label}</Link>)}
-      {canManage && APP_RESOURCE_SYNC_ENABLED && app.state === 'active' && (app.manifest.schema_version === '5' || app.manifest.schema_version === '7') && app.manifest.sync_descriptors.length > 0 && <Link className="deft-btn deft-btn-secondary" style={{ minHeight: 44 }} href="/settings/apps/private-resources">Manage connections</Link>}
+      {canManage && APP_RESOURCE_SYNC_ENABLED && app.state === 'active' && (app.manifest.schema_version === '5' || app.manifest.schema_version === '7') && app.manifest.sync_descriptors.length > 0 && <Link className="deft-btn deft-btn-secondary" href="/settings/apps/private-resources">Manage connections</Link>}
     </div>}
     {canManage && APP_RESOURCE_SYNC_ENABLED && ['staged', 'disabled'].includes(app.state) && app.manifest.schema_version === '5' && app.manifest.runtime_actions.length === 0 && app.manifest.sync_descriptors.length > 0 && <ResourceAppReview app={app} />}
     {canManage && APP_ATTACHMENT_BROKER_ENABLED && ['staged', 'disabled'].includes(app.state) && app.manifest.schema_version === '7' && <AttachmentAppReview app={app} />}
-    {runtime && canManage && app.state === 'active' && <details className="mt-4 border-t pt-2"><summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">App administration</summary><div className="space-y-3 pt-2">
+    {runtime && canManage && app.state === 'active' && <details className="mt-4 border-t border-[var(--ghost-border)] pt-2"><summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">App administration</summary><div className="space-y-3 pt-2">
       <p className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>Connection and sync status are shown inside the app. Use these controls to manage actions and installed updates.</p>
       <div className="flex flex-wrap gap-2">{APP_ATTACHMENT_BROKER_ENABLED && app.manifest.schema_version==='7' && <button type="button" className="deft-btn deft-btn-secondary" disabled={busy} onClick={onChooseUpgrade}><FileUp size={13}/> Stage upgrade</button>}
       <button type="button" className="deft-btn deft-btn-secondary" disabled={busy} onClick={onDisable}><Power size={13} /> Turn off</button></div>
