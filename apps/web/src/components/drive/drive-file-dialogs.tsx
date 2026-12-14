@@ -70,14 +70,14 @@ export function DriveFileMoveDialog({ fileName, currentDriveId, currentFolderId,
       )}
     >
       <div className="flex flex-col gap-3">
-        <label className="flex flex-col gap-1 text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>
+        <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
           Drive
           {driveChoices.length > 0 ? (
             <MenuSelect ariaLabel="Drive" value={driveId} options={driveChoices}
               onChange={(value) => { setDriveId(value); setFolderId(ROOT); }} />
           ) : <span>Loading drives…</span>}
         </label>
-        <label className="flex flex-col gap-1 text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>
+        <label className="flex flex-col gap-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
           Folder
           {tree.data ? (
             <MenuSelect ariaLabel="Folder" value={folderId} options={folders} onChange={setFolderId} />
@@ -114,8 +114,7 @@ export function DriveFileRenameDialog({ name, busy, onRename, onClose }: {
           aria-label="File name"
           maxLength={255}
           autoFocus
-          className="deft-control deft-control-md w-full rounded-[10px] border px-3 text-[13px]"
-          style={{ background: 'var(--surface-container-low)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+          className="deft-input"
         />
       </form>
     </AppDialog>
@@ -137,7 +136,7 @@ export function DriveFileDeleteDialog({ forever = false, busy, onConfirm, onClos
       footer={(
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-ghost">Cancel</button>
-          <button type="button" onClick={onConfirm} disabled={busy} className="deft-btn font-semibold text-white" style={{ background: 'var(--danger-fill)' }}>
+          <button type="button" onClick={onConfirm} disabled={busy} aria-busy={busy} className="deft-btn deft-btn-danger">
             {busy ? 'Deleting…' : forever ? 'Delete forever' : 'Delete'}
           </button>
         </div>

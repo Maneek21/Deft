@@ -21,7 +21,7 @@ export function DrivesWithoutManager({ drives, error, onRetry }: {
 }) {
   return (
     <section aria-labelledby="drives-without-manager-heading" className="min-w-0">
-      <h2 id="drives-without-manager-heading" className="text-[15px] font-semibold" style={{ color: 'var(--on-surface)', fontFamily: 'var(--font-heading)' }}>
+      <h2 id="drives-without-manager-heading" className="deft-section-title" style={{ color: 'var(--on-surface)' }}>
         Drives without a manager
       </h2>
       <p className="mt-1 text-[13px] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
@@ -30,13 +30,13 @@ export function DrivesWithoutManager({ drives, error, onRetry }: {
       <div className="mt-4">
         {drives ? (
           drives.length === 0 ? (
-            <p className="rounded-xl border px-4 py-5 text-[13px]" style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}>
+            <p className="deft-soft-card px-4 py-5 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
               Every private drive has a manager.
             </p>
           ) : (
-            <ul className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface-container-low)' }}>
+            <ul className="deft-soft-card overflow-hidden">
               {drives.map((drive, index) => (
-                <li key={drive.id} style={index > 0 ? { borderTop: '1px solid var(--outline-variant)' } : undefined}>
+                <li key={drive.id} style={index > 0 ? { borderTop: '1px solid var(--ghost-border)' } : undefined}>
                   <Link
                     href={`/drive/${encodeURIComponent(drive.id)}?tab=members`}
                     data-unmanaged-drive=""

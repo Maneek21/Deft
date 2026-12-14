@@ -16,7 +16,7 @@ import { StarButton, type DriveFavorites } from './drive-favorites';
 
 export function ItemIcon({ item }: { item: HomeItem }): JSX.Element {
   return (
-    <span aria-hidden="true" className="flex w-5 shrink-0 items-center justify-center text-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
+    <span aria-hidden="true" className="flex w-5 shrink-0 items-center justify-center text-[14px]" style={{ color: 'var(--on-surface-variant)' }}>
       {item.kind === 'file'
         ? <DriveFileIcon name={item.title} mimeType={item.file?.mimeType ?? ''} />
         : item.icon ?? (item.documentKind === 'spreadsheet' ? <FileSpreadsheet size={15} strokeWidth={1.5} /> : <FileText size={15} strokeWidth={1.5} />)}
@@ -43,12 +43,13 @@ export function HomeItemTable({ label, items, drives, favorites }: {
   favorites: DriveFavorites;
 }): JSX.Element {
   const { status, toggle } = useStarStatus(favorites);
-  const head = 'px-1 pb-1 text-left text-[12px] font-medium';
+  const head = 'px-1 py-1.5 text-left text-[12px] font-medium';
   return (
     <div className="flex min-w-0 flex-col">
+      <div className="deft-soft-card min-w-0 px-3 py-1">
       <table aria-label={label} className="w-full table-fixed border-collapse">
         <thead>
-          <tr className="border-b" style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}>
+          <tr className="border-b" style={{ borderColor: 'var(--ghost-border)', color: 'var(--on-surface-variant)' }}>
             <th scope="col" className={head}>Name</th>
             <th scope="col" className={`${head} hidden w-[200px] md:table-cell`}>Location</th>
             <th scope="col" className={`${head} hidden w-[110px] md:table-cell`}>Edited</th>
@@ -60,13 +61,13 @@ export function HomeItemTable({ label, items, drives, favorites }: {
             const location = itemLocation(item, drives);
             const edited = formatRelative(item.editedAt);
             return (
-              <tr key={`${item.kind}:${item.id}`} data-home-row="" className="relative hover:bg-[var(--bg-hover)]">
+              <tr key={`${item.kind}:${item.id}`} data-home-row="" className="relative border-b border-[var(--ghost-border)] last:border-b-0 hover:bg-[var(--bg-hover)]">
                 <td className="min-w-0 px-1 py-1.5">
                   <div className="flex min-h-[32px] min-w-0 items-center gap-2">
                     <ItemIcon item={item} />
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 items-baseline gap-2">
-                        <Link href={item.href} title={item.title} data-home-open={item.kind} className="deft-row-link truncate text-[13.5px]" style={{ color: 'var(--on-surface)' }}>
+                        <Link href={item.href} title={item.title} data-home-open={item.kind} className="deft-row-link truncate text-[14px]" style={{ color: 'var(--on-surface)' }}>
                           {item.title}
                         </Link>
                         <span className="shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>{item.typeLabel}</span>
@@ -75,8 +76,8 @@ export function HomeItemTable({ label, items, drives, favorites }: {
                     </div>
                   </div>
                 </td>
-                <td className="hidden truncate px-1 text-[12.5px] md:table-cell" style={{ color: 'var(--on-surface-variant)' }} title={location}>{location}</td>
-                <td className="hidden truncate px-1 text-[12.5px] md:table-cell" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(item.editedAt)}>{edited}</td>
+                <td className="hidden truncate px-1 text-[13px] md:table-cell" style={{ color: 'var(--on-surface-variant)' }} title={location}>{location}</td>
+                <td className="hidden truncate px-1 text-[13px] md:table-cell" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(item.editedAt)}>{edited}</td>
                 <td className="px-1 text-right">
                   <StarButton on={favorites.isStarred(item.kind, item.id)} busy={favorites.isBusy(item.kind, item.id)} name={item.title} onToggle={() => { void toggle(item); }} />
                 </td>
@@ -85,7 +86,8 @@ export function HomeItemTable({ label, items, drives, favorites }: {
           })}
         </tbody>
       </table>
-      <p role="status" aria-live="polite" className="px-1 pt-2 text-[12.5px] empty:hidden" style={{ color: 'var(--on-surface-variant)' }}>{status}</p>
+      </div>
+      <p role="status" aria-live="polite" className="px-1 pt-2 text-[13px] empty:hidden" style={{ color: 'var(--on-surface-variant)' }}>{status}</p>
     </div>
   );
 }
@@ -93,7 +95,7 @@ export function HomeItemTable({ label, items, drives, favorites }: {
 /** Loading: rows at the table's height. */
 export function HomeItemTableSkeleton({ rows = 4 }: { rows?: number }): JSX.Element {
   return (
-    <ul aria-busy="true" aria-label="Loading" className="flex flex-col">
+    <ul aria-busy="true" aria-label="Loading" className="deft-soft-card flex flex-col px-3 py-1">
       {Array.from({ length: rows }, (_, i) => <li key={i} className="flex h-[44px] items-center px-1"><span className="skeleton h-3.5 w-3/5" /></li>)}
     </ul>
   );

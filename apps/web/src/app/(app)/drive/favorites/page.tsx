@@ -18,7 +18,7 @@ export default function DriveFavoritesPage() {
   return (
     <div className="flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-[1120px] pt-4 md:px-4 md:pt-6">
-        <PageHeader title="Favourites" description="Documents and files you starred. Only you see your stars." />
+        <PageHeader title="Favourites" note="Documents and files you starred. Only you see your stars." />
         <div className="flex flex-col gap-3 px-4 pb-8">
           {favorites.failed ? (
             <HomeLoadError text="Couldn’t load your favourites." onRetry={favorites.retry} />

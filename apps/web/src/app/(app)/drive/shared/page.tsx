@@ -25,7 +25,7 @@ export default function DriveSharedPage() {
   return (
     <div className="flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-[1120px] pt-4 md:px-4 md:pt-6">
-        <PageHeader title="Shared with me" description="Documents people shared with you, or with a chat you’re in, from drives you aren’t in." />
+        <PageHeader title="Shared with me" note="Documents people shared with you, or with a chat you’re in, from drives you aren’t in." />
         <div className="flex flex-col gap-3 px-4 pb-8">
           {shared.data === undefined && shared.error !== undefined ? (
             <HomeLoadError text="Couldn’t load what’s shared with you." onRetry={() => { void shared.mutate(); }} />

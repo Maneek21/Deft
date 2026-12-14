@@ -45,16 +45,16 @@ export function DriveTrashList({ items, error, busy, onRetry, onRestore }: {
     body = <p className="py-16 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Trash is empty.</p>;
   } else {
     body = (
-      <ul className="flex flex-col">
+      <ul className="deft-soft-card flex flex-col px-3 py-1">
         {items.map((item) => {
           const title = item.title || 'Untitled';
           return (
-            <li key={item.id} className="flex min-h-[44px] min-w-0 items-center gap-3 rounded-lg px-1 hover:bg-[var(--bg-hover)]">
-              <span aria-hidden="true" className="flex w-5 shrink-0 items-center justify-center text-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
+            <li key={item.id} className="flex min-h-[44px] min-w-0 items-center gap-3 border-b border-[var(--ghost-border)] px-1 last:border-b-0 hover:bg-[var(--bg-hover)]">
+              <span aria-hidden="true" className="flex w-5 shrink-0 items-center justify-center text-[14px]" style={{ color: 'var(--on-surface-variant)' }}>
                 {item.icon ?? <FileText size={15} strokeWidth={1.5} />}
               </span>
               <div className="min-w-0 flex-1 py-1">
-                <div title={title} className="truncate text-[13.5px]" style={{ color: 'var(--on-surface)' }}>{title}</div>
+                <div title={title} className="truncate text-[14px]" style={{ color: 'var(--on-surface)' }}>{title}</div>
                 <div className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(item.deleted_at)}>
                   Deleted {formatRelative(item.deleted_at)}
                 </div>
@@ -77,7 +77,7 @@ export function DriveTrashList({ items, error, busy, onRetry, onRestore }: {
   return (
     <section aria-label="Trash" className="flex flex-col gap-2">
       {body}
-      <p className="border-t pt-3 text-[12px]" style={{ borderColor: 'var(--outline-variant)', color: 'var(--outline)' }}>
+      <p className="px-1 pt-1 text-[12px]" style={{ color: 'var(--outline)' }}>
         You can restore deleted documents from Trash for 30 days.
       </p>
     </section>

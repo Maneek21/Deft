@@ -32,15 +32,15 @@ export function DriveFileTrashList({ items, error, busy, canDeleteForever, onRet
   if (!items || items.length === 0) return null;
   return (
     <section aria-labelledby="drive-file-trash-heading" className="flex flex-col gap-1">
-      <h2 id="drive-file-trash-heading" className="px-1 pt-2 text-[12.5px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>Files</h2>
-      <ul className="flex flex-col">
+      <h2 id="drive-file-trash-heading" className="deft-label px-1 pt-2">Files</h2>
+      <ul className="deft-soft-card flex flex-col px-3 py-1">
         {items.map((item) => (
-          <li key={item.id} data-file-trash-row="" className="flex min-h-[44px] min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-1 hover:bg-[var(--bg-hover)]">
+          <li key={item.id} data-file-trash-row="" className="flex min-h-[44px] min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--ghost-border)] px-1 last:border-b-0 hover:bg-[var(--bg-hover)]">
             <span aria-hidden="true" className="flex w-5 shrink-0 items-center justify-center" style={{ color: 'var(--on-surface-variant)' }}>
               <DriveFileIcon name={item.name} mimeType={item.mime_type} />
             </span>
             <div className="min-w-0 flex-1 py-1">
-              <div title={item.name} className="truncate text-[13.5px]" style={{ color: 'var(--on-surface)' }}>{item.name}</div>
+              <div title={item.name} className="truncate text-[14px]" style={{ color: 'var(--on-surface)' }}>{item.name}</div>
               <div className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }} title={item.deleted_at ? formatDateTime(item.deleted_at) : undefined}>
                 {[formatBytes(item.size_bytes), item.deleted_at ? `Deleted ${formatRelative(item.deleted_at)}` : null].filter(Boolean).join(' · ')}
               </div>
