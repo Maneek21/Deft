@@ -49,6 +49,8 @@ export type ApprovalReviewFacts = {
   /** Null when the action posts, sends and creates nothing, or when its content is hidden from this reader. */
   target: ApprovalTarget | null;
   proposer: ApprovalProposer;
+  /** Who asked for it, for the line "Only Nadia can read this draft." Null when this reader may not see that person. */
+  requested_by_name: string | null;
 };
 
 type Params = Record<string, unknown>;
@@ -332,6 +334,7 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
     row.action === 'comment_on_document' ? text(record(row.params).document_id) : null;
   const openDocuments = await documentsFor(viewer, unique(rows.map(commentedOn)));
   const targets = await approvalTargets(viewer, rows.filter((row) => row.content_visible !== false), openDocuments);
+  const askers = await peopleFor(viewer, rows.map((row) => row.user_id));
   return new Map(rows.map((row) => [row.id, {
     review_level: approvalReviewLevel(row, annotations(row)),
     connected_tool: isConnectedToolAction(row),
@@ -339,6 +342,7 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
       || (row.action === 'comment_on_document' && !openDocuments.has(commentedOn(row) ?? '')),
     target: targets.get(row.id) ?? null,
     proposer: approvalProposer(row),
+    requested_by_name: askers.get(row.user_id) ?? null,
   }]));
 }
 
