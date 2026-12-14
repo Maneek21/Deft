@@ -37,16 +37,16 @@ export function EmployeeTrustActions({
           type="button"
           onClick={onUpgrade}
           disabled={busy}
-          className="w-full text-[12px] px-3 py-2 rounded font-medium disabled:opacity-60"
-          style={{ background: 'var(--accent-fill)', color: 'white' }}
+          className="deft-btn deft-btn-secondary deft-btn-sm w-full"
+          style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}
           data-testid="upgrade-autonomous-btn"
         >
           Upgrade to autonomous
         </button>
       ) : (
         <div
-          className="text-[11px] px-3 py-2 rounded text-center"
-          style={{ background: 'var(--surface-container)', color: 'var(--muted)', border: '1px solid var(--border)' }}
+          className="text-[12px] px-3 py-2 rounded-lg text-center bg-[var(--surface-container-high)]"
+          style={{ color: 'var(--on-surface-variant)' }}
         >
           Trust: {label}
         </div>
@@ -63,8 +63,7 @@ export function EmployeeTrustActions({
               type="button"
               onClick={() => onLower(level)}
               disabled={busy}
-              className="px-2 py-1 rounded font-medium disabled:opacity-60"
-              style={{ border: '1px solid var(--border)', color: 'var(--foreground)', background: 'transparent' }}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
               data-testid={`lower-trust-${level}`}
             >
               {trustLevelLabel(level)}
