@@ -49,14 +49,22 @@ export const openedBy = new WeakMap<Element, () => HTMLElement | null>();
 /** The button of a menu that closes in this same step, its focused item already gone: one click closed it and opened a dialog. */
 let closingAnchor: HTMLElement | null = null;
 
+/** What had the focus in the render that opened a dialog: a field in it with `autoFocus` takes the focus before any effect. */
+const useFocusAtOpening = (open: boolean) => useMemo(() => (open && typeof document !== 'undefined' ? document.activeElement : null), [open]);
+
 /**
  * What opens a dialog now, nearest first: the focused control, then what opened the menu or sheet that control is in, for
  * when that has closed by the time the dialog does.
  */
-function currentOpeners(): HTMLElement[] {
+function currentOpeners(panel: HTMLElement | null, atOpening: Element | null): HTMLElement[] {
+  const now = document.activeElement;
+  const active = panel?.contains(now) ? atOpening : now;
+  return openerChain(active && active !== document.body ? active : closingAnchor);
+}
+/** A control, then what opened the overlay it is in, and so on outwards. */
+function openerChain(from: Element | null): HTMLElement[] {
   const chain: HTMLElement[] = [];
-  const active = document.activeElement;
-  let next: Element | null = active && active !== document.body ? active : closingAnchor;
+  let next = from;
   while (next instanceof HTMLElement && next !== document.body && !chain.includes(next)) {
     chain.push(next);
     const overlay: Element | null = next.closest('[data-overlay]');
@@ -68,18 +76,21 @@ const stillThere = (openers: HTMLElement[]) => openers.find((el) => el.isConnect
 
 /**
  * After a dialog or a sheet closed: the focus goes back to what opened it. Is that gone (a deleted row), then to the
- * page's title, or into the dialog that is still open below. A focus that has already moved elsewhere stays there.
+ * page's title. While a dialog is still open below, the focus never goes behind it: to what opened this one if that is in
+ * the dialog or in a popover of it, else to its first control. A focus that has already moved elsewhere stays there.
  */
 function restoreFocus(openers: HTMLElement[], panel: HTMLElement | null) {
   const active = document.activeElement;
   if (active && active !== document.body && !panel?.contains(active)) return;
   if (openers.length === 0) return;
-  const opener = stillThere(openers);
+  // Not one that opens in this same step, which takes the focus itself, nor one this screen size hides.
+  const below = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')]
+    .filter((el) => el !== panel && el.getClientRects().length > 0 && (!el.hasAttribute('data-overlay') || openedBy.has(el))).at(-1);
+  const opener = openers.find((el) => el.isConnected && (!below || openerChain(el).some((link) => below.contains(link))));
   if (opener) {
     opener.focus();
     return;
   }
-  const below = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].filter((el) => el !== panel).at(-1);
   if (below) {
     getFocusable(below)[0]?.focus();
     return;
@@ -335,6 +346,7 @@ export function AppDialog({
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const mounted = useMounted();
+  const atOpening = useFocusAtOpening(open);
   const panelRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [titleCut, setTitleCut] = useState(false);
@@ -344,7 +356,10 @@ export function AppDialog({
   // A title of more than four lines is cut, and the body starts with all of it.
   useEffect(() => {
     const heading = titleRef.current;
-    if (!mounted || !open || !heading) return;
+    if (!mounted || !open || !heading) {
+      setTitleCut(false);
+      return;
+    }
     const measure = () => setTitleCut(heading.scrollHeight > heading.clientHeight + 1);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -358,8 +373,8 @@ export function AppDialog({
 
   useEffect(() => {
     if (!mounted || !open) return;
-    const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners();
     const panel = panelRef.current;
+    const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners(panel, atOpening);
     if (panel) openedBy.set(panel, () => stillThere(openers));
     const focusFrame = requestAnimationFrame(() => {
       if (initialFocusRef?.current) {
@@ -372,7 +387,7 @@ export function AppDialog({
       cancelAnimationFrame(focusFrame);
       restoreFocus(openers, panel);
     };
-  }, [initialFocusRef, mounted, open, returnFocusRef]);
+  }, [atOpening, initialFocusRef, mounted, open, returnFocusRef]);
 
   if (!mounted || !open) return null;
 
@@ -465,6 +480,7 @@ export function AppBottomSheet({
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const mounted = useMounted();
+  const atOpening = useFocusAtOpening(open);
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
@@ -473,15 +489,15 @@ export function AppBottomSheet({
 
   useEffect(() => {
     if (!mounted || !open) return;
-    const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners();
     const panel = panelRef.current;
+    const openers = returnFocusRef?.current ? [returnFocusRef.current] : currentOpeners(panel, atOpening);
     if (panel) openedBy.set(panel, () => stillThere(openers));
     const focusFrame = requestAnimationFrame(() => getFocusable(panelRef.current)[0]?.focus());
     return () => {
       cancelAnimationFrame(focusFrame);
       restoreFocus(openers, panel);
     };
-  }, [mounted, open, returnFocusRef]);
+  }, [atOpening, mounted, open, returnFocusRef]);
 
   if (!mounted || !open) return null;
 
@@ -744,7 +760,7 @@ export function AppMenu({
           <span className="min-w-0 flex-1">
             <span id={item.description ? labelId : undefined} className="block">{item.label}</span>
             {item.description && <span aria-hidden="true" data-description={item.description}
-              className="block text-[12px] font-normal after:content-[attr(data-description)]" style={{ color: 'var(--on-surface-variant)' }}/>}
+              className="block text-[12px] font-normal after:content-[attr(data-description)]" style={{ color: item.disabled && !item.busy ? 'var(--outline)' : 'var(--on-surface-variant)' }}/>}
           </span>
         </button>
         </Fragment>
