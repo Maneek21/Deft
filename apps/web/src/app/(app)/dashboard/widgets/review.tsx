@@ -1,9 +1,10 @@
 'use client';
 import Link from 'next/link';
-import { Inbox, Circle } from 'lucide-react';
+import { Inbox } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
-import { PRI_COLOR } from '../lib/shared';
+import { PriorityTag } from '../lib/shared';
+import { StatusMark } from '@/components/status-mark';
 
 function ReviewWidget(_props: WidgetProps) {
   const { core, coreError } = useDashboardData();
@@ -42,11 +43,12 @@ function ReviewWidget(_props: WidgetProps) {
         }}
           onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
           onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
-          <Circle size={12} strokeWidth={2} style={{ color: PRI_COLOR[t.priority], flexShrink: 0 }} />
+          <StatusMark status={t.status} />
           <span style={{
             flex: 1, fontSize: 13, color: 'var(--text-primary)',
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}>{t.title}</span>
+          <PriorityTag priority={t.priority} />
           <span style={{
             fontSize: 10, fontFamily: 'var(--font-mono)',
             color: 'var(--text-tertiary)', flexShrink: 0,
