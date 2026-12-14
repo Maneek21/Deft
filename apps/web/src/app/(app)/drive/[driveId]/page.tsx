@@ -11,7 +11,7 @@
 // folder row, or from a folder's "Upload files here"; files list beside the
 // documents, and their trash sits under the documents' in Trash.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { FolderPlus, HardDrive, Lock, Search, X } from 'lucide-react';
@@ -24,7 +24,7 @@ import { ROLE_LABEL } from '@/lib/document-copy';
 import { namesWithDefty } from '@/lib/collab-people';
 import { allowedDriveTab, buildDriveTree, driveAccessLine, driveLabel, searchDriveTree, type DriveSort, type DriveTab } from '@/lib/drive-tree';
 import { EmptyState } from '@/components/empty-state';
-import { TabStrip } from '@/components/tab-strip';
+import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { Callout } from '@/components/controls/callout';
 import { useDrives, useDriveTree } from '@/components/drive/drive-sidebar';
@@ -76,50 +76,6 @@ function LoadError({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-function Tabs({ tabs, current, onSelect }: { tabs: Array<{ id: DriveTab; count?: number }>; current: DriveTab; onSelect: (tab: DriveTab) => void }) {
-  // Arrow keys move between tabs; Enter or a click opens one.
-  const onKey = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
-    event.preventDefault();
-    const all = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? []);
-    const at = all.indexOf(event.currentTarget);
-    all[(at + (event.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length]?.focus();
-  };
-  return (
-    <TabStrip aria-label="Drive sections" fade={false} className="border-b" style={{ borderColor: 'var(--outline-variant)' }}>
-      {tabs.map(({ id, count }) => {
-        const selected = id === current;
-        return (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            id={`drive-tab-${id}`}
-            aria-selected={selected}
-            // Only the selected tab's panel exists, so only it names one (final review M4).
-            aria-controls={selected ? `drive-panel-${id}` : undefined}
-            tabIndex={selected ? 0 : -1}
-            onKeyDown={onKey}
-            onClick={() => { if (!selected) onSelect(id); }}
-            className="deft-control deft-control-md inline-flex shrink-0 items-center gap-1.5 px-3 text-[13px] font-medium"
-            style={{
-              color: selected ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-              boxShadow: selected ? 'inset 0 -2px 0 var(--primary)' : undefined,
-            }}
-          >
-            {TAB_LABEL[id]}
-            {count !== undefined && (
-              <span className="rounded-full px-1.5 py-0.5 text-[11px] leading-none" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
-                {count}
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </TabStrip>
-  );
-}
-
 export default function DriveDetailPage() {
   const { driveId } = useParams<{ driveId: string }>();
   const router = useRouter();
@@ -153,10 +109,13 @@ export default function DriveDetailPage() {
   const membersAllowed = canManage || adminPath;
   const [loadedMembers, setLoadedMembers] = useState<{ driveId: string; count: number } | null>(null);
   const onMembersCount = useCallback((count: number) => setLoadedMembers({ driveId, count }), [driveId]);
-  const people = useSWR<Array<{ id: string; name: string | null }>>(tree.data ? membersKey(sessionCacheScope) : null, fetchScopedJson, { revalidateOnFocus: false });
+  const people = useSWR<Array<{ id: string; name: string | null; kind?: string }>>(tree.data ? membersKey(sessionCacheScope) : null, fetchScopedJson, { revalidateOnFocus: false });
   const deftyUserId = org?.defty_user_id ?? null;
   const names = useMemo(() => namesWithDefty(new Map((Array.isArray(people.data) ? people.data : [])
     .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), deftyUserId), [people.data, deftyUserId]);
+
+  const kinds = useMemo(() => new Map((Array.isArray(people.data) ? people.data : [])
+    .flatMap((m) => (m.kind ? [[m.id, m.kind] as const] : []))), [people.data]);
 
   const [folderName, setFolderName] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -345,14 +304,13 @@ export default function DriveDetailPage() {
             {icon ?? <HardDrive size={20} strokeWidth={1.5} />}
           </div>
           {/* Polish3 P17: on a phone a long name gets two lines before it is cut short; one line from md, as before. */}
-          <h1 title={title} className="line-clamp-2 min-w-0 text-[1.5rem] font-semibold leading-tight [overflow-wrap:anywhere] md:col-start-2 md:row-start-1 md:block md:truncate" style={{ color: 'var(--on-surface)' }}>{title}</h1>
+          <h1 title={title} className="deft-page-title line-clamp-2 min-w-0 [overflow-wrap:anywhere] md:col-start-2 md:row-start-1 md:block md:truncate" style={{ color: 'var(--on-surface)' }}>{title}</h1>
           {(accessLine || (role && !adminPath)) && (
             <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 md:col-span-1 md:col-start-2 md:row-start-2 md:mt-1">
               {accessLine && <span data-access-line="" className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{accessLine}</span>}
               {/* A static badge, not the interactive .deft-pill (final review M5): no hover, no 44 px touch target. */}
               {role && !adminPath && (
-                <span data-role-badge="" className="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
-                  style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+                <span data-role-badge="" className="deft-chip shrink-0">
                   You: {ROLE_LABEL[role]}
                 </span>
               )}
@@ -378,8 +336,11 @@ export default function DriveDetailPage() {
           )}
         </header>
         {adminPath && <NoAccess admin />}
-        <Tabs tabs={tabs} current={tab} onSelect={selectTab} />
-        <div role="tabpanel" id={`drive-panel-${tab}`} aria-labelledby={`drive-tab-${tab}`} className="flex flex-col gap-4 pt-3">
+        <SegmentedTabs
+          label="Drive sections" panelId={`drive-panel-${tab}`} value={tab} onChange={selectTab}
+          items={tabs.map(({ id, count }) => ({ id, count, label: TAB_LABEL[id] }))}
+        />
+        <div role="tabpanel" id={`drive-panel-${tab}`} aria-labelledby={segmentedTabId(`drive-panel-${tab}`, tab)} className="flex flex-col gap-4 pt-3">
           {message && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
           {tab === 'documents' && (
             <DriveDropZone
@@ -404,8 +365,7 @@ export default function DriveDetailPage() {
                     aria-label="Folder name"
                     maxLength={200}
                     autoFocus
-                    className="deft-control deft-control-md min-w-0 flex-1 rounded-[10px] border px-3 text-[13px]"
-                    style={{ background: 'var(--surface-container-low)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+                    className="deft-input flex-1"
                   />
                   <button type="submit" disabled={busy || !folderName.trim()} className="deft-btn deft-btn-secondary">Create</button>
                 </form>
@@ -431,8 +391,7 @@ export default function DriveDetailPage() {
                         onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
                         aria-label="Search this drive"
                         placeholder="Search this drive"
-                        className="deft-control deft-control-md w-full rounded-[10px] border pl-9 pr-11 text-[13px]"
-                        style={{ background: 'var(--surface-container-low)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+                        className="deft-input pl-9 pr-11"
                       />
                       {query && (
                         <button type="button" aria-label="Clear search" onClick={() => setQuery('')} className="deft-icon-button absolute right-0 top-1/2 -translate-y-1/2">
@@ -451,7 +410,7 @@ export default function DriveDetailPage() {
                     </div>
                   ) : (
                     <DriveTable
-                      title={title} nodes={nodes} names={names} canEdit={canEdit} sort={sort} onSort={setSort} query={query}
+                      title={title} nodes={nodes} names={names} kinds={kinds} canEdit={canEdit} sort={sort} onSort={setSort} query={query}
                       onMove={canEdit ? setMoving : undefined} onDelete={canEdit ? setDeleting : undefined}
                       onFileDownload={downloadFile}
                       onFileMove={canEdit ? (id) => setMovingFile(fileById(id)) : undefined}

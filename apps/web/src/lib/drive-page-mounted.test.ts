@@ -738,7 +738,8 @@ test('Drive page (g): at 1280×800 the header and the table share one right edge
   try {
     const { tab } = await open(browser, still('full'), { width: 1280, height: 800 });
     const header = await tab.locator('header').first().boundingBox();
-    const table = await tab.locator('[role="treegrid"]').boundingBox();
+    // 170: the table sits in a floating card, so the card's edge is the one that lines up with the header.
+    const table = await tab.locator('[data-drive-list]').boundingBox();
     assert.ok(header && table);
     assert.ok(Math.abs((header.x + header.width) - (table.x + table.width)) <= 1, `header ends at ${header.x + header.width}, table at ${table.x + table.width}`);
     assert.ok(header.width <= 1120, 'within the one content width');
