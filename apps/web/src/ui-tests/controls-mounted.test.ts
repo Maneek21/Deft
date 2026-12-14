@@ -481,8 +481,7 @@ test('360 px: manual tabs: the arrows move the focus alone, in view, and Enter, 
   await list.getByRole('tab').first().focus();
   await page.keyboard.press('End');
   assert.deepEqual(await state(), { open: 0, focus: 2, stop: '-1,-1,0' });
-  const seen = await list.evaluate((track: Element) => { const [a, b] = [document.activeElement!.getBoundingClientRect(), track.getBoundingClientRect()]; return a.left >= b.left - 0.5 && a.right <= b.right + 0.5; });
-  assert.equal(seen, true, 'the focused tab is in view');
+  await inView(page, 'Places', ':focus');
   await page.keyboard.press('Enter');
   assert.deepEqual(await state(), { open: 2, focus: 2, stop: '-1,-1,0' });
   await page.keyboard.press('ArrowLeft');
