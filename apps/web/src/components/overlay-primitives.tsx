@@ -347,6 +347,7 @@ export function AppDialog({
     if (!mounted || !open || !heading) return;
     const measure = () => setTitleCut(heading.scrollHeight > heading.clientHeight + 1);
     measure();
+    if (typeof ResizeObserver === 'undefined') return;
     const resized = new ResizeObserver(measure);
     resized.observe(heading);
     return () => resized.disconnect();

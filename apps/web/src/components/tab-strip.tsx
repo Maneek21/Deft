@@ -22,7 +22,7 @@ export function TabStrip({ children, fade = true, className = '', onScroll, ...r
   // Its children change with the caller's render, so it measures after each one, and when its own width changes.
   useEffect(measure);
   useEffect(() => {
-    if (!strip.current) return;
+    if (!strip.current || typeof ResizeObserver === 'undefined') return;
     const resized = new ResizeObserver(measure);
     resized.observe(strip.current);
     return () => resized.disconnect();
