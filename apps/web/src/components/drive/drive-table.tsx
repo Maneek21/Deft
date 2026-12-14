@@ -26,7 +26,7 @@ import { DriveFileIcon } from './drive-file-icon';
 import { formatDateTime, formatRelative } from '@/lib/time';
 
 /** The table's columns: Name, Last edited, Edited by and the row menu (one width set for the header and the rows). */
-const COLUMNS = 'grid-cols-[minmax(0,1fr)_44px] md:grid-cols-[minmax(0,1fr)_150px_190px_40px]';
+const COLUMNS = 'grid-cols-[minmax(0,1fr)_44px] lg:grid-cols-[minmax(0,1fr)_150px_190px_40px]';
 /** One indent step; deeper rows stay at level 6. */
 const INDENT = 22;
 const MAX_INDENT_DEPTH = 6;
@@ -165,7 +165,7 @@ export function DriveTable({
     <div className="flex min-w-0 flex-col">
       <div data-drive-list="" className="deft-soft-card min-w-0 px-2 py-1">
       <div ref={grid} role="treegrid" aria-label={title} className="flex min-w-0 flex-col">
-        <div role="row" className={`hidden ${COLUMNS} items-center gap-x-2 border-b px-1 md:grid`} style={{ borderColor: 'var(--ghost-border)', color: 'var(--on-surface-variant)' }}>
+        <div role="row" className={`hidden ${COLUMNS} items-center gap-x-2 border-b px-1 lg:grid`} style={{ borderColor: 'var(--ghost-border)', color: 'var(--on-surface-variant)' }}>
           <div role="columnheader" aria-sort={nameSort} className="min-w-0">
             <button type="button" className={headerButton} onClick={() => onSort(nextNameSort(sort))}>
               Name
@@ -241,7 +241,7 @@ export function DriveTable({
                 ) : !searching && depth > 0 ? (
                   // Polish2 P4, fix round 1 (review M2): only a nested row keeps the chevron's width, as part of its tree indent,
                   // so it lines up under its parent's children. A root leaf has no empty slot, beside a folder or not.
-                  <span aria-hidden="true" className="w-8 shrink-0 max-md:w-11" />
+                  <span aria-hidden="true" className="w-8 shrink-0 max-lg:w-11" />
                 ) : null}
                 <span aria-hidden="true" data-row-icon="" className="flex w-5 shrink-0 items-center justify-center text-[14px]" style={{ color: 'var(--on-surface-variant)' }}>
                   {node.type === 'folder' ? <Folder size={15} strokeWidth={1.5} />
@@ -270,16 +270,16 @@ export function DriveTable({
                   {row.path && row.path.length > 0 && (
                     <div className="truncate text-[12px]" style={{ color: 'var(--outline)' }}>{row.path.join(' / ')}</div>
                   )}
-                  {lineTwo && <div data-l2="" className="truncate text-[12px] md:hidden" style={{ color: 'var(--on-surface-variant)' }}>{lineTwo}</div>}
+                  {lineTwo && <div data-l2="" className="truncate text-[12px] lg:hidden" style={{ color: 'var(--on-surface-variant)' }}>{lineTwo}</div>}
                 </div>
               </div>
               {/* Polish3 P17: a folder fills both columns like a document (its newest edit and editor, from the tree),
                   with "—" where there is nothing, so folders and documents read as one table. A document's unnamed
                   editor still leaves the cell empty (rule C4). */}
-              <div role="gridcell" data-col="last-edited" className="hidden truncate text-[13px] md:block" style={{ color: 'var(--on-surface-variant)' }} title={node.lastEditedAt ? formatDateTime(node.lastEditedAt) : undefined}>
+              <div role="gridcell" data-col="last-edited" className="hidden truncate text-[13px] lg:block" style={{ color: 'var(--on-surface-variant)' }} title={node.lastEditedAt ? formatDateTime(node.lastEditedAt) : undefined}>
                 {relative ?? (node.type === 'folder' ? '—' : null)}
               </div>
-              <div role="gridcell" data-col="edited-by" className="hidden min-w-0 items-center gap-2 md:flex">{editor ? (
+              <div role="gridcell" data-col="edited-by" className="hidden min-w-0 items-center gap-2 lg:flex">{editor ? (
                 <>
                   <PersonAvatar name={editor} size={24} kind={kinds?.get(node.lastEditedBy!)} isDefty={node.lastEditedBy === deftyUserId} />
                   <span className="truncate text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{editor}</span>
@@ -326,8 +326,8 @@ export function DriveTableSkeleton(): JSX.Element {
       {Array.from({ length: 6 }, (_, i) => (
         <div key={i} className={`grid h-10 ${COLUMNS} items-center gap-x-2 px-1 max-[721px]:h-[44px] pointer-coarse:h-[44px]`}>
           <div className="skeleton h-3.5 w-3/5" />
-          <div className="skeleton hidden h-3 w-20 md:block" />
-          <div className="skeleton hidden h-3 w-28 md:block" />
+          <div className="skeleton hidden h-3 w-20 lg:block" />
+          <div className="skeleton hidden h-3 w-28 lg:block" />
           <div />
         </div>
       ))}

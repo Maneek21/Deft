@@ -619,9 +619,22 @@ test("on a phone the drive's actions are one flowing row of equal buttons", () =
   const row = /\{canEdit && \(\s*<div className="([^"]*)"/.exec(read('app/(app)/drive/[driveId]/page.tsx'))![1]!.split(' ');
   for (const name of [
     // The create menu's two wrappers step aside, so its buttons flow with New folder and Upload.
-    'max-md:[&>div]:contents', 'max-md:[&>div>div]:contents', 'max-md:[&>div>p]:basis-full',
+    'max-xl:[&>div]:contents', 'max-xl:[&>div>div]:contents', 'max-xl:[&>div>p]:basis-full',
     "max-md:[&_[aria-label='New_spreadsheet']>span]:hidden",
   ]) assert.ok(row.includes(name), `${name} in ${row.join(' ')}`);
+});
+
+test('on a tablet, beside the menu, a drive keeps its name on its own row and its list in two lines', () => {
+  const page = read('app/(app)/drive/[driveId]/page.tsx');
+  const header = /<header className="([^"]*)"/.exec(page)![1]!.split(' ');
+  // Five buttons beside the name need a desktop's width.
+  assert.ok(header.includes('xl:grid-cols-[auto_minmax(0,1fr)_auto]'), header.join(' '));
+  assert.ok(!header.some((name) => /^(md|lg):grid-cols/.test(name)), header.join(' '));
+  // The list's two fixed columns and the menu that stands in for their headings change at one width.
+  const table = read('components/drive/drive-table.tsx');
+  assert.match(table, /lg:grid-cols-\[minmax\(0,1fr\)_150px_190px_40px\]/);
+  for (const file of [table, read('components/drive/drive-home-list.tsx')]) assert.doesNotMatch(file, /(?<![\w-])(?:max-)?md:/);
+  assert.match(page, /<div className="lg:hidden">\s*<MenuSelect ariaLabel="Sort"/);
 });
 
 /* ── Two people in one sheet ───────────────────────────────────── */

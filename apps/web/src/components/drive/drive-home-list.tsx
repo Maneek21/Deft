@@ -51,8 +51,8 @@ export function HomeItemTable({ label, items, drives, favorites }: {
         <thead>
           <tr className="border-b" style={{ borderColor: 'var(--ghost-border)', color: 'var(--on-surface-variant)' }}>
             <th scope="col" className={head}>Name</th>
-            <th scope="col" className={`${head} hidden w-[200px] md:table-cell`}>Location</th>
-            <th scope="col" className={`${head} hidden w-[110px] md:table-cell`}>Edited</th>
+            <th scope="col" className={`${head} hidden w-[200px] lg:table-cell`}>Location</th>
+            <th scope="col" className={`${head} hidden w-[110px] lg:table-cell`}>Edited</th>
             <th scope="col" className={`${head} w-[52px]`}><span className="sr-only">Favourite</span></th>
           </tr>
         </thead>
@@ -74,12 +74,12 @@ export function HomeItemTable({ label, items, drives, favorites }: {
                         </Link>
                         <span className="shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>{item.typeLabel}</span>
                       </div>
-                      <div data-l2="" className="truncate text-[12px] md:hidden" style={{ color: 'var(--on-surface-variant)' }}>{`${location} · ${edited}`}</div>
+                      <div data-l2="" className="truncate text-[12px] lg:hidden" style={{ color: 'var(--on-surface-variant)' }}>{`${location} · ${edited}`}</div>
                     </div>
                   </div>
                 </td>
-                <td className="hidden truncate px-1 text-[13px] md:table-cell" style={{ color: 'var(--on-surface-variant)' }} title={location}>{location}</td>
-                <td className="hidden truncate px-1 text-[13px] md:table-cell" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(item.editedAt)}>{edited}</td>
+                <td className="hidden truncate px-1 text-[13px] lg:table-cell" style={{ color: 'var(--on-surface-variant)' }} title={location}>{location}</td>
+                <td className="hidden truncate px-1 text-[13px] lg:table-cell" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(item.editedAt)}>{edited}</td>
                 <td className="px-1 text-right">
                   <StarButton on={favorites.isStarred(item.kind, item.id)} busy={favorites.isBusy(item.kind, item.id)} name={item.title} onToggle={() => { void toggle(item); }} />
                 </td>
