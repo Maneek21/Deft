@@ -5,8 +5,9 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Check, Loader2, ShieldCheck, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { Logo } from '@/components/brand/logo';
+import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
+import { accessPreset, readOnlyScopes } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -164,167 +165,171 @@ function OAuthAuthorizeContent() {
   const hasResourceScope = selectedScopes.some((scope) => scope !== 'offline_access');
   const hasWriteAccess = canWriteTasks || canWriteMessages || canWriteWiki || canWriteCalendar || canWriteModules || canWriteWorkspace;
   const accessLabel = hasWriteAccess ? 'Workspace helper access' : 'Knowledge access';
+  const preset = accessPreset(selectedScopes, availableScopes);
 
   return (
-    <main className="min-h-screen flex items-center justify-center px-4 py-10" style={{ background: 'var(--surface-lowest)' }}>
-      <div className="w-full max-w-[560px] rounded-xl p-6 md:p-8" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-        <div className="flex items-center justify-between gap-4">
-          <Logo variant="wordmark" className="h-9 w-auto" priority />
-          <div className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px]" style={{ background: 'var(--accent-muted)', color: 'var(--accent)' }}>
-            <ShieldCheck size={14} /> {accessLabel}
-          </div>
-        </div>
+    <AuthScreen width="xl">
+      <AuthCard>
+        <span className="deft-chip self-start">
+          <ShieldCheck size={14} /> {accessLabel}
+        </span>
 
-        <div className="mt-8">
-          <h1 className="text-[24px] md:text-[28px] font-semibold leading-tight" style={{ color: 'var(--text-primary)' }}>
+        <div>
+          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
             Connect Deft to {preview?.client.client_name ?? 'this AI app'}?
           </h1>
-          <p className="mt-2 text-[14px]" style={{ color: 'var(--text-secondary)' }}>
+          <p className="mt-2 text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
             {hasWriteAccess
               ? `This connector acts as ${user?.email ?? 'your Deft user'} and can read your accessible workspace context plus perform the approved write actions shown below.`
               : `This read-only connector acts as ${user?.email ?? 'your Deft user'} and can only see Deft data your account can access.`}
           </p>
         </div>
 
-        {error && (
-          <div className="mt-5 rounded-lg p-3 text-[13px]" style={{ color: 'var(--danger)', border: '1px solid var(--danger)', background: 'color-mix(in srgb, var(--danger) 8%, transparent)' }}>
-            {error}
-          </div>
-        )}
+        {error && <AuthAlert>{error}</AuthAlert>}
 
         {!preview && !error && (
-          <div className="mt-8 flex items-center gap-2 text-[13px]" style={{ color: 'var(--text-secondary)' }}>
+          <div className="flex items-center gap-2 text-[13px] text-[var(--on-surface-variant)]">
             <Loader2 size={16} className="animate-spin" /> Checking connector request...
           </div>
         )}
 
         {preview && (
           <>
-            <section className="mt-6 rounded-lg p-4" style={{ background: 'var(--surface-container)', border: '1px solid var(--border-default)' }}>
+            <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-[13px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>Choose access</h2>
-                  <p className="mt-1 text-[12px]" style={{ color: 'var(--text-secondary)' }}>Turn off anything this connection does not need. You can revoke it later from Settings → Personal AI connections.</p>
+                  <h2 className="deft-section-title text-[var(--on-surface)]">Choose access</h2>
+                  <p className="mt-1 text-[12px] leading-4 text-[var(--on-surface-variant)]">Turn off anything this connection does not need. You can revoke it later from Settings → Personal AI connections.</p>
                 </div>
-                <div className="flex gap-2">
-                  <button type="button" onClick={() => setSelectedScopes([...availableReadScopes, ...availableSessionScopes])} className="rounded-full px-3 py-1.5 text-[11px] font-medium" style={{ color: 'var(--text-secondary)', border: '1px solid var(--border-default)' }}>Read only</button>
-                  <button type="button" onClick={() => setSelectedScopes(availableScopes)} className="rounded-full px-3 py-1.5 text-[11px] font-medium" style={{ color: 'white', background: 'var(--accent-fill)' }}>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => setSelectedScopes(readOnlyScopes(availableScopes))} className="deft-pill" data-active={preset.readOnly} aria-pressed={preset.readOnly}>Read only</button>
+                  <button type="button" onClick={() => setSelectedScopes(availableScopes)} className="deft-pill" data-active={preset.all} aria-pressed={preset.all}>
                     {preview.scope_selection_mode === 'deft-choice' ? 'Full workspace' : 'Requested access'}
                   </button>
                 </div>
               </div>
               {preview.scope_selection_mode === 'deft-choice' && (
-                <div className="mt-4 rounded-md p-3 text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)', background: 'color-mix(in srgb, var(--accent) 7%, var(--surface-container-low))', border: '1px solid var(--border-default)' }}>
-                  <strong style={{ color: 'var(--text-primary)' }}>{preview.client.client_name} did not specify OAuth permissions.</strong>{' '}
+                <div className="mt-4 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] leading-relaxed text-[var(--on-surface-variant)]">
+                  <strong className="text-[var(--on-surface)]">{preview.client.client_name} did not specify OAuth permissions.</strong>{' '}
                   Deft started this connection in read-only mode. You can explicitly add write access below, but the AI app may still limit write actions based on its plan, workspace controls, or connection mode.
                 </div>
               )}
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>Read</div>
+                  <div className="deft-label">Read</div>
                   <div className="mt-2 space-y-2">
                     {availableReadScopes.map((scope) => (
-                      <label key={scope} className="flex cursor-pointer items-start gap-2 rounded-md p-2.5" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                        <input type="checkbox" checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} className="mt-0.5" />
-                        <span className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}><strong style={{ color: 'var(--text-primary)' }}>{scope}</strong><br />{SCOPE_LABELS[scope] ?? scope}</span>
-                      </label>
+                      <ScopeBox key={scope} title={scope} body={SCOPE_LABELS[scope] ?? scope} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                     ))}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>Write</div>
+                  <div className="deft-label">Write</div>
                   {availableWriteScopes.length > 0 ? (
                     <div className="mt-2 space-y-2">
                       {availableWriteScopes.map((scope) => (
-                        <label key={scope} className="flex cursor-pointer items-start gap-2 rounded-md p-2.5" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                          <input type="checkbox" checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} className="mt-0.5" />
-                          <span className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}><strong style={{ color: 'var(--text-primary)' }}>{scope}</strong><br />{SCOPE_LABELS[scope] ?? scope}</span>
-                        </label>
+                        <ScopeBox key={scope} title={scope} body={SCOPE_LABELS[scope] ?? scope} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                       ))}
                     </div>
                   ) : (
-                    <p className="mt-2 rounded-md p-3 text-[11px]" style={{ color: 'var(--text-secondary)', background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>This app requested read-only access. No write permission will be granted.</p>
+                    <p className="mt-2 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] text-[var(--on-surface-variant)]">This app requested read-only access. No write permission will be granted.</p>
                   )}
                 </div>
               </div>
               {availableSessionScopes.map((scope) => (
-                <label key={scope} className="mt-4 flex cursor-pointer items-start gap-2 rounded-md p-2.5" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-                  <input type="checkbox" checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} className="mt-0.5" />
-                  <span className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}><strong style={{ color: 'var(--text-primary)' }}>Stay connected</strong><br />{SCOPE_LABELS[scope]}</span>
-                </label>
+                <div key={scope} className="mt-4">
+                  <ScopeBox title="Stay connected" body={SCOPE_LABELS[scope]!} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
+                </div>
               ))}
             </section>
 
-            <section className="mt-3 rounded-lg p-4" style={{ background: 'var(--surface-container)', border: '1px solid var(--border-default)' }}>
-              <h2 className="text-[13px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>
+            <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
+              <h2 className="deft-section-title text-[var(--on-surface)]">
                 {hasWriteAccess ? 'This app can also' : 'This app cannot'}
               </h2>
-              <ul className="mt-3 space-y-2 text-[14px]" style={{ color: 'var(--text-primary)' }}>
+              <ul className="mt-3 space-y-2 text-[14px] text-[var(--on-surface)]">
                 {hasWriteAccess ? (
                   <>
                     {canWriteTasks ? (
                       <>
-                        <li className="flex gap-2"><Check size={16} style={{ color: 'var(--accent)' }} /> Create tasks in projects you can access</li>
-                        <li className="flex gap-2"><Check size={16} style={{ color: 'var(--accent)' }} /> Comment on visible tasks</li>
-                        <li className="flex gap-2"><Check size={16} style={{ color: 'var(--accent)' }} /> Update visible task fields, including status</li>
+                        <Can>Create tasks in projects you can access</Can>
+                        <Can>Comment on visible tasks</Can>
+                        <Can>Update visible task fields, including status</Can>
                       </>
                     ) : (
-                      <li className="flex gap-2"><X size={16} style={{ color: 'var(--danger)' }} /> Create or update tasks</li>
+                      <Cannot>Create or update tasks</Cannot>
                     )}
                     {canWriteMessages ? (
-                      <li className="flex gap-2"><Check size={16} style={{ color: 'var(--accent)' }} /> Post messages in spaces you can access</li>
+                      <Can>Post messages in spaces you can access</Can>
                     ) : (
-                      <li className="flex gap-2"><X size={16} style={{ color: 'var(--danger)' }} /> Post chat messages</li>
+                      <Cannot>Post chat messages</Cannot>
                     )}
                     {canWriteWiki ? (
-                      <li className="flex gap-2"><Check size={16} style={{ color: 'var(--accent)' }} /> Create and update wiki knowledge pages</li>
+                      <Can>Create and update wiki knowledge pages</Can>
                     ) : (
-                      <li className="flex gap-2"><X size={16} style={{ color: 'var(--danger)' }} /> Edit wiki pages</li>
+                      <Cannot>Edit wiki pages</Cannot>
                     )}
                     {canWriteCalendar && (
-                      <li className="flex gap-2"><Check size={16} style={{ color: 'var(--accent)' }} /> Manage your native Deft calendar events</li>
+                      <Can>Manage your native Deft calendar events</Can>
                     )}
                     {canWriteModules ? (
-                      <li className="flex gap-2"><Check size={16} style={{ color: 'var(--accent)' }} /> Create, update, and archive records in apps that are on</li>
+                      <Can>Create, update, and archive records in apps that are on</Can>
                     ) : (
-                      <li className="flex gap-2"><X size={16} style={{ color: 'var(--danger)' }} /> Edit app records</li>
+                      <Cannot>Edit app records</Cannot>
                     )}
                     {canWriteWorkspace && (
-                      <li className="flex gap-2"><Check size={16} style={{ color: 'var(--accent)' }} /> Manage notes, inbox, approvals, projects, and agent operations</li>
+                      <Can>Manage notes, inbox, approvals, projects, and agent operations</Can>
                     )}
                   </>
                 ) : (
                   <>
-                    <li className="flex gap-2"><X size={16} style={{ color: 'var(--danger)' }} /> Create or update tasks</li>
-                    <li className="flex gap-2"><X size={16} style={{ color: 'var(--danger)' }} /> Post messages</li>
-                    <li className="flex gap-2"><X size={16} style={{ color: 'var(--danger)' }} /> Edit wiki pages</li>
-                    <li className="flex gap-2"><X size={16} style={{ color: 'var(--danger)' }} /> Edit app records</li>
-                    <li className="flex gap-2"><X size={16} style={{ color: 'var(--danger)' }} /> Access private spaces you are not part of</li>
+                    <Cannot>Create or update tasks</Cannot>
+                    <Cannot>Post messages</Cannot>
+                    <Cannot>Edit wiki pages</Cannot>
+                    <Cannot>Edit app records</Cannot>
+                    <Cannot>Access private spaces you are not part of</Cannot>
                   </>
                 )}
               </ul>
             </section>
 
-            <div className="mt-4 flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {selectedScopes.map((scope) => (
-                <span key={scope} className="rounded-md px-2 py-1 text-[11px]" style={{ background: 'var(--surface-container)', border: '1px solid var(--border-default)', color: 'var(--text-secondary)' }}>
+                <span key={scope} className="deft-chip">
                   {scope}
                 </span>
               ))}
             </div>
 
-            <div className="mt-6 grid grid-cols-2 gap-3">
-              <button type="button" onClick={deny} className="h-11 rounded-md text-[14px] font-medium" style={{ border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}>
+            <div className="grid grid-cols-2 gap-3">
+              <button type="button" onClick={deny} className="deft-btn deft-btn-secondary">
                 Cancel
               </button>
-              <button type="button" disabled={busy || !hasResourceScope} onClick={approve} className="h-11 rounded-md text-[14px] font-medium text-white disabled:opacity-60 inline-flex items-center justify-center gap-2" style={{ background: 'var(--accent-fill)' }}>
-                {busy && <Loader2 size={16} className="animate-spin" />}
+              <button type="button" disabled={busy || !hasResourceScope} aria-busy={busy} onClick={approve} className="deft-btn deft-btn-primary">
                 Allow access
               </button>
             </div>
           </>
         )}
-      </div>
-    </main>
+      </AuthCard>
+    </AuthScreen>
   );
+}
+
+/** One permission with its tick box: the whole row ticks it. */
+function ScopeBox({ title, body, checked, onChange }: { title: string; body: string; checked: boolean; onChange: () => void }) {
+  return (
+    <label className="flex min-h-11 cursor-pointer items-start gap-2 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2.5">
+      <input type="checkbox" checked={checked} onChange={onChange} className="mt-0.5" />
+      <span className="min-w-0 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]"><strong className="text-[var(--on-surface)]">{title}</strong><br />{body}</span>
+    </label>
+  );
+}
+
+function Can({ children }: { children: React.ReactNode }) {
+  return <li className="flex gap-2"><Check size={16} className="mt-0.5 flex-shrink-0 text-[var(--status-done-fg)]" /> {children}</li>;
+}
+
+function Cannot({ children }: { children: React.ReactNode }) {
+  return <li className="flex gap-2"><X size={16} className="mt-0.5 flex-shrink-0 text-[var(--danger)]" /> {children}</li>;
 }
