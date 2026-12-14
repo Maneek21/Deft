@@ -419,6 +419,15 @@ describe('Loop 0 identity hardening', () => {
       assert.equal(await bcrypt.compare(passwords[1 - winnerIndex]!, rows[0].password_hash), false);
     });
 
+    // 170: the account this invitation made starts on "match my device".
+    await withClient(async (c) => {
+      const { rows } = await c.query(
+        `SELECT a.mode, a.accent, a.rev FROM user_appearance a JOIN users u ON u.id = a.user_id WHERE u.email = $1`,
+        [INVITED_EMAIL],
+      );
+      assert.deepEqual(rows, [{ mode: 'system', accent: null, rev: 1 }]);
+    });
+
     const raceInviteResponse = await app.fetch(new Request('http://localhost/api/members/invite', {
       method: 'POST', headers: { Authorization: `Bearer ${adminSession.accessToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: RACE_EMAIL, role: 'member' }),
