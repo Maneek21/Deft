@@ -1,0 +1,16 @@
+// The blocks of an approval as the lines a person reads, for tests that ask
+// what a card says rather than how it looks.
+import type { AgentAction } from '../components/agent-action-card';
+import { approvalContent, type ReviewBlock } from '../lib/approval-content';
+
+export function blocksText(blocks: ReviewBlock[]): string {
+  return blocks.map((block) => {
+    if (block.kind === 'text') return block.label ? `${block.label}:\n${block.text}` : block.text;
+    if (block.kind === 'field') return `${block.label}: ${block.before === undefined ? '' : `${block.before} -> `}${block.value}`;
+    return [`${block.label}:`, ...block.rows.map((row, index) =>
+      `${index + 1}. ${[row.title, ...row.cells.map((cell) => `${cell.label}: ${cell.value}`)].filter(Boolean).join(', ')}`)].join('\n');
+  }).join('\n\n');
+}
+
+export const contentText = (action: string, params: Record<string, unknown>, extra: Partial<AgentAction> = {}) =>
+  blocksText(approvalContent({ id: 'a', action, params, ...extra }).blocks);

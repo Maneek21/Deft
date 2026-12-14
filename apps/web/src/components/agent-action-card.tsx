@@ -37,6 +37,7 @@ import { suggestionReviewHref } from '@/lib/suggestion-review';
 import { acceptedSome, REVIEW_IN_DOCUMENT, SUGGESTED_EDIT, SUGGESTION_ACCEPTED, SUGGESTION_EXPIRED, SUGGESTION_REJECTED } from '@/lib/document-copy';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
+import type { ApprovalFacts } from '@/lib/approval-action';
 import { useChatContext } from '@/lib/chat-context';
 import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargetLabel, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
@@ -71,11 +72,13 @@ export type AgentAction = {
   approval_tier?: 'auto' | 'quick' | 'full' | string | null;
   source?: string | null;
   employee_name?: string | null;
-  proposer?: 'employee' | 'defty' | string | null;
+  proposer?: 'user' | 'employee' | 'defty' | 'unknown' | string | null;
+  /** What the thing is like now, when the server keeps it for a change. */
+  before_state?: unknown;
   /** Sent by the Inbox: whether this viewer may approve or reject. */
   viewer_can_approve?: boolean;
   viewer_can_reject?: boolean;
-};
+} & Partial<ApprovalFacts>;
 
 /**
  * The review controls this viewer gets. When the server sends the viewer's
