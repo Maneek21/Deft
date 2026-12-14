@@ -22,7 +22,7 @@ type Receipt = {
   org_id: string;
   action_id: string;
   employee_id: string | null;
-  proposer: 'defty' | 'employee' | 'user' | 'cron';
+  proposer: 'defty' | 'employee' | 'user' | 'cron' | 'unknown';
   proposer_id: string | null;
   proposer_name: string | null;
   approver_id: string | null;
