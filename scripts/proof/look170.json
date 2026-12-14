@@ -1,20 +1,26 @@
 {
-  "asked_at": "2026-12-14T19:19:06.032Z",
+  "asked_at": "2026-12-14T19:19:35.491Z",
   "jobs": [
     {
-      "name": "chat-panels-2",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "d202474324515f88e18d5f55072228170a03aa94",
+      "name": "darker-2",
+      "before": "f48648e802fa0dc6e18a7705153006f8e9a513e9",
+      "after": "8304509ab17152ac6e073a05aa5e98168c392e96",
       "pages": [
-        "thread",
-        "chat-knowledge-panel"
+        "home",
+        "tasks",
+        "task-detail",
+        "chat",
+        "doc-suggestion",
+        "notifications",
+        "settings",
+        "control-confirm"
       ],
       "modes": [
-        "light",
         "dark"
       ],
       "devices": [
-        "w1280"
+        "laptop",
+        "phone"
       ],
       "accents": [
         "violet"
