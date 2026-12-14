@@ -49,7 +49,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
       throw new Error(body?.error ?? `${action} failed`);
     }
     const result = await response.json().catch(() => ({ status: action === 'approve' ? 'approved' : 'rejected' }));
-    // A failed approval stays on screen with its reason after the refresh drops it.
+    // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
     if (action === 'approve') retain('needs_you', card, result);
     await refresh();
     return result;

@@ -124,7 +124,7 @@ export default function InboxPage() {
     const response = await api.post(`/api/agent/actions/${action.id}/approve`, {});
     if (!response.ok) throw new Error(await readApiError(response, 'Approve failed'));
     const result = await response.json().catch(() => ({ status: 'approved' }));
-    // A failed approval stays on screen with its reason after the refresh drops it.
+    // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
     retain(tab, action, result);
     await refresh();
     return result;

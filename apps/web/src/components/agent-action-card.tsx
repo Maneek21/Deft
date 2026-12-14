@@ -4,7 +4,6 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { api } from '@/lib/api';
 import {
   AlertTriangle,
-  CheckCircle2,
   CircleHelp,
   Clock3,
   ExternalLink,
@@ -21,6 +20,7 @@ import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-in
 import { neutralDocumentEditParams } from './documents/document-edit-preview';
 import { DocumentSuggestionCard } from './documents/document-suggestion-card';
 import { PendingCommentPreview, type CommentPreviewState } from './documents/pending-comment-preview';
+import { ActionLine, ActionReceipt, LINE_LINK } from './action-receipt';
 import { ApprovalContentView, ApprovalTime, OPENED_GUARD_MS } from './approval-content-view';
 import { Callout } from './controls/callout';
 import ConfirmDialog from './confirm-dialog';
@@ -28,6 +28,7 @@ import { suggestionReviewHref } from '@/lib/suggestion-review';
 import { acceptedSome, REVIEW_IN_DOCUMENT, SUGGESTED_EDIT, SUGGESTION_ACCEPTED, SUGGESTION_EXPIRED, SUGGESTION_REJECTED } from '@/lib/document-copy';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
+import type { AgentActionReceipt } from '@/lib/agent-action-undo';
 import type { ApprovalFacts } from '@/lib/approval-action';
 import { approvalContent, compactBlocks } from '@/lib/approval-content';
 import { approvalPress, type ApprovalContentState } from '@/lib/approval-press';
@@ -74,6 +75,8 @@ export type AgentAction = {
   /** Sent by the Inbox: whether this viewer may approve or reject. */
   viewer_can_approve?: boolean;
   viewer_can_reject?: boolean;
+  /** Who approved it, when it ran and whether it can be undone, once it is finished. */
+  receipt?: AgentActionReceipt | null;
 } & Partial<ApprovalFacts>;
 
 /**
@@ -95,6 +98,7 @@ export type AgentActionMutationResult = {
   success?: boolean;
   result?: unknown;
   error?: string;
+  receipt?: AgentActionReceipt | null;
 } | void;
 
 const ACTION_LABELS: Record<string, string> = {
@@ -136,19 +140,6 @@ function InlineSpinner() {
       />
     </div>
   );
-}
-
-function getRecord(value: unknown): Record<string, any> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, any>
-    : null;
-}
-
-function getApprovedResult(value: unknown): Record<string, any> | null {
-  const record = getRecord(value);
-  if (!record) return null;
-  const nested = getRecord(record.result);
-  return nested ?? record;
 }
 
 function getCaptureAction(actionName: string, captureKind: unknown) {
@@ -264,26 +255,6 @@ function getTierLabel(tier?: string | null) {
   return null;
 }
 
-/** A finished, failed or running action on one line, in the colour of how it went. */
-const LINE_TONES = {
-  done: { background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' },
-  error: { background: 'var(--status-blocked-bg)', color: 'var(--status-blocked-fg)' },
-  wait: { background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' },
-  quiet: { background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' },
-} as const;
-
-function ActionLine({ tone, icon, children }: { tone: keyof typeof LINE_TONES; icon: ReactNode; children: ReactNode }) {
-  return (
-    <div className="mt-2.5 flex min-h-12 w-full max-w-[540px] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[var(--radius-xl)] py-2 pl-3.5 pr-2 text-[13px] leading-[18px]"
-      style={{ background: LINE_TONES[tone].background, color: 'var(--on-surface)' }}>
-      <span aria-hidden="true" className="flex shrink-0" style={{ color: LINE_TONES[tone].color }}>{icon}</span>
-      {children}
-    </div>
-  );
-}
-
-const LINE_LINK = 'inline-flex min-h-8 items-center gap-1 underline underline-offset-2 pointer-coarse:min-h-11';
-
 /** A line of the card that has to be read: where it runs, what cannot be told or shown. */
 function CardNotice({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
   return (
@@ -319,13 +290,11 @@ export function AgentActionCard({
   action: givenAction,
   onApprove,
   onReject,
-  onUndo,
   variant = 'review',
 }: {
   action: AgentAction;
   onApprove: () => AgentActionMutationResult | Promise<AgentActionMutationResult>;
   onReject: () => AgentActionMutationResult | Promise<AgentActionMutationResult>;
-  onUndo?: () => void;
   variant?: AgentActionCardVariant;
 }) {
   // M9 fix round 2 (I1): once the review route refuses this viewer an edit's review (403, 404), the card shows the
@@ -345,6 +314,8 @@ export function AgentActionCard({
     setLocalStatus('approved');
   }, [givenAction.id, setLocalStatus]);
   const [localResult, setLocalResult] = useState<unknown>(null);
+  // What the answer to this card's own approval said, until the list it is in is read again.
+  const [localReceipt, setLocalReceipt] = useState<AgentActionReceipt | null>(null);
   const [taskLinkReview, setTaskLinkReview] = useState<{ actionId: string; record: { label: string; href: string }; task: { identifier: string; title: string; project_name: string; href: string } } | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const { user, org, sessionCacheScope } = useAuth();
@@ -466,18 +437,6 @@ export function AgentActionCard({
   const tierLabel = getTierLabel(action.approval_tier ?? (typeof action.params.approval_tier === 'string' ? action.params.approval_tier : null));
   const scopeLabel = getScopeLabel(action.params);
   const metaChips = [scopeLabel, confidence, extraction, tierLabel].filter(Boolean) as string[];
-  const approvedResult = getApprovedResult(localResult ?? action.result);
-  const approvedTaskId = typeof approvedResult?.task_id === 'string'
-    ? approvedResult.task_id
-    : typeof approvedResult?.id === 'string' && action.action.includes('task')
-      ? approvedResult.id
-      : null;
-  const approvedWikiSlug = typeof approvedResult?.slug === 'string' ? approvedResult.slug : null;
-  const approvedWikiId = typeof approvedResult?.wiki_id === 'string'
-    ? approvedResult.wiki_id
-    : typeof approvedResult?.knowledge_id === 'string'
-      ? approvedResult.knowledge_id
-      : null;
   const createdAtMs = action.created_at ? new Date(action.created_at).getTime() : null;
   const isPossiblyStale = resolvedStatus === 'pending' && createdAtMs != null && Date.now() - createdAtMs > 60 * 60 * 1000;
 
@@ -592,6 +551,7 @@ export function AgentActionCard({
       if (result && typeof result === 'object' && 'result' in result) {
         setLocalResult(result.result);
       }
+      if (result && typeof result === 'object' && result.receipt) setLocalReceipt(result.receipt);
       if (status === 'failed') {
         setLocalError(result && typeof result.error === 'string' ? result.error : 'The approved action did not complete.');
       }
@@ -664,55 +624,41 @@ export function AgentActionCard({
     );
   }
 
+  const finished: AgentAction = { ...action, result: localResult ?? action.result, receipt: action.receipt ?? localReceipt };
+  const signedReceiptLink = !isAppRunAction && hasReceipt && (
+    <button type="button" onClick={() => setShowReceipt(true)} className={LINE_LINK}>
+      <ReceiptText size={12} strokeWidth={1.7} aria-hidden="true" />
+      View receipt
+    </button>
+  );
   if (resolvedStatus === 'approved') {
-    const canUndo = action.executed_at && (Date.now() - new Date(action.executed_at).getTime() < 5 * 60 * 1000);
+    // How much of a suggested edit was accepted; one that went straight in was never suggested.
+    const said = documentEditPartial ? acceptedSome(documentEditPartial.applied, documentEditPartial.total)
+      : isDocumentEdit && !finished.receipt?.ran_without_approval ? SUGGESTION_ACCEPTED
+      : isAppRunAction ? completedLabel : undefined;
+    const unsettledRun = appRunTerminalFailure || appRunPendingOutcome || appRunOutcomeUnavailable;
     return (
       <>
-        <ActionLine tone={appRunTerminalFailure ? 'error' : appRunPendingOutcome ? 'wait' : appRunOutcomeUnavailable ? 'quiet' : 'done'}
-          icon={appRunTerminalFailure ? <AlertTriangle size={16} strokeWidth={1.8} />
-            : appRunPendingOutcome ? <Clock3 size={16} strokeWidth={1.8} />
-            : appRunOutcomeUnavailable ? <ReceiptText size={16} strokeWidth={1.8} />
-            : <CheckCircle2 size={16} strokeWidth={1.8} />}>
-          <span className="font-medium">
-            {documentEditPartial ? acceptedSome(documentEditPartial.applied, documentEditPartial.total) : isDocumentEdit ? SUGGESTION_ACCEPTED : completedLabel}
-          </span>
-          {documentEditReviewHref && (
-            <a href={documentEditReviewHref} className={LINE_LINK}>
-              <ExternalLink size={12} strokeWidth={1.7} />
-              {REVIEW_IN_DOCUMENT}
-            </a>
-          )}
-          {isAppRunAction && appRunReference ? appRunInspectorButton : !isAppRunAction && hasReceipt && (
-            <button onClick={() => setShowReceipt(true)} className={LINE_LINK}>
-              <ReceiptText size={12} strokeWidth={1.7} />
-              View receipt
-            </button>
-          )}
-          {approvedTaskId && (
-            <a href={`/tasks?task=${approvedTaskId}`} className={LINE_LINK}>
-              <ExternalLink size={12} strokeWidth={1.7} />
-              Open task
-            </a>
-          )}
-          {approvedWikiSlug && (
-            <a href={`/knowledge?slug=${approvedWikiSlug}`} className={LINE_LINK}>
-              <ExternalLink size={12} strokeWidth={1.7} />
-              Open knowledge
-            </a>
-          )}
-          {!approvedWikiSlug && approvedWikiId && (
-            <a href={`/knowledge?id=${approvedWikiId}`} className={LINE_LINK}>
-              <ExternalLink size={12} strokeWidth={1.7} />
-              Open knowledge
-            </a>
-          )}
-          {canUndo && onUndo && (
-            <button onClick={onUndo} className={LINE_LINK}>
-              <RotateCcw size={12} strokeWidth={1.7} />
-              Undo
-            </button>
-          )}
-        </ActionLine>
+        {unsettledRun ? (
+          <ActionLine tone={appRunTerminalFailure ? 'error' : appRunPendingOutcome ? 'wait' : 'quiet'}
+            icon={appRunTerminalFailure ? <AlertTriangle size={16} strokeWidth={1.8} />
+              : appRunPendingOutcome ? <Clock3 size={16} strokeWidth={1.8} />
+              : <ReceiptText size={16} strokeWidth={1.8} />}>
+            <span className="font-medium">{completedLabel}</span>
+            {appRunInspectorButton}
+          </ActionLine>
+        ) : (
+          <ActionReceipt action={finished} label={completedLabel} said={said}>
+            {documentEditReviewHref && (
+              <a href={documentEditReviewHref} className={LINE_LINK}>
+                <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
+                {REVIEW_IN_DOCUMENT}
+              </a>
+            )}
+            {appRunInspectorButton}
+            {signedReceiptLink}
+          </ActionReceipt>
+        )}
         {!isAppRunAction && <ReceiptViewer actionId={action.id} isOpen={showReceipt} onClose={() => setShowReceipt(false)} />}
         {appRunInspector}
       </>
@@ -762,7 +708,7 @@ export function AgentActionCard({
   }
 
   if (resolvedStatus === 'undone') {
-    return (
+    return finished.receipt ? <ActionReceipt action={finished} /> : (
       <ActionLine tone="quiet" icon={<RotateCcw size={16} strokeWidth={1.8} />}><span>{displayLabel} undone</span></ActionLine>
     );
   }
@@ -772,12 +718,8 @@ export function AgentActionCard({
       <>
         <ActionLine tone="quiet" icon={<XCircle size={16} strokeWidth={1.8} />}>
           <span>{isAppRunAction ? 'App action rejected' : isDocumentEdit ? SUGGESTION_REJECTED : isCapture ? 'Capture dismissed' : `${displayLabel} rejected`}</span>
-          {isAppRunAction ? appRunInspectorButton : hasReceipt && (
-            <button onClick={() => setShowReceipt(true)} className={LINE_LINK}>
-              <ReceiptText size={12} strokeWidth={1.7} />
-              View receipt
-            </button>
-          )}
+          {appRunInspectorButton}
+          {signedReceiptLink}
         </ActionLine>
         {!isAppRunAction && <ReceiptViewer actionId={action.id} isOpen={showReceipt} onClose={() => setShowReceipt(false)} />}
         {appRunInspector}
