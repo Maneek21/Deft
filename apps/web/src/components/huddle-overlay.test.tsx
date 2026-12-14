@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { HuddleOverlayView } from './huddle-overlay';
+import { HuddleRingToast } from './huddle-ring-toast';
 import { HUDDLE_CANT_CONNECT_HELP, videoLimitMessage } from '../lib/huddle-call';
 
 const nisha = { user_id: 'user-nisha', user_name: 'Nisha Rao', muted: false };
@@ -228,4 +229,40 @@ test('a person listed twice gets one tile and is counted once (React keys stay u
     assert.equal(v[name].match(/data-huddle-video="user-tomas"/g)?.length ?? 0, 1, `${name}: one tile for Tomas`);
     assert.match(v[name], /1:05 · 2 people/, `${name}: counted once`);
   }
+});
+
+test('with a camera off, the tile says the name once (170)', () => {
+  const html = render({ expanded: true, remoteVideos: new Map([['user-tomas', fakeStream]]) });
+  for (const [name, markup] of Object.entries(views(html)).filter(([, view]) => view.includes('data-huddle-grid="video"'))) {
+    const grid = markup.slice(markup.indexOf('data-huddle-grid="video"'));
+    const tile = grid.slice(grid.indexOf('aria-label="Nisha Rao (you), camera off"'), grid.indexOf('aria-label="Tomas Berg'));
+    assert.ok(tile.includes('data-avatar'), `${name}: an avatar in place of the picture`);
+    assert.doesNotMatch(tile, /title="|role="img"/, `${name}: the avatar does not say it again`);
+  }
+});
+
+test('no text in the call or an invitation is under 11px (170)', () => {
+  const five = members.map(({ id, name }) => ({ user_id: id, user_name: name, muted: false }));
+  const ring = { id: 'r1', huddle_id: 'h1', space_id: 's1', space_name: 'night-shift', created_by_name: 'Nisha Rao', participants: [{}] } as unknown as Parameters<typeof HuddleRingToast>[0]['rings'][0];
+  const html = [
+    render({ participants: five }), render({ participants: five, expanded: true }),
+    renderToStaticMarkup(createElement(HuddleRingToast, { rings: [ring], spaces: [], busy: false, onJoin: noop, onDismiss: noop })),
+  ].join('');
+  const sizes = [...html.matchAll(/text-\[(\d+)px\]|font-size:(\d+)px/g)].map((match) => Number(match[1] ?? match[2]));
+  assert.ok(sizes.length > 20);
+  assert.ok(Math.min(...sizes) >= 11, `smallest: ${Math.min(...sizes)}`);
+});
+
+test('an invitation names a channel with #, a group message by its people, and a direct message not at all (170)', () => {
+  const said = (type: string | null, space_name: string) => {
+    const ring = { id: 'r1', huddle_id: 'h1', space_id: 's1', space_name, created_by_name: 'Kai Moreno', participants: [{}], received_at: 0 } as unknown as Parameters<typeof HuddleRingToast>[0]['rings'][0];
+    const html = renderToStaticMarkup(createElement(HuddleRingToast, { rings: [ring], spaces: type ? [{ id: 's1', type }] : [], busy: false, onJoin: noop, onDismiss: noop }));
+    const line = html.slice(html.indexOf('<p'), html.indexOf('</p>') + 4);
+    return [...line.matchAll(/>([^<]+)</g)].map((match) => match[1]).join('');
+  };
+  assert.equal(said('public', 'launch'), 'Kai Moreno started a huddle in #launch');
+  assert.equal(said('private', 'launch'), 'Kai Moreno started a huddle in #launch');
+  assert.equal(said('dm', 'Nadia Okafor, Kai Moreno'), 'Kai Moreno started a huddle');
+  assert.equal(said('group_dm', 'Nadia Okafor, Kai Moreno, Mei Tan'), 'Kai Moreno started a huddle in Nadia, Kai and Mei');
+  assert.equal(said(null, 'Nadia Okafor, Kai Moreno'), 'Kai Moreno started a huddle', 'a chat this screen does not know: no guess');
 });
