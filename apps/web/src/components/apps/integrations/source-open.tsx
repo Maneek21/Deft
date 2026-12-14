@@ -14,5 +14,5 @@ export function AppIntegrationSourceOpen({sourceId,kind='knowledge'}:{sourceId:s
   }catch{if(active&&!controller.signal.aborted){setFailed(true);setMessage('The original source could not be opened. Check your app access and try again. The saved destination remains available under its own sharing settings.');}}})();
   return()=>{active=false;controller.abort();};
  },[sourceId,router,kind,attempt]);
- return <section className="space-y-3 p-6"><p role="status" className="text-sm text-muted-foreground">{message}</p>{failed&&<button type="button" className="deft-pill min-h-11" onClick={()=>setAttempt(value=>value+1)}>Try opening source again</button>}</section>;
+ return <section className="space-y-3 p-6"><p role="status" className="text-sm text-muted-foreground">{message}</p>{failed&&<button type="button" className="deft-btn deft-btn-secondary" onClick={()=>setAttempt(value=>value+1)}>Try opening source again</button>}</section>;
 }

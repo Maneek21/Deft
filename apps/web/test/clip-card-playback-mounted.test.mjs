@@ -70,18 +70,25 @@ test('a voice message with no length in its file still moves its progress bar an
     });
     await page.getByText('0:01', { exact: true }).waitFor();
 
-    // A click three quarters along the track lands at about 2.25 s. The page
-    // has no stylesheet, so the track has no height to aim a mouse at; the
-    // click goes to the track itself, at three quarters of its width.
-    await page.locator('[data-clip-seek]').evaluate((track) => {
-      const rect = track.getBoundingClientRect();
-      track.dispatchEvent(new MouseEvent('click', { bubbles: true,
-        clientX: rect.left + rect.width * 0.75, clientY: rect.top }));
-    });
+    // The track is a range input: three quarters along it is about 2.25 s.
+    const position = page.getByRole('slider', { name: 'Position in the voice message' });
+    const choose = (value) => position.evaluate((input, value) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }, value);
+    await choose('75');
+    await page.waitForFunction(() => window.audio.currentTime > 2);
     const at = await page.evaluate(() => window.audio.currentTime);
     assert.ok(Number.isFinite(at) && at > 2.1 && at < 2.4, `seek landed at ${at}`);
     const width = parseFloat(await bar.evaluate((el) => el.style.width));
     assert.ok(width > 70 && width < 80, `bar at ${width}% after the seek`);
+    assert.equal(await position.getAttribute('aria-valuetext'), '0:02 of 0:03');
+
+    // By keyboard, and before Play too.
+    await position.press('Home');
+    await page.waitForFunction(() => window.audio.currentTime === 0);
+    await position.press('ArrowRight');
+    await page.waitForFunction(() => window.audio.currentTime > 0);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });

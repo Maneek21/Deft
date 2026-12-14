@@ -2,6 +2,7 @@
  * Pure dashboard helpers (no React / browser side effects) so every rule can be
  * tested directly under node:test without DOM mocks.
  */
+import { TASK_STATUS_VISUALS } from '@/lib/task-visuals';
 import type { DashboardCore, HealthCard, Task } from './facade';
 import type { BreakpointLayoutEntry, DashboardLayout, WidgetPlacement } from './widget-types';
 
@@ -67,6 +68,15 @@ export function findFirstFreeSlot(
     }
   }
   return { x: 0, y: maxY };
+}
+
+/**
+ * The dashboard is loaded once, and the approvals queue is asked again every few seconds. A request the queue no
+ * longer holds was decided, here or elsewhere, so its row goes. `ids` is null until the queue has answered.
+ */
+export function withoutDecided(core: DashboardCore | null, ids: readonly string[] | null | undefined): DashboardCore | null {
+  if (!core?.attention || !ids) return core;
+  return { ...core, attention: core.attention.filter((item) => item.kind !== 'agent_approval' || !item.action_id || ids.includes(item.action_id)) };
 }
 
 /** Whether an approval the viewer can review is waiting (attention kind agent_approval). */
@@ -326,7 +336,7 @@ export function buildDashboardNudges(
       detail: 'Open your tasks in review.',
       kind: 'link',
       href: '/tasks?view=my&status=in_review',
-      accent: 'var(--accent)',
+      accent: TASK_STATUS_VISUALS.in_review.fg,
     });
   }
   if (core.projects.some((p) => p.total_tasks > 0 && p.done_tasks / p.total_tasks > 0.8)) {

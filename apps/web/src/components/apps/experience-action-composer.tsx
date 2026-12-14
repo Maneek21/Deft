@@ -431,11 +431,11 @@ export function ExperienceActionComposer({ request, sessionId, draftScope, ensur
           setRevealedRecipients(keys => keys.includes(field.key) ? keys : [...keys, field.key]);
           change(field.key, value);
         }} /></div>
-      : <label key={field.key} className="flex min-w-0 items-center gap-3 text-sm">
+      : <label key={field.key} className="flex min-w-0 items-center gap-3 border-b border-[var(--input-border)] text-sm">
         <span className="w-14 shrink-0 py-3.5 text-xs text-[var(--on-surface-variant)]">{field.label}</span>
         {field.readOnly ? <output className="min-w-0 break-all py-3 text-sm text-[var(--on-surface-variant)]">{String(input[field.key] ?? '')}</output>
           : field.type === 'boolean' ? <input type="checkbox" checked={input[field.key] === true} disabled={disabled} onChange={event => change(field.key, event.target.checked)} />
-          : <input data-compose-writing-control="true" className="min-h-11 w-full min-w-0 rounded-lg bg-transparent px-1 py-2.5 text-[0.9375rem] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-60"
+          : <input data-boxed data-compose-writing-control="true" className="min-h-11 w-full min-w-0 rounded-lg bg-transparent px-1 py-2.5 text-[0.875rem] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-60"
             type={field.type === 'number' ? 'number' : field.format === 'email' ? 'email' : 'text'} minLength={field.minLength} maxLength={field.maxLength} min={field.minimum} max={field.maximum}
             value={String(input[field.key] ?? '')} disabled={disabled} onChange={event => change(field.key, field.type === 'number' ? Number(event.target.value) : event.target.value)} />}
       </label>;
@@ -445,10 +445,10 @@ export function ExperienceActionComposer({ request, sessionId, draftScope, ensur
     {context?.draft_policy?.max_payload_bytes && <div ref={previewDisclosure} className="static sm:relative" onKeyDownCapture={event => {
       if (event.key === 'Escape' && previewOpen) { event.preventDefault(); event.stopPropagation(); setPreviewOpen(false); }
     }}>
-      <button type="button" className="flex min-h-11 items-center gap-1 rounded-full px-2 text-xs text-[var(--on-surface-variant)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50"
+      <button type="button" className="deft-btn deft-btn-ghost"
         disabled={!firstPreview} aria-expanded={Boolean(firstPreview && previewOpen)} aria-controls={previewId} title={firstPreview ? `Review ${firstPreview.label}` : 'Checking saved preview…'}
         onClick={() => setPreviewOpen(value => !value)}>{firstPreview?.label ?? 'Preview'}<ChevronDown size={12} aria-hidden="true" /></button>
-      {firstPreview && previewOpen && <div id={previewId} className="absolute right-0 top-full z-20 w-64 max-w-[calc(100vw-2.5rem)] rounded-xl bg-[var(--surface-container-high)] p-3 shadow-lg">
+      {firstPreview && previewOpen && <div id={previewId} className="absolute right-0 top-full z-20 w-64 max-w-[calc(100vw-2.5rem)] deft-menu-surface p-3">
         <p className="text-xs text-[var(--on-surface-variant)]">{firstPreview.label} · Saved version {snapshot?.draft_ref.expected_revision}</p>
         <p className="mt-1 break-words text-sm">{firstPreview.value || 'None'}</p>
       </div>}
@@ -458,7 +458,7 @@ export function ExperienceActionComposer({ request, sessionId, draftScope, ensur
       let count: number | null = 0;
       try { count = parseAddressList(value, { maxItems: field.maxItems, allowEmpty: true }).length; } catch { count = null; }
       const presence = count === null ? ' · !' : count > 0 ? ` · ${count}` : '';
-      return <button key={field.key} type="button" className={`min-h-11 rounded-full px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] ${expanded ? 'text-[var(--primary)]' : 'text-[var(--on-surface-variant)]'}`}
+      return <button key={field.key} type="button" className={`deft-btn deft-btn-ghost ${expanded ? 'text-[var(--primary)]' : ''}`}
         disabled={busy || fileBusy} aria-expanded={expanded} aria-controls={`compose-field-${field.key}`} aria-label={`${expanded ? 'Hide' : 'Show'} ${field.label}${count === null ? ', recipient input needs review' : count > 0 ? `, ${count} ${count === 1 ? 'recipient' : 'recipients'} retained` : ''}`}
         onClick={() => {
           if (expanded) setCollapsedRecipients(keys => [...keys, field.key]);
@@ -470,16 +470,16 @@ export function ExperienceActionComposer({ request, sessionId, draftScope, ensur
         }}>{field.label}{presence}</button>;
     })}
   </>} footer={<div className="flex min-h-11 items-center gap-3">
-      <button type="button" className="deft-pill deft-pill-active min-h-11 px-6 text-sm" disabled={!context || busy || fileBusy || blocked || filesUnavailable || Boolean(localFiles.length) || uncertain || Boolean(recovered) || Boolean(context?.draft_policy?.max_payload_bytes && (!snapshotReady || saving || dirty || localSaving))} onClick={() => { void send(); }}>{busy ? 'Sending…' : 'Send'}</button>
+      <button type="button" className="deft-btn deft-btn-primary" disabled={!context || busy || fileBusy || blocked || filesUnavailable || Boolean(localFiles.length) || uncertain || Boolean(recovered) || Boolean(context?.draft_policy?.max_payload_bytes && (!snapshotReady || saving || dirty || localSaving))} onClick={() => { void send(); }}>{busy ? 'Sending…' : 'Send'}</button>
       <p role="status" className={`min-w-0 flex-1 break-words text-xs leading-relaxed ${notice || blocked || filesUnavailable ? 'text-[var(--error)]' : 'text-[var(--on-surface-variant)]'}`}>{status}</p>
-      <button ref={closeButton} type="button" className="min-h-11 rounded-lg px-3 text-sm text-[var(--on-surface-variant)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] hover:bg-[var(--surface-container-high)]" disabled={busy || fileBusy} onClick={close}>Close</button>
+      <button ref={closeButton} type="button" className="deft-btn deft-btn-ghost" disabled={busy || fileBusy} onClick={close}>Close</button>
   </div>}>
     <div ref={writingSurface} className="flex min-h-full min-w-0 flex-col">
       {recovered && <div role="status" className="mb-4 space-y-3 border-l-2 border-[var(--error)] pl-3 text-sm"><p>This draft changed in another tab. Your edits are kept below.</p>
-        <div className="space-y-2">{Object.entries(recovered.value).map(([key,value])=><label key={key} className="block"><span className="block text-xs text-[var(--on-surface-variant)]">{fields.find(field => field.key === key)?.label ?? key.replaceAll('_',' ')}</span><textarea readOnly className="min-h-20 w-full rounded-lg border border-[var(--outline-variant)] bg-transparent p-2" value={String(value??'')} /></label>)}</div>
+        <div className="space-y-2">{Object.entries(recovered.value).map(([key,value])=><label key={key} className="block"><span className="block text-xs text-[var(--on-surface-variant)]">{fields.find(field => field.key === key)?.label ?? key.replaceAll('_',' ')}</span><textarea readOnly className="deft-input min-h-20!" value={String(value??'')} /></label>)}</div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="deft-pill min-h-11 px-3" disabled={busy || uncertain} onClick={()=>{void copyRecovered();}}>Save edits as a copy</button>
-          <button type="button" className="deft-pill min-h-11 px-3" disabled={busy || uncertain} onClick={() => { void discardRecovery(); }}>Use saved version</button>
+          <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || uncertain} onClick={()=>{void copyRecovered();}}>Save edits as a copy</button>
+          <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || uncertain} onClick={() => { void discardRecovery(); }}>Use saved version</button>
         </div>
       </div>}
       <div className="min-w-0">
@@ -495,7 +495,7 @@ export function ExperienceActionComposer({ request, sessionId, draftScope, ensur
       {filesUnavailable && <p role="status" className="py-2 text-sm text-[var(--error)]">Saved files could not be verified. Reopen the draft before sending.</p>}
       {snapshotReady && snapshot && <ExperienceComposeCapturedSummary snapshot={snapshot} />}
       {advancedKeys.length > 0 && <div className="min-w-0 pt-2">
-        {!advancedHasValue && <button type="button" className="min-h-11 text-xs text-[var(--on-surface-variant)]" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen(value => !value)}>{advancedOpen ? 'Hide details' : 'More details'}</button>}
+        {!advancedHasValue && <button type="button" className="deft-btn deft-btn-ghost" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen(value => !value)}>{advancedOpen ? 'Hide details' : 'More details'}</button>}
         {(advancedOpen || advancedHasValue) && fields.filter(field => advancedKeys.includes(field.key)).map(fieldControl)}
       </div>}
       {blocked && <p className="py-2 text-sm text-[var(--on-surface-variant)]">The save could not be confirmed. Your edits are kept on this device; reopen the draft to check its saved version.</p>}

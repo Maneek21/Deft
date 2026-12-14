@@ -10,7 +10,8 @@ export type ApprovalReviewLevel = 'card' | 'open' | 'confirm';
 /** Where the action posts, sends or creates. `name` is null when the server cannot tell this person. */
 export type ApprovalTarget =
   | { kind: 'space'; id: string; name: string | null; direct?: boolean }
-  | { kind: 'thread'; id: string; name: string | null; room_name?: string | null; direct?: boolean }
+  /** `starts_with`: the first words of the thread, when this person can read it. */
+  | { kind: 'thread'; id: string; name: string | null; room_name?: string | null; direct?: boolean; starts_with?: string }
   | { kind: 'person' | 'project' | 'place'; id: string; name: string | null };
 
 export type ApprovalFacts = {
@@ -20,8 +21,16 @@ export type ApprovalFacts = {
   content_withheld: boolean;
   /** This person may not see what the action holds. */
   content_redacted: boolean;
+  /** Who asked for it, when this person may be told. */
+  requested_by_name?: string | null;
+  /** Whether this person asked for it. Absent from a server that does not say. */
+  requested_by_viewer?: boolean;
   /** Null when the action posts, sends and creates nothing; absent from a server that does not say. */
   target?: ApprovalTarget | null;
+  /** When its notification was last new: its place in Notifications and the bell. */
+  listed_at?: string;
+  /** That notification's own id: the server orders by it where the times are equal. */
+  listed_id?: string;
 };
 
 export type ApprovalAction = AgentAction & ApprovalFacts;
@@ -40,7 +49,7 @@ type ApprovalRow = {
   proposer?: unknown;
   target?: unknown;
 };
-type ApprovalItem = ApprovalRow & { approval?: ApprovalRow | null };
+type ApprovalItem = ApprovalRow & { approval?: ApprovalRow | null; last_event_at?: string };
 
 const LEVELS: readonly unknown[] = ['card', 'open', 'confirm'] satisfies ApprovalReviewLevel[];
 
@@ -68,5 +77,6 @@ export function actionFromApproval(item: ApprovalItem): ApprovalAction {
     content_withheld: approval.content_withheld === true,
     content_redacted: approval.content_redacted === true,
     target: approval.target as ApprovalTarget | null | undefined,
+    ...(item.last_event_at ? { listed_at: item.last_event_at, listed_id: item.id } : {}),
   };
 }

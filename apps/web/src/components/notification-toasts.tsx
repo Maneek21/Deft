@@ -25,7 +25,7 @@ export function NotificationToasts({
   onMore: () => void;
 }) {
   return (
-    <div role="region" aria-label="Notifications" aria-live="polite" className="flex flex-col gap-2">
+    <div role="region" aria-label="Notifications" aria-live="polite" className="flex flex-shrink-0 flex-col gap-2 empty:absolute">
       {stack.cards.map((card) => (
         <ToastCard key={card.id} card={card} onOpen={onOpen} onDismiss={onDismiss} />
       ))}
@@ -33,8 +33,8 @@ export function NotificationToasts({
         <button
           type="button"
           onClick={onMore}
-          className="pointer-events-auto min-h-[32px] self-end rounded-lg px-3 py-1.5 text-[12px] font-medium shadow-sm"
-          style={{ background: 'var(--surface-container-highest, var(--card-bg))', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+          className="deft-control pointer-events-auto min-h-[32px] self-end rounded-lg px-3 py-1.5 text-[12px] font-medium"
+          style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)', color: 'var(--foreground)' }}
         >
           +{stack.more} more
         </button>
@@ -100,10 +100,11 @@ function ToastCard({
       onMouseLeave={() => { hovered.current = false; resume(); }}
       onFocus={() => { focused.current = true; pause(); }}
       onBlur={onBlur}
-      className="pointer-events-auto flex items-start gap-1 rounded-xl p-2 shadow-lg motion-safe:transition-opacity"
+      className="pointer-events-auto flex items-start gap-1 rounded-xl p-2 motion-safe:transition-opacity"
       style={{
-        background: 'var(--surface-container-highest, var(--card-bg))',
-        border: '1px solid var(--border)',
+        background: 'var(--surface-container)',
+        border: '1px solid var(--ghost-border)',
+        boxShadow: 'var(--shadow-pop)',
         color: 'var(--foreground)',
         opacity: leaving ? 0 : 1,
         transitionDuration: `${FADE_MS}ms`,
@@ -119,7 +120,7 @@ function ToastCard({
         type="button"
         aria-label="Dismiss notification"
         onClick={() => onDismiss(card.id)}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+        className="deft-control flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
         style={{ color: 'var(--muted)' }}
       >
         <X size={14} aria-hidden="true" />

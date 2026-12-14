@@ -43,12 +43,12 @@ export function IosInstallHint() {
   return (
     <div
       // Placed by the shell's bottom notice column (components/bottom-notices.tsx).
-      className="rounded-xl p-3"
+      className="flex-shrink-0 rounded-xl p-3"
       style={{
         pointerEvents: 'auto',
         background: 'var(--surface-container-highest)',
         border: '1px solid var(--border)',
-        boxShadow: '0 8px 32px rgba(0,0,0,0.3)',
+        boxShadow: 'var(--shadow-pop)',
       }}
       role="status"
     >
@@ -70,7 +70,7 @@ export function IosInstallHint() {
           type="button"
           onClick={dismiss}
           aria-label="Dismiss"
-          className="rounded-full p-1"
+          className="deft-control -mr-2 -mt-2 flex flex-shrink-0 items-center justify-center rounded-full p-1"
           style={{ color: 'var(--muted)' }}
         >
           <X size={14} />

@@ -21,6 +21,7 @@ import { useChatContext } from '@/lib/chat-context';
 import { openDeftyDm } from '@/lib/quick-actions';
 import { useDashboardData } from './lib/data-provider';
 import { shouldShowStarterCards } from './lib/dashboard-helpers';
+import { useKeptFocus } from './lib/use-kept-focus';
 
 type CardId = 'defty' | 'invite' | 'project';
 
@@ -119,6 +120,8 @@ export function StarterCards() {
   });
   const [deftyOpening, setDeftyOpening] = useState(false);
   const [deftyError, setDeftyError] = useState<string | null>(null);
+  // A dismissed card takes its button with it: the keyboard goes to the section's title, or the page's.
+  const keptFocus = useKeptFocus();
   const [dismissed, setDismissed] = useState<Record<CardId, boolean>>({
     defty: false,
     invite: false,
@@ -203,28 +206,8 @@ export function StarterCards() {
   };
 
   return (
-    <section
-      aria-label="Getting started"
-      style={{ marginBottom: 18 }}
-    >
-      <h2
-        className="eyebrow"
-        style={{
-          margin: '0 0 10px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          color: 'var(--text-secondary)',
-        }}
-      >
-        <span
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: 99,
-            background: 'var(--accent)',
-          }}
-        />
+    <section {...keptFocus} aria-label="Getting started" className="mb-3">
+      <h2 className="deft-section-title mb-2 mt-0 text-[var(--on-surface)]">
         Welcome to your new workspace — three things to try first
       </h2>
       <div
@@ -233,81 +216,25 @@ export function StarterCards() {
         {visible.map((card) => {
           const Icon = card.icon;
           return (
-            <div
-              key={card.id}
-              style={{
-                position: 'relative',
-                minHeight: 120,
-                padding: '14px 16px',
-                borderRadius: 12,
-                background: 'var(--surface-container, var(--bg-surface))',
-                border: '1px solid var(--border-default)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-              }}
-            >
+            <div key={card.id} className="deft-soft-card relative flex min-h-[120px] flex-col gap-2 px-4 py-3.5">
               <button
                 type="button"
                 onClick={() => dismiss(card.id)}
                 aria-label={`Dismiss "${card.title}"`}
                 title="Dismiss"
-                style={{
-                  position: 'absolute',
-                  top: 6,
-                  right: 6,
-                  display: 'grid',
-                  placeItems: 'center',
-                  width: 24,
-                  height: 24,
-                  borderRadius: 6,
-                  background: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  color: 'var(--text-tertiary)',
-                }}
-                className="fc-btn"
+                className="deft-icon-button absolute right-1.5 top-1.5"
               >
-                <X size={12} strokeWidth={2} />
+                <X size={13} strokeWidth={2} />
               </button>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span
-                  style={{
-                    display: 'grid',
-                    placeItems: 'center',
-                    width: 28,
-                    height: 28,
-                    borderRadius: 7,
-                    background:
-                      'var(--accent-muted, color-mix(in srgb, var(--accent) 14%, transparent))',
-                    color: 'var(--accent)',
-                    flexShrink: 0,
-                  }}
-                >
+              <div className="flex items-center gap-2 pr-8">
+                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[var(--radius-md)] bg-[var(--bg-active)] text-[var(--primary)]">
                   <Icon size={14} strokeWidth={1.8} />
                 </span>
-                <h3
-                  style={{
-                    margin: 0,
-                    fontSize: 13,
-                    fontWeight: 600,
-                    color: 'var(--on-surface, var(--text-primary))',
-                    letterSpacing: '-0.005em',
-                    paddingRight: 24,
-                  }}
-                >
+                <h3 className="m-0 text-[14px] font-semibold text-[var(--on-surface)]">
                   {card.title}
                 </h3>
               </div>
-              <p
-                style={{
-                  margin: 0,
-                  fontSize: 12,
-                  lineHeight: 1.45,
-                  color: 'var(--text-secondary)',
-                  flex: 1,
-                }}
-              >
+              <p className="m-0 flex-1 text-[13px] leading-[18px] text-[var(--on-surface-variant)]">
                 {card.body}
               </p>
               <div>
@@ -315,27 +242,12 @@ export function StarterCards() {
                   type="button"
                   onClick={() => handleCta(card)}
                   disabled={card.id === 'defty' && deftyOpening}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '6px 10px',
-                    borderRadius: 7,
-                    fontSize: 11,
-                    fontWeight: 600,
-                    letterSpacing: '0.01em',
-                    color: 'var(--accent)',
-                    background:
-                      'var(--accent-muted, color-mix(in srgb, var(--accent) 10%, transparent))',
-                    border: '1px solid transparent',
-                    cursor: 'pointer',
-                  }}
-                  className="fc-btn"
+                  className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
                   {card.id === 'defty' && deftyOpening ? 'Opening…' : `${card.cta} →`}
                 </button>
                 {card.id === 'defty' && deftyError && (
-                  <p role="alert" className="mt-2 text-[11px]" style={{ color: 'var(--danger, #ef4444)' }}>
+                  <p role="alert" className="mt-2 text-[12px] text-[var(--danger)]">
                     {deftyError}
                   </p>
                 )}

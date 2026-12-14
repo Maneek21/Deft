@@ -203,7 +203,10 @@ async function main() {
     record('Update task status inline', 'Backlog -> To Do');
 
     await settle(page, '/inbox?tab=approvals');
-    const approveButton = page.getByRole('button', { name: /Approve post/i }).first();
+    const approvalCard = page.locator('[data-approval-card]').filter({ hasText: approvalMarker });
+    await approvalCard.waitFor({ state: 'visible', timeout: 10_000 });
+    await approvalCard.getByText('An agent wants to post in #general', { exact: true }).waitFor({ timeout: 10_000 });
+    const approveButton = approvalCard.getByRole('button', { name: 'Post message', exact: true });
     await approveButton.waitFor({ state: 'visible', timeout: 10_000 });
     const [approvalResponse] = await Promise.all([
       page.waitForResponse((response) => response.url().includes('/api/agent/actions/') && response.url().endsWith('/approve')),

@@ -81,9 +81,9 @@ function Workspace({app}:{app:AppInstallation}){
       try{const found=await context(s.controller.signal);if(current(s)&&found.state==='active'&&found.current_activation){setActive(true);await refreshApps();return;}}catch{/* Recover by current status only, never resubmit activation. */}
       if(current(s))setError('Activation could not be confirmed. Review the current version before trying again.');
     }finally{if(current(s))setBusy(false);}};
-  return <section aria-label="Attachment App activation" className="mt-4 min-w-0 space-y-3 rounded-lg border p-3 text-sm">
+  return <section aria-label="Attachment App activation" className="mt-4 min-w-0 space-y-3 rounded-lg border border-[var(--ghost-border)] p-3 text-sm">
     {busy&&<p role="status">Checking the current App version…</p>}{error&&<p role="alert" className="break-words">{error}</p>}
-    {active?<><p>This reviewed App is active. Private resource consent and action operator consent are separate steps.</p><Link className="deft-pill" style={tap} href="/settings/apps/private-resources">Connect private resources</Link></>:review?<>
+    {active?<><p>This reviewed App is active. Private resource consent and action operator consent are separate steps.</p><Link className="deft-btn deft-btn-secondary" href="/settings/apps/private-resources">Connect private resources</Link></>:review?<>
       <h3 className="font-semibold">Activate {app.name} {app.version}?</h3><p>This exact package declares saved private resources and the actions below. Activation does not grant access to your mailbox or attachments.</p>
       <ul className="space-y-2">{review.authority.sync_descriptors.map(d=><li key={d.key} className="break-words">{d.key} ({d.resource_type}) · declared attachment types: {d.attachments.allowed_media_types.join(', ')} · at most {d.attachments.max_attachment_bytes.toLocaleString()} bytes each, {d.attachments.retention_days} day retention ceiling</li>)}</ul>
       {review.authority.owner_connections?.map(policy=><div key={policy.key} className="space-y-1">
@@ -107,7 +107,7 @@ function Workspace({app}:{app:AppInstallation}){
       <p>Declared App interface: {review.authority.experiences.map(e=>`${e.label} (${e.key})`).join(', ')||'None'}.</p>
       <p>Saved attachments are encrypted and only their current owner can download them while the parent connection remains authorized. Deft does not fetch provider URLs. Expired or purged copies cannot be recovered from Deft; downloaded copies remain outside these controls.</p>
       <details><summary className="cursor-pointer py-2">Exact package</summary><code className="block break-all">{review.request.expected_package_digest}</code></details>
-      <div className="flex flex-wrap gap-2"><button className="deft-pill" style={tap} disabled={busy} onClick={()=>void activate()}>Accept review and activate</button><button className="deft-pill" style={tap} disabled={busy} onClick={()=>setReview(null)}>Cancel App review</button></div>
-    </>:<><p>Review this App version before using its private resources, attachments, or declared actions.</p><button className="deft-pill" style={tap} disabled={busy} onClick={()=>void prepare()}>Review App activation</button></>}
+      <div className="flex flex-wrap gap-2"><button className="deft-btn deft-btn-primary" disabled={busy} onClick={()=>void activate()}>Accept review and activate</button><button className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>setReview(null)}>Cancel App review</button></div>
+    </>:<><p>Review this App version before using its private resources, attachments, or declared actions.</p><button className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>void prepare()}>Review App activation</button></>}
   </section>;
 }

@@ -24,12 +24,7 @@ export function MentionedInPill({ count, active, onClick }: {
       data-print-hide=""
       aria-pressed={active}
       onClick={onClick}
-      className="deft-control inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium transition-colors print:hidden hover:bg-[var(--surface-container-high,var(--surface-container))]"
-      style={{
-        background: active ? 'var(--surface-container-high, var(--surface-container))' : 'var(--surface-container)',
-        color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-        border: '1px solid var(--outline-variant)',
-      }}
+      className="deft-chip print:hidden"
     >
       <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden />
       <span>{label}</span>

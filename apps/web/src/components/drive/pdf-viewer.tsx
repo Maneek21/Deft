@@ -106,7 +106,7 @@ export function PdfViewer({ file, onDownload }: { file: DriveFileDto; onDownload
   if (loaded?.failed) return <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load the preview.</p>;
   if (ended) {
     return (
-      <div data-preview="download" data-pdf-ended={ended} className="flex flex-col items-center gap-3 rounded-xl border px-4 py-12 text-center" style={{ borderColor: 'var(--outline-variant)' }}>
+      <div data-preview="download" data-pdf-ended={ended} className="deft-soft-card flex flex-col items-center gap-3 px-4 py-12 text-center">
         <span style={{ color: 'var(--on-surface-variant)' }}><DriveFileIcon name={file.name} mimeType={file.mime_type} size={36} /></span>
         <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{endMessage(ended)}</p>
         <button type="button" onClick={onDownload} className="deft-btn deft-btn-primary">
@@ -119,14 +119,14 @@ export function PdfViewer({ file, onDownload }: { file: DriveFileDto; onDownload
     <div className="flex flex-col gap-2" data-preview="pdf" data-pdf-raw={attempt.raw ? 'true' : 'false'}>
       {partMissing && (
         <div role="status" data-pdf-notice="part-missing" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[13px]"
-          style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface-container-low)', color: 'var(--on-surface)' }}>
+          style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container-low)', color: 'var(--on-surface)' }}>
           <span>{PDF_PART_MISSING_NOTICE}</span>
           <button type="button" onClick={onDownload} className="deft-btn deft-btn-secondary">
             <Download size={14} aria-hidden="true" />Download
           </button>
         </div>
       )}
-      <div className="relative h-[75vh] min-h-[320px] w-full overflow-hidden rounded-xl border" style={{ borderColor: 'var(--outline-variant)' }}>
+      <div className="deft-soft-card relative h-[75vh] min-h-[320px] w-full overflow-hidden">
         <div ref={frameBox} className="absolute inset-0" />
         {!ready && <div aria-busy="true" aria-label="Loading preview" className="skeleton absolute inset-0" />}
       </div>

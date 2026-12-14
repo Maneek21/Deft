@@ -5,8 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { CalendarHeader } from '@/components/calendar/calendar-header';
 
 // DOCS-UI polish2 P9 (visual review: three filled violet pills compete in the calendar header). New event is the one
-// filled primary; Today is a quiet secondary; the view switcher is a segmented control whose chosen view is marked by
-// aria-pressed and an --outline border (3:1 against the switcher, above), not a violet fill.
+// filled primary; Today is a quiet secondary; the views are the shared tabs (170), whose chosen one is marked by
+// aria-selected and drawn raised, not filled with the highlight.
 test('polish2 P9: in the calendar header only New event is filled; Today and the views are quiet; the chosen view is marked', () => {
   const html = renderToStaticMarkup(createElement(CalendarHeader, {
     view: 'day', anchor: new Date('2026-12-01T12:00:00Z'),
@@ -20,14 +20,13 @@ test('polish2 P9: in the calendar header only New event is filled; Today and the
     assert.ok(found, `the ${text} button`);
     return found;
   };
-  const filled = buttons.filter((b) => /background:\s*var\(--accent-fill\)/.test(b));
+  const filled = buttons.filter((b) => /\bdeft-btn-primary\b|var\(--accent-fill\)/.test(b));
   assert.equal(filled.length, 1, 'one filled primary');
   assert.match(filled[0]!, /New event/);
   for (const label of ['Today', 'Month', 'Week', 'Day']) {
-    assert.doesNotMatch(named(label), /var\(--primary-container\)|color:\s*white/, `${label} isn't a violet pill`);
+    assert.doesNotMatch(named(label), /var\(--primary-container\)|color:\s*white|deft-btn-primary/, `${label} isn't a violet pill`);
   }
-  assert.match(named('Day'), /aria-pressed="true"/);
-  assert.match(named('Day'), /border:\s*1px solid var\(--outline\)/);
-  assert.match(named('Week'), /aria-pressed="false"/);
-  assert.match(named('Today'), /color:\s*var\(--on-surface\)/);
+  assert.match(named('Day'), /role="tab"[^>]*aria-selected="true"/);
+  assert.match(named('Week'), /role="tab"[^>]*aria-selected="false"/);
+  assert.match(named('Today'), /class="[^"]*\bdeft-btn-secondary\b/);
 });

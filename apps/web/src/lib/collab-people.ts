@@ -11,6 +11,8 @@
 
 export const HIDDEN_COLLABORATOR = 'A collaborator';
 export const DEFTY_NAME = 'Defty';
+/** The agent behind a suggestion, when the viewer's list does not name it. */
+export const UNKNOWN_AGENT = 'An agent';
 
 /** The name `names` gives `userId`, or HIDDEN_COLLABORATOR. */
 export function collaboratorName(names: ReadonlyMap<string, string>, userId: unknown): string {

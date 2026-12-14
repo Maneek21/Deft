@@ -1,25 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import { Loader2 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { clearEnrolToken, takeEnrolToken, TwoStepError, twoStepApi } from '@/lib/two-step';
 import { oauthMarkerQuery } from '@/lib/oauth-popup-marker';
 import { QrCode } from '@/components/qr-code';
+import { AuthAlert, LINK_TARGET } from '@/components/auth-screen';
+import { Checkbox } from '@/components/controls/checkbox';
 
-const inputStyle = {
-  background: 'var(--surface-container)',
-  border: '1px solid var(--outline-variant)',
-  borderRadius: '0.5rem',
-  color: 'var(--foreground)',
-} as const;
-const primaryButton = {
-  background: 'var(--accent-fill)',
-  color: '#FFFFFF',
-  borderRadius: '0.5rem',
-  border: 'none',
-} as const;
-const mutedText = { color: 'var(--on-surface-variant)' } as const;
+const mutedText = 'text-[var(--on-surface-variant)]';
+/** A value to copy, on a well. */
+const well = 'rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono text-[var(--on-surface)] select-all';
 
 /** Recovery codes, shown once, with the "I have saved these" confirmation. */
 export function RecoveryCodesOnce({ codes, onSaved, doneLabel = 'Continue' }: { codes: string[]; onSaved: () => void; doneLabel?: string }) {
@@ -35,21 +26,18 @@ export function RecoveryCodesOnce({ codes, onSaved, doneLabel = 'Continue' }: { 
   };
   return (
     <div className="flex flex-col gap-4">
-      <h2 className="text-[1rem] font-semibold" style={{ color: 'var(--foreground)' }}>Save your recovery codes</h2>
-      <p className="text-[0.8125rem]" style={mutedText}>
+      <h2 className="deft-section-title text-[var(--on-surface)]">Save your recovery codes</h2>
+      <p className={`text-[13px] ${mutedText}`}>
         Each code works once if you lose your authenticator: it lets you sign in and set up a new one. They are shown only now.
         If you lose both your authenticator and these codes, there is no way back into this account.
       </p>
-      <pre className="p-4 text-[0.875rem] leading-6 select-all overflow-x-auto" data-testid="two-step-recovery-codes"
-        style={{ ...inputStyle, fontFamily: 'var(--font-mono, monospace)' }}>{codes.join('\n')}</pre>
-      <button type="button" onClick={copy} className="self-start text-[0.8125rem] underline underline-offset-4" style={{ color: 'var(--primary)' }}>
+      <pre className={`${well} overflow-x-auto p-4 text-[14px] leading-6`} data-testid="two-step-recovery-codes">{codes.join('\n')}</pre>
+      <button type="button" onClick={copy} className="deft-btn deft-btn-secondary deft-btn-sm self-start">
         {copied ? 'Copied' : 'Copy codes'}
       </button>
-      <label className="flex items-start gap-2 text-[0.875rem]" style={{ color: 'var(--foreground)' }}>
-        <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} className="mt-1" />
-        I have saved these
-      </label>
-      <button type="button" disabled={!saved} onClick={onSaved} className="w-full h-11 font-semibold text-[0.875rem] disabled:opacity-50" style={primaryButton}>
+      <Checkbox checked={saved} onChange={setSaved} label="I have saved these"
+        className="min-h-11 justify-start! self-start text-[14px] text-[var(--on-surface)]" />
+      <button type="button" disabled={!saved} onClick={onSaved} className="deft-btn deft-btn-primary w-full">
         {doneLabel}
       </button>
     </div>
@@ -63,13 +51,15 @@ type Props = {
   replacing?: boolean;
   onFinished: () => void;
   doneLabel?: string;
+  /** Given only where setup is a choice: leaves it before anything is saved. */
+  onCancel?: () => void;
 };
 
 /**
  * Sets up two-step verification: shows the secret as a QR code, as text and
  * as an otpauth:// link, checks one code, then shows the recovery codes once.
  */
-export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinished, doneLabel }: Props) {
+export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinished, doneLabel, onCancel }: Props) {
   const [step, setStep] = useState<'intro' | 'secret' | 'codes'>('intro');
   const { sessionTicket, adoptSession } = useAuth();
   // Taken when setup begins: a sign-out or a sign-in as someone else in any
@@ -143,17 +133,22 @@ export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinis
 
   if (step === 'codes') return <RecoveryCodesOnce codes={recoveryCodes} onSaved={onFinished} doneLabel={doneLabel} />;
 
+  // Nothing is saved until the first code is accepted, so leaving before that leaves two-step verification as it was.
+  const cancel = onCancel && (
+    <button type="button" onClick={onCancel} disabled={busy} className="deft-btn deft-btn-ghost w-full">Cancel</button>
+  );
+
   return (
     <div className="flex flex-col gap-4">
       {error && (
-        <div className="px-4 py-3 text-[0.8125rem] rounded-lg" role="alert" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
+        <AuthAlert role="alert">
           {error}
-          {signInAgain && <> <a href={`/login${oauthMarkerQuery()}`} className="underline underline-offset-4">Sign in</a></>}
-        </div>
+          {signInAgain && <> <a href={`/login${oauthMarkerQuery()}`} className={`underline underline-offset-4 ${LINK_TARGET}`}>Sign in</a></>}
+        </AuthAlert>
       )}
       {step === 'intro' && (
         <>
-          <p className="text-[0.875rem]" style={mutedText}>
+          <p className={`text-[14px] ${mutedText}`}>
             Two-step verification asks for a 6-digit code from an authenticator app each time you sign in.
             You will also get recovery codes. If you lose both your authenticator and your recovery codes,
             there is no way back into this account: nobody, including Deft, can restore access.
@@ -161,51 +156,49 @@ export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinis
           {needsPassword && (
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Current password"
               autoComplete="current-password" aria-label="Current password"
-              className="w-full h-11 px-4 text-[0.875rem] outline-none" style={inputStyle} />
+              className="deft-input" />
           )}
           {replacing && (
             <input value={proof} onChange={(e) => setProof(e.target.value)} placeholder="Current code or a recovery code"
               autoComplete="one-time-code" aria-label="Current code or a recovery code"
-              className="w-full h-11 px-4 text-[0.875rem] outline-none" style={inputStyle} />
+              className="deft-input" />
           )}
           <button type="button" onClick={start} disabled={busy || (replacing && !proof.trim()) || (needsPassword && !password)}
-            className="w-full h-11 font-semibold text-[0.875rem] disabled:opacity-50 inline-flex items-center justify-center gap-2" style={primaryButton}>
-            {busy && <Loader2 size={15} className="animate-spin" />}
+            aria-busy={busy} className="deft-btn deft-btn-primary w-full">
             {replacing ? 'Replace authenticator' : 'Set up two-step verification'}
           </button>
+          {cancel}
         </>
       )}
       {step === 'secret' && (
         <form onSubmit={confirm} className="flex flex-col gap-4">
-          <p className="text-[0.875rem]" style={mutedText}>
+          <p className={`text-[14px] ${mutedText}`}>
             Scan this QR code with your authenticator app, then enter the 6-digit code it shows.
           </p>
           {/* Drawn here from the URL; the secret is never sent anywhere to make it. */}
-          <div className="self-center rounded-lg overflow-hidden" style={{ border: '1px solid var(--outline-variant)' }}>
+          <div className="self-center overflow-hidden rounded-lg border border-[var(--outline-variant)]">
             <QrCode value={otpauthUrl} label="QR code for your authenticator app" />
           </div>
           <div className="flex flex-col gap-2">
-            <span className="text-[0.8125rem]" style={mutedText}>Can&apos;t scan it? Enter this key instead:</span>
-            <span className="text-[0.6875rem] font-semibold uppercase" style={{ ...mutedText, letterSpacing: '0.05em' }}>Setup key</span>
-            <code className="p-3 text-[0.875rem] break-all select-all" data-testid="two-step-secret"
-              style={{ ...inputStyle, fontFamily: 'var(--font-mono, monospace)' }}>{secret.replace(/(.{4})/g, '$1 ').trim()}</code>
-            <a href={otpauthUrl} className="text-[0.8125rem] underline underline-offset-4 break-all" style={{ color: 'var(--primary)' }}>
+            <span className={`text-[13px] ${mutedText}`}>Can&apos;t scan it? Enter this key instead:</span>
+            <span className="deft-label">Setup key</span>
+            <code className={`${well} break-all p-3 text-[14px]`} data-testid="two-step-secret">{secret.replace(/(.{4})/g, '$1 ').trim()}</code>
+            <a href={otpauthUrl} className={`self-start break-all text-[13px] text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>
               Open in an authenticator app on this device
             </a>
           </div>
-          <div className="flex flex-col gap-2">
-            <label htmlFor="two-step-enrol-code" className="text-[0.6875rem] font-semibold uppercase" style={{ ...mutedText, letterSpacing: '0.05em' }}>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="two-step-enrol-code" className="deft-label">
               Code from the app
             </label>
             <input id="two-step-enrol-code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="123456"
               inputMode="numeric" autoComplete="one-time-code" maxLength={7} autoFocus required
-              className="w-full h-11 px-4 text-[0.875rem] outline-none" style={inputStyle} />
+              className="deft-input" />
           </div>
-          <button type="submit" disabled={busy || code.trim().length < 6}
-            className="w-full h-11 font-semibold text-[0.875rem] disabled:opacity-50 inline-flex items-center justify-center gap-2" style={primaryButton}>
-            {busy && <Loader2 size={15} className="animate-spin" />}
+          <button type="submit" disabled={busy || code.trim().length < 6} aria-busy={busy} className="deft-btn deft-btn-primary w-full">
             Turn on two-step verification
           </button>
+          {cancel}
         </form>
       )}
     </div>

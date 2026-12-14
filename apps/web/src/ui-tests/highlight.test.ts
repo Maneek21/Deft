@@ -25,6 +25,13 @@ for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as con
     assert.deepEqual(below(tokens, 4.5, cross(['--hl-text'], [...SURFACES, '--raised-bg', '--hl-soft'])), []);
     assert.deepEqual(below(tokens, 4.5, cross(TEXT, ['--hl-soft', '--raised-bg'])), []);
     assert.deepEqual(below(tokens, 3, cross(['--hl-ring'], [...SURFACES, '--raised-bg', '--hl-soft'])), []);
+    // The edge of a field or an unticked box, also in a chosen row; in the dark also under the pointer.
+    const grounds = [...SURFACES, '--raised-bg', '--hl-soft'];
+    assert.deepEqual(below(tokens, 3, cross(['--input-border'], grounds)), []);
+    if (theme === 'dark') for (const ground of grounds) {
+      const value = ratio(resolve(tokens, '--input-border'), over(resolve(tokens, '--bg-hover'), resolve(tokens, ground)));
+      assert.ok(value >= 3, `the edge of a field on ${ground} under the pointer: ${value.toFixed(2)}`);
+    }
     // A filled button's edge: the fill itself in light; in dark the line inside it, at rest and on hover.
     const line = resolve(tokens, '--accent-fill-line');
     for (const fill of ['--hl-fill', '--hl-fill-hover']) for (const surface of SURFACES) {
@@ -60,7 +67,7 @@ test('a light value that was forgotten fails: every colour and shadow in :root h
   // White on a fill is white in both modes.
   assert.deepEqual(own.filter((name) => light[name] === undefined), ['--on-primary-container']);
   // The raised selected row of the side menu and of tabs: never the highlight.
-  assert.deepEqual([light['--raised-bg'], dark['--raised-bg']], ['#FFFFFF', '#34312C']);
+  assert.deepEqual([light['--raised-bg'], dark['--raised-bg']], ['#FFFFFF', '#2A2723']);
 });
 
 test('status, edit, agent, avatar and destructive colours do not follow the highlight', () => {
@@ -108,13 +115,18 @@ test('a chosen row of a floating list is told by heavier text, a bar on its lead
   const forced = plain.split('@media (forced-colors: active) {').slice(1).find((part) => part.trimStart().startsWith('.deft-option-chosen'));
   assert.match(forced?.split('}')[0] ?? '', /outline: 2px solid Highlight;/);
 
+  // The two lists that float over the text stand on the shared menu surface, with no ground or shadow of their own.
+  const menu = rule('.deft-menu-surface');
+  assert.match(menu, /background: var\(--surface-container\);/);
+  assert.match(menu, /box-shadow: var\(--shadow-pop\);/);
   for (const [file, ground, rows] of [
-    ['editor/slash-menu-popup.tsx', /max-h-\[320px\]"\s*style=\{\{\s*background: '([^']+)'/, 1],
-    ['editor/wiki-link-popup.tsx', /role="listbox"[\s\S]*?background: '([^']+)'/, 2],
+    ['editor/slash-menu-popup.tsx', /className="(deft-menu-surface) [^"]*max-h-\[320px\]"\s*>/, 1],
+    ['editor/wiki-link-popup.tsx', /role="listbox"\s*aria-label="[^"]*"\s*className="(deft-menu-surface) [^"]*"\s*>/, 2],
     ['documents/principal-picker.tsx', /role="listbox"[\s\S]*?background: '([^']+)'/, 1],
   ] as const) {
     const text = files.find((entry) => entry.file === `components/${file}`)!.text.replace(/\r\n/g, '\n');
-    assert.equal(ground.exec(text)?.[1], 'var(--surface-container)', `${file} is a card`);
+    assert.match(ground.exec(text)?.[1] ?? '', /^(?:deft-menu-surface|var\(--surface-container\))$/, `${file} is a card`);
+    if (file.startsWith('editor/')) assert.doesNotMatch(text, /\bshadow-|background: 'var\(--surface-container\)'/, `${file}: no surface of its own`);
     const chosen = [...text.matchAll(/className=\{`([^`]*)\$\{(?:isSelected|index === current) \? 'deft-option-chosen' : ''\}`\}/g)];
     assert.equal(chosen.length, rows, `${file}: every kind of row`);
     // A label with a weight of its own would not get heavier with its row.
@@ -122,6 +134,17 @@ test('a chosen row of a floating list is told by heavier text, a bar on its lead
   }
   for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
     assert.deepEqual(below(tokensFor(theme, highlight), 3, [['--primary-container', '--surface-container'], ['--primary-container', '--bg-active']]), [], `the bar, ${highlight} ${theme}`);
+  }
+});
+
+test('a place in the side menu is raised from the window ground, not tinted', () => {
+  const menu = files.find((entry) => entry.file === 'components/sidebar.tsx')!.text;
+  assert.match(menu, /className="deft-nav-row"/);
+  assert.match(css, /\.deft-nav-row\[aria-current\]:not\(\[aria-current="false"\]\) \{\s*background: var\(--raised-bg\);/);
+  for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
+    const tokens = tokensFor(theme, highlight);
+    const [a, b] = [resolve(tokens, 'var(--sidebar-bg)'), resolve(tokens, 'var(--raised-bg)')];
+    assert.ok(Math.max(...[0, 1, 2].map((i) => Math.abs(a[i]! - b[i]!))) >= 8, `side menu, ${highlight} ${theme}`);
   }
 });
 
@@ -147,16 +170,13 @@ const anyForm = (hexes: string[]) => new RegExp(hexes.map((hex) => {
 const USER_COLOURS = ['components/label-picker.tsx', 'app/(app)/settings/tags/page.tsx', 'components/create-project-modal.tsx', 'components/project-settings-modal.tsx', 'app/(app)/settings/agent-employees/create/page.tsx'];
 /** A set of colours that tells kinds of things apart (knowledge types, record groups, calendar sources). */
 const CATEGORY_COLOURS = ['app/(app)/knowledge/graph.tsx', 'app/(app)/knowledge/page.tsx', 'components/modules/module-record-explorer.tsx', 'lib/calendar.ts'];
-/** Allowed for now; emptied when the status map and the people and agents change are both in. */
-const HELD_STATUS: string[] = [];
-const HELD_CHAT = ['components/space-chat.tsx', 'components/thread-panel.tsx', 'components/rich-composer.tsx', 'components/person-avatar.tsx'];
 /** The App renderer's fill, hover and white text, used together when a page has no tokens. Measured in its own test. */
 const RENDERER = { file: 'lib/app-experience-renderer.ts', values: ['5F4FD1', '5647BC'] };
 
 const lineOf = (text: string, index: number) => text.slice(0, index).split('\n').length;
 
 test('interface code names no violet, and no highlight value, of its own', () => {
-  const allowed = new Set(['app/globals.css', ...USER_COLOURS, ...CATEGORY_COLOURS, ...HELD_STATUS, ...HELD_CHAT]);
+  const allowed = new Set(['app/globals.css', ...USER_COLOURS, ...CATEGORY_COLOURS]);
   const found = files.filter(({ file }) => !allowed.has(file)).flatMap(({ file, text }) => [...text.matchAll(anyForm([...OLD_VIOLETS, ...HIGHLIGHT_VALUES]))]
     .filter((match) => !(file === RENDERER.file && RENDERER.values.includes(match[0].slice(1).toUpperCase())))
     .map((match) => `${file}:${lineOf(text, match.index)} ${match[0]}`));
@@ -181,8 +201,7 @@ function whiteOnText(file: string, text: string, names: string): string[] {
 }
 
 test('nothing puts white on --primary or --accent: both are text colours, pale in dark', () => {
-  const held = new Set([...HELD_STATUS, ...HELD_CHAT]);
-  assert.deepEqual(files.filter(({ file }) => file.endsWith('.tsx') && !held.has(file)).flatMap(({ file, text }) => whiteOnText(file, text, 'primary|accent')), []);
+  assert.deepEqual(files.filter(({ file }) => file.endsWith('.tsx')).flatMap(({ file, text }) => whiteOnText(file, text, 'primary|accent')), []);
   const probe = [
     "const a = <b style={{ background: on ? 'var(--primary)' : 'none', color: 'white' }} />;",
     "const b = <b style={{ background: 'var(--accent)' }}><Check style={{ color: 'white' }} /></b>;",

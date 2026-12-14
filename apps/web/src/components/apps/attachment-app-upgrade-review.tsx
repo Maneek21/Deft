@@ -8,6 +8,6 @@ export function AttachmentAppUpgradeReviewPanel({review,busy,accepted,onAccept,o
   <p>Old pending work: {Object.entries(review.blockers.old_work).filter(([,count])=>count>0).map(([state,count])=>`${state.replaceAll('_',' ')}: ${count}`).join(', ')||'None'}. Active dependents: {review.blockers.active_dependents}. Pending public follow-ups: {review.blockers.pending_public_followups}.</p>
   {blocked&&<p role="alert">Pending work or dependent Apps block this upgrade. Resolve it through its normal controls, then request a fresh review. Do not repeat uncertain actions.</p>}
   <label className="flex min-h-11 items-start gap-2"><input type="checkbox" checked={accepted} disabled={busy||blocked} onChange={event=>onAccept(event.target.checked)}/><span>I reviewed this exact access change and accept the host policy. Existing effects retain their original review; account and Runtime access must be reviewed again.</span></label>
-  <div className="flex flex-wrap gap-2"><button type="button" className="deft-pill min-h-11" disabled={busy||blocked||!accepted} onClick={onActivate}>Accept review and upgrade</button><button type="button" className="deft-pill min-h-11" disabled={busy} onClick={onClose}>Close review</button></div>
+  <div className="flex flex-wrap gap-2"><button type="button" className="deft-btn deft-btn-primary" disabled={busy||blocked||!accepted} onClick={onActivate}>Accept review and upgrade</button><button type="button" className="deft-btn deft-btn-secondary" disabled={busy} onClick={onClose}>Close review</button></div>
  </section>;
 }

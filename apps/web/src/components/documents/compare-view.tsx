@@ -76,7 +76,7 @@ function ChangeCredit({ credited, names }: { credited: BlockChange['credited']; 
   const writers = creditedNames(credited, names);
   if (writers.length === 0) return null;
   return (
-    <p className="flex min-w-0 flex-wrap items-center gap-1 text-[11.5px]" style={{ color: 'var(--on-surface-variant)' }}>
+    <p className="flex min-w-0 flex-wrap items-center gap-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
       <span>By</span>
       {writers.map((writer, index) => (
         <span key={writer.text} className="inline-flex items-center gap-1">
@@ -121,11 +121,11 @@ export function CompareView({ documentId, scope, from, to, agentsOnly, names }: 
       {data.changes.map((change) => {
         const ops = inlineOps(change);
         return (
-        <li key={`${change.block_id}:${change.change}`} className="flex min-w-0 flex-col gap-1 py-2" style={{ borderTop: '1px solid var(--outline-variant)' }}>
+        <li key={`${change.block_id}:${change.change}`} className="flex min-w-0 flex-col gap-1 py-2" style={{ borderTop: '1px solid var(--ghost-border)' }}>
           {change.change === 'moved' ? (
             // A moved block's text didn't change: it reads as itself, not as removed and added.
             <p className="whitespace-pre-wrap break-words text-[12px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>
-              <span className="mr-1 text-[11.5px]" style={{ color: 'var(--on-surface-variant)' }}>Moved:</span>
+              <span className="mr-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Moved:</span>
               {(change.after_text ?? change.before_text ?? '').trim() || 'An empty block'}
             </p>
           ) : ops ? (

@@ -59,11 +59,11 @@ export function ModuleLinkTaskDialog({ resourceId, linkedTaskIds, onClose, onLin
     finally { setBusy(null); }
   };
 
-  return <AppDialog title="Link an existing task" onClose={() => { if (!busy) onClose(); }} footer={<button type="button" disabled={Boolean(busy)} onClick={onClose} className="min-h-10 rounded-full px-4 text-sm">Cancel</button>}>
+  return <AppDialog title="Link an existing task" onClose={() => { if (!busy) onClose(); }} footer={<button type="button" disabled={Boolean(busy)} onClick={onClose} className="deft-btn deft-btn-ghost">Cancel</button>}>
     <p className="mb-4 text-sm text-[var(--on-surface-variant)]">Keep the same task, assignee, due date, and conversation in Deft.</p>
-    <label className="flex min-h-11 items-center gap-2 rounded-lg border border-[var(--ghost-border)] px-3 focus-within:border-[var(--primary)]">
+    <label className="flex min-h-11 items-center gap-2 rounded-lg border border-[var(--input-border)] px-3 focus-within:border-[var(--primary-container)]">
       <Search size={16} aria-hidden="true" />
-      <input autoFocus aria-label="Search existing tasks" value={query} disabled={Boolean(busy)} onChange={(event) => setQuery(event.target.value)} placeholder="Search by title or task ID…" className="min-h-11 min-w-0 flex-1 bg-transparent text-sm outline-none focus:shadow-none! focus-visible:outline-none!" />
+      <input data-boxed autoFocus aria-label="Search existing tasks" value={query} disabled={Boolean(busy)} onChange={(event) => setQuery(event.target.value)} placeholder="Search by title or task ID…" className="min-h-11 min-w-0 flex-1 bg-transparent text-sm outline-none focus:shadow-none! focus-visible:outline-none!" />
     </label>
     {error && <div role="alert" className="mt-3 text-sm text-[var(--error)]">{error}<button type="button" disabled={Boolean(busy)} onClick={() => setRetry((value) => value + 1)} className="ml-2 min-h-11 underline">Retry search</button></div>}
     {searching ? <p role="status" className="flex items-center gap-2 py-4 text-sm"><Loader2 size={14} className="animate-spin" />Searching tasks…</p>

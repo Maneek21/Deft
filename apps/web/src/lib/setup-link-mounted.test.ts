@@ -76,7 +76,7 @@ async function submit(tab: any) {
   await tab.getByRole('button', { name: 'Create workspace' }).waitFor();
   await tab.getByPlaceholder('Full name').fill('Ada');
   await tab.getByPlaceholder('name@company.com').fill('ada@example.test');
-  await tab.getByPlaceholder('••••••••').fill('a-long-password');
+  await tab.locator('#signup-password').fill('a-long-password');
   await tab.getByPlaceholder('Your team or company').fill('Analytical');
   await tab.getByRole('button', { name: 'Create workspace' }).click();
   await tab.getByText('stopped by the test').waitFor();

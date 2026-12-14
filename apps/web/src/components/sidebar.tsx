@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, type MouseEvent as ReactMouseEvent } from 'react';
+import { useState, useEffect, useRef, useCallback, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
@@ -33,6 +33,7 @@ import {
   Settings,
   Sun,
   Moon,
+  Palette,
   X,
   LogOut,
   Plus,
@@ -71,12 +72,18 @@ import { DriveSidebarContent } from './drive/drive-sidebar';
 import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
 import { useInboxCount } from '@/hooks/use-inbox-count';
-import { AppMenu, type AppMenuItem } from './overlay-primitives';
+import { accepted, DO_NOT_DISTURB, NO_STATUS, useOwnStatus, type OwnStatus } from '@/hooks/use-own-status';
+import { isDoNotDisturbStatus } from '@/lib/notification-toast';
+import { AppDialog, AppMenu, type AppMenuItem } from './overlay-primitives';
+import { useToast } from './toast';
 import { getSocket } from '@/lib/socket';
 import { agentStatesByUser } from '@/lib/agent-state';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { PersonAvatar } from './person-avatar';
+import { SearchButton } from './search-button';
+import { NotificationBell } from './notification-bell';
+import { DoNotDisturbSign } from './app-header';
 
 type AgentEmployee = {
   id: string;
@@ -135,11 +142,37 @@ const navItems: CoreNavigationItem[] = [
 ];
 
 function PrimaryNavigationIcon({ item }: { item: PrimaryNavigationItem }) {
-  if (item.kind === 'module') return <ModuleIcon token={item.icon} size={18} />;
-  if (item.kind === 'app') return <AppWindow size={18} strokeWidth={1.5} />;
+  if (item.kind === 'module') return <ModuleIcon token={item.icon} size={16} />;
+  if (item.kind === 'app') return <AppWindow size={16} strokeWidth={1.5} />;
   const Icon = item.icon;
-  return <Icon size={18} strokeWidth={1.5} />;
+  return <Icon size={16} strokeWidth={1.5} />;
 }
+
+/** The name above a list in the menu, with its buttons on the right. Without buttons it keeps 14 px of air above, so it does not read as one of the rows. */
+function GroupLabel({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
+  return (
+    <div className={`flex items-center justify-between gap-2 ps-2.5 ${actions ? 'mt-1 min-h-8' : 'pb-1 pt-3.5'}`}>
+      <span className="deft-label min-w-0 truncate">{children}</span>
+      {actions && <div className="flex flex-shrink-0 items-center">{actions}</div>}
+    </div>
+  );
+}
+
+/**
+ * A number at the end of a row. What is for you by name takes the highlight; the rest stays quiet. Over 99 it says 99+,
+ * except where the row has always shown the whole number (`exact`).
+ */
+function RowCount({ count, forYou = false, exact = false, title }: { count: number; forYou?: boolean; exact?: boolean; title?: string }) {
+  if (count <= 0) return null;
+  return (
+    <span className={`deft-count ${forYou ? 'text-white' : ''}`} style={forYou ? { background: 'var(--accent-fill)' } : undefined} title={title}>
+      {count > 99 && !exact ? '99+' : count}
+    </span>
+  );
+}
+
+/** A row with something new in it reads heavier than the rows around it. */
+const rowWeight = (unread: boolean) => (unread ? 'font-semibold text-[var(--on-surface)]' : '');
 
 // ── Chat sidebar content (Spaces + DMs) ──────────────────────────────
 function ChatSidebarContent({
@@ -206,83 +239,47 @@ function ChatSidebarContent({
   return (
     <>
       {/* Spaces */}
-      <div className="px-3 pt-5 pb-1">
-        <div className="flex items-center justify-between px-2 mb-2">
-          <span
-            className="text-[0.6875rem] font-semibold uppercase tracking-[0.05em]"
-            style={{ color: 'var(--outline)' }}
-          >
-            Spaces
-          </span>
-          <div className="flex items-center gap-1">
+      <div className="flex flex-col gap-px px-2 pb-1.5">
+        <GroupLabel actions={(
+          <>
             {canBrowsePublicSpaces(user?.role) && (
               <button
                 onClick={() => setBrowseSpacesOpen(true)}
-                className="deft-control inline-flex items-center justify-center p-0.5 rounded"
-                style={{ color: 'var(--outline)' }}
+                className="deft-icon-button"
                 title="Browse spaces"
                 aria-label="Browse spaces"
               >
-                <Compass size={13} strokeWidth={1.5} />
+                <Compass size={14} strokeWidth={1.5} />
               </button>
             )}
-            <button
-              onClick={onOpenCreateSpace}
-              className="deft-control inline-flex items-center justify-center p-0.5 rounded"
-              style={{ color: 'var(--outline)' }}
-              title="Create space"
-            >
-              <Plus size={13} strokeWidth={1.5} />
+            <button onClick={onOpenCreateSpace} className="deft-icon-button" title="Create space" aria-label="Create space">
+              <Plus size={14} strokeWidth={1.5} />
             </button>
-          </div>
-        </div>
+          </>
+        )}>Spaces</GroupLabel>
         {publicSpaces.map((space) => {
           const active = activeSpaceId === space.id && pathname.startsWith('/chat');
           const unread = unreadCounts.get(space.id) || 0;
           const mentions = mentionCounts.get(space.id) || 0;
-          const hasUnread = unread > 0;
-          const hasMentions = mentions > 0;
+          const hasUnread = unread > 0 || mentions > 0;
 
           return (
             <div key={space.id} className="relative">
               <Link
                 href={`/chat?space=${space.id}`}
                 onClick={(event) => handleSpaceLinkClick(event, space.id)}
-                className="deft-control deft-control-sm w-full text-left px-2 flex items-center gap-1.5 relative"
-                style={{
-                  background: active ? 'var(--bg-active)' : 'transparent',
-                  color: active ? 'var(--on-surface)' : hasUnread ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-                  fontWeight: active ? 500 : hasUnread ? 600 : 500,
-                  fontSize: '0.8125rem',
-                  borderRadius: '999px',
-                  paddingRight: activeHuddles.has(space.id) ? '3rem' : undefined,
-                }}
+                aria-current={active ? 'page' : undefined}
+                className={`deft-nav-row ${rowWeight(hasUnread)}`}
+                style={{ paddingRight: HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem' : undefined }}
               >
-                {space.type === 'private' ? (
-                  <Lock size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ opacity: active ? 0.7 : 0.4 }}
-                    aria-label="Private channel" role="img" />
-                ) : (
-                  <Hash size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ opacity: active ? 0.7 : 0.4 }} />
-                )}
-                <span className="truncate flex-1">{space.name}</span>
+                {space.type === 'private'
+                  ? <Lock size={16} strokeWidth={1.5} aria-label="Private channel" role="img" />
+                  : <Hash size={16} strokeWidth={1.5} />}
+                <span className="min-w-0 flex-1 truncate">{space.name}</span>
                 {space.is_muted && (
-                  <BellOff size={10} className="flex-shrink-0" style={{ color: 'var(--outline)', opacity: 0.5 }} />
+                  <span className="inline-flex flex-shrink-0" style={{ color: 'var(--outline)' }}><BellOff size={12} strokeWidth={1.5} /></span>
                 )}
-                {hasMentions ? (
-                  <div
-                    className="min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-bold text-white px-1 flex-shrink-0"
-                    style={{ background: 'var(--accent-fill)' }}
-                  >
-                    {mentions}
-                  </div>
-                ) : hasUnread ? (
-                  <div
-                    className="min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-medium text-white px-1 flex-shrink-0"
-                    style={{ background: 'var(--accent-fill)' }}
-                  >
-                    {unread > 99 ? '99+' : unread}
-                  </div>
-                ) : null}
+                <RowCount count={mentions || unread} forYou={mentions > 0} exact={mentions > 0} />
               </Link>
               {HUDDLES_ENABLED && activeHuddles.has(space.id) && (
                 <button
@@ -291,11 +288,11 @@ function ChatSidebarContent({
                   disabled={huddleBusy}
                   aria-busy={huddleBusy}
                   aria-label={`Join huddle in ${space.name} with ${activeHuddles.get(space.id)!.participants.length} participants`}
-                  className="deft-control deft-control-sm absolute right-1 top-1/2 -translate-y-1/2 flex min-w-[44px] items-center justify-center gap-1 text-[9px] font-medium flex-shrink-0 px-1.5 py-0.5 rounded-full hover:opacity-80 disabled:cursor-wait disabled:opacity-60"
-                  style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e' }}
+                  className="deft-control absolute right-1 top-1/2 flex min-w-[44px] flex-shrink-0 -translate-y-1/2 items-center justify-center gap-1 rounded-full px-1.5 py-1 text-[11px] font-medium hover:opacity-80 disabled:cursor-wait disabled:opacity-60"
+                  style={{ background: 'var(--success-container)', color: 'var(--success)' }}
                   title="Join huddle"
                 >
-                  <Headphones size={10} />
+                  <Headphones size={12} />
                   {activeHuddles.get(space.id)!.participants.length}
                 </button>
               )}
@@ -305,23 +302,12 @@ function ChatSidebarContent({
       </div>
 
       {/* DMs */}
-      <div className="px-3 pt-5 pb-1">
-        <div className="flex items-center justify-between px-2 mb-2">
-          <span
-            className="text-[0.6875rem] font-semibold uppercase tracking-[0.05em]"
-            style={{ color: 'var(--outline)' }}
-          >
-            Direct Messages
-          </span>
-          <button
-            onClick={() => setCreateDmOpen(true)}
-            className="deft-control inline-flex items-center justify-center p-0.5 rounded"
-            style={{ color: 'var(--outline)' }}
-            title="New direct message"
-          >
-            <Plus size={13} strokeWidth={1.5} />
+      <div className="flex flex-col gap-px px-2 pb-1.5">
+        <GroupLabel actions={(
+          <button onClick={() => setCreateDmOpen(true)} className="deft-icon-button" title="New direct message" aria-label="New direct message">
+            <Plus size={14} strokeWidth={1.5} />
           </button>
-        </div>
+        )}>Direct messages</GroupLabel>
         {dmSpaces
           .slice()
           .sort((a, b) => {
@@ -343,8 +329,7 @@ function ChatSidebarContent({
             const active = activeSpaceId === space.id && pathname.startsWith('/chat');
             const unread = unreadCounts.get(space.id) || 0;
             const mentions = mentionCounts.get(space.id) || 0;
-            const hasUnread = unread > 0;
-            const hasMentions = mentions > 0;
+            const hasUnread = unread > 0 || mentions > 0;
 
             const isGroup = space.type === 'group_dm' || others.length > 1;
             const primary = others[0];
@@ -361,19 +346,13 @@ function ChatSidebarContent({
                 key={space.id}
                 href={`/chat?space=${space.id}`}
                 onClick={(event) => handleSpaceLinkClick(event, space.id)}
-                className="deft-control deft-control-sm w-full text-left px-2 flex items-center gap-2"
-                style={{
-                  background: active ? 'var(--bg-active)' : 'transparent',
-                  color: active ? 'var(--on-surface)' : hasUnread ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-                  fontWeight: active ? 500 : hasUnread ? 600 : 500,
-                  fontSize: '0.8125rem',
-                  borderRadius: '999px',
-                }}
+                aria-current={active ? 'page' : undefined}
+                className={`deft-nav-row ${rowWeight(hasUnread)}`}
               >
                 <div className="relative flex-shrink-0 w-6 h-6">
                   {isGroup ? (
                     <div className="relative w-6 h-6">
-                      {others.slice(0, 2).map((m, i) => (
+                      {others.slice(0, others.length > 2 ? 1 : 2).map((m, i) => (
                         <PersonAvatar
                           key={m.id}
                           name={m.name}
@@ -381,23 +360,17 @@ function ChatSidebarContent({
                           kind={m.kind}
                           isDefty={m.id === deftyUserId}
                           size={16}
-                          className="absolute"
-                          style={{
-                            boxShadow: '0 0 0 1.5px var(--surface-container-low)',
-                            top: i === 0 ? 0 : 'auto',
-                            bottom: i === 1 ? 0 : 'auto',
-                            left: i === 0 ? 0 : 'auto',
-                            right: i === 1 ? 0 : 'auto',
-                          }}
+                          className={`absolute ${i === 0 ? 'left-0 top-0' : 'bottom-0 right-0'}`}
+                          style={{ boxShadow: '0 0 0 1.5px var(--sidebar-bg)' }}
                         />
                       ))}
                       {others.length > 2 && (
-                        <div
-                          className="absolute -bottom-0.5 -right-0.5 text-[8px] font-medium"
-                          style={{ color: 'var(--outline)' }}
+                        <span
+                          className="absolute bottom-0 right-0 flex h-4 min-w-4 items-center justify-center rounded-full text-[11px] font-medium leading-none"
+                          style={{ background: 'var(--surface-container-highest)', color: 'var(--on-surface-variant)', boxShadow: '0 0 0 1.5px var(--sidebar-bg)' }}
                         >
-                          +{others.length - 2}
-                        </div>
+                          +{others.length - 1}
+                        </span>
                       )}
                     </div>
                   ) : (
@@ -416,31 +389,18 @@ function ChatSidebarContent({
                           className="absolute -bottom-0.5 -right-0.5 w-[10px] h-[10px] rounded-full"
                           style={{
                             background: memberStatus === 'online' ? 'var(--status-green)' : 'var(--status-amber)',
-                            border: '2px solid var(--surface-container-low)',
+                            border: '2px solid var(--sidebar-bg)',
                           }}
                         />
                       )}
                     </>
                   )}
                 </div>
-                <span className="truncate flex-1">{label}</span>
+                <span className="min-w-0 flex-1 truncate">{label}</span>
                 <AgentStateNote state={agentState} />
-                {isAgent && !agentState && !hasMentions && !hasUnread && <AIBadge />}
-                {hasMentions ? (
-                  <div
-                    className="min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-bold text-white px-1 flex-shrink-0"
-                    style={{ background: 'var(--accent-fill)' }}
-                  >
-                    {mentions}
-                  </div>
-                ) : hasUnread ? (
-                  <div
-                    className="min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-medium text-white px-1 flex-shrink-0"
-                    style={{ background: 'var(--accent-fill)' }}
-                  >
-                    {unread > 99 ? '99+' : unread}
-                  </div>
-                ) : null}
+                {isAgent && !agentState && !hasUnread && <AIBadge />}
+                {/* A message to you alone is for you, as one that names you is. */}
+                <RowCount count={mentions || unread} forYou={mentions > 0 || !isGroup} exact={mentions > 0} />
               </Link>
             );
           })}
@@ -448,15 +408,8 @@ function ChatSidebarContent({
 
       {/* Agent Employees */}
       {agentEmployees.length > 0 && (
-        <div className="px-3 pt-5 pb-1">
-          <div className="flex items-center justify-between px-2 mb-2">
-            <span
-              className="text-[0.6875rem] font-semibold uppercase tracking-[0.05em]"
-              style={{ color: 'var(--outline)' }}
-            >
-              Agent Employees
-            </span>
-          </div>
+        <div className="flex flex-col gap-px px-2 pb-1.5">
+          <GroupLabel>Agent employees</GroupLabel>
           {agentEmployees.map((employee) => {
             const agentState = agentStates.get(employee.user_id);
             return (
@@ -464,14 +417,7 @@ function ChatSidebarContent({
                 key={employee.id}
                 onClick={() => openDmWith(employee.user_id)}
                 title={agentConnectionStatus(employee).label}
-                className="deft-control deft-control-sm w-full text-left px-2 flex items-center gap-2"
-                style={{
-                  background: 'transparent',
-                  color: 'var(--on-surface-variant)',
-                  fontWeight: 500,
-                  fontSize: '0.8125rem',
-                  borderRadius: '999px',
-                }}
+                className="deft-nav-row"
               >
                 <PersonAvatar
                   name={employee.name}
@@ -479,15 +425,8 @@ function ChatSidebarContent({
                   kind="agent"
                   size={24}
                 />
-                <span className="truncate flex-1">{employee.name}</span>
-                {(employee.pending_action_count ?? 0) > 0 && (
-                  <span
-                    className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full flex-shrink-0"
-                    style={{ background: 'var(--surface-variant)', color: 'var(--on-surface-variant)' }}
-                  >
-                    {employee.pending_action_count}
-                  </span>
-                )}
+                <span className="min-w-0 flex-1 truncate">{employee.name}</span>
+                <RowCount count={employee.pending_action_count ?? 0} exact />
                 {agentState ? <AgentStateNote state={agentState} /> : <AIBadge />}
               </button>
             );
@@ -536,74 +475,46 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
   return (
     <>
       {/* My Tasks link */}
-      <div className="px-3 pt-3 pb-1">
+      <div className="px-2 pt-2">
         <Link
           href="/tasks?view=my"
           onClick={onNav}
-          className="deft-control w-full text-left px-2 flex items-center gap-2"
-          style={{
-            height: '36px',
-            background: isMyTasksActive ? 'var(--bg-active)' : 'transparent',
-            color: isMyTasksActive ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-            fontWeight: isMyTasksActive ? 500 : 500,
-            fontSize: '0.8125rem',
-            borderRadius: '999px',
-          }}
+          aria-current={isMyTasksActive ? 'page' : undefined}
+          className="deft-nav-row"
         >
-          <User size={18} strokeWidth={1.5} className="flex-shrink-0" style={{ opacity: isMyTasksActive ? 0.7 : 0.4 }} />
-          <span className="truncate flex-1">My Tasks</span>
+          <User size={16} strokeWidth={1.5} />
+          <span className="min-w-0 flex-1 truncate">My Tasks</span>
         </Link>
       </div>
 
       {/* Projects section */}
-      <div className="px-3 pt-4 pb-1">
-        <div className="flex items-center justify-between px-2 mb-2">
-          <span
-            className="text-[0.6875rem] font-semibold uppercase tracking-[0.05em]"
-            style={{ color: 'var(--outline)' }}
+      <div className="flex flex-col gap-px px-2 pb-1.5">
+        {/* Guests can't create projects (the API refuses with 403). */}
+        <GroupLabel actions={user?.role !== 'guest' && (
+          <button onClick={() => setCreateProjectOpen(true)} className="deft-icon-button" title="Create project" aria-label="Create project">
+            <Plus size={14} strokeWidth={1.5} />
+          </button>
+        )}>Projects</GroupLabel>
+        {projects.map((project) => (
+          <button
+            key={project.id}
+            onClick={() => { router.push(taskProjectHref(searchParams, project.id)); onNav?.(); }}
+            aria-current={activeProjectId === project.id ? 'page' : undefined}
+            className="deft-nav-row"
           >
-            Projects
-          </span>
-          {/* Guests can't create projects (the API refuses with 403). */}
-          {user?.role !== 'guest' && (
-            <button
-              onClick={() => setCreateProjectOpen(true)}
-              className="deft-control inline-flex items-center justify-center p-0.5 rounded"
-              style={{ color: 'var(--outline)' }}
-              title="Create project"
+            <span
+              aria-hidden="true"
+              className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[11px] font-semibold text-white"
+              style={{ background: project.color || 'var(--outline)' }}
             >
-              <Plus size={13} strokeWidth={1.5} />
-            </button>
-          )}
-        </div>
-        {projects.map((project) => {
-          const active = activeProjectId === project.id;
-          return (
-            <button
-              key={project.id}
-              onClick={() => { router.push(taskProjectHref(searchParams, project.id)); onNav?.(); }}
-              className="deft-control deft-control-sm w-full text-left px-2 flex items-center gap-2"
-              style={{
-                background: active ? 'var(--bg-active)' : 'transparent',
-                color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-                fontWeight: active ? 500 : 500,
-                fontSize: '0.8125rem',
-                borderRadius: '999px',
-              }}
-            >
-              <div
-                className="w-5 h-5 rounded flex items-center justify-center text-[10px] font-bold text-white flex-shrink-0"
-                style={{ background: project.color || 'var(--outline)' }}
-              >
-                {project.prefix.charAt(0)}
-              </div>
-              <span className="truncate flex-1">{project.name}</span>
-              <span className="text-[11px] flex-shrink-0" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
-                {project.total_tasks}
-              </span>
-            </button>
-          );
-        })}
+              {project.prefix.charAt(0)}
+            </span>
+            <span className="min-w-0 flex-1 truncate">{project.name}</span>
+            <span className="deft-num flex-shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>
+              {project.total_tasks}
+            </span>
+          </button>
+        ))}
       </div>
 
       {createProjectOpen && typeof document !== 'undefined' && createPortal(
@@ -637,17 +548,14 @@ function AppSidebarContent({ app, groups, pathname, onNav }: {
     : null;
   const followUpsActive = Boolean(followUpsHref && searchParams.get('workspace') === 'follow-ups');
   return (
-    <nav aria-label={`${app.name} navigation`} className="px-3 pt-4 pb-1">
-      <div className="px-2 mb-2 text-[0.6875rem] font-semibold uppercase tracking-[0.05em]" style={{ color: 'var(--outline)' }}>
-        {app.name}
-      </div>
+    <nav aria-label={`${app.name} navigation`} className="flex flex-col gap-px px-2 pb-1.5">
+      <GroupLabel>{app.name}</GroupLabel>
       {experienceNavigation?.items.map(item => <button
         key={item.id} type="button" disabled={item.disabled}
         onClick={() => { experienceNavigation.select(item.id); onNav(); }}
         aria-current={item.selected ? 'page' : undefined}
-        className="deft-control deft-control-sm flex w-full min-w-0 items-center gap-2 rounded-full px-3 text-left text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:opacity-50"
-        style={{ background: item.selected ? 'var(--bg-active)' : undefined, color: item.selected ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}
-      ><span className="truncate flex-1">{item.label}</span></button>)}
+        className="deft-nav-row"
+      ><span className="min-w-0 flex-1 truncate">{item.label}</span></button>)}
       {app.links.filter(link => !experienceNavigation?.items.length || !isAppNavigationLinkActive(pathname, link)).map((link) => {
         const active = isAppNavigationLinkActive(pathname, link, searchParams.get('view'));
         return (
@@ -657,32 +565,24 @@ function AppSidebarContent({ app, groups, pathname, onNav }: {
             onClick={onNav}
             aria-current={active ? 'page' : undefined}
             title={link.label}
-            className="deft-control deft-control-sm flex w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)]"
-            style={{
-              background: active ? 'var(--bg-active)' : undefined,
-              color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-            }}
+            className="deft-nav-row"
           >
-            <span className="flex-shrink-0" style={{ opacity: active ? 0.7 : 0.4 }}><ModuleIcon token="table" size={18} /></span>
-            <span className="truncate flex-1">{link.label}</span>
+            <ModuleIcon token="table" size={16} />
+            <span className="min-w-0 flex-1 truncate">{link.label}</span>
           </Link>
         );
       })}
       {followUpsHref && <>
-        <div className="mx-2 my-2 border-t" style={{ borderColor: 'var(--ghost-border)' }} />
+        <div className="mx-2.5 my-2 border-t" style={{ borderColor: 'var(--ghost-border)' }} />
         <Link
           href={followUpsHref}
           onClick={onNav}
           aria-current={followUpsActive ? 'page' : undefined}
           title="Linked tasks"
-          className="deft-control deft-control-sm flex w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)]"
-          style={{
-            background: followUpsActive ? 'var(--bg-active)' : undefined,
-            color: followUpsActive ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-          }}
+          className="deft-nav-row"
         >
-          <CalendarCheck2 size={18} className="flex-shrink-0" style={{ opacity: followUpsActive ? 0.7 : 0.4 }} />
-          <span className="truncate flex-1">Linked tasks</span>
+          <CalendarCheck2 size={16} strokeWidth={1.5} />
+          <span className="min-w-0 flex-1 truncate">Linked tasks</span>
         </Link>
       </>}
     </nav>
@@ -704,20 +604,18 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
   }, [advancedActive]);
 
   return (
-    <div className="px-3 pt-5 pb-6 overflow-y-auto">
+    <div className="px-2 pb-4 pt-2">
       {/* Polish2 P10: the sidebar's title, not a second eyebrow over the first group's ("YOUR ACCOUNT"). */}
-      <div className="flex items-center px-2 mb-3">
+      <div className="flex items-center px-2.5">
         <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>
           Settings
         </h2>
       </div>
-      <div className="space-y-4">
+      <div>
         {primaryGroups.map((group) => (
           <div key={group.label}>
-            <div className="px-2 pb-1 text-[0.625rem] font-semibold uppercase tracking-[0.06em]" style={{ color: 'var(--outline)' }}>
-              {group.label}
-            </div>
-            <div className="space-y-0.5">
+            <GroupLabel>{group.label}</GroupLabel>
+            <div className="flex flex-col gap-px">
               {group.items.map((section) => {
                 const active = isSettingsItemActive(pathname, section.href);
                 return (
@@ -725,17 +623,10 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
                     key={section.href}
                     href={section.href}
                     onClick={onNav}
-                    className="deft-control w-full text-left px-2 flex items-center gap-2 block"
-                    style={{
-                      height: '34px',
-                      background: active ? 'var(--bg-active)' : 'transparent',
-                      color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-                      fontWeight: 500,
-                      fontSize: '0.8125rem',
-                      borderRadius: '999px',
-                    }}
+                    aria-current={active ? 'page' : undefined}
+                    className="deft-nav-row"
                   >
-                    <span className="truncate">{section.name}</span>
+                    <span className="min-w-0 truncate">{section.name}</span>
                   </Link>
                 );
               })}
@@ -747,18 +638,15 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
             <button
               type="button"
               onClick={() => setAdvancedOpen((open) => !open)}
-              className="deft-control deft-control-sm flex w-full items-center justify-between rounded-full px-2 text-left"
-              style={{
-                background: advancedActive ? 'var(--bg-active)' : 'transparent',
-                color: advancedActive ? 'var(--on-surface)' : 'var(--outline)',
-              }}
+              className="deft-nav-row mt-2 justify-between"
+              aria-current={advancedActive && !advancedOpen ? 'true' : undefined}
               aria-expanded={advancedOpen}
             >
-              <span className="text-[0.625rem] font-semibold uppercase tracking-[0.06em]">{advancedGroup.label}</span>
-              <ChevronDown size={13} className={`transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
+              <span className="deft-label">{advancedGroup.label}</span>
+              <ChevronDown size={14} className={`transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
             </button>
             {advancedOpen && (
-              <div className="mt-1 space-y-0.5">
+              <div className="flex flex-col gap-px">
                 {advancedGroup.items.map((section) => {
                   const active = isSettingsItemActive(pathname, section.href);
                   return (
@@ -766,16 +654,10 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
                       key={section.href}
                       href={section.href}
                       onClick={onNav}
-                      className="deft-control block flex h-[34px] w-full items-center gap-2 px-2 text-left"
-                      style={{
-                        background: active ? 'var(--bg-active)' : 'transparent',
-                        color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-                        fontWeight: 500,
-                        fontSize: '0.8125rem',
-                        borderRadius: '999px',
-                      }}
+                      aria-current={active ? 'page' : undefined}
+                      className="deft-nav-row"
                     >
-                      <span className="truncate">{section.name}</span>
+                      <span className="min-w-0 truncate">{section.name}</span>
                     </Link>
                   );
                 })}
@@ -786,6 +668,13 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
       </div>
     </div>
   );
+}
+
+/** Unread messages beside Chat, what waits for you beside Notifications. */
+function NavigationCount({ item, count }: { item: PrimaryNavigationItem; count: number }) {
+  return item.href === '/inbox'
+    ? <RowCount count={count} forYou title={`${count} unread item${count === 1 ? '' : 's'}`} />
+    : <RowCount count={count} />;
 }
 
 // ── Main Sidebar ─────────────────────────────────────────────────────
@@ -804,7 +693,9 @@ export function Sidebar({
   mobileOpen: boolean;
   setMobileOpen: (open: boolean) => void;
 }) {
-  const { user, org, logout } = useAuth();
+  const { user, logout } = useAuth();
+  const { saveStatus } = useOwnStatus();
+  const toast = useToast();
   const { theme, toggleTheme } = useTheme();
   const { unreadCounts } = useChatContext();
   const pathname = usePathname();
@@ -835,7 +726,13 @@ export function Sidebar({
   const [helpOpen, setHelpOpen] = useState(false);
   // Hosted: "Report a problem". Self-hosted: the administrator's own address, if set.
   const support = useSupportConfig(Boolean(user));
-  const [dnd, setDnd] = useState(() => user?.status_text === 'Do Not Disturb');
+  // What was just asked for shows at once, until the server has answered; from then on only what is saved does.
+  const [askedDnd, setAskedDnd] = useState<boolean | null>(null);
+  const dndSaved = isDoNotDisturbStatus(user?.status_text);
+  const dnd = askedDnd ?? dndSaved;
+  // Do Not Disturb brings a moon of its own, and the menu already shows one, or is just taking it away. Any other emoji
+  // is the person's.
+  const statusEmoji = (dnd || dndSaved) && user?.status_emoji === DO_NOT_DISTURB.status_emoji ? null : user?.status_emoji;
   const userMenuBtnRef = useRef<HTMLButtonElement>(null);
   const navigationRef = useRef<HTMLElement>(null);
 
@@ -847,7 +744,8 @@ export function Sidebar({
       .filter((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden');
     focusable()[0]?.focus();
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileOpen(false);
+      // Not the Escape that closed a menu or a window above this one.
+      if (e.key === 'Escape' && !e.defaultPrevented) setMobileOpen(false);
       if (e.key !== 'Tab') return;
       const items = focusable();
       const first = items[0];
@@ -862,10 +760,43 @@ export function Sidebar({
     };
   }, [mobileOpen, setMobileOpen]);
 
+  // A phone turned sideways with the menu open: the menu beside the page takes over, so this one is closed, and no
+  // longer holds back Escape and Tab in what opens next.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const wide = window.matchMedia('(min-width: 768px)');
+    const close = () => { if (wide.matches) setMobileOpen(false); };
+    close();
+    wide.addEventListener('change', close);
+    return () => wide.removeEventListener('change', close);
+  }, [mobileOpen, setMobileOpen]);
+
   const toggleDnd = async () => {
+    if (askedDnd !== null) return;
     const next = !dnd;
-    setDnd(next);
-    await api.patch('/api/users/dnd', { enabled: next });
+    setAskedDnd(next);
+    try {
+      await saveStatus(() => accepted(next ? DO_NOT_DISTURB : NO_STATUS, api.patch('/api/users/dnd', { enabled: next })));
+    } catch {
+      setMobileOpen(false); // On a phone the open menu would lie over the message.
+      toast({ tone: 'error', message: `Do Not Disturb could not be turned ${next ? 'on' : 'off'}. Try again.` });
+    } finally {
+      setAskedDnd(null);
+    }
+  };
+
+  const clearStatus = async () => {
+    try {
+      await saveStatus(() => accepted(NO_STATUS, api.delete('/api/users/status')));
+    } catch {
+      setMobileOpen(false);
+      toast({ tone: 'error', message: 'Your status could not be cleared. Try again.' });
+    }
+  };
+
+  // Close sidebar on mobile when navigating
+  const handleNav = () => {
+    if (window.innerWidth < 768) setMobileOpen(false);
   };
 
   const userMenuItems: AppMenuItem[] = [
@@ -888,6 +819,11 @@ export function Sidebar({
       label: theme === 'dark' ? 'Light mode' : 'Dark mode',
       icon: theme === 'dark' ? <Sun size={14} strokeWidth={1.5} /> : <Moon size={14} strokeWidth={1.5} />,
       onSelect: toggleTheme,
+    },
+    {
+      label: 'Appearance',
+      icon: <Palette size={14} strokeWidth={1.5} />,
+      onSelect: () => { handleNav(); router.push('/settings/appearance'); },
     },
     ...(support?.report || support?.contact_email ? [{
       label: support.report ? 'Report a problem' : 'Get help',
@@ -948,15 +884,11 @@ export function Sidebar({
 
   // Inbox unread count (mentions, DMs, pending approvals)
   const { count: inboxCount } = useInboxCount();
+  const navigationCount = (item: PrimaryNavigationItem) => (item.kind !== 'core' ? 0 : item.href === '/chat' ? totalUnread : item.href === '/inbox' ? inboxCount : 0);
 
   const handleSpaceClick = (id: string) => {
     onSelectSpace(id);
     setMobileOpen(false);
-  };
-
-  // Close sidebar on mobile when navigating
-  const handleNav = () => {
-    if (window.innerWidth < 768) setMobileOpen(false);
   };
 
   // Determine which content section to render
@@ -992,82 +924,60 @@ export function Sidebar({
   const contextualContent = renderContent();
   const sidebarContent = (
     <>
-      {/* Logo + org — no border, tonal separation */}
-      <div
-        className="px-4 flex items-center justify-between flex-shrink-0 safe-top"
-        style={{ height: '56px' }}
-      >
-        <div className="flex items-center gap-2.5">
-          <Link href="/dashboard" title="Dashboard" className="deft-control inline-flex items-center hover:opacity-80 transition-opacity">
-            <Logo variant="wordmark" className="h-7 w-auto flex-shrink-0" priority />
-          </Link>
-        </div>
-        <div className="flex items-center gap-1">
+      {/* The logo, the bell and the fold button. On a phone the bell stays in the bar. */}
+      <div className="safe-top flex min-h-14 flex-shrink-0 items-center justify-between ps-4 pe-2">
+        <Link href="/dashboard" title="Dashboard" className="deft-control inline-flex items-center hover:opacity-80 transition-opacity">
+          <Logo variant="wordmark" className="h-7 w-auto flex-shrink-0" priority />
+        </Link>
+        <div className="flex items-center">
+          <NotificationBell className="hidden md:inline-flex" />
           <button
             onClick={toggleCollapsed}
-            className="deft-control hidden md:flex p-1 rounded-md items-center justify-center"
-            style={{ color: 'var(--outline)' }}
+            className="deft-icon-button hidden md:inline-flex"
             title="Collapse sidebar"
+            aria-label="Collapse sidebar"
           >
-            <PanelLeftClose size={15} strokeWidth={1.5} />
+            <PanelLeftClose size={16} strokeWidth={1.5} />
           </button>
           <button
             onClick={() => setMobileOpen(false)}
             aria-label="Close navigation"
-            className="deft-control md:hidden p-1 rounded items-center justify-center"
-            style={{ color: 'var(--outline)' }}
+            className="deft-icon-button md:hidden"
           >
             <X size={16} />
           </button>
         </div>
       </div>
 
+      {/* Search, on every page that has this menu. On a phone it stays in the bar. */}
+      <div className="hidden flex-shrink-0 px-2 pb-2 md:block"><SearchButton variant="field" className="flex" /></div>
+
+      {/* Two lists, each with its own scroll. On a short screen they scroll as one (globals.css). */}
+      <div className="deft-menu-lists flex min-h-0 flex-1 flex-col">
       {/* Settings gets the full sidebar for its own navigation. */}
       {pathname.startsWith('/settings') ? (
-        <Link href="/dashboard" onClick={handleNav} className="deft-control deft-control-lg mx-3 mb-2 flex items-center gap-2 rounded-lg px-3 text-sm hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}>
-          <PanelLeftOpen size={16} /> Back to workspace
-        </Link>
-      ) : <div className={`px-3 py-1 overflow-y-auto ${contextualContent ? 'flex-none max-h-[50%]' : 'flex-1 min-h-0'}`}>
+        <div className="flex-shrink-0 px-2 py-1">
+          <Link href="/dashboard" onClick={handleNav} className="deft-nav-row">
+            <PanelLeftOpen size={16} strokeWidth={1.5} /> Back to workspace
+          </Link>
+        </div>
+      ) : <div className={`flex flex-col gap-px px-2 py-1 overflow-y-auto ${contextualContent ? 'flex-none max-h-[50dvh]' : 'flex-1 min-h-0'}`}>
         {visibleNavItems.map((item) => {
           const active = item.kind === 'app'
             ? isAppNavigationGroupActive(pathname, item, appNavItems)
             : isPrimaryNavigationItemActive(pathname, item.href) || isDriveNavActive(pathname, item.href);
           return (
-            <div key={item.kind === 'app' ? item.installationId : item.href}>
-              <Link
+            <Link
+              key={item.kind === 'app' ? item.installationId : item.href}
               href={item.href}
               onClick={() => setMobileOpen(false)}
-              className="deft-control relative flex items-center gap-2.5 px-2"
-              style={{
-                height: '36px',
-                color: active ? 'var(--primary)' : 'var(--on-surface-variant)',
-                background: active ? 'var(--bg-active)' : 'transparent',
-                borderRadius: '999px',
-                fontSize: '0.8125rem',
-                fontWeight: active ? 500 : 400,
-              }}
-              >
-                <PrimaryNavigationIcon item={item} />
-                <span>{item.name}</span>
-              {item.kind === 'core' && item.href === '/chat' && totalUnread > 0 && (
-                <div
-                  className="ml-auto min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-bold text-white px-1"
-                  style={{ background: 'var(--accent-fill)' }}
-                >
-                  {totalUnread > 99 ? '99+' : totalUnread}
-                </div>
-              )}
-              {item.kind === 'core' && item.href === '/inbox' && inboxCount > 0 && (
-                <div
-                  className="ml-auto min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-bold text-white px-1"
-                  style={{ background: 'var(--danger-fill)' }}
-                  title={`${inboxCount} unread item${inboxCount === 1 ? '' : 's'}`}
-                >
-                  {inboxCount > 99 ? '99+' : inboxCount}
-                </div>
-              )}
-              </Link>
-            </div>
+              aria-current={active ? 'page' : undefined}
+              className="deft-nav-row flex-shrink-0"
+            >
+              <PrimaryNavigationIcon item={item} />
+              <span className="min-w-0 flex-1 truncate">{item.name}</span>
+              <NavigationCount item={item} count={navigationCount(item)} />
+            </Link>
           );
         })}
       </div>}
@@ -1077,62 +987,52 @@ export function Sidebar({
       {contextualContent && <ScrollFadeArea className="flex-1 overflow-y-auto min-h-0">
         {contextualContent}
       </ScrollFadeArea>}
+      </div>
 
-      {!pathname.startsWith('/settings') && <div className="flex-shrink-0 pt-2" style={{ borderTop: '1px solid var(--outline-variant)' }}><Link href="/settings" onClick={handleNav} className="deft-control deft-control-lg mx-3 mb-2 flex items-center gap-2.5 rounded-lg px-2 text-[0.8125rem] hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}><Settings size={18} strokeWidth={1.5} /> Settings</Link></div>}
-
-      {/* Bottom user section — no border, tonal separation */}
-      <div
-        className="px-3 flex items-center gap-2 flex-shrink-0 pb-[max(env(safe-area-inset-bottom),12px)]"
-        style={{
-          height: '56px',
-          background: 'rgba(0,0,0,0.08)',
-        }}
-      >
-        <div className="relative flex-shrink-0">
-          {user?.avatar_url ? (
-            <img src={user.avatar_url} alt="" className="w-8 h-8 rounded-full object-cover" />
-          ) : (
+      {/* The person: name and status, Settings and the rest of their menu. */}
+      <div className="flex flex-shrink-0 items-center gap-1 px-2 pt-2 pb-[max(env(safe-area-inset-bottom),10px)]">
+        <div className="relative flex-shrink-0 ps-1">
+          <PersonAvatar name={user?.name} avatarUrl={user?.avatar_url} size={32} />
+          {!dnd && (
             <div
-              className="w-8 h-8 rounded-full flex items-center justify-center text-[12px] font-medium text-white"
-              style={{ background: 'var(--accent-fill)' }}
-            >
-              {user?.name?.charAt(0).toUpperCase()}
-            </div>
+              className="absolute -bottom-0.5 -right-0.5 w-[10px] h-[10px] rounded-full"
+              style={{ background: 'var(--status-green)', border: '2px solid var(--sidebar-bg)' }}
+            />
           )}
-          <div
-            className="absolute -bottom-0.5 -right-0.5 w-[10px] h-[10px] rounded-full"
-            style={{ background: 'var(--status-green)', border: '2px solid var(--surface-container-low)' }}
-          />
         </div>
-        <button onClick={() => setStatusModalOpen(true)} className="deft-control flex-1 min-w-0 text-left">
+        <button onClick={() => setStatusModalOpen(true)} className="deft-control flex-1 min-w-0 rounded-[var(--radius-md)] px-1.5 text-left hover:bg-[var(--surface-container-high)]">
           <span
-            className="text-[0.8125rem] font-medium truncate block"
+            className="block truncate text-[13px] font-medium leading-[17px]"
             style={{ color: 'var(--on-surface)' }}
           >
             {user?.name}
-            {user?.status_emoji && (
-              <span className="text-[14px] ml-1">{user.status_emoji}</span>
+            {statusEmoji && (
+              <span className="text-[14px] ml-1">{statusEmoji}</span>
             )}
           </span>
-          <span
-            className="text-[0.6875rem] block"
-            style={{ color: 'var(--status-green)' }}
-          >
-            Online
+          <span className="block truncate text-[12px] leading-[17px]" style={{ color: 'var(--outline)' }}>
+            {dnd ? 'Do Not Disturb' : 'Online'}
           </span>
         </button>
+        {/* The words are beside it; on a phone the bar has the sign. */}
+        {dnd && <DoNotDisturbSign decorative className="hidden md:inline-flex" />}
+        {!pathname.startsWith('/settings') && (
+          <Link href="/settings" onClick={handleNav} title="Settings" aria-label="Settings" className="deft-icon-button flex-shrink-0">
+            <Settings size={16} strokeWidth={1.5} />
+          </Link>
+        )}
 
         <div>
           <button
             ref={userMenuBtnRef}
-            className="deft-control inline-flex items-center justify-center p-1.5 rounded-md"
-            style={{ color: 'var(--outline)' }}
+            className="deft-icon-button"
             title="More options"
+            aria-label="More options"
             onClick={(e) => { e.stopPropagation(); setUserMenuOpen(!userMenuOpen); }}
             aria-haspopup="menu"
             aria-expanded={userMenuOpen}
           >
-            <MoreHorizontal size={15} strokeWidth={1.5} />
+            <MoreHorizontal size={16} strokeWidth={1.5} />
           </button>
           <AppMenu
             open={userMenuOpen}
@@ -1147,10 +1047,10 @@ export function Sidebar({
                 <span className="min-w-0 flex-1 truncate">{user.status_text || ''}</span>
                 <button
                   onClick={async () => {
-                    await api.delete('/api/users/status');
+                    await clearStatus();
                     setUserMenuOpen(false);
                   }}
-                  className="deft-control inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10px] hover:opacity-70"
+                  className="deft-control inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[11px] hover:opacity-70"
                   style={{ color: 'var(--text-tertiary)' }}
                 >
                   Clear
@@ -1160,95 +1060,86 @@ export function Sidebar({
           />
         </div>
       </div>
-      {statusModalOpen && <StatusModal onClose={() => setStatusModalOpen(false)} />}
-      {savedOpen && <SavedMessages onClose={() => setSavedOpen(false)} />}
-      {support?.report && <ReportProblemDialog open={helpOpen} onClose={() => setHelpOpen(false)} />}
-      {!support?.report && support?.contact_email && <GetHelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} email={support.contact_email} />}
     </>
   );
 
   const collapsedContent = (
-    <div className="flex flex-col h-full items-center py-3 gap-1">
+    <div className="deft-menu-lists flex h-full flex-col items-center gap-px px-1.5 py-3">
       {/* Logo (collapsed) */}
-      <Link href="/dashboard" title="Dashboard" className="deft-control inline-flex items-center justify-center hover:opacity-80 transition-opacity">
-        <Logo variant="icon" className="w-8 h-8 mb-2 flex-shrink-0" />
+      <Link href="/dashboard" title="Dashboard" className="deft-control mb-1 inline-flex flex-shrink-0 items-center justify-center hover:opacity-80 transition-opacity">
+        <Logo variant="icon" className="w-8 h-8 flex-shrink-0" />
       </Link>
-
-
-      {/* Nav icons */}
-      {visibleNavItems.map((item) => {
-        const active = item.kind === 'app'
-          ? isAppNavigationGroupActive(pathname, item, appNavItems)
-          : isPrimaryNavigationItemActive(pathname, item.href) || isDriveNavActive(pathname, item.href);
-        return (
-          <Link key={item.kind === 'app' ? item.installationId : item.href} href={item.href} title={item.name}
-            className="deft-control w-9 h-9 flex items-center justify-center rounded-full"
-            style={{
-              background: active ? 'var(--bg-active)' : 'transparent',
-              color: active ? 'var(--primary)' : 'var(--outline)',
-            }}>
-            <PrimaryNavigationIcon item={item} />
-          </Link>
-        );
-      })}
-
-      <div className="flex-1" />
-
-      <Link href="/settings" title="Settings" className="deft-control flex h-9 w-9 items-center justify-center rounded-lg" style={{ color: 'var(--outline)' }}><Settings size={18} /></Link>
-
-      {/* Expand button */}
-      <button onClick={toggleCollapsed} title="Expand sidebar"
-        className="deft-control w-9 h-9 flex items-center justify-center rounded-lg"
-        style={{ color: 'var(--outline)' }}>
+      <button onClick={toggleCollapsed} title="Expand sidebar" aria-label="Expand sidebar" className="deft-icon-button flex-shrink-0">
         <PanelLeftOpen size={16} strokeWidth={1.5} />
       </button>
+      <NotificationBell stacked />
+      <SearchButton variant="icon" />
 
-      {/* User avatar */}
-      {user?.avatar_url ? (
-        <img src={user.avatar_url} alt="" className="w-8 h-8 rounded-full object-cover" />
-      ) : (
-        <div className="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-medium text-white"
-          style={{ background: 'var(--accent-fill)' }}>
-          {user?.name?.charAt(0).toUpperCase()}
-        </div>
-      )}
+      {/* Nav icons */}
+      <div className="mt-1 flex min-h-0 w-full flex-1 flex-col gap-px overflow-y-auto py-1">
+        {visibleNavItems.map((item) => {
+          const active = item.kind === 'app'
+            ? isAppNavigationGroupActive(pathname, item, appNavItems)
+            : isPrimaryNavigationItemActive(pathname, item.href) || isDriveNavActive(pathname, item.href);
+          const count = navigationCount(item);
+          return (
+            <Link key={item.kind === 'app' ? item.installationId : item.href} href={item.href} title={item.name} aria-label={count > 0 ? `${item.name}, ${count} unread` : item.name}
+              aria-current={active ? 'page' : undefined}
+              className="deft-nav-row flex-shrink-0 flex-col justify-center gap-1 px-0 py-1.5">
+              <PrimaryNavigationIcon item={item} />
+              <NavigationCount item={item} count={count} />
+            </Link>
+          );
+        })}
+      </div>
+
+      <Link href="/settings" title="Settings" aria-label="Settings" className="deft-icon-button flex-shrink-0"><Settings size={16} strokeWidth={1.5} /></Link>
+      {dnd && <DoNotDisturbSign className="my-2" />}
+      <PersonAvatar name={user?.name} avatarUrl={user?.avatar_url} size={32} className="mt-1" title={user?.name ?? undefined} />
     </div>
   );
 
   return (
     <>
-      {/* Mobile overlay */}
+      {/* On a phone the open menu and its dimmed ground are on the windows' layer, over the notices at the bottom (z 70).
+          A window opened from the menu hangs later on the page, so it lies over the menu. */}
       {mobileOpen && (
         <div
-          className="md:hidden fixed inset-0 z-[60] bg-black/40 backdrop-blur-sm"
+          className="deft-scrim md:hidden fixed inset-0 z-[80]"
           onClick={() => setMobileOpen(false)}
         />
       )}
 
-      {/* Sidebar — NO borderRight, tonal layering only */}
+      {/* The side menu lies on the ground, with no edge of its own. */}
       <aside
         ref={navigationRef}
         role={mobileOpen ? 'dialog' : undefined}
         aria-modal={mobileOpen ? 'true' : undefined}
         aria-label={mobileOpen ? 'Navigation' : undefined}
         className={`
-          fixed md:relative z-[70] md:z-auto
-          h-full flex flex-col
+          fixed md:relative z-[80] md:z-auto
+          h-dvh md:h-full flex flex-col
           md:translate-x-0
           ${mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full md:visible md:translate-x-0'}
         `}
         style={{
-          width: collapsed && !mobileOpen ? '48px' : '240px',
-          background: 'var(--surface-container-low)',
+          // A phone's notch, held sideways, is added to the width, so it takes nothing from the menu.
+          width: `calc(${collapsed && !mobileOpen ? '56px' : '240px'} + env(safe-area-inset-left, 0px))`,
+          background: 'var(--sidebar-bg)',
           transitionProperty: 'transform, width',
           transitionDuration: '200ms',
           transitionTimingFunction: 'cubic-bezier(0.16, 1, 0.3, 1)',
           overflow: 'hidden',
-          paddingLeft: 'env(safe-area-inset-left)',
+          paddingLeft: 'env(safe-area-inset-left, 0px)',
         }}
       >
         {collapsed && !mobileOpen ? collapsedContent : sidebarContent}
       </aside>
+      {/* Outside the menu's own content, so folding it, or turning a phone, never takes away what was typed in them. */}
+      {statusModalOpen && <StatusModal onClose={() => setStatusModalOpen(false)} />}
+      {savedOpen && <SavedMessages onClose={() => setSavedOpen(false)} />}
+      {support?.report && <ReportProblemDialog open={helpOpen} onClose={() => setHelpOpen(false)} />}
+      {!support?.report && support?.contact_email && <GetHelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} email={support.contact_email} />}
       {createSpaceOpen && typeof document !== 'undefined' && createPortal(
         <CreateSpaceModal onClose={() => setCreateSpaceOpen(false)} />,
         document.body
@@ -1258,9 +1149,19 @@ export function Sidebar({
 }
 
 function StatusModal({ onClose }: { onClose: () => void }) {
+  const { saveStatus } = useOwnStatus();
   const [emoji, setEmoji] = useState('');
   const [text, setText] = useState('');
   const [expiresIn, setExpiresIn] = useState<number | null>(null);
+  const [working, setWorking] = useState<'save' | 'clear' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const textRef = useRef<HTMLInputElement>(null);
+  // Closed while a save was on its way, and perhaps opened again since: that save has no say in the new window.
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => { here.current = false; };
+  }, []);
 
   const presets = [
     { emoji: '\u{1F3E0}', text: 'Working remotely', expires: null },
@@ -1270,50 +1171,58 @@ function StatusModal({ onClose }: { onClose: () => void }) {
     { emoji: '\u{1F912}', text: 'Out sick', expires: null },
   ];
 
-  const save = async () => {
+  // The window closes once it is saved. If it could not be, it stays, with what was typed.
+  const change = async (kind: 'save' | 'clear', status: OwnStatus, write: () => Promise<Response>) => {
+    if (working) return;
+    setWorking(kind);
+    setError(null);
+    try {
+      await saveStatus(() => accepted(status, write()));
+      if (here.current) onClose();
+    } catch {
+      if (!here.current) return;
+      setError(`Your status could not be ${kind === 'save' ? 'saved' : 'cleared'}. Try again.`);
+      setWorking(null);
+    }
+  };
+  const save = () => {
     const expiresAt = expiresIn ? new Date(Date.now() + expiresIn * 60000).toISOString() : null;
-    await api.patch('/api/users/status', { emoji: emoji || null, text: text || null, expires_at: expiresAt });
-    onClose();
+    return change('save', { status_emoji: emoji || null, status_text: text || null },
+      () => api.patch('/api/users/status', { emoji: emoji || null, text: text || null, expires_at: expiresAt }));
   };
+  const clear = () => change('clear', NO_STATUS, () => api.delete('/api/users/status'));
 
-  const clear = async () => {
-    await api.delete('/api/users/status');
-    onClose();
-  };
-
-  return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(4px)' }}
-      onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="w-[calc(100vw-2rem)] max-w-[360px] max-h-[90vh] overflow-y-auto p-5 rounded-xl" style={{ background: 'var(--surface-container)', boxShadow: 'var(--glass-shadow)' }}>
-        <h3 className="text-[0.875rem] font-semibold mb-4" style={{ color: 'var(--on-surface)' }}>Set your status</h3>
-
-        <div className="flex gap-2 mb-3">
+  return (
+    <AppDialog
+      onClose={onClose}
+      title="Set your status"
+      headerActions={<button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button -mr-2 flex-shrink-0"><X size={16} strokeWidth={1.5} /></button>}
+      width={360}
+      initialFocusRef={textRef}
+      footer={(
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={clear} aria-disabled={working !== null} aria-busy={working === 'clear'} className="deft-btn deft-btn-secondary">Clear</button>
+          <button type="button" onClick={save} aria-disabled={working !== null} aria-busy={working === 'save'} className="deft-btn deft-btn-primary">Save</button>
+        </div>
+      )}
+    >
+      <div className="mb-3 flex gap-2">
+        <div className="w-14 flex-shrink-0">
           <input value={emoji} onChange={e => setEmoji(e.target.value)} placeholder={'\u{1F600}'} maxLength={2}
-            className="w-12 h-10 text-center text-[18px] rounded-lg outline-none"
-            style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }} />
-          <input value={text} onChange={e => setText(e.target.value)} placeholder="What's your status?"
-            className="flex-1 h-10 px-3 text-[0.8125rem] rounded-lg outline-none"
-            style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }} />
+            aria-label="Status emoji" className="deft-input px-1 text-center text-[18px]" />
         </div>
-
-        <div className="space-y-1 mb-4">
-          {presets.map(p => (
-            <button key={p.text} onClick={() => { setEmoji(p.emoji); setText(p.text); setExpiresIn(p.expires); }}
-              className="w-full text-left px-3 py-1.5 rounded-md text-[0.75rem]"
-              style={{ color: 'var(--on-surface-variant)' }}>
-              {p.emoji} {p.text}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex gap-2">
-          <button onClick={save} className="flex-1 h-9 text-[0.8125rem] font-medium text-white rounded-lg"
-            style={{ background: 'var(--accent-fill)' }}>Save</button>
-          <button onClick={clear} className="px-4 h-9 text-[0.8125rem] rounded-lg"
-            style={{ color: 'var(--outline)' }}>Clear</button>
-        </div>
+        <input ref={textRef} value={text} onChange={e => setText(e.target.value)} placeholder="What's your status?"
+          aria-label="Status" className="deft-input flex-1" />
       </div>
-    </div>,
-    document.body
+      <div className="-mx-1 flex flex-col">
+        {presets.map(p => (
+          <button key={p.text} type="button" onClick={() => { setEmoji(p.emoji); setText(p.text); setExpiresIn(p.expires); }}
+            className="deft-menu-item w-full px-2 py-1.5 text-left text-[13px]">
+            {p.emoji} {p.text}
+          </button>
+        ))}
+      </div>
+      {error && <p role="alert" className="mt-3 text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>}
+    </AppDialog>
   );
 }

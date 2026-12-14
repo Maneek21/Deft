@@ -208,7 +208,7 @@ test('deleting the account removes its saved look', { skip }, async () => {
   assert.equal(await stored(who), null);
 });
 
-test('if the lookup fails, /me still answers, with no saved look', { skip }, async () => {
+test('if the lookup fails, /me still answers, and says nothing about a saved look', { skip }, async () => {
   const who = await fx.addPerson();
   await save(who, { accent: 'moss' });
   const token = await tokenFor(who);
@@ -217,9 +217,9 @@ test('if the lookup fails, /me still answers, with no saved look', { skip }, asy
   try {
     const res = await app.request('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(res.status, 200);
-    const body = await res.json() as { user: { id: string; appearance: unknown } };
+    const body = await res.json() as { user: { id: string } };
     assert.equal(body.user.id, who);
-    assert.equal(body.user.appearance, null);
+    assert.ok(!('appearance' in body.user), 'unknown is not the same as nothing saved');
   } finally {
     await admin.query(`DROP TABLE "${shadow}".user_appearance`);
   }

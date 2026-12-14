@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useEffect, useCallback, useState } from 'react';
+import { useRef, useEffect, useCallback, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { Extension, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
@@ -12,6 +12,7 @@ import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerChatCommands } from '@/lib/editor/chat-commands';
 import { forwardMenuCommand, interceptsBare, interceptsWithArgs, offersCommand } from '@/lib/slash-command-gate';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
+import { useBottomDock, useDockPopup } from '@/lib/bottom-dock';
 
 registerChatCommands();
 registerBuiltInCommands();
@@ -91,6 +92,7 @@ import { nativeMentionsAvailable } from '@/lib/native-mentions';
 import type { MentionReachContext } from '@/lib/mention-reach';
 import { MentionReachNotes, useMentionReach } from './mention-reach-notes';
 import { MobileActionSheet } from './mobile-action-sheet';
+import { AppDialog, useOverlayDismiss } from './overlay-primitives';
 
 type TaskResult = {
   id: string;
@@ -212,20 +214,30 @@ export function RichComposer({
       window.removeEventListener('scroll', update, true);
     };
   }, [scheduleOpen]);
+  const scheduleMenuRef = useRef<HTMLDivElement>(null);
+  // Escape, or a press elsewhere, closes the open popup; the focus goes back to its button when it was inside.
+  const closeDesktopActions = () => {
+    if (desktopActionMenuRef.current?.contains(document.activeElement)) desktopActionBtnRef.current?.focus();
+    setDesktopActionsOpen(false);
+  };
+  const closeSchedule = () => {
+    if (scheduleMenuRef.current?.contains(document.activeElement)) scheduleBtnRef.current?.focus();
+    setScheduleOpen(false);
+  };
+  useOverlayDismiss({ open: desktopActionsOpen, onClose: closeDesktopActions, refs: [desktopActionMenuRef, desktopActionBtnRef] });
+  useOverlayDismiss({ open: scheduleOpen, onClose: closeSchedule, refs: [scheduleMenuRef, scheduleBtnRef] });
+  // The schedule popup stands at the end of the page, so the focus is taken to it.
+  const schedulePlaced = scheduleOpen && schedulePos !== null;
   useEffect(() => {
-    if (!desktopActionsOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target;
-      if (!(target instanceof globalThis.Node)) return;
-      if (desktopActionBtnRef.current?.contains(target) || desktopActionMenuRef.current?.contains(target)) return;
-      setDesktopActionsOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [desktopActionsOpen]);
+    if (schedulePlaced) scheduleMenuRef.current?.querySelector('button')?.focus({ preventScroll: true });
+  }, [schedulePlaced]);
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [formatSheetOpen, setFormatSheetOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
+  const linkFieldRef = useRef<HTMLInputElement>(null);
+  // The text is where the person was, whichever button opened the dialog.
+  const linkReturnRef = useRef<HTMLElement | null>(null);
+  const linkFieldId = useId();
   const [taskQuery, setTaskQuery] = useState('');
   const [showTaskAutocomplete, setShowTaskAutocomplete] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
@@ -242,6 +254,9 @@ export function RichComposer({
   const mentionRangeRef = useRef<{ from: number; to: number } | null>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
+  useBottomDock(composerRef);
+  // Drawn on the page, not in the message box, so it reports itself.
+  useDockPopup(scheduleMenuRef);
   const onEditLastMessageRef = useRef(onEditLastMessage);
   onEditLastMessageRef.current = onEditLastMessage;
   // Keep slash-command callback in a ref so the slash menu extension (baked
@@ -430,7 +445,11 @@ export function RichComposer({
     if (!editor || !draftKey) return;
     const kept = readChatDraft(draftKey);
     if (editor.isEmpty) {
-      if (kept) editor.commands.setContent(kept, { emitUpdate: false });
+      if (kept) {
+        editor.commands.setContent(kept, { emitUpdate: false });
+        // Nothing hears of it otherwise: Send would stay grey beside the kept text.
+        setContentVersion((v) => v + 1);
+      }
       // The empty update the editor fires at mount must not erase a kept draft
       // later, including one a failed send puts back while this box is open.
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
@@ -552,6 +571,9 @@ export function RichComposer({
       settleSend(html, sent, true);
       setCustomScheduleTime('');
       setScheduleOpen(false);
+      // Back to the text, unless the person has gone on to something else meanwhile.
+      const at = document.activeElement;
+      if (at && (scheduleMenuRef.current?.contains(at) || scheduleBtnRef.current === at)) editor.commands.focus();
     } catch (error) {
       settleSend(html, sent, false);
       setSendError(error instanceof Error ? error.message : 'Failed to schedule message');
@@ -624,6 +646,8 @@ export function RichComposer({
 
   if (!editor) return null;
 
+  if (linkDialogOpen) linkReturnRef.current = editor.view.dom;
+
   const hasContent = editor.getText().trim().length > 0 || pendingFiles.length > 0 || pendingDocumentCount > 0;
   const runSheetAction = (action: () => void | Promise<void>) => {
     setFormatSheetOpen(false);
@@ -639,7 +663,7 @@ export function RichComposer({
   };
 
   return (
-    <div className="px-3 md:px-6 py-2 md:py-3 flex-shrink-0 relative" style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }} ref={composerRef}>
+    <div className="flex-shrink-0 relative px-3 md:px-4 pt-2" style={{ paddingBottom: 'max(14px, env(safe-area-inset-bottom))' }} ref={composerRef}>
       {showMentions && (
         <MentionAutocomplete
           query={mentionQuery}
@@ -659,13 +683,8 @@ export function RichComposer({
         />
       )}
       <div
-        className={[
-          'bg-transparent md:bg-[var(--surface-container-low)] rounded-none md:rounded-[28px] overflow-visible transition-[border-color,box-shadow,background] duration-150 md:border md:p-1.5',
-          focused
-            ? 'md:shadow-[0_0_0_2px_var(--accent-subtle)]'
-            : 'md:shadow-[0_10px_30px_rgba(0,0,0,0.08)]',
-        ].join(' ')}
-        style={{ borderColor: focused ? 'var(--primary-container)' : 'var(--outline-variant)' }}
+        className={`overflow-visible rounded-[var(--radius-2xl)] border ${focused ? 'outline-2 outline-[var(--primary-container)]' : ''}`}
+        style={{ background: 'var(--surface-container)', borderColor: 'var(--input-border)', boxShadow: 'var(--shadow-card)' }}
       >
         {/* Legacy desktop formatting strip is intentionally hidden; desktop now uses the bottom work dock rail. */}
         <div
@@ -676,21 +695,21 @@ export function RichComposer({
             onClick={() => editor.chain().focus().toggleBold().run()}
             title="Bold (Cmd+B)"
           >
-            <Bold size={14} strokeWidth={1.5} />
+            <Bold size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('italic')}
             onClick={() => editor.chain().focus().toggleItalic().run()}
             title="Italic (Cmd+I)"
           >
-            <Italic size={14} strokeWidth={1.5} />
+            <Italic size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('strike')}
             onClick={() => editor.chain().focus().toggleStrike().run()}
             title="Strikethrough (Cmd+Shift+X)"
           >
-            <Strikethrough size={14} strokeWidth={1.5} />
+            <Strikethrough size={16} strokeWidth={1.7} />
           </ToolbarBtn>
 
           <div className="w-px h-4 mx-0.5" style={{ background: 'var(--outline-variant)', opacity: 0.4 }} />
@@ -700,7 +719,7 @@ export function RichComposer({
             onClick={() => editor.chain().focus().toggleCode().run()}
             title="Inline code (Cmd+E)"
           >
-            <Code size={14} strokeWidth={1.5} />
+            <Code size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('codeBlock')}
@@ -717,21 +736,21 @@ export function RichComposer({
             onClick={() => editor.chain().focus().toggleBulletList().run()}
             title="Bullet list"
           >
-            <List size={14} strokeWidth={1.5} />
+            <List size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('orderedList')}
             onClick={() => editor.chain().focus().toggleOrderedList().run()}
             title="Numbered list"
           >
-            <ListOrdered size={14} strokeWidth={1.5} />
+            <ListOrdered size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('blockquote')}
             onClick={() => editor.chain().focus().toggleBlockquote().run()}
             title="Blockquote"
           >
-            <Quote size={14} strokeWidth={1.5} />
+            <Quote size={16} strokeWidth={1.7} />
           </ToolbarBtn>
 
           <div className="w-px h-4 mx-0.5" style={{ background: 'var(--outline-variant)', opacity: 0.4 }} />
@@ -745,7 +764,7 @@ export function RichComposer({
             }}
             title="Link (Cmd+K)"
           >
-            <LinkIcon size={14} strokeWidth={1.5} />
+            <LinkIcon size={16} strokeWidth={1.7} />
           </ToolbarBtn>
         </div>
 
@@ -755,8 +774,8 @@ export function RichComposer({
           onClose={() => setFormatSheetOpen(false)}
           title="Compose actions"
         >
-          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--outline)' }}>Work</div>
-          <div className="grid grid-cols-1 gap-2 mb-4">
+          <div className="deft-label px-1 pb-2">Work</div>
+          <div className="mb-4 grid grid-cols-1">
             {onAskDefty && (
               <SheetActionButton
                 icon={<Bot size={18} strokeWidth={1.6} />}
@@ -788,13 +807,13 @@ export function RichComposer({
           </div>
 
           {/* Insert section */}
-          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--outline)' }}>Insert</div>
+          <div className="deft-label px-1 pb-2">Insert</div>
           <div className="grid grid-cols-4 gap-2 mb-3">
             <button
               type="button"
               onClick={() => { setFormatSheetOpen(false); onFileSelect(); }}
               aria-label="Attach file"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{ color: 'var(--on-surface-variant)' }}
             >
               <Paperclip size={18} strokeWidth={1.5} />
@@ -805,7 +824,7 @@ export function RichComposer({
                 type="button"
                 onClick={() => { setFormatSheetOpen(false); onAttachDocument(); }}
                 aria-label="Attach document"
-                className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+                className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
                 style={{ color: 'var(--on-surface-variant)' }}
               >
                 <FileText size={18} strokeWidth={1.5} />
@@ -816,7 +835,7 @@ export function RichComposer({
               type="button"
               onClick={() => { setFormatSheetOpen(false); setEmojiOpen(true); }}
               aria-label="Insert emoji"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{ color: 'var(--on-surface-variant)' }}
             >
               <Smile size={18} strokeWidth={1.5} />
@@ -826,8 +845,8 @@ export function RichComposer({
               <button
                 type="button"
                 onClick={() => { setFormatSheetOpen(false); onClipRecord(); }}
-                aria-label="Record voice memo"
-                className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+                aria-label="Record audio clip"
+                className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
                 style={{ color: 'var(--on-surface-variant)' }}
               >
                 <Mic size={18} strokeWidth={1.5} />
@@ -837,13 +856,13 @@ export function RichComposer({
           </div>
 
           {/* Format section */}
-          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--outline)' }}>Format</div>
+          <div className="deft-label px-1 pb-2">Format</div>
           <div className="grid grid-cols-4 gap-2">
             <button
               type="button"
               onClick={() => { editor.chain().focus().toggleBold().run(); setFormatSheetOpen(false); }}
               aria-label="Bold"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
                 color: editor.isActive('bold') ? 'var(--primary)' : 'var(--on-surface-variant)',
                 background: editor.isActive('bold') ? 'var(--accent-subtle)' : 'transparent',
@@ -856,7 +875,7 @@ export function RichComposer({
               type="button"
               onClick={() => { editor.chain().focus().toggleItalic().run(); setFormatSheetOpen(false); }}
               aria-label="Italic"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
                 color: editor.isActive('italic') ? 'var(--primary)' : 'var(--on-surface-variant)',
                 background: editor.isActive('italic') ? 'var(--accent-subtle)' : 'transparent',
@@ -869,7 +888,7 @@ export function RichComposer({
               type="button"
               onClick={() => { editor.chain().focus().toggleStrike().run(); setFormatSheetOpen(false); }}
               aria-label="Strikethrough"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
                 color: editor.isActive('strike') ? 'var(--primary)' : 'var(--on-surface-variant)',
                 background: editor.isActive('strike') ? 'var(--accent-subtle)' : 'transparent',
@@ -882,7 +901,7 @@ export function RichComposer({
               type="button"
               onClick={() => { editor.chain().focus().toggleCode().run(); setFormatSheetOpen(false); }}
               aria-label="Inline code"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
                 color: editor.isActive('code') ? 'var(--primary)' : 'var(--on-surface-variant)',
                 background: editor.isActive('code') ? 'var(--accent-subtle)' : 'transparent',
@@ -895,7 +914,7 @@ export function RichComposer({
               type="button"
               onClick={() => { editor.chain().focus().toggleCodeBlock().run(); setFormatSheetOpen(false); }}
               aria-label="Code block"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
                 color: editor.isActive('codeBlock') ? 'var(--primary)' : 'var(--on-surface-variant)',
                 background: editor.isActive('codeBlock') ? 'var(--accent-subtle)' : 'transparent',
@@ -908,7 +927,7 @@ export function RichComposer({
               type="button"
               onClick={() => { editor.chain().focus().toggleBulletList().run(); setFormatSheetOpen(false); }}
               aria-label="Bullet list"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
                 color: editor.isActive('bulletList') ? 'var(--primary)' : 'var(--on-surface-variant)',
                 background: editor.isActive('bulletList') ? 'var(--accent-subtle)' : 'transparent',
@@ -921,7 +940,7 @@ export function RichComposer({
               type="button"
               onClick={() => { editor.chain().focus().toggleOrderedList().run(); setFormatSheetOpen(false); }}
               aria-label="Numbered list"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
                 color: editor.isActive('orderedList') ? 'var(--primary)' : 'var(--on-surface-variant)',
                 background: editor.isActive('orderedList') ? 'var(--accent-subtle)' : 'transparent',
@@ -934,7 +953,7 @@ export function RichComposer({
               type="button"
               onClick={() => { editor.chain().focus().toggleBlockquote().run(); setFormatSheetOpen(false); }}
               aria-label="Blockquote"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
                 color: editor.isActive('blockquote') ? 'var(--primary)' : 'var(--on-surface-variant)',
                 background: editor.isActive('blockquote') ? 'var(--accent-subtle)' : 'transparent',
@@ -952,7 +971,7 @@ export function RichComposer({
                 setLinkDialogOpen(true);
               }}
               aria-label="Link"
-              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
+              className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
                 color: editor.isActive('link') ? 'var(--primary)' : 'var(--on-surface-variant)',
                 background: editor.isActive('link') ? 'var(--accent-subtle)' : 'transparent',
@@ -972,74 +991,29 @@ export function RichComposer({
           />
         )}
 
-        {/* Editor row - mobile uses a compact work dock with [+] and [send] flanking the editor.
-            Desktop renders only the editor (the +/send below are md:hidden) and uses the
-            bottom toolbar for those actions instead. */}
+        {/* The text on top, its tools in a row under it: the same order on a phone, where formatting is in the "+" sheet. */}
         <div
-          className={[
-            'flex items-center gap-1.5 rounded-[28px] border p-1.5 bg-[var(--surface-container-low)] transition-[border-color,box-shadow,background] md:block md:rounded-none md:border-0 md:bg-transparent md:p-0 md:shadow-none',
-            focused
-              ? 'border-[var(--primary-container)] shadow-[0_0_0_2px_var(--accent-subtle)]'
-              : 'border-[var(--outline-variant)] shadow-[0_10px_30px_rgba(0,0,0,0.08)]',
-          ].join(' ')}
+          className="max-h-[150px] min-w-0 overflow-y-auto px-3.5 pb-1 pt-3 md:max-h-[220px]"
+          onPaste={onPaste as unknown as React.ClipboardEventHandler<HTMLDivElement>}
         >
-          {/* Mobile-only "+" - opens unified compose sheet (work + insert + format) */}
-          <button
-            type="button"
-            onClick={() => setFormatSheetOpen(true)}
-            aria-label="Open composer actions"
-            className="deft-control md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full transition-colors active:scale-95 self-center"
-            style={{
-              color: 'var(--on-surface-variant)',
-              background: 'var(--surface-container-high)',
-              border: '1px solid var(--outline-variant)',
-            }}
-          >
-            <Plus size={18} strokeWidth={1.8} />
-          </button>
-
-          <div
-            className={[
-              'flex-1 min-w-0 px-2.5 md:px-3 py-2 md:py-2.5 min-h-[38px] md:min-h-[50px] max-h-[150px] md:max-h-[220px] overflow-y-auto rounded-[20px] md:rounded-[20px] border-0 bg-transparent transition-[background]',
-              focused ? 'bg-[var(--surface-container)] md:bg-transparent' : '',
-            ].join(' ')}
-            onPaste={onPaste as unknown as React.ClipboardEventHandler<HTMLDivElement>}
-          >
-            <EditorContent editor={editor} />
-          </div>
-
-          {/* Mobile-only inline send - desktop uses the send button in the bottom toolbar instead */}
-          <button
-            type="button"
-            onClick={hasContent ? handleSend : onClipRecord}
-            disabled={sending || disabled || (!hasContent && !onClipRecord)}
-            aria-label={hasContent ? 'Send message' : 'Record voice memo'}
-            className="deft-control md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full text-white disabled:opacity-40 transition-transform active:scale-95 self-center"
-            style={{
-              background: hasContent ? 'var(--accent-fill)' : 'var(--surface-container-high)',
-              color: hasContent ? 'white' : 'var(--on-surface-variant)',
-              border: hasContent ? '1px solid transparent' : '1px solid var(--outline-variant)',
-            }}
-          >
-            {hasContent ? <Send size={17} strokeWidth={2.2} /> : <Mic size={17} strokeWidth={1.8} />}
-          </button>
+          <EditorContent editor={editor} />
         </div>
 
-        <MentionReachNotes notes={mentionReachState.notes} className="px-4 pt-1" />
+        <MentionReachNotes notes={mentionReachState.notes} className="px-3.5 pt-1" />
         {sendError && (
-          <div className="px-4 pt-1 text-[11px]" role="alert" style={{ color: 'var(--error, #ef4444)' }}>
+          <div className="px-3.5 pt-1 text-[13px]" role="alert" style={{ color: 'var(--danger)' }}>
             {sendError} Your draft and attachments are still here.
           </div>
         )}
 
         {/* Upload progress */}
         {uploading && (
-          <div className="px-4 py-1">
+          <div className="px-3.5 py-1">
             <div className="flex items-center gap-2">
-              <div className="flex-1 h-1 rounded-full overflow-hidden" style={{ background: 'var(--surface)' }}>
-                <div className="h-full rounded-full" style={{ background: 'var(--accent)', width: `${uploadProgress}%`, transition: 'width 200ms' }} />
+              <div className="flex-1 h-1 rounded-full overflow-hidden" style={{ background: 'var(--surface-container-highest)' }}>
+                <div className="h-full rounded-full" style={{ background: 'var(--primary-container)', width: `${uploadProgress}%`, transition: 'width 200ms' }} />
               </div>
-              <span className="text-[10px]" style={{ color: 'var(--muted)' }}>{uploadProgress}%</span>
+              <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>{uploadProgress}%</span>
             </div>
           </div>
         )}
@@ -1050,56 +1024,52 @@ export function RichComposer({
             {pendingFiles.map((file) => (
               <div
                 key={file.id}
-                className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px]"
-                style={{ background: 'var(--surface-container)' }}
+                className="flex items-center gap-1.5 rounded-[var(--radius-md)] py-0.5 pl-2.5 pr-0.5 text-[12px]"
+                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
               >
-                {isImageType(file.type) ? <ImageIcon size={12} style={{ color: 'var(--muted)' }} /> : <FileText size={12} style={{ color: 'var(--muted)' }} />}
-                <span className="max-w-[100px] truncate" style={{ color: 'var(--foreground-secondary)' }}>{file.name}</span>
-                <button type="button" aria-label={`Remove ${file.name}`} onClick={() => onRemovePendingFile(file.id)} className="p-0.5" style={{ color: 'var(--muted)' }}>
-                  <X size={10} strokeWidth={1.5} />
+                {isImageType(file.type) ? <ImageIcon size={14} aria-hidden /> : <FileText size={14} aria-hidden />}
+                <span className="max-w-[160px] truncate" title={file.name}>{file.name}</span>
+                <button type="button" aria-label={`Remove ${file.name}`} onClick={() => onRemovePendingFile(file.id)} className="deft-icon-button">
+                  <X size={14} strokeWidth={1.7} />
                 </button>
               </div>
             ))}
           </div>
         )}
 
-        {/* Bottom toolbar: work actions, format, insert, schedule, send - desktop only.
-            Mobile consolidates these into the "+" sheet + inline send. */}
-        <div className="hidden md:flex flex-wrap items-center justify-between gap-3 px-2.5 pb-1.5 pt-0.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <div className="relative">
+        {/* Work actions, format, insert, then schedule and Send at the end. In a narrow thread the tools wrap and Send stays. */}
+        <div className="flex items-end gap-2 px-2 pb-2 pt-1">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5">
+            <button
+              type="button"
+              onClick={() => setFormatSheetOpen(true)}
+              aria-label="Open composer actions"
+              aria-expanded={formatSheetOpen}
+              className="deft-icon-button md:hidden"
+            >
+              <Plus size={18} strokeWidth={1.7} />
+            </button>
+            <div className="relative hidden md:block">
               <button
                 ref={desktopActionBtnRef}
                 type="button"
                 onClick={() => setDesktopActionsOpen((open) => !open)}
                 aria-label="Open compose actions"
-                className="flex h-8 w-8 items-center justify-center rounded-full transition-colors"
-                style={{
-                  color: desktopActionsOpen ? 'var(--primary)' : 'var(--on-surface-variant)',
-                  background: desktopActionsOpen ? 'var(--accent-subtle)' : 'var(--surface-container-high)',
-                  border: '1px solid var(--outline-variant)',
-                }}
+                aria-expanded={desktopActionsOpen}
+                className="deft-icon-button"
+                style={desktopActionsOpen ? { color: 'var(--primary)', background: 'var(--accent-subtle)' } : undefined}
                 title="Compose actions"
               >
-                <Plus size={15} strokeWidth={1.8} />
+                <Plus size={16} strokeWidth={1.7} />
               </button>
               {desktopActionsOpen && (
                 <div
                   ref={desktopActionMenuRef}
-                  className="absolute bottom-full left-0 z-50 mb-2 w-72 rounded-2xl p-2"
-                  style={{
-                    background: 'var(--surface-container-high)',
-                    border: '1px solid var(--outline-variant)',
-                    boxShadow: 'var(--glass-shadow)',
-                  }}
+                  data-dock-popup=""
+                  className="deft-menu-surface absolute bottom-full left-0 z-50 mb-2 w-72 p-1.5"
                 >
-                  <div
-                    className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wide"
-                    style={{ color: 'var(--outline)', fontFamily: 'var(--font-heading)' }}
-                  >
-                    Work actions
-                  </div>
-                  <div className="space-y-1">
+                  <div className="deft-label px-2.5 pb-1 pt-1.5">Work actions</div>
+                  <div>
                     {onAskDefty && (
                       <DesktopActionButton
                         icon={<Bot size={16} strokeWidth={1.6} />}
@@ -1147,57 +1117,56 @@ export function RichComposer({
               )}
             </div>
 
-            <div className="h-5 w-px" style={{ background: 'var(--outline-variant)', opacity: 0.55 }} />
-
-            <div className="flex flex-wrap items-center gap-0.5">
+            {/* By touch the buttons are 44px: in a narrow panel they then wrap one by one, in two rows instead of four. */}
+            <div className="hidden flex-wrap items-center md:flex md:pointer-coarse:contents">
               <ToolbarBtn
                 active={editor.isActive('bold')}
                 onClick={() => editor.chain().focus().toggleBold().run()}
                 title="Bold (Cmd+B)"
               >
-                <Bold size={14} strokeWidth={1.5} />
+                <Bold size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('italic')}
                 onClick={() => editor.chain().focus().toggleItalic().run()}
                 title="Italic (Cmd+I)"
               >
-                <Italic size={14} strokeWidth={1.5} />
+                <Italic size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('strike')}
                 onClick={() => editor.chain().focus().toggleStrike().run()}
                 title="Strikethrough (Cmd+Shift+X)"
               >
-                <Strikethrough size={14} strokeWidth={1.5} />
+                <Strikethrough size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('code')}
                 onClick={() => editor.chain().focus().toggleCode().run()}
                 title="Inline code (Cmd+E)"
               >
-                <Code size={14} strokeWidth={1.5} />
+                <Code size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('bulletList')}
                 onClick={() => editor.chain().focus().toggleBulletList().run()}
                 title="Bullet list"
               >
-                <List size={14} strokeWidth={1.5} />
+                <List size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('orderedList')}
                 onClick={() => editor.chain().focus().toggleOrderedList().run()}
                 title="Numbered list"
               >
-                <ListOrdered size={14} strokeWidth={1.5} />
+                <ListOrdered size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('blockquote')}
                 onClick={() => editor.chain().focus().toggleBlockquote().run()}
                 title="Blockquote"
               >
-                <Quote size={14} strokeWidth={1.5} />
+                <Quote size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('link')}
@@ -1208,72 +1177,74 @@ export function RichComposer({
                 }}
                 title="Link (Cmd+K)"
               >
-                <LinkIcon size={14} strokeWidth={1.5} />
+                <LinkIcon size={16} strokeWidth={1.7} />
               </ToolbarBtn>
             </div>
 
-            <div className="h-5 w-px" style={{ background: 'var(--outline-variant)', opacity: 0.55 }} />
-
-            <div className="flex items-center gap-0.5">
+            <div className="flex items-center md:pointer-coarse:contents">
             <button
-              className="p-1.5 rounded-md"
-              style={{ color: 'var(--muted)' }}
+              type="button"
+              className="deft-icon-button"
               title="Attach file"
               onClick={onFileSelect}
             >
-              <Paperclip size={15} strokeWidth={1.5} />
+              <Paperclip size={16} strokeWidth={1.7} />
             </button>
             <div className="relative">
               <button
                 ref={emojiBtnRef}
-                className="p-1.5 rounded-md"
-                style={{ color: 'var(--muted)' }}
+                type="button"
+                className="deft-icon-button"
+                aria-expanded={emojiOpen}
                 title="Emoji"
                 onClick={() => setEmojiOpen(!emojiOpen)}
               >
-                <Smile size={15} strokeWidth={1.5} />
+                <Smile size={16} strokeWidth={1.7} />
               </button>
             </div>
             {onClipRecord && (
               <button
-                className="p-1.5 rounded-md"
-                style={{ color: 'var(--muted)' }}
+                type="button"
+                className="deft-icon-button"
                 title="Record audio clip"
                 onClick={onClipRecord}
               >
-                <Mic size={15} strokeWidth={1.5} />
+                <Mic size={16} strokeWidth={1.7} />
               </button>
             )}
           </div>
           </div>
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {onScheduleSend && hasContent && (
-              <div className="relative">
-                <button ref={scheduleBtnRef} onClick={() => setScheduleOpen(!scheduleOpen)} disabled={sending || disabled || pendingDocumentCount > 0}
-                  className="flex h-8 w-8 items-center justify-center rounded-full disabled:opacity-50" style={{ color: 'var(--outline)', background: 'var(--surface-container-high)' }}
+              <div className="relative hidden md:block">
+                <button ref={scheduleBtnRef} type="button" onClick={() => { if (!sending) setScheduleOpen(!scheduleOpen); }} aria-disabled={sending || undefined} disabled={disabled || pendingDocumentCount > 0}
+                  aria-expanded={scheduleOpen} className="deft-icon-button"
                   title={pendingDocumentCount > 0 ? SCHEDULE_WITH_DOCUMENTS : 'Schedule send'}>
-                  <Clock size={14} strokeWidth={1.5} />
+                  <Clock size={16} strokeWidth={1.7} />
                 </button>
                 {scheduleOpen && schedulePos && createPortal(
                   <>
-                    <div className="fixed inset-0 z-40" onClick={() => setScheduleOpen(false)} />
+                    <div className="fixed inset-0 z-40" onClick={closeSchedule} />
                   <div
-                    className="fixed w-60 py-2 rounded-lg z-50"
+                    ref={scheduleMenuRef}
+                    role="dialog"
+                    aria-label="Schedule send"
+                    onKeyDown={(event) => {
+                      // Tab past either end leaves the popup, back at its button.
+                      if (event.key !== 'Tab') return;
+                      const stops = event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input');
+                      if (event.target !== stops[event.shiftKey ? 0 : stops.length - 1]) return;
+                      event.preventDefault();
+                      closeSchedule();
+                    }}
+                    className="deft-menu-surface fixed z-50 w-64 py-1.5"
                     style={{
                       top: schedulePos.top,
                       right: schedulePos.right,
                       transform: 'translateY(-100%)',
-                      background: 'var(--surface-container-high)',
-                      border: '1px solid var(--outline-variant)',
-                      boxShadow: 'var(--glass-shadow)',
                     }}
                   >
-                    <div
-                      className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide"
-                      style={{ color: 'var(--outline)', fontFamily: 'var(--font-heading)' }}
-                    >
-                      Schedule for
-                    </div>
+                    <div className="deft-label px-4 pb-1 pt-1.5">Schedule for</div>
                     {[
                       { label: 'In 30 minutes', mins: 30 },
                       { label: 'In 1 hour', mins: 60 },
@@ -1293,45 +1264,37 @@ export function RichComposer({
                               })();
                           void handleScheduleSend(time.toISOString());
                         }}
-                        disabled={sending || disabled}
-                        className="w-full text-left px-3 py-1.5 text-[12px]"
-                        style={{ color: 'var(--on-surface)' }}
-                        onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
-                        onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                        // Not `disabled` while it is being saved: the focus would be lost.
+                        aria-disabled={sending || undefined}
+                        disabled={disabled}
+                        type="button"
+                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center px-3 py-1.5 text-left text-[13px]"
                       >
                         {opt.label}
                       </button>
                     ))}
-                    <div className="h-px my-1" style={{ background: 'var(--outline-variant)' }} />
-                    <div className="px-3 py-1.5 space-y-1.5">
-                      <label
-                        className="block text-[10px] font-semibold uppercase tracking-wide"
-                        style={{ color: 'var(--outline)', fontFamily: 'var(--font-heading)' }}
-                      >
-                        Custom time
-                      </label>
+                    <div className="h-px my-1" style={{ background: 'var(--ghost-border)' }} />
+                    <div className="space-y-1.5 px-4 py-1.5">
+                      <label htmlFor={`${linkFieldId}-time`} className="deft-label block">Custom time</label>
                       <div className="flex items-center gap-1.5">
                         <input
+                          id={`${linkFieldId}-time`}
                           type="datetime-local"
                           value={customScheduleTime}
                           min={new Date(Date.now() + 60000).toISOString().slice(0, 16)}
                           onChange={(e) => setCustomScheduleTime(e.target.value)}
-                          className="flex-1 text-[11px] px-2 py-1 rounded-md outline-none"
-                          style={{
-                            background: 'var(--surface-container-low)',
-                            color: 'var(--on-surface)',
-                            border: '1px solid var(--outline-variant)',
-                          }}
+                          className="deft-input min-w-0 flex-1 !px-2 !text-[12px]"
                         />
                         <button
-                          disabled={!customScheduleTime || sending || disabled}
+                          aria-disabled={sending || undefined}
+                          disabled={!customScheduleTime || disabled}
                           onClick={() => {
                             const time = new Date(customScheduleTime);
                             if (isNaN(time.getTime()) || time.getTime() <= Date.now()) return;
                             void handleScheduleSend(time.toISOString());
                           }}
-                          className="text-[11px] font-medium px-2 py-1 rounded-md disabled:opacity-40"
-                          style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }}
+                          type="button"
+                          className="deft-btn deft-btn-secondary deft-btn-sm"
                         >
                           Send
                         </button>
@@ -1339,16 +1302,14 @@ export function RichComposer({
                     </div>
                     {onViewScheduled && (
                       <>
-                        <div className="h-px my-1" style={{ background: 'var(--outline-variant)' }} />
+                        <div className="h-px my-1" style={{ background: 'var(--ghost-border)' }} />
                         <button
                           onClick={() => {
+                            closeSchedule();
                             onViewScheduled();
-                            setScheduleOpen(false);
                           }}
-                          className="w-full text-left px-3 py-1.5 text-[12px]"
-                          style={{ color: 'var(--primary)' }}
-                          onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-hover)')}
-                          onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                          type="button"
+                          className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center px-3 py-1.5 text-left text-[13px]"
                         >
                           View scheduled messages
                         </button>
@@ -1360,44 +1321,42 @@ export function RichComposer({
                 )}
               </div>
             )}
-            <button
-              type="button"
-              onClick={handleSend}
-              disabled={!hasContent || sending || disabled}
-              aria-label="Send message from composer toolbar"
-              className="flex h-9 min-w-12 items-center justify-center rounded-full text-white disabled:opacity-40 hover:brightness-90 transition"
-              style={{ background: 'var(--accent-fill)' }}
-            >
-              <Send size={16} strokeWidth={2} />
-            </button>
+            {[{ label: 'Send message', at: 'md:hidden' }, { label: 'Send message from composer toolbar', at: 'hidden md:inline-flex' }].map(({ label, at }) => (
+              <button
+                key={label}
+                type="button"
+                onClick={handleSend}
+                disabled={!hasContent || sending || disabled}
+                aria-label={label}
+                className={`deft-btn deft-btn-primary h-8 w-8 !p-0 ${at}`}
+              >
+                <Send size={16} strokeWidth={1.9} aria-hidden />
+              </button>
+            ))}
           </div>
         </div>
       </div>
 
       {/* Link dialog */}
       {linkDialogOpen && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/30" onClick={() => setLinkDialogOpen(false)}>
-          <div
-            className="w-[360px] p-4 rounded-xl"
-            style={{ background: 'var(--surface-container-highest)', boxShadow: 'var(--glass-shadow)' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <p className="text-[13px] font-medium mb-2" style={{ color: 'var(--text-primary)' }}>Insert link</p>
-            <input
-              autoFocus
-              value={linkUrl}
-              onChange={(e) => setLinkUrl(e.target.value)}
-              placeholder="https://..."
-              className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-              style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface)' }}
-              onKeyDown={(e) => { if (e.key === 'Enter') applyLink(); if (e.key === 'Escape') setLinkDialogOpen(false); }}
-            />
-            <div className="flex justify-end gap-2 mt-3">
-              <button className="px-3 py-1.5 rounded-lg text-[12px]" style={{ color: 'var(--muted)' }} onClick={() => setLinkDialogOpen(false)}>Cancel</button>
-              <button className="px-3 py-1.5 rounded-lg text-[12px] text-white" style={{ background: 'var(--accent-fill)' }} onClick={applyLink}>Apply</button>
+        <AppDialog title="Insert link" width={360} onClose={() => setLinkDialogOpen(false)} initialFocusRef={linkFieldRef} returnFocusRef={linkReturnRef}
+          footer={(
+            <div className="flex justify-end gap-2">
+              <button type="button" className="deft-btn deft-btn-ghost" onClick={() => setLinkDialogOpen(false)}>Cancel</button>
+              <button type="button" className="deft-btn deft-btn-primary" onClick={applyLink}>Apply</button>
             </div>
-          </div>
-        </div>
+          )}>
+          <label htmlFor={linkFieldId} className="deft-label mb-1.5 block">Address</label>
+          <input
+            id={linkFieldId}
+            ref={linkFieldRef}
+            value={linkUrl}
+            onChange={(e) => setLinkUrl(e.target.value)}
+            placeholder="https://..."
+            className="deft-input"
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyLink(); } }}
+          />
+        </AppDialog>
       )}
     </div>
   );
@@ -1406,14 +1365,12 @@ export function RichComposer({
 function ToolbarBtn({ active, onClick, title, children }: { active: boolean; onClick: () => void; title: string; children: React.ReactNode }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       title={title}
-      className="p-1 rounded-md"
-      style={{
-        color: active ? 'var(--primary)' : 'var(--outline)',
-        background: active ? 'var(--accent-subtle)' : 'transparent',
-        transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-      }}
+      aria-pressed={active}
+      className="deft-icon-button"
+      style={active ? { color: 'var(--primary)', background: 'var(--accent-subtle)' } : undefined}
     >
       {children}
     </button>
@@ -1435,17 +1392,11 @@ function SheetActionButton({
     <button
       type="button"
       onClick={onClick}
-      className="w-full flex items-center gap-3 min-h-[52px] px-3 py-2 rounded-xl text-left transition-colors"
-      style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface)' }}
+      className="deft-menu-item flex w-full items-center gap-3 px-2 py-2 text-left"
     >
-      <span
-        className="flex items-center justify-center w-9 h-9 rounded-full flex-shrink-0"
-        style={{ background: 'var(--accent-subtle)', color: 'var(--primary)' }}
-      >
-        {icon}
-      </span>
+      <span aria-hidden className="flex-shrink-0">{icon}</span>
       <span className="min-w-0">
-        <span className="block text-[0.875rem] font-semibold leading-tight">{label}</span>
+        <span className="block text-[14px] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>{label}</span>
         <span className="block text-[0.75rem] leading-snug mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
           {description}
         </span>
@@ -1469,18 +1420,12 @@ function DesktopActionButton({
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-container)]"
-      style={{ color: 'var(--on-surface)' }}
+      className="deft-menu-item flex w-full items-center gap-2.5 px-2.5 py-1.5 text-left"
     >
-      <span
-        className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full"
-        style={{ background: 'var(--accent-subtle)', color: 'var(--primary)' }}
-      >
-        {icon}
-      </span>
+      <span aria-hidden className="flex-shrink-0">{icon}</span>
       <span className="min-w-0">
-        <span className="block text-[0.8125rem] font-semibold leading-tight">{label}</span>
-        <span className="mt-0.5 block truncate text-[0.72rem] leading-snug" style={{ color: 'var(--on-surface-variant)' }}>
+        <span className="block text-[13px] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>{label}</span>
+        <span className="mt-0.5 block truncate text-[12px] leading-snug" style={{ color: 'var(--on-surface-variant)' }}>
           {description}
         </span>
       </span>

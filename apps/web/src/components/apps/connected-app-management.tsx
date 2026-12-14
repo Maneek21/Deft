@@ -110,7 +110,7 @@ export function ConnectedAppManagement({
     if (grantsState.error) return <p role="alert" className="mt-4 text-xs" style={{ color: 'var(--error)' }}>{grantsState.error instanceof Error ? grantsState.error.message : 'Connected App upgrade details did not load.'}</p>;
     return <section className="mt-4 space-y-3 border-t border-[var(--ghost-border)] pt-4" aria-label={`${app.name} connected upgrade management`}>
       <p className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{app.state === 'disabled' ? 'This App is disabled; its records and relationships are preserved.' : 'Choose a newer connected package to review its access. Current records remain available.'}</p>
-      {canManage && (app.state === 'active' || app.state === 'disabled') && <button type="button" className="deft-pill min-h-11" disabled={busy} onClick={onChooseUpgrade}><FileUp size={13} /> Stage connected upgrade</button>}
+      {canManage && (app.state === 'active' || app.state === 'disabled') && <button type="button" className="deft-btn deft-btn-secondary" disabled={busy} onClick={onChooseUpgrade}><FileUp size={13} /> Stage connected upgrade</button>}
     </section>;
   }
   if (!canManage) {
@@ -204,7 +204,7 @@ export function ConnectedAppManagement({
 
   return (
     <section className="mt-4 space-y-4 border-t border-[var(--ghost-border)] pt-4" aria-label={`${app.name} connected App management`}>
-      {message && <p role={message.tone === 'error' ? 'alert' : 'status'} className="rounded-lg px-3 py-2 text-xs" style={{ color: message.tone === 'error' ? 'var(--error)' : 'var(--status-green)', background: message.tone === 'error' ? 'var(--danger-subtle)' : 'rgba(48,164,108,.12)' }}>{message.text}</p>}
+      {message && <p role={message.tone === 'error' ? 'alert' : 'status'} className="rounded-lg px-3 py-2 text-xs" style={{ color: message.tone === 'error' ? 'var(--error)' : 'var(--status-green)', background: message.tone === 'error' ? 'var(--danger-subtle)' : 'var(--status-done-bg)' }}>{message.text}</p>}
       {grantsState.isLoading ? <div className="flex min-h-16 items-center justify-center"><Loader2 size={16} className="animate-spin" aria-label="Loading connected App permissions" /></div>
         : grantsState.error || !grants ? <p role="alert" className="text-xs" style={{ color: 'var(--error)' }}>{grantsState.error instanceof Error ? grantsState.error.message : 'Connected App permissions did not load.'}</p>
           : <>
@@ -252,7 +252,7 @@ export function ConnectedAppManagement({
               <div>
                 <h3 className="text-xs font-semibold">Capability requirements</h3>
                 <ul className="mt-2 space-y-1.5 text-[11px]">
-                  {target.manifest.capability_requirements.map((capability) => <li key={capability.key} className="rounded-lg px-2.5 py-2" style={{ background: 'var(--surface-container-high)' }}><span className="font-medium">{capability.key.replaceAll('_', ' ')}</span><span className="mt-0.5 block font-mono text-[9px]" style={{ color: 'var(--outline)' }}>{capability.interface.namespace}:{capability.interface.key}@{capability.interface.version}</span></li>)}
+                  {target.manifest.capability_requirements.map((capability) => <li key={capability.key} className="rounded-lg px-2.5 py-2" style={{ background: 'var(--surface-container-high)' }}><span className="font-medium">{capability.key.replaceAll('_', ' ')}</span><span className="mt-0.5 block font-mono text-[11px]" style={{ color: 'var(--outline)' }}>{capability.interface.namespace}:{capability.interface.key}@{capability.interface.version}</span></li>)}
                 </ul>
               </div>
             </div>}
@@ -264,8 +264,8 @@ export function ConnectedAppManagement({
                 return <label key={requirement.key} className="block text-[11px] font-medium">
                   {requirement.key.replaceAll('_', ' ')} · MCP{requirement.required_operations.length > 0 ? ` · ${requirement.required_operations.join(', ')}` : ''}
                   <select
-                    className="mt-1 min-h-11 w-full rounded-lg px-3 text-xs"
-                    style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)' }}
+                    className="deft-input mt-1"
+                   
                     value={connectorSelections[requirement.key] ?? ''}
                     onChange={(event) => {
                       reviewGeneration.current += 1;
@@ -281,10 +281,10 @@ export function ConnectedAppManagement({
                 </label>;
               })}
               {target.missing_binding_keys.length > 0 && <p className="text-[11px]" style={{ color: 'var(--status-amber)' }}>{target.missing_binding_keys.length} requirement{target.missing_binding_keys.length === 1 ? '' : 's'} had no reusable current binding; select and review a connector above.</p>}
-              <button type="button" className="deft-pill min-h-11" disabled={!reviewInput || !target.readiness.dependencies_ready || !target.readiness.connector_candidates_ready || working !== null} onClick={() => void runReview()}>{working === 'review' && <Loader2 size={13} className="animate-spin" />} Review exact {target.activation_kind === 'reenable' ? 're-enable' : target.activation_kind} authority</button>
+              <button type="button" className="deft-btn deft-btn-secondary" disabled={!reviewInput || !target.readiness.dependencies_ready || !target.readiness.connector_candidates_ready || working !== null} onClick={() => void runReview()}>{working === 'review' && <Loader2 size={13} className="animate-spin" />} Review exact {target.activation_kind === 'reenable' ? 're-enable' : target.activation_kind} authority</button>
             </div>}
 
-            {target && review && <div className="space-y-3 rounded-xl p-3" style={{ background: review.permission_diff.kind === 'widening_or_incompatible' ? 'var(--danger-subtle)' : 'rgba(48,164,108,.10)', border: '1px solid var(--ghost-border)' }}>
+            {target && review && <div className="space-y-3 rounded-xl p-3" style={{ background: review.permission_diff.kind === 'widening_or_incompatible' ? 'var(--danger-subtle)' : 'var(--status-done-bg)', border: '1px solid var(--ghost-border)' }}>
               <div className="flex items-start gap-2"><ShieldCheck size={16} className="mt-0.5 flex-shrink-0" /><div><h3 className="text-xs font-semibold">{permissionDiffLabel(review.permission_diff.kind)}</h3><p className="mt-1 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{review.permission_diff.changed_atoms.length === 0 ? 'The reviewed authority matches the prior surface.' : `${review.permission_diff.changed_atoms.length} authority area${review.permission_diff.changed_atoms.length === 1 ? '' : 's'} changed: ${review.permission_diff.changed_atoms.join(', ')}.`}</p></div></div>
               <div className="space-y-1.5 text-[11px]">
                 {review.action_bindings.map((binding) => <div key={binding.binding_digest} className="rounded-lg px-2.5 py-2" style={{ background: 'var(--surface-container-low)' }}><span className="font-medium">{binding.action_key.replaceAll('_', ' ')}</span><span className="block" style={{ color: 'var(--outline)' }}>{connectorName(binding.mcp_connection_id, connectorState.connectors)} · {binding.operation_name}</span></div>)}
@@ -301,17 +301,17 @@ export function ConnectedAppManagement({
                 <p style={{ color: 'var(--on-surface-variant)' }}>{upgradeReview.policy_summary}</p>
                 <label className="flex min-h-11 items-start gap-2"><input type="checkbox" className="mt-0.5 h-4 w-4 flex-shrink-0" checked={acceptedPendingWork} onChange={event => setAcceptedPendingWork(event.target.checked)} /><span>I accept superseding old pending authority with this upgrade. Existing effects keep their original review and are not automatically cancelled.</span></label>
               </div>}
-              <button type="button" className="deft-pill min-h-11 text-white" style={{ background: 'var(--accent-fill)' }} disabled={!acceptedPolicy || (target.activation_kind === 'upgrade' && (!upgradeReview || !acceptedPendingWork)) || (review.module_adoptions.length > 0 && !acceptedAdoptions) || working !== null} onClick={() => void activate()}>{working === 'activate' && <Loader2 size={13} className="animate-spin" />} {activationAction(target.activation_kind)} reviewed App</button>
+              <button type="button" className="deft-btn deft-btn-primary" disabled={!acceptedPolicy || (target.activation_kind === 'upgrade' && (!upgradeReview || !acceptedPendingWork)) || (review.module_adoptions.length > 0 && !acceptedAdoptions) || working !== null} onClick={() => void activate()}>{working === 'activate' && <Loader2 size={13} className="animate-spin" />} {activationAction(target.activation_kind)} reviewed App</button>
             </div>}
 
             {grants.action_bindings.length > 0 && <div><h3 className="text-xs font-semibold">{grants.installation.active_grant_snapshot_id ? 'Effective action bindings' : 'Prior reviewed bindings'}</h3>{!grants.installation.active_grant_snapshot_id && <p className="mt-1 text-[11px]" style={{ color: 'var(--outline)' }}>These bindings are revoked while the App is disabled and are shown only as inputs to a fresh review.</p>}<ul className="mt-2 space-y-1.5">{grants.action_bindings.map((binding) => <li key={binding.id} className="rounded-lg px-2.5 py-2 text-[11px]" style={{ background: 'var(--surface-container-high)' }}><span className="font-medium">{binding.action_key.replaceAll('_', ' ')}</span><span className="block" style={{ color: 'var(--outline)' }}>{connectorName(binding.mcp_connection_id, connectorState.connectors)} · {binding.host_policy.review_requirement.replaceAll('_', ' ')} approval</span></li>)}</ul></div>}
 
             <div className="flex flex-wrap gap-2">
-              {(app.state === 'active' || app.state === 'disabled') && target?.activation_kind !== 'upgrade' && <button type="button" className="deft-pill min-h-11" disabled={busy || working !== null} onClick={onChooseUpgrade}><FileUp size={13} /> Stage upgrade</button>}
-              {app.state === 'active' && <button type="button" className="deft-pill min-h-11" disabled={working !== null} onClick={() => void refreshHealth()}>{working === 'health' ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Refresh health</button>}
-              {installedManifest && app.state === 'active' && <button type="button" className="deft-pill min-h-11" disabled={busy || working !== null} onClick={onDisable}>Disable</button>}
+              {(app.state === 'active' || app.state === 'disabled') && target?.activation_kind !== 'upgrade' && <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || working !== null} onClick={onChooseUpgrade}><FileUp size={13} /> Stage upgrade</button>}
+              {app.state === 'active' && <button type="button" className="deft-btn deft-btn-secondary" disabled={working !== null} onClick={() => void refreshHealth()}>{working === 'health' ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} Refresh health</button>}
+              {installedManifest && app.state === 'active' && <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || working !== null} onClick={onDisable}>Disable</button>}
             </div>
-            {health && <div role="status" className="rounded-lg px-3 py-2 text-[11px]" style={{ background: health.status === 'healthy' ? 'rgba(48,164,108,.10)' : 'var(--danger-subtle)', color: health.status === 'healthy' ? 'var(--status-green)' : 'var(--error)' }}>
+            {health && <div role="status" className="rounded-lg px-3 py-2 text-[11px]" style={{ background: health.status === 'healthy' ? 'var(--status-done-bg)' : 'var(--danger-subtle)', color: health.status === 'healthy' ? 'var(--status-green)' : 'var(--error)' }}>
               <p className="flex items-center gap-1.5 font-semibold">{health.status === 'healthy' ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />} {health.status === 'healthy' ? 'Healthy' : `${health.issues.length} health issue${health.issues.length === 1 ? '' : 's'}`}</p>
               {health.issues.length > 0 && <ul className="mt-1 space-y-1">{health.issues.map((issue) => <li key={`${issue.code}:${issue.subject_id}`}>{issue.message}</li>)}</ul>}
             </div>}
@@ -326,12 +326,12 @@ export function ConnectedAppManagement({
 }
 
 function AuthorityCard({ title, body, detail }: { title: string; body: string; detail: string }) {
-  return <div className="rounded-lg p-3" style={{ background: 'var(--surface-container-high)' }}><h3 className="text-[11px] font-semibold">{title}</h3><p className="mt-1 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{body}</p><p className="mt-1 truncate font-mono text-[9px]" style={{ color: 'var(--outline)' }}>{detail}</p></div>;
+  return <div className="rounded-lg p-3" style={{ background: 'var(--surface-container-high)' }}><h3 className="text-[11px] font-semibold">{title}</h3><p className="mt-1 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{body}</p><p className="mt-1 truncate font-mono text-[11px]" style={{ color: 'var(--outline)' }}>{detail}</p></div>;
 }
 
 function RunState({ state }: { state: string }) {
-  const tone = state === 'succeeded' ? 'var(--status-green)' : state === 'failed' || state === 'expired' ? 'var(--error)' : 'var(--status-amber)';
-  return <span className="flex-shrink-0 rounded-full px-2 py-0.5 text-[9px] font-semibold uppercase" style={{ color: tone, background: 'var(--surface-container-low)' }}>{state.replaceAll('_', ' ')}</span>;
+  const tone = state === 'succeeded' ? 'done' : state === 'failed' || state === 'expired' ? 'blocked' : 'review';
+  return <span className="flex-shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ color: `var(--status-${tone}-fg)`, background: `var(--status-${tone}-bg)` }}>{state.replaceAll('_', ' ')}</span>;
 }
 
 function connectorName(id: string, connectors: Array<{ id: string; name: string }>): string {
@@ -361,6 +361,6 @@ function activationAction(kind: 'initial' | 'upgrade' | 'reenable'): string {
 }
 
 function RequirementState({ state }: { state: 'ready' | 'missing' | 'disabled' | 'version_mismatch' }) {
-  const color = state === 'ready' ? 'var(--status-green)' : 'var(--error)';
-  return <span className="flex-shrink-0 rounded-full px-2 py-0.5 text-[9px] font-semibold uppercase" style={{ color, background: 'var(--surface-container-low)' }}>{state.replaceAll('_', ' ')}</span>;
+  const tone = state === 'ready' ? 'done' : 'blocked';
+  return <span className="flex-shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ color: `var(--status-${tone}-fg)`, background: `var(--status-${tone}-bg)` }}>{state.replaceAll('_', ' ')}</span>;
 }

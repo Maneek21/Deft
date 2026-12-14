@@ -212,15 +212,16 @@ export async function runThreadSlashCommand<M extends { id: string } = PostedMes
 /**
  * Toggle Do Not Disturb based on the user's current status. Mirrors the
  * branching in the chat /dnd command (`status_text === 'Do Not Disturb'`).
- * Caller passes the current status_text so this stays stateless.
+ * Caller passes the current status_text so this stays stateless. Throws when
+ * the server refuses.
  */
 export async function toggleDnd(api: Api, currentStatusText: string | null): Promise<{ dndOn: boolean }> {
   const isDndNow = currentStatusText === 'Do Not Disturb';
   if (isDndNow) {
-    await api.delete('/api/users/status');
+    if (!(await api.delete('/api/users/status')).ok) throw new Error('Do Not Disturb could not be turned off');
     return { dndOn: false };
   }
-  await api.patch('/api/users/dnd', { enabled: true });
+  if (!(await api.patch('/api/users/dnd', { enabled: true })).ok) throw new Error('Do Not Disturb could not be turned on');
   return { dndOn: true };
 }
 
@@ -233,7 +234,7 @@ export async function setStatusFromArgs(api: Api, args: string): Promise<{ emoji
   const emojiMatch = trimmed.match(/^(\p{Emoji_Presentation}|\p{Emoji}️?)\s*(.*)/u);
   const emoji = emojiMatch?.[1] || '💬';
   const text = emojiMatch?.[2]?.trim() || trimmed || 'Busy';
-  await api.patch('/api/users/status', { emoji, text });
+  if (!(await api.patch('/api/users/status', { emoji, text })).ok) throw new Error('The status could not be saved');
   return { emoji, text };
 }
 

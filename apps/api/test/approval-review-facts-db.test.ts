@@ -32,7 +32,7 @@ const project = { first: randomUUID(), second: randomUUID() };
 const connection = { described: randomUUID(), bare: randomUUID() };
 const draftText = `Nobody else reads this ${s}`;
 const roles: Record<string, string> = { [asker]: 'member', [admin]: 'admin' };
-const FACTS = ['review_level', 'connected_tool', 'content_withheld', 'target', 'proposer'] as const;
+const FACTS = ['review_level', 'connected_tool', 'content_withheld', 'target', 'proposer', 'requested_by_viewer'] as const;
 
 let client: pg.Client;
 let app: Hono;
@@ -148,7 +148,7 @@ test('every route says the same about the same action, and the post goes where t
     { conversation: room.conversation, message: question });
   const expected = {
     review_level: 'card', connected_tool: false, content_withheld: false,
-    target: { kind: 'space', id: room.launch, name: 'beacon-2-launch' }, proposer: 'defty',
+    target: { kind: 'space', id: room.launch, name: 'beacon-2-launch' }, proposer: 'defty', requested_by_viewer: true,
   };
   for (const path of [
     '/api/agent/actions', '/api/agent/actions/pending', `/api/agent/actions/pending-by-space?space_id=${room.conversation}`,
@@ -165,14 +165,78 @@ test('every route says the same about the same action, and the post goes where t
   assert.deepEqual(rows, [{ space_id: room.launch }], 'the post is in the room the card named');
 });
 
+test('an approval names who asked for it, to a reader who may see that person', skip, async () => {
+  const id = await action('create_document', { title: 'Plan', markdown: 'Draft' });
+  assert.equal((await facts(id)).requested_by_name, 'Asha');
+  assert.equal((await facts(id, admin)).requested_by_name, 'Asha');
+  // The reader's own request is told by who they are, not by what they are called.
+  const { rows: [{ name }] } = await q('SELECT name FROM users WHERE id=$1', [admin]);
+  await q(`UPDATE users SET name='Asha' WHERE id=$1`, [admin]);
+  assert.deepEqual([(await facts(id)).requested_by_viewer, (await facts(id, admin)).requested_by_viewer], [true, false], 'a reviewer with the same name');
+  await q('UPDATE users SET name=$2 WHERE id=$1', [admin, name]);
+  const guest = randomUUID();
+  await q(`INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,'Gus','human',false)`, [guest, `${guest}@example.test`]);
+  await q(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'guest',true)`, [randomUUID(), orgId, guest]);
+  assert.equal((await facts(id, guest)).requested_by_name, null, 'a guest who shares no room with them');
+  // A task Defty found in a chat belongs to the person who wrote the message, not to the account that stored it.
+  const found = await action('create_task', { title: 'Call the printer', source_user_id: asker }, { source: 'defty_capture', user: admin });
+  assert.equal((await facts(found)).requested_by_name, 'Asha');
+  assert.deepEqual([(await facts(found)).requested_by_viewer, (await facts(found, admin)).requested_by_viewer], [true, false], 'the account that stored it did not ask');
+  // What a person asked a connected agent to do in a chat is theirs too.
+  const asked = randomUUID();
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room.launch, helperUser]);
+  await q(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Helper, please make the task')`, [asked, orgId, room.launch, asker]);
+  await q(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,actor_user_id,kind,source_kind,source_id,space_id,idempotency_key,status,payload)
+    VALUES($1,$2,$3,$4,'message.created','message',$5,$6,$7,'completed',$8)`,
+  [randomUUID(), orgId, helper, asker, asked, room.launch, `message:${asked}:employee:${helper}`, JSON.stringify({ author_role: 'member' })]);
+  const bound = await action('task_create', { title: 'Make it' }, { employee: helper, source: 'mcp', user: helperUser, message: asked });
+  assert.equal((await facts(bound)).requested_by_name, 'Asha');
+  await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room.launch, helperUser]);
+});
+
+test('one action is read as it is now, by the people the list shows it to', skip, async () => {
+  const id = await action('post_message', { space_id: room.launch, content: 'Read me again.' });
+  const read = async (viewer = asker) => (await request(`/api/agent/actions/${id}`, {}, viewer)).json as Record<string, unknown>;
+  const waiting = await read();
+  assert.deepEqual([waiting.approval_status, waiting.viewer_can_approve, waiting.decided_by_viewer, waiting.receipt === null ? null : (waiting.receipt as { executed_at: unknown }).executed_at],
+    ['pending', true, false, null]);
+  assert.equal((waiting.target as { name: string }).name, 'beacon-2-launch');
+  assert.equal((await read(admin)).viewer_can_approve, false);
+  await request(`/api/agent/actions/${id}/approve`, { method: 'POST' });
+  const done = await read();
+  assert.deepEqual([done.approval_status, done.decided_by_viewer], ['approved', true]);
+  assert.equal((done.receipt as { approved_by_name: string }).approved_by_name, 'Asha');
+  assert.equal((await read(admin)).decided_by_viewer, false, 'somebody else decided it');
+  const dismissed = await action('create_note', { title: 'Mine', content: draftText });
+  await request(`/api/agent/actions/${dismissed}/reject`, { method: 'POST', body: '{}' });
+  const no = (await request(`/api/agent/actions/${dismissed}`)).json as Record<string, unknown>;
+  assert.deepEqual([no.approval_status, no.decided_by_viewer], ['rejected', true]);
+  const unseen = await app.request(`/api/agent/actions/${randomUUID()}`, { headers: { 'x-viewer': asker } });
+  assert.deepEqual([unseen.status, await unseen.json()], [404, { error: 'Not found', code: 'NOT_FOUND' }]);
+  // An owner or admin who may know of the draft is not shown its text.
+  const other = await app.request(`/api/agent/actions/${dismissed}`, { headers: { 'x-viewer': admin } });
+  assert.equal((await other.text()).includes(draftText), false);
+});
+
 test('a reply names the room of the message it answers, and the thread it lands in', skip, async () => {
   const [first, reply] = [randomUUID(), randomUUID()];
   await q(`INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id) VALUES($1,$3,$4,$5,'When do we launch?',NULL),($2,$3,$4,$5,'Thursday?',$1)`,
     [first, reply, orgId, room.launch, asker]);
-  const thread = { kind: 'thread', id: first, name: 'beacon-2-launch', room_name: 'beacon-2-launch' };
+  const thread = { kind: 'thread', id: first, name: 'beacon-2-launch', room_name: 'beacon-2-launch', starts_with: 'When do we launch?' };
   assert.deepEqual((await facts(await action('post_thread_reply', { parent_message_id: reply, content: 'Yes.' }))).target, thread);
   assert.deepEqual((await facts(await action('post_thread_reply', { parent_message_id: randomUUID(), content: 'Yes.' }))).target,
     { kind: 'thread', id: '', name: null, room_name: null }, 'a message nobody can find');
+  // A long first message is cut after a word, and a mention in it is read as the name.
+  await q('UPDATE messages SET content=$2 WHERE id=$1', [first, `<p><@${admin}|Bo> when do we launch the new site, and who tells the printer about it?</p>`]);
+  const answer = await action('post_thread_reply', { parent_message_id: reply, content: 'Yes.' });
+  assert.equal(((await facts(answer)).target as { starts_with?: string }).starts_with, '@Bo when do we launch the new site, and who tells the…');
+  await q('UPDATE messages SET is_deleted=true WHERE id=$1', [first]);
+  assert.equal('starts_with' in (await facts(answer)).target!, false, 'a deleted message is not quoted');
+  const private_ = randomUUID();
+  await q(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Between us')`, [private_, orgId, room.secret, asker]);
+  const hidden = await action('post_thread_reply', { parent_message_id: private_, content: 'Yes.' });
+  assert.equal(((await facts(hidden)).target as { starts_with?: string }).starts_with, 'Between us');
+  assert.equal((await facts(hidden, admin)).target, null, 'nothing of it to someone who cannot read that room');
 });
 
 test('a room is named only to someone who can read it, and a conversation by its people', skip, async () => {
@@ -193,7 +257,7 @@ test("a connected agent's task names its default project, and lands there after 
   const queued = await taskCreate({ caller_employee_slug: `helper-${s}`, title },
     { org_id: orgId, employee_id: helper, employee_slug: `helper-${s}`, trust_level: 'conservative' });
   assert.equal(queued.isError ?? false, false, queued.content[0]?.text);
-  const { rows: [row] } = await q(`SELECT id, params FROM agent_actions WHERE org_id=$1 AND action='task_create'`, [orgId]);
+  const { rows: [row] } = await q(`SELECT id, params FROM agent_actions WHERE org_id=$1 AND action='task_create' AND params->>'title'=$2`, [orgId, title]);
   assert.equal(row.params.project_id, project.first);
   const said = await facts(row.id, admin);
   assert.deepEqual(said.target, { kind: 'project', id: project.first, name: 'Website' });
@@ -244,7 +308,7 @@ test('a message is named by the room it is posted in, whomever the agent says it
   assert.deepEqual((await send({ target: { thread_id: message }, resolved_space_id: room.other })).target, { kind: 'space', id: room.other, name: 'beacon-old' });
   assert.deepEqual((await send({ target: { user_id: asker } })).target, { kind: 'space', id: '', name: null }, 'it has no room and cannot be sent');
   const document = await action('document_send', { resolved_space_id: room.launch, parent_id: message, filename: 'plan.md' });
-  assert.deepEqual((await facts(document)).target, { kind: 'thread', id: message, name: 'beacon-2-launch', room_name: 'beacon-2-launch' });
+  assert.deepEqual((await facts(document)).target, { kind: 'thread', id: message, name: 'beacon-2-launch', room_name: 'beacon-2-launch', starts_with: 'When?' });
 });
 
 test('a place this reader cannot open has no id either', skip, async () => {
@@ -272,6 +336,22 @@ test('a place this reader cannot open has no id either', skip, async () => {
       assert.equal(target?.id || null, null, `${name}: no id`);
       assert.equal(target?.name ?? null, null, `${name}: no name`);
     }
+  }
+});
+
+test('the message an action was asked in stands in the fields of a Deft action, and beside those of a connected tool', skip, async () => {
+  const asked = randomUUID();
+  await q(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Please send it')`, [asked, orgId, room.conversation, asker]);
+  const own = { to: 'ap@example.test', source_message_id: asked, source_message_content: 'Its own words', source_message_space_id: 'S-1' };
+  const tool = await action('mcp__books__send_invoice', own, { connection: connection.described, conversation: room.conversation, message: asked });
+  const native = await action('create_task', { title: 'Send it', source_message_id: asked }, { conversation: room.conversation, message: asked });
+  for (const path of ['/api/agent/actions/pending', `/api/agent/actions/pending-by-space?space_id=${room.conversation}`]) {
+    const { json } = await request(path);
+    const [toolRow, nativeRow] = [find(json, tool)!, find(json, native)!];
+    assert.deepEqual(toolRow.params, own, `${path}: what the tool is sent`);
+    assert.deepEqual([toolRow.source_message_content, toolRow.source_message_space_id], ['Please send it', room.conversation], path);
+    const params = nativeRow.params as Record<string, unknown>;
+    assert.deepEqual([params.source_message_content, params.source_message_space_id], ['Please send it', room.conversation], path);
   }
 });
 
@@ -406,7 +486,7 @@ test('a connected tool is read by what its connection says of it', skip, async (
   const level = async (name: string, connectionId: string | null, tier = 'full') => facts(await action(name, {}, { tier, connection: connectionId }));
   for (const tier of ['quick', 'full']) {
     assert.deepEqual(await level('mcp__books__send_invoice', connection.described, tier),
-      { review_level: 'open', connected_tool: true, content_withheld: false, target: null, proposer: 'defty' });
+      { review_level: 'open', connected_tool: true, content_withheld: false, target: null, proposer: 'defty', requested_by_name: 'Asha', requested_by_viewer: true });
   }
   assert.equal((await level('mcp__books__void_invoice', connection.described)).review_level, 'confirm');
   assert.equal((await level('mcp__books__gone', connection.described)).review_level, 'confirm');

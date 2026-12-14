@@ -7,18 +7,23 @@
 // G2), and a ⋯ menu (copy link for everyone; for editors move, save as or
 // remove from templates, and delete: DOCS-UI U12b, design 3.2). Ancestors the
 // viewer can't see arrive from the API as one "Shared with you", which is
-// never a link (rule C4). Under the title: "Edited {time} by {name}"
-// (EditedLine), naming the editor only when the viewer may see them.
+// never a link (rule C4). The title is on the page under it, so here it is said
+// only to a screen reader until the page has scrolled past it (`titleInBar`,
+// 170). Under the title: "Edited {time} by {name}" (EditedLine), naming the
+// editor only when the viewer may see them.
 // Presence (DOCS-UI U13, design 3.2): 28 px PersonAvatars with up to two
 // letters, a 2 px ring in the person's caret colour behind a 2 px --surface
 // gap, each named by aria-label and title; at most 4 (2 below 640 px), then
 // "+n". History, Share and ⋯ use the shared button classes (44 px on touch).
+// On a phone (170) the people here show on the page, in the line under the title, because the bar has no room for them.
+// Once the title is in the bar, the place above it is an arrow back and History is in the ⋯ menu, so the title can be read.
 
 import { Fragment, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Download, FileDown, History, LayoutTemplate, Link2, MessageSquare, MoreHorizontal, MoveRight, Printer, Share2, Trash2 } from 'lucide-react';
+import { ArrowLeft, Download, FileDown, History, LayoutTemplate, Link2, MessageSquare, MoreHorizontal, MoveRight, Printer, Trash2 } from 'lucide-react';
 import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
+import { useIsPhone } from '@/hooks/use-is-phone';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import type { CollabStatus } from '@/lib/collab-provider';
 
@@ -60,19 +65,37 @@ function statusWord(status: CollabStatus | null): string | null {
  * A breadcrumb link (DOCS-UI verify V20): its text on the header's line, and on touch a 44 px tall target
  * through the shared floor (`deft-control`), centred on that line. The text truncates inside it.
  */
-const CRUMB_LINK = 'deft-control inline-flex max-w-full items-center align-middle hover:underline';
+const CRUMB_LINK = 'deft-control inline-flex max-w-full items-center gap-1.5 align-middle hover:text-[var(--on-surface)] hover:underline';
 
 const crumbHref = (item: BreadcrumbItem): string | null =>
   item.type === 'drive' ? `/drive/${item.id}` : item.type === 'document' ? `/d/${item.id}` : null;
 const crumbLabel = (item: BreadcrumbItem): string =>
   item.type === 'drive' ? item.title || 'Drive' : item.type === 'document' ? item.title.trim() || 'Untitled' : item.title;
 
-function Crumbs({ items, title }: { items: BreadcrumbItem[]; title: string }) {
+/** The bar of a phone whose page has scrolled past the title: an arrow back to the place above, and the title. */
+function PhoneCrumbs({ place, title }: { place: BreadcrumbItem | undefined; title: string }) {
+  const href = place ? crumbHref(place) : null;
+  return (
+    <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center text-[14px] leading-5">
+      {place && href && (
+        <Link href={href} aria-label={crumbLabel(place)} data-crumb="" className="deft-icon-button flex-shrink-0">
+          <ArrowLeft size={18} strokeWidth={1.75} aria-hidden="true" />
+        </Link>
+      )}
+      {place && !href && <span className="sr-only">{crumbLabel(place)}</span>}
+      <span aria-current="page" className={`min-w-0 truncate font-semibold ${href ? '' : 'pl-3'}`} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</span>
+    </nav>
+  );
+}
+
+function Crumbs({ items, title, titleInBar, phone }: { items: BreadcrumbItem[]; title: string; titleInBar: boolean; phone: boolean }) {
   const moreRef = useRef<HTMLButtonElement>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   // The last crumb is the document itself.
   const path = items.length > 0 && items[items.length - 1]!.type === 'document' ? items.slice(0, -1) : items;
-  // Polish3 D6: an ancestor crumb never shrinks below its own text up to a cap (40% of the line on a phone, where only
+  if (titleInBar && phone) return <PhoneCrumbs place={path[path.length - 1]} title={title} />;
+  // While the title is on the page (170), the path has the line to itself and starts with an arrow back.
+  // Polish3 D6: an ancestor crumb never shrinks below its own text up to a cap (half the line on a phone, where only
   // the nearest shows), so a long title can't squeeze it to a sliver. A capped crumb ends in an ellipsis.
   // Fix round 1 (review I1): on a desktop at most the first and the nearest ancestors show, each capped at
   // min(160 px, 20% of the line); the ones between collapse into one "…" menu. So the title always keeps at least
@@ -86,21 +109,26 @@ function Crumbs({ items, title }: { items: BreadcrumbItem[]; title: string }) {
   });
   const slash = (className: string) => <span aria-hidden className={className} style={{ color: 'var(--outline)' }}>/</span>;
   return (
-    <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+    <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap text-[13px] leading-[18px]" style={{ color: 'var(--on-surface-variant)' }}>
       {shown.map((item, index) => {
         const href = crumbHref(item);
         const nearest = index === shown.length - 1;
+        const room = titleInBar ? 'max-w-[50%] flex-shrink-0 md:max-w-[min(160px,20%)]' : 'min-w-0';
         return (
           <Fragment key={item.type === 'shared' ? `shared-${index}` : `${item.type}:${item.id}`}>
             {/* At phone width only the nearest ancestor shows. */}
-            <span data-crumb="" className={`${nearest ? 'inline' : 'hidden md:inline'} max-w-[40%] flex-shrink-0 truncate md:max-w-[min(160px,20%)]`}>
+            <span data-crumb="" className={`${nearest ? 'inline' : 'hidden md:inline'} truncate ${room}`}>
               {href ? (
-                <Link href={href} className={CRUMB_LINK}><span className="truncate">{crumbLabel(item)}</span></Link>
+                <Link href={href} className={CRUMB_LINK}>
+                  {/* Before the first place shown: on a phone that is the nearest one. */}
+                  {!titleInBar && (index === 0 || nearest) && <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" className={`flex-shrink-0 ${index > 0 ? 'md:hidden' : ''}`} />}
+                  <span className="truncate">{crumbLabel(item)}</span>
+                </Link>
               ) : (
                 <span>{item.title}</span>
               )}
             </span>
-            {slash(nearest ? 'inline' : 'hidden md:inline')}
+            {(!nearest || titleInBar) && slash(nearest ? 'inline' : 'hidden md:inline')}
             {index === 0 && middle.length > 0 && (
               <>
                 <button ref={moreRef} type="button" aria-label={moreLabel} title={moreLabel} aria-haspopup="menu" aria-expanded={moreOpen}
@@ -115,20 +143,21 @@ function Crumbs({ items, title }: { items: BreadcrumbItem[]; title: string }) {
           </Fragment>
         );
       })}
-      <span aria-current="page" className="min-w-0 truncate font-semibold" style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</span>
+      <span aria-current="page" className={titleInBar ? 'min-w-0 truncate font-semibold' : 'sr-only'} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</span>
     </nav>
   );
 }
 
-function Presence({ people }: { people: PresenceUser[] }) {
+/** Everyone else with the document open. In the bar; on a phone, in the line under the title. */
+export function Presence({ people }: { people: PresenceUser[] }) {
   if (people.length === 0) return null;
   const shown = people.slice(0, MAX_AVATARS);
   const more = people.length - shown.length;
   const morePhone = people.length - Math.min(people.length, MAX_AVATARS_PHONE);
-  const chip = 'h-7 min-w-7 items-center justify-center rounded-full px-1 text-[10.5px] font-semibold';
+  const chip = 'h-7 min-w-7 items-center justify-center rounded-full px-1 text-[11px] font-semibold';
   const chipStyle = { background: 'var(--surface-container)', color: 'var(--on-surface-variant)', boxShadow: '0 0 0 2px var(--surface)' };
   return (
-    <div role="group" aria-label="People here now" className="flex flex-shrink-0 items-center -space-x-1.5 px-1">
+    <div role="group" aria-label="People here now" className="flex flex-shrink-0 items-center -space-x-1.5 px-1 print:hidden">
       {shown.map((person, index) => (
         // Past the second, an avatar shows only from 640 px; below that it counts in the phone's "+n".
         <span key={person.key} className={index < MAX_AVATARS_PHONE ? 'inline-flex' : 'hidden sm:inline-flex'}>
@@ -136,7 +165,6 @@ function Presence({ people }: { people: PresenceUser[] }) {
             name={person.name}
             initials={initials(person.name)}
             size={28}
-            fontSize={10.5}
             title={person.name}
             ariaLabel={person.name}
             className="font-semibold"
@@ -179,6 +207,8 @@ export function documentMenuItems(i: {
   isSpreadsheet?: boolean;
   exportEnabled?: boolean;
   onCopyLink(): void; onMove(): void; onToggleTemplate(): void; onDelete(): void;
+  /** Where the bar has no room for the History button. */
+  onHistory?: () => void;
   onExportMarkdown?: () => void; onExportDocx?: () => void; onPrintPdf?: () => void;
 }): AppMenuItem[] {
   const exportItems: AppMenuItem[] = i.exportEnabled && !i.isSpreadsheet
@@ -189,6 +219,7 @@ export function documentMenuItems(i: {
     ]
     : [];
   return [
+    ...(i.onHistory ? [{ label: 'History', icon: <History size={14} />, onSelect: i.onHistory }] : []),
     { label: 'Copy link', icon: <Link2 size={14} />, onSelect: i.onCopyLink },
     ...exportItems,
     ...(i.canEdit ? [
@@ -202,11 +233,13 @@ export function documentMenuItems(i: {
 }
 
 export function DocumentHeader({
-  title, breadcrumb, role, guest, driveKind, presence, status, isTemplate, isSpreadsheet = false, exportEnabled = false,
+  title, titleInBar = true, breadcrumb, role, guest, driveKind, presence, status, isTemplate, isSpreadsheet = false, exportEnabled = false,
   onHistory, onComments, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
   onExportMarkdown, onExportDocx, onPrintPdf,
 }: {
   title: string;
+  /** Shows the title in the bar. False while the page's own title is in view, so it shows once (170). */
+  titleInBar?: boolean;
   breadcrumb: BreadcrumbItem[];
   role: DocRole;
   /** The viewer is a guest of the workspace: no History, whatever their role (G2). */
@@ -238,38 +271,40 @@ export function DocumentHeader({
   const canEdit = canEditRole(role);
   const history = canSeeHistory(role, guest);
   const word = statusWord(status);
+  const phone = useIsPhone();
+  /** A phone's bar with the title in it: room for the title comes first. */
+  const tight = phone && titleInBar;
   const items = documentMenuItems({
     canEdit, isTemplate, templateListed: templatesListedIn(driveKind), isSpreadsheet, exportEnabled,
     onCopyLink, onMove, onToggleTemplate, onDelete, onExportMarkdown, onExportDocx, onPrintPdf,
+    onHistory: tight && history ? onHistory : undefined,
   });
-  // The shared buttons (U1): 30 px on a desktop, at least 44×44 on touch and below 720 px.
-  const button = 'deft-btn deft-btn-sm flex-shrink-0 px-2.5';
+  // The shared buttons (U1): at least 44×44 on touch and below 720 px. Share is the larger one, as drawn (170).
+  const button = 'deft-btn deft-btn-secondary flex-shrink-0';
+  const quiet = `${button} deft-btn-sm text-[var(--on-surface-variant)]`;
   return (
-    <header data-print-hide="" className="flex min-w-0 flex-shrink-0 items-center gap-2 px-4 py-2 print:hidden" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
-      <Crumbs items={breadcrumb} title={title} />
+    <header data-print-hide="" className={`flex min-w-0 flex-shrink-0 items-center border-b border-[var(--ghost-border)] pb-2.5 pt-1 print:hidden md:gap-2 md:pl-6 md:pr-[18px] md:pt-4 ${tight ? 'gap-1 pl-1 pr-3' : 'gap-2 px-4'}`}>
+      <Crumbs items={breadcrumb} title={title} titleInBar={titleInBar} phone={phone} />
       {word && (
-        <span role="status" className="hidden flex-shrink-0 rounded-full px-2 py-0.5 text-[11px] sm:inline" style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}>
+        <span role="status" className="deft-chip hidden sm:inline-flex">
           {word}
         </span>
       )}
-      <Presence people={presence} />
+      {!phone && <Presence people={presence} />}
       {onComments && (
-        <button type="button" onClick={onComments} aria-label="Comments" className={`${button} deft-btn-secondary`}>
+        <button type="button" onClick={onComments} aria-label="Comments" className={quiet}>
           <MessageSquare size={14} strokeWidth={1.75} />
           <span className="hidden sm:inline">Comments</span>
         </button>
       )}
-      {history && (
-        <button type="button" onClick={onHistory} aria-label="History" className={`${button} deft-btn-secondary`}>
+      {history && !tight && (
+        <button type="button" onClick={onHistory} aria-label="History" className={quiet}>
           <History size={14} strokeWidth={1.75} />
           <span className="hidden sm:inline">History</span>
         </button>
       )}
       {canEdit && (
-        <button type="button" onClick={onShare} aria-label="Share" className={`${button} deft-btn-primary`}>
-          <Share2 size={14} strokeWidth={1.75} className="sm:hidden" />
-          <span className="hidden sm:inline">Share</span>
-        </button>
+        <button type="button" onClick={onShare} aria-label="Share" className={button}>Share</button>
       )}
       <button
         ref={moreRef}
@@ -278,22 +313,30 @@ export function DocumentHeader({
         aria-label="More actions"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        className="deft-control deft-control-sm flex flex-shrink-0 items-center justify-center rounded-lg"
-        style={{ color: 'var(--on-surface-variant)' }}
+        className="deft-icon-button flex-shrink-0"
       >
-        <MoreHorizontal size={16} />
+        <MoreHorizontal size={16} aria-hidden="true" />
       </button>
       <AppMenu open={menuOpen} onClose={() => setMenuOpen(false)} anchorRef={moreRef} items={items} ariaLabel="Document actions" />
     </header>
   );
 }
 
-/** "Edited {time} by {name}"; without "by" when the viewer may not see who; nothing before the first edit. */
-export function EditedLine({ at, by }: { at: string | null; by: string | null }) {
+/** What the edited line draws of the editor besides their name. */
+export type EditorLook = { kind?: string | null; avatarUrl?: string | null; isDefty?: boolean };
+
+/**
+ * "Edited {time} by {name}", beside the editor's picture; without either when the viewer may not see who; nothing before
+ * the first edit.
+ */
+export function EditedLine({ at, by, editor }: { at: string | null; by: string | null; editor?: EditorLook }) {
   if (!at) return null;
   return (
-    <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(at)}>
-      {by ? `Edited ${formatRelative(at)} by ${by}` : `Edited ${formatRelative(at)}`}
-    </p>
+    <div className="flex min-w-0 items-center gap-2 text-[13px] leading-[18px] text-[var(--on-surface-variant)] print:text-[12px]">
+      {by && <PersonAvatar name={by} kind={editor?.kind} avatarUrl={editor?.avatarUrl} isDefty={editor?.isDefty} size={22} className="print:hidden" />}
+      <p className="min-w-0 break-words" title={formatDateTime(at)}>
+        {by ? `Edited ${formatRelative(at)} by ${by}` : `Edited ${formatRelative(at)}`}
+      </p>
+    </div>
   );
 }

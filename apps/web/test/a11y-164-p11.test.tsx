@@ -61,11 +61,16 @@ test('023: --accent is a text colour that reads on the main panel in both themes
   }
 });
 
-test('023: the active pill (white text) fills with the new token', () => {
+test('023: a filter that is on is highlight text on the soft fill; white text sits on --accent-fill', () => {
   const css = read('app/globals.css');
-  const rule = css.slice(css.indexOf('.deft-pill[data-active="true"]'), css.indexOf('}', css.indexOf('.deft-pill[data-active="true"]')));
-  assert.match(rule, /color:\s*#fff/);
-  assert.match(rule, /background:\s*var\(--accent-fill\)/);
+  const rule = (selector: string) => css.slice(css.indexOf(selector), css.indexOf('}', css.indexOf(selector)));
+  assert.match(rule('.deft-pill[data-active="true"]'), /color:\s*var\(--primary\) !important/);
+  assert.match(rule('.deft-pill[data-active="true"]'), /background:\s*var\(--bg-active\) !important/);
+  // The main button, and its older name.
+  for (const main of ['.deft-btn-primary {', '.deft-pill-active,']) {
+    assert.match(rule(main), /color:\s*var\(--on-primary-container\)/, main);
+    assert.match(rule(main), /background:\s*var\(--accent-fill\)/, main);
+  }
 });
 
 test('023: no pill fades on hover (a filled pill would drop below 4.5:1)', () => {
@@ -135,13 +140,8 @@ function scan(file: string): { purple: string[]; fading: string[] } {
         if (attr && ts.isJsxAttributes(attr)) {
           const cls = attr.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === 'className');
           const classText = cls ? cls.getText(sf) : '';
-          // .deft-pill-active, and a .deft-pill while data-active, set white text (globals.css).
+          // .deft-pill-active sets white text. A .deft-pill while data-active does not (170), and no inline style beats it.
           if (/\btext-white\b|\bdeft-pill-active\b/.test(classText)) fg = [{ when: '*', value: 'white' }];
-          else if (/\bdeft-pill\b/.test(classText)) {
-            const active = attr.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === 'data-active');
-            const expr = active && ts.isJsxAttribute(active) && active.initializer && ts.isJsxExpression(active.initializer) ? active.initializer.expression : undefined;
-            if (expr) fg = [{ when: `${expr.getText(sf)}?`, value: 'white' }];
-          }
         }
       }
       const site = `${path.relative(src, file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
@@ -200,9 +200,9 @@ test('023: the white-on-purple scan catches the shapes it is meant to', () => {
     "const d = <b style={{ background: 'var(--primary-container, var(--accent))', color: '#fff' }} />;",
     "const e = { background: 'var(--primary-container)', color: 'var(--on-primary-container, #fff)' };",
     "const f = <b className=\"deft-pill deft-pill-active\" style={{ background: 'var(--accent)' }} />;",
-    "const g = <b className=\"deft-pill\" data-active={sel} style={{ background: sel ? 'var(--accent)' : 'transparent' }} />;",
+    "const g = <b className=\"px-2 text-white\" style={{ background: sel ? 'var(--accent)' : 'transparent' }} />;",
     // Different conditions may both hold, so these count.
-    "const h = <b className=\"deft-pill\" data-active={sel} style={{ background: other ? 'var(--accent)' : 'transparent' }} />;",
+    "const h = <b style={{ background: other ? 'var(--accent)' : 'transparent', color: sel ? '#fff' : 'var(--muted)' }} />;",
     "const i = <b style={{ background: x ? 'var(--accent)' : 'none', color: y ? 'white' : 'var(--text)' }} />;",
     "const j = <b className=\"text-white\" style={{ background: team.color || 'var(--accent)' }} />;",
     "const k = <b style={{ background: a ? (b ? 'var(--accent)' : 'none') : 'none', color: '#fff' }} />;",
@@ -515,16 +515,14 @@ test('023: TabStrip is not a tablist unless its caller makes it one', () => {
   assert.match(tabs, /role="tablist"/);
 });
 
-test('023: the /tasks view switcher is a named group of pressed-state buttons', () => {
+test('023: the /tasks view switcher is a named list of tabs, and the open view is their panel', () => {
+  // Since 170 the switcher is the shared SegmentedTabs (ui-tests/controls.test.tsx): role="tablist" with real tabs in it.
+  // task-view-pills.test.tsx checks that exactly one is selected, Docs included.
   const tasks = read('app/(app)/tasks/page.tsx');
-  const strip = tasks.slice(tasks.indexOf('<TabStrip'), tasks.indexOf('</TabStrip>'));
-  assert.match(strip, /role="group"/);
-  assert.match(strip, /aria-label="Task view"/);
-  // The pills live in components/documents/task-view-pills.tsx (#711): each is a pressed-state button, and
-  // task-view-pills.test.tsx checks that exactly one is pressed, Docs included.
-  assert.match(strip, /<TaskViewPills\b/);
+  assert.match(tasks, /<TaskViewPills\b/);
+  assert.match(tasks, /id=\{TASK_VIEW_PANEL_ID\}/);
   const pills = read('components/documents/task-view-pills.tsx');
-  const buttons = pills.match(/<button\b/g) ?? [];
-  assert.ok(buttons.length >= 2);
-  assert.equal((pills.match(/aria-pressed=\{/g) ?? []).length, buttons.length);
+  assert.match(pills, /<SegmentedTabs\b/);
+  assert.match(pills, /label="Task view"/);
+  assert.match(pills, /panelId=\{TASK_VIEW_PANEL_ID\}/);
 });

@@ -9,8 +9,11 @@ const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, 
 
 test('V21 follow-up: the badges in the sidebar and the bell sit on a fill token', () => {
   // The badges the verification pass named.
+  // 170: one count for every row. What names you, and Notifications, is white on the highlight's fill; plain unread is the quiet count.
   const sidebar = read('../components/sidebar.tsx');
-  assert.equal((sidebar.match(/font-medium text-white px-1 flex-shrink-0"\s*style=\{\{ background: 'var\(--accent-fill\)' \}\}/g) ?? []).length, 2, 'the unread badges');
-  assert.match(sidebar, /background: 'var\(--danger-fill\)'/, 'the Inbox badge');
-  assert.match(read('../components/app-header.tsx'), /background: 'var\(--danger-fill\)'/, 'the bell badge');
+  const count = sidebar.slice(sidebar.indexOf('function RowCount('), sidebar.indexOf('const rowWeight'));
+  assert.match(count, /deft-count \$\{forYou \? 'text-white' : ''\}[^>]*style=\{forYou \? \{ background: 'var\(--accent-fill\)' \} : undefined\}/, 'the badges in the side menu');
+  assert.equal((sidebar.match(/text-white/g) ?? []).length, 2, 'white text only there and on a project\'s own colour');
+  // 170: the bell moved into its own component, shared by the side menu and the phone's bar.
+  assert.match(read('../components/notification-bell.tsx'), /text-white"\s*style=\{\{ background: 'var\(--accent-fill\)' \}\}/, 'the bell badge');
 });

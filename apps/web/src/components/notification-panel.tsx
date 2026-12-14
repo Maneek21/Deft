@@ -1,21 +1,76 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as PressEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { Bell, ChevronRight } from 'lucide-react';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
-import { AttentionRow } from '@/components/attention-row';
+import { AttentionRow, RowActionHelp, RowActionHelpButton, rowActionsOf } from '@/components/attention-row';
+import { Callout } from '@/components/controls/callout';
+import { openedBy, OverlayParentContext, useOverlayDismiss } from '@/components/overlay-primitives';
 import { useAttention } from '@/hooks/use-attention';
+import { showReceipt, useBellRowFocus } from '@/hooks/use-notification-place';
 import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
-import { api } from '@/lib/api';
+import { focusStops, useKeepFocusIn, windowOpen } from '@/hooks/use-keep-focus-in';
+import { SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
+import { isNoAccess } from '@/lib/load-error';
+import { approvalRowId, inListOrder } from '@/lib/notification-order';
 
-export function NotificationPanel({ onClose }: { onClose: () => void }) {
+const HELP_ID = 'bell-row-help';
+
+/**
+ * Opens over the page, beside the side menu (which clips what is inside it, so the panel hangs on the body). On a phone
+ * it is a sheet at the bottom. The keyboard goes into it, stays in it, and on Escape goes back to the bell. A window
+ * opened from one of its cards lies over it, and takes the presses and Escape until it closes.
+ */
+export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void; anchorRef: RefObject<HTMLElement | null> }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState({ left: 0, top: 0 });
+  useLayoutEffect(() => {
+    const measure = () => {
+      const anchor = anchorRef.current;
+      // The bell this hangs on is gone: the window crossed the phone's width.
+      if (!anchor?.getClientRects().length) return onClose();
+      const bell = anchor.getBoundingClientRect();
+      const menu = anchor.closest('aside')?.getBoundingClientRect();
+      setPlace({ left: (menu ?? bell).right + 8, top: Math.max(bell.top, 12) });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    // Opened while the menu was still folding or opening: its edge is only now where it stays.
+    const aside = anchorRef.current?.closest('aside');
+    aside?.addEventListener('transitionend', measure);
+    return () => {
+      window.removeEventListener('resize', measure);
+      aside?.removeEventListener('transitionend', measure);
+    };
+  }, [anchorRef, onClose]);
+
+  const dismiss = useCallback(() => {
+    // The press or the key was for a window above the list.
+    if (windowOpen()) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || ref.current?.contains(active)) anchorRef.current?.focus();
+    onClose();
+  }, [anchorRef, onClose]);
+  // Escape is heard below, so that one a menu, a field or a window in the list has already used does not close it too.
+  const layer = useOverlayDismiss({ open: true, onClose: dismiss, refs: [ref, anchorRef], closeOnEscape: false });
+
+  useEffect(() => {
+    const list = ref.current;
+    if (!list) return;
+    list.focus({ preventScroll: true });
+    // A window opened from a card that has gone by the time it closes: the keyboard comes back to the list.
+    openedBy.set(list, () => list);
+  }, []);
+  useKeepFocusIn(ref);
+  const rowPressed = useBellRowFocus(ref);
   const {
     items,
     counts,
-    isLoading,
+    error,
+    isLoading: reading,
     refresh,
     markSeen,
     acknowledge,
@@ -25,96 +80,143 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
   } = useAttention({ lane: 'needs_you', state: 'open', limit: 12 });
 
   useEffect(() => {
-    const handlePointer = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) onClose();
-    };
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        dismiss();
+        return;
+      }
+      const list = ref.current;
+      const active = document.activeElement;
+      if (event.key !== 'Tab' || !list || windowOpen()) return;
+      const lost = !active || active === document.body;
+      if (!lost && !list.contains(active)) return;
+      const stops = focusStops(list);
+      const [first, last] = [stops[0], stops.at(-1)];
+      if (event.shiftKey && (lost || active === first || active === list)) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && (lost || active === last)) { event.preventDefault(); first?.focus(); }
     };
-    document.addEventListener('mousedown', handlePointer);
     document.addEventListener('keydown', handleKey);
+    // Search takes the keyboard with it, so the bell does not get it back.
+    document.addEventListener(SEARCH_OPENED_EVENT, onClose);
     return () => {
-      document.removeEventListener('mousedown', handlePointer);
       document.removeEventListener('keydown', handleKey);
+      document.removeEventListener(SEARCH_OPENED_EVENT, onClose);
     };
-  }, [onClose]);
+  }, [dismiss, onClose]);
 
-  const { retain, retainedFor } = useRetainedApprovalFailures();
+  const { decide, retainedFor } = useRetainedApprovalFailures();
   const failedApprovals = retainedFor('needs_you', items.flatMap((item) => (item.approval ? [item.approval] : [])));
 
-  const mutateApproval = async (card: AgentAction, action: 'approve' | 'reject') => {
-    const response = await api.post(`/api/agent/actions/${card.id}/${action}`, {});
-    if (!response.ok) {
-      const body = await response.json().catch(() => null) as { error?: string } | null;
-      throw new Error(body?.error ?? `${action} failed`);
-    }
-    const result = await response.json().catch(() => ({ status: action === 'approve' ? 'approved' : 'rejected' }));
-    // A failed approval stays on screen with its reason after the refresh drops it.
-    if (action === 'approve') retain('needs_you', card, result);
-    await refresh();
-    return result;
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [notSeen, setNotSeen] = useState(false);
+  const noAccess = isNoAccess(error);
+  // Once a first read has failed that stays on screen, with its Try again, while it is read again.
+  const isLoading = reading && !error;
+  if (notSeen && !error && !isLoading && counts.needs_you.unseen === 0) setNotSeen(false);
+  const entries = inListOrder(items, failedApprovals.map((action) => ({ id: approvalRowId(action.id), at: action.listed_at ?? action.created_at, itemId: action.listed_id, action })));
+  const rowActions = isLoading || noAccess ? [] : rowActionsOf(items, false);
+  const pressMarkSeen = () => {
+    setNotSeen(false);
+    markAllSeen('needs_you').catch(() => setNotSeen(true));
+  };
+  /** A link opens its page here, and the panel would lie over it. A link opened in a new tab leaves the panel open. */
+  const pressed = (event: PressEvent<HTMLElement>) => {
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[href]');
+    if (link && !(link.target && link.target !== '_self') && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) onClose();
   };
 
-  return (
+  // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
+  const mutateApproval = (card: AgentAction, action: 'approve' | 'reject') => decide('needs_you', card, action, refresh);
+  /** An approval, and what was decided of it here, in one place: the card turns into its receipt. */
+  const approvalRow = (id: string, card: AgentAction) => (
+    <div key={id} data-approval="" data-notification={id} className="py-2">
+      <AgentActionCard
+        action={card}
+        variant="compact"
+        onApprove={() => mutateApproval(card, 'approve')}
+        onReject={() => mutateApproval(card, 'reject')}
+        keepIn="needs_you"
+      />
+    </div>
+  );
+
+  return createPortal(
+    <OverlayParentContext.Provider value={layer}>
     <div
       ref={ref}
       role="dialog"
-      aria-label="Needs your attention"
-      className="fixed bottom-0 left-0 right-0 z-[9999] flex max-h-[70vh] flex-col overflow-hidden rounded-t-2xl md:absolute md:bottom-auto md:left-auto md:right-0 md:top-full md:mt-2 md:max-h-[540px] md:w-[380px] md:rounded-xl"
-      style={{ background: 'var(--surface-container-highest)', boxShadow: 'var(--glass-shadow)', paddingBottom: 'env(safe-area-inset-bottom)' }}
+      data-overlay=""
+      tabIndex={-1}
+      aria-label="Notifications"
+      onClick={pressed}
+      onClickCapture={rowPressed}
+      onFocus={showReceipt}
+      className="deft-menu-surface fixed bottom-0 left-0 right-0 z-[85] flex max-h-[70vh] flex-col overflow-hidden outline-none max-md:rounded-b-none max-md:rounded-t-2xl md:bottom-auto md:left-[var(--panel-left)] md:right-auto md:top-[var(--panel-top)] md:max-h-[min(540px,calc(100dvh-var(--panel-top)-12px))] md:w-[min(400px,calc(100vw-var(--panel-left)-12px))]"
+      style={{ '--panel-left': `${place.left}px`, '--panel-top': `${place.top}px`, paddingBottom: 'env(safe-area-inset-bottom)' } as CSSProperties}
     >
-      <div className="flex shrink-0 items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--border)' }}>
-        <div>
-          <p className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Needs you</p>
-          <p className="text-[11px]" style={{ color: 'var(--muted)' }}>{counts.needs_you.count} open</p>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2.5" style={{ borderColor: 'var(--ghost-border)' }}>
+        <div className="min-w-0">
+          <p className="deft-section-title" style={{ color: 'var(--on-surface)' }}>Notifications</p>
+          <p className="text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
+            {/* While the list says "Loading…" the line only keeps its height. */}
+            {isLoading || noAccess ? '\u00a0' : error ? 'Could not load the count' : `Needs you: ${counts.needs_you.count} open`}
+          </p>
         </div>
-        <button type="button" onClick={() => void markAllSeen('needs_you')} disabled={counts.needs_you.unseen === 0} className="deft-pill min-h-[30px] disabled:opacity-45">
-          Mark seen
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button type="button" onClick={pressMarkSeen} disabled={noAccess || counts.needs_you.unseen === 0} className="deft-btn deft-btn-secondary deft-btn-sm">
+            Mark seen
+          </button>
+          {rowActions.length > 0 && <RowActionHelpButton id={HELP_ID} open={helpOpen} onToggle={() => setHelpOpen((open) => !open)} />}
+        </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3">
+      {/* Above the part that scrolls, beside the button it is about. */}
+      {notSeen && !noAccess && <div className="shrink-0 px-3 pt-3"><Callout tone="error" urgent onClose={() => setNotSeen(false)}>These were not marked as seen. Try again.</Callout></div>}
+      <div className="min-h-0 flex-1 overflow-y-auto px-3">
+        {helpOpen && rowActions.length > 0 && <div className="pt-3"><RowActionHelp id={HELP_ID} actions={rowActions} /></div>}
+        {/* Older rows stay under it: they are still the reader's, and may only be late. */}
+        {error && !noAccess && (
+          <div className="py-3">
+            <Callout tone="error" action={<button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void refresh(); }}>Try again</button>}>
+              Could not load your notifications.
+            </Callout>
+          </div>
+        )}
         {isLoading ? (
-          <p className="py-10 text-center text-[12px]" style={{ color: 'var(--muted)' }}>Loading...</p>
-        ) : items.length === 0 && failedApprovals.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 py-12" style={{ color: 'var(--muted)' }}>
-            <Bell size={22} strokeWidth={1.5} />
+          <p role="status" className="py-10 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
+        ) : noAccess ? (
+          <div className="py-3"><Callout tone="error">{"You don't have access to these notifications."}</Callout></div>
+        ) : items.length === 0 && failedApprovals.length === 0 ? (error ? null :
+          <div className="flex flex-col items-center gap-2 py-12" style={{ color: 'var(--on-surface-variant)' }}>
+            <Bell size={20} strokeWidth={1.6} aria-hidden="true" />
             <span className="text-[13px]">Nothing is waiting on you.</span>
           </div>
-        ) : <>{failedApprovals.map((action) => (
-          <div key={action.id} className="py-2">
-            <AgentActionCard action={action} variant="compact" onApprove={() => undefined} onReject={() => undefined} />
-          </div>
-        ))}{items.map((item) => {
+        ) : entries.map(({ id, item, kept }) => {
+          if (kept) return approvalRow(id, kept.action);
           if (item.kind === 'approval' && item.approval) {
             const action: AgentAction = actionFromApproval(item);
-            return (
-              <div key={item.id} className="py-2">
-                <AgentActionCard
-                  action={action}
-                  variant="compact"
-                  onApprove={() => mutateApproval(action, 'approve')}
-                  onReject={() => mutateApproval(action, 'reject')}
-                />
-              </div>
-            );
+            return approvalRow(id, action);
           }
           return (
             <AttentionRow
-              key={item.id}
+              key={id}
               item={item}
-              onSeen={() => { void markSeen(item.id); }}
-              onAcknowledge={() => { void acknowledge(item.id); }}
-              onResolve={() => { void resolve(item.id); }}
-              onSnooze={() => { void snooze(item.id, new Date(Date.now() + 60 * 60 * 1000)); }}
+              onSeen={() => markSeen(item.id)}
+              onAcknowledge={() => acknowledge(item.id)}
+              onResolve={() => resolve(item.id)}
+              onSnooze={() => snooze(item.id, new Date(Date.now() + 60 * 60 * 1000))}
             />
           );
-        })}</>}
+        })}
       </div>
 
-      <Link href="/inbox" onClick={onClose} className="flex shrink-0 items-center justify-center gap-1 border-t px-4 py-2.5 text-[12px] font-medium" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}>
-        Open Inbox <ChevronRight size={13} />
+      <Link href="/inbox" className="flex min-h-11 shrink-0 items-center justify-center gap-1 border-t px-4 py-2 text-[13px] font-medium" style={{ borderColor: 'var(--ghost-border)', color: 'var(--primary)' }}>
+        Open Notifications <ChevronRight size={14} aria-hidden="true" />
       </Link>
     </div>
+    </OverlayParentContext.Provider>,
+    document.body,
   );
 }

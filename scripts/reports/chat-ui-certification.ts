@@ -281,7 +281,7 @@ async function run() {
 
       await page.locator('button[title="Reply"]').filter({ visible: true }).first().waitFor({ state: 'visible', timeout: 5_000 });
       await page.locator('button[title="Create task"]').filter({ visible: true }).first().waitFor({ state: 'visible', timeout: 5_000 });
-      const more = page.locator('button[aria-label="More message actions"]').filter({ visible: true }).first();
+      const more = page.locator('[role="toolbar"] button[aria-label="More message actions"]').filter({ visible: true }).first();
       await more.waitFor({ state: 'visible', timeout: 5_000 });
       await screenshot(page, 'desktop-hover-actions');
 

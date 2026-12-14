@@ -19,7 +19,10 @@ import {
   Trash2,
   Info,
   AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
+import ConfirmDialog from '@/components/confirm-dialog';
+import { Callout } from '@/components/controls/callout';
 
 type Skill = {
   id: string;
@@ -59,40 +62,62 @@ export default function SkillDetailPage() {
   const [stats, setStats] = useState<SkillStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [askDelete, setAskDelete] = useState(false);
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [agentConfigText, setAgentConfigText] = useState('{}');
   const [projectConfigText, setProjectConfigText] = useState('{}');
   const [editError, setEditError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     if (!slug) return;
+    // Another skill starts anew, and an answer that comes after it was left is dropped.
+    let left = false;
     (async () => {
       setLoading(true);
+      setLoadFailed(false);
+      setNotFound(false);
+      setStats(null);
+      setEditError(null);
+      setDeleteError(false);
+      setSaved(false);
+      setAskDelete(false);
       try {
-        const [skillRes, statsRes] = await Promise.all([
+        const [skillRes, counts] = await Promise.all([
           api.get(`/api/skills/${encodeURIComponent(slug)}`),
-          api.get(`/api/skills/${encodeURIComponent(slug)}/stats`),
+          // The counts are extra: without them, or with an answer that cannot be read, the page still opens and says so.
+          api.get(`/api/skills/${encodeURIComponent(slug)}/stats`)
+            .then((r) => (r.ok ? (r.json() as Promise<SkillStats>) : null))
+            .catch(() => null),
         ]);
+        if (left) return;
         if (!skillRes.ok) {
-          setNotFound(true);
+          if (skillRes.status === 404 || skillRes.status === 403) setNotFound(true);
+          else setLoadFailed(true);
           return;
         }
         const s: Skill = await skillRes.json();
+        if (left) return;
         setSkill(s);
         setName(s.name);
         setDescription(s.description ?? '');
         setAgentConfigText(JSON.stringify(s.agent_config ?? {}, null, 2));
         setProjectConfigText(JSON.stringify(s.project_config ?? {}, null, 2));
-        if (statsRes.ok) setStats(await statsRes.json());
+        setStats(counts);
+      } catch {
+        if (!left) setLoadFailed(true);
       } finally {
-        setLoading(false);
+        if (!left) setLoading(false);
       }
     })();
-  }, [slug]);
+    return () => { left = true; };
+  }, [slug, reload]);
 
   const isEditable = skill?.source === 'org';
   const tokens = useMemo(() => estimatedTokens(skill?.agent_config ?? null), [skill]);
@@ -127,6 +152,8 @@ export default function SkillDetailPage() {
       setSkill(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
+    } catch {
+      setEditError('Failed to save');
     } finally {
       setSaving(false);
     }
@@ -134,15 +161,38 @@ export default function SkillDetailPage() {
 
   const handleDelete = async () => {
     if (!skill) return;
-    if (!window.confirm(`Delete ${skill.name}? Installs will be preserved but no new agents can add it.`)) return;
-    const res = await api.delete(`/api/skills/${skill.id}`);
-    if (res.ok) router.push('/skills');
+    setAskDelete(false);
+    setDeleteError(false);
+    try {
+      const res = await api.delete(`/api/skills/${skill.id}`);
+      if (res.ok) router.push('/skills');
+      else setDeleteError(true);
+    } catch {
+      setDeleteError(true);
+    }
   };
+
+  // 16 px on a phone, so it does not zoom; a read-only box sits in a well with a hairline.
+  const configClass = `deft-input font-mono md:!text-[12px]${isEditable ? '' : ' !border-[var(--ghost-border)] !bg-[var(--surface-container-low)]'}`;
+  const configRows = (text: string) => Math.min(10, Math.max(2, text.split('\n').length));
 
   if (loading) {
     return (
-      <div className="flex-1 flex items-center justify-center">
-        <Loader2 className="w-6 h-6 animate-spin" />
+      <div className="flex-1 flex items-center justify-center" role="status" aria-label="Loading skill">
+        <Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--outline)' }} />
+      </div>
+    );
+  }
+
+  if (loadFailed) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 p-4">
+        <Callout tone="error" action={<button type="button" onClick={() => setReload((n) => n + 1)} className="deft-btn deft-btn-secondary deft-btn-sm"><RefreshCw size={12} aria-hidden="true" /> Retry</button>}>
+          This skill could not be loaded.
+        </Callout>
+        <Link href="/skills" className="inline-flex items-center text-[14px] underline max-[720px]:min-h-11 pointer-coarse:min-h-11" style={{ color: 'var(--primary)' }}>
+          Back to skills
+        </Link>
       </div>
     );
   }
@@ -150,12 +200,8 @@ export default function SkillDetailPage() {
   if (notFound || !skill) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-3">
-        <p className="text-sm">Skill not found.</p>
-        <Link
-          href="/skills"
-          className="text-sm underline"
-          style={{ color: 'var(--accent)' }}
-        >
+        <p className="text-[14px]" style={{ color: 'var(--on-surface)' }}>Skill not found.</p>
+        <Link href="/skills" className="inline-flex items-center text-[14px] underline max-[720px]:min-h-11 pointer-coarse:min-h-11" style={{ color: 'var(--primary)' }}>
           Back to skills
         </Link>
       </div>
@@ -164,104 +210,70 @@ export default function SkillDetailPage() {
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className="max-w-3xl mx-auto p-6 space-y-6">
-        <div className="flex items-center gap-2 text-sm">
-          <Link
-            href="/skills"
-            className="flex items-center gap-1"
-            style={{ color: 'var(--foreground-secondary)' }}
-          >
-            <ArrowLeft className="w-3 h-3" />
+      <div className="max-w-3xl mx-auto p-4 md:p-6 space-y-6">
+        <div className="flex items-center gap-2">
+          <Link href="/skills" className="deft-btn deft-btn-ghost deft-btn-sm">
+            <ArrowLeft size={12} aria-hidden="true" />
             All skills
           </Link>
         </div>
 
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 items-start gap-3">
             <div
-              className="w-12 h-12 rounded-lg flex items-center justify-center text-xl"
-              style={{ background: 'var(--surface-container)' }}
+              aria-hidden="true"
+              className="w-12 h-12 shrink-0 rounded-[var(--radius-md)] flex items-center justify-center text-[16px]"
+              style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
             >
               {skill.icon || skill.name.slice(0, 1).toUpperCase()}
             </div>
-            <div>
-              <h1 className="text-xl font-semibold">{skill.name}</h1>
-              <p
-                className="text-xs mt-0.5"
-                style={{ color: 'var(--foreground-secondary)' }}
-              >
+            <div className="min-w-0">
+              <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">{skill.name}</h1>
+              <p className="deft-num mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--outline)' }}>
                 {skill.source} · v{skill.version} · /{skill.slug}
               </p>
             </div>
           </div>
           {isEditable && (
-            <button
-              onClick={handleDelete}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs"
-              style={{
-                background: 'var(--surface-container)',
-                border: '1px solid var(--border-default)',
-                color: 'var(--status-red)',
-              }}
-            >
-              <Trash2 className="w-3 h-3" />
+            <button type="button" onClick={() => setAskDelete(true)} className="deft-btn deft-btn-secondary deft-btn-sm" style={{ color: 'var(--danger)' }}>
+              <Trash2 size={12} aria-hidden="true" />
               Delete
             </button>
           )}
         </div>
 
+        {deleteError && (
+          <p role="alert" className="!mt-2 text-right text-[12px]" style={{ color: 'var(--error)' }}>This skill could not be deleted.</p>
+        )}
+
         {/* Stats + token indicator */}
-        <div
-          className="rounded-lg p-4 grid grid-cols-3 gap-4 text-sm"
-          style={{
-            background: 'var(--surface-container)',
-            border: '1px solid var(--border-default)',
-          }}
-        >
+        <div className="deft-soft-card grid grid-cols-3 gap-4 p-4 text-[14px]">
           <div>
-            <div
-              className="text-xs"
-              style={{ color: 'var(--foreground-secondary)' }}
-            >
-              Installed on
-            </div>
-            <div className="font-semibold">
-              {stats?.installed_on_agents ?? 0} agents
+            <div className="deft-label">Installed on</div>
+            <div className="deft-num font-semibold">
+              {stats ? `${stats.installed_on_agents} agents` : 'Could not load'}
             </div>
           </div>
           <div>
-            <div
-              className="text-xs"
-              style={{ color: 'var(--foreground-secondary)' }}
-            >
-              Attached to
-            </div>
-            <div className="font-semibold">
-              {stats?.attached_to_projects ?? 0} projects
+            <div className="deft-label">Attached to</div>
+            <div className="deft-num font-semibold">
+              {stats ? `${stats.attached_to_projects} projects` : 'Could not load'}
             </div>
           </div>
           <div>
-            <div
-              className="text-xs"
-              style={{ color: 'var(--foreground-secondary)' }}
-            >
-              Est. tokens per invocation
-            </div>
-            <div className="font-semibold">~{tokens}</div>
+            <div className="deft-label">Est. tokens per invocation</div>
+            <div className="deft-num font-semibold">~{tokens}</div>
           </div>
         </div>
 
-        {(stats?.installed_on_agents ?? 0) > 5 && (
+        {stats && stats.installed_on_agents > 5 && (
           <div
-            className="flex items-start gap-2 p-3 rounded text-xs"
-            style={{
-              background: 'rgba(245,158,11,0.12)',
-              border: '1px solid rgba(245,158,11,0.3)',
-            }}
+            className="flex items-start gap-2 rounded-[var(--radius-md)] p-3 text-[12px]"
+            style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}
           >
-            <Info className="w-3 h-3 mt-0.5 flex-shrink-0" />
+            <Info size={12} className="mt-0.5 flex-shrink-0" aria-hidden="true" />
             <div>
-              ~{tokens * (stats?.installed_on_agents ?? 0)} tokens total across installs.
+              ~{tokens * stats.installed_on_agents} tokens total across installs.
               Consider uninstalling this skill from agents that don't need it to
               reduce context bloat.
             </div>
@@ -270,10 +282,7 @@ export default function SkillDetailPage() {
 
         {/* Description */}
         <section>
-          <label
-            className="text-xs font-medium uppercase tracking-wider mb-1 block"
-            style={{ color: 'var(--foreground-secondary)' }}
-          >
+          <label className="deft-label mb-1 block">
             Description
           </label>
           {isEditable ? (
@@ -281,95 +290,69 @@ export default function SkillDetailPage() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={3}
-              className="w-full px-3 py-2 rounded-md text-sm"
-              style={{
-                background: 'var(--surface-container)',
-                border: '1px solid var(--border-default)',
-              }}
+              aria-label="Description"
+              className="deft-input"
             />
           ) : (
-            <p className="text-sm">{skill.description || '—'}</p>
+            <p className="text-[14px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{skill.description || '—'}</p>
           )}
         </section>
 
         {isEditable && (
           <section>
-            <label
-              className="text-xs font-medium uppercase tracking-wider mb-1 block"
-              style={{ color: 'var(--foreground-secondary)' }}
-            >
+            <label className="deft-label mb-1 block">
               Name
             </label>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full px-3 py-2 rounded-md text-sm"
-              style={{
-                background: 'var(--surface-container)',
-                border: '1px solid var(--border-default)',
-              }}
+              aria-label="Name"
+              className="deft-input"
             />
           </section>
         )}
 
         {/* Agent config */}
         <section>
-          <label
-            className="text-xs font-medium uppercase tracking-wider mb-1 block"
-            style={{ color: 'var(--foreground-secondary)' }}
-          >
+          <label className="deft-label mb-1 block">
             Agent config (tools, capability packs, triggers, prompt)
           </label>
           <textarea
             value={agentConfigText}
             onChange={(e) => setAgentConfigText(e.target.value)}
             readOnly={!isEditable}
-            rows={10}
-            className="w-full px-3 py-2 rounded-md text-xs font-mono"
-            style={{
-              background: 'var(--surface-container)',
-              border: '1px solid var(--border-default)',
-              opacity: isEditable ? 1 : 0.8,
-            }}
+            rows={configRows(agentConfigText)}
+            aria-label="Agent config"
+            className={configClass}
           />
         </section>
 
         {/* Project config */}
         <section>
-          <label
-            className="text-xs font-medium uppercase tracking-wider mb-1 block"
-            style={{ color: 'var(--foreground-secondary)' }}
-          >
+          <label className="deft-label mb-1 block">
             Project config (statuses, vocab, custom fields, templates)
           </label>
           <textarea
             value={projectConfigText}
             onChange={(e) => setProjectConfigText(e.target.value)}
             readOnly={!isEditable}
-            rows={10}
-            className="w-full px-3 py-2 rounded-md text-xs font-mono"
-            style={{
-              background: 'var(--surface-container)',
-              border: '1px solid var(--border-default)',
-              opacity: isEditable ? 1 : 0.8,
-            }}
+            rows={configRows(projectConfigText)}
+            aria-label="Project config"
+            className={configClass}
           />
         </section>
 
         {skill.source === 'marketplace' && skill.source_url && (
           <section>
-            <label
-              className="text-xs font-medium uppercase tracking-wider mb-1 block"
-              style={{ color: 'var(--foreground-secondary)' }}
-            >
+            <label className="deft-label mb-1 block">
               Imported from
             </label>
             <a
               href={skill.source_url}
               target="_blank"
               rel="noreferrer"
-              className="text-sm underline"
-              style={{ color: 'var(--accent)' }}
+              className="inline-flex items-center break-all text-[14px] underline max-[720px]:min-h-11 pointer-coarse:min-h-11"
+              style={{ color: 'var(--primary)' }}
             >
               {skill.source_url}
             </a>
@@ -377,49 +360,41 @@ export default function SkillDetailPage() {
         )}
 
         {!isEditable && (
-          <p
-            className="text-xs italic"
-            style={{ color: 'var(--foreground-secondary)' }}
-          >
+          <p className="text-[12px]" style={{ color: 'var(--outline)' }}>
             Bundled and marketplace skills are read-only. Fork to customize.
           </p>
         )}
 
         {isEditable && (
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {editError && (
-              <div
-                className="text-xs flex items-center gap-1"
-                style={{ color: 'var(--status-red)' }}
-              >
-                <AlertTriangle className="w-3 h-3" />
+              <div role="alert" className="flex items-center gap-1 text-[12px]" style={{ color: 'var(--error)' }}>
+                <AlertTriangle size={12} aria-hidden="true" />
                 {editError}
               </div>
             )}
             {saved && (
-              <div
-                className="text-xs"
-                style={{ color: 'var(--status-green)' }}
-              >
+              <div role="status" className="text-[12px]" style={{ color: 'var(--success)' }}>
                 Saved
               </div>
             )}
-            <button
-              onClick={handleSave}
-              disabled={saving}
-              className="flex items-center gap-1 px-3 py-1.5 rounded text-sm font-medium"
-              style={{
-                background: 'var(--accent-fill)',
-                color: 'white',
-                opacity: saving ? 0.6 : 1,
-              }}
-            >
-              <Save className="w-3 h-3" />
+            <button type="button" onClick={handleSave} disabled={saving} aria-busy={saving} className="deft-btn deft-btn-primary">
+              <Save size={12} aria-hidden="true" />
               {saving ? 'Saving…' : 'Save'}
             </button>
           </div>
         )}
       </div>
+      {askDelete && (
+        <ConfirmDialog
+          title="Delete this skill?"
+          message={`${skill.name}: installs will be preserved but no new agents can add it.`}
+          confirmLabel="Delete"
+          danger
+          onConfirm={() => void handleDelete()}
+          onCancel={() => setAskDelete(false)}
+        />
+      )}
     </div>
   );
 }

@@ -9,7 +9,6 @@ import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch, taskEventConcernsList, taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { useSearchParams, useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
 import { TaskDetail } from '@/components/task-detail';
@@ -18,7 +17,7 @@ import { TaskQuickCreate } from '@/components/task-quick-create';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
 import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
-import { TaskViewPills } from '@/components/documents/task-view-pills';
+import { TASK_VIEW_PANEL_ID, TaskViewPills } from '@/components/documents/task-view-pills';
 import { useProjectDocsEnabled } from '@/components/documents/linked-docs';
 import { statusLabel } from '@/lib/task-status-labels';
 import { useProjectResolvedConfig } from '@/hooks/use-project-resolved-config';
@@ -28,26 +27,22 @@ import {
   List,
   Plus,
   Loader2,
-  FolderKanban,
   CheckSquare,
-  User,
+  CircleAlert,
   MousePointerSquareDashed,
-  X,
-  Trash2,
   GanttChartSquare,
   CalendarDays,
   FileText,
-  ArrowRight,
-  Flag,
-  MoreHorizontal,
 } from 'lucide-react';
-import { TabStrip } from '@/components/tab-strip';
-import { AppDialog, AppMenu } from '@/components/overlay-primitives';
+import { TaskBulkBar } from '@/components/task-bulk-bar';
+import { segmentedTabId } from '@/components/segmented-tabs';
+import { AnchoredOverlay, AppDialog, AppMenu } from '@/components/overlay-primitives';
 
 const TaskTimeline = lazy(() => import('./timeline'));
 import { EmptyState } from '@/components/empty-state';
+import { FocusFirst } from '@/components/focus-first';
+import { useToast } from '@/components/toast';
 import { CreateProjectModal } from '@/components/create-project-modal';
-import { PersonAvatar } from '@/components/person-avatar';
 import ConfirmDialog from '@/components/confirm-dialog';
 import {
   DEFAULT_TASK_VIEW_CONFIG,
@@ -59,6 +54,7 @@ import {
 } from '@/lib/task-view-config';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { getUserTimezone } from '@/lib/time';
+import { taskCountNote } from '@/lib/task-count-note';
 
 type Task = {
   id: string;
@@ -71,6 +67,10 @@ type Task = {
   assignee_id: string | null;
   assignee_name: string | null;
   assignee_avatar: string | null;
+  /** What kind of account it is, so an agent is shown as one, also when it is paused or removed. */
+  assignee_kind?: string | null;
+  assignee_is_defty?: boolean;
+  additional_assignees?: { user_id: string; user_name: string | null; user_avatar: string | null; user_kind?: string | null; user_is_defty?: boolean }[];
   created_by: string;
   creator_name: string | null;
   due_date: string | null;
@@ -101,27 +101,49 @@ type Project = {
   done_tasks: number;
 };
 
-type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation'>> & {
+type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
 };
 
-const STATUS_OPTIONS = [
-  { value: 'backlog', label: statusLabel('backlog') },
-  { value: 'todo', label: statusLabel('todo') },
-  { value: 'in_progress', label: statusLabel('in_progress') },
-  { value: 'in_review', label: statusLabel('in_review') },
-  { value: 'done', label: statusLabel('done') },
-];
+/** What the read of one task answers, as a row of the list. */
+function taskFromDetail(detail: any, projects: Project[]): Task {
+  const subtasks: Task[] = Array.isArray(detail.subtasks) ? detail.subtasks : [];
+  return {
+    ...detail,
+    assignee_name: detail.assignee?.name ?? detail.assignee_name ?? null,
+    assignee_avatar: detail.assignee?.avatar_url ?? detail.assignee_avatar ?? null,
+    assignee_kind: detail.assignee_kind ?? detail.assignee?.kind ?? null,
+    creator_name: detail.creator?.name ?? detail.creator_name ?? null,
+    project_color: projects.find((project) => project.id === detail.project_id)?.color ?? null,
+    labels: detail.labels ?? [],
+    subtask_count: subtasks.length,
+    subtask_done_count: subtasks.filter((task) => task.status === 'done').length,
+  };
+}
 
-const PRIORITY_OPTIONS = [
-  { value: 'p0', label: 'P0 — Urgent' },
-  { value: 'p1', label: 'P1 — High' },
-  { value: 'p2', label: 'P2 — Medium' },
-  { value: 'p3', label: 'P3 — Low' },
-];
+/** One page of the table: where it starts, and the starts of the pages before it. */
+type TablePageAt = { cursor: string | null; trail: Array<string | null> };
+const FIRST_TABLE_PAGE: TablePageAt = { cursor: null, trail: [] };
+
+/** The shape of what is on its way, until the first answer. */
+function TasksLoading({ board }: { board: boolean }) {
+  const block = 'skeleton !rounded-[var(--radius-xl)]';
+  return (
+    <div role="status" aria-label="Loading tasks" className={`h-full overflow-hidden px-4 pt-3.5 md:px-6 md:pt-[18px] ${board ? 'flex gap-2.5' : 'flex flex-col gap-2'}`}>
+      {board
+        ? [3, 2, 2, 1].map((cards, column) => (
+          <div key={column} className="flex min-w-[180px] max-w-[320px] flex-[1_1_180px] flex-col gap-2 pt-9">
+            {Array.from({ length: cards }, (_, card) => <div key={card} className={`h-24 ${block}`} />)}
+          </div>
+        ))
+        : Array.from({ length: 8 }, (_, row) => <div key={row} className={`h-9 flex-shrink-0 ${block}`} />)}
+    </div>
+  );
+}
 
 export default function TasksPage() {
-  const { user, sessionCacheScope } = useAuth();
+  const { user, org, sessionCacheScope } = useAuth();
+  const deftyUserId = org?.defty_user_id ?? null;
   const searchParams = useSearchParams();
   const router = useRouter();
   const routeIdentity = searchParams.toString();
@@ -131,6 +153,8 @@ export default function TasksPage() {
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const selectedTaskRef = useRef(selectedTask);
+  selectedTaskRef.current = selectedTask;
 
   // Fix 1: derive view from URL (falls back to 'board')
   type View = TaskSurfaceView;
@@ -168,6 +192,13 @@ export default function TasksPage() {
     view: 'table',
   }));
   const [loading, setLoading] = useState(true);
+  // A failed read is an error with a Retry, never an empty workspace or an empty board.
+  const [projectsAttempt, setProjectsAttempt] = useState(0);
+  /** The last read of the projects that ended, and whether it brought them. */
+  const [projectsRead, setProjectsRead] = useState({ attempt: -1, ok: true });
+  /** The project an address names that was not in the list, and the read that was asked for because of it. */
+  const projectsAsked = useRef<{ name: string; attempt: number } | null>(null);
+  const [taskLoad, setTaskLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [pasteCreateOpen, setPasteCreateOpen] = useState(false);
@@ -178,10 +209,7 @@ export default function TasksPage() {
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set());
-  const [bulkActionDropdown, setBulkActionDropdown] = useState<string | null>(null);
-  const [bulkDueDate, setBulkDueDate] = useState('');
-  const [bulkStartDate, setBulkStartDate] = useState('');
-  const [bulkEstimate, setBulkEstimate] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<Pick<Task, 'id' | 'title'> | null>(null);
   const [pendingBulkAction, setPendingBulkAction] = useState<{
     title: string;
     message: string;
@@ -190,9 +218,9 @@ export default function TasksPage() {
     danger?: boolean;
     success: string;
   } | null>(null);
-  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null }[]>([]);
+  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
   const [orgLabels, setOrgLabels] = useState<{ id: string; name: string; color: string }[]>([]);
-  const [toast, setToast] = useState<string | null>(null);
+  const toast = useToast();
   const [velocity, setVelocity] = useState<{ average: number } | null>(null);
   const [isMobile, setIsMobile] = useState(false);
   const [quickCreateDueDate, setQuickCreateDueDate] = useState<string | undefined>();
@@ -203,13 +231,33 @@ export default function TasksPage() {
     nextCursor: null as string | null,
     previousCursors: [] as Array<string | null>,
     loading: false,
+    /** The page Next or Previous asked for, when it did not load. */
+    failed: null as TablePageAt | null,
   });
   const pastedTaskTitles = useMemo(() => pasteTaskText.split(/\r?\n/).map((title) => title.trim()).filter(Boolean).slice(0, 50), [pasteTaskText]);
   const viewMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const projectButtonRef = useRef<HTMLButtonElement | null>(null);
+  const templatesButtonRef = useRef<HTMLButtonElement | null>(null);
   const inlineCreateIntentRef = useRef<{ projectId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const pastedCreateIntentRefs = useRef(new Map<string, { intent: ReturnType<typeof createNativeCreateIntent>; key?: string }>());
   const pastedCreateBatchRef = useRef<{ projectId: string; identity: string; completed: Set<string> } | null>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  // The address names a project or a task that is not there for this viewer (`missing`) or could not be read (`failed`).
+  const linkAddress = `${searchParams.get('project') ?? ''} ${searchParams.get('task') ?? ''}`;
+  const [linkNotice, setLinkNotice] = useState<{ address: string; kind: 'missing' | 'failed' } | null>(null);
+  const [linkAttempt, setLinkAttempt] = useState(0);
+  const linkProblem = linkNotice?.address === linkAddress ? linkNotice.kind : null;
+  // What opened the task: the keyboard goes back there when it closes.
+  const taskOpenerRef = useRef<{ taskId: string; element: HTMLElement | null } | null>(null);
+  useEffect(() => {
+    if (selectedTask) return;
+    const opener = taskOpenerRef.current;
+    taskOpenerRef.current = null;
+    if (!opener || (document.activeElement && document.activeElement !== document.body)) return;
+    const element = opener.element?.isConnected ? opener.element
+      : document.querySelector<HTMLElement>(`[data-task-card="${CSS.escape(opener.taskId)}"] button[aria-label^="Open"]`);
+    element?.focus({ preventScroll: true });
+  }, [selectedTask]);
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
     check();
@@ -225,7 +273,6 @@ export default function TasksPage() {
   ], []);
 
   const activeViewOption = primaryViewOptions.find((option) => option.value === view) ?? primaryViewOptions[0]!;
-  const mobileViewOptions = primaryViewOptions;
 
   const currentProjectId = searchParams.get('project');
   const isMyTasksView = searchParams.get('view') === 'my';
@@ -252,22 +299,25 @@ export default function TasksPage() {
     let active = true;
     const session = api.getAccessToken();
     async function loadProjects() {
-      const res = await api.get('/api/projects');
-      if (res.ok) {
-        const data = await res.json();
-        if (!active || !isSameWebSession(session, api.getAccessToken())) return;
-        setProjects(data);
-      }
-      if (active && isSameWebSession(session, api.getAccessToken())) setLoading(false);
+      let data: Project[] | null = null;
+      try {
+        const res = await api.get('/api/projects');
+        if (res.ok) data = await res.json();
+      } catch { /* no connection: shown as the same error */ }
+      if (!active || !isSameWebSession(session, api.getAccessToken())) return;
+      if (data) setProjects(data);
+      setProjectsRead({ attempt: projectsAttempt, ok: data !== null });
+      setLoading(false);
     }
     void loadProjects();
     return () => { active = false; };
-  }, [user]);
+  }, [user, projectsAttempt]);
 
   // Sync selectedProject when URL changes
   useEffect(() => {
     if (isMyTasksView) { setSelectedProject(null); return; }
-    if (projects.length === 0) return;
+    // Without any project only an address that names one goes on: it can be the first, made a moment ago in the side menu.
+    if (projects.length === 0 && (!currentProjectId || projectsRead.attempt < 0 || !projectsRead.ok)) return;
     const taskParam = searchParams.get('task');
     const taskPrefix = taskParam?.match(/^(.+)-\d+$/)?.[1];
     const urlProject = currentProjectId
@@ -275,11 +325,28 @@ export default function TasksPage() {
       : taskParam ? projects.find((p) => p.prefix === taskPrefix) : projects[0];
     // An unresolved/unavailable task or explicit project must never select an
     // unrelated first project. UUID task links resolve through their own read.
-    if (!urlProject) { setSelectedProject(null); setSelectedTask(null); setTasks([]); return; }
+    if (!urlProject) {
+      setSelectedProject(null); setTasks([]);
+      // The task this address names may have opened while the projects were read.
+      setSelectedTask((open) => (open && taskParam && (taskParam === `${open.project_prefix}-${open.number}` || taskParam.endsWith(open.id)) ? open : null));
+      // The project can be newer than the list that was read here, so the list is read once more before anything is said.
+      const named = currentProjectId ?? taskPrefix;
+      if (named && projectsAsked.current?.name !== named) {
+        projectsAsked.current = { name: named, attempt: projectsAttempt + 1 };
+        setProjectsAttempt(projectsAttempt + 1);
+        setTaskLoad('loading');
+        return;
+      }
+      const answered = projectsRead.attempt >= (projectsAsked.current?.attempt ?? 0);
+      if (!taskParam && answered) setLinkNotice({ address: linkAddress, kind: projectsRead.ok ? 'missing' : 'failed' });
+      return;
+    }
     if (urlProject.id !== selectedProject?.id) {
       setSelectedProject(urlProject);
-      setSelectedTask(null);
+      // A task that was opened from another project's task stays open.
+      setSelectedTask((open) => (open?.project_id === urlProject.id ? open : null));
       setTasks([]);
+      setTaskLoad('loading');
     }
     // The initial default project only names itself in the address. A
     // history update, which Next.js syncs with useSearchParams, so
@@ -287,21 +354,23 @@ export default function TasksPage() {
     // router navigation that read the session again (164 SPEED-003).
     // Choosing a project still navigates with the router.
     if (!currentProjectId) window.history.replaceState(null, '', taskSurfaceHref(searchParams, { project: urlProject.id }));
-  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id]);
+  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id, linkAddress, linkAttempt, projectsAttempt, projectsRead]);
 
   // Load tasks when project changes (or for My Tasks view)
   const taskLoadSeqRef = useRef(0);
   // The table page being read or shown, so an event reload asks for the
   // page the user navigated to, not the one shown before it.
-  const requestedTableCursorRef = useRef<string | null>(null);
-  const loadTasks = useCallback(async (cursor: string | null = null) => {
+  const requestedTablePageRef = useRef<TablePageAt>(FIRST_TABLE_PAGE);
+  const shownTablePageRef = useRef<TablePageAt>(FIRST_TABLE_PAGE);
+  /** True when a list was applied, false when the read failed, null when its answer no longer matters. */
+  const readTasks = useCallback(async (at: TablePageAt, move: boolean): Promise<boolean | null> => {
     const requestedRoute = routeRef.current;
     const session = api.getAccessToken();
-    if (!isMyTasksView && currentProjectId !== selectedProject?.id) return;
+    if (!isMyTasksView && currentProjectId !== selectedProject?.id) return null;
     // Only the latest list read may apply, so an earlier response that
     // arrives late cannot replace newer task data.
     const request = ++taskLoadSeqRef.current;
-    requestedTableCursorRef.current = cursor;
+    requestedTablePageRef.current = at;
     const current = () => request === taskLoadSeqRef.current
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
       && isSameWebSession(session, api.getAccessToken());
@@ -311,7 +380,7 @@ export default function TasksPage() {
       const projectId = isMyTasksView ? filters.projectId : selectedProject?.id;
       // Project state resolves after the URL on first paint. Do not send an
       // invalid unscoped table request while that selection is still loading.
-      if (!isMyTasksView && !projectId) return;
+      if (!isMyTasksView && !projectId) return null;
       if (projectId) params.set('project_id', projectId);
       if (filters.assigneeIds.length) params.set('assignee', filters.assigneeIds.join(','));
       if (filters.priorities.length) params.set('priority', filters.priorities.join(','));
@@ -324,50 +393,68 @@ export default function TasksPage() {
         params.set('sort', layoutConfig.sort.slice(0, 3).map((sort) => `${sort.field}:${sort.direction}:${sort.nulls}`).join(','));
       }
       if (layoutConfig.groupBy) params.set('group', `${layoutConfig.groupBy.field}:${layoutConfig.groupBy.direction}`);
-      if (cursor) params.set('cursor', cursor);
+      if (at.cursor) params.set('cursor', at.cursor);
       // Overdue / Today / Next 7 days are the viewer's days.
       params.set('tz', getUserTimezone());
       params.set('page_size', isMobile ? '50' : '200');
 
       setTablePage((current) => ({ ...current, loading: true }));
       const tableResponse = await api.get(`/api/tasks/table?${params}`);
-      if (!current()) return;
+      if (!current()) return null;
       if (tableResponse.ok) {
         const page = await tableResponse.json();
-        if (!current()) return;
+        if (!current()) return null;
         setTasks(page.data);
         setTablePage((current) => ({
           ...current,
           serverBacked: true,
           total: page.total,
-          cursor,
+          cursor: at.cursor,
           nextCursor: page.next_cursor,
-          previousCursors: cursor === null ? [] : current.previousCursors,
+          previousCursors: at.trail,
           loading: false,
+          failed: null,
         }));
-        return;
+        shownTablePageRef.current = at;
+        return true;
       }
+      // Another page that did not load leaves the rows and the page number as they are.
+      if (move || at.cursor !== null) return false;
       // Keep the pre-Loop-3 loader as a safe rollback path.
-      setTablePage((current) => ({ ...current, serverBacked: false, loading: false }));
+      shownTablePageRef.current = FIRST_TABLE_PAGE;
+      setTablePage((current) => ({ ...current, serverBacked: false, loading: false, failed: null }));
     }
     if (isMyTasksView) {
       // Load all tasks assigned to the current user across all projects
       const res = await api.get('/api/tasks/my');
-      if (res.ok) {
-        const data = await res.json();
-        if (!current()) return;
-        setTasks(data);
-      }
-      return;
-    }
-    if (!selectedProject) return;
-    const res = await api.get(`/api/projects/${selectedProject.id}/tasks`);
-    if (res.ok) {
+      if (!current()) return null;
+      if (!res.ok) return false;
       const data = await res.json();
-      if (!current()) return;
+      if (!current()) return null;
       setTasks(data);
+      return true;
     }
+    if (!selectedProject) return null;
+    const res = await api.get(`/api/projects/${selectedProject.id}/tasks`);
+    if (!current()) return null;
+    if (!res.ok) return false;
+    const data = await res.json();
+    if (!current()) return null;
+    setTasks(data);
+    return true;
   }, [selectedProject, currentProjectId, routeIdentity, isMyTasksView, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile]);
+
+  const loadTasks = useCallback(async (at: TablePageAt = FIRST_TABLE_PAGE, move = false) => {
+    const reading = readTasks(at, move);
+    const request = taskLoadSeqRef.current;
+    const applied = await reading.catch(() => (request === taskLoadSeqRef.current ? false : null));
+    if (applied === null) return;
+    // A list already on the screen stays when a later read fails.
+    setTaskLoad((now) => (applied || now === 'ready' ? 'ready' : 'error'));
+    if (applied) return;
+    if (move) requestedTablePageRef.current = shownTablePageRef.current;
+    setTablePage((now) => ({ ...now, loading: false, failed: move ? at : now.failed }));
+  }, [readTasks]);
 
   useEffect(() => {
     loadTasks();
@@ -387,7 +474,9 @@ export default function TasksPage() {
     const socket = getSocket(token);
 
     const refetch = createCoalescedRefetch(() => {
-      void loadTasks(view === 'table' ? requestedTableCursorRef.current : undefined);
+      if (view !== 'table') return void loadTasks();
+      const asked = requestedTablePageRef.current;
+      void loadTasks(asked, asked.cursor !== shownTablePageRef.current.cursor);
     });
     const scope = () => ({
       projectId: selectedProject?.id ?? null,
@@ -450,17 +539,8 @@ export default function TasksPage() {
   useEffect(() => {
     if (!selectionMode) {
       setSelectedTaskIds(new Set());
-      setBulkActionDropdown(null);
     }
   }, [selectionMode]);
-
-  // Auto-dismiss toast
-  useEffect(() => {
-    if (toast) {
-      const timer = setTimeout(() => setToast(null), 3000);
-      return () => clearTimeout(timer);
-    }
-  }, [toast]);
 
   const handleToggleSelect = useCallback((taskId: string) => {
     setSelectedTaskIds((prev) => {
@@ -476,7 +556,6 @@ export default function TasksPage() {
 
   const queueBulkUpdate = (title: string, change: string, updates: Record<string, unknown>, success: string) => {
     const count = selectedTaskIds.size;
-    setBulkActionDropdown(null);
     setPendingBulkAction({
       title,
       message: `${change} for ${count} selected task${count === 1 ? '' : 's'}?`,
@@ -486,23 +565,29 @@ export default function TasksPage() {
     });
   };
 
+  // One answer, one request: until it ends the question takes no second press, and does not close.
+  const bulkRunning = useRef(false);
   const runPendingBulkAction = async () => {
-    if (!pendingBulkAction) return;
-    const ids = Array.from(selectedTaskIds);
-    const res = pendingBulkAction.danger
-      ? await api.post('/api/tasks/bulk-delete', { task_ids: ids })
-      : await api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates });
-    if (res.ok) {
-      setSelectedTaskIds(new Set());
-      setSelectionMode(false);
-      setBulkActionDropdown(null);
-      await loadTasks();
-      setToast(pendingBulkAction.success);
-    } else {
-      const error = await res.json().catch(() => null) as { error?: string } | null;
-      setToast(error?.error ?? 'Bulk action failed');
+    if (!pendingBulkAction || bulkRunning.current) return;
+    bulkRunning.current = true;
+    try {
+      const ids = Array.from(selectedTaskIds);
+      const res = await (pendingBulkAction.danger
+        ? api.post('/api/tasks/bulk-delete', { task_ids: ids })
+        : api.patch('/api/tasks/bulk', { task_ids: ids, updates: pendingBulkAction.updates })).catch(() => null);
+      if (res?.ok) {
+        setSelectedTaskIds(new Set());
+        setSelectionMode(false);
+        await loadTasks();
+        toast({ message: pendingBulkAction.success });
+      } else {
+        const error = await res?.json().catch(() => null) as { error?: string } | null | undefined;
+        toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
+      }
+    } finally {
+      bulkRunning.current = false;
+      setPendingBulkAction(null);
     }
-    setPendingBulkAction(null);
   };
 
   const handleBulkStatusChange = (status: string) => {
@@ -564,9 +649,9 @@ export default function TasksPage() {
         setPasteTaskText('');
       }
       await loadTasks();
-      setToast(created === pastedTaskTitles.length
-        ? `${created} tasks created`
-        : `${created} of ${pastedTaskTitles.length} tasks created; retry to finish`);
+      toast(created === pastedTaskTitles.length
+        ? { message: `${created} tasks created` }
+        : { message: `${created} of ${pastedTaskTitles.length} tasks created; retry to finish`, tone: 'error' });
     } finally {
       setPasteCreating(false);
     }
@@ -605,8 +690,11 @@ export default function TasksPage() {
     function handleKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement;
       const isEditing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
+      // An open dialog or menu has the keyboard: Escape closes it, not the task behind it.
+      if (e.defaultPrevented || document.querySelector('[role="dialog"][aria-modal="true"], .deft-menu-surface')) return;
       if (e.key === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (isEditing) return;
+        // Without an open project there is nothing to add to: the form would wait and open with the next one.
+        if (isEditing || !selectedProject) return;
         e.preventDefault();
         setQuickCreateStatus(undefined);
         setQuickCreateDueDate(undefined);
@@ -630,7 +718,7 @@ export default function TasksPage() {
     }
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [closeTaskDetail, selectedTask, selectionMode, selectedTaskIds]);
+  }, [closeTaskDetail, selectedProject, selectedTask, selectionMode, selectedTaskIds]);
 
   // Resolve the selected task under the current URL/session only. A resolved
   // project becomes explicit so close/view/reload retain the same task scope.
@@ -645,55 +733,54 @@ export default function TasksPage() {
       && isSameWebSession(session, api.getAccessToken());
     const selectTask = (task: Task) => {
       if (!current()) return;
+      setLinkNotice(null);
+      // First the address names the project, then the task opens in it. Opened before that, it would be cleared again,
+      // because the address still names no project.
       const project = projects.find((p) => p.id === task.project_id);
-      if (project && !isMyTasksView) setSelectedProject(project);
+      if (project && !isMyTasksView && currentProjectId !== project.id) { setQuery({ project: project.id }); return; }
       setSelectedTask(task);
-      if (project && !isMyTasksView && currentProjectId !== project.id) setQuery({ project: project.id });
     };
+    const unresolved = (kind: 'missing' | 'failed') => { if (current()) setLinkNotice({ address: linkAddress, kind }); };
+    const notRead = (res: Response) => unresolved(res.status === 404 || res.status === 403 ? 'missing' : 'failed');
     const rawTaskId = taskParam.startsWith('task:') ? taskParam.slice('task:'.length) : taskParam;
     const looksLikeId = /^[0-9a-fA-F-]{20,}$/.test(rawTaskId) && !rawTaskId.includes('--');
-    const existing = tasks.find((task) => looksLikeId ? task.id === rawTaskId
-      : `${task.project_prefix}-${task.number}` === taskParam);
+    const isNamed = (task: Task) => looksLikeId ? task.id === rawTaskId
+      : `${task.project_prefix}-${task.number}` === taskParam;
+    // The list does not hold every task (subtasks, other pages): one that is open already stays open when the list is
+    // read again, with what is being written in it.
+    const open = selectedTaskRef.current;
+    const existing = tasks.find(isNamed) ?? (open && isNamed(open) ? open : undefined);
     if (existing) selectTask(existing);
     else {
       setSelectedTask(null);
       const resolve = async () => {
-        if (looksLikeId) {
-          const res = await api.get(`/api/tasks/${rawTaskId}`);
-          if (!res.ok || !current()) return;
-          const detail = await res.json();
+        let id = rawTaskId;
+        if (!looksLikeId) {
+          const prefix = taskParam.match(/^(.+)-\d+$/)?.[1];
+          if (!prefix) return unresolved('missing');
+          const project = projects.find((p) => p.prefix === prefix);
+          if (project && !isMyTasksView && currentProjectId !== project.id) {
+            if (current()) setQuery({ project: project.id });
+            return;
+          }
+          // Search knows every task this person can open, also the subtasks no list holds.
+          const res = await api.get(`/api/tasks/search?q=${encodeURIComponent(taskParam)}`);
+          if (!res.ok) return notRead(res);
+          const found: Array<{ id: string; number: number; project_prefix: string }> = await res.json();
           if (!current()) return;
-          const project = projects.find((p) => p.id === detail.project_id);
-          selectTask({
-            ...detail,
-            assignee_name: detail.assignee?.name ?? detail.assignee_name ?? null,
-            assignee_avatar: detail.assignee?.avatar_url ?? detail.assignee_avatar ?? null,
-            creator_name: detail.creator?.name ?? detail.creator_name ?? null,
-            project_color: project?.color ?? null,
-            labels: detail.labels ?? [],
-            subtask_count: Array.isArray(detail.subtasks) ? detail.subtasks.length : 0,
-            subtask_done_count: Array.isArray(detail.subtasks) ? detail.subtasks.filter((task: Task) => task.status === 'done').length : 0,
-          });
-          return;
+          const task = found.find((row) => `${row.project_prefix}-${row.number}` === taskParam);
+          if (!task) return unresolved('missing');
+          id = task.id;
         }
-        const identifier = taskParam.match(/^(.+)-(\d+)$/);
-        const project = identifier && projects.find((p) => p.prefix === identifier[1]);
-        if (!project || !identifier) return;
-        if (!isMyTasksView && currentProjectId !== project.id) {
-          if (current()) setQuery({ project: project.id });
-          return;
-        }
-        const res = await api.get(`/api/projects/${project.id}/tasks`);
-        if (!res.ok || !current()) return;
-        const allTasks: Task[] = await res.json();
-        if (!current()) return;
-        const task = allTasks.find((candidate) => candidate.project_id === project.id && candidate.number === Number(identifier[2]));
-        if (task) selectTask(task);
+        const res = await api.get(`/api/tasks/${id}`);
+        if (!res.ok) return notRead(res);
+        const detail = await res.json();
+        selectTask(taskFromDetail(detail, projects));
       };
-      void resolve();
+      resolve().catch(() => unresolved('failed'));
     }
     return () => { active = false; };
-  }, [tasks, searchParams, projects, currentProjectId, isMyTasksView, setQuery]);
+  }, [tasks, searchParams, projects, currentProjectId, isMyTasksView, setQuery, linkAddress, linkAttempt]);
 
   // Filter tasks
   const filteredTasks = useMemo(() => {
@@ -718,8 +805,17 @@ export default function TasksPage() {
         if (filters.dateTo && dueKey > filters.dateTo.slice(0, 10)) return false;
       }
       return true;
+    }).map((task) => {
+      const kind = (id: string | null) => orgMembers.find((member) => member.id === id)?.kind ?? null;
+      const isDefty = (id: string | null) => deftyUserId !== null && id === deftyUserId;
+      return {
+        ...task,
+        assignee_kind: task.assignee_kind ?? kind(task.assignee_id),
+        assignee_is_defty: isDefty(task.assignee_id),
+        additional_assignees: task.additional_assignees?.map((person) => ({ ...person, user_kind: person.user_kind ?? kind(person.user_id), user_is_defty: isDefty(person.user_id) })),
+      };
     });
-  }, [tasks, filters, user?.id, isMyTasksView]);
+  }, [tasks, filters, user?.id, isMyTasksView, orgMembers, deftyUserId]);
 
   // Group tasks by project (for My Tasks view)
   const groupedByProject = useMemo(() => {
@@ -729,14 +825,14 @@ export default function TasksPage() {
         map.set(task.project_id, {
           name: task.project_name,
           prefix: task.project_prefix,
-          color: task.project_color || '#6B7280',
+          color: projects.find((project) => project.id === task.project_id)?.color || task.project_color || 'var(--outline)',
           tasks: [],
         });
       }
       map.get(task.project_id)!.tasks.push(task);
     });
     return Array.from(map.values());
-  }, [filteredTasks]);
+  }, [filteredTasks, projects]);
 
   const handleTaskPatch = async (taskId: string, patch: TaskPatch): Promise<boolean> => {
     const previousTask = tasks.find((task) => task.id === taskId);
@@ -751,6 +847,7 @@ export default function TasksPage() {
       ...(patch.assignee_id !== undefined ? {
         assignee_name: member?.name ?? null,
         assignee_avatar: member?.avatar_url ?? null,
+        assignee_kind: member?.kind ?? null,
       } : {}),
       ...(patch.label_ids ? { labels: orgLabels.filter((label) => patch.label_ids!.includes(label.id)) } : {}),
     };
@@ -762,9 +859,9 @@ export default function TasksPage() {
     const res = await api.patch(`/api/tasks/${taskId}`, {
       ...patch,
       expected_updated_at: previousTask.updated_at,
-    });
+    }).catch(() => null);
 
-    if (res.ok) {
+    if (res?.ok) {
       const updated = await res.json();
       setTasks((prev) => prev.map((task) => task.id === taskId ? { ...optimistic, ...updated } : task));
       if (selectedTask?.id === taskId) {
@@ -778,29 +875,20 @@ export default function TasksPage() {
 
     let code = '';
     try {
-      const body = await res.json();
+      const body = await res?.json();
       code = typeof body?.code === 'string' ? body.code : '';
     } catch {}
 
-    setToast(code === 'TASK_STALE'
-      ? 'This task changed elsewhere. The latest version is being loaded.'
-      : 'Update failed. Your previous value was restored.');
+    toast(code === 'TASK_STALE'
+      ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
+      : { message: 'Update failed. Your previous value was restored.', tone: 'error' });
     if (code === 'TASK_STALE') await loadTasks();
     return false;
   };
 
-  const handleStatusChange = async (taskId: string, newStatus: string) => {
-    await handleTaskPatch(taskId, { status: newStatus });
-  };
-
-  const handleReorder = async (taskId: string, newSortOrder: number) => {
-    setTasks((prev) =>
-      prev.map((t) => (t.id === taskId ? { ...t, sort_order: newSortOrder } : t))
-    );
-    await api.patch(`/api/tasks/${taskId}`, { sort_order: newSortOrder });
-  };
-
   const handleTaskClick = (task: Task) => {
+    const focused = document.activeElement;
+    taskOpenerRef.current = { taskId: task.id, element: focused instanceof HTMLElement && focused !== document.body ? focused : null };
     setSelectedTask(task);
     const params = new URLSearchParams(searchParams.toString());
     params.set('task', task.project_prefix + '-' + task.number);
@@ -837,22 +925,12 @@ export default function TasksPage() {
 
   const handleTableNextPage = useCallback(async () => {
     if (!tablePage.nextCursor || tablePage.loading) return;
-    const next = tablePage.nextCursor;
-    setTablePage((current) => ({
-      ...current,
-      previousCursors: [...current.previousCursors, current.cursor],
-    }));
-    await loadTasks(next);
-  }, [tablePage.nextCursor, tablePage.loading, loadTasks]);
+    await loadTasks({ cursor: tablePage.nextCursor, trail: [...tablePage.previousCursors, tablePage.cursor] }, true);
+  }, [tablePage.nextCursor, tablePage.cursor, tablePage.previousCursors, tablePage.loading, loadTasks]);
 
   const handleTablePreviousPage = useCallback(async () => {
     if (!tablePage.previousCursors.length || tablePage.loading) return;
-    const previous = tablePage.previousCursors.at(-1) ?? null;
-    setTablePage((current) => ({
-      ...current,
-      previousCursors: current.previousCursors.slice(0, -1),
-    }));
-    await loadTasks(previous);
+    await loadTasks({ cursor: tablePage.previousCursors.at(-1) ?? null, trail: tablePage.previousCursors.slice(0, -1) }, true);
   }, [tablePage.previousCursors, tablePage.loading, loadTasks]);
 
   const handleApplyViewConfig = useCallback((input: TaskViewConfigV1) => {
@@ -900,12 +978,22 @@ export default function TasksPage() {
     }
   };
 
-  const handleDeleteTask = async (taskId: string) => {
-    if (!confirm('Delete this task? This cannot be undone.')) return;
-    const res = await api.delete(`/api/tasks/${taskId}`);
-    if (res.ok) {
-      setTasks(prev => prev.filter(t => t.id !== taskId));
-      if (selectedTask?.id === taskId) setSelectedTask(null);
+  const handleDeleteTask = (taskId: string) => {
+    const task = tasks.find((t) => t.id === taskId) ?? (selectedTask?.id === taskId ? selectedTask : null);
+    setPendingDelete({ id: taskId, title: task?.title ?? '' });
+  };
+
+  const runPendingDelete = async () => {
+    if (!pendingDelete) return;
+    const taskId = pendingDelete.id;
+    setPendingDelete(null);
+    const deleted = await api.delete(`/api/tasks/${taskId}`).then((res) => res.ok, () => false);
+    if (!deleted) { toast({ message: 'The task was not deleted. Try again.', tone: 'error' }); return; }
+    setTasks(prev => prev.filter(t => t.id !== taskId));
+    if (selectedTask?.id === taskId) {
+      setSelectedTask(null);
+      // Its address would name a task that is not there any more.
+      setQuery({ task: null });
     }
   };
 
@@ -926,8 +1014,21 @@ export default function TasksPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-full" style={{ color: 'var(--muted)' }}>
-        <Loader2 size={24} className="animate-spin" />
+      <div role="status" aria-label="Loading tasks" className="flex h-full items-center justify-center text-[var(--outline)]">
+        <Loader2 size={24} className="animate-spin" aria-hidden="true" />
+      </div>
+    );
+  }
+
+  if (!projectsRead.ok && projects.length === 0 && !isMyTasksView) {
+    return (
+      <div role="alert" className="h-full">
+        <EmptyState
+          icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />}
+          title="Projects could not load"
+          description="Nothing is lost. Check your connection and try again."
+          action={{ label: 'Retry', onClick: () => { setLoading(true); setProjectsAttempt((n) => n + 1); } }}
+        />
       </div>
     );
   }
@@ -937,7 +1038,7 @@ export default function TasksPage() {
       <>
         {/* Guests can't create projects (the API refuses with 403): they see the projects connected to their rooms and tasks. */}
         <EmptyState
-          icon={<CheckSquare size={20} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}
+          icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
           title={user?.role === 'guest' ? 'No projects shared with you yet' : 'Create a project to start tracking work'}
           description={user?.role === 'guest'
             ? "Guests can't create projects; ask a member to share a project's room or a task with you."
@@ -957,130 +1058,155 @@ export default function TasksPage() {
     );
   }
 
-  return (
-    <div className="flex h-full overflow-hidden">
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Header bar */}
-        <div
-          className="flex items-center justify-between px-3 md:px-6 min-h-[52px] flex-shrink-0 gap-2"
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
-          <div className="flex items-center gap-2 md:gap-4 flex-shrink-0">
-            {isMyTasksView ? (
-              /* My Tasks header */
-              <div className="flex items-center gap-2 px-3 py-1.5">
-                <User size={16} style={{ color: 'var(--accent)' }} />
-                <span
-                  style={{
-                    color: 'var(--foreground)',
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '14px',
-                    fontWeight: 600,
-                  }}
-                >
-                  My Tasks
-                </span>
-              </div>
-            ) : (
-              /* Project selector */
-              <div className="relative z-50">
-                <button
-                  onClick={() => setProjectDropdownOpen(!projectDropdownOpen)}
-                  className="deft-pill min-h-[33px] min-w-0 max-w-[48vw] justify-start px-3 md:max-w-none"
-                  style={{
-                    color: 'var(--foreground)',
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '14px',
-                    fontWeight: 600,
-                    background: projectDropdownOpen ? 'var(--accent-subtle)' : 'var(--surface-container-low)',
-                    transition: 'background 150ms',
-                  }}
-                >
-                  {selectedProject?.color && (
-                    <div
-                      className="w-3 h-3 rounded-sm flex-shrink-0"
-                      style={{ background: selectedProject.color }}
-                    />
-                  )}
-                  <span className="min-w-0 truncate">{selectedProject?.name || 'Select project'}</span>
-                  <ChevronDown size={14} style={{ color: 'var(--muted)' }} />
-                </button>
-                {!isMobile && velocity && velocity.average > 0 && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full ml-2"
-                    style={{ background: 'var(--surface-container-low)', color: 'var(--muted)' }}>
-                    ~{velocity.average} {velocity.average === 1 ? 'task' : 'tasks'}/week
-                  </span>
-                )}
-                {projectDropdownOpen && (
-                  <>
-                    <div className="fixed inset-0 z-40" onClick={() => setProjectDropdownOpen(false)} />
-                    <div
-                      className="absolute top-full left-0 mt-1 w-56 rounded-lg py-1 z-50"
-                      style={{
-                        background: 'var(--card-bg)',
-                        border: '1px solid var(--border)',
-                        boxShadow: 'var(--shadow-lg)',
-                      }}
-                    >
-                      {projects.map((project) => (
-                        <button
-                          key={project.id}
-                          onClick={() => handleSelectProject(project)}
-                          className="w-full text-left px-3 py-2 flex items-center gap-2.5 text-[13px]"
-                          style={{
-                            color: selectedProject?.id === project.id ? 'var(--accent)' : 'var(--foreground)',
-                            fontFamily: 'var(--font-body)',
-                            background: selectedProject?.id === project.id ? 'var(--accent-subtle)' : 'transparent',
-                          }}
-                          onMouseEnter={(e) => {
-                            if (selectedProject?.id !== project.id) {
-                              e.currentTarget.style.background = 'var(--hover-tint)';
-                            }
-                          }}
-                          onMouseLeave={(e) => {
-                            if (selectedProject?.id !== project.id) {
-                              e.currentTarget.style.background = 'transparent';
-                            }
-                          }}
-                        >
-                          {project.color && (
-                            <div className="w-3 h-3 rounded-sm flex-shrink-0" style={{ background: project.color }} />
-                          )}
-                          <span className="truncate">{project.name}</span>
-                          <span style={{ color: 'var(--muted)' }} className="ml-auto text-[11px]">
-                            {project.prefix}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+  const total = view === 'table' && tablePage.serverBacked && !isMyTasksView ? tablePage.total : filteredTasks.length;
+  const filtered = filters.assigneeIds.length + filters.priorities.length + filters.status.length + filters.labels.length > 0
+    || Boolean(filters.projectId || filters.dueDate || filters.dateFrom || filters.dateTo);
+  // No project is open: the address names none that can be, or an open task belongs to one that is not in the list.
+  const noProject = !isMyTasksView && !selectedProject && (linkProblem !== null || selectedTask !== null);
+  const retryLink = () => { projectsAsked.current = null; setLinkNotice(null); setLinkAttempt((attempt) => attempt + 1); };
+  const note = noProject ? '' : taskLoad === 'error' ? 'Tasks could not load'
+    : taskLoad === 'loading' ? 'Loading tasks'
+      : `${taskCountNote(filteredTasks, total)}${filtered ? ', filtered' : ''}`;
+  const openQuickCreate = () => {
+    setQuickCreateStatus(undefined);
+    setQuickCreateDueDate(undefined);
+    setQuickCreateOpen(true);
+  };
+  const applyTemplate = async (template: { id: string; name: string }) => {
+    if (!selectedProject) return;
+    const res = await api.post(`/api/projects/${selectedProject.id}/apply-template`, { template_id: template.id });
+    if (res.ok) {
+      const data = await res.json();
+      await loadTasks();
+      toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"` });
+    } else {
+      toast({ message: 'Failed to apply template', tone: 'error' });
+    }
+  };
 
-            {/* View toggle */}
-            <div className="md:hidden">
+  return (
+    // A container: an open task sits beside the list while the list keeps 640px, and lies over it when there is less room.
+    // Not on a phone: some browsers pin what is fixed inside a container to the container, and the open task fills the screen.
+    <div className="relative flex h-full overflow-hidden md:@container">
+      {/* On a phone the open task covers the list, which is then out of reach for the keyboard too. */}
+      <div className="flex-1 flex flex-col min-w-0" inert={isMobile && selectedTask !== null}>
+        {/* Where you are, and what you can add */}
+        <header className="flex flex-shrink-0 items-start justify-between gap-3 px-4 pb-3 pt-2.5 md:pl-6 md:pr-[18px] md:pt-4">
+          <div className="min-w-0 flex-1">
+            {isMyTasksView ? (
+              // By touch, as much room around it as the project's name has.
+              <h1 className="deft-page-title flex items-center text-[var(--on-surface)] [@media(pointer:coarse)]:min-h-12">My Tasks</h1>
+            ) : (
+              <h1 className="deft-place-title min-w-0 text-[var(--on-surface)]">
+                <button
+                  ref={projectButtonRef}
+                  type="button"
+                  onClick={() => setProjectDropdownOpen((open) => !open)}
+                  aria-haspopup="dialog"
+                  aria-expanded={projectDropdownOpen}
+                  title={selectedProject?.name}
+                  className="-mx-1.5 flex max-w-[calc(100%+0.75rem)] items-center gap-2 rounded-[var(--radius-md)] px-1.5 text-left hover:bg-[var(--surface-container-high)] [@media(pointer:coarse)]:min-h-11"
+                >
+                  <span className="min-w-0 truncate">{selectedProject?.name || 'Select project'}</span>
+                  <ChevronDown size={16} aria-hidden="true" className="mt-1 flex-shrink-0 text-[var(--on-surface-variant)]" />
+                </button>
+              </h1>
+            )}
+            <p className="text-[12px] leading-4 text-[var(--outline)]" aria-live="polite">
+              {note}
+              {!isMyTasksView && velocity && velocity.average > 0 && (
+                <span className="max-md:hidden" title="Finished in a usual week">, ~{velocity.average} {velocity.average === 1 ? 'task' : 'tasks'}/week</span>
+              )}
+            </p>
+            <AnchoredOverlay open={projectDropdownOpen} onClose={() => setProjectDropdownOpen(false)} anchorRef={projectButtonRef} width={280} align="start" ariaLabel="Choose a project">
+              <FocusFirst>
+                {projects.map((project) => (
+                  <button
+                    key={project.id}
+                    type="button"
+                    aria-current={selectedProject?.id === project.id ? 'true' : undefined}
+                    onClick={() => handleSelectProject(project)}
+                    className={`deft-menu-item mx-1 flex min-h-9 w-[calc(100%-0.5rem)] items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px] ${selectedProject?.id === project.id ? 'bg-[var(--bg-active)] font-semibold' : ''}`}
+                  >
+                    <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[4px]" style={{ background: project.color || 'var(--outline)' }} />
+                    <span className="min-w-0 flex-1 truncate" title={project.name}>{project.name}</span>
+                    <span className="deft-key text-[var(--outline)]">{project.prefix}</span>
+                  </button>
+                ))}
+              </FocusFirst>
+            </AnchoredOverlay>
+          </div>
+
+          {!isMyTasksView && (
+            <div className="flex flex-shrink-0 items-center gap-2 pt-0.5">
+              {selectedProject && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
+                <>
+                  <button ref={templatesButtonRef} type="button" aria-haspopup="menu" aria-expanded={templatesDropdownOpen} onClick={() => setTemplatesDropdownOpen((open) => !open)} className="deft-btn deft-btn-secondary max-md:hidden">
+                    Templates
+                    <ChevronDown size={13} aria-hidden="true" />
+                  </button>
+                  <AppMenu
+                    open={templatesDropdownOpen}
+                    onClose={() => setTemplatesDropdownOpen(false)}
+                    anchorRef={templatesButtonRef}
+                    width={264}
+                    ariaLabel="Templates"
+                    items={[
+                      ...resolvedConfig!.task_templates.map((template) => ({
+                        label: template.name,
+                        description: `${template.tasks.length} task${template.tasks.length === 1 ? '' : 's'}`,
+                        onSelect: () => applyTemplate(template),
+                      })),
+                      { label: 'See task templates', separatorBefore: true, onSelect: () => router.push('/settings/library') },
+                      { label: 'Automations', onSelect: () => router.push('/settings/workflows') },
+                      { label: 'Project recovery', onSelect: () => router.push('/settings/projects') },
+                    ]}
+                  />
+                </>
+              )}
+              <button type="button" disabled={noProject} onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>
+              <button type="button" disabled={noProject} onClick={openQuickCreate} className="deft-btn deft-btn-primary">
+                <Plus size={15} aria-hidden="true" />
+                New task
+              </button>
+            </div>
+          )}
+        </header>
+
+        {/* Views and filters */}
+        <TaskFilters
+          filters={filters}
+          onChange={handleFiltersChange}
+          projects={projects}
+          statuses={resolvedConfig?.statuses}
+          priorityVocab={resolvedConfig?.priority_vocab}
+          viewConfig={currentViewConfig}
+          onApplyViewConfig={handleApplyViewConfig}
+          viewSwitcher={
+            <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
+              onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
+          }
+          viewMenu={
+            <>
               <button
                 ref={viewMenuButtonRef}
+                type="button"
                 onClick={() => setViewMenuOpen((open) => !open)}
-                className="deft-pill min-h-[36px] px-3"
-                style={{
-                  color: 'var(--foreground-secondary)',
-                  fontFamily: 'var(--font-heading)',
-                }}
+                className="deft-btn flex-shrink-0 bg-[var(--surface-container-high)] font-semibold text-[var(--on-surface)]"
+                aria-label={`Task view: ${docsView ? 'Docs' : activeViewOption.label}`}
                 aria-haspopup="menu"
                 aria-expanded={viewMenuOpen}
               >
-                {docsView ? <FileText size={14} /> : activeViewOption.icon}
+                {docsView ? <FileText size={14} aria-hidden="true" /> : activeViewOption.icon}
                 <span>{docsView ? 'Docs' : activeViewOption.label}</span>
-                <ChevronDown size={12} style={{ color: 'var(--muted)' }} />
+                <ChevronDown size={12} aria-hidden="true" />
               </button>
               <AppMenu
                 open={viewMenuOpen}
                 onClose={() => setViewMenuOpen(false)}
                 anchorRef={viewMenuButtonRef}
                 ariaLabel="Task view"
-                items={[...mobileViewOptions.map((option) => ({
+                items={[...primaryViewOptions.map((option) => ({
                   label: option.label,
                   icon: option.icon,
                   onSelect: () => {
@@ -1096,165 +1222,82 @@ export default function TasksPage() {
                   },
                 }] : [])]}
               />
-            </div>
-            <TabStrip
-              role="group"
-              aria-label="Task view"
-              className="hidden md:flex items-center"
-              style={{}}
-            >
-              <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
-                onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
-            </TabStrip>
-
-            {/* Select toggle */}
-            {!isMobile && (
-              <button
-                onClick={() => setSelectionMode(!selectionMode)}
-                className="deft-pill"
-                data-active={selectionMode}
-                style={{
-                  background: selectionMode ? 'var(--accent-subtle)' : 'transparent',
-                  color: selectionMode ? 'var(--accent)' : 'var(--muted)',
-                  border: `1px solid ${selectionMode ? 'var(--accent)' : 'var(--border)'}`,
-                  fontFamily: 'var(--font-heading)',
-                  transition: 'all 150ms',
-                }}
-              >
-                <MousePointerSquareDashed size={13} />
-                Select
-              </button>
-            )}
-          </div>
-
-          {!isMyTasksView && (
-            <div className="hidden md:flex items-center gap-2">
-              {selectedProject && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
-                <div className="relative">
-                  <button
-                    onClick={() => setTemplatesDropdownOpen((v) => !v)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[13px] font-medium"
-                    style={{
-                      background: 'var(--surface)',
-                      color: 'var(--foreground-secondary)',
-                      border: '1px solid var(--border)',
-                      fontFamily: 'var(--font-heading)',
-                    }}
-                  >
-                    <FileText size={13} />
-                    Templates
-                    <ChevronDown size={12} />
-                  </button>
-                  {templatesDropdownOpen && (
-                    <>
-                      <div className="fixed inset-0 z-10" onClick={() => setTemplatesDropdownOpen(false)} />
-                      <div
-                        className="absolute right-0 top-full mt-1 w-64 rounded-lg py-1 z-20"
-                        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                      >
-                        {resolvedConfig!.task_templates.map((tpl) => (
-                          <button
-                            key={tpl.id}
-                            onClick={async () => {
-                              setTemplatesDropdownOpen(false);
-                              const res = await api.post(
-                                `/api/projects/${selectedProject.id}/apply-template`,
-                                { template_id: tpl.id },
-                              );
-                              if (res.ok) {
-                                const data = await res.json();
-                                await loadTasks();
-                                setToast(`${data.count} task${data.count === 1 ? '' : 's'} created from "${tpl.name}"`);
-                              } else {
-                                setToast('Failed to apply template');
-                              }
-                            }}
-                            className="w-full text-left px-3 py-2 text-[12px]"
-                            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                          >
-                            <div className="font-medium">{tpl.name}</div>
-                            <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                              {tpl.tasks.length} task{tpl.tasks.length === 1 ? '' : 's'}
-                            </div>
-                          </button>
-                        ))}
-                        <div className="mt-1 border-t px-2 pt-1" style={{ borderColor: 'var(--border)' }}>
-                          <Link href="/settings/library" className="block rounded-md px-2 py-2 text-[11px] font-medium hover:bg-[var(--hover-tint)]" style={{ color: 'var(--accent)' }}>Manage task templates</Link>
-                          <Link href="/settings/workflows" className="block rounded-md px-2 py-2 text-[11px] hover:bg-[var(--hover-tint)]" style={{ color: 'var(--muted)' }}>Automations</Link>
-                          <Link href="/settings/projects" className="block rounded-md px-2 py-2 text-[11px] hover:bg-[var(--hover-tint)]" style={{ color: 'var(--muted)' }}>Project recovery</Link>
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-              <button
-                onClick={() => setPasteCreateOpen(true)}
-                className="deft-pill min-h-[36px] px-3 text-[13px]"
-                style={{ color: 'var(--foreground)', border: '1px solid var(--border)' }}
-              >
-                <FileText size={14} />
-                Paste tasks
-              </button>
-              <button
-                onClick={() => {
-                  setQuickCreateStatus(undefined);
-                  setQuickCreateDueDate(undefined);
-                  setQuickCreateOpen(true);
-                }}
-                className="deft-pill deft-pill-active min-h-[36px] px-4 text-[13px]"
-                style={{
-                  background: 'var(--accent-fill)',
-                  fontFamily: 'var(--font-heading)',
-                }}
-              >
-                <Plus size={14} />
-                New task
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Filter bar */}
-        <TaskFilters
-          filters={filters}
-          onChange={handleFiltersChange}
-          projects={projects}
-          statuses={resolvedConfig?.statuses}
-          priorityVocab={resolvedConfig?.priority_vocab}
-          viewConfig={currentViewConfig}
-          onApplyViewConfig={handleApplyViewConfig}
+            </>
+          }
+          tools={
+            <button type="button" onClick={() => setSelectionMode(!selectionMode)} aria-pressed={selectionMode} className="deft-pill" data-active={selectionMode ? 'true' : undefined}>
+              <MousePointerSquareDashed size={13} aria-hidden="true" />
+              Select
+            </button>
+          }
         />
 
+        {linkProblem && !noProject && taskLoad !== 'error' && (
+          <div role="alert" className="flex flex-shrink-0 items-center gap-3 border-t border-[var(--ghost-border)] px-4 py-2 text-[13px] leading-5 text-[var(--on-surface-variant)] md:px-6">
+            <CircleAlert size={14} aria-hidden="true" className="flex-shrink-0" />
+            <span className="min-w-0 flex-1">
+              {linkProblem === 'missing' ? 'This project or task is not here, or you may not have access.' : 'The task in this link could not load.'}
+            </span>
+            {linkProblem === 'failed' && <button type="button" onClick={retryLink} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>}
+            <button type="button" onClick={() => setQuery({ task: null })} className="deft-btn deft-btn-ghost deft-btn-sm">Dismiss</button>
+          </div>
+        )}
+
         {/* Primary and secondary task views */}
-        <div className="flex-1 overflow-hidden">
+        <div
+          id={TASK_VIEW_PANEL_ID}
+          role={isMobile ? undefined : 'tabpanel'}
+          aria-labelledby={isMobile ? undefined : segmentedTabId(TASK_VIEW_PANEL_ID, docsView ? 'docs' : view)}
+          className="min-h-0 flex-1 overflow-hidden bg-[var(--surface-container-low)]"
+        >
           {docsView && selectedProject ? (
             <ProjectDocsTab sessionScope={sessionCacheScope} projectId={selectedProject.id} projectName={selectedProject.name} />
+          ) : noProject ? (
+            <div role={linkProblem ? 'alert' : undefined} className="h-full">
+              {linkProblem === 'failed' ? (
+                <EmptyState
+                  icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />}
+                  title={`The ${searchParams.get('task') ? 'task' : 'project'} in this link could not load`}
+                  description="Nothing is lost. Check your connection and try again."
+                  action={{ label: 'Retry', onClick: retryLink }}
+                />
+              ) : (
+                <EmptyState
+                  icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
+                  title={linkProblem ? 'This project or task is not here, or you may not have access' : 'The project of this task is not in your list'}
+                  description="Choose a project to see its tasks."
+                  action={{ label: 'Choose a project', onClick: () => setProjectDropdownOpen(true) }}
+                />
+              )}
+            </div>
+          ) : taskLoad === 'error' ? (
+            <div role="alert" className="h-full">
+              <EmptyState
+                icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />}
+                title="Tasks could not load"
+                description="Nothing is lost. Check your connection and try again."
+                action={{ label: 'Retry', onClick: () => { setTaskLoad('loading'); void loadTasks(); } }}
+              />
+            </div>
+          ) : taskLoad === 'loading' && tasks.length === 0 ? (
+            // Before the first answer there is nothing to count: no column says 0, and no list says it is empty.
+            <TasksLoading board={view === 'board'} />
           ) : isMyTasksView ? (
             /* My Tasks: grouped by project */
             <div className="h-full overflow-y-auto">
-              {groupedByProject.length === 0 && (
-                <div className="flex items-center justify-center py-16" style={{ color: 'var(--muted)' }}>
-                  <p className="text-[14px]" style={{ fontFamily: 'var(--font-body)' }}>No tasks assigned to you</p>
-                </div>
+              {groupedByProject.length === 0 && taskLoad === 'ready' && (
+                <EmptyState
+                  icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
+                  title={filtered ? 'No tasks match these filters' : 'No tasks assigned to you'}
+                  description={filtered ? 'Take a filter off to see more.' : 'Tasks from every project show up here once they are yours.'}
+                />
               )}
               {groupedByProject.map((group) => (
-                <div key={group.prefix} className="mb-6">
-                  {/* Project section header */}
-                  <div className="flex items-center gap-2 px-6 py-2" style={{ borderBottom: '1px solid var(--border)' }}>
-                    <div
-                      className="w-3 h-3 rounded-sm flex-shrink-0"
-                      style={{ background: group.color }}
-                    />
-                    <span
-                      className="text-[13px] font-semibold"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-                    >
-                      {group.name}
-                    </span>
-                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                <section key={group.prefix} aria-label={group.name} className="mb-6 pt-4">
+                  <div className="flex items-center gap-2 px-4 md:px-6">
+                    <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[4px]" style={{ background: group.color }} />
+                    <h2 className="deft-section-title min-w-0 truncate text-[var(--on-surface)]" title={group.name}>{group.name}</h2>
+                    <span className="deft-num flex-shrink-0 text-[12px] leading-4 text-[var(--outline)]">
                       {group.tasks.length} {group.tasks.length === 1 ? 'task' : 'tasks'}
                     </span>
                   </div>
@@ -1263,9 +1306,7 @@ export default function TasksPage() {
                       tasks={group.tasks}
                       projectPrefix={group.prefix}
                       onTaskClick={handleTaskClick}
-                      onStatusChange={handleStatusChange}
-                      onReorder={handleReorder}
-                      onColumnAdd={handleColumnAdd}
+                      onMove={handleTaskPatch}
                       selectedTaskId={selectedTask?.id || null}
                       onDuplicate={handleDuplicate}
                       onDelete={handleDeleteTask}
@@ -1290,38 +1331,19 @@ export default function TasksPage() {
                       onViewConfigChange={setLayoutConfig}
                     />
                   )}
-                </div>
+                </section>
               ))}
             </div>
           ) : (
             /* Project view: one canonical renderer per task view */
             <div className="flex flex-col h-full">
-              {/* Fix 2: scope label so users always know what they're seeing */}
-              {!isMobile && (
-                <div className="flex items-center gap-2 px-6 py-1.5 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
-                  <span className="text-[11px]" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                    Showing{' '}
-                    <span style={{ color: 'var(--foreground-secondary)', fontWeight: 500 }}>
-                      {view === 'table' && tablePage.serverBacked ? tablePage.total : filteredTasks.length}{' '}
-                      {(view === 'table' && tablePage.serverBacked ? tablePage.total : filteredTasks.length) === 1 ? 'task' : 'tasks'}
-                    </span>
-                    {selectedProject ? (
-                      <> in <span style={{ color: 'var(--foreground-secondary)', fontWeight: 500 }}>{selectedProject.name}</span></>
-                    ) : null}
-                    {filters.priorities.length > 0 && <> · Priority filtered</>}
-                    {filters.assigneeIds.length > 0 && <> · Assignee filtered</>}
-                    {filters.status.length > 0 && <> · Status filtered</>}
-                  </span>
-                </div>
-              )}
-              <div className="flex-1 overflow-hidden">
+              <div className="min-h-0 flex-1 overflow-hidden">
             {view === 'board' ? (
               <TaskBoard
                 tasks={filteredTasks}
                 projectPrefix={selectedProject?.prefix || ''}
                 onTaskClick={handleTaskClick}
-                onStatusChange={handleStatusChange}
-                onReorder={handleReorder}
+                onMove={handleTaskPatch}
                 onColumnAdd={handleColumnAdd}
                 selectedTaskId={selectedTask?.id || null}
                 onDuplicate={handleDuplicate}
@@ -1357,6 +1379,8 @@ export default function TasksPage() {
                   hasPrevious: tablePage.previousCursors.length > 0,
                   hasNext: Boolean(tablePage.nextCursor),
                   loading: tablePage.loading,
+                  failed: tablePage.failed !== null,
+                  onRetry: () => { if (tablePage.failed) void loadTasks(tablePage.failed, true); },
                   onPrevious: handleTablePreviousPage,
                   onNext: handleTableNextPage,
                 } : undefined}
@@ -1376,7 +1400,7 @@ export default function TasksPage() {
               />
             ) : (
               view === 'timeline' && selectedProject && (
-                <Suspense fallback={<div className="flex items-center justify-center py-12"><Loader2 size={20} className="animate-spin" /></div>}>
+                <Suspense fallback={<div role="status" aria-label="Loading the timeline" className="flex items-center justify-center py-12 text-[var(--outline)]"><Loader2 size={20} className="animate-spin" aria-hidden="true" /></div>}>
                   <TaskTimeline
                     tasks={filteredTasks}
                     onTaskClick={(taskId) => {
@@ -1400,6 +1424,7 @@ export default function TasksPage() {
         <TaskDetail
           taskId={selectedTask.id}
           projectPrefix={isMyTasksView ? selectedTask.project_prefix : selectedProject?.prefix || ''}
+          unlisted={tasks.some((task) => task.id === selectedTask.id) ? undefined : tasks}
           onClose={closeTaskDetail}
           onUpdated={handleTaskUpdated}
           onDuplicate={handleDuplicate}
@@ -1407,42 +1432,13 @@ export default function TasksPage() {
           onTaskNavigate={async (navTaskId: string) => {
             // Navigate to another task in the detail panel (subtask, parent, dependency)
             const res = await api.get(`/api/tasks/${navTaskId}`);
-            if (res.ok) {
-              const data = await res.json();
-              // Build a minimal Task object for selectedTask
-              const navTask: Task = {
-                id: data.id,
-                number: data.number,
-                title: data.title,
-                description: data.description,
-                status: data.status,
-                priority: data.priority,
-                assignee_id: data.assignee?.id || null,
-                assignee_name: data.assignee?.name || null,
-                assignee_avatar: data.assignee?.avatar_url || null,
-                created_by: data.created_by,
-                creator_name: data.creator?.name || null,
-                due_date: data.due_date,
-                start_date: data.start_date || null,
-                sort_order: data.sort_order,
-                source_message_id: data.source_message_id,
-                is_deleted: data.is_deleted,
-                project_id: data.project_id,
-                project_prefix: data.project_prefix,
-                project_name: data.project_name,
-                project_color: null,
-                labels: data.labels || [],
-                parent_task_id: data.parent_task_id || null,
-                subtask_count: data.subtasks?.length || 0,
-                subtask_done_count: data.subtasks?.filter((s: any) => s.status === 'done').length || 0,
-                created_at: data.created_at,
-                updated_at: data.updated_at,
-              };
-              setSelectedTask(navTask);
-              const params = new URLSearchParams(searchParams.toString());
-              params.set('task', data.project_prefix + '-' + data.number);
-              router.push('/tasks?' + params.toString(), { scroll: false });
-            }
+            if (!res.ok) return;
+            const next = taskFromDetail(await res.json(), projects);
+            setSelectedTask(next);
+            const params = new URLSearchParams(searchParams.toString());
+            params.set('task', next.project_prefix + '-' + next.number);
+            if (!isMyTasksView && projects.some((project) => project.id === next.project_id)) params.set('project', next.project_id);
+            router.push('/tasks?' + params.toString(), { scroll: false });
           }}
         />
       )}
@@ -1458,345 +1454,19 @@ export default function TasksPage() {
         />
       )}
 
-      {/* Mobile FAB */}
-      {isMobile && !isMyTasksView && !selectedTask && (
-        <button
-          onClick={() => { setQuickCreateStatus(undefined); setQuickCreateDueDate(undefined); setQuickCreateOpen(true); }}
-          aria-label="Create task"
-          title="Create task"
-          className="fixed z-30 w-12 h-12 rounded-full flex items-center justify-center text-white shadow-lg"
-          style={{
-            background: 'var(--accent-fill)',
-            bottom: 'calc(env(safe-area-inset-bottom, 0px) + 80px)',
-            right: '16px',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
-          }}
-        >
-          <Plus size={22} />
-        </button>
-      )}
-
-      {/* Selection mode active indicator (shown when in select mode but nothing chosen yet) */}
-      {selectionMode && selectedTaskIds.size === 0 && (
-        <div
-          className="fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-3 py-2 rounded-full"
-          style={{
-            background: 'var(--card-bg)',
-            border: '1px solid var(--border)',
-            boxShadow: 'var(--shadow-lg)',
-          }}
-        >
-          <span
-            className="text-[13px] font-medium"
-            style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-          >
-            Select tasks to edit together
-          </span>
-          <button
-            onClick={() => setSelectionMode(false)}
-            className="text-[12px] px-2 py-1 rounded"
-            style={{ color: 'var(--accent)', fontFamily: 'var(--font-heading)' }}
-          >
-            Cancel
-          </button>
-        </div>
-      )}
-
-      {/* Floating bulk action bar */}
-      {selectedTaskIds.size > 0 && (
-        <>
-          {bulkActionDropdown && (
-            <div className="fixed inset-0 z-40" onClick={() => setBulkActionDropdown(null)} />
-          )}
-          <div
-            className="fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-50 w-[min(760px,calc(100vw-1rem))] rounded-lg p-2"
-            style={{
-              background: 'var(--card-bg)',
-              border: '1px solid var(--border)',
-              boxShadow: 'var(--shadow-lg)',
-            }}
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap">
-              <div className="flex shrink-0 items-center gap-2 px-2" style={{ color: 'var(--foreground)' }}>
-                <span className="grid h-7 w-7 place-items-center rounded-full" style={{ background: 'var(--accent-subtle)', color: 'var(--accent)' }}>
-                  <CheckSquare size={14} />
-                </span>
-                <span className="text-[13px] font-semibold whitespace-nowrap" style={{ fontFamily: 'var(--font-heading)' }}>
-                  {selectedTaskIds.size} selected
-                </span>
-              </div>
-              <div className="hidden h-6 w-px shrink-0 md:block" style={{ background: 'var(--border)' }} />
-              <div className="order-3 grid w-full grid-cols-2 gap-1.5 pt-1 md:order-none md:flex md:min-w-0 md:flex-1 md:items-center md:pt-0.5">
-
-            {/* Status dropdown */}
-            <div className="relative min-w-0 md:flex-none">
-              <button
-                onClick={() => setBulkActionDropdown(bulkActionDropdown === 'status' ? null : 'status')}
-                className="flex h-9 w-full items-center justify-center gap-1.5 px-3 rounded-full text-[12px] font-medium whitespace-nowrap md:w-auto"
-                style={{
-                  background: bulkActionDropdown === 'status' ? 'var(--hover-tint)' : 'var(--surface)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-heading)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <ArrowRight size={13} />
-                Status
-                <ChevronDown size={12} />
-              </button>
-              {bulkActionDropdown === 'status' && (
-                <div
-                  className="absolute bottom-full left-0 mb-2 w-44 rounded-lg py-1 z-50"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                >
-                  {STATUS_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      onClick={() => handleBulkStatusChange(opt.value)}
-                      className="w-full text-left px-3 py-1.5 text-[12px]"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Assignee dropdown */}
-            <div className="relative min-w-0 md:flex-none">
-              <button
-                onClick={() => setBulkActionDropdown(bulkActionDropdown === 'assignee' ? null : 'assignee')}
-                className="flex h-9 w-full items-center justify-center gap-1.5 px-3 rounded-full text-[12px] font-medium whitespace-nowrap md:w-auto"
-                style={{
-                  background: bulkActionDropdown === 'assignee' ? 'var(--hover-tint)' : 'var(--surface)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-heading)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <User size={13} />
-                Assignee
-                <ChevronDown size={12} />
-              </button>
-              {bulkActionDropdown === 'assignee' && (
-                <div
-                  className="absolute bottom-full left-0 mb-2 w-48 rounded-lg py-1 z-50 max-h-56 overflow-y-auto"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                >
-                  <button
-                    onClick={() => handleBulkAssigneeChange(null)}
-                    className="w-full text-left px-3 py-1.5 text-[12px]"
-                    style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                  >
-                    Unassign
-                  </button>
-                  {orgMembers.map((member) => (
-                    <button
-                      key={member.id}
-                      onClick={() => handleBulkAssigneeChange(member.id)}
-                      className="w-full text-left px-3 py-1.5 text-[12px] flex items-center gap-2"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <PersonAvatar name={member.name} avatarUrl={member.avatar_url} size={16} fontSize={9} />
-                      <span className="truncate">{member.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Priority dropdown */}
-            <div className="relative min-w-0 md:flex-none">
-              <button
-                onClick={() => setBulkActionDropdown(bulkActionDropdown === 'priority' ? null : 'priority')}
-                className="flex h-9 w-full items-center justify-center gap-1.5 px-3 rounded-full text-[12px] font-medium whitespace-nowrap md:w-auto"
-                style={{
-                  background: bulkActionDropdown === 'priority' ? 'var(--hover-tint)' : 'var(--surface)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-heading)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <Flag size={13} />
-                Priority
-                <ChevronDown size={12} />
-              </button>
-              {bulkActionDropdown === 'priority' && (
-                <div
-                  className="absolute bottom-full left-0 mb-2 w-44 rounded-lg py-1 z-50"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                >
-                  {PRIORITY_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      onClick={() => handleBulkPriorityChange(opt.value)}
-                      className="w-full text-left px-3 py-1.5 text-[12px]"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Dates, estimate, and labels */}
-            <div className="relative min-w-0 md:flex-none">
-              <button
-                onClick={() => setBulkActionDropdown(bulkActionDropdown === 'more' ? null : 'more')}
-                className="flex h-9 w-full items-center justify-center gap-1.5 px-3 rounded-full text-[12px] font-medium whitespace-nowrap md:w-auto"
-                style={{
-                  background: bulkActionDropdown === 'more' ? 'var(--hover-tint)' : 'var(--surface)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-heading)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <MoreHorizontal size={14} />
-                More
-                <ChevronDown size={12} />
-              </button>
-              {bulkActionDropdown === 'more' && (
-                <div
-                  className="absolute bottom-full right-0 mb-2 w-72 rounded-lg p-3 z-50 space-y-3 max-h-[60vh] overflow-y-auto"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <label className="block text-[11px] font-medium" style={{ color: 'var(--muted)' }}>
-                    Due date
-                    <div className="mt-1 flex gap-1">
-                      <input
-                        type="date"
-                        value={bulkDueDate}
-                        onChange={(event) => setBulkDueDate(event.target.value)}
-                        className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-[12px]"
-                        style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
-                      />
-                      <button
-                        disabled={!bulkDueDate}
-                        onClick={() => queueBulkUpdate('Set due date', `Set due date to ${bulkDueDate}`, { due_date: bulkDueDate }, `${selectedTaskIds.size} task due dates updated`)}
-                        className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--accent-fill)', color: 'white' }}
-                      >Set</button>
-                      <button
-                        onClick={() => queueBulkUpdate('Clear due date', 'Remove their due dates', { due_date: null }, `${selectedTaskIds.size} task due dates cleared`)}
-                        className="rounded-md px-2 text-[11px]"
-                        style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
-                      >Clear</button>
-                    </div>
-                  </label>
-                  <label className="block text-[11px] font-medium" style={{ color: 'var(--muted)' }}>
-                    Start date
-                    <div className="mt-1 flex gap-1">
-                      <input
-                        type="date"
-                        value={bulkStartDate}
-                        onChange={(event) => setBulkStartDate(event.target.value)}
-                        className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-[12px]"
-                        style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
-                      />
-                      <button
-                        disabled={!bulkStartDate}
-                        onClick={() => queueBulkUpdate('Set start date', `Set start date to ${bulkStartDate}`, { start_date: bulkStartDate }, `${selectedTaskIds.size} task start dates updated`)}
-                        className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--accent-fill)', color: 'white' }}
-                      >Set</button>
-                      <button
-                        onClick={() => queueBulkUpdate('Clear start date', 'Remove their start dates', { start_date: null }, `${selectedTaskIds.size} task start dates cleared`)}
-                        className="rounded-md px-2 text-[11px]"
-                        style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
-                      >Clear</button>
-                    </div>
-                  </label>
-                  <label className="block text-[11px] font-medium" style={{ color: 'var(--muted)' }}>
-                    Estimate
-                    <div className="mt-1 flex gap-1">
-                      <input
-                        value={bulkEstimate}
-                        onChange={(event) => setBulkEstimate(event.target.value)}
-                        placeholder="e.g. 2h"
-                        className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-[12px]"
-                        style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
-                      />
-                      <button
-                        disabled={!bulkEstimate.trim()}
-                        onClick={() => queueBulkUpdate('Set estimate', `Set estimate to ${bulkEstimate.trim()}`, { estimation: bulkEstimate.trim() }, `${selectedTaskIds.size} task estimates updated`)}
-                        className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--accent-fill)', color: 'white' }}
-                      >Set</button>
-                      <button
-                        onClick={() => queueBulkUpdate('Clear estimate', 'Remove their estimates', { estimation: null }, `${selectedTaskIds.size} task estimates cleared`)}
-                        className="rounded-md px-2 text-[11px]"
-                        style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
-                      >Clear</button>
-                    </div>
-                  </label>
-                  {orgLabels.length > 0 && (
-                    <div>
-                      <div className="text-[11px] font-medium mb-1" style={{ color: 'var(--muted)' }}>Labels</div>
-                      <div className="space-y-1">
-                        {orgLabels.map((label) => (
-                          <div key={label.id} className="flex items-center gap-2 text-[12px]">
-                            <span className="h-2 w-2 rounded-full" style={{ background: label.color }} />
-                            <span className="min-w-0 flex-1 truncate" style={{ color: 'var(--foreground)' }}>{label.name}</span>
-                            <button
-                              onClick={() => queueBulkUpdate('Add label', `Add ${label.name}`, { add_label_ids: [label.id] }, `${label.name} added to selected tasks`)}
-                              className="px-2 py-1 rounded-md"
-                              style={{ color: 'var(--accent)', border: '1px solid var(--border)' }}
-                            >Add</button>
-                            <button
-                              onClick={() => queueBulkUpdate('Remove label', `Remove ${label.name}`, { remove_label_ids: [label.id] }, `${label.name} removed from selected tasks`)}
-                              className="px-2 py-1 rounded-md"
-                              style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
-                            >Remove</button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <div className="pt-2" style={{ borderTop: '1px solid var(--border)' }}>
-                    <button
-                      onClick={handleBulkDelete}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-[12px] font-medium"
-                      style={{ color: 'var(--danger)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(220, 38, 38, 0.08)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <Trash2 size={13} />
-                      Delete selected tasks
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-              </div>
-
-            {/* Clear selection */}
-            <button
-              onClick={() => {
-                setSelectedTaskIds(new Set());
-                setSelectionMode(false);
-              }}
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-full"
-              style={{ color: 'var(--muted)' }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--foreground)')}
-              onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--muted)')}
-              title="Clear selection"
-            >
-              <X size={15} />
-            </button>
-            </div>
-          </div>
-        </>
+      {selectionMode && (
+        <TaskBulkBar
+          count={selectedTaskIds.size}
+          members={orgMembers}
+          deftyUserId={deftyUserId}
+          labels={orgLabels}
+          onStatus={handleBulkStatusChange}
+          onAssignee={handleBulkAssigneeChange}
+          onPriority={handleBulkPriorityChange}
+          onChange={queueBulkUpdate}
+          onDelete={handleBulkDelete}
+          onCancel={() => { setSelectedTaskIds(new Set()); setSelectionMode(false); }}
+        />
       )}
 
       {pasteCreateOpen && selectedProject && (
@@ -1808,22 +1478,14 @@ export default function TasksPage() {
           width={520}
           footer={
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[12px]" style={{ color: 'var(--muted)' }}>
+              <span className="deft-num text-[12px] text-[var(--outline)]">
                 {pastedTaskTitles.length} task{pastedTaskTitles.length === 1 ? '' : 's'}
               </span>
               <div className="flex gap-2">
-                <button
-                  disabled={pasteCreating}
-                  onClick={() => { clearPastedTaskBatch(); setPasteCreateOpen(false); }}
-                  className="rounded-lg px-4 py-2 text-[13px]"
-                  style={{ color: 'var(--foreground)', border: '1px solid var(--border)' }}
-                >Cancel</button>
-                <button
-                  disabled={pastedTaskTitles.length === 0 || pasteCreating}
-                  onClick={() => void createPastedTasks()}
-                  className="rounded-lg px-4 py-2 text-[13px] text-white disabled:opacity-40"
-                  style={{ background: 'var(--accent-fill)' }}
-                >{pasteCreating ? 'Creating...' : `Create ${pastedTaskTitles.length}`}</button>
+                <button type="button" disabled={pasteCreating} onClick={() => { clearPastedTaskBatch(); setPasteCreateOpen(false); }} className="deft-btn deft-btn-secondary">Cancel</button>
+                <button type="button" disabled={pastedTaskTitles.length === 0 || pasteCreating} aria-busy={pasteCreating || undefined} onClick={() => void createPastedTasks()} className="deft-btn deft-btn-primary">
+                  {pasteCreating ? 'Creating...' : `Create ${pastedTaskTitles.length}`}
+                </button>
               </div>
             </div>
           }
@@ -1833,18 +1495,18 @@ export default function TasksPage() {
             value={pasteTaskText}
             onChange={(event) => { clearPastedTaskBatch(); setPasteTaskText(event.target.value); }}
             placeholder={'Confirm sample count\nDraft buyer update\nSchedule launch review'}
-            className="h-40 w-full resize-y rounded-lg p-3 text-[13px] outline-none"
-            style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
+            aria-label="Task titles, one on each line"
+            className="deft-input h-40 resize-y"
           />
           {pastedTaskTitles.length > 0 && (
-            <div className="mt-3 max-h-36 overflow-y-auto rounded-lg p-2" style={{ background: 'var(--surface)' }}>
+            <ol className="mt-3 max-h-36 overflow-y-auto rounded-[var(--radius-md)] bg-[var(--surface-container-low)] p-2 text-[13px] leading-5 text-[var(--on-surface)]">
               {pastedTaskTitles.map((title, index) => (
-                <div key={`${title}-${index}`} className="flex gap-2 py-1 text-[12px]" style={{ color: 'var(--foreground)' }}>
-                  <span style={{ color: 'var(--muted)' }}>{index + 1}.</span>
-                  <span>{title}</span>
-                </div>
+                <li key={`${title}-${index}`} className="flex gap-2 py-0.5">
+                  <span className="deft-num text-[var(--outline)]">{index + 1}.</span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+                </li>
               ))}
-            </div>
+            </ol>
           )}
         </AppDialog>
       )}
@@ -1856,23 +1518,19 @@ export default function TasksPage() {
           confirmLabel={pendingBulkAction.confirmLabel}
           danger={pendingBulkAction.danger}
           onConfirm={() => void runPendingBulkAction()}
-          onCancel={() => setPendingBulkAction(null)}
+          onCancel={() => { if (!bulkRunning.current) setPendingBulkAction(null); }}
         />
       )}
 
-      {/* Toast notification */}
-      {toast && (
-        <div
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[13px] font-medium"
-          style={{
-            background: 'var(--foreground)',
-            color: 'var(--background)',
-            fontFamily: 'var(--font-body)',
-            boxShadow: 'var(--shadow-lg)',
-          }}
-        >
-          {toast}
-        </div>
+      {pendingDelete && (
+        <ConfirmDialog
+          title="Delete this task?"
+          message={`${pendingDelete.title ? `"${pendingDelete.title}" will be deleted. ` : ''}This cannot be undone.`}
+          confirmLabel="Delete task"
+          danger
+          onConfirm={() => void runPendingDelete()}
+          onCancel={() => setPendingDelete(null)}
+        />
       )}
     </div>
   );

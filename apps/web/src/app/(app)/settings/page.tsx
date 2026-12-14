@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { PersonAvatar } from '@/components/person-avatar';
 import Link from 'next/link';
 import { useTheme } from '@/components/theme-provider';
 import { useAuth } from '@/lib/auth-context';
@@ -50,11 +51,11 @@ export default function SettingsPage() {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-5xl px-5 py-8 md:px-8 md:py-10">
         <header className="mb-6">
-          <div className="mb-3 inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.06em]" style={{ background: 'var(--surface-container-low)', color: 'var(--text-secondary)' }}>
+          <div className="mb-3 inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-semibold" style={{ background: 'var(--surface-container-low)', color: 'var(--text-secondary)' }}>
             <Settings2 size={13} /> Workspace controls
           </div>
-          <h1 className="text-[30px] font-semibold tracking-tight md:text-[36px]" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>Settings</h1>
-          <p className="mt-2 max-w-2xl text-[15px] leading-6" style={{ color: 'var(--text-secondary)' }}>
+          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">Settings</h1>
+          <p className="mt-2 max-w-2xl text-[14px] leading-6" style={{ color: 'var(--text-secondary)' }}>
             Manage your account and the parts of the workspace you are responsible for.
           </p>
         </header>
@@ -65,11 +66,10 @@ export default function SettingsPage() {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Find a setting..."
-            className="h-11 w-full rounded-full pl-10 pr-4 text-[13px] outline-none"
-            style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+            className="deft-input w-full pl-10"
           />
           {query.trim() && (
-            <div className="absolute left-0 right-0 top-full z-20 mt-2 overflow-hidden rounded-lg" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}>
+            <div className="absolute left-0 right-0 top-full z-20 mt-2 overflow-hidden rounded-2xl border border-[var(--ghost-border)] bg-[var(--surface-container)] shadow-[var(--shadow-pop)]">
               {results.length === 0 ? (
                 <p className="px-4 py-5 text-[13px]" style={{ color: 'var(--text-secondary)' }}>No settings match “{query}”.</p>
               ) : results.map((item) => (
@@ -84,27 +84,23 @@ export default function SettingsPage() {
 
         <section className="mb-6 grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
           <Link href="/settings/profile" className="deft-soft-card flex min-w-0 items-center gap-3 p-4">
-            {user?.avatar_url ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={user.avatar_url} alt="" className="h-11 w-11 shrink-0 rounded-full object-cover" />
-            ) : (
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[15px] font-semibold text-white" style={{ background: 'var(--accent-fill)' }}>{user?.name?.charAt(0).toUpperCase() || '?'}</div>
-            )}
+            <PersonAvatar name={user?.name} avatarUrl={user?.avatar_url} size={44} />
             <div className="min-w-0 flex-1"><div className="truncate text-[14px] font-semibold" style={{ color: 'var(--foreground)' }}>{user?.name || 'Unknown user'}</div><div className="truncate text-[12px]" style={{ color: 'var(--text-tertiary)' }}>{org?.name || user?.email || 'Workspace'}</div></div>
             <ChevronRight size={16} style={{ color: 'var(--accent)' }} />
           </Link>
-          <div className="deft-soft-card flex items-center gap-1 p-1.5" aria-label="Theme">
+          <div className="deft-soft-card flex flex-wrap items-center gap-1 p-1.5" aria-label="Theme">
             <button type="button" onClick={() => setMode('light')} className="deft-pill" data-active={theme === 'light'} style={{ background: theme === 'light' ? 'var(--accent-subtle)' : 'transparent', color: theme === 'light' ? 'var(--accent)' : 'var(--text-secondary)' }}><Sun size={15} /> Light</button>
             <button type="button" onClick={() => setMode('dark')} className="deft-pill" data-active={theme === 'dark'} style={{ background: theme === 'dark' ? 'var(--accent-subtle)' : 'transparent', color: theme === 'dark' ? 'var(--accent)' : 'var(--text-secondary)' }}><Moon size={15} /> Dark</button>
+            <Link href="/settings/appearance" className="deft-pill" style={{ color: 'var(--accent)' }}>Appearance <ChevronRight size={13} /></Link>
           </div>
         </section>
 
         <section>
-          <h2 className="mb-3 text-[12px] font-semibold uppercase tracking-[0.07em]" style={{ color: 'var(--text-tertiary)' }}>Common settings</h2>
+          <h2 className="deft-section-title mb-3 text-[var(--on-surface)]">Common settings</h2>
           <div className="grid gap-3 md:grid-cols-2">
             {overviewCards.map(({ title, body, href, icon: Icon }) => (
               <Link key={href} href={href} className="deft-soft-card group flex items-start gap-3 p-4">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" style={{ background: 'var(--surface-container-low)', color: 'var(--accent)' }}><Icon size={17} /></div>
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--surface-container-low)] text-[var(--primary)]"><Icon size={17} /></div>
                 <div className="min-w-0 flex-1"><h3 className="text-[14px] font-semibold" style={{ color: 'var(--foreground)' }}>{title}</h3><p className="mt-1 text-[12px] leading-5" style={{ color: 'var(--text-secondary)' }}>{body}</p></div>
                 <ChevronRight size={15} className="mt-1 transition-transform group-hover:translate-x-0.5" style={{ color: 'var(--accent)' }} />
               </Link>
@@ -116,7 +112,7 @@ export default function SettingsPage() {
           <section className="mt-6 border-t pt-5" style={{ borderColor: 'var(--border-default)' }}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div><h2 className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Developer & operator</h2><p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>Service credentials and the license and source code are in Developer & operator. Task rules and recovery are in Work management.</p></div>
-              <Link href="/settings/api-access" className="deft-pill" style={{ color: 'var(--accent)', border: '1px solid var(--border)' }}>Service API access <ChevronRight size={13} /></Link>
+              <Link href="/settings/api-access" className="deft-btn deft-btn-secondary">Service API access <ChevronRight size={13} /></Link>
             </div>
           </section>
         )}

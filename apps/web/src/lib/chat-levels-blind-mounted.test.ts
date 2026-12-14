@@ -84,6 +84,7 @@ const CHAT_HARNESS = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SpaceChat } from './src/components/space-chat';
+import { Toasts } from './src/components/toast';
 import { ChatContext } from './src/lib/chat-context';
 const stored = [
   { id: 'cedar', name: 'cedar-room', type: 'public', notification_level: 'mentions', is_muted: false },
@@ -129,7 +130,7 @@ function Harness() {
     openDmWith: async () => false, huddleBusy: false, huddleError: null, clearHuddleError: noop, activeHuddles: new Map() }}>
     <button onClick={() => setId('cedar')}>Visit Cedar</button><button onClick={() => setId('birch')}>Visit Birch DM</button>
     <button onClick={refreshSpaces}>Refresh spaces</button><button onClick={() => { refreshSpaces(); setGeneration(g => g + 1); }}>Remount chat</button>
-    <div style={{ height: 500 }}><SpaceChat key={generation} spaceId={id} spaceName={current.name} spaceType={current.type}/></div>
+    <div style={{ height: 500 }}><SpaceChat key={generation} spaceId={id} spaceName={current.name} spaceType={current.type}/></div><Toasts />
   </ChatContext.Provider>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
@@ -177,7 +178,7 @@ for (const command of ['/mute', '/unmute'] as const) {
       await pause(page, 50);
       // The connection drops: the held save fails, and so does everything after it.
       await page.evaluate(() => { (window as any).__fixture.offline = true; (window as any).__fixture.requests[0].fail(); });
-      await page.getByText(/Couldn.t change alerts/).waitFor();
+      await page.getByText(/Couldn.t change alerts/).first().waitFor();
       await pause(page, 300);
       assert.deepEqual(await server(page), ['mentions', false], 'nothing was saved');
       assert.equal(await page.evaluate(() => (window as any).__fixture.requests.length), 1, `the ${command} write never reached the server`);
@@ -210,7 +211,7 @@ test('blind: a save that lands after a switch away and back shows its level alth
     assert.equal(level, 'nothing', `the saved Mute must show, not "${level}"`);
     // And a later failed choice goes back to that saved Mute.
     await page.getByRole('combobox').selectOption('all');
-    await page.getByText(/Couldn.t change alerts/).waitFor();
+    await page.getByText(/Couldn.t change alerts/).first().waitFor();
     await waitLevel(page, 'nothing');
   } finally { await browser.close(); }
 });

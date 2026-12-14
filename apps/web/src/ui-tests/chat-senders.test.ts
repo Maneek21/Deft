@@ -27,7 +27,7 @@ const MESSAGES = [
   message('nadia', 'Nadia', 'human', 0),
   message('namesake', 'Defty', 'human', 1),
   message('defty', 'Defty', 'agent', 2),
-  message('forge', 'Forge', 'agent', 3),
+  message('forge', 'Forge', 'agent', 3, { metadata: { is_agent_reply: true, model: 'forge-1' } }),
   message('paused', 'Fern', 'agent', 4),
   message('stopped', 'Finch', 'agent', 5),
   message('over', 'Flint', 'agent', 6),
@@ -65,9 +65,11 @@ const { messages, members, spaces } = globalThis.__senders;
 // The list of names keeps what it loads only for the same signed-in session.
 const token = 'h.' + btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 'test' })) + '.s';
 api.getAccessToken = () => token;
+// The chat listens for live messages only with a session.
+localStorage.setItem('deft-access-token', token);
 const presence = new Map(messages.map((m) => [m.user_id, 'online']));
 const context = { spaces: [{ id: 's1', name: 'launch', type: 'public', description: null, topic: null, is_default: false }], activeSpaceId: 's1',
-  setActiveSpaceId() {}, syncActiveSpaceIdFromUrl() {}, presence, threadMessage: null, setThreadMessage() {}, unreadCounts: new Map(),
+  setActiveSpaceId() {}, syncActiveSpaceIdFromUrl() {}, presence, threadMessage: null, setThreadMessage(opened) { if (opened) globalThis.__senders.opened = opened; }, unreadCounts: new Map(),
   mentionCounts: new Map(), markSpaceRead() {}, refreshSpaces() {}, orgMembers: members, openDmWith: async () => false, huddleBusy: false,
   huddleError: null, clearHuddleError() {}, activeHuddles: new Map() };
 const surface = globalThis.__senders.surface === 'thread'
@@ -232,6 +234,21 @@ test('the profile card keeps the shape and says the state, and only a person is 
   assert.deepEqual(await facts('over', 'Flint'), { ...agent, words: ['Agent', 'Over budget'] });
   assert.deepEqual(await facts('defty', 'Defty'), { ...agent, words: ['Agent'] });
   assert.deepEqual(await facts('hook', 'Deploys'), { ...agent, square: false, message: false, words: [] });
+});
+
+test('a thread that opens by itself knows what kind of sender wrote its first message', async () => {
+  const document = await show('channel');
+  const window = document.defaultView;
+  // An agent answers in the thread of another agent's message: the thread opens for the reader.
+  window.__deftDeliver('message:new', { ...message('answer', 'Forge', 'agent', 9), space_id: 's1', parent_id: 'forge', metadata: { is_agent_reply: true } });
+  const started = Date.now();
+  while (!window.__senders.opened) {
+    assert.ok(Date.now() - started < 5_000, 'the thread opens');
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  // Nothing of it is left out: the thread shows this copy when its own read fails.
+  const { id, user_kind, metadata } = window.__senders.opened;
+  assert.deepEqual({ id, user_kind, metadata: JSON.parse(JSON.stringify(metadata)) }, { id: 'forge', user_kind: 'agent', metadata: { is_agent_reply: true, model: 'forge-1' } });
 });
 
 test('a channel read before joining shows who wrote each message, and so does its thread', async () => {

@@ -61,7 +61,7 @@ export function ProtectedImage({
     return (
       <div
         role="alert"
-        className="px-3 py-2 text-[12px] rounded-lg"
+        className="rounded-md px-3 py-2 text-[12px]"
         style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}
       >
         {file.name}: {error}
@@ -74,8 +74,7 @@ export function ProtectedImage({
       <div
         role="status"
         aria-label={`Loading ${file.name}`}
-        className="h-24 w-40 animate-pulse rounded-lg"
-        style={{ background: 'var(--surface-container)' }}
+        className="skeleton h-24 w-40 rounded-md"
       />
     );
   }
@@ -149,7 +148,7 @@ export function ProtectedDownload({
         {children}
         {loading && <span className="sr-only">Downloading</span>}
         {error && (
-          <span role="alert" className="ml-2 text-[11px]" style={{ color: 'var(--error)' }}>
+          <span role="alert" className="ml-2 text-[12px]" style={{ color: 'var(--error)' }}>
             {error}
           </span>
         )}

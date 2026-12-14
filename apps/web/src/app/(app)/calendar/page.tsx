@@ -18,8 +18,13 @@ import { DayDetailPanel } from '@/components/calendar/day-detail-panel';
 import { CreateEventModal } from '@/components/calendar/create-event-modal';
 import { EventDetailModal } from '@/components/calendar/event-detail-modal';
 import { Loader2 } from 'lucide-react';
+import { BottomNotice } from '@/components/bottom-notices';
+import { Callout } from '@/components/controls/callout';
+import { segmentedTabId } from '@/components/segmented-tabs';
 
 const VALID_VIEWS: CalendarView[] = ['month', 'week', 'day'];
+/** The element that holds the open view, for the view tabs. */
+const VIEW_PANEL = 'calendar-view';
 
 function anchorFromParams(viewParam: CalendarView, dateParam: Date | null): Date {
   const base = dateParam ?? new Date();
@@ -161,6 +166,11 @@ export default function CalendarPage() {
     }
   }, [toast]);
 
+  const retry = useCallback(() => {
+    setLoading(true);
+    void refetchCalData().finally(() => setLoading(false));
+  }, [refetchCalData]);
+
   // ── Computed ──
 
   const buckets = calData ? bucketByDay(calData, getDateRangeForView(view, anchor)) : new Map<string, DayBucket>();
@@ -251,13 +261,20 @@ export default function CalendarPage() {
   const handleTaskReschedule = useCallback(async (taskId: string, newDateKey: string) => {
     // A due date is a calendar date (lib/due-date.ts). Local midnight as an
     // instant is the day before in UTC anywhere east of it.
-    const res = await api.patch(`/api/tasks/${taskId}`, { due_date: newDateKey });
-    if (res.ok) {
+    let res: Response | null = null;
+    try {
+      res = await api.patch(`/api/tasks/${taskId}`, { due_date: newDateKey });
+    } catch {
+      // No connection: the same words as a refusal.
+    }
+    if (res?.ok) {
       setCalData((prev) => {
         if (!prev) return prev;
         return { ...prev, tasks: prev.tasks.map((t) => t.id === taskId ? { ...t, due_date: newDateKey } : t) };
       });
       setToast('Task rescheduled');
+    } else {
+      setToast('Couldn\'t reschedule the task');
     }
   }, []);
 
@@ -284,7 +301,7 @@ export default function CalendarPage() {
   return (
     <div className="flex flex-1 h-full min-h-0 overflow-hidden">
       {/* Main calendar area */}
-      <div className="flex flex-col flex-1 min-w-0 p-4">
+      <div className="flex flex-col flex-1 min-w-0">
         <CalendarHeader
           view={view}
           anchor={anchor}
@@ -293,57 +310,65 @@ export default function CalendarPage() {
           onToday={goToday}
           onViewChange={handleViewChange}
           onNewEvent={handleNewEvent}
+          panelId={VIEW_PANEL}
         />
 
         {loadFailed && !loading && (
-          <div role="alert" className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-[13px]"
-            style={{ background: 'var(--danger-subtle, var(--surface-container-low))', color: 'var(--danger, var(--text-primary))' }}>
-            <span>Couldn't load the calendar. What you see may be out of date.</span>
-            <button type="button" className="underline underline-offset-2" onClick={() => { setLoading(true); void refetchCalData().finally(() => setLoading(false)); }}>
-              Try again
-            </button>
+          <div className="mx-4 mb-3">
+            <Callout tone="error" urgent action={
+              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm flex-shrink-0" onClick={retry}>
+                Try again
+              </button>
+            }>
+              Couldn't load the calendar. What you see may be out of date.
+            </Callout>
           </div>
         )}
 
-        {loading ? (
-          <div className="flex items-center justify-center flex-1">
-            <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
-          </div>
-        ) : (
-          <>
-            {view === 'month' && (
-              <MonthView
-                anchor={anchor}
-                buckets={buckets}
-                selectedDay={selectedDay}
-                onSelectDay={handleSelectDay}
-                onDrillDown={handleDrillDown}
-                briefs={briefs}
-                onTaskReschedule={handleTaskReschedule}
-                onEventClick={handleEventClick}
-              />
-            )}
-            {view === 'week' && (
-              <WeekView
-                anchor={anchor}
-                buckets={buckets}
-                selectedDay={selectedDay}
-                onSelectDay={handleSelectDay}
-                onSlotClick={handleSlotClick}
-                onEventClick={handleEventClick}
-              />
-            )}
-            {view === 'day' && (
-              <DayView
-                anchor={anchor}
-                bucket={buckets.get(toDateKey(anchor))}
-                onSlotClick={handleSlotClick}
-                onEventClick={handleEventClick}
-                onShowDayList={setSelectedDay}
-              />
-            )}
-          </>
-        )}
+        {/* The open view, on one floating card. */}
+        <div id={VIEW_PANEL} role="tabpanel" aria-labelledby={segmentedTabId(VIEW_PANEL, view)} data-testid="calendar-card"
+          className="deft-soft-card mx-4 mb-4 flex flex-col flex-1 min-h-0 overflow-hidden">
+          {loading ? (
+            <div role="status" aria-label="Loading calendar" className="flex items-center justify-center flex-1">
+              <Loader2 size={20} aria-hidden="true" className="animate-spin" style={{ color: 'var(--outline)' }} />
+            </div>
+          ) : (
+            <>
+              {view === 'month' && (
+                <MonthView
+                  anchor={anchor}
+                  buckets={buckets}
+                  selectedDay={selectedDay}
+                  onSelectDay={handleSelectDay}
+                  onDrillDown={handleDrillDown}
+                  briefs={briefs}
+                  onTaskReschedule={handleTaskReschedule}
+                  onEventClick={handleEventClick}
+                />
+              )}
+              {view === 'week' && (
+                <WeekView
+                  anchor={anchor}
+                  buckets={buckets}
+                  selectedDay={selectedDay}
+                  onSelectDay={handleSelectDay}
+                  onSlotClick={handleSlotClick}
+                  onEventClick={handleEventClick}
+                  onShowDayList={setSelectedDay}
+                />
+              )}
+              {view === 'day' && (
+                <DayView
+                  anchor={anchor}
+                  bucket={buckets.get(toDateKey(anchor))}
+                  onSlotClick={handleSlotClick}
+                  onEventClick={handleEventClick}
+                  onShowDayList={setSelectedDay}
+                />
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       {/* Detail panel */}
@@ -354,6 +379,8 @@ export default function CalendarPage() {
           onClose={() => setSelectedDay(null)}
           briefs={briefs}
           onEventClick={handleEventClick}
+          failed={loadFailed}
+          onRetry={retry}
         />
       )}
 
@@ -382,10 +409,12 @@ export default function CalendarPage() {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[12px] font-medium"
-          style={{ background: 'var(--foreground)', color: 'var(--background)' }}>
-          {toast}
-        </div>
+        <BottomNotice>
+          <div role="status" className="rounded-[var(--radius-md)] border px-4 py-2.5 text-[13px] font-medium"
+            style={{ background: 'var(--surface-container)', borderColor: 'var(--ghost-border)', color: 'var(--on-surface)', boxShadow: 'var(--shadow-pop)' }}>
+            {toast}
+          </div>
+        </BottomNotice>
       )}
     </div>
   );

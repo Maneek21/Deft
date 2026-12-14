@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { useOwnStatus } from '@/hooks/use-own-status';
 
 import { NotificationLevels } from '@/lib/notification-levels';
 import { ChatContext } from '@/lib/chat-context';
@@ -54,6 +55,7 @@ import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
 import { BottomNotices } from '@/components/bottom-notices';
 import { NotificationToasts } from '@/components/notification-toasts';
+import { Toasts, useToast } from '@/components/toast';
 import {
   addNotificationToast,
   dismissNotificationToast,
@@ -83,6 +85,7 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const { confirmStatus } = useOwnStatus();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
@@ -151,13 +154,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED, user?.id ?? null);
-  // Why a keyboard shortcut (`g n`, a new document) did nothing; clears itself.
-  const [shortcutError, setShortcutError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!shortcutError) return;
-    const timer = setTimeout(() => setShortcutError(null), 5000);
-    return () => clearTimeout(timer);
-  }, [shortcutError]);
+  const showToast = useToast();
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
@@ -387,7 +384,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     // Update org members when someone changes their status
     socket.on('user:status_changed', (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
       // Do Not Disturb set in another tab, or with /dnd, holds pop-ups here at once.
-      if (data.user_id === user?.id) doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
+      // The side menu and the phone's bar follow too.
+      if (data.user_id === user?.id) {
+        doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
+        confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text });
+      }
       setOrgMembers(prev => prev.map(m =>
         m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
       ));
@@ -425,7 +426,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, pathname]);
+  }, [user?.id, pathname, confirmStatus]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone
@@ -640,7 +641,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               case 'a': router.push('/inbox?tab=approvals'); break;
               case 's': router.push('/settings'); break;
               case 'n':
-                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) setShortcutError(outcome.message); });
+                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) showToast({ message: outcome.message, tone: 'error' }); });
                 break;
               case 'l': router.push('/calendar'); break;
               case 'k': router.push('/knowledge'); break;
@@ -659,7 +660,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [router, activeSpaceId, pathname, spaces, markSpaceRead]);
+  }, [router, activeSpaceId, pathname, spaces, markSpaceRead, showToast]);
 
   // Tracks the space id we just clicked. The URL update from router.replace
   // commits one render after our setState, so during that gap chat/page's
@@ -776,7 +777,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     >
       <AppHeaderProvider>
         <ExperienceNavigationProvider>
-        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
+        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--surface-lowest)' }}>
           <div data-print-hide="" className="flex shrink-0 print:hidden">
             <Sidebar
               spaces={spaces}
@@ -787,7 +788,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               setMobileOpen={setMobileMenuOpen}
             />
           </div>
-          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
+          {/* The page's panel: inset on the ground from 1024 px, the whole screen below. */}
+          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col lg:my-2.5 lg:mr-2.5 deft-page-panel lg:shadow-[0_0_0_1px_var(--ghost-border),var(--shadow-card)]" style={{ background: 'var(--background)' }}>
             <div data-print-hide="" className="print:hidden">
               <PausedBannerHost />
               <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
@@ -816,28 +818,22 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               onToggleCamera={() => { void huddleState.toggleCamera(); }}
             />
           )}
-          {HUDDLES_ENABLED && huddleState.pendingRings.length > 0 && (
-            <HuddleRingToast
-              rings={huddleState.pendingRings}
-              busy={huddleState.busy}
-              onJoin={huddleState.joinHuddleBySpace}
-              onDismiss={huddleState.dismissRing}
-            />
-          )}
-          {HUDDLES_ENABLED && huddleState.error && (
-            <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
-          )}
-          {shortcutError && (
-            <div
-              role="alert"
-              className="fixed bottom-4 left-4 right-4 z-[72] rounded-xl p-3 text-[12px] sm:left-auto sm:w-[360px]"
-              style={{ background: 'var(--surface-container-highest, #1e1e2e)', border: '1px solid var(--status-red, #ef4444)', color: 'var(--text-primary)' }}
-            >
-              {shortcutError}
-            </div>
-          )}
           <BottomNotices>
+            {/* From the bottom up: what stays longest is lowest, so what comes and goes moves nothing below it. */}
             <IosInstallHint />
+            {HUDDLES_ENABLED && huddleState.pendingRings.length > 0 && (
+              <HuddleRingToast
+                rings={huddleState.pendingRings}
+                spaces={spaces}
+                busy={huddleState.busy}
+                onJoin={huddleState.joinHuddleBySpace}
+                onDismiss={huddleState.dismissRing}
+              />
+            )}
+            {HUDDLES_ENABLED && huddleState.error && (
+              <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
+            )}
+            <Toasts key={user.id} />
             <NotificationToasts
               stack={notificationToasts}
               onOpen={openNotificationToast}

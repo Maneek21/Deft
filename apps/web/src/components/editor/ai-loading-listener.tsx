@@ -34,13 +34,9 @@ export function AILoadingListener() {
       {message && <AILoadingOverlay message={message} />}
       {toast && (
         <div
-          className="fixed bottom-6 right-6 z-[200] px-4 py-3 rounded-lg text-[13px]"
-          style={{
-            background: toast.kind === 'error' ? 'var(--error-container, #5a2a2a)' : 'var(--surface-container-low)',
-            color: toast.kind === 'error' ? 'var(--on-error-container, #fff)' : 'var(--on-surface)',
-            border: '1px solid var(--outline-variant)',
-            boxShadow: '0 8px 24px rgba(0,0,0,0.15)',
-          }}
+          role={toast.kind === 'error' ? 'alert' : 'status'}
+          className="deft-menu-surface fixed bottom-6 right-6 z-[200] max-w-[calc(100vw-3rem)] px-4 py-3 text-[13px]"
+          style={{ color: toast.kind === 'error' ? 'var(--error)' : 'var(--on-surface)' }}
         >
           {toast.message}
         </div>

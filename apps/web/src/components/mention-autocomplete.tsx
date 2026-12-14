@@ -94,6 +94,10 @@ function normalizeMembers(list: ApiMember[]): Member[] {
   }));
 }
 
+/** One name in the list. The one the arrow keys or the pointer are on is the chosen row of every floating list. */
+const optionClass = (current: boolean) =>
+  `deft-menu-item flex w-full items-center gap-2.5 px-2 py-1 text-left text-[13px] !text-[var(--on-surface)]${current ? ' deft-option-chosen' : ''}`;
+
 export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange, peopleOnly = false, noBroadcast = false, placement = 'above' }: Props) {
   const deftyUserId = useDeftyUserId();
   const [members, setMembers] = useState<Member[]>([]);
@@ -253,32 +257,26 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
     <div
       ref={ref}
       data-placement={side}
-      className={`absolute ${side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 w-[260px] max-w-full max-h-[240px] overflow-y-auto rounded-xl py-1 z-30`}
+      data-dock-popup=""
+      className={`absolute ${side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 w-[260px] max-w-full max-h-[240px] overflow-y-auto deft-menu-surface p-1 z-30`}
       style={{
         ...(maxHeight !== undefined ? { maxHeight } : {}),
-        background: 'var(--card-bg)',
-        border: '1px solid var(--border)',
-        boxShadow: 'var(--shadow-md)',
       }}
     >
       {humans.map((member, i) => (
         <button
           key={member.id}
           onClick={() => select({ type: 'person', id: member.id, name: member.name })}
-          className="w-full text-left px-3 py-2 flex items-center gap-2.5 text-[13px]"
-          style={{
-            background: selectedIndex === i ? 'var(--hover-tint)' : 'transparent',
-            color: 'var(--foreground)',
-            fontFamily: 'var(--font-body)',
-          }}
+          type="button"
+          className={optionClass(selectedIndex === i)}
           onMouseEnter={() => setSelectedIndex(i)}
         >
           <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} size={24} fontSize={10} />
-          <span>{member.name}</span>
+          <span className="min-w-0 truncate">{member.name}</span>
         </button>
       ))}
       {agents.length > 0 && humans.length > 0 && (
-        <div className="mx-3 my-1 h-px" style={{ background: 'var(--border)' }} />
+        <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />
       )}
       {agents.map((agent, i) => {
         const idx = humans.length + i;
@@ -286,16 +284,12 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
           <button
             key={agent.id}
             onClick={() => select({ type: 'person', id: agent.id, name: agent.name })}
-            className="w-full text-left px-3 py-2 flex items-center gap-2.5 text-[13px]"
-            style={{
-              background: selectedIndex === idx ? 'var(--hover-tint)' : 'transparent',
-              color: 'var(--foreground)',
-              fontFamily: 'var(--font-body)',
-            }}
+            type="button"
+            className={optionClass(selectedIndex === idx)}
             onMouseEnter={() => setSelectedIndex(idx)}
           >
             <PersonAvatar name={agent.name} avatarUrl={agent.avatar_url} kind={agent.kind} isDefty={agent.id === deftyUserId} size={24} fontSize={10} />
-            <span>{agent.name}</span>
+            <span className="min-w-0 truncate">{agent.name}</span>
             <AIBadge className="ml-auto" />
           </button>
         );
@@ -304,17 +298,17 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
         const idx = humans.length + agents.length + i;
         return (
           <button key={`group:${group.id}`} onClick={() => select({ ...group, type: 'group' })}
-            className="w-full text-left px-3 py-2 flex items-center gap-2.5 text-[13px]"
-            style={{ background: selectedIndex === idx ? 'var(--hover-tint)' : 'transparent', color: 'var(--foreground)' }}
+            type="button"
+            className={optionClass(selectedIndex === idx)}
             onMouseEnter={() => setSelectedIndex(idx)}>
-            <Users size={18} />
-            <span><span className="block">@{group.handle}</span><span className="text-[11px]" style={{ color: 'var(--muted)' }}>{group.name}</span></span>
-            <span className="text-[11px] ml-auto" style={{ color: 'var(--muted)' }}>{group.member_count ?? 0} members</span>
+            <Users size={16} strokeWidth={1.5} className="mx-1 flex-shrink-0" aria-hidden="true" />
+            <span className="min-w-0"><span className="block truncate">@{group.handle}</span><span className="block truncate text-[12px] font-normal leading-4" style={{ color: 'var(--outline)' }}>{group.name}</span></span>
+            <span className="ml-auto flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{group.member_count ?? 0} members</span>
           </button>
         );
       })}
       {specialOptions.length > 0 && (humans.length > 0 || agents.length > 0 || matchingGroups.length > 0) && (
-        <div className="mx-3 my-1 h-px" style={{ background: 'var(--border)' }} />
+        <div className="mx-2 my-1 h-px" style={{ background: 'var(--ghost-border)' }} />
       )}
       {specialOptions.map((opt, i) => {
         const idx = humans.length + agents.length + matchingGroups.length + i;
@@ -322,17 +316,13 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
           <button
             key={opt.id}
             onClick={() => select({ type: 'person', id: opt.id, name: opt.name })}
-            className="w-full text-left px-3 py-2 flex items-center gap-2.5 text-[13px]"
-            style={{
-              background: selectedIndex === idx ? 'var(--hover-tint)' : 'transparent',
-              color: 'var(--foreground)',
-              fontFamily: 'var(--font-body)',
-            }}
+            type="button"
+            className={optionClass(selectedIndex === idx)}
             onMouseEnter={() => setSelectedIndex(idx)}
           >
             <div
-              className="w-6 h-6 rounded-full flex items-center justify-center"
-              style={{ background: 'var(--surface)', color: 'var(--muted)' }}
+              className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full"
+              style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
             >
               {opt.id === 'here' ? (
                 <AtSign size={12} strokeWidth={1.5} />
@@ -341,7 +331,7 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
               )}
             </div>
             <span>@{opt.name}</span>
-            <span className="text-[11px] ml-auto" style={{ color: 'var(--muted)' }}>
+            <span className="ml-auto flex-shrink-0 text-[12px] font-normal" style={{ color: 'var(--outline)' }}>
               {opt.id === 'here' ? 'Notify online' : 'Notify everyone'}
             </span>
           </button>

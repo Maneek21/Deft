@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useId, useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
 import { X, Hash, Lock } from 'lucide-react';
 import { useChatContext } from '@/lib/chat-context';
 import { useAuth } from '@/lib/auth-context';
+import { AppDialog } from './overlay-primitives';
 
 type Props = {
   onClose: () => void;
@@ -21,6 +22,7 @@ export function CreateSpaceModal({ onClose, onCreated }: Props) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const formId = useId();
   const { refreshSpaces, setActiveSpaceId } = useChatContext();
 
   useEffect(() => {
@@ -30,18 +32,6 @@ export function CreateSpaceModal({ onClose, onCreated }: Props) {
       setType('public');
     }
   }, [canCreatePublic]);
-
-  useEffect(() => {
-    nameRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    function handleEscape(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
-    }
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [onClose]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,154 +65,79 @@ export function CreateSpaceModal({ onClose, onCreated }: Props) {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[80] flex items-center justify-center"
-      style={{ background: 'rgba(0, 0, 0, 0.5)' }}
-      onClick={onClose}
-    >
-      <div
-        className="w-[calc(100vw-2rem)] max-w-[420px] max-h-[90vh] overflow-y-auto rounded-2xl"
-        style={{
-          background: 'var(--card-bg)',
-          border: '1px solid var(--border)',
-          boxShadow: 'var(--shadow-lg)',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div
-          className="px-5 py-4 flex items-center justify-between"
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
-          <h2
-            className="text-[15px] font-semibold"
-            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-          >
-            Create a space
-          </h2>
-          <button
-            onClick={onClose}
-            className="p-1 rounded-md"
-            style={{ color: 'var(--muted)' }}
-          >
-            <X size={16} strokeWidth={1.5} />
+    <AppDialog
+      onClose={onClose}
+      title="Create a space"
+      initialFocusRef={nameRef}
+      headerActions={(
+        <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button">
+          <X size={16} strokeWidth={1.5} />
+        </button>
+      )}
+      footer={(
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary">Cancel</button>
+          <button type="submit" form={formId} disabled={!name.trim() || submitting} aria-busy={submitting} className="deft-btn deft-btn-primary">
+            {submitting ? 'Creating…' : 'Create space'}
           </button>
         </div>
-
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="p-5">
-          {/* Type toggle */}
-          <div className="flex gap-2 mb-4">
+      )}
+    >
+      <form id={formId} onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <div role="group" aria-label="Who can join" className="mb-2 flex flex-wrap gap-2">
             {(canCreatePublic ? (['public', 'private'] as const) : (['private'] as const)).map((t) => (
               <button
                 key={t}
                 type="button"
+                aria-pressed={type === t}
+                data-active={type === t}
                 onClick={() => {
                   userPickedTypeRef.current = true;
                   setType(t);
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium transition-colors"
-                style={{
-                  background: type === t ? 'var(--accent-fill)' : 'var(--surface)',
-                  color: type === t ? 'white' : 'var(--foreground-secondary)',
-                  fontFamily: 'var(--font-body)',
-                }}
+                className="deft-pill"
               >
-                {t === 'public' ? <Hash size={13} strokeWidth={1.5} /> : <Lock size={13} strokeWidth={1.5} />}
+                {t === 'public' ? <Hash size={14} strokeWidth={1.5} /> : <Lock size={14} strokeWidth={1.5} />}
                 {t.charAt(0).toUpperCase() + t.slice(1)}
               </button>
             ))}
           </div>
-          <ul className="-mt-2 mb-4 text-[12px] space-y-0.5" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
+          <ul className="space-y-0.5 text-[12px] leading-[16px]" style={{ color: 'var(--outline)' }}>
             {canCreatePublic && <li>Public: any member of the workspace can find and join it.</li>}
             <li>Private: only people who are added.</li>
           </ul>
+        </div>
 
-          {/* Name */}
-          <div className="mb-3">
-            <label
-              className="text-[12px] font-medium mb-1 block"
-              style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-            >
-              Name
-            </label>
-            <input
-              ref={nameRef}
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. engineering"
-              className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-              style={{
-                background: 'var(--input-bg)',
-                border: '1px solid var(--input-border)',
-                color: 'var(--foreground)',
-                fontFamily: 'var(--font-body)',
-              }}
-              onFocus={(e) => {
-                (e.target as HTMLElement).style.borderColor = 'var(--accent)';
-                (e.target as HTMLElement).style.boxShadow = '0 0 0 3px var(--input-focus)';
-              }}
-              onBlur={(e) => {
-                (e.target as HTMLElement).style.borderColor = 'var(--input-border)';
-                (e.target as HTMLElement).style.boxShadow = 'none';
-              }}
-            />
-          </div>
+        <div>
+          <label htmlFor={`${formId}-name`} className="mb-1 block text-[12px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>Name</label>
+          <input
+            id={`${formId}-name`}
+            ref={nameRef}
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. engineering"
+            className="deft-input"
+          />
+        </div>
 
-          {/* Description */}
-          <div className="mb-4">
-            <label
-              className="text-[12px] font-medium mb-1 block"
-              style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-            >
-              Description <span style={{ color: 'var(--muted)' }}>(optional)</span>
-            </label>
-            <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="What's this space about?"
-              className="w-full px-3 py-2 rounded-lg text-[13px] outline-none resize-none"
-              rows={2}
-              style={{
-                background: 'var(--input-bg)',
-                border: '1px solid var(--input-border)',
-                color: 'var(--foreground)',
-                fontFamily: 'var(--font-body)',
-              }}
-              onFocus={(e) => {
-                (e.target as HTMLElement).style.borderColor = 'var(--accent)';
-                (e.target as HTMLElement).style.boxShadow = '0 0 0 3px var(--input-focus)';
-              }}
-              onBlur={(e) => {
-                (e.target as HTMLElement).style.borderColor = 'var(--input-border)';
-                (e.target as HTMLElement).style.boxShadow = 'none';
-              }}
-            />
-          </div>
+        <div>
+          <label htmlFor={`${formId}-description`} className="mb-1 block text-[12px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
+            Description <span style={{ color: 'var(--outline)' }}>(optional)</span>
+          </label>
+          <textarea
+            id={`${formId}-description`}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="What's this space about?"
+            className="deft-input resize-none py-2"
+            rows={2}
+          />
+        </div>
 
-          {/* Error */}
-          {error && (
-            <p className="text-[12px] mb-3" style={{ color: 'var(--danger)' }}>
-              {error}
-            </p>
-          )}
-
-          {/* Submit */}
-          <button
-            type="submit"
-            disabled={!name.trim() || submitting}
-            className="w-full py-2 rounded-lg text-[13px] font-medium text-white transition-opacity"
-            style={{
-              background: 'var(--accent-fill)',
-              opacity: !name.trim() || submitting ? 0.5 : 1,
-              fontFamily: 'var(--font-heading)',
-            }}
-          >
-            {submitting ? 'Creating...' : 'Create Space'}
-          </button>
-        </form>
-      </div>
-    </div>
+        {error && <p role="alert" className="text-[13px]" style={{ color: 'var(--danger)' }}>{error}</p>}
+      </form>
+    </AppDialog>
   );
 }
