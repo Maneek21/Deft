@@ -409,8 +409,6 @@ export default function AgentEmployeesPage() {
                 {/* Toggle switch */}
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={emp.is_active}
                   onClick={(e) => { e.stopPropagation(); handleToggleActive(emp); }}
                   disabled={togglingId === emp.id}
                   className="deft-control deft-control-sm flex shrink-0 items-center justify-center"
