@@ -1,18 +1,13 @@
 {
-  "asked_at": "2026-12-14T20:35:53.552Z",
+  "asked_at": "2026-12-14T20:53:25.513Z",
   "jobs": [
     {
-      "name": "t3-files",
+      "name": "t4-files",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "8053fa87923890f5411f5ec15bfc8833296b34cd",
+      "after": "852d909f1ed65b70117ea7fca84c9bd87f1a1bdd",
       "pages": [
         "all-drive",
-        "all-docs",
-        "all-knowledge",
-        "all-sign-in",
-        "apps-installed",
-        "apps",
-        "app-detail"
+        "all-docs"
       ],
       "modes": [
         "light",
