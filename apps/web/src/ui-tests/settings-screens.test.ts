@@ -1,0 +1,303 @@
+/**
+ * Settings and agents (170). Two kinds of check:
+ *
+ * - source rules for the look: page titles, no text under 11px, no forced capitals, no colour of a page's own, no
+ *   browser confirm boxes;
+ * - the real pages, with only the network, session and address replaced, drawn in an in-memory page: the confirm
+ *   boxes name the thing, placeholders are not buttons, counts read "1 space", a provider is called by its name, and
+ *   an agent looks and reads like an agent.
+ */
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { build } = require('esbuild');
+const { Window } = createRequire(path.join(web, '../../packages/doc-schema/package.json'))('happy-dom');
+const src = (relative: string) => path.join(web, 'src', relative);
+
+// ── Source rules ────────────────────────────────────────────────
+
+/** Every Settings page and every component only Settings shows. Appearance, and the two-step pieces, are built elsewhere. */
+const SETTINGS_FILES = [
+  ...(readdirSync(src('app/(app)/settings'), { recursive: true }) as string[])
+    .map((file) => file.replaceAll('\\', '/'))
+    .filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx') && !file.startsWith('appearance/'))
+    .map((file) => `app/(app)/settings/${file}`),
+  ...['agent-employee-access-form', 'browser-notification-settings', 'bulk-invite-panel', 'mcp-connection-form',
+    'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control'].map((name) => `components/${name}.tsx`),
+];
+const sources = SETTINGS_FILES.map((file) => ({ file, text: readFileSync(src(file), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '') }));
+
+/** Lines of the settings files that match, as `file:line  text`. */
+function hits(pattern: RegExp, skip: (file: string, line: string) => boolean = () => false): string[] {
+  return sources.flatMap(({ file, text }) => text.split('\n').flatMap((line, index) =>
+    pattern.test(line) && !skip(file, line) ? [`${file}:${index + 1}  ${line.trim().slice(0, 120)}`] : []));
+}
+
+test('every page title uses the one title style', () => {
+  const titles = sources.flatMap(({ file, text }) => [...text.matchAll(/<h1\b[^>]*>/g)].map((match) => ({ file, tag: match[0] })));
+  assert.ok(titles.length >= 15, `found ${titles.length} titles`);
+  assert.deepEqual(titles.filter(({ tag }) => !/deft-page-title/.test(tag)).map(({ file }) => file), []);
+});
+
+test('no browser confirm, prompt or alert', () => {
+  assert.deepEqual(hits(/(?:\bwindow\.(?:confirm|prompt|alert)\b|(?<![.\w])(?:confirm|alert|prompt)\(\s*['"`])/), []);
+});
+
+test('no text below 11px', () => {
+  assert.deepEqual(hits(/text-\[(?:[0-9](?:\.\d+)?|10(?:\.\d+)?)px\]|text-\[0\.(?:[0-5]\d*|6[0-7]\d*)rem\]|fontSize:\s*['"]?(?:[0-9]|10)(?:\.\d+)?(?:px)?['"]?\s*[,}]/), []);
+});
+
+test('labels are in sentence case: nothing forces capitals', () => {
+  assert.deepEqual(hits(/\buppercase\b|textTransform:\s*['"]uppercase/), []);
+});
+
+test('no colour of a page’s own: hex, rgb or a Tailwind palette', () => {
+  // Colours a person picks for a tag or an agent are data, not interface.
+  const picked = (file: string, line: string) => /(?:tags|agent-employees\/create)\/page\.tsx$/.test(file) && /'#[0-9A-Fa-f]{6}'/.test(line);
+  assert.deepEqual(hits(/(?<![&\w])#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b|\brgba?\(|\b(?:text|bg|border)-(?:red|amber|green|emerald|blue|violet|purple|gray|zinc|slate|yellow|orange|indigo)-\d{2,3}/, picked), []);
+});
+
+test('no class that names a colour the app does not define', () => {
+  assert.deepEqual(hits(/\b(?:text|bg|border)-(?:muted-foreground|card|primary-foreground|border|background|accent|destructive|primary)\b(?![-(])/), []);
+});
+
+test('a red button is filled with the delete colour, never the error text colour', () => {
+  assert.deepEqual(hits(/background:\s*[^,}]*var\(--(?:error|danger)\b[^)]*\)[^}]*color:\s*['"]white|bg-\[var\(--(?:error|danger)\)\]/), []);
+});
+
+test('a task priority in Teams takes the priority colours', () => {
+  const teams = sources.find(({ file }) => file.endsWith('settings/teams/page.tsx'))!.text;
+  assert.match(teams, /priorityVisual\(task\.priority\)/);
+  assert.doesNotMatch(teams, /task\.priority === 'p0' \|\| task\.priority === 'p1'/);
+});
+
+// ── The real pages ──────────────────────────────────────────────
+
+type Reply = { status?: number; body: unknown };
+type Call = { method: string; path: string; body?: unknown };
+
+const bundles = new Map<string, Promise<string>>();
+function bundle(page: string, named = 'default'): Promise<string> {
+  const key = `${page}#${named}`;
+  if (!bundles.has(key)) bundles.set(key, build({
+    stdin: {
+      contents: `
+        import { createElement } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { ${named} as Page } from ${JSON.stringify(src(page))};
+        window.__root = createRoot(document.getElementById('root'));
+        window.__root.render(createElement(Page));`,
+      resolveDir: web, loader: 'tsx',
+    },
+    bundle: true, write: false, outdir: 'out', platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"test"' },
+    banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
+    alias: { 'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'), '@': path.join(web, 'src') },
+    plugins: [{
+      name: 'boundaries',
+      setup(b: any) {
+        b.onResolve({ filter: /^@\/lib\/auth-context$/ }, () => ({ path: 'session', namespace: 'session' }));
+        b.onLoad({ filter: /.*/, namespace: 'session' }, () => ({ loader: 'js', contents: `
+          export function useAuth() {
+            return { user: window.__user, org: { id: 'o1', name: 'Northwind', slug: 'northwind', defty_user_id: 'u-defty' },
+              paused: null, loading: false, sessionCacheScope: 'settings-test', replaceUser() {}, refreshUser: async () => {},
+              logout: async () => {}, sessionTicket: () => ({ generation: 0, identity: null }), adoptSession: () => true };
+          }` }));
+        b.onResolve({ filter: /^@\/lib\/api$/ }, () => ({ path: 'api', namespace: 'api' }));
+        b.onLoad({ filter: /.*/, namespace: 'api' }, () => ({ loader: 'js', resolveDir: web, contents: `
+          export * from ${JSON.stringify(src('lib/api.ts'))};
+          const send = async (method, path, body) => {
+            const reply = window.__api(method, path, body);
+            const status = reply.status ?? 200;
+            return { ok: status < 300, status, json: async () => reply.body, text: async () => JSON.stringify(reply.body) };
+          };
+          export const api = {
+            get: (path) => send('GET', path), post: (path, body) => send('POST', path, body),
+            patch: (path, body) => send('PATCH', path, body), put: (path, body) => send('PUT', path, body),
+            delete: (path, body) => send('DELETE', path, body), fetch: (path, init) => send(init?.method ?? 'GET', path),
+            getAccessToken: () => null,
+          };` }));
+      },
+    }],
+  }).then((result: any) => result.outputFiles.find((output: { path: string }) => !output.path.endsWith('.css')).text));
+  return bundles.get(key)!;
+}
+
+const open: Array<() => Promise<void>> = [];
+after(async () => { for (const close of open) await close(); });
+
+async function show(page: string, options: {
+  api: (method: string, path: string) => Reply | undefined;
+  role?: 'owner' | 'admin' | 'member';
+  address?: string;
+  params?: Record<string, string>;
+  named?: string;
+}) {
+  const code = await bundle(page, options.named);
+  const window = new Window({ url: `http://127.0.0.1${options.address ?? '/settings'}`, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
+  window.document.body.innerHTML = '<div id="root"></div>';
+  const calls: Call[] = [];
+  window.__user = { id: 'u-me', name: 'Ines Okafor', email: 'ines@example.test', role: options.role ?? 'owner', avatar_url: null, timezone: 'UTC' };
+  window.__deftTestParams = options.params ?? {};
+  window.__api = (method: string, full: string, body?: unknown) => {
+    const bare = full.split('?')[0]!;
+    calls.push({ method, path: bare, body });
+    return options.api(method, bare) ?? { body: [] };
+  };
+  const problems: string[] = [];
+  window.console.error = (...args: unknown[]) => { problems.push(args.map(String).join(' ').slice(0, 400)); };
+  window.console.timeStamp = () => {};
+  window.confirm = () => { problems.push('window.confirm was called'); return false; };
+  window.addEventListener('error', (event: any) => problems.push(String(event.error?.stack ?? event.message).slice(0, 400)));
+  window.eval(code);
+  open.push(async () => { window.__root?.unmount(); await window.happyDOM.close(); });
+  const { document } = window;
+
+  const until = async <T>(what: string, look: () => T | null | undefined | false): Promise<T> => {
+    const started = Date.now();
+    for (;;) {
+      const found = look();
+      if (found) return found;
+      assert.ok(Date.now() - started < 10_000, `${what}\n${document.body.textContent.slice(0, 600)}\n${problems.join('\n')}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  const all = (selector: string): any[] => [...document.querySelectorAll(selector)];
+  const nameOf = (element: any) => (element.getAttribute('aria-label') ?? element.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const button = (name: string | RegExp, within: any = document) => [...within.querySelectorAll('button')]
+    .find((candidate: any) => (typeof name === 'string' ? nameOf(candidate) === name : name.test(nameOf(candidate))));
+  const click = async (name: string | RegExp, within?: any) => {
+    const target: any = await until(`a button named ${name}`, () => button(name, within ?? document));
+    target.click();
+  };
+  const text = () => (document.body.textContent ?? '').replace(/\s+/g, ' ');
+  return { document, window, calls, until, all, button, click, text, nameOf };
+}
+
+const GROUP = { id: 'g1', name: 'Press crew', handle: 'press', description: null, member_count: 2 };
+
+test('deleting a mention group asks in Deft’s own box, naming it', async () => {
+  const page = await show('app/(app)/settings/groups/page.tsx', {
+    api: (method, at) => at === '/api/groups' ? { body: [GROUP] } : method === 'DELETE' ? { body: {} } : undefined,
+  });
+  const deletes = () => page.calls.filter((call) => call.method === 'DELETE').map((call) => call.path);
+  await page.click('Delete Press crew');
+  const dialog: any = await page.until('a confirm box', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  assert.match(dialog.textContent, /Press crew/);
+  assert.deepEqual(deletes(), []);
+  await page.click('Cancel', dialog);
+  await page.until('the box closes', () => !page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  assert.deepEqual(deletes(), []);
+  await page.click('Delete Press crew');
+  await page.click('Delete group', await page.until('the box again', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]')));
+  await page.until('the group is deleted', () => deletes().length === 1);
+  assert.deepEqual(deletes(), ['/api/groups/g1']);
+});
+
+test('deleting a task rule asks in Deft’s own box, naming it', async () => {
+  const rule = { id: 'r1', name: 'Ship on done', trigger_config: { to_status: 'done' }, action_type: 'notify', action_config: { kind: 'notify' }, is_active: true };
+  const page = await show('app/(app)/settings/workflows/page.tsx', {
+    api: (method, at) => at === '/api/workflows' ? { body: [rule] } : method === 'DELETE' ? { body: {} } : undefined,
+  });
+  await page.click('Delete Ship on done');
+  const dialog: any = await page.until('a confirm box', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  assert.match(dialog.textContent, /Ship on done/);
+  await page.click('Delete task rule', dialog);
+  await page.until('the rule is deleted', () => page.calls.some((call) => call.method === 'DELETE' && call.path === '/api/workflows/r1'));
+});
+
+test('revoking a webhook asks in Deft’s own box, naming it and saying what stops', async () => {
+  const hook = { id: 'h1', label: 'Stripe events', slug: 'abc', fire_count: 0, last_fired_at: null, created_at: '2026-12-01T00:00:00Z' };
+  const page = await show('app/(app)/settings/agent-employees/[id]/webhooks/page.tsx', {
+    params: { id: 'e1' },
+    api: (method, at) => method === 'DELETE' ? { body: {} }
+      : at === '/api/agent-webhooks' ? { body: { webhooks: [hook] } }
+        : at === '/api/agent-employees/e1' ? { body: { id: 'e1', name: 'Forge', management: { can_manage: true } } } : undefined,
+  });
+  await page.click('Revoke webhook Stripe events');
+  const dialog: any = await page.until('a confirm box', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  assert.match(dialog.textContent, /Stripe events/);
+  assert.match(dialog.textContent, /404/);
+  await page.click('Revoke webhook', dialog);
+  await page.until('the webhook is revoked', () => page.calls.some((call) => call.method === 'DELETE' && call.path === '/api/agent-webhooks/h1'));
+});
+
+const agent = (id: string, name: string, extra: object = {}) => ({
+  id, user_id: `u-${id}`, name, slug: id, role: 'custom', is_active: true, is_byoa: true, trust_level: 'standard', max_daily_actions: 50,
+  daily_action_count: 0, avatar_url: null, created_at: '2026-12-01T00:00:00Z', last_heartbeat_at: null, last_mcp_call_at: null,
+  last_work_outcome_at: null, byoa_model_info: null, heartbeat_enabled: false, heartbeat_interval_min: 30, runtime_kind: 'custom_mcp',
+  wake_mode: 'manual', certification_status: 'verified', unhealthy: false, unhealthy_reason: null, daily_cost_cents: 0,
+  daily_budget_cents: 10_000, management: { can_manage: true }, ...extra,
+});
+
+test('the agents page: each agent is Deft’s square with the word for its state, and one main button', async () => {
+  const page = await show('app/(app)/settings/agent-employees/page.tsx', {
+    address: '/settings/agent-employees',
+    api: (_method, at) => at === '/api/agent-employees'
+      ? { body: [agent('a', 'Forge'), agent('b', 'Fern', { is_active: false }), agent('c', 'Finch', { unhealthy: true }), agent('d', 'Flint', { daily_cost_cents: 10_000 })] }
+      : undefined,
+  });
+  await page.until('the agents', () => page.text().includes('Flint'));
+  for (const [name, word] of [['Forge', null], ['Fern', 'Paused'], ['Finch', 'Stopped'], ['Flint', 'Over budget']] as const) {
+    const square = page.document.querySelector(`[role="img"][aria-label="${name}"]`);
+    assert.ok(square, `${name} has an avatar`);
+    assert.match(square.className, /rounded-\[10px\]/, `${name} is a square`);
+    const link = square.closest('a');
+    const words = [...link.querySelectorAll('span')].map((span: any) => span.textContent.trim());
+    if (word) assert.ok(words.includes(word), `${name} says ${word}: ${words.join(' | ')}`);
+    else assert.ok(!words.some((each) => ['Paused', 'Stopped', 'Over budget'].includes(each)), words.join(' | '));
+  }
+  const main = page.all('.deft-btn-primary');
+  assert.deepEqual(main.map((element) => [element.tagName, page.nameOf(element)]), [['A', 'Create Agent']]);
+});
+
+test('a provider is called by its name, not its code', async () => {
+  const route = { provider: 'openai', model: 'gpt-test' };
+  const cfg = {
+    api_keys: { openai: { configured: true }, anthropic: { configured: false }, openrouter: { configured: false }, ollama: { configured: false } },
+    ai_models: { classify: route }, ollama_url: null, env_fallback: { anthropic: false, openai: false, openrouter: false, ollama: false },
+    has_provider: true, reason_provider: { ready: true, provider: 'openrouter', model: 'auto' },
+    embed: { provider: 'openai', model: 'text-embedding', ollama_url: null, dimensions: 1536 },
+    transcription: { provider: 'openai' },
+  };
+  const page = await show('app/(app)/settings/ai/page.tsx', { api: (_method, at) => at === '/api/org/ai-config' ? { body: cfg } : undefined });
+  await page.click('Model routing');
+  await page.until('the routes', () => page.text().includes('gpt-test'));
+  assert.match(page.text(), /OpenAI · gpt-test/);
+  assert.match(page.text(), /Default · OpenRouter · auto/);
+  assert.doesNotMatch(page.text(), /openai · |openrouter · /);
+});
+
+test('a runtime that is coming later is plain information, not a button', async () => {
+  const page = await show('app/(app)/settings/agent-employees/create/page.tsx', {
+    api: (_method, at) => at === '/api/agent-employees/templates' ? { body: [] } : undefined,
+  });
+  await page.until('the runtimes', () => page.text().includes('I want Deft to manage the runtime'));
+  assert.match(page.text(), /Coming later/);
+  assert.equal(page.button(/I want Deft to manage the runtime/), undefined);
+  assert.ok(page.button(/I have a generic MCP agent/), 'the runtimes that work are still buttons');
+});
+
+for (const [count, words] of [[0, '0 spaces'], [1, '1 space'], [2, '2 spaces']] as const) {
+  test(`People says “${words}”`, async () => {
+    const person = {
+      id: 'p1', name: 'Ari', email: 'ari@example.test', role: 'member', kind: 'human', is_active: true, lifecycle_status: 'active',
+      stats: { active_mcp_tokens: 0, active_oauth_grants: 0, assigned_tasks_open: 0, spaces: count }, expertise_tags: [],
+    };
+    const page = await show('app/(app)/settings/members/page.tsx', {
+      api: (_method, at) => at === '/api/members/directory' ? { body: { members: [person], invites: [], summary: {} } }
+        : at === '/api/members/seats' ? { body: { hosted: false } }
+          : at.startsWith('/api/members/p1') ? { body: { member: person, spaces: [], open_tasks: [], mcp_tokens: [], oauth_grants: [], pending_invites: [] } } : undefined,
+    });
+    await page.until('the row', () => page.all('button').some((element) => element.textContent.includes('Ari')));
+    const row = page.all('button').find((element) => element.textContent.includes('Ari'));
+    const pills = [...row.querySelectorAll('span')].map((span: any) => span.textContent.replace(/\s+/g, ' ').trim());
+    assert.ok(pills.includes(words), pills.join(' | '));
+  });
+}
