@@ -1,14 +1,13 @@
 {
-  "asked_at": "2026-12-14T19:10:45.199Z",
+  "asked_at": "2026-12-14T19:11:14.733Z",
   "jobs": [
     {
-      "name": "t1-work",
+      "name": "t1-files",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "0e3f71cc9d6bf078b0da311889526f30d8a39f47",
       "pages": [
-        "all-tasks",
-        "all-calendar",
-        "my-tasks"
+        "all-drive",
+        "all-docs"
       ],
       "modes": [
         "light",
