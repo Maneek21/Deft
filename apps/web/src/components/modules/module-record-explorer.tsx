@@ -1,5 +1,6 @@
 'use client';
 import { ModuleRecordNextTask, useModuleRecordNextTasks } from './module-record-next-task';
+import { SegmentedTabs } from '@/components/segmented-tabs';
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -117,10 +118,7 @@ export function ModuleRecordExplorer({
               <h2 className="sr-only" style={{ color: 'var(--on-surface)' }}>
                 {collection.name}
               </h2>
-              <span
-                className="rounded-full px-2 py-0.5 text-[0.6875rem] tabular-nums"
-                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
-              >
+              <span className="deft-chip tabular-nums">
                 {formatModuleRecordCount(records.length, Boolean(hasMore), Boolean(isQuerying))}
               </span>
             </div>
@@ -131,39 +129,21 @@ export function ModuleRecordExplorer({
             )}
           </div>
 
-          <div
-            className="flex w-full max-w-full items-center gap-1 overflow-x-auto rounded-full p-1 sm:w-fit"
-            style={{ background: 'var(--surface-container-low)' }}
-            role="tablist"
-            aria-label={`${collection.name} views`}
-          >
-            {(viewOptions.length > 0 ? viewOptions : [view]).map((candidate) => (
-              <button
-                key={candidate.key}
-                type="button"
-                role="tab"
-                aria-selected={candidate.key === selectedViewKey}
-                onClick={() => onViewChange(candidate.key)}
-                className="flex min-h-9 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full px-3 text-[0.75rem] font-medium transition-colors sm:flex-none"
-                style={{
-                  color: candidate.key === selectedViewKey ? 'var(--on-surface)' : 'var(--outline)',
-                  background: candidate.key === selectedViewKey ? 'var(--surface-container-high)' : 'transparent',
-                }}
-              >
-                <ViewIcon type={candidate.type} />
-                {candidate.name}
-              </button>
-            ))}
-          </div>
+          <SegmentedTabs
+            label={`${collection.name} views`}
+            items={(viewOptions.length > 0 ? viewOptions : [view]).map((candidate) => ({ id: candidate.key, label: candidate.name, icon: <ViewIcon type={candidate.type} /> }))}
+            value={selectedViewKey}
+            onChange={onViewChange}
+          />
         </div>
 
         <div className="flex items-center gap-2">
           <div
-            className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-full px-4 sm:max-w-md"
-            style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
+            className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 sm:max-w-md"
           >
             <Search size={15} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
             <input
+              data-boxed
               aria-label="Search records"
               value={search}
               onChange={(event) => onSearchChange(event.target.value)}
@@ -175,8 +155,7 @@ export function ModuleRecordExplorer({
               <button
                 type="button"
                 onClick={() => onSearchChange('')}
-                className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full"
-                style={{ color: 'var(--outline)' }}
+                className="deft-icon-button shrink-0"
                 aria-label="Clear search"
               >
                 <X size={14} />
@@ -187,12 +166,8 @@ export function ModuleRecordExplorer({
           <button
             type="button"
             onClick={() => setFiltersOpen((open) => !open)}
-            className="flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full px-3 text-[0.75rem] font-medium sm:hidden"
-            style={{
-              background: filtersOpen || filter?.value || sort ? 'var(--bg-active)' : 'var(--surface-container-low)',
-              color: filtersOpen || filter?.value || sort ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-              border: '1px solid var(--ghost-border)',
-            }}
+            className="deft-pill shrink-0 sm:hidden"
+            data-active={Boolean(filtersOpen || filter?.value || sort)}
             aria-expanded={filtersOpen}
           >
             <ListFilter size={14} /> Filter
@@ -202,23 +177,20 @@ export function ModuleRecordExplorer({
             <button
               type="button"
               onClick={() => setFiltersOpen((open) => !open)}
-              className="flex min-h-10 items-center justify-center gap-2 rounded-full px-3 text-[0.75rem] font-medium"
-              style={{
-                background: filtersOpen || filter?.value ? 'var(--bg-active)' : 'var(--surface-container-low)',
-                color: filtersOpen || filter?.value ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-                border: '1px solid var(--ghost-border)',
-              }}
+              className="deft-pill"
+              data-active={Boolean(filtersOpen || filter?.value)}
               aria-expanded={filtersOpen}
             >
               <ListFilter size={14} /> Filter {filter?.value ? '1' : ''}
             </button>
             <label
-              className="flex min-h-10 items-center gap-2 rounded-full px-3 text-[0.75rem]"
-              style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)', border: '1px solid var(--ghost-border)' }}
+              className="flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 text-[0.75rem]"
+              style={{ color: 'var(--on-surface-variant)' }}
             >
               <ArrowDownAZ size={14} />
               <span className="sr-only">Sort records</span>
               <select
+                data-boxed
                 value={sort ? `${sort.fieldKey}:${sort.direction}` : ''}
                 onChange={(event) => {
                   const [fieldKey, direction] = event.target.value.split(':');
@@ -272,7 +244,7 @@ export function ModuleRecordExplorer({
           </span>
           <p className="mt-3 text-[0.875rem] font-semibold" style={{ color: 'var(--on-surface)' }}>No matching records</p>
           <p className="mt-1 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>Clear a search or filter to widen this view.</p>
-          <button type="button" onClick={clearControls} className="mt-3 min-h-10 rounded-full px-4 text-[0.75rem] font-medium" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}>
+          <button type="button" onClick={clearControls} className="deft-btn deft-btn-secondary mt-3">
             Reset view
           </button>
         </div>
@@ -327,8 +299,7 @@ function FilterPanel({
               value={field?.key ?? ''}
               aria-label="Filter field"
               onChange={(event) => { setSelectedField(event.target.value); onChange(null); }}
-              className="min-h-10 w-full rounded-lg px-3 text-[0.75rem] outline-none"
-              style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
+              className="deft-input"
             >
               {fields.map((candidate) => <option key={candidate.key} value={candidate.key}>{candidate.label}</option>)}
             </select>
@@ -339,8 +310,7 @@ function FilterPanel({
               value={filter?.fieldKey === field?.key ? filter.value : ''}
               aria-label="Filter value"
               onChange={(event) => onChange(field ? { fieldKey: field.key, value: event.target.value } : null)}
-              className="min-h-10 w-full rounded-lg px-3 text-[0.75rem] outline-none"
-              style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
+              className="deft-input"
             >
               <option value="">Any value</option>
               <option value="__empty__">Is empty</option>
@@ -358,8 +328,7 @@ function FilterPanel({
             const [fieldKey, direction] = event.target.value.split(':');
             onSortChange(fieldKey && (direction === 'asc' || direction === 'desc') ? { fieldKey, direction } : null);
           }}
-          className="min-h-10 w-full rounded-lg px-3 text-[0.75rem] outline-none"
-          style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
+          className="deft-input"
           aria-label="Sort records"
         >
           <option value="">Default order</option>
@@ -372,8 +341,7 @@ function FilterPanel({
       <button
         type="button"
         onClick={onClose}
-        className="flex min-h-10 items-center justify-center rounded-full px-4 text-[0.75rem] font-medium"
-        style={{ color: 'var(--on-surface-variant)' }}
+        className="deft-btn deft-btn-ghost"
       >
         Done
       </button>
@@ -402,7 +370,7 @@ function ModuleRecordTable({
           <thead>
             <tr style={{ background: 'var(--surface-container)' }}>
               {fields.map((field) => (
-                <th key={field.key} className="px-4 py-3 text-[0.6875rem] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--on-surface-variant)' }}>
+                <th key={field.key} className="deft-label px-4 py-3" style={{ color: 'var(--on-surface-variant)' }}>
                   {field.label}
                 </th>
               ))}
@@ -422,7 +390,7 @@ function ModuleRecordTable({
                         {outcomeForRecord(record.id) && <div className="mt-1"><ModuleAppRunOutcomeBadge outcome={outcomeForRecord(record.id)} /></div>}
                       </div>
                     ) : field.type === 'single_select' ? (
-                      <span className="inline-flex max-w-full rounded-full px-2 py-0.5 text-[0.6875rem] font-medium" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+                      <span className="deft-chip">
                         <span className="truncate">{formatModuleRecordFieldValue(record, field)}</span>
                       </span>
                     ) : (
@@ -519,20 +487,20 @@ function ModuleBoard({
     <div className="-mx-4 snap-x snap-proximity overflow-x-auto px-4 pb-3 md:-mx-0 md:px-0">
       <div className="grid min-w-max auto-cols-[minmax(260px,300px)] grid-flow-col gap-3">
         {groups.map((group) => (
-          <section key={group.value || '__empty'} aria-label={`${groupField.label}: ${group.label}`} className="w-[min(82vw,300px)] snap-start rounded-xl p-2" style={{ background: 'var(--surface-container)' }}>
+          <section key={group.value || '__empty'} aria-label={`${groupField.label}: ${group.label}`} className="w-[min(82vw,300px)] snap-start rounded-xl p-2" style={{ background: 'var(--surface-container-low)' }}>
             <header className="flex items-center justify-between gap-2 px-2 py-1.5">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: groupColor(group.value) }} />
-                <h3 className="truncate text-[0.75rem] font-semibold" style={{ color: 'var(--on-surface)' }}>{group.label}</h3>
+                <h3 className="truncate text-[0.75rem] font-semibold" title={group.label} style={{ color: 'var(--on-surface)' }}>{group.label}</h3>
               </div>
               <span className="text-[0.6875rem] tabular-nums" style={{ color: 'var(--on-surface-variant)' }}>{group.records.length}</span>
             </header>
             <div role="region" aria-label={`${group.label} cards`} tabIndex={group.records.length ? 0 : -1} className="mt-1 max-h-[min(65vh,720px)] space-y-2 overflow-y-auto overscroll-contain rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--primary)]">
               {group.records.map((record) => (
-                <article key={record.id} className="overflow-hidden rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}>
+                <article key={record.id} className="deft-soft-card overflow-hidden">
                 <Link
                   href={recordHref(record.id)}
-                  className="block p-3 hover:bg-[var(--surface-container-high)]"
+                  className="block p-3 hover:bg-[var(--bg-hover)]"
                 >
                   <p className="line-clamp-2 text-[0.8125rem] font-medium" style={{ color: 'var(--on-surface)' }}>
                     {getModuleRecordTitle(record, collection)}
@@ -636,7 +604,7 @@ function ModuleTimeline({
                     <p className="min-w-0 flex-1 truncate text-[0.75rem] font-medium" style={{ color: 'var(--on-surface)' }}>{getModuleRecordTitle(record, collection)}</p>
                     <ModuleAppRunOutcomeBadge outcome={outcomeForRecord(record.id)} />
                   </div>
-                  <p className="mt-0.5 truncate text-[0.625rem]" style={{ color: 'var(--on-surface-variant)' }}>
+                  <p className="mt-0.5 truncate text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
                     {formatCompactDate(start)}{getModuleViewRecordContext(record, collection, view) ? ` · ${getModuleViewRecordContext(record, collection, view)}` : ''}
                   </p>
                 </Link>
@@ -646,8 +614,8 @@ function ModuleTimeline({
                   <div className="absolute inset-y-0 left-3/4 border-l border-dashed border-[var(--ghost-border)]" />
                   <Link
                     href={recordHref(record.id)}
-                    className="absolute top-1/2 h-6 -translate-y-1/2 rounded-md px-2 text-[0.625rem] font-medium leading-6 text-white"
-                    style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%`, minWidth: 28, background: 'var(--accent-fill)' }}
+                    className="absolute top-1/2 h-6 -translate-y-1/2 rounded-md bg-[var(--accent-fill)] px-2 text-[11px] font-medium leading-6 text-[var(--on-primary-container)]"
+                    style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%`, minWidth: 28 }}
                     title={`${getModuleRecordTitle(record, collection)} · ${formatCompactDate(start)}${end.getTime() !== start.getTime() ? ` – ${formatCompactDate(end)}` : ''}`}
                   >
                     <span className="block truncate">{getModuleRecordTitle(record, collection)}</span>
@@ -776,6 +744,5 @@ function groupColor(value: string): string {
   if (!value) return 'var(--outline-variant)';
   let hash = 0;
   for (let index = 0; index < value.length; index += 1) hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0;
-  const palette = ['#7C6CF2', '#2F80ED', '#30A46C', '#E5A000', '#D65A73', '#8B5CF6'];
-  return palette[Math.abs(hash) % palette.length];
+  return `var(--person-tint-${(Math.abs(hash) % 6) + 1}-fg)`;
 }

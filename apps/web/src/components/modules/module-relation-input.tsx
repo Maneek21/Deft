@@ -33,10 +33,10 @@ export function ModuleRelationInput({ slug, field, targetCollection, value, init
     {ids.length > 0 && <ul className="flex flex-wrap gap-2" aria-label={`Selected ${field.label.toLowerCase()}`}>
       {ids.map((id) => <li key={id} className="flex max-w-full items-center gap-1 rounded-full pl-3" style={{ background: 'var(--surface-container-high)' }}>
         <span className="min-w-0 break-words py-2 text-xs"><span className="block">{labelFor(id)}</span>{subtitleFor(id) && <span className="mt-1 block text-[var(--on-surface-variant)]">{subtitleFor(id)}</span>}</span>
-        <button type="button" className="flex h-11 w-11 shrink-0 items-center justify-center" aria-label={`Remove ${labelFor(id)}`} onClick={() => onChange(ids.filter((candidate) => candidate !== id))}><X size={14} /></button>
+        <button type="button" className="deft-icon-button shrink-0" aria-label={`Remove ${labelFor(id)}`} onClick={() => onChange(ids.filter((candidate) => candidate !== id))}><X size={14} /></button>
       </li>)}
     </ul>}
-    <button ref={chooseButton} type="button" aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded(!expanded)} className="flex min-h-10 w-full items-center justify-between gap-2 rounded-full border px-4 text-left text-[0.8125rem]" style={{ borderColor: error ? 'var(--error)' : 'var(--ghost-border)', background: 'var(--surface-container-low)' }}>
+    <button ref={chooseButton} type="button" aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded(!expanded)} className="flex min-h-10 w-full items-center justify-between gap-2 rounded-full border px-4 text-left text-[0.8125rem]" style={{ borderColor: error ? 'var(--error)' : 'var(--input-border)', background: 'var(--input-bg)' }}>
       {ids.length ? `Change ${field.label.toLowerCase()}` : `Choose ${field.label.toLowerCase()}`}<ChevronDown size={14} />
     </button>
     {error && <p role="alert" className="text-xs" style={{ color: 'var(--error)' }}>{error}</p>}
@@ -48,9 +48,9 @@ export function ModuleRelationInput({ slug, field, targetCollection, value, init
         chooseButton.current?.focus();
       }
     }}>
-      <label className="flex items-center gap-2 border-b px-3" style={{ borderColor: 'var(--ghost-border)' }}>
+      <label className="flex items-center gap-2 border-b border-[var(--input-border)] px-3">
         <Search size={14} aria-hidden="true" />
-        <input autoFocus type="search" aria-label={`Search ${field.label.toLowerCase()}`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${targetCollection?.name.toLowerCase() ?? 'records'}…`} className="min-h-11 min-w-0 flex-1 bg-transparent text-sm outline-none" />
+        <input data-boxed autoFocus type="search" aria-label={`Search ${field.label.toLowerCase()}`} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${targetCollection?.name.toLowerCase() ?? 'records'}…`} className="min-h-11 min-w-0 flex-1 bg-transparent text-sm outline-none" />
       </label>
       <div className="max-h-52 overflow-y-auto p-1">
         {state.isLoading ? <p role="status" className="flex items-center gap-2 p-3 text-xs"><Loader2 size={14} className="animate-spin" />Loading…</p>

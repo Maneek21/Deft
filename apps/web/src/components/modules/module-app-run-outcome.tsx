@@ -11,7 +11,7 @@ import type { ResourceRef } from '@/lib/modules';
 const TONE_STYLE = {
   neutral: { background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' },
   active: { background: 'var(--secondary-container)', color: 'var(--on-surface)' },
-  success: { background: 'rgba(48,164,108,.12)', color: 'var(--status-green)' },
+  success: { background: 'var(--status-done-bg)', color: 'var(--status-green)' },
   danger: { background: 'var(--danger-subtle)', color: 'var(--error)' },
   warning: { background: 'var(--warning-subtle)', color: 'var(--warning)' },
 } as const;
@@ -42,7 +42,7 @@ export function ModuleAppRunOutcomeSummary({ resourceRef }: { resourceRef: Resou
     <section aria-label="Latest action outcome" className="mt-3 max-w-xl rounded-xl px-3 py-2.5" style={{ ...TONE_STYLE[presentation.tone], border: '1px solid var(--ghost-border)' }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.05em]">Latest action outcome</p>
+          <p className="text-xs font-medium">Latest action outcome</p>
           <p className="mt-1 text-sm font-semibold">{presentation.label}</p>
           <p className="mt-0.5 text-xs leading-relaxed">{presentation.detail}</p>
         </div>

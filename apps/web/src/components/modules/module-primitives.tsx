@@ -71,8 +71,7 @@ export function ModuleErrorState({
         <button
           type="button"
           onClick={onRetry}
-          className="flex min-h-11 items-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium"
-          style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
+          className="deft-btn deft-btn-secondary"
         >
           <RefreshCw size={14} /> Retry
         </button>
@@ -86,8 +85,8 @@ export function ModuleStatusBadge({ enabled }: { enabled: boolean }) {
     <span
       className="rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
       style={{
-        background: enabled ? 'rgba(48,164,108,0.14)' : 'var(--surface-container-high)',
-        color: enabled ? 'var(--status-green)' : 'var(--outline)',
+        background: enabled ? 'var(--status-done-bg)' : 'var(--status-neutral-bg)',
+        color: enabled ? 'var(--status-done-fg)' : 'var(--status-neutral-fg)',
       }}
     >
       {enabled ? 'On' : 'Off'}

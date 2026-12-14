@@ -63,7 +63,7 @@ export function ModuleRecordTaskLinks({ slug, recordId, resourceId, title, retur
   const taskRow = (link: typeof links[number]) => (
     <Link key={link.edgeId} href={moduleTaskHrefWithRecordReturn(link.url, returnHref)} className="flex min-h-16 items-center gap-3 px-4 py-3 hover:bg-[var(--surface-container)]">
       <span className="min-w-0 flex-1">
-        {link.taskId === next?.taskId && <span className="mb-1 block text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--primary)]">Next action</span>}
+        {link.taskId === next?.taskId && <span className="mb-1 block text-[0.6875rem] font-semibold text-[var(--primary)]">Next action</span>}
         <span className="block break-words text-sm font-medium text-[var(--on-surface)]">{link.title}</span>
         <span className="mt-1 block text-xs text-[var(--on-surface-variant)]">{link.identifier ?? link.projectName} · {link.assigneeName ?? 'Unassigned'}</span>
       </span>
@@ -81,8 +81,8 @@ export function ModuleRecordTaskLinks({ slug, recordId, resourceId, title, retur
         <h2 className="text-sm font-semibold" style={{ color: 'var(--on-surface)' }}>Linked tasks</h2>
         {!loading && <span className="rounded-full bg-[var(--surface-container-high)] px-2 py-0.5 text-xs text-[var(--on-surface-variant)]">{links.length} loaded</span>}
         {canWrite && resourceId && <div className="ml-auto flex flex-wrap gap-1">
-          <button type="button" onClick={() => { setNotice(null); setLinking(true); }} className="flex min-h-10 items-center gap-1 rounded-full px-3 text-xs text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)]"><Link2 size={13} />Link task</button>
-          <button type="button" onClick={() => { setNotice(null); setCreating(true); }} className="flex min-h-10 items-center gap-1 rounded-full px-4 text-xs font-medium" style={{ background: 'var(--bg-active)', color: 'var(--primary)' }}><Plus size={13} />Add follow-up</button>
+          <button type="button" onClick={() => { setNotice(null); setLinking(true); }} className="deft-btn deft-btn-secondary"><Link2 size={13} />Link task</button>
+          <button type="button" onClick={() => { setNotice(null); setCreating(true); }} className="deft-btn deft-btn-secondary text-[var(--primary)]"><Plus size={13} />Add follow-up</button>
         </div>}
       </header>
       {notice && <p role="status" className="px-4 py-3 text-xs">{notice}</p>}

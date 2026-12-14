@@ -286,7 +286,7 @@ export function ModuleWorkspace() {
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <header
-        className="flex flex-shrink-0 items-start gap-3 px-4 py-3 md:items-center md:px-6 md:py-4"
+        className="flex flex-shrink-0 flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 md:items-center md:px-6 md:py-4"
         style={{ borderBottom: '1px solid var(--ghost-border)' }}
       >
         <span
@@ -295,9 +295,9 @@ export function ModuleWorkspace() {
         >
           <ModuleIcon token={installedModule.manifest.icon} size={20} />
         </span>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-40">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="truncate text-[1rem] font-semibold md:text-[1.0625rem]" style={{ color: 'var(--on-surface)' }}>
+            <h1 className="deft-page-title min-w-0 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>
               {showFollowUps ? 'Linked tasks' : collection?.name ?? installedModule.manifest.name}
             </h1>
           </div>
@@ -305,13 +305,12 @@ export function ModuleWorkspace() {
             {installedModule.manifest.description ?? 'Records, fields and views for your workspace.'}
           </p>
         </div>
-        <div className="flex flex-shrink-0 items-center gap-2">
-          {!hasAuthoritativeAppNavigation && <Link href={`/modules/${encodeURIComponent(slug)}?workspace=follow-ups`} aria-current={showFollowUps ? 'page' : undefined} className="flex min-h-10 items-center rounded-full px-4 text-xs font-medium" style={{ background: showFollowUps ? 'var(--bg-active)' : 'var(--surface-container-low)', color: 'var(--primary)' }}>Linked tasks</Link>}
+        <div className="ml-auto flex max-w-full flex-wrap items-center gap-2">
+          {!hasAuthoritativeAppNavigation && <Link href={`/modules/${encodeURIComponent(slug)}?workspace=follow-ups`} aria-current={showFollowUps ? 'page' : undefined} className="deft-btn deft-btn-ghost aria-[current=page]:bg-[var(--bg-active)] text-[var(--primary)]">Linked tasks</Link>}
           {canManage && (
             <Link
               href={MODULE_SETTINGS_HREF}
-              className="hidden min-h-10 items-center justify-center gap-2 rounded-full px-3 text-[0.75rem] font-medium sm:flex"
-              style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-low)' }}
+              className="deft-btn deft-btn-secondary hidden sm:inline-flex"
               aria-label="Manage this app in Settings"
             >
               <Settings2 size={14} /> <span className="hidden sm:inline">Manage</span>
@@ -321,8 +320,7 @@ export function ModuleWorkspace() {
             <button
               type="button"
               onClick={() => { setActionError(null); setNotice(null); setCreating(true); }}
-              className="flex min-h-10 items-center justify-center gap-2 rounded-full px-4 text-[0.75rem] font-medium text-white transition hover:brightness-90"
-              style={{ background: 'var(--accent-fill)' }}
+              className="deft-btn deft-btn-primary"
             >
               <Plus size={14} /> <span>New {collection.singularName.toLowerCase()}</span>
             </button>
@@ -342,7 +340,7 @@ export function ModuleWorkspace() {
             <div
               role={actionError ? 'alert' : 'status'}
               className="mb-4 rounded-lg px-3 py-2 text-[0.8125rem]"
-              style={{ color: actionError ? 'var(--error)' : 'var(--status-green)', background: actionError ? 'var(--danger-subtle)' : 'rgba(48,164,108,0.12)' }}
+              style={{ color: actionError ? 'var(--error)' : 'var(--status-green)', background: actionError ? 'var(--danger-subtle)' : 'var(--status-done-bg)' }}
             >
               {actionError ?? notice}
             </div>
@@ -401,7 +399,7 @@ export function ModuleWorkspace() {
                       const preset = quickFilterOptions.find((candidate) => candidate.key === event.target.value);
                       if (preset) replaceListContext({ filters: preset.filters });
                     }}
-                  className="min-h-10 w-full rounded-full border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-4 text-xs outline-none"
+                  className="deft-input"
                   >
                     {!quickFilterOptions.some((preset) => JSON.stringify(filters) === JSON.stringify(preset.filters)) && <option value="custom">Custom filter</option>}
                     {quickFilterOptions.map((preset) => <option key={preset.key} value={preset.key}>{preset.name}</option>)}
@@ -411,8 +409,7 @@ export function ModuleWorkspace() {
                 {quickFilterOptions.map((preset) => <button
                   key={preset.key} type="button" aria-pressed={JSON.stringify(filters) === JSON.stringify(preset.filters)}
                   onClick={() => replaceListContext({ filters: preset.filters })}
-                  className="min-h-9 shrink-0 rounded-full border px-3 text-xs transition-colors hover:bg-[var(--surface-container-high)] aria-pressed:bg-[var(--bg-active)] aria-pressed:text-[var(--primary)]"
-                  style={{ borderColor: 'var(--ghost-border)' }}
+                  className="deft-pill shrink-0" data-active={JSON.stringify(filters) === JSON.stringify(preset.filters) ? 'true' : undefined}
                 >{preset.name}</button>)}
                 </div>
               </div> : null}
@@ -459,8 +456,7 @@ export function ModuleWorkspace() {
                         type="button"
                         onClick={() => void recordsState.loadMore()}
                         disabled={recordsState.isLoadingMore}
-                        className="flex min-h-10 items-center gap-2 rounded-full px-4 text-[0.8125rem] font-medium transition-colors hover:bg-[var(--surface-container-high)] disabled:opacity-60"
-                        style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
+                        className="deft-btn deft-btn-secondary"
                       >
                         {recordsState.isLoadingMore && <Loader2 size={14} className="animate-spin" />}
                         Load more

@@ -48,7 +48,7 @@ export function ModuleRecordActivity({ resourceId, fields }: { resourceId: strin
                     {changed.join(', ')}
                   </p>
                 )}
-                <p className="mt-1 text-[0.625rem]" style={{ color: 'var(--on-surface-variant)' }}>
+                <p className="mt-1 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
                   {event.createdAt ? new Date(event.createdAt).toLocaleString() : 'Time unavailable'}
                   {event.actorName
                     ? ` · ${event.actorName}${event.actorType === 'agent_employee' ? ' (AI)' : ''}`

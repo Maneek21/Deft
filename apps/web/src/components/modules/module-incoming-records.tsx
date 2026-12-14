@@ -27,7 +27,7 @@ export function ModuleIncomingRecords({ installedModule, collection, record, can
       {sources.map(({ collection: source, field }) => {
         const current = source.key === active.collection.key && field.key === active.field.key;
         const duplicate = sources.filter((item) => item.collection.key === source.key).length > 1;
-        return <button key={`${source.key}:${field.key}`} type="button" aria-pressed={current} aria-controls={panelId} onClick={() => setSelected(`${source.key}:${field.key}`)} className="min-h-10 rounded-full px-4 text-sm font-medium transition-colors" style={{ background: current ? 'var(--bg-active)' : undefined, color: current ? 'var(--primary)' : 'var(--on-surface-variant)' }}>{source.name}{duplicate ? ` · ${field.label}` : ''}</button>;
+        return <button key={`${source.key}:${field.key}`} type="button" aria-pressed={current} aria-controls={panelId} onClick={() => setSelected(`${source.key}:${field.key}`)} className="deft-pill" data-active={current ? 'true' : undefined}>{source.name}{duplicate ? ` · ${field.label}` : ''}</button>;
       })}
     </div>}
     <div id={panelId}>
@@ -82,10 +82,10 @@ function IncomingCollection({ installedModule, collection, field, target, target
   return <section aria-label={heading} className="min-w-0 overflow-hidden rounded-xl border" style={{ background: 'var(--surface-container-low)', borderColor: 'var(--ghost-border)' }}>
     <header className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3" style={{ borderColor: 'var(--ghost-border)' }}>
       <div className="min-w-0"><h2 className="text-sm font-semibold">{collection.name}</h2><p className="mt-0.5 text-xs" style={{ color: 'var(--on-surface-variant)' }}>{dateField ? `Newest first · Linked to this ${field.label.toLowerCase()}` : `Linked through ${field.label.toLowerCase()}`}</p></div>
-      {canWrite && <button type="button" onClick={() => startCreate()} className="flex min-h-10 items-center gap-1.5 rounded-full px-4 text-xs font-medium transition-colors hover:bg-[var(--bg-active)]" style={{ background: 'var(--surface-container-high)' }}><Plus size={14} />Add {collection.singularName.toLowerCase()}</button>}
+      {canWrite && <button type="button" onClick={() => startCreate()} className="deft-btn deft-btn-secondary"><Plus size={14} />Add {collection.singularName.toLowerCase()}</button>}
     </header>
     {canWrite && typeField && typeField.options.length > 0 && typeField.options.length <= 6 && <div className="flex flex-wrap gap-2 border-b px-4 py-2" style={{ borderColor: 'var(--ghost-border)' }} aria-label={`Quick add ${collection.singularName.toLowerCase()}`}>
-      {typeField.options.map((option) => <button key={option.value} type="button" onClick={() => startCreate({ [typeField.key]: option.value })} className="min-h-10 rounded-full px-4 text-xs font-medium hover:bg-[var(--surface-container-high)]" style={{ color: 'var(--primary)' }}>+ {option.label}</button>)}
+      {typeField.options.map((option) => <button key={option.value} type="button" onClick={() => startCreate({ [typeField.key]: option.value })} className="deft-btn deft-btn-secondary text-[var(--primary)]">+ {option.label}</button>)}
     </div>}
     {notice && <p role="status" className="break-words px-4 pt-3 text-xs" style={{ color: 'var(--status-green)' }}>{notice}</p>}
     {state.isLoading ? <p role="status" className="flex items-center gap-2 p-4 text-xs"><Loader2 size={14} className="animate-spin" />Loading {collection.name.toLowerCase()}…</p>

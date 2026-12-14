@@ -150,8 +150,7 @@ export function ModuleRecordFormDialog({
             type="button"
             onClick={onClose}
             disabled={busy}
-            className="min-h-10 rounded-full px-4 text-[0.8125rem] font-medium disabled:opacity-50"
-            style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-low)' }}
+            className="deft-btn deft-btn-secondary"
           >
             Cancel
           </button>
@@ -159,8 +158,7 @@ export function ModuleRecordFormDialog({
             type="submit"
             form="module-record-form"
             disabled={busy}
-            className="flex min-h-10 items-center justify-center gap-2 rounded-full px-4 text-[0.8125rem] font-medium text-white disabled:opacity-60"
-            style={{ background: 'var(--accent-fill)' }}
+            className="deft-btn deft-btn-primary"
           >
             {busy && <Loader2 size={14} className="animate-spin" />}
             {record ? 'Save changes' : `Create ${collection.singularName.toLowerCase()}`}
@@ -266,7 +264,7 @@ function ModuleFieldInput({
         rows={5}
         aria-invalid={Boolean(error)}
         aria-describedby={field.description || error ? helpId : undefined}
-        className="w-full resize-y rounded-lg px-3 py-2.5 text-[0.875rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
+        className="deft-input resize-y"
         style={inputStyle}
       />
     );
@@ -298,7 +296,7 @@ function ModuleFieldInput({
         required={field.required}
         aria-invalid={Boolean(error)}
         aria-describedby={field.description || error ? helpId : undefined}
-        className="min-h-11 w-full rounded-lg px-3 text-[0.875rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
+        className="deft-input"
         style={inputStyle}
       >
         <option value="">Select an option</option>
@@ -347,7 +345,7 @@ function ModuleFieldInput({
         required={field.required}
         aria-invalid={Boolean(error)}
         aria-describedby={field.description || error ? helpId : undefined}
-        className="min-h-11 w-full rounded-lg px-3 text-[0.875rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
+        className="deft-input"
         style={inputStyle}
       >
         <option value="">Select a member</option>
@@ -368,7 +366,7 @@ function ModuleFieldInput({
           aria-invalid={Boolean(error)}
           aria-describedby={field.description || error ? helpId : undefined}
           placeholder="Add tags, separated by commas"
-          className="min-h-11 w-full rounded-lg px-3 text-[0.875rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
+          className="deft-input"
           style={inputStyle}
         />
         {tags.length > 0 && (
@@ -400,7 +398,7 @@ function ModuleFieldInput({
         required={field.required}
         aria-invalid={Boolean(error)}
         aria-describedby={field.description || error ? helpId : undefined}
-        className="min-h-11 w-full rounded-lg px-3 text-[0.875rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
+        className="deft-input"
         style={inputStyle}
       />
     );

@@ -40,14 +40,14 @@ export function ModuleDuplicateReview({ installedModule, collection }: { install
   const reset = () => { setOffset(0); setSelected(null); setRecordOffset(0); };
   if (!fields.length) return null;
   return <>
-    <button type="button" className="min-h-10 rounded-full px-4 text-sm font-medium transition-colors hover:bg-[var(--bg-active)]" style={{ background: 'var(--surface-container-high)' }} onClick={() => setOpen(true)}>Review duplicates</button>
+    <button type="button" className="deft-btn deft-btn-secondary" onClick={() => setOpen(true)}>Review duplicates</button>
     <AppDialog open={open} onClose={() => { if (!busy) setOpen(false); }} width={920} title={`Review duplicate ${collection.name.toLowerCase()}`}
-      footer={<button type="button" className="min-h-10 rounded-full px-4 text-sm" disabled={busy} onClick={() => setOpen(false)}>Close duplicate review</button>}>
+      footer={<button type="button" className="deft-btn deft-btn-ghost" disabled={busy} onClick={() => setOpen(false)}>Close duplicate review</button>}>
       {pair ? <ModuleMergeReview key={`${pair.source.id}:${pair.target.id}`} installedModule={installedModule} collection={collection} source={pair.source} target={pair.target} onBusy={setBusy} onBack={() => { setPair(null); setPrimary(null); void result.mutate(); }} /> : <div className="space-y-4">
         <p className="text-sm">Matching values identify candidates, not confirmed duplicates. Compare the original records and their linked context before resolving them. Choose a primary record, then review a second candidate for merging.</p>
         <div className="flex flex-wrap gap-3">
-          <label className="min-w-0 flex-1 text-sm">Match by<select aria-label="Duplicate match field" value={matchField} className="mt-1 min-h-11 w-full rounded-lg px-3" style={{ background: 'var(--surface-container-high)' }} onChange={(event) => { setMatchField(event.target.value); reset(); }}>{fields.map((field) => <option key={field.key} value={field.key}>{field.label}</option>)}</select></label>
-          <label className="min-w-0 flex-1 text-sm">Search matching values<input aria-label="Search duplicate values" value={search} maxLength={240} className="mt-1 min-h-11 w-full rounded-lg px-3" style={{ background: 'var(--surface-container-high)' }} onChange={(event) => { setSearch(event.target.value); reset(); }} /></label>
+          <label className="min-w-0 flex-1 text-sm">Match by<select aria-label="Duplicate match field" value={matchField} className="deft-input mt-1" onChange={(event) => { setMatchField(event.target.value); reset(); }}>{fields.map((field) => <option key={field.key} value={field.key}>{field.label}</option>)}</select></label>
+          <label className="min-w-0 flex-1 text-sm">Search matching values<input aria-label="Search duplicate values" value={search} maxLength={240} className="deft-input mt-1" onChange={(event) => { setSearch(event.target.value); reset(); }} /></label>
         </div>
         <p className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>Checks all live records of this type. Capitalization and surrounding spaces are ignored; empty values and archived records are excluded.</p>
         {selected !== null && <button type="button" className="min-h-11 text-sm underline" onClick={() => { setSelected(null); setRecordOffset(0); }}>Back to candidate groups</button>}
