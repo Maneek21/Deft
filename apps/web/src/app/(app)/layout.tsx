@@ -55,7 +55,7 @@ import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
 import { BottomNotices } from '@/components/bottom-notices';
 import { NotificationToasts } from '@/components/notification-toasts';
-import { Toasts } from '@/components/toast';
+import { Toasts, useToast } from '@/components/toast';
 import {
   addNotificationToast,
   dismissNotificationToast,
@@ -154,13 +154,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED, user?.id ?? null);
-  // Why a keyboard shortcut (`g n`, a new document) did nothing; clears itself.
-  const [shortcutError, setShortcutError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!shortcutError) return;
-    const timer = setTimeout(() => setShortcutError(null), 5000);
-    return () => clearTimeout(timer);
-  }, [shortcutError]);
+  const showToast = useToast();
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
@@ -647,7 +641,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               case 'a': router.push('/inbox?tab=approvals'); break;
               case 's': router.push('/settings'); break;
               case 'n':
-                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) setShortcutError(outcome.message); });
+                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) showToast({ message: outcome.message, tone: 'error' }); });
                 break;
               case 'l': router.push('/calendar'); break;
               case 'k': router.push('/knowledge'); break;
@@ -666,7 +660,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [router, activeSpaceId, pathname, spaces, markSpaceRead]);
+  }, [router, activeSpaceId, pathname, spaces, markSpaceRead, showToast]);
 
   // Tracks the space id we just clicked. The URL update from router.replace
   // commits one render after our setState, so during that gap chat/page's
@@ -830,6 +824,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             {HUDDLES_ENABLED && huddleState.pendingRings.length > 0 && (
               <HuddleRingToast
                 rings={huddleState.pendingRings}
+                spaces={spaces}
                 busy={huddleState.busy}
                 onJoin={huddleState.joinHuddleBySpace}
                 onDismiss={huddleState.dismissRing}
@@ -837,15 +832,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             )}
             {HUDDLES_ENABLED && huddleState.error && (
               <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
-            )}
-            {shortcutError && (
-              <div
-                role="alert"
-                className="pointer-events-auto flex-shrink-0 rounded-xl p-3 text-[12px]"
-                style={{ background: 'var(--surface-container-highest)', border: '1px solid var(--status-red)', color: 'var(--text-primary)' }}
-              >
-                {shortcutError}
-              </div>
             )}
             <Toasts key={user.id} />
             <NotificationToasts
