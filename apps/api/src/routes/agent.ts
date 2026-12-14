@@ -1,4 +1,5 @@
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
+import { actionReviewerSql } from '../lib/agent-action-requester.js';
 import {canUndoAgentAction, visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
 import type { AppRunTransaction } from '../lib/app-run-repository.js';
@@ -57,7 +58,7 @@ import {
   hasHumanMcpBulkProvenance,
 } from '../lib/agent-approval-resolver.js';
 import { checkUndo, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
-import { approvalReviewFacts, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
+import { approvalReviewFacts, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -1065,6 +1066,8 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
       employee_slug: agentEmployees.slug,
       employee_avatar: agentEmployees.avatar_url,
       content_visible: actionContentSql(user),
+      // Whether this reader is one of its reviewers, so only they are sent back to its review.
+      viewer_can_approve: actionReviewerSql(sql`${user.id}`),
     })
     .from(agentActions)
     .innerJoin(messages, and(eq(messages.id, agentActions.message_id), eq(messages.org_id, agentActions.org_id)))
@@ -1076,6 +1079,8 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
       eq(agentActions.org_id, user.org_id),
       eq(messages.space_id, spaceId),
       eq(agentActions.approval_status, 'approved'),
+      // A failure is for the person who approved it, whose own screen keeps it: it is not something that was done.
+      isNull(agentActions.error),
       since ? gte(agentActions.executed_at, new Date(since)) : isNotNull(agentActions.executed_at),
       notInArray(agentActions.action, QUEUED_WORK_ACTIONS),
       sql`${agentActions.source} IS DISTINCT FROM 'defty_capture'`,
