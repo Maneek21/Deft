@@ -1,12 +1,16 @@
 {
-  "asked_at": "2026-12-14T15:13:41.920Z",
+  "asked_at": "2026-12-14T15:23:36.849Z",
   "jobs": [
     {
-      "name": "calendar-3",
+      "name": "chat-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "9424443b487e6211b19f8b02908781a4dd53d321",
+      "after": "e9616e3fab3ee88f88c64d4bf93b4641ec1540d7",
       "pages": [
-        "all-calendar"
+        "chat",
+        "chat-late-approvals",
+        "chat-knowledge-panel",
+        "thread",
+        "chat-dm"
       ],
       "modes": [
         "light",
