@@ -95,6 +95,7 @@ function normalizeMembers(list: ApiMember[]): Member[] {
 }
 
 export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange, peopleOnly = false, noBroadcast = false, placement = 'above' }: Props) {
+  const deftyUserId = useDeftyUserId();
   const [members, setMembers] = useState<Member[]>([]);
   const [groups, setGroups] = useState<MentionGroup[]>([]);
   const sessionRef = useRef(api.getAccessToken());
