@@ -20,22 +20,21 @@ export function Lightbox({ src, alt, onClose }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center"
-      style={{ background: 'rgba(0, 0, 0, 0.85)' }}
+      className="deft-scrim fixed inset-0 z-[100] flex items-center justify-center"
       onClick={onClose}
     >
       <button
+        type="button"
         aria-label="Close image preview"
         onClick={onClose}
-        className="absolute top-4 right-4 p-2 rounded-full text-white/80 hover:text-white transition-colors"
-        style={{ background: 'rgba(255, 255, 255, 0.1)' }}
+        className="deft-btn deft-btn-secondary deft-control-lg absolute right-4 top-4 px-0"
       >
-        <X size={20} strokeWidth={1.5} />
+        <X size={20} strokeWidth={1.5} aria-hidden="true" />
       </button>
       <img
         src={src}
         alt={alt}
-        className="max-w-[90vw] max-h-[90vh] object-contain rounded-lg"
+        className="max-w-[90vw] max-h-[90vh] rounded-md object-contain"
         onClick={(e) => e.stopPropagation()}
       />
     </div>
