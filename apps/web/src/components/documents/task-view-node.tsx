@@ -48,6 +48,9 @@ import {
   type ScopedRows,
 } from '@/lib/task-view-refresh';
 import { statusLabel } from '@/lib/task-status-labels';
+import { priorityVisual } from '@/lib/task-visuals';
+import { RecordKey } from '@/components/record-key';
+import { StatusMark } from '@/components/status-mark';
 import { MenuSelect, type MenuSelectOption } from '@/components/controls/menu-select';
 import { Checkbox } from '@/components/controls/checkbox';
 import { Callout } from '@/components/controls/callout';
@@ -62,7 +65,7 @@ type Label = { id: string; name: string };
 const COLUMN_LABELS: Record<Column, string> = {
   status: 'Status', assignee: 'Assignee', priority: 'Priority', due_date: 'Due date', project: 'Project',
 };
-const PRIORITY_LABELS: Record<string, string> = { p0: 'Urgent', p1: 'High', p2: 'Medium', p3: 'Low' };
+const PRIORITY_WORDS: Record<string, string> = { p0: 'Urgent', p1: 'High', p2: 'Medium', p3: 'Low' };
 const SORT_LABELS: Record<DocumentTaskViewConfig['sort']['by'], string> = {
   priority: 'Priority', due_date: 'Due date', updated_at: 'Last updated', status: 'Status',
 };
@@ -122,7 +125,7 @@ function TaskViewSettings({ config, onChange, projects, labels, members }: {
     onChange({ ...config, filters: next });
   };
   return (
-    <div className="mt-2 flex flex-col gap-3 rounded-lg border p-3 text-[13px]" style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface-container-low)' }}>
+    <div className="mt-2 flex flex-col gap-3 rounded-lg border p-3 text-[13px]" style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container-low)' }}>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div className="flex min-w-0 flex-col gap-1">
           <span style={{ color: 'var(--on-surface-variant)' }}>Project</span>
@@ -167,7 +170,7 @@ function TaskViewSettings({ config, onChange, projects, labels, members }: {
         <legend className="mb-1" style={{ color: 'var(--on-surface-variant)' }}>Priority (none chosen shows every priority)</legend>
         <div className="flex flex-wrap gap-x-4 gap-y-1">
           {TASK_VIEW_PRIORITIES.map((priority) => (
-            <Checkbox key={priority} label={PRIORITY_LABELS[priority]} checked={config.filters.priority?.includes(priority) ?? false}
+            <Checkbox key={priority} label={`${priorityVisual(priority).label} — ${PRIORITY_WORDS[priority]}`} checked={config.filters.priority?.includes(priority) ?? false}
               onChange={(on) => filters({ priority: toggled(config.filters.priority, priority, on) })} />
           ))}
         </div>
@@ -211,33 +214,46 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
   // Someone the viewer may not see: "Assigned", never named.
   if (!row.assignee && row.assignee_hidden) assigneeOptions.push({ value: HIDDEN_ASSIGNEE, label: 'Assigned' });
   const show = (column: Column) => columns.includes(column);
-  const secondary = 'hidden shrink-0 sm:flex sm:items-center print:flex print:items-center';
+  const priority = priorityVisual(row.priority);
+  const due = formatDue(row.due_date);
+  const facts = show('assignee') || show('priority') || show('project') || (show('due_date') && due !== '');
   return (
-    <li className="flex min-h-[40px] min-w-0 items-center gap-2 border-t px-2 py-1 first:border-t-0 sm:gap-3" style={{ borderColor: 'var(--outline-variant)' }}>
-      <span className="hidden w-[72px] shrink-0 text-[12px] tabular-nums sm:inline print:inline" style={{ color: 'var(--on-surface-variant)' }}>{row.key}</span>
-      <Link href={`/tasks?task=${encodeURIComponent(row.id)}`} className="min-w-0 flex-1 truncate text-[13.5px] hover:underline" style={{ color: 'var(--on-surface)' }}>
-        {row.title}
-      </Link>
-      {show('status') && (
-        <span className="shrink-0">
-          {readOnly || statusOptions.length < 2
-            ? <span className="text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>{statusLabel(row.status)}</span>
-            : <MenuSelect ariaLabel={`Status of ${row.key}`} size="sm" variant="flat" value={row.status} options={statusOptions}
-                onChange={(status) => onStatus(row, status)} />}
-        </span>
+    // Two lines: what the task is and where it stands, then its other columns, which the reading width has no room for beside the title.
+    <li className="min-w-0 border-t px-3 py-1 first:border-t-0" style={{ borderColor: 'var(--ghost-border)' }}>
+      <div className="flex min-h-[32px] min-w-0 items-center gap-2">
+        <RecordKey value={row.key} className="hidden sm:inline-block print:inline-block" />
+        <Link href={`/tasks?task=${encodeURIComponent(row.id)}`} className="min-w-0 flex-1 truncate text-[14px] leading-5 hover:underline" style={{ color: 'var(--on-surface)' }}>
+          {row.title}
+        </Link>
+        {show('status') && (
+          <span className="shrink-0 text-[13px]">
+            {readOnly || statusOptions.length < 2
+              ? <StatusMark status={row.status} label />
+              : <MenuSelect ariaLabel={`Status of ${row.key}`} size="sm" variant="flat" value={row.status} options={statusOptions}
+                  onChange={(status) => onStatus(row, status)} renderValue={() => <StatusMark status={row.status} label />} />}
+          </span>
+        )}
+      </div>
+      {facts && (
+        <div className="hidden min-w-0 flex-wrap items-center gap-x-3 text-[12px] leading-4 sm:flex print:flex" style={{ color: 'var(--on-surface-variant)' }}>
+          {show('priority') && (
+            <span title={PRIORITY_WORDS[row.priority]} className="shrink-0 rounded-sm px-[5px] py-px text-[11px] font-semibold"
+              style={{ background: priority.bg, color: priority.fg }}>{priority.label}</span>
+          )}
+          {show('due_date') && due && <span title="Due date" className="deft-num shrink-0">{due}</span>}
+          {show('project') && <span title={row.project.name} className="min-w-0 max-w-[200px] truncate">{row.project.name}</span>}
+          {show('assignee') && (
+            <span className="min-w-0">
+              {readOnly
+                ? <span className="block truncate">{taskViewAssigneeLabel(row)}</span>
+                : <MenuSelect ariaLabel={`Assignee of ${row.key}`} size="sm" variant="flat"
+                    value={row.assignee?.id ?? (row.assignee_hidden ? HIDDEN_ASSIGNEE : UNASSIGNED)} options={assigneeOptions}
+                    renderValue={(option) => <span className="block max-w-[160px] truncate">{option?.label}</span>}
+                    onChange={(value) => { if (value !== HIDDEN_ASSIGNEE) onAssignee(row, value === UNASSIGNED ? null : value); }} />}
+            </span>
+          )}
+        </div>
       )}
-      {show('assignee') && (
-        <span className={`${secondary} w-[140px]`}>
-          {readOnly
-            ? <span className="truncate text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>{taskViewAssigneeLabel(row)}</span>
-            : <MenuSelect ariaLabel={`Assignee of ${row.key}`} size="sm" variant="flat"
-                value={row.assignee?.id ?? (row.assignee_hidden ? HIDDEN_ASSIGNEE : UNASSIGNED)} options={assigneeOptions}
-                onChange={(value) => { if (value !== HIDDEN_ASSIGNEE) onAssignee(row, value === UNASSIGNED ? null : value); }} />}
-        </span>
-      )}
-      {show('priority') && <span className={`${secondary} w-[64px] text-[12.5px]`} style={{ color: 'var(--on-surface-variant)' }}>{PRIORITY_LABELS[row.priority] ?? row.priority}</span>}
-      {show('due_date') && <span className={`${secondary} w-[64px] text-[12.5px]`} style={{ color: 'var(--on-surface-variant)' }}>{formatDue(row.due_date)}</span>}
-      {show('project') && <span className={`${secondary} w-[120px] truncate text-[12.5px]`} style={{ color: 'var(--on-surface-variant)' }}>{row.project.name}</span>}
     </li>
   );
 }
@@ -323,11 +339,11 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
   const list = shown ?? [];
   return (
     <NodeViewWrapper className="my-3 min-w-0 max-w-full" data-task-view="" contentEditable={false}>
-      <div className="min-w-0 rounded-xl border" style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface)' }}>
+      <div className="min-w-0 rounded-lg border" style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container)' }}>
         <div className="flex min-h-[40px] items-center justify-between gap-2 px-3 py-1">
           <span className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>Tasks</span>
           {editable && (
-            <button type="button" data-print-hide="" className="deft-btn deft-btn-ghost deft-btn-sm rounded-md px-2 text-[12.5px] print:hidden"
+            <button type="button" data-print-hide="" className="deft-btn deft-btn-ghost deft-btn-sm print:hidden"
               aria-expanded={editing} onClick={() => setEditing((open) => !open)}>
               {editing ? 'Done' : 'Edit view'}
             </button>
@@ -342,16 +358,16 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
         {problem && <div className="px-3 pb-2"><Callout tone="warn" onClose={() => setProblem(null)} closeLabel="Dismiss">{problem}</Callout></div>}
         {rows.error && shown === undefined && scope ? (
           <div className="px-3 pb-3">
-            <Callout tone="error" action={<button type="button" className="deft-btn deft-btn-secondary deft-btn-sm rounded-md px-2" onClick={() => { void revalidate(); }}>Try again</button>}>
+            <Callout tone="error" action={<button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void revalidate(); }}>Try again</button>}>
               These tasks couldn’t be loaded.
             </Callout>
           </div>
         ) : shown === undefined ? (
-          <p role="status" className="px-3 pb-3 text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>Loading tasks…</p>
+          <p role="status" className="px-3 pb-3 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Loading tasks…</p>
         ) : list.length === 0 ? (
-          <p className="px-3 pb-3 text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>No tasks to show.</p>
+          <p className="px-3 pb-3 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No tasks to show.</p>
         ) : (
-          <ul className="min-w-0 border-t" style={{ borderColor: 'var(--outline-variant)' }}>
+          <ul className="min-w-0 border-t" style={{ borderColor: 'var(--ghost-border)' }}>
             {list.map((row) => (
               <TaskViewRowItem key={row.id} row={row} columns={config.columns} members={memberList}
                 readOnly={readOnlyIds?.has(row.id) ?? false} onStatus={onStatus} onAssignee={onAssignee} />
