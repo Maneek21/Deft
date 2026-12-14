@@ -3,6 +3,8 @@ import { useState } from 'react';
 import Link from 'next/link';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
+import { ActionReceipt } from '@/components/action-receipt';
+import { actionFromApproval } from '@/lib/approval-action';
 import { fmtAgentAction, HOME_NOTE, HOME_ROW } from '../lib/shared';
 import { PersonAvatar } from '@/components/person-avatar';
 import { getAgentActionProposerName } from '@/lib/agent-action-presentation';
@@ -49,6 +51,10 @@ function AgentWidget(_props: WidgetProps) {
             const employee = agentEmployees.find((emp) => emp.id === a.agent_employee_id)?.name;
             const who = getAgentActionProposerName({ ...a, employee_name: employee ?? null });
             const byPerson = a.proposer === 'user';
+            // Finished: the same receipt as under its message, Undo included.
+            if (a.receipt?.executed_at && !a.error && a.approval_status === 'approved') {
+              return <ActionReceipt key={a.id} action={{ ...actionFromApproval(a), employee_name: employee ?? null }} className="my-1" />;
+            }
             return (
               <div key={a.id} className={`${HOME_ROW} items-start py-2`}>
                 <span className={`inline-flex shrink-0${isPending ? ' status-pulse' : ''}`}>

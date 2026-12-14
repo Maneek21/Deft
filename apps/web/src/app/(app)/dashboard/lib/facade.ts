@@ -85,7 +85,7 @@ export type AgentActivity = {
   created_at: string; error: string | null; agent_employee_id: string | null;
   /** True when the viewer can approve or reject it in the Inbox. */
   viewer_can_review?: boolean;
-} & Partial<Pick<ApprovalAction, 'review_level' | 'connected_tool' | 'content_withheld' | 'content_redacted' | 'target' | 'proposer'>>;
+} & Partial<Pick<ApprovalAction, 'review_level' | 'connected_tool' | 'content_withheld' | 'content_redacted' | 'target' | 'proposer' | 'receipt' | 'requested_by_name'>>;
 
 export type AgentEmployeeBrief = { id: string; name: string };
 

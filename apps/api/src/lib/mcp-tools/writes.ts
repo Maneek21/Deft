@@ -86,7 +86,7 @@ async function insertAutoExecActionRow(
   toolName: string,
   args: Record<string, unknown>,
   ctx: ToolContext,
-  /** The message the call cites, checked by the tool (`verifiedCitedMessage`): its room shows the receipt. */
+  /** The message this call was made for (`deliveredId` of `verifiedCitedMessage`): its room shows the receipt. */
   citedMessageId: string | null | undefined,
 ): Promise<string | null> {
   try {
@@ -644,7 +644,7 @@ export async function taskCreate(
     return queueAction('task_create', { ...args, project_id: project.projectId } as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeTaskCreate(args, ctx, { citedMessageId: cited.messageId });
+  return executeTaskCreate(args, ctx, { citedMessageId: cited.deliveredId });
 }
 
 // ─── task_update ──────────────────────────────────────────────────────────
@@ -981,7 +981,7 @@ export async function taskUpdate(
     return queueAction('task_update', args as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeTaskUpdate(args, ctx, { citedMessageId: cited.messageId });
+  return executeTaskUpdate(args, ctx, { citedMessageId: cited.deliveredId });
 }
 
 // ─── message_post ─────────────────────────────────────────────────────────
@@ -1126,7 +1126,7 @@ export async function messagePost(
     return queueAction('message_post', args as Record<string, unknown>, ctx, cited.messageId);
   }
 
-  return executeMessagePost(args, ctx, { citedMessageId: cited.messageId });
+  return executeMessagePost(args, ctx, { citedMessageId: cited.deliveredId });
 }
 
 /**
@@ -1298,7 +1298,7 @@ export async function sendMessage(
     );
   }
 
-  return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, { citedMessageId: cited.messageId });
+  return executeSendMessage({ orgId: ctx.org_id, spaceId, content, parentId, ctx }, { citedMessageId: cited.deliveredId });
 }
 
 export async function executeSendMessage(opts: {

@@ -1,6 +1,7 @@
 import { stripHtml } from '@/lib/strip-html';
 import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-copy';
 import { formatDueDate } from '@/lib/due-date';
+import type { AgentActionReceipt } from '@/lib/agent-action-undo';
 import type { ApprovalTarget } from '@/lib/approval-action';
 import { humanizeToolName } from '@/lib/tool-display';
 
@@ -202,6 +203,30 @@ export function failedApprovalSnapshot<T extends { id: string }>(action: T, resu
     status: 'approved',
     approval_status: 'approved',
     error: typeof error === 'string' && error.trim() ? error : 'The approved action did not complete.',
+  };
+}
+
+/**
+ * The action to keep on screen after its approve answered: failed with its
+ * reason, or done with its receipt. Null when there is nothing finished to
+ * show: it is still waiting, still running, or was dismissed. An App action
+ * is kept only once its run says it succeeded; until then the run itself is
+ * the place to look.
+ */
+export function settledApprovalSnapshot<T extends { id: string; action?: string; source?: string | null; params?: Record<string, unknown> }>(action: T, answer: unknown) {
+  const failed = failedApprovalSnapshot(action, answer);
+  if (failed) return failed;
+  const body = objectValue(answer);
+  if (!body || body.status !== 'approved' || getApprovalMutationStatus(answer, 'approved') !== 'approved') return null;
+  if ((action.action === 'app_run_invoke' || action.source === 'app_run')
+    && getAppRunReference(action.params ?? {}, body.result)?.runState !== 'succeeded') return null;
+  return {
+    ...action,
+    status: 'approved',
+    approval_status: 'approved',
+    ...(body.result === undefined ? {} : { result: body.result }),
+    ...(body.target === undefined ? {} : { target: body.target as ApprovalTarget | null }),
+    ...(objectValue(body.receipt) ? { receipt: body.receipt as AgentActionReceipt } : {}),
   };
 }
 
@@ -605,17 +630,14 @@ function getMessageTarget(action: AgentActionForPresentation, directory?: Messag
   return 'chat';
 }
 
-/** Sources only Defty writes with, for a server that does not say who proposed an action (apps/api approval-review-facts.ts). */
-const DEFTY_SOURCES = new Set(['native', 'plan', 'mention', 'defty_capture', 'action_compiler', 'document_edit_exception', 'memory_capture', 'background']);
-
+/** Who proposed it, as the server says. Without its word, an agent: never Defty, whatever the source. */
 export function getAgentActionProposerName(action: AgentActionForPresentation): string {
   const employee = cleanText(action.employee_name);
   if (action.proposer === 'user') return cleanText(action.requested_by_name) || 'Workspace user';
   if (action.proposer === 'employee') return employee || 'Connected agent';
   if (action.proposer === 'defty') return 'Defty';
   if (action.proposer === 'unknown') return 'An agent';
-  if (action.source === 'mcp') return employee || 'Connected agent';
-  return action.source && (DEFTY_SOURCES.has(action.source) || action.source.startsWith('deterministic_')) ? 'Defty' : employee || 'An agent';
+  return employee || (action.source === 'mcp' ? 'Connected agent' : 'An agent');
 }
 
 const TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
@@ -688,6 +710,7 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     case 'mark_decision_implemented': return ['mark a decision as done', 'Mark as done'];
     case 'create_note': return [`save a note${target?.kind === 'space' && place ? ` in #${place}` : into('in')}`, 'Save note'];
     case 'create_document': return [`create a ${params.kind === 'spreadsheet' ? 'sheet' : 'document'}${into('in')}`, params.kind === 'spreadsheet' ? 'Create sheet' : 'Create document'];
+    case 'edit_document': return [`change ${place || 'a document'}`, 'Accept'];
     case 'comment_on_document': return [`comment on ${place || 'a document'}`, 'Post comment'];
     case 'write_sheet_cells': return ['change a sheet', 'Change sheet'];
     case 'write_canvas': return [`change the canvas${place ? ` of #${place}` : ''}`, 'Update canvas'];
@@ -716,6 +739,30 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
       return TOOL_VERBS.has(words.split(' ')[0]!) ? [words, sentenceCase(words)] : [`run ${words}`, `Run ${words}`];
     }
   }
+}
+
+const PAST: Record<string, string> = {
+  send: 'sent', set: 'set', make: 'made', run: 'ran', pay: 'paid', find: 'found', get: 'got', read: 'read', put: 'put', label: 'labelled',
+  cancel: 'cancelled', stop: 'stopped', write: 'wrote', buy: 'bought', tag: 'tagged', submit: 'submitted',
+};
+
+function inThePast(words: string): string {
+  const [verb = '', ...rest] = words.split(' ');
+  const said = PAST[verb] ?? (verb.endsWith('e') ? `${verb}d` : /[^aeiou]y$/.test(verb) ? `${verb.slice(0, -1)}ied` : `${verb}ed`);
+  return [said, ...rest].join(' ');
+}
+
+/** What was done, in one line that starts with who did it ("Defty posted in #beacon-2-launch"), without a full stop. */
+export function agentActionDone(action: AgentActionForPresentation & { result?: unknown }, directory?: MessageDirectory): string {
+  const who = action.proposer === 'user' ? cleanText(action.requested_by_name) || 'A workspace member' : getAgentActionProposerName(action);
+  const [wants] = requestWords(action, directory);
+  const title = truncateApprovalText(getStringParam(action.params, ['title']), 80);
+  if ((action.action === 'create_task' || action.action === 'task_create') && title) {
+    const result = objectValue(action.result);
+    const key = [result?.identifier, result?.task_identifier].find((value): value is string => typeof value === 'string' && TASK_KEY.test(value));
+    return key ? `${who} created ${key} ${title}` : `${who} ${inThePast(wants)}: ${title}`;
+  }
+  return `${who} ${inThePast(wants)}`;
 }
 
 /** Who will see it once it is there, as far as the place says. */

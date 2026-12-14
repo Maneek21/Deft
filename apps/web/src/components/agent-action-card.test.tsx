@@ -50,7 +50,7 @@ test('message approvals keep supplied names and handle unavailable or absent tar
 });
 
 test('a failed capture names the failure and links to capture history without promising a retry', () => {
-  const html = renderCard({ action: 'create_task', source: 'defty_capture', params: {},
+  const html = renderCard({ action: 'create_task', source: 'defty_capture', proposer: 'defty', params: {},
     approval_status: 'approved', error: 'Project unavailable' });
   assert.match(html, /Defty could not create a task\./);
   assert.match(html, /Project unavailable/);
@@ -59,13 +59,13 @@ test('a failed capture names the failure and links to capture history without pr
 });
 
 test('a failed capture with no specific headline still reads as a sentence', () => {
-  const html = renderCard({ action: 'task_update', source: 'defty_capture', params: {}, status: 'failed' });
+  const html = renderCard({ action: 'task_update', source: 'defty_capture', proposer: 'defty', params: {}, status: 'failed' });
   assert.doesNotMatch(html, /wants to|could not run|retry/i);
   assert.match(html, /Defty could not update a task\./);
 });
 
 test('successful captures still open the created task and ordinary failures show the reason', () => {
-  const success = renderCard({ action: 'create_task', source: 'defty_capture', params: {},
+  const success = renderCard({ action: 'create_task', source: 'defty_capture', proposer: 'defty', params: {},
     approval_status: 'approved', result: { task_id: 'task-1' } });
   assert.match(success, /Task created/);
   assert.match(success, /href="\/tasks\?task=task-1"/);

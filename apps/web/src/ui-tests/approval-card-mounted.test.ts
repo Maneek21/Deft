@@ -71,7 +71,11 @@ async function open(t: any, action: Record<string, unknown>, variant: 'compact' 
   page.setDefaultTimeout(8000);
   const errors: string[] = [];
   page.on('pageerror', (e: Error) => errors.push(e.message));
-  await page.setContent(appHtml({ theme: 'light', css }));
+  // A page with an address of its own: the app reads its storage as it loads, which a blank page refuses.
+  await page.route('**/*', (route: any) => new URL(route.request().url()).pathname === '/page'
+    ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) })
+    : route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Not found","code":"NOT_FOUND"}' }));
+  await page.goto('http://127.0.0.1/page');
   await page.addScriptTag({ content: js });
   await page.evaluate(([a, v]: any) => (window as any).__mount(a, v), [action, variant]);
   const card = page.locator('[data-approval-view]');

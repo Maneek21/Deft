@@ -1,24 +1,19 @@
 import { and, eq } from 'drizzle-orm';
 import { actionReceipts, agentActions, agentPlans } from '@deft/db/schema';
 import { db } from './db.js';
-import { generateReceipt, type ReceiptDecision, type ReceiptProposer } from './receipts.js';
+import { generateReceipt, type ReceiptDecision } from './receipts.js';
 import type { PlanStep } from './agent-plans.js';
-import { DEFTY_ACTION_SOURCES } from './approval-review-facts.js';
+import { proposerWithoutEmployee } from './approval-review-facts.js';
 
-/** Sources whose calls are made by a person with their own credential. */
+/**
+ * Sources whose calls are made by a person with their own credential. Only
+ * for a call recorded here, as it runs. Nothing else may read this list: for
+ * an action that waited, the source alone proves no person.
+ */
 const PERSON_SOURCES: ReadonlySet<string> = new Set([
   'mcp_api', // legacy /api/mcp/call with an API key not bound to an employee
   'mcp', // personal MCP token
 ]);
-
-/**
- * Who a receipt names when no agent employee is on the action: Defty only for
- * the sources Defty writes, and nobody for one that proves nothing.
- */
-export function proposerWithoutEmployee(source: string | null): ReceiptProposer {
-  if (source !== null && PERSON_SOURCES.has(source)) return 'user';
-  return source !== null && DEFTY_ACTION_SOURCES.includes(source) ? 'defty' : 'unknown';
-}
 
 /**
  * C11: a native action run directly or automatically (agent runner, plans,
@@ -85,7 +80,8 @@ export async function recordDirectActionReceipt(input: {
       approverId = typeof recorded === 'string' && recorded ? recorded : null;
     }
 
-    const proposer = input.agentEmployeeId ? 'employee' : proposerWithoutEmployee(row.source);
+    const personCalled = !input.agentEmployeeId && row.source !== null && PERSON_SOURCES.has(row.source);
+    const proposer = personCalled ? 'user' : input.agentEmployeeId ? 'employee' : proposerWithoutEmployee(row.source);
     const proposerId = input.agentEmployeeId ?? input.userId;
 
     const { terminalHistoryParams } = await import('./agent-action-execution-lease.js');
