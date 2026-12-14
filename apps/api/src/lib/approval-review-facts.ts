@@ -119,13 +119,24 @@ export const DEFTY_ACTION_SOURCES: readonly string[] = Object.freeze([
 
 type EmployeeIdentity = { slug?: string | null; runtime_kind?: string | null; is_byoa?: boolean | null };
 
+/**
+ * Who proposed an action that has no agent employee, and that is not a
+ * person's own bulk create (`hasHumanMcpBulkProvenance`). Never a person: an
+ * action a person sent through their own credential and one an agent sent with
+ * it look the same on the row. The card and every signed receipt of an
+ * approved, rejected or interrupted action read this one answer.
+ */
+export function proposerWithoutEmployee(source: string | null): 'defty' | 'unknown' {
+  return source !== null && DEFTY_ACTION_SOURCES.includes(source) ? 'defty' : 'unknown';
+}
+
 /** Who proposed the action, as far as the row proves it. */
 export function approvalProposer(row: {
   action: string; source: string | null; agent_employee_id: string | null; params: unknown; employee?: EmployeeIdentity | null;
 }): ApprovalProposer {
   if (hasHumanMcpBulkProvenance(row)) return 'user';
   if (row.agent_employee_id) return isCanonicalDeftyEmployee(row.employee) ? 'defty' : 'employee';
-  return row.source !== null && DEFTY_ACTION_SOURCES.includes(row.source) ? 'defty' : 'unknown';
+  return proposerWithoutEmployee(row.source);
 }
 
 /**
@@ -199,7 +210,8 @@ export function approvalTargetRef(row: TargetRow): ApprovalTargetRef | null {
       // The executor's order (agent-approval-resolver.ts): the room, and the thread in `parent_id`.
       // Whom or what else the agent named sends it nowhere.
       const target = record(params.target);
-      const room = text(written ?? params.resolved_space_id ?? target.space_id);
+      // One that ran by itself keeps the room in `space_id`: the last place to look, when its result was not kept.
+      const room = text(written ?? params.resolved_space_id ?? target.space_id ?? (row.executed_at ? params.space_id : null));
       if (!room) return unknown('space');
       const person = text(target.user_id);
       return inThread(params.parent_id, room) ?? { kind: 'space', id: room, ...(person ? { person } : {}) };
@@ -399,8 +411,10 @@ async function approvalTargets(
   const driveNames = await drivesFor(viewer, driveRefs);
   const appNames = await appsFor(viewer.org_id, of('app').map((ref) => ref.id));
   const people = await peopleFor(viewer, [
-    ...of('person').map((ref) => ref.id), ...of('space').map((ref) => ref.person), ...driveRefs.map((ref) => ref.asker),
+    ...of('person').map((ref) => ref.id), ...of('space').flatMap((ref) => ref.person ? [ref.person] : []), ...driveRefs.map((ref) => ref.asker),
   ]);
+  const waitingComments = await waitingCommentTitles(viewer, [...refs.values()].flatMap(({ row, ref }) =>
+    ref.kind === 'document' && row.approval_status === 'pending' ? [row.id] : []));
   // What this reader cannot open or see is told by neither its name nor its id.
   const told = (id: string, name: string | null | undefined) => name ? { id, name } : { id: '', name: null };
 
@@ -437,8 +451,8 @@ async function approvalTargets(
         return { kind: 'place', id: 'my-drive', name: row.user_id === viewer.id ? 'My drive' : asker ? `${asker}’s drive` : null };
       }
       case 'document':
-        // To everyone who can open it, as the comment's own preview does (pendingCommentPreview).
-        return { kind: 'place', ...told(ref.id, documentTitles.get(ref.id)) };
+        // While the comment waits, only to someone who may review it; afterwards to everyone who can open the document.
+        return { kind: 'place', ...told(ref.id, row.approval_status === 'pending' ? waitingComments.get(row.id) : documentTitles.get(ref.id)) };
       case 'app':
         return { kind: 'place', id: ref.id, name: appNames.get(ref.id) ?? ref.name };
       case 'place':
@@ -450,6 +464,14 @@ async function approvalTargets(
     }
   };
   return new Map([...refs].map(([id, entry]) => [id, answer(entry)]));
+}
+
+/** The document of each comment that still waits, by its action: what the comment's own preview tells this reader. */
+async function waitingCommentTitles(viewer: Viewer, actionIds: readonly string[]): Promise<Map<string, string>> {
+  if (actionIds.length === 0) return new Map();
+  const { pendingCommentPreview } = await import('./document-comments.js');
+  const previews = await Promise.all(actionIds.map((id) => pendingCommentPreview(viewer.id, viewer.org_id, id)));
+  return new Map(previews.flatMap((preview, index) => preview ? [[actionIds[index]!, preview.document.title] as const] : []));
 }
 
 /** The same read once for the same arguments. */
@@ -539,7 +561,7 @@ async function projectsFor(viewer: Viewer, projectIds: readonly string[]): Promi
   const ids = unique(projectIds);
   if (ids.length === 0) return new Map();
   const found = await db.select({ id: projects.id, name: projects.name }).from(projects)
-    .where(and(inArray(projects.id, ids), eq(projects.org_id, viewer.org_id), visibleProjectSql(viewer.id)));
+    .where(and(inArray(projects.id, ids), eq(projects.org_id, viewer.org_id), eq(projects.is_deleted, false), visibleProjectSql(viewer.id)));
   return new Map(found.map((project) => [project.id, project.name]));
 }
 
@@ -551,7 +573,7 @@ async function projectsOfTasks(viewer: Viewer, identifiers: readonly string[]): 
   const found = await db.select({ id: tasks.id, number: tasks.number, project_id: projects.id, prefix: projects.prefix })
     .from(tasks)
     .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
-    .where(and(eq(tasks.org_id, viewer.org_id), visibleTaskCondition(viewer.id), or(...parsed.map(({ identifier, named }) => named
+    .where(and(eq(tasks.org_id, viewer.org_id), eq(tasks.is_deleted, false), eq(projects.is_deleted, false), visibleTaskCondition(viewer.id), or(...parsed.map(({ identifier, named }) => named
       ? and(eq(projects.prefix, named.prefix), eq(tasks.number, named.number))
       : eq(tasks.id, identifier)))));
   return new Map(parsed.flatMap(({ identifier, named }) => {

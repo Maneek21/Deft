@@ -122,6 +122,12 @@ test('a created task somebody added something to since is not undone', skip, asy
     'dependency on another task': (_made, on) => route('POST', `/api/tasks/${on}/dependencies`, { target_task_id: other, type: 'relates_to' }),
     'dependency between its own tasks': (made) => route('POST', `/api/tasks/${made.parent}/dependencies`, { target_task_id: made.child, type: 'relates_to' }),
   };
+  const stored = async (statement: string, values: unknown[]) => { await f.client.query(statement, values); return new Response(null); };
+  const linked = (on: string, id = randomUUID()) => stored(`INSERT INTO cross_references(id,org_id,source_type,source_id,target_type,target_id,created_by)
+    VALUES($1,$2,'module_record',$3,'task',$4,$5)`, [id, f.orgId, `crm:contacts:${randomUUID()}`, on, f.adminId]);
+  additions['app record'] = (_made, on) => linked(on);
+  additions['file that only names the task'] = (_made, on) => stored(`INSERT INTO files(id,org_id,uploaded_by,filename,mime_type,size_bytes,storage_key,task_id)
+    VALUES($1,$2,$3,'old.txt','text/plain',1,$4,$5)`, [randomUUID(), f.orgId, f.adminId, `old/${randomUUID()}`, on]);
   for (const [what, add] of Object.entries(additions)) {
     for (const which of ['parent', 'child'] as const) {
       const made = await createdTask(`${what} on the ${which}`);
@@ -130,6 +136,18 @@ test('a created task somebody added something to since is not undone', skip, asy
       await refused(made.id, /added/i, made, `${what} on the ${which}`);
     }
   }
+  // The record it was asked to link when it made the task is its own; a second one is not.
+  for (const second of [true, false]) {
+    const made = await createdTask(`with its own record${second ? ' and another' : ''}`);
+    const edge = randomUUID();
+    await linked(made.parent, edge);
+    await f.client.query(`UPDATE agent_actions SET result=result || $2::jsonb WHERE id=$1`, [made.id, JSON.stringify({ linked_record: { edge_id: edge } })]);
+    if (second) {
+      await linked(made.parent);
+      await refused(made.id, /added/i, made, 'a second record');
+    } else assert.equal((await undo(made.id)).status, 200, 'its own record');
+  }
+  await f.client.query('DELETE FROM cross_references WHERE org_id=$1', [f.orgId]);
 });
 
 test('a change that does not move the time of a created task still stops its undo', skip, async () => {
@@ -239,6 +257,42 @@ test("only Defty's own finished action can be undone, and the check reads the ro
   assert.equal(refusedLate.status, 409, await refusedLate.clone().text());
   assert.equal((await refusedLate.json() as { code: string }).code, 'UNDO_NOT_APPLICABLE');
   assert.equal((await f.client.query('SELECT is_deleted FROM messages WHERE id=$1', [post])).rows[0].is_deleted, false);
+});
+
+test('an action that finishes while its undo waits is undone only by someone who may open what it made', skip, async () => {
+  const hidden = randomUUID();
+  await f.client.query(`INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'hidden','private',$3)`, [hidden, f.orgId, f.requesterId]);
+  await f.client.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), hidden, f.requesterId]);
+  const post = randomUUID();
+  await f.client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Between us')`, [post, f.orgId, hidden, f.requesterId]);
+  try {
+    const id = await f.insertAction({ action: 'post_message', params: {}, executed: false });
+    await f.client.query('BEGIN');
+    await f.client.query('UPDATE agent_actions SET result=$2::jsonb, after_state=$3::jsonb, executed_at=now() WHERE id=$1',
+      [id, JSON.stringify({ message_id: post, space_id: hidden }), JSON.stringify({ message_id: post })]);
+    const waiting = f.as(f.adminId, `/api/agent/actions/${id}/undo`, { method: 'POST' });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await f.client.query('COMMIT');
+    const answer = await waiting;
+    assert.equal(answer.status, 404, await answer.clone().text());
+    assert.deepEqual((await f.client.query('SELECT a.undone_at, m.is_deleted FROM agent_actions a, messages m WHERE a.id=$1 AND m.id=$2', [id, post])).rows,
+      [{ undone_at: null, is_deleted: false }]);
+    assert.equal((await undo(id)).status, 200, 'the person who can open the room');
+  } finally {
+    await f.client.query('DELETE FROM space_members WHERE space_id=$1', [hidden]);
+  }
+});
+
+test('a refusal names an agent only for a task this person can open', skip, async () => {
+  const created = await createdTask('with a part out of sight');
+  await f.client.query(`UPDATE tasks SET assignee_id=$2, created_by=$3, metadata='{"visibility":"restricted"}' WHERE id=$1`, [created.child, forge, f.adminId]);
+  await refused(created.id, /^Already handed to an agent\.$/, created, 'a part out of sight');
+  // A recorded id that is no part of the task says nothing about who has that task, and stays.
+  const [task, other] = [await f.insertTask({ title: 'on its own' }), await f.insertTask({ title: 'not its part', assigneeId: forge })];
+  const id = await f.insertAction({ action: 'create_task', params: {}, result: { task_id: task, subtasks: [{ id: other }] }, afterState: { id: task, status: 'todo' } });
+  const answer = await undo(id);
+  assert.equal(answer.status, 200, await answer.clone().text());
+  assert.equal((await f.client.query('SELECT is_deleted FROM tasks WHERE id=$1', [other])).rows[0].is_deleted, false);
 });
 
 test('a refusal does not name an agent this person cannot see', skip, async () => {

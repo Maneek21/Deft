@@ -58,7 +58,6 @@ import {
 } from '../lib/agent-approval-resolver.js';
 import { checkUndo, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
 import { approvalReviewFacts, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
-import { proposerWithoutEmployee } from '../lib/direct-action-receipt.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -155,7 +154,7 @@ async function maybePostApprovalConfirmation(params: {
       .limit(1);
     if (existingConfirmation) return null;
 
-    const siblingActions = await tx
+    const actionsOfMessage = await tx
       .select()
       .from(agentActions)
       .where(and(
@@ -164,6 +163,10 @@ async function maybePostApprovalConfirmation(params: {
         notInArray(agentActions.action, [DOCUMENT_SEND_ACTION, WORKSPACE_PLAN_IMPORT_ACTION]),
       ))
       .orderBy(asc(agentActions.created_at));
+    // What an agent did by itself from the same message was decided by nobody here.
+    const siblingActions = actionsOfMessage.filter((row) => !(
+      row.approval_status === 'approved' && row.agent_employee_id && !row.approved_by_user_id
+    ));
     if (siblingActions.length === 0) return null;
     if (siblingActions.some((row) => row.approval_status === 'pending')) return null;
 
@@ -1991,7 +1994,7 @@ export async function rejectActionAsReviewer(
 }
 
 class UndoRefusal extends Error {
-  constructor(readonly refused: { status: 400 | 409; code: string; message: string; agent_id?: string }) {
+  constructor(readonly refused: { status: 400 | 404 | 409; code: string; message: string; agent_id?: string; task_id?: string }) {
     super(refused.message);
   }
 }
@@ -2064,6 +2067,11 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
         ))
         .returning();
       if (!claimed) throw new UndoRefusal({ status: 400, code: 'ALREADY_UNDONE', message: 'Already undone' });
+
+      // The action may have finished since it was read, and say only now what it made.
+      if (!(await canUndoAgentAction(user, { ...claimed, action: targetKind ?? claimed.action }, tx))) {
+        throw new UndoRefusal({ status: 404, code: 'NOT_FOUND', message: 'Not found' });
+      }
 
       const [employee] = claimed.agent_employee_id
         ? await tx.select({ slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa })

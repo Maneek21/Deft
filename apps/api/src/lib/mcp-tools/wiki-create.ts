@@ -201,7 +201,7 @@ async function insertAutoExecActionRow(
   actionName: 'wiki_create' | 'wiki_update',
   args: Record<string, unknown>,
   ctx: ToolContext,
-  /** The message the call cites, checked by the tool (`verifiedCitedMessage`): its room shows the receipt. */
+  /** The message this call was made for (`deliveredId` of `verifiedCitedMessage`): its room shows the receipt. */
   citedMessageId: string | null | undefined,
 ): Promise<string | null> {
   try {
@@ -573,7 +573,7 @@ export async function wikiCreate(args: WikiCreateArgs, ctx: ToolContext): Promis
   const roomRefusal = await citedWikiSourceRefusal('wiki_create', args, null, ctx);
   if (roomRefusal) return roomRefusal;
 
-  return executeWikiCreate(args, ctx, { citedMessageId: cited.messageId });
+  return executeWikiCreate(args, ctx, { citedMessageId: cited.deliveredId });
 }
 
 export type WikiUpdateArgs = {
@@ -1102,5 +1102,5 @@ export async function wikiUpdate(args: WikiUpdateArgs, ctx: ToolContext): Promis
   const roomRefusal = target ? await citedWikiSourceRefusal('wiki_update', args, target.page, ctx) : null;
   if (roomRefusal) return roomRefusal;
 
-  return executeWikiUpdate(args, ctx, { citedMessageId: cited.messageId });
+  return executeWikiUpdate(args, ctx, { citedMessageId: cited.deliveredId });
 }
