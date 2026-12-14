@@ -206,7 +206,7 @@ test('the access page: the count has its own line, the heading fits both kinds o
   assert.doesNotMatch(page, /Your own choice|This app can also/);
   assert.match(page, /'What this app can do'/);
   assert.match(page, /<AuthScreen width="xl" align="top">/);
-  assert.match(renderToStaticMarkup(createElement(AuthScreen, { align: 'top', children: 'x' })), /justify-start/);
+  assert.match(renderToStaticMarkup(createElement(AuthScreen, { align: 'top' } as Parameters<typeof AuthScreen>[0], 'x')), /justify-start/);
 });
 
 test('an unknown address is violet from the first paint, with the very values of the default highlight', () => {
