@@ -230,7 +230,8 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
       })) });
     }
     if (url.pathname === '/api/documents/capabilities' && mode.importAndSheets) return send(200, { sheets_enabled: true, import_export_enabled: true });
-    if (url.pathname === '/api/drive-files/capabilities' && mode.files) return send(200, { files_enabled: true, max_file_bytes: 1e8 });
+    // The server always answers this; off unless the case gives files. (No answer means "unknown": no Trash total.)
+    if (url.pathname === '/api/drive-files/capabilities') return send(200, { files_enabled: mode.files !== undefined, max_file_bytes: 1e8 });
     if (url.pathname === '/api/drive-files' && method === 'GET' && mode.files) return send(200, { files: mode.files.rows });
     if (url.pathname === '/api/drive-files/favorites' && method === 'GET' && mode.files) {
       if ((mode.files.status ?? 200) !== 200) return send(mode.files.status!, { error: 'down', code: 'INTERNAL' });
@@ -778,6 +779,8 @@ test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show
     const hits = await tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]'))
       .filter((row) => row.querySelector('a[data-open]'))
       .map((row) => {
+        // A row below the fold takes no tap at all: measure it where it can be tapped.
+        row.scrollIntoView({ block: 'center' });
         const link = row.querySelector<HTMLAnchorElement>('a[data-open]')!;
         const rowBox = row.getBoundingClientRect();
         const linkBox = link.getBoundingClientRect();
