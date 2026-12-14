@@ -146,7 +146,7 @@ const lf = (name, text) => {
 
 export const FRAME_STYLE = [
   ':root{color-scheme:light;--deft-pdf-bg:#ece8e0}',
-  ':root[data-theme="dark"]{color-scheme:dark;--deft-pdf-bg:#121110}',
+  ':root[data-theme="dark"]{color-scheme:dark;--deft-pdf-bg:#040403}',
   'html,body{margin:0;background:var(--deft-pdf-bg)}',
   '#pages{display:flex;flex-direction:column;align-items:center;gap:8px;padding:8px 0}',
   '.page{position:relative;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);overflow:hidden}',
