@@ -188,5 +188,5 @@ test('dismissed, the card leaves the list and the keyboard is on the next one', 
   // With none left the bell itself keeps the keyboard, so Tab goes on inside it.
   await button(panel, 'Dismiss').evaluate((el: HTMLElement) => { el.focus(); el.click(); });
   await panel.getByText('Nothing is waiting on you.').waitFor();
-  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Notifications');
+  await page.waitForFunction(() => document.activeElement?.closest('[role="dialog"]')?.getAttribute('aria-label') === 'Notifications');
 });
