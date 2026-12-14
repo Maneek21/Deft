@@ -1,25 +1,24 @@
 {
-  "asked_at": "2026-12-14T21:17:38.816Z",
+  "asked_at": "2026-12-14T21:18:05.413Z",
   "jobs": [
     {
-      "name": "t4-chat-b",
+      "name": "t4-chat-c",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "f4a420a91936f46b13589feb4acb6fa8c040f237",
       "pages": [
-        "chat-message-delete",
-        "chat-box-typing",
-        "chat-box-people",
-        "chat-box-commands",
-        "chat-box-tasks",
-        "chat-box-emoji",
-        "chat-box-tools",
-        "chat-box-formatting",
-        "chat-box-schedule",
-        "chat-scheduled",
-        "chat-box-link",
-        "chat-box-file",
-        "chat-new-channel",
-        "chat-browse"
+        "chat-new-message",
+        "chat-members",
+        "chat-notify-menu",
+        "chat-pinned",
+        "chat-saved",
+        "chat-forward",
+        "chat-forward-failed",
+        "chat-recorder",
+        "chat-note",
+        "chat-catch-up",
+        "chat-preview",
+        "chat-preview-thread",
+        "calls"
       ],
       "modes": [
         "light",
