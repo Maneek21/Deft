@@ -1,12 +1,12 @@
 {
-  "asked_at": "2026-12-14T19:32:10.375433+00:00",
+  "asked_at": "2026-12-14T19:35:20.064Z",
   "jobs": [
     {
-      "name": "home-states-1",
+      "name": "sweep-t2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "97eb896540e9a357e70f0417ccf05746fee74015",
+      "after": "7f191f5235ff4090f7c9edbc1ef751976311a9ac",
       "pages": [
-        "all-home"
+        "layouts"
       ],
       "modes": [
         "light",
@@ -21,29 +21,8 @@
       ],
       "as": [
         "owner"
-      ]
-    },
-    {
-      "name": "notifications-2",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "34649bc200449c9c72dcf9381ce79607f7e93938",
-      "pages": [
-        "all-notifications"
       ],
-      "modes": [
-        "light",
-        "dark"
-      ],
-      "devices": [
-        "laptop",
-        "phone"
-      ],
-      "accents": [
-        "violet"
-      ],
-      "as": [
-        "owner"
-      ]
+      "kind": "sweep"
     }
   ]
 }
