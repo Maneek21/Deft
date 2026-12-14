@@ -908,6 +908,24 @@ test('People: the bulk check takes a refusal in even when the seat read fails', 
   assert.ok(!page.text().includes(INVITE.email));
 });
 
+test('People: the bulk check takes a refusal in while the seat read still hangs', async () => {
+  const gate = held();
+  let refused = false;
+  const page = await show(PEOPLE_PAGE, {
+    api: (_method, at) => {
+      if (at === '/api/members/directory') return refused ? { status: 403, body: {} } : { body: DIRECTORY };
+      if (at === '/api/members/seats') return refused ? { wait: gate.wait, body: SEATS } : { body: SEATS };
+      return at === '/api/members/u1/detail' ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.until('the invitation', () => page.text().includes(INVITE.email));
+  refused = true;
+  await reviewOneAddress(page);
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  assert.ok(!page.text().includes(INVITE.email));
+  gate.release();
+});
+
 test('People: a bulk check that was overtaken gives no plan to send', async () => {
   const gate = held();
   let next: 'ok' | 'slow' | 'refused' = 'ok';

@@ -410,20 +410,23 @@ export default function MembersPage() {
     if (!isAdmin) return null;
     const request = ++directoryRequest.current;
     const latest = () => request === directoryRequest.current;
+    // Asked at the same time, but the directory's answer is judged as soon as it is in: a seat read that fails or
+    // hangs must not keep what a refusal takes away on screen.
+    const seats = api.get('/api/members/seats').catch(() => null);
     try {
-      const [dirRes, seatsRes] = await Promise.all([
-        api.get('/api/members/directory'),
-        // A seat read that fails must not keep the directory's answer from being judged.
-        api.get('/api/members/seats').catch(() => null),
-      ]);
+      const dirRes = await api.get('/api/members/directory');
       if (latest()) setDirectoryFailed(dirRes.ok ? null : { refused: dirRes.status === 403 });
-      if (dirRes.status === 403 && latest()) clearDirectory();
+      if (dirRes.status === 403) {
+        if (latest()) clearDirectory();
+        return null;
+      }
       const dirData = dirRes.ok ? await dirRes.json() as DirectoryResponse : null;
       if (dirData && latest()) {
         setMembers(dirData.members);
         setInvites(dirData.invites);
         setSummary(dirData.summary);
       }
+      const seatsRes = await seats;
       const nextSeats = seatsRes?.ok ? await seatsRes.json() as SeatStatus : null;
       if (latest()) setSeatStatus(nextSeats);
       // A check that was overtaken gives no plan to send.
