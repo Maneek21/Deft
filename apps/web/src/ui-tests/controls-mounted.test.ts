@@ -22,7 +22,7 @@ import { PageHeader } from './src/components/page-header';
 import { ConfirmDangerous } from './src/components/confirm-dangerous';
 import { OverflowMenu } from './src/components/overflow-menu';
 import { MenuSelect } from './src/components/controls/menu-select';
-import { AppBottomSheet, AppDialog, AppMenu } from './src/components/overlay-primitives';
+import { AnchoredOverlay, AppBottomSheet, AppDialog, AppMenu } from './src/components/overlay-primitives';
 import { TabStrip } from './src/components/tab-strip';
 import { ChevronDown } from 'lucide-react';
 const VIEWS = [{ id: 'all', label: 'Everything waiting for you', count: 12 }, { id: 'hi', label: 'आपकी स्वीकृति की प्रतीक्षा में' }, { id: 'long', label: '${LONG}' }, { id: 'done', label: 'Finished by somebody else' }, { id: 'old', label: 'Archived conversations', count: 3 }];
@@ -61,16 +61,17 @@ function States() {
   <button className="deft-btn deft-btn-primary">{LONG}</button><button className="deft-btn deft-btn-secondary deft-btn-sm">Approve every change that Forge has asked for today</button>
   <button className="deft-pill">{LONG}</button><button className="deft-pill" data-active={true}>{icon}Waiting for somebody in the product team to answer<span className="deft-count">3</span></button>
   <button className="deft-chip">{LONG}</button><span className="deft-chip">A fact that goes on for rather longer than most of them do</span>
-  {['field', 'flat', 'filter'].map(variant => <MenuSelect key={variant} variant={variant} ariaLabel={variant} value="a" options={[{ value: 'a', label: LONG, description: 'One line about it.' }, { value: 'b', label: 'Short', description: 'Another.' }]} onChange={() => {}}/>)}
+  {['field', 'flat', 'filter'].map(variant => <MenuSelect key={variant} variant={variant} ariaLabel={variant} value="a" options={[{ value: 'a', label: LONG, description: 'One line about it.' }, { value: 'b', label: 'Short', description: 'Another.' }, { value: 'c', label: 'Not now', description: 'Switched off.', disabled: true }]} onChange={() => {}}/>)}
  </section>
  <section aria-label="Crowded" style={{ display: 'flex', gap: 8 }}><span style={{ minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' }}>{LONG}</span><div style={{ display: 'flex', gap: 8 }}><button className="deft-btn deft-btn-primary">New drive</button></div></section>
- <input className="deft-input" type="date" aria-label="Day"/>
+ <input className="deft-input" type="date" aria-label="Day"/><button className="deft-chip" aria-label="Add reaction">{icon}</button>
  <section aria-label="States">
   <div role="tablist" className="deft-tabs"><button role="tab" className="deft-tab" aria-selected={true}>On tab</button><button role="tab" className="deft-tab" aria-disabled="true">Off tab</button></div>
   <button className="deft-pill" data-active={true}>On pill</button><button className="deft-pill" disabled>Off pill</button>
   <button className="deft-chip" aria-pressed={true}>On chip</button><button className="deft-chip" disabled>Off chip</button>
   <button className="deft-list-row" data-selected={true}>On row</button><button className="deft-list-row" aria-disabled="true">Off row</button>
   <button className="deft-nav-row" aria-current="page">On place</button><button className="deft-nav-row" aria-disabled="true">Off place</button>
+  <button className="deft-list-row" data-selected={true} disabled>Chosen off row</button><button className="deft-nav-row" aria-current="page" aria-disabled="true">{icon}Chosen off place</button>
   <button className="deft-btn deft-btn-danger">On delete</button><button className="deft-btn deft-btn-danger" disabled>Off delete</button>
   <button className="deft-pill deft-pill-active">Old main</button>
   <button className="deft-icon-button" aria-label="Toggled" aria-pressed="true">{icon}</button><button className="deft-icon-button" aria-label="Opened" aria-expanded="true">{icon}</button>
@@ -80,7 +81,8 @@ function States() {
 const TITLES = { words: 'Plans '.repeat(34).trim(), letters: 'x'.repeat(200), short: 'Plans' };
 function Focus() {
  const [open, setOpen] = useState(''), [rows, setRows] = useState(['Trust', 'Sheet']), [view, setView] = useState('two');
- const menu = useRef(null);
+ const menu = useRef(null), more = useRef(null);
+ const [inner, setInner] = useState(''), [part, setPart] = useState(true), [extra, setExtra] = useState(false);
  const close = () => setOpen('');
  return <main data-ready style={{ padding: 12 }}><h1>Agents</h1>
  {rows.includes('Trust') && <button onClick={() => setOpen('trust')}>Delete Forge</button>}
@@ -89,24 +91,43 @@ function Focus() {
  {['words', 'letters', 'short'].map(kind => <React.Fragment key={kind}><button onClick={() => setOpen(kind)}>{'Open ' + kind}</button>
   <AppDialog open={open === kind} onClose={close} title={TITLES[kind]} description={kind === 'short' ? undefined : TITLES[kind].repeat(4)} headerActions={<button className="deft-icon-button" aria-label="Close">{icon}</button>}
    footer={<button className="deft-btn deft-btn-primary">Save</button>}><label>Field<input className="deft-input"/></label></AppDialog></React.Fragment>)}
+ <button onClick={() => setOpen('name')}>New name</button><button onClick={() => setOpen('note')}>New note</button>
+ <AppDialog open={open === 'name'} onClose={close} title="Name"><input autoFocus className="deft-input" aria-label="Its name"/></AppDialog>
+ {open === 'note' && <AppBottomSheet open onClose={close} title="Note"><input autoFocus className="deft-input" aria-label="Its note"/></AppBottomSheet>}
+ <button onClick={() => setOpen('outer')}>Open outer</button>
+ <AppDialog open={open === 'outer'} onClose={close} title="Outer"><button>First</button>{part && <button onClick={() => setInner('part')}>Remove part</button>}
+  <button ref={more} onClick={() => setExtra(true)}>More parts</button>
+  <AnchoredOverlay open={extra} onClose={() => setExtra(false)} anchorRef={more} ariaLabel="Parts"><button onClick={() => setInner('ask')}>Ask in the popover</button></AnchoredOverlay>
+  <AppDialog open={inner === 'part'} onClose={() => setInner('')} title="Remove it?"><button onClick={() => { setPart(false); setInner(''); }}>Yes, remove</button></AppDialog>
+  <AppDialog open={inner === 'ask'} onClose={() => setInner('')} title="Sure?"><button>Sure</button></AppDialog>
+ </AppDialog>
+ <button onClick={() => setOpen('cut')}>Open cut</button><button onClick={() => setOpen('bare')}>Open bare</button>
+ <AppDialog open={open === 'cut' || open === 'bare'} onClose={close} title={open === 'cut' ? TITLES.words : undefined} description="One line here."><button>Fine</button></AppDialog>
  <button ref={menu} onClick={() => setOpen('menu')}>Open menu</button>
  <ConfirmDangerous open={open === 'trust'} onClose={close} title="Delete Forge?" body="It cannot come back." confirmWord="forge" confirmLabel="Delete" variant="danger"
    onConfirm={async () => { await new Promise(done => { window.__finish = done; }); setRows(['Sheet']); }}/>
  <AppBottomSheet open={open === 'sheet'} onClose={close} title="Row"><button onClick={() => { setRows(['Trust']); close(); }}>Remove the row</button></AppBottomSheet>
- <AppMenu open={open === 'menu'} onClose={() => setOpen(now => now === 'menu' ? '' : now)} anchorRef={menu} ariaLabel="Row menu" items={[{ label: 'Rename', onSelect: () => setOpen('dialog') }]}/>
+ <AppMenu open={open === 'menu'} onClose={() => setOpen(now => now === 'menu' ? '' : now)} anchorRef={menu} ariaLabel="Row menu" items={[{ label: 'Rename', onSelect: () => setOpen('dialog') }, { label: 'Name', onSelect: () => setOpen('name') }]}/>
  <AppDialog open={open === 'dialog'} onClose={close} title="Edit" description={'Change ' + LONG + '?'}><p>{LONG}</p><SegmentedTabs label="Parts" items={[{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }]} value={view} onChange={setView}/>
   <MenuSelect ariaLabel="Trust" value="a" options={[{ value: 'a', label: 'Careful' }, { value: 'b', label: 'Standard' }]} onChange={() => {}}/><button>Last</button><button style={{ display: 'none' }}>Hidden</button></AppDialog>
  </main>;
 }
 function Narrow() {
- const [full, setFull] = useState(false);
- const items = [{ id: 'one', label: 'Everything waiting', count: full ? 101 : undefined }, { id: 'two', label: 'Finished by others', count: full ? 2048 : undefined }, { id: 'three', label: 'Open' }];
+ const [step, setStep] = useState(0), [menu, setMenu] = useState(false), row = useRef(null);
+ window.__setStep = setStep;
+ const items = [{ id: 'one', label: 'Everything waiting', count: step ? 101 : undefined }, { id: 'two', label: 'Finished by others', count: step ? 2048 : undefined }, { id: 'three', label: 'Open' }];
  const [place, setPlace] = useState('one');
- return <main data-ready style={{ padding: 12 }}><button onClick={() => setFull(true)}>Counts arrive</button>
- <SegmentedTabs label="Places" activation="manual" items={[{ id: 'one', label: 'Shared with me lately' }, { id: 'two', label: 'Recent and starred' }, { id: 'three', label: 'Everything in the bin' }]} value={place} onChange={setPlace}/><button>After</button>
- <SegmentedTabs label="Lists" items={full ? [items[1], items[0], items[2], { id: 'four', label: 'Archived conversations' }] : items} value="three" onChange={() => {}}/>
+ return <main data-ready style={{ padding: 12 }}><button onClick={() => setStep(now => now + 1)}>Next step</button>
+ <SegmentedTabs label="Places" activation="manual" items={[{ id: 'one', label: 'Shared with me lately', count: step ? 4096 : undefined }, { id: 'two', label: 'Recent and starred' }, { id: 'three', label: 'Everything in the bin' }]} value={place} onChange={setPlace}/><button>After</button>
+ <SegmentedTabs label="Lists" items={step === 2 ? [items[2], items[0], items[1]] : items} value="three" onChange={() => {}}/>
  <TabStrip data-strip>{['Everything waiting', 'Finished by others', 'Archived conversations', 'Last'].map(name => <button key={name} className="deft-pill">{name}</button>)}</TabStrip>
- <TabStrip data-short><button className="deft-pill">Alone</button></TabStrip></main>;
+ <nav className="deft-tabs no-scrollbar" data-links>{['Everything here', 'Waiting for you', 'Finished lately', 'Archived ones'].map(name => <a key={name} href="#x" className="deft-tab">{name}</a>)}</nav>
+ <TabStrip data-short><button className="deft-pill">Alone</button></TabStrip>
+ <TabStrip data-plain fade={false}><button className="deft-control deft-control-md">Documents</button><button className="deft-control deft-control-md">Members</button></TabStrip>
+ <button ref={row} onClick={() => setMenu(true)}>Row menu</button>
+ <section aria-label="Header"><PageHeader title="Recommendations" note="One line." actions={<button className="deft-btn deft-btn-secondary" style={{ width: 150 }}>Read all</button>}/></section>
+ <section aria-label="Wide word"><PageHeader title={LONG} actions={<button className="deft-btn deft-btn-secondary">Open it</button>}/></section>
+ <AppMenu open={menu} onClose={() => setMenu(false)} anchorRef={row} ariaLabel={'Actions for ' + 'x'.repeat(200)} items={['Open', 'Rename', 'Move', 'Copy link', 'Share', 'Export', 'History', 'Delete'].map(label => ({ label, onSelect() {} }))}/></main>;
 }
 const Part = { states: States, focus: Focus, narrow: Narrow }[window.__part] || Harness;
 createRoot(document.getElementById('root')).render(<Part/>);`;
@@ -140,11 +161,13 @@ async function open(t: any, { width = 1280, height = 800, touch = false, theme =
   return { page, errors };
 }
 const style = (locator: any, ...names: string[]) => locator.evaluate((el: Element, keys: string[]) => { const s = getComputedStyle(el); return Object.fromEntries(keys.map((k) => [k, s.getPropertyValue(k)])); }, names);
-const inView = (page: any) => page.waitForFunction(() => {
-  const track = document.querySelector('[role="tablist"][aria-label="Lists"]')!;
-  const [a, b] = [track.querySelector('[aria-selected="true"]')!.getBoundingClientRect(), track.getBoundingClientRect()];
+const inView = (page: any, list = 'Lists', tab = '[aria-selected="true"]') => page.waitForFunction(([name, which]: [string, string]) => {
+  const track = document.querySelector(`[role="tablist"][aria-label="${name}"]`)!;
+  const [a, b] = [track.querySelector(which)!.getBoundingClientRect(), track.getBoundingClientRect()];
   return a.left >= b.left - 0.5 && a.right <= b.right + 0.5;
-});
+}, [list, tab]);
+/** Two frames: what the page does itself after a change, such as the first call of a size observer, is over. */
+const settled = (page: any) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
 for (const width of [320, 360]) test(`${width} px: long tabs scroll inside their own track, the open one is in view and the page never moves sideways`, async (t) => {
   const { page, errors } = await open(t, { width, touch: true });
@@ -328,6 +351,42 @@ test('a menu: a long choice can be read whole, and only the name of the chosen o
   assert.equal(await chosen.locator('[id$="-label"]').evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).textOverflow !== 'ellipsis'), true, 'whole');
   assert.equal((await style(chosen, 'font-weight'))['font-weight'], '600');
   assert.equal((await style(chosen.locator('[data-description]'), 'font-weight'))['font-weight'], '400');
+  const off = page.getByRole('menuitemradio', { name: 'Not now' });
+  assert.equal(await off.isDisabled(), true);
+  const { color } = await style(off, 'color');
+  assert.equal((await style(off.locator('[data-description]'), 'color')).color, color, 'a switched-off item dims as a whole');
+  assert.notEqual((await style(chosen.locator('[data-description]'), 'color')).color, color);
+});
+
+test('a chosen row or place that is switched off dims, icon and all', async (t) => {
+  const { page } = await open(t, { part: 'states' });
+  for (const kind of ['row', 'place']) {
+    const off = await style(page.getByRole('button', { name: `Off ${kind}`, exact: true }), 'color');
+    const both = page.getByRole('button', { name: `Chosen off ${kind}` });
+    assert.deepEqual(await style(both, 'color'), off, kind);
+    assert.notEqual((await style(both, 'background-color'))['background-color'], 'rgba(0, 0, 0, 0)', `${kind} still looks chosen`);
+  }
+  const place = page.getByRole('button', { name: 'Chosen off place' });
+  assert.deepEqual(await style(place.locator('svg'), 'color'), await style(place, 'color'), 'icon');
+});
+
+test('a MenuSelect in a form or a row answers to the pointer and to a press', async (t) => {
+  const { page } = await open(t, { part: 'states' });
+  await page.addStyleTag({ content: '* { transition: none !important; }' });
+  for (const [variant, part] of [['field', 'border-top-color'], ['flat', 'background-color']] as const) {
+    const control = page.getByRole('button', { name: new RegExp(`^${variant}:`) });
+    const look = async () => (await style(control, part))[part];
+    await page.mouse.move(0, 0);
+    const rest = await look();
+    const box = (await control.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const hover = await look();
+    await page.mouse.down();
+    const pressed = await look();
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
+    assert.equal(new Set([rest, hover, pressed]).size, 3, `${variant}: ${JSON.stringify([rest, hover, pressed])}`);
+  }
 });
 
 const active = (page: any, text: string) => page.waitForFunction((want: string) => document.activeElement?.textContent === want, text);
@@ -397,6 +456,69 @@ test('a dialog: Tab goes round only what it can reach, a menu inside closes on T
   await active(page, 'Open menu');
 });
 
+test('a dialog or a sheet whose own field takes the focus gives it back to what opened it', async (t) => {
+  const { page } = await open(t, { part: 'focus' });
+  const field = (name: string) => page.waitForFunction((label: string) => document.activeElement?.getAttribute('aria-label') === label, name);
+  for (const [button, name] of [['New name', 'Its name'], ['New note', 'Its note'], ['New name', 'Its name']] as const) {
+    await page.getByRole('button', { name: button }).focus();
+    await page.keyboard.press('Enter');
+    await field(name);
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
+    await active(page, button);
+  }
+  await page.getByRole('button', { name: 'Open menu' }).focus();
+  await page.keyboard.press('Enter');
+  await active(page, 'Rename');
+  await page.keyboard.press('ArrowDown');
+  await active(page, 'Name');
+  await page.keyboard.press('Enter');
+  await field('Its name');
+  await page.keyboard.press('Escape');
+  await active(page, 'Open menu');
+});
+
+test('a box inside a box: the focus stays in the one that is still open, also when the button inside is gone', async (t) => {
+  const { page } = await open(t, { part: 'focus' });
+  const press = async (name: string) => { await page.getByRole('button', { name }).focus(); await page.keyboard.press('Enter'); };
+  await press('Open outer');
+  await active(page, 'First');
+  await press('Remove part');
+  await active(page, 'Yes, remove');
+  await page.keyboard.press('Escape');
+  await active(page, 'Remove part');
+  await press('Remove part');
+  await active(page, 'Yes, remove');
+  await page.keyboard.press('Enter');
+  await active(page, 'First');
+  await press('More parts');
+  await press('Ask in the popover');
+  await active(page, 'Sure');
+  await page.keyboard.press('Escape');
+  await active(page, 'Ask in the popover');
+  await page.keyboard.press('Escape');
+  await active(page, 'More parts');
+  await page.keyboard.press('Escape');
+  await active(page, 'Open outer');
+});
+
+test('a dialog that had a cut title keeps no trace of it when it opens without one', async (t) => {
+  const { page } = await open(t, { part: 'focus', width: 390 });
+  const line = page.getByRole('dialog').getByText('One line here.');
+  const gap = async () => (await style(line, 'margin-top'))['margin-top'];
+  await page.getByRole('button', { name: 'Open bare' }).click();
+  await line.waitFor();
+  const before = await gap();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Open cut' }).click();
+  await page.locator('[data-full-title]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Open bare' }).click();
+  await line.waitFor();
+  assert.equal(await gap(), before);
+  assert.notEqual(before, '0px');
+});
+
 for (const kind of ['words', 'letters', 'short']) test(`390 x 700: a dialog titled in ${kind} keeps Close at the top right, and its field and buttons in reach`, async (t) => {
   const { page } = await open(t, { part: 'focus', width: 390, height: 700, touch: true });
   await page.getByRole('button', { name: `Open ${kind}` }).click();
@@ -439,15 +561,20 @@ test('360 px: a long name in a dialog wraps', async (t) => {
 test('360 px: counts that arrive and a new order leave the open tab in view; a strip fades only while there is more and nobody is in it', async (t) => {
   const { page } = await open(t, { part: 'narrow', width: 360, touch: true });
   await inView(page);
-  await page.getByRole('button', { name: 'Counts arrive' }).click();
+  // The counts alone: the same tabs in the same order, only wider.
+  await page.getByRole('button', { name: 'Next step' }).click();
   await page.getByText('2048').waitFor();
+  await inView(page);
+  // Then the order alone.
+  await page.getByRole('button', { name: 'Next step' }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Lists"] [role="tab"]')!.textContent === 'Open');
   await inView(page);
   const mask = (which: string) => style(page.locator(which), 'mask-image').then((s: any) => s['mask-image']);
   assert.match(await mask('[data-strip]'), /linear-gradient/);
   await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-short]')!).maskImage === 'none');
   await page.getByRole('button', { name: 'Everything waiting', exact: true }).focus();
   assert.equal(await mask('[data-strip]'), 'none', 'while the focus is inside');
-  await page.getByRole('button', { name: 'Counts arrive' }).focus();
+  await page.getByRole('button', { name: 'Next step' }).focus();
   assert.match(await mask('[data-strip]'), /linear-gradient/);
   await page.locator('[data-strip]').evaluate((el: HTMLElement) => { el.scrollLeft = el.scrollWidth; });
   await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-strip]')!).maskImage === 'none');
@@ -472,8 +599,7 @@ test('360 px: manual tabs: the arrows move the focus alone, in view, and Enter, 
   await list.getByRole('tab').first().focus();
   await page.keyboard.press('End');
   assert.deepEqual(await state(), { open: 0, focus: 2, stop: '-1,-1,0' });
-  const seen = await list.evaluate((track: Element) => { const [a, b] = [document.activeElement!.getBoundingClientRect(), track.getBoundingClientRect()]; return a.left >= b.left - 0.5 && a.right <= b.right + 0.5; });
-  assert.equal(seen, true, 'the focused tab is in view');
+  await inView(page, 'Places', ':focus');
   await page.keyboard.press('Enter');
   assert.deepEqual(await state(), { open: 2, focus: 2, stop: '-1,-1,0' });
   await page.keyboard.press('ArrowLeft');
@@ -486,6 +612,97 @@ test('360 px: manual tabs: the arrows move the focus alone, in view, and Enter, 
   assert.deepEqual(await state(), { open: 1, focus: -1, stop: '-1,0,-1' }, 'the way back in is the open tab');
   await list.getByRole('tab').first().click();
   assert.equal((await state()).open, 0);
+});
+
+test('360 px: manual tabs: the focused tab stays in view when a count arrives, and leaving brings the open one back', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360, touch: true });
+  const list = page.getByRole('tablist', { name: 'Places' });
+  await list.getByRole('tab').first().focus();
+  await page.keyboard.press('End');
+  await inView(page, 'Places', ':focus');
+  await page.evaluate(() => { (window as any).__setStep(1); });
+  await list.getByText('4096').waitFor();
+  await settled(page);
+  await inView(page, 'Places', ':focus');
+  await page.keyboard.press('Tab');
+  await active(page, 'After');
+  assert.equal(await list.getByRole('tab').first().getAttribute('aria-selected'), 'true');
+  await inView(page, 'Places');
+});
+
+test('360 px: End pressed again after a scroll by hand shows the focused tab again', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360, touch: true });
+  for (const name of ['Places', 'Lists']) {
+    const list = page.getByRole('tablist', { name });
+    await list.getByRole('tab').last().focus();
+    await page.keyboard.press('End');
+    await inView(page, name, ':focus');
+    await settled(page);
+    await list.evaluate((track: Element) => { track.scrollLeft = 0; });
+    assert.ok(await list.evaluate((track: Element) => document.activeElement!.getBoundingClientRect().right > track.getBoundingClientRect().right), `${name}: out of view first`);
+    await page.keyboard.press('End');
+    await inView(page, name, ':focus');
+  }
+});
+
+test('360 px: the actions of a page go below its title before a word of it breaks', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360, touch: true });
+  const part = page.getByRole('region', { name: 'Header' });
+  const title = (await part.getByRole('heading').boundingBox())!;
+  const button = (await part.getByRole('button').boundingBox())!;
+  assert.ok(title.height < 40 && button.y >= title.y + title.height, JSON.stringify({ title, button }));
+  const word = (await page.getByRole('region', { name: 'Wide word' }).getByRole('heading').boundingBox())!;
+  assert.ok(word.x + word.width <= 360 && word.height > 40, 'a word wider than the page still wraps');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+});
+
+test('360 px: a tab that is a link keeps room for its ring when it is scrolled into view', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360 });
+  const room = await page.locator('[data-links] a').evaluateAll((links: Element[]) => [...links, ...links.slice().reverse()].map((link) => {
+    link.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const [a, b] = [link.getBoundingClientRect(), link.parentElement!.getBoundingClientRect()];
+    return Math.min(a.left - b.left, b.right - a.right);
+  }));
+  assert.equal(room.length, 8);
+  assert.ok(Math.min(...room) >= 3.5, JSON.stringify(room));
+});
+
+for (const theme of ['light', 'dark'] as const) test(`${theme}: the focus ring is whole in a strip, with the fade and without`, async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360, theme });
+  for (const [strip, name] of [['[data-short]', 'Alone'], ['[data-plain]', 'Documents']] as const) {
+    await page.locator(`${strip} button`).first().focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await active(page, name);
+    const ring = await page.evaluate((which: string) => {
+      const s = getComputedStyle(document.activeElement!), a = document.activeElement!.getBoundingClientRect(), b = document.querySelector(which)!.getBoundingClientRect();
+      const out = parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth);
+      return { line: `${s.outlineStyle} ${s.outlineWidth}`, inside: a.left - out >= b.left - 0.5 && a.top - out >= b.top - 0.5 && a.right + out <= b.right + 0.5 && a.bottom + out <= b.bottom + 0.5 };
+    }, strip);
+    assert.deepEqual(ring, { line: 'solid 2px', inside: true }, strip);
+  }
+});
+
+test('568 x 320: a sheet titled with a 200-letter name shows its last action', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 568, height: 320, touch: true });
+  await page.getByRole('button', { name: 'Row menu' }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.waitFor();
+  await active(page, 'Open');
+  const last = page.getByRole('menuitem', { name: 'Delete' });
+  // As a finger would: the list scrolls, nothing else does.
+  await last.evaluate((el: Element) => { const list = el.closest('.overflow-y-auto')!; list.scrollTop = list.scrollHeight; });
+  const [a, b] = [(await last.boundingBox())!, (await sheet.boundingBox())!];
+  assert.ok(a.y >= b.y && a.y + a.height <= b.y + b.height && b.y + b.height <= 320.5, JSON.stringify([a, b]));
+  assert.ok((await sheet.getAttribute('aria-labelledby')) !== null);
+  assert.ok((await sheet.evaluate((el: Element) => document.getElementById(el.getAttribute('aria-labelledby')!)!.textContent!.length)) > 200, 'the name is whole');
+});
+
+test('touch: a chip with only an icon has it in the middle', async (t) => {
+  const { page } = await open(t, { part: 'states', width: 360, touch: true });
+  const chip = page.getByRole('button', { name: 'Add reaction' });
+  const [box, mark] = [(await chip.boundingBox())!, (await chip.locator('svg').boundingBox())!];
+  assert.ok(box.width >= 44 && Math.abs(box.x + box.width / 2 - mark.x - mark.width / 2) < 1 && Math.abs(box.y + box.height / 2 - mark.y - mark.height / 2) < 1, JSON.stringify([box, mark]));
 });
 
 for (const reducedMotion of ['no-preference', 'reduce'] as const) test(`busy, motion ${reducedMotion}: a ring beside the label`, async (t) => {
