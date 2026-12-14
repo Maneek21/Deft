@@ -7,6 +7,7 @@ import { SegmentedTabs } from '@/components/segmented-tabs';
 import { RecordKey, RecordPath } from '@/components/record-key';
 import { PageHeader } from '@/components/page-header';
 import { EmptyState } from '@/components/empty-state';
+import { Checkbox } from '@/components/controls/checkbox';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { css, over, ratio, resolve, SURFACES, tokensFor, type Rgba, type Tokens } from './theme-tokens';
 
@@ -287,6 +288,10 @@ test('a toggle that is busy keeps its icon: only other icon buttons swap it for 
   assert.ok(swaps.length > 0);
   for (const s of swaps) assert.match(s, /:not\(\[aria-pressed\]\)/, s);
   for (const s of RULES.flatMap((r) => r.selectors).filter((x) => /^\.deft-icon-button.*::before/.test(x))) assert.match(s, /:not\(\[aria-pressed\]\)/, s);
+});
+
+test('Checkbox: its hidden input stays with its label, so a tick in a scrolling list does not move the page', () => {
+  assert.match(render(<Checkbox checked={false} onChange={() => {}} ariaLabel="Done" />), /^<label class="relative /);
 });
 
 test('EmptyState: its one next step is the main button', () => {
