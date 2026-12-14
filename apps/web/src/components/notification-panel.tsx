@@ -1,15 +1,20 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as PressEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { Bell, ChevronRight } from 'lucide-react';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
-import { AttentionRow } from '@/components/attention-row';
+import { AttentionRow, RowActionHelp, RowActionHelpButton, rowActionsOf } from '@/components/attention-row';
+import { Callout } from '@/components/controls/callout';
 import { useAttention } from '@/hooks/use-attention';
+import { useRowFocus } from '@/hooks/use-notification-place';
 import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { api } from '@/lib/api';
+
+const HELP_ID = 'bell-row-help';
+const ALL_ID = 'bell-open-notifications';
 
 /**
  * Opens over the page, beside the side menu (which clips what is inside it, so the panel hangs on the body). On a phone
@@ -35,6 +40,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   const {
     items,
     counts,
+    error,
     isLoading,
     refresh,
     markSeen,
@@ -73,6 +79,21 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   const { retain, retainedFor } = useRetainedApprovalFailures();
   const failedApprovals = retainedFor('needs_you', items.flatMap((item) => (item.approval ? [item.approval] : [])));
 
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const rowActions = isLoading || error ? [] : rowActionsOf(items, false);
+  const keepFocus = useRowFocus(ref, `#${ALL_ID}`);
+  /** A row button that failed says so; the row is then still there to press again. */
+  const run = (change: Promise<unknown>) => {
+    setNotice(null);
+    change.catch(() => setNotice('That did not go through. Try again.'));
+  };
+  /** A link opens its page here, and the panel would lie over it. A link opened in a new tab leaves the panel open. */
+  const pressed = (event: PressEvent<HTMLElement>) => {
+    keepFocus(event);
+    if ((event.target as Element).closest('a[href]') && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) onClose();
+  };
+
   const mutateApproval = async (card: AgentAction, action: 'approve' | 'reject') => {
     const response = await api.post(`/api/agent/actions/${card.id}/${action}`, {});
     if (!response.ok) {
@@ -91,26 +112,40 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
       ref={ref}
       role="dialog"
       tabIndex={-1}
-      aria-label="Needs your attention"
-      className="fixed bottom-0 left-0 right-0 z-[9999] flex max-h-[70vh] flex-col overflow-hidden rounded-t-2xl outline-none md:bottom-auto md:left-[var(--panel-left)] md:right-auto md:top-[var(--panel-top)] md:max-h-[min(540px,calc(100dvh-var(--panel-top)-12px))] md:w-[min(380px,calc(100vw-var(--panel-left)-12px))] md:rounded-xl"
-      style={{ '--panel-left': `${place.left}px`, '--panel-top': `${place.top}px`, background: 'var(--surface-container-highest)', boxShadow: 'var(--glass-shadow)', paddingBottom: 'env(safe-area-inset-bottom)' } as CSSProperties}
+      aria-label="Notifications"
+      onClick={pressed}
+      className="fixed bottom-0 left-0 right-0 z-[9999] flex max-h-[70vh] flex-col overflow-hidden rounded-t-2xl outline-none md:bottom-auto md:left-[var(--panel-left)] md:right-auto md:top-[var(--panel-top)] md:max-h-[min(540px,calc(100dvh-var(--panel-top)-12px))] md:w-[min(400px,calc(100vw-var(--panel-left)-12px))] md:rounded-2xl"
+      style={{ '--panel-left': `${place.left}px`, '--panel-top': `${place.top}px`, background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)', paddingBottom: 'env(safe-area-inset-bottom)' } as CSSProperties}
     >
-      <div className="flex shrink-0 items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--border)' }}>
-        <div>
-          <p className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Needs you</p>
-          <p className="text-[11px]" style={{ color: 'var(--muted)' }}>{counts.needs_you.count} open</p>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2.5" style={{ borderColor: 'var(--ghost-border)' }}>
+        <div className="min-w-0">
+          <p className="deft-section-title" style={{ color: 'var(--on-surface)' }}>Notifications</p>
+          <p className="text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
+            {isLoading ? 'Loading…' : error ? 'Could not load the count' : `Needs you: ${counts.needs_you.count} open`}
+          </p>
         </div>
-        <button type="button" onClick={() => void markAllSeen('needs_you')} disabled={counts.needs_you.unseen === 0} className="deft-pill min-h-[30px] disabled:opacity-45">
-          Mark seen
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          {rowActions.length > 0 && <RowActionHelpButton id={HELP_ID} open={helpOpen} onToggle={() => setHelpOpen((open) => !open)} />}
+          <button type="button" onClick={() => run(markAllSeen('needs_you'))} disabled={counts.needs_you.unseen === 0} className="deft-btn deft-btn-secondary deft-btn-sm">
+            Mark seen
+          </button>
+        </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3">
+        {helpOpen && rowActions.length > 0 && <div className="pt-3"><RowActionHelp id={HELP_ID} actions={rowActions} /></div>}
+        {notice && <div className="pt-3"><Callout tone="error" urgent onClose={() => setNotice(null)}>{notice}</Callout></div>}
         {isLoading ? (
-          <p className="py-10 text-center text-[12px]" style={{ color: 'var(--muted)' }}>Loading...</p>
+          <p role="status" className="py-10 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
+        ) : error && items.length === 0 ? (
+          <div className="py-3">
+            <Callout tone="error" action={<button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void refresh(); }}>Try again</button>}>
+              Could not load your notifications.
+            </Callout>
+          </div>
         ) : items.length === 0 && failedApprovals.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 py-12" style={{ color: 'var(--muted)' }}>
-            <Bell size={22} strokeWidth={1.5} />
+          <div className="flex flex-col items-center gap-2 py-12" style={{ color: 'var(--on-surface-variant)' }}>
+            <Bell size={20} strokeWidth={1.6} aria-hidden="true" />
             <span className="text-[13px]">Nothing is waiting on you.</span>
           </div>
         ) : <>{failedApprovals.map((action) => (
@@ -121,7 +156,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
           if (item.kind === 'approval' && item.approval) {
             const action: AgentAction = actionFromApproval(item);
             return (
-              <div key={item.id} className="py-2">
+              <div key={item.id} data-notification={item.id} className="py-2">
                 <AgentActionCard
                   action={action}
                   variant="compact"
@@ -135,17 +170,17 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
             <AttentionRow
               key={item.id}
               item={item}
-              onSeen={() => { void markSeen(item.id); }}
-              onAcknowledge={() => { void acknowledge(item.id); }}
-              onResolve={() => { void resolve(item.id); }}
-              onSnooze={() => { void snooze(item.id, new Date(Date.now() + 60 * 60 * 1000)); }}
+              onSeen={() => { void markSeen(item.id).catch(() => undefined); }}
+              onAcknowledge={() => run(acknowledge(item.id))}
+              onResolve={() => run(resolve(item.id))}
+              onSnooze={() => run(snooze(item.id, new Date(Date.now() + 60 * 60 * 1000)))}
             />
           );
         })}</>}
       </div>
 
-      <Link href="/inbox" onClick={onClose} className="flex shrink-0 items-center justify-center gap-1 border-t px-4 py-2.5 text-[12px] font-medium" style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}>
-        Open Inbox <ChevronRight size={13} />
+      <Link id={ALL_ID} href="/inbox" className="flex min-h-11 shrink-0 items-center justify-center gap-1 border-t px-4 py-2 text-[13px] font-medium" style={{ borderColor: 'var(--ghost-border)', color: 'var(--primary)' }}>
+        Open Notifications <ChevronRight size={14} aria-hidden="true" />
       </Link>
     </div>,
     document.body,
