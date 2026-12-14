@@ -199,6 +199,7 @@ for (const from of ['the menu', 'the status window'] as const) test(`an answer t
     app.click(app.named('Priya ShahOnline'));
     await app.until('the window', () => app.named('🤒 Out sick'));
     app.click(app.named('🤒 Out sick'));
+    await app.until('the preset fills it', () => (app.document.querySelector('[role="dialog"] input[aria-label="Status"]') as any).value === 'Out sick');
     app.click(app.named('Save'));
     await app.until('it is asked', () => !app.data.hold['/api/users/status']);
   }
@@ -208,6 +209,31 @@ for (const from of ['the menu', 'the status window'] as const) test(`an answer t
   await settle();
   assert.equal(app.document.querySelector('aside'), null, 'nobody is signed in');
   assert.ok(!app.document.body.textContent.includes('Priya Shah'));
+});
+
+test('a slow save of a status window that was closed leaves the one opened since alone, and its status shows', async (t) => {
+  const app = await open(t);
+  let answer = () => {};
+  app.data.hold = { '/api/users/status': new Promise<void>((resolve) => { answer = resolve; }) };
+  const field = () => app.document.querySelector('[role="dialog"] input[aria-label="Status"]') as any;
+  const openWindow = async () => { app.click(app.named('Priya ShahOnline')); await app.until('the window', field); };
+  await openWindow();
+  app.click(app.named('🤒 Out sick'));
+  await app.until('the preset fills it', () => field().value === 'Out sick');
+  app.click(app.named('Save'));
+  await app.until('it is asked', () => !app.data.hold['/api/users/status']);
+  app.click(app.named('Close', field().closest('[role="dialog"]')));
+  await app.until('it closes', () => !field());
+
+  await openWindow();
+  const second = field();
+  assert.equal(second.value, '');
+  Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(second, 'At the dentist');
+  second.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  answer();
+  await app.until('the saved status shows', () => app.aside().textContent.includes('🤒'));
+  await settle();
+  assert.ok(field() === second && second.value === 'At the dentist', 'the new window stays, with its text');
 });
 
 test('while Do Not Disturb is being switched off, no moon stands beside Online', async (t) => {
