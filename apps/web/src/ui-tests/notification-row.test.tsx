@@ -5,6 +5,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AttentionRow, RowActionHelp, rowActionsOf } from '@/components/attention-row';
 import type { AttentionItem } from '@/hooks/use-attention';
+import { isNoAccess, LoadError } from '@/lib/load-error';
+import { approvalRowId, inListOrder } from '@/lib/notification-order';
 
 // A row of the Notifications page and of the bell (170): the buttons beside the link, what each says it does, and long
 // names. notifications-mounted.test.ts presses them.
@@ -18,7 +20,7 @@ const none = () => undefined;
 const row = (value: AttentionItem, props: Record<string, unknown> = {}) => renderToStaticMarkup(createElement(AttentionRow, {
   item: value, onSeen: none, onAcknowledge: none, onResolve: none, onSnooze: none, onFeedback: none, ...props,
 }));
-const buttons = (html: string) => [...html.matchAll(/<button[^>]*title="([^"]+)"[^>]*>([^<]+)<\/button>/g)].map((m) => ({ does: m[1]!, label: m[2]! }));
+const buttons = (html: string) => [...html.matchAll(/<button[^>]*title="([^"]+)"[^>]*>(?:<svg.*?<\/svg>)?([^<]+)<\/button>/g)].map((m) => ({ does: m[1]!, label: m[2]! }));
 
 test('no button is inside the link, and the link still holds the title and the text', () => {
   const html = row(item({ metadata: AI, priority: 'high' }), { actions: createElement('button', { type: 'button', title: 'x' }, 'Grant') });
@@ -80,8 +82,17 @@ test('new, more and urgent are words too, not only a dot, a number and a colour'
   const html = row(item({ state: 'open_unseen', event_count: 3, priority: 'critical' }));
   assert.match(html, /class="sr-only">New/);
   assert.match(html, /aria-label="2 more"|class="sr-only">[^<]*more/);
-  assert.match(html, /class="sr-only">Urgent/);
-  assert.doesNotMatch(row(item()), /sr-only">(New|Urgent|High priority)/);
+  assert.match(html, />Urgent<\/span>/);
+  assert.match(row(item({ priority: 'high' })), />High<\/span>/);
+  assert.doesNotMatch(row(item()), />(New|Urgent|High)</);
+});
+
+test('Own this, Later and Clear carry their icons, and the time has digits of one width', () => {
+  const html = row(item({ metadata: AI, priority: 'high' }));
+  for (const [icon, label] of [['check', 'Own this'], ['clock-3', 'Later'], ['x', 'Clear']]) {
+    assert.match(html, new RegExp(`lucide-${icon}[ "][^>]*aria-hidden="true"[^>]*>(?:(?!<button).)*?${label}<`), label);
+  }
+  assert.match(html, /class="deft-num[^"]*">[^<]+<\/span>/);
 });
 
 test('a row you own says so', () => {
@@ -95,6 +106,31 @@ test('an agent\'s suggestion carries the slash, not a sparkle', () => {
   assert.doesNotMatch(html, /sparkles/);
 });
 
+const kept = (id: string, at?: string) => ({ id: approvalRowId(id), at });
+const at = (minutes: number) => new Date(Date.UTC(2026, 11, 14, 12, minutes)).toISOString();
+const listed = (id: string, minutes: number, extra: Partial<AttentionItem> = {}) => item({ id, last_event_at: at(minutes), ...extra });
+const waits = (id: string, minutes: number) => listed(`i-${id}`, minutes, { kind: 'approval', approval: { id } as AttentionItem['approval'] });
+const order = (...args: Parameters<typeof inListOrder>) => inListOrder(...args).map((entry) => `${entry.id}${entry.kept ? ' kept' : ''}`);
+
+test('what was decided here keeps the place its card had', () => {
+  const rows = [listed('a', 50), waits('one', 40), listed('b', 30), listed('c', 10)];
+  assert.deepEqual(order(rows, []), ['a', 'approval:one', 'b', 'c']);
+  // The list still has it, then it has let it go: the same place under the same name.
+  assert.deepEqual(order(rows, [kept('one', at(40))]), ['a', 'approval:one kept', 'b', 'c']);
+  const left = rows.filter((one) => one.id !== 'i-one');
+  assert.deepEqual(order(left, [kept('one', at(40))]), ['a', 'approval:one kept', 'b', 'c']);
+  // Something new came in above, an earlier one was decided too, and one lies under the last row.
+  assert.deepEqual(order([listed('new', 59), ...left], [kept('two', at(5)), kept('one', at(40)), kept('three', at(20))]),
+    ['new', 'a', 'approval:one kept', 'b', 'approval:three kept', 'c', 'approval:two kept']);
+  assert.deepEqual(order([], [kept('two', at(5)), kept('one', at(40))]), ['approval:one kept', 'approval:two kept']);
+  assert.deepEqual(order([listed('a', 50)], [kept('one')]), ['approval:one kept', 'a'], 'a place nobody knows is the top');
+});
+
+test('only a 403 says there is no access', () => {
+  assert.equal(isNoAccess(new LoadError(403, 'Forbidden')), true);
+  for (const error of [new LoadError(500, 'x'), new LoadError(401, 'x'), new Error('403'), null, undefined]) assert.equal(isNoAccess(error), false);
+});
+
 const source = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
 test('the page, the bell, Home, Settings and app history all say Notifications', () => {
   for (const [file, text] of [
@@ -102,7 +138,7 @@ test('the page, the bell, Home, Settings and app history all say Notifications',
     ['../components/notification-panel.tsx', /Open Notifications/],
     ['../app/(app)/dashboard/page.tsx', /waiting in Notifications/],
     ['../app/(app)/dashboard/widgets/agent.tsx', /Review in Notifications/],
-    ['../app/(app)/settings/agent/page.tsx', /Notifications &gt; Approvals/],
+    ['../app/(app)/settings/agent/page.tsx', /Notifications &gt; Needs you/],
     ['../components/modules/module-app-run-history.tsx', /Open Notifications/],
   ] as const) {
     const text169 = /in your Inbox|Open Inbox|Review in Inbox|>Inbox &gt;|Could not load Inbox|Inbox lanes|^\s*Inbox\s*$/m;

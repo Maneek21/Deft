@@ -3,6 +3,7 @@
 import { useCallback, useEffect } from 'react';
 import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
+import { LoadError } from '@/lib/load-error';
 import { getSocket } from '@/lib/socket';
 import { useAuth } from '@/lib/auth-context';
 import type { ApprovalFacts } from '@/lib/approval-action';
@@ -72,7 +73,7 @@ async function fetchAttention(key: string): Promise<AttentionResponse> {
   if (!isActiveSessionCacheKey(key)) { await response.body?.cancel(); throw new Error('Attention access changed.'); }
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
-    throw new Error(body?.error ?? `Failed to load attention (${response.status})`);
+    throw new LoadError(response.status, body?.error ?? 'Failed to load attention');
   }
   const value = await response.json();
   if (!isActiveSessionCacheKey(key)) throw new Error('Attention access changed.');

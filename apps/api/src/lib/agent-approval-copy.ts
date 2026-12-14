@@ -14,6 +14,22 @@ export const APPROVAL_CARD_COPIES: readonly string[] = [
   'It is also mirrored in Inbox under Needs you.',
 ];
 
+// Where Defty says an approval waits: the words of today's instructions (agent-runner.ts), and those of replies written
+// from the older ones.
+const LISTED_IN = String.raw`(?:Inbox|Notifications),?\s+(?:under|in)\s+(?:the\s+)?["']?(?:Approvals|Needs you)["']?(?:\s+(?:tab|list))?`;
+const SENT_AWAY = new RegExp(String.raw`(?:Please\s+)?(?:check|open|go to)\s+(?:your\s+)?${LISTED_IN}\s+to\s+approve\s+or\s+reject[^.\n]*(?:\.|$)`, 'gi');
+const ALSO_THERE = new RegExp(String.raw`(?<=^|[.!?]\s+|\n)(?:You can also (?:manage|find|see) (?:this|it)|(?:It|This) is also listed) in (?:your\s+)?${LISTED_IN}\.?`, 'gi');
+/** The old name inside any other sentence. */
+const OLD_NAME = /\bInbox,?\s+(?:under|in)\s+(?:the\s+)?["']?Approvals["']?(?:\s+tab)?/gi;
+
+/** Defty's own words about where an approval waits give way to one wording: its card is under the message. */
+export function normalizeApprovalSurfaceCopy(text: string): string {
+  const normalized = text.replace(SENT_AWAY, APPROVAL_CARD_COPY).replace(ALSO_THERE, APPROVAL_ALSO_LISTED_COPY)
+    .replace(OLD_NAME, 'Notifications, under Needs you');
+  const mentionsInlineCard = /\b(?:approval card|approve\/reject (?:button|card)|approve or dismiss|below this message|here to finalize)\b/i.test(normalized);
+  return mentionsInlineCard ? normalized : `${normalized.trim()}\n\n${APPROVAL_CARD_COPY}`;
+}
+
 /** Reconcile presentation only; execution status must come from persisted actions. */
 export function reconcileApprovalReplyText(proposal: string, outcome: string): string {
   // Generated prose varies. Remove sentences that describe an approval

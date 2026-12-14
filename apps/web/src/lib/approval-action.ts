@@ -25,6 +25,8 @@ export type ApprovalFacts = {
   requested_by_name?: string | null;
   /** Null when the action posts, sends and creates nothing; absent from a server that does not say. */
   target?: ApprovalTarget | null;
+  /** When its notification was last new: its place in Notifications and the bell. */
+  listed_at?: string;
 };
 
 export type ApprovalAction = AgentAction & ApprovalFacts;
@@ -43,7 +45,7 @@ type ApprovalRow = {
   proposer?: unknown;
   target?: unknown;
 };
-type ApprovalItem = ApprovalRow & { approval?: ApprovalRow | null };
+type ApprovalItem = ApprovalRow & { approval?: ApprovalRow | null; last_event_at?: string };
 
 const LEVELS: readonly unknown[] = ['card', 'open', 'confirm'] satisfies ApprovalReviewLevel[];
 
@@ -71,5 +73,6 @@ export function actionFromApproval(item: ApprovalItem): ApprovalAction {
     content_withheld: approval.content_withheld === true,
     content_redacted: approval.content_redacted === true,
     target: approval.target as ApprovalTarget | null | undefined,
+    ...(item.last_event_at ? { listed_at: item.last_event_at } : {}),
   };
 }

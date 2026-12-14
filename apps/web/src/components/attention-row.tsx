@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -7,14 +8,16 @@ import {
   Bell,
   BookOpen,
   CalendarClock,
+  Check,
   CheckSquare,
   CircleHelp,
+  Clock3,
   FileText,
   Lock,
   MessageSquare,
   Mail,
+  X,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
 import { BrandSlash } from '@/components/brand/brand-slash';
 import { formatRelative } from '@/lib/time';
 import { attentionPreview } from '@/lib/attention-preview';
@@ -50,6 +53,7 @@ export const ROW_ACTIONS: Record<RowAction, { label: string; does: string }> = {
   not_urgent: { label: 'Not urgent', does: 'Lowers it to normal priority. It stays in this list.' },
 };
 const ORDER = Object.keys(ROW_ACTIONS) as RowAction[];
+const ACTION_ICONS: Partial<Record<RowAction, typeof Bell>> = { own: Check, later: Clock3, clear: X };
 /** The server changes open rows only: on a closed one, in Activity, these buttons would do nothing. */
 const CLOSED = new Set<AttentionItem['state']>(['resolved', 'expired', 'superseded']);
 
@@ -108,11 +112,12 @@ export function AttentionRow({
   display,
 }: {
   item: AttentionItem;
-  onSeen: () => void;
-  onAcknowledge: () => void;
-  onResolve: () => void;
-  onSnooze: () => void;
-  onFeedback?: (feedback: 'not_for_me' | 'not_urgent') => void;
+  /** Each answers with its request, so that the row can say when it failed. */
+  onSeen: () => unknown;
+  onAcknowledge: () => unknown;
+  onResolve: () => unknown;
+  onSnooze: () => unknown;
+  onFeedback?: (feedback: 'not_for_me' | 'not_urgent') => unknown;
   /** Controls under the body (B3: an access request's Grant and Decline). */
   actions?: ReactNode;
   /** The row as composed for this reader, over the stored title and body (B3). `cta` shows after the body (B4): it is part of the row's link. */
@@ -126,24 +131,31 @@ export function AttentionRow({
   const title = display ? display.title : item.title;
   const body = display && display.body !== undefined ? display.body : item.body;
   const cta = href ? display?.cta : undefined;
-  const urgency = item.priority === 'critical' ? 'Urgent' : item.priority === 'high' ? 'High priority' : null;
+  const urgency = item.priority === 'critical' ? 'Urgent' : item.priority === 'high' ? 'High' : null;
   const colours = item.priority === 'critical' ? { color: 'var(--status-blocked-fg)', background: 'var(--status-blocked-bg)' }
     : item.priority === 'high' ? { color: 'var(--status-review-fg)', background: 'var(--status-review-bg)' }
       : fromAgent ? { color: 'var(--agent-square-fg)', background: 'var(--agent-square-bg)' }
         : { color: 'var(--on-surface-variant)', background: 'var(--surface-container-high)' };
-  const press: Record<RowAction, () => void> = {
+  const press: Record<RowAction, () => unknown> = {
     own: onAcknowledge,
     later: onSnooze,
     clear: onResolve,
     not_for_me: () => onFeedback?.('not_for_me'),
     not_urgent: () => onFeedback?.('not_urgent'),
   };
+  // Said here and not above the list: the row that was pressed is the one on screen.
+  const [failed, setFailed] = useState(false);
+  const failedRef = useRef<HTMLParagraphElement>(null);
+  const run = (change: () => unknown) => {
+    setFailed(false);
+    Promise.resolve(change()).catch(() => setFailed(true));
+  };
+  useEffect(() => { if (failed) failedRef.current?.scrollIntoView({ block: 'nearest' }); }, [failed]);
 
   const content = (
     <>
-      <span title={urgency ?? undefined} className={`flex h-8 w-8 shrink-0 items-center justify-center ${fromAgent ? 'rounded-[10px] text-[14px]' : 'rounded-full'}`} style={colours}>
+      <span className={`flex h-8 w-8 shrink-0 items-center justify-center ${fromAgent ? 'rounded-[10px] text-[14px]' : 'rounded-full'}`} style={colours}>
         {fromAgent ? <BrandSlash /> : <Icon size={15} strokeWidth={1.75} aria-hidden="true" />}
-        {urgency && <span className="sr-only">{urgency}</span>}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-start gap-2">
@@ -171,23 +183,36 @@ export function AttentionRow({
       </div>
     </>
   );
-  const box = 'flex min-h-11 min-w-0 items-start gap-3 rounded-[var(--radius-md)] px-1 py-1 md:min-h-0';
+  const box = 'flex min-h-11 min-w-0 items-start gap-3 rounded-[var(--radius-md)] px-1 py-1 md:pointer-fine:min-h-0';
 
   return (
     <div data-notification={item.id} className="min-w-0 border-b pb-0.5 pt-1.5 last:border-b-0 md:py-2" style={{ borderColor: 'var(--ghost-border)' }}>
       {href
-        ? <Link href={href} onClick={unseen ? onSeen : undefined} className={`${box} hover:bg-[var(--bg-hover)]`}>{content}</Link>
-        : <div onClick={unseen ? onSeen : undefined} className={box}>{content}</div>}
+        ? <Link href={href} onClick={unseen ? () => run(onSeen) : undefined} className={`${box} hover:bg-[var(--bg-hover)]`}>{content}</Link>
+        : <div data-row-words="" tabIndex={-1} onClick={unseen ? () => run(onSeen) : undefined} className={box}>{content}</div>}
       <div className="min-w-0 pl-12">
         {!retiredSource && actions}
-        <div className="flex flex-wrap items-center gap-x-0.5 text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
-          <span className="mr-1.5 font-medium">{formatRelative(item.last_event_at)}</span>
-          {item.state === 'acknowledged' && <span className="deft-chip mr-1">Yours</span>}
-          {actionsOf(item, Boolean(onFeedback)).map((action) => (
-            <button key={action} type="button" data-row-action={action} title={ROW_ACTIONS[action].does} onClick={press[action]}
-              className="deft-btn deft-btn-ghost deft-btn-sm text-[12px]">{ROW_ACTIONS[action].label}</button>
-          ))}
+        {/* On a phone the words stand at the top of their 44 px, close under what they are about. */}
+        <div className="flex flex-wrap items-center gap-x-0.5 text-[12px] leading-4 max-md:items-start" style={{ color: 'var(--outline)' }}>
+          <span className="deft-num mr-1.5 font-medium">{formatRelative(item.last_event_at)}</span>
+          {urgency && <span className="deft-chip mr-1 max-md:-mt-[3px]" style={{ ...colours, borderColor: 'transparent' }}>{urgency}</span>}
+          {item.state === 'acknowledged' && <span className="deft-chip mr-1 max-md:-mt-[3px]">Yours</span>}
+          {actionsOf(item, Boolean(onFeedback)).map((action) => {
+            const ActionIcon = ACTION_ICONS[action];
+            return (
+              <button key={action} type="button" data-row-action={action} title={ROW_ACTIONS[action].does} onClick={() => run(press[action])}
+                className="deft-btn deft-btn-ghost deft-btn-sm gap-1 px-2 text-[12px] leading-4 max-md:items-start max-md:pt-0">
+                {ActionIcon && <ActionIcon size={13} strokeWidth={1.8} className="shrink-0 max-md:mt-[1.5px]" aria-hidden="true" />}
+                {ROW_ACTIONS[action].label}
+              </button>
+            );
+          })}
         </div>
+        {failed && (
+          <p ref={failedRef} role="alert" className="pb-1.5 text-[12px] leading-4" style={{ color: 'var(--error)' }}>
+            That did not go through. Try again.
+          </p>
+        )}
       </div>
     </div>
   );

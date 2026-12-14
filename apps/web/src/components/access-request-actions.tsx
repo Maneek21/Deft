@@ -21,7 +21,7 @@
 // message and OK, never the title, the requester or the role, since the reader
 // may have lost access by then. Held only while the page or dialog is mounted.
 
-import { useCallback, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { api } from '@/lib/api';
 import { ACCESS_REQUEST_ROLE_OPTIONS, decideAccessRequest, requestedRole, type AccessRequestRole } from '@/lib/access-requests';
 import type { AttentionItem } from '@/hooks/use-attention';
@@ -49,6 +49,12 @@ export function AccessRequestDecision({ documentId, requestId, requested, onDone
   const message = ownMessage ?? (closedMessage || null);
   const [acknowledged, setAcknowledged] = useState(false);
   const locked = busy || closed;
+  // The pressed button is off while the answer is awaited, and the keyboard is off with it: what came of it takes it.
+  const messageRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const active = document.activeElement;
+    if (ownMessage && (!active || active === document.body || active.matches(':disabled'))) messageRef.current?.focus({ preventScroll: true });
+  }, [ownMessage]);
 
   const decide = async (decision: { grant: AccessRequestRole } | 'decline') => {
     if (locked) return;
@@ -80,18 +86,18 @@ export function AccessRequestDecision({ documentId, requestId, requested, onDone
     <div className="flex flex-col items-start gap-1" onClick={stop}>
       <div className="flex flex-wrap items-center gap-2">
         <MenuSelect value={role} options={ACCESS_REQUEST_ROLE_OPTIONS} onChange={setRole} ariaLabel="Role to grant" size="sm" disabled={locked} />
-        <button type="button" disabled={locked} onClick={() => { void decide({ grant: role }); }}
+        <button type="button" data-row-action="grant" disabled={locked} onClick={() => { void decide({ grant: role }); }}
           className="deft-control deft-control-sm inline-flex items-center rounded-md px-3 text-[12.5px] font-semibold text-white disabled:opacity-60"
           style={{ background: 'var(--accent-fill)' }}>Grant</button>
-        <button type="button" disabled={locked} onClick={() => { void decide('decline'); }}
+        <button type="button" data-row-action="decline" disabled={locked} onClick={() => { void decide('decline'); }}
           className="deft-control deft-control-sm inline-flex items-center rounded-md border px-3 text-[12.5px] font-medium disabled:opacity-60"
           style={{ color: 'var(--on-surface)', borderColor: 'var(--outline-variant)' }}>Decline</button>
       </div>
       {message && (
         <div className="flex flex-wrap items-center gap-2">
-          <span role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{message}</span>
+          <span ref={messageRef} role="alert" tabIndex={-1} className="text-[12px]" style={{ color: 'var(--error)' }}>{message}</span>
           {closed && !acknowledged && (
-            <button type="button" onClick={acknowledge}
+            <button type="button" data-row-action="ok" onClick={acknowledge}
               className="deft-control deft-control-sm inline-flex items-center rounded-md border px-3 text-[12.5px] font-medium"
               style={{ color: 'var(--on-surface)', borderColor: 'var(--outline-variant)' }}>OK</button>
           )}
@@ -121,7 +127,8 @@ export function AccessRequestActions({ item, onDone, closedMessage, onClosed }: 
   );
 }
 
-type ClosedEntry = { requestId: string; message: string; group: string; scope: string | null };
+/** `row` and `at`: which row of the list it was, and where. */
+type ClosedEntry = { requestId: string; message: string; group: string; scope: string | null; row?: string; at?: string };
 
 /**
  * Requests closed by another answer in this mounted page or dialog, until OK (fix round 2). Only the message is
@@ -133,8 +140,8 @@ export function useClosedAccessRequests(scope: string | null | undefined) {
   const current = scope ?? null;
 
   /** Records `requestId` as closed, shown in `group` (an Inbox lane; '' for the Share dialog). */
-  const markClosed = useCallback((requestId: string, message: string, group = '') => {
-    setEntries((list) => [...list.filter((entry) => entry.requestId !== requestId), { requestId, message, group, scope: current }]);
+  const markClosed = useCallback((requestId: string, message: string, group = '', place: { row?: string; at?: string } = {}) => {
+    setEntries((list) => [...list.filter((entry) => entry.requestId !== requestId), { requestId, message, group, scope: current, ...place }]);
   }, [current]);
 
   /** Forgets `requestId` (its OK was pressed, or it was decided here); a request never recorded is ignored. */
@@ -149,17 +156,17 @@ export function useClosedAccessRequests(scope: string | null | undefined) {
   /** The closed requests of `group` that `liveIds` (what the list returns now) no longer holds. */
   const droppedFrom = useCallback((group: string, liveIds: readonly string[]) => entries
     .filter((entry) => entry.scope === current && entry.group === group && !liveIds.includes(entry.requestId))
-    .map(({ requestId, message }) => ({ requestId, message })), [entries, current]);
+    .map(({ requestId, message, row, at }) => ({ requestId, message, row, at })), [entries, current]);
 
   return { markClosed, dismiss, closedMessageFor, droppedFrom };
 }
 
 /** A closed request the list no longer returns: only its message and OK, nothing about the document or who asked. */
-export function ClosedAccessRequest({ message, onOk }: { message: string; onOk: () => void }) {
+export function ClosedAccessRequest({ message, onOk, row }: { message: string; onOk: () => void; /** The row it was, in a list that keeps the keyboard's place. */ row?: string }) {
   return (
-    <div data-closed-access-request="" className="flex min-w-0 flex-wrap items-center gap-2 py-2" onClick={stop}>
-      <span role="status" className="min-w-0 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--error)' }}>{message}</span>
-      <button type="button" onClick={onOk}
+    <div data-closed-access-request="" data-notification={row} className="flex min-w-0 flex-wrap items-center gap-2 py-2" onClick={stop}>
+      <span role="status" tabIndex={-1} className="min-w-0 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--error)' }}>{message}</span>
+      <button type="button" data-row-action="ok" onClick={onOk}
         className="deft-control deft-control-sm inline-flex items-center rounded-md border px-3 text-[12.5px] font-medium"
         style={{ color: 'var(--on-surface)', borderColor: 'var(--outline-variant)' }}>OK</button>
     </div>

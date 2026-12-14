@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, reconcileApprovalReplyText } from '../src/lib/agent-approval-copy.js';
+import { readFileSync } from 'node:fs';
+import { APPROVAL_ALSO_LISTED_COPY, APPROVAL_CARD_COPIES, APPROVAL_CARD_COPY, normalizeApprovalSurfaceCopy, reconcileApprovalReplyText } from '../src/lib/agent-approval-copy.js';
 
 test('terminal approval copy removes the live awaits-approval paraphrase', () => {
   const context = 'I have prepared a task titled "QA — approval status reconciliation" in the Northstar Launch project, assigned to you.';
@@ -65,4 +66,22 @@ for (const [when, sentence] of [
 test('Defty names the list Notifications', () => {
   assert.match(APPROVAL_CARD_COPY, /Notifications under Needs you/);
   assert.doesNotMatch(APPROVAL_CARD_COPY, /Inbox/);
+});
+
+// Defty writes the place from its instructions, so its own sentence is what has to be recognised.
+test('Defty is told one name for the place, and its sentence about it becomes the one about the card', () => {
+  const told = readFileSync(new URL('../src/lib/agent-runner.ts', import.meta.url), 'utf8');
+  assert.equal(told.match(/Notifications, under Needs you/g)?.length, 2);
+  assert.doesNotMatch(told, /Inbox under|Approvals tab/);
+
+  for (const place of ['Notifications, under Needs you', 'Notifications under Needs you', 'Inbox under the Approvals tab', 'Inbox under the "Approvals" tab']) {
+    const sent = normalizeApprovalSurfaceCopy(`The task is ready. Please check your ${place} to approve or reject this task creation.`);
+    assert.equal(sent, `The task is ready. ${APPROVAL_CARD_COPY}`, place);
+    const also = normalizeApprovalSurfaceCopy(`You'll see an Approve/Reject button here to finalize it. You can also manage this in your ${place}.`);
+    assert.equal(also, `You'll see an Approve/Reject button here to finalize it. ${APPROVAL_ALSO_LISTED_COPY}`, place);
+  }
+  const asTold = 'I drafted the task. An Approve/Reject card will appear inline on this message, and it is also listed in your Notifications, under Needs you.';
+  assert.equal(normalizeApprovalSurfaceCopy(asTold), asTold, 'said once');
+  assert.equal(normalizeApprovalSurfaceCopy(asTold.replace('Notifications, under Needs you', 'Inbox under the Approvals tab')), asTold);
+  assert.equal(reconcileApprovalReplyText(asTold, 'Done.'), 'I drafted the task.\n\nDone.', 'and gone once it is decided');
 });

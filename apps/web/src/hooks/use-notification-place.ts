@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type FocusEvent, type MouseEvent, type RefObject } from 'react';
 
 // Keeping your place in a list of notifications (170). Each row and each approval card carries `data-notification`.
 
@@ -60,11 +60,20 @@ export function useNotificationPlace(boxRef: RefObject<HTMLElement | null>, read
   return { returning: place !== null, remember };
 }
 
+/** Where the keyboard may land in a row by itself: an approval's card or its receipt, else the row's link or its words. Never a button, which one more Enter would press. */
+const SAFE = '[data-approval-card], [role="status"][tabindex], a[href], [data-row-words]';
+
+/** The receipt takes the keyboard in its card's place. Of a tall card that place may be above the screen: put it on `onFocus`. */
+export function showReceipt(event: FocusEvent<HTMLElement>) {
+  if (event.target.matches('[data-notification] [role="status"][tabindex]')) event.target.scrollIntoView({ block: 'nearest' });
+}
+
 /**
- * Clear, Later and the rest take a row, or their own button, off the screen, and the keyboard's place with it. It then goes
- * to the same row if that is still there, else to the next one, the one before, and last to `fallback` (a selector in the
- * document). A button above the list that goes when it is pressed (Mark seen) goes to `fallback` at once. Put the returned
- * handler on the list's box as `onClick`.
+ * Clear, Later, Grant and the rest take a row, or their own button, off the screen, and the keyboard's place with it. It
+ * then goes to the same row if that is still there, else to the next one, the one before, and last to `fallback` (a
+ * selector in the document), and never onto a button. A button above the list that goes when it is pressed (Mark seen)
+ * goes to `fallback` at once. Put the returned handler on the list's box as `onClickCapture`: some rows keep their
+ * presses to themselves.
  */
 export function useRowFocus(boxRef: RefObject<HTMLElement | null>, fallback: string) {
   const pressed = useRef<{ order: string[]; at: number } | null>(null);
@@ -75,20 +84,21 @@ export function useRowFocus(boxRef: RefObject<HTMLElement | null>, fallback: str
     if (!box || !last) return;
     const focused = document.activeElement;
     if (focused && focused !== document.body) {
-      // Someone moved on by themselves: leave them there.
-      if (!focused.closest('[data-row-action]')) pressed.current = null;
+      // Someone moved on by themselves: leave them there. In the pressed row they may still go with it.
+      const inRow = last.at >= 0 && focused.closest<HTMLElement>('[data-notification]')?.dataset.notification === last.order[last.at];
+      if (!inRow && !focused.closest('[data-row-action]')) pressed.current = null;
       return;
     }
-    pressed.current = null;
     const near = last.at < 0 ? [] : [...last.order.slice(last.at), ...last.order.slice(0, last.at).reverse()];
     const row = near.map((id) => rowOf(box, id)).find(Boolean);
-    const target = row?.querySelector<HTMLElement>('a[href], button:not([disabled])') ?? document.querySelector<HTMLElement>(fallback);
+    if (row?.dataset.notification !== last.order[last.at]) pressed.current = null;
+    const target = row?.querySelector<HTMLElement>(SAFE) ?? document.querySelector<HTMLElement>(fallback);
     target?.focus({ preventScroll: Boolean(row) });
   });
 
   return useCallback((event: MouseEvent<HTMLElement>) => {
     const box = boxRef.current;
-    const button = (event.target as Element).closest('[data-row-action]');
+    const button = (event.target as Element).closest('[data-row-action], [data-approval-card] button');
     if (!box || !button) return;
     const row = button.closest<HTMLElement>('[data-notification]');
     const order = rows(box).map((each) => each.dataset.notification!);

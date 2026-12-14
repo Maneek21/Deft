@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { normalizeApprovalSurfaceCopy } from '../src/lib/agent-approval-copy.js';
 import {
   buildReferentialStatusUpdateActions,
   extractExplicitCreateTaskAction,
@@ -10,7 +11,6 @@ import {
   hasExplicitRegisteredWriteIntent,
   isDiscussionTaskCommand,
   isThreadTaskContinuationCommand,
-  normalizeApprovalSurfaceCopy,
   preferSubtaskReferences,
   mergeWikiUpdateContent,
   shouldCompileRuntimeWikiSuggestion,

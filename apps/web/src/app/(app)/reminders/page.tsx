@@ -1,32 +1,36 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock } from 'lucide-react';
 import { Callout } from '@/components/controls/callout';
 import { EmptyState } from '@/components/empty-state';
 import { PageHeader } from '@/components/page-header';
 import { ReminderCard, type Reminder } from '@/components/reminder-card';
+import { useRowFocus } from '@/hooks/use-notification-place';
 import { api } from '@/lib/api';
+import { isNoAccess, LoadError } from '@/lib/load-error';
+
+const TITLE_ID = 'reminders-title';
 
 export default function RemindersPage() {
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [notDeleted, setNotDeleted] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const keepFocus = useRowFocus(boxRef, `#${TITLE_ID}`);
 
   const load = useCallback(() => api.get('/api/reminders').then(async (res) => {
-    if (!res.ok) throw new Error('Reminders failed to load');
+    if (!res.ok) throw new LoadError(res.status, 'Reminders failed to load');
     setReminders(await res.json());
-    setLoadFailed(false);
-  }).catch(() => setLoadFailed(true)).finally(() => setLoading(false)), []);
+    setLoadError(null);
+  }).catch((error: unknown) => setLoadError(error ?? true)).finally(() => setLoading(false)), []);
 
   useEffect(() => { void load(); }, [load]);
 
   const handleDelete = async (id: string) => {
-    setNotDeleted(false);
-    const res = await api.delete(`/api/reminders/${id}`).catch(() => null);
-    if (res?.ok) setReminders((prev) => prev.filter((r) => r.id !== id));
-    else setNotDeleted(true);
+    const res = await api.delete(`/api/reminders/${id}`);
+    if (!res.ok) throw new LoadError(res.status, 'Reminder was not deleted');
+    setReminders((prev) => prev.filter((r) => r.id !== id));
   };
 
   const now = new Date();
@@ -36,16 +40,15 @@ export default function RemindersPage() {
   ].filter((group) => group.items.length > 0);
 
   return (
-    <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
+    <div ref={boxRef} onClickCapture={keepFocus} className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
       <div className="mx-auto max-w-[760px] pb-6 pt-1 md:pt-6">
-        <PageHeader title="Reminders" />
+        <div id={TITLE_ID} tabIndex={-1} className="outline-none"><PageHeader title="Reminders" /></div>
         <div className="grid min-w-0 gap-6 px-4">
-          {notDeleted && (
-            <Callout tone="error" urgent onClose={() => setNotDeleted(false)}>The reminder was not deleted. Try again.</Callout>
-          )}
           {loading ? (
             <p role="status" className="py-10 text-center text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
-          ) : loadFailed ? (
+          ) : isNoAccess(loadError) ? (
+            <Callout tone="error">{"You don't have access to these reminders."}</Callout>
+          ) : loadError ? (
             <Callout tone="error" action={(
               <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { setLoading(true); void load(); }}>Try again</button>
             )}>
