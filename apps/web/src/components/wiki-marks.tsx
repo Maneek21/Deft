@@ -101,3 +101,9 @@ function memoryRouteLabel(page: MemoryRoutablePage): string {
 export function MemoryRouteBadge({ page }: { page: MemoryRoutablePage }) {
   return <span>{memoryRouteLabel(page)}</span>;
 }
+
+/** What to say when a save is refused: the server's own sentence for a text that is too long, else the screen's. */
+export async function refusalWords(res: Response, otherwise: string): Promise<string> {
+  const said = await res.json().catch(() => null);
+  return said?.code === 'TEXT_TOO_LONG' && typeof said.error === 'string' ? said.error : otherwise;
+}

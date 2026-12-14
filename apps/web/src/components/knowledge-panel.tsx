@@ -4,7 +4,7 @@ import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { X, Plus, BookOpen, Pencil, Trash2, ExternalLink, ChevronDown, RefreshCw, CircleCheck, RotateCcw } from 'lucide-react';
 import { Callout } from '@/components/controls/callout';
-import { WikiTypeTile, wikiTypeVisual } from '@/components/wiki-marks';
+import { WikiTypeTile, refusalWords, wikiTypeVisual } from '@/components/wiki-marks';
 
 function useIsMobile(breakpoint = 768) {
   const [isMobile, setIsMobile] = useState(false);
@@ -98,6 +98,11 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
     setLoading(false);
   }, [spaceId, filter]);
 
+  // A save that was running while the filter changed reads the list as it is asked for now, not as it was then.
+  const loadRef = useRef(loadEntries);
+  loadRef.current = loadEntries;
+  const reread = () => { void loadRef.current(); };
+
   // Another channel or another kind is a new list: show that it is loading, not the old rows.
   useEffect(() => { setLoading(true); loadEntries(); }, [loadEntries]);
   const retry = () => { setLoading(true); void loadEntries(); };
@@ -180,7 +185,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
 
       {/* Add form */}
       {isAdding && (
-        <AddForm spaceId={spaceId} onDone={() => { setIsAdding(false); loadEntries(); }} onCancel={() => setIsAdding(false)} />
+        <AddForm spaceId={spaceId} onDone={() => { setIsAdding(false); reread(); }} onCancel={() => setIsAdding(false)} />
       )}
 
       {/* Entries list */}
@@ -207,6 +212,9 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
             <p className="text-[12px] mt-1" style={{ color: 'var(--outline)' }}>
               Capture decisions, resources, and notes for this space
             </p>
+            <button type="button" onClick={() => { setIsAdding(true); setEditingId(null); }} className="deft-btn deft-btn-secondary deft-btn-sm mt-3">
+              <Plus size={12} aria-hidden="true" /> Add entry
+            </button>
           </div>
         ) : (
           <div>
@@ -219,7 +227,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
                 onToggle={() => setExpandedId(expandedId === entry.id ? null : entry.id)}
                 onEdit={() => { setEditingId(entry.id); setExpandedId(entry.id); }}
                 onCancelEdit={() => setEditingId(null)}
-                onSaved={() => { setEditingId(null); loadEntries(); }}
+                onSaved={() => { setEditingId(null); reread(); }}
                 onDelete={() => handleDelete(entry.id)}
                 deleteFailed={deleteFailedId === entry.id}
                 spaceId={spaceId}
@@ -257,8 +265,8 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
       const res = await api.post(`/api/spaces/${spaceId}/knowledge`, {
         type, title: title.trim(), content: content.trim() || null, metadata,
       });
-      if (!res.ok) throw new Error('refused');
-      onDone();
+      if (res.ok) onDone();
+      else setError(await refusalWords(res, 'The entry could not be added. What you wrote is still here.'));
     } catch {
       setError('The entry could not be added. What you wrote is still here.');
     } finally {
@@ -334,7 +342,7 @@ function EntryCard({
   return (
     <div className="border-b border-[var(--ghost-border)] px-3 py-2 hover:bg-[var(--surface-container-low)]">
       {/* Summary row */}
-      <button type="button" className="flex w-full items-start gap-2 text-left focus-visible:[outline-offset:-2px]" onClick={onToggle} aria-expanded={isExpanded}>
+      <button type="button" className="flex w-full items-start gap-2 text-left focus-visible:[outline-offset:-2px] max-[720px]:min-h-11 pointer-coarse:min-h-11" onClick={onToggle} aria-expanded={isExpanded}>
         <span className="mt-0.5"><WikiTypeTile type={entry.type} size={24} /></span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-2">
@@ -427,8 +435,8 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
       const res = await api.patch(`/api/spaces/${spaceId}/knowledge/${entry.id}`, {
         title: title.trim(), content: content.trim() || null, metadata,
       });
-      if (!res.ok) throw new Error('refused');
-      onDone();
+      if (res.ok) onDone();
+      else setError(await refusalWords(res, 'The entry could not be saved. Your edit is still open.'));
     } catch {
       setError('The entry could not be saved. Your edit is still open.');
     } finally {
