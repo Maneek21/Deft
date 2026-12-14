@@ -90,6 +90,8 @@ export type AgentAction = {
   receipt?: AgentActionReceipt | null;
   /** Said beside how it ended when the press here did not decide it: somebody else was first. */
   decision_note?: string;
+  /** The room of the message it was asked in, from a list that adds it here and to `params`. */
+  source_message_space_id?: string | null;
   /** What this card looked up by id, for the words of its receipt. Not from the server. */
   names?: Record<string, string>;
   /** Kept from a press on this screen (lib/approval-decision.ts), so its line may still look up the task it names. Not from the server. */
@@ -455,6 +457,8 @@ export function AgentActionCard({
   const sourceMessageId = typeof action.params.source_message_id === 'string' ? action.params.source_message_id : null;
   const sourceSpaceId = typeof action.params.source_space_id === 'string'
     ? action.params.source_space_id
+    : typeof action.params.source_message_space_id === 'string'
+    ? action.params.source_message_space_id
     : typeof action.params.space_id === 'string'
       ? action.params.space_id
       : null;

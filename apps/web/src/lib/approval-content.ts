@@ -49,7 +49,7 @@ const HOST_KEYS = new Set([
   'content_sha256', 'source_content_sha256', 'source_message_id', 'source_space_id', 'source_user_id', 'source_file_id',
   'origin_space_id', 'requested_by_user_id', 'org_id', 'approval_tier', 'proposed_by', 'work_intent_id', 'work_intent_status',
   'capture_kind', 'capture_reason', 'policy_reason', 'confidence', 'capture_confidence', 'classification_confidence', 'extraction',
-  'source_message_content', 'source_message_preview', 'source_content', 'origin_message_content', 'resolved_note_title',
+  'source_message_content', 'source_message_space_id', 'source_message_preview', 'source_content', 'origin_message_content', 'resolved_note_title',
   'resolved_task_id', 'changed_fields', 'requested_by_agent', 'requester_visible_task_ids',
 ]);
 const HOST_PREFIXES = ['__deft_', 'proposal_', 'debug_'];
@@ -196,7 +196,11 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   if (action.content_redacted) return { blocks: [], unnamed, withheld: true, part: null };
   const params: Params = isRecord(action.params) ? action.params : {};
   if (action.content_withheld) return { blocks: withheldBlocks(params), unnamed, withheld: true, part: null };
-  if (action.connected_tool === true || action.action.startsWith('mcp__')) return { blocks: connectedBlocks(params), unnamed, withheld: false, part: null };
+  if (action.connected_tool === true || action.action.startsWith('mcp__')) {
+    // A list that adds the message it was asked in says so beside the parameters as well, and the tool is not sent that.
+    const { source_message_content: _words, source_message_space_id: _room, ...own } = params;
+    return { blocks: connectedBlocks('source_message_space_id' in action ? own : params), unnamed, withheld: false, part: null };
+  }
 
   const route = new Set(MESSAGE_ACTIONS.has(action.action) || (target && !unnamed) ? ROUTE_KEYS[action.action] : []);
   const hidden = (key: string) => HOST_KEYS.has(key) || route.has(key) || HOST_PREFIXES.some((prefix) => key.startsWith(prefix));

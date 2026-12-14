@@ -378,6 +378,16 @@ for (const [name, answer, words] of [
   });
 }
 
+test('a task proposed from a chat message: no id on the card, and Details opens the message in its room', async (t) => {
+  const room = '52a8ee6a-98da-4fb3-8229-b9ce27f3f7c9';
+  const { page, card, errors } = await open(t, post('', { action: 'task_create', source: 'mcp', proposer: 'employee', employee_name: 'Scout', target: { kind: 'project', id: 'p', name: 'Beacon' }, source_message_space_id: room,
+    params: { title: 'Collect the answers', priority: 'p1', project_id: 'p', source_message_id: 'm1', summary: 'Create a task', requested_by_agent: 'scout', source_message_content: 'Please make a task', source_message_space_id: room } }), 'compact', 390);
+  assert.doesNotMatch(await card.innerText(), /52a8ee6a|Source message/);
+  await press(page, 'Details').click();
+  assert.equal(await card.getByRole('link', { name: 'Open source message' }).getAttribute('href'), `/chat?space=${room}&message=m1`);
+  assert.deepEqual(errors, []);
+});
+
 test('what was decided here keeps the name of its task in its line', async (t) => {
   const { page, errors } = await open(t, post('', { action: 'comment_on_task', approval_status: 'approved', status: 'approved', decided_here: true, params: { task_identifier: TASK, content: 'Ten.' },
     target: { kind: 'project', id: 'p', name: 'Beacon' }, executed_at: new Date().toISOString(),

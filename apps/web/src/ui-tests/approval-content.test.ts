@@ -338,6 +338,20 @@ test('a task held by its raw id is said by its key and title, or as "a task", an
   assert.match(contentText('mcp__tracker__comment', { task_id: one }), new RegExp(one));
 });
 
+// The row of GET /api/agent/actions/pending-by-space for a task an agent proposed from a chat message: what
+// routes/agent.ts and mcp-tools/cooperative.ts write beside the proposal is in it.
+test('a task proposed from a chat message shows its own fields, and none of what the server adds', () => {
+  const [project, message, room] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '52a8ee6a-98da-4fb3-8229-b9ce27f3f7c9'];
+  const added = { source_message_content: '@Scout please make a task', source_message_space_id: room };
+  const row = { id: 'a', action: 'task_create', source: 'mcp', proposer: 'employee', employee_name: 'Scout', target: { kind: 'project', id: project, name: 'Beacon 2.0 launch' } as const, ...added,
+    params: { title: 'Collect the last three pricing answers', priority: 'p1', project_id: project, source_message_id: message, summary: 'Create a task for the missing pricing answers', requested_by_agent: 'scout', ...added } };
+  assert.deepEqual(blocksText(approvalContent(row).blocks).split('\n\n').sort(), ['Collect the last three pricing answers', 'Priority: P1', 'Summary: Create a task for the missing pricing answers']);
+  // The same is added beside what a connected tool gets, and the tool never gets it.
+  assert.equal(blocksText(approvalContent({ ...row, action: 'mcp__tracker__create', connected_tool: true, target: null, params: { title: 'Collect', ...added } }).blocks), 'title: Collect');
+  // A field of the tool's own with that name stays, when the server added none.
+  assert.match(contentText('mcp__tracker__create', { source_message_space_id: 'S-1' }), /S-1/);
+});
+
 test('who asked through an agent is under Details, not in the content', () => {
   assert.equal(contentText('task_update', { task_id: 'BCN-11', patch: { comment: 'Ten.' }, requested_by_agent: 'scout' }).includes('scout'), false);
 });
