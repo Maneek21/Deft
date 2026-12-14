@@ -106,7 +106,7 @@ async function reading(browser: any, { width, highlights = [], plain = false, pr
       paragraph: { size: style.fontSize, line: style.lineHeight, width: words.getBoundingClientRect().width },
       sizes: Array.from(document.querySelectorAll('.ProseMirror > h2, .ProseMirror > h3')).map((el) => window.getComputedStyle(el).fontSize),
       cell: { size: inCell.fontSize, line: inCell.lineHeight, left: parseFloat(window.getComputedStyle(td).paddingLeft) },
-      blocks: Array.from(document.querySelectorAll<HTMLElement>('.ProseMirror > p, .ProseMirror > h2, .ProseMirror > h3')).map((el): Block => {
+      blocks: Array.from(document.querySelectorAll<HTMLElement>('.ProseMirror > p, .ProseMirror > h2, .ProseMirror > h3')).filter((el) => el.textContent !== '').map((el): Block => {
         const box = el.getBoundingClientRect();
         const range = document.createRange();
         range.selectNodeContents(el);
