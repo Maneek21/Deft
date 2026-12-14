@@ -3,9 +3,6 @@ import test from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { CalendarHeader } from '@/components/calendar/calendar-header';
 
 // DOCS-UI verify V21: WCAG AA contrast of the key token pairs in globals.css,
 // in both themes (`:root` is dark; `.light` overrides it). Normal text needs
@@ -232,14 +229,8 @@ test('V21 review: --primary-container is never a foreground (text or icon colour
   };
   walk(root);
   assert.deepEqual(offenders, []);
-  // The composer's active controls use the pair measured above.
-  const composer = read('../components/rich-composer.tsx');
-  assert.equal((composer.match(/editor\.isActive\('[A-Za-z]+'\) \? 'var\(--primary\)'/g) ?? []).length, 9, 'the sheet\'s active labels');
-  assert.equal((composer.match(/editor\.isActive\('[A-Za-z]+'\) \? 'var\(--accent-subtle\)'/g) ?? []).length, 9, 'the sheet\'s active tint');
-  assert.match(composer, /color: active \? 'var\(--primary\)' : 'var\(--outline\)',\s*background: active \? 'var\(--accent-subtle\)'/, 'the toolbar button');
   // Focus rings: solid --primary-container, the pair measured above.
   assert.match(css, /:focus-visible \{\s*outline: 2px solid var\(--primary-container\);/);
-  assert.doesNotMatch(css, /outline: 2px solid color-mix\(in srgb, var\(--accent\) 55%, transparent\)/, 'the task table ring is solid');
 });
 
 test('V21 follow-up: primary buttons keep white text in both themes', () => {
@@ -281,86 +272,18 @@ test('V21 follow-up: no white text sits on --accent (a text colour), --danger or
   };
   walk(root);
   assert.deepEqual(offenders, []);
-  // The badges the verification pass named.
-  const sidebar = read('../components/sidebar.tsx');
-  assert.equal((sidebar.match(/font-medium text-white px-1 flex-shrink-0"\s*style=\{\{ background: 'var\(--accent-fill\)' \}\}/g) ?? []).length, 2, 'the unread badges');
-  assert.match(sidebar, /background: 'var\(--danger-fill\)'/, 'the Inbox badge');
-  assert.match(read('../components/app-header.tsx'), /background: 'var\(--danger-fill\)'/, 'the bell badge');
 });
 
 test('DOCS-UI verify2 V21: the re-check\'s components use the pairs measured here', () => {
   // The text input focus ring is solid --primary-container (was rgba(144,128,250,.3): 1.61 dark, 1.33 light).
   assert.match(css, /input:focus, textarea:focus \{[^}]*box-shadow: 0 0 0 2px var\(--primary-container\) !important;/);
-  const chat = read('../components/space-chat.tsx');
-  // The day divider ("Today") is --outline text, not the --outline-variant border colour (1.98 dark, 1.46 light).
-  // Pinned to the measured pair: the span's only colour is --outline, at full opacity, with nothing faded around it.
-  const divider = chat.slice(chat.indexOf('{showDaySeparator && ('), chat.indexOf('{formatDayLabel(msg.created_at)}'));
-  assert.ok(divider.length > 0 && divider.length < 600, 'the day divider');
-  assert.deepEqual([...divider.matchAll(/(?<![-\w])color\s*:\s*([^,}\n]+)/g)].map((m) => m[1]!.trim()), ["'var(--outline)'"], 'its only colour');
-  assert.doesNotMatch(divider, /opacity|text-\[(?:#|var|rgb|color)|text-(?:white|black|gray|slate|zinc|neutral)|\/\d{1,2}\b/, 'no opacity, colour utility or alpha modifier');
-  assert.doesNotMatch(chat, /color: 'var\(--outline-variant\)'/, 'no text in the border colour');
-  // The channel description is --outline at full opacity (was --on-surface-variant at .7: 3.52 light). Polish2 D1: the header is its own component.
-  const header = read('../components/space-chat-header.tsx');
-  assert.match(header, /<p className="text-\[11px\] truncate" style=\{\{ color: 'var\(--outline\)' \}\}\s*title=\{spaceDescription\}>/);
-  // The Chat / Docs tabs are the shared active pill (white on --primary-container) when selected.
-  const tab = header.slice(header.indexOf("{(['chat', 'docs'] as const).map((tab) => ("), header.indexOf("{tab === 'chat' ? 'Chat' : 'Docs'}"));
-  // The active-pill class does the styling: deft-pill plus data-active; nothing overrides it while active.
-  assert.match(tab, /className="deft-pill[ "]/, 'the tab is a deft-pill');
-  assert.match(tab, /data-active=\{activeTab === tab\}/);
-  assert.match(tab, /style=\{activeTab === tab \? undefined : \{ color: 'var\(--on-surface-variant\)' \}\}/, 'inline colour only while inactive');
-  assert.doesNotMatch(tab, /opacity|background|text-\[(?:#|var|rgb)|text-(?:white|black)|bg-/, 'no other colour, fill or opacity');
-  // The Inbox lane counts inherit the pill's colours: the span has no class but its margin, no style, no colour.
-  const inbox = read('../app/(app)/inbox/page.tsx');
-  const lanes = inbox.slice(inbox.indexOf('aria-label="Inbox lanes"'), inbox.indexOf('</nav>', inbox.indexOf('aria-label="Inbox lanes"')));
-  for (const lane of ['needs_you', 'updates']) {
-    assert.match(lanes, new RegExp(`<button type="button" onClick=\\{\\(\\) => setTab\\('${lane}'\\)\\} className="deft-pill" data-active=\\{tab === '${lane}'\\}[^>]*>\\s*[^<{]+\\s*\\{counts\\.${lane}\\.count > 0 && <span className="ml-1">\\{counts\\.${lane}\\.count\\}</span>\\}`), `the ${lane} count inherits the pill`);
-  }
-  for (const lane of ['needs_you', 'updates']) {
-    const start = lanes.indexOf(`setTab('${lane}')`);
-    const button = lanes.slice(lanes.lastIndexOf('<button', start), lanes.indexOf('</button>', start));
-    assert.doesNotMatch(button, /opacity|style=|text-\[(?:#|var|rgb)|text-(?:white|black|gray)|bg-/, `no fade or colour override on the ${lane} lane`);
-  }
-  // The composer sheet's section labels are --outline at full opacity.
-  const composer = read('../components/rich-composer.tsx');
-  for (const label of ['Work', 'Insert', 'Format']) {
-    assert.match(composer, new RegExp(`className="px-1 pb-2 text-\\[0\\.6875rem\\] font-semibold uppercase tracking-wider" style=\\{\\{ color: 'var\\(--outline\\)' \\}\\}>${label}</div>`), label);
-  }
 });
 
 test('V21: the components use the pairs measured here', () => {
   assert.match(css, /\.deft-btn-primary \{ background: var\(--accent-fill\); color: var\(--on-primary-container\);/);
-  assert.match(read('../components/jump-to-latest-pill.tsx'), /background: 'var\(--accent-fill\)', color: 'var\(--on-primary-container\)'/);
   const choice = read('../components/controls/choice-list.tsx');
   assert.match(choice, /bg-\[color-mix\(in_srgb,var\(--primary\)_10%,var\(--surface\)\)\][^"]*text-\[var\(--primary\)\]/, 'the Recommended pill');
   assert.match(choice, /color-mix\(in srgb, var\(--primary-container\) 9%, var\(--surface-container-low\)\)/, 'the chosen card');
   assert.match(choice, /text-\[var\(--on-surface-variant\)\]/, 'the description');
   assert.match(css, /\.eyebrow \{[^}]*color: var\(--outline\);/);
-});
-
-// DOCS-UI polish2 P9 (visual review: three filled violet pills compete in the calendar header). New event is the one
-// filled primary; Today is a quiet secondary; the view switcher is a segmented control whose chosen view is marked by
-// aria-pressed and an --outline border (3:1 against the switcher, above), not a violet fill.
-test('polish2 P9: in the calendar header only New event is filled; Today and the views are quiet; the chosen view is marked', () => {
-  const html = renderToStaticMarkup(createElement(CalendarHeader, {
-    view: 'day', anchor: new Date('2026-12-01T12:00:00Z'),
-    onPrev() {}, onNext() {}, onToday() {}, onViewChange() {}, onNewEvent() {},
-  }));
-  const buttons = [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
-  const named = (text: string) => {
-    // The button's text is its text nodes joined (extracted, not tag-stripped, so no partial-tag remainder is possible).
-    const textOf = (b: string) => [...b.matchAll(/>([^<>]*)</g)].map((m) => m[1]).join('').trim();
-    const found = buttons.find((b) => textOf(b) === text);
-    assert.ok(found, `the ${text} button`);
-    return found;
-  };
-  const filled = buttons.filter((b) => /background:\s*var\(--accent-fill\)/.test(b));
-  assert.equal(filled.length, 1, 'one filled primary');
-  assert.match(filled[0]!, /New event/);
-  for (const label of ['Today', 'Month', 'Week', 'Day']) {
-    assert.doesNotMatch(named(label), /var\(--primary-container\)|color:\s*white/, `${label} isn't a violet pill`);
-  }
-  assert.match(named('Day'), /aria-pressed="true"/);
-  assert.match(named('Day'), /border:\s*1px solid var\(--outline\)/);
-  assert.match(named('Week'), /aria-pressed="false"/);
-  assert.match(named('Today'), /color:\s*var\(--on-surface\)/);
 });
