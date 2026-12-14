@@ -237,7 +237,7 @@ clipRoutes.post(
     }
 
     // Look up user name
-    const [userRecord] = await db.select({ name: users.name })
+    const [userRecord] = await db.select({ name: users.name, kind: users.kind })
       .from(users).where(eq(users.id, user.id)).limit(1);
     const userName = userRecord?.name || 'Unknown';
 
@@ -316,6 +316,7 @@ clipRoutes.post(
     return c.json({
       id: clip!.id,
       message_id: msg!.id,
+      user_kind: userRecord?.kind ?? 'human',
       status: 'transcribing',
     }, 201);
   } catch (err) {
