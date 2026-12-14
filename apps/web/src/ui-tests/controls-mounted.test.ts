@@ -38,7 +38,7 @@ function Harness() {
  <div><button className="deft-list-row" data-selected={true}>Chosen row</button><button className="deft-list-row" data-selected={false}>Other row</button></div>
  <button className="deft-pill" data-active={true} style={{ background: 'var(--accent-fill)', color: 'white' }}>Filter on</button>
  <button className="deft-pill" data-active={false}>Filter off</button>
- <div style={{ display: 'flex', gap: 8 }}>{[true, false].map(on => <React.Fragment key={String(on)}>
+ <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>{[true, false].map(on => <React.Fragment key={String(on)}>
   <button className="deft-pill" data-active={on ? 'true' : undefined} data-drawn={on}>Owner<ChevronDown size={12} aria-hidden="true"/></button>
   <span data-shared={on}><MenuSelect variant="filter" active={on} ariaLabel={on ? 'Chosen owner' : 'Any owner'} value="a" options={[{ value: 'a', label: 'Owner' }, { value: 'b', label: 'Me' }]} onChange={() => {}}/></span></React.Fragment>)}</div>
  <button className="deft-chip">Chip</button>
@@ -64,6 +64,7 @@ function States() {
   {['field', 'flat', 'filter'].map(variant => <MenuSelect key={variant} variant={variant} ariaLabel={variant} value="a" options={[{ value: 'a', label: LONG, description: 'One line about it.' }, { value: 'b', label: 'Short', description: 'Another.' }]} onChange={() => {}}/>)}
  </section>
  <section aria-label="Crowded" style={{ display: 'flex', gap: 8 }}><span style={{ minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' }}>{LONG}</span><div style={{ display: 'flex', gap: 8 }}><button className="deft-btn deft-btn-primary">New drive</button></div></section>
+ <input className="deft-input" type="date" aria-label="Day"/>
  <section aria-label="States">
   <div role="tablist" className="deft-tabs"><button role="tab" className="deft-tab" aria-selected={true}>On tab</button><button role="tab" className="deft-tab" aria-disabled="true">Off tab</button></div>
   <button className="deft-pill" data-active={true}>On pill</button><button className="deft-pill" disabled>Off pill</button>
@@ -76,14 +77,18 @@ function States() {
   {['pill', 'tab', 'chip', 'menu-item'].map(kind => <button key={kind} className={'deft-' + kind} aria-busy="true">{'Busy ' + kind}</button>)}
  </section></main>;
 }
+const TITLES = { words: 'Plans '.repeat(34).trim(), letters: 'x'.repeat(200), short: 'Plans' };
 function Focus() {
  const [open, setOpen] = useState(''), [rows, setRows] = useState(['Trust', 'Sheet']), [view, setView] = useState('two');
- const trust = useRef(null), menu = useRef(null);
+ const menu = useRef(null);
  const close = () => setOpen('');
  return <main data-ready style={{ padding: 12 }}><h1>Agents</h1>
  {rows.includes('Trust') && <button onClick={() => setOpen('trust')}>Delete Forge</button>}
  {rows.includes('Sheet') && <button onClick={() => setOpen('sheet')}>Open sheet</button>}
  <button onClick={() => setOpen('dialog')}>Open dialog</button>
+ {['words', 'letters', 'short'].map(kind => <React.Fragment key={kind}><button onClick={() => setOpen(kind)}>{'Open ' + kind}</button>
+  <AppDialog open={open === kind} onClose={close} title={TITLES[kind]} description={kind === 'short' ? undefined : TITLES[kind].repeat(4)} headerActions={<button className="deft-icon-button" aria-label="Close">{icon}</button>}
+   footer={<button className="deft-btn deft-btn-primary">Save</button>}><label>Field<input className="deft-input"/></label></AppDialog></React.Fragment>)}
  <button ref={menu} onClick={() => setOpen('menu')}>Open menu</button>
  <ConfirmDangerous open={open === 'trust'} onClose={close} title="Delete Forge?" body="It cannot come back." confirmWord="forge" confirmLabel="Delete" variant="danger"
    onConfirm={async () => { await new Promise(done => { window.__finish = done; }); setRows(['Sheet']); }}/>
@@ -119,8 +124,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, { width = 1280, touch = false, theme = 'light', part = '', ...options }: { part?: string; width?: number; touch?: boolean; theme?: 'light' | 'dark'; forcedColors?: 'active'; reducedMotion?: 'no-preference' | 'reduce' } = {}) {
-  const context = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: touch, ...options });
+async function open(t: any, { width = 1280, height = 800, touch = false, theme = 'light', part = '', ...options }: { part?: string; width?: number; height?: number; touch?: boolean; theme?: 'light' | 'dark'; forcedColors?: 'active'; reducedMotion?: 'no-preference' | 'reduce' } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, ...options });
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -149,7 +154,8 @@ for (const width of [320, 360]) test(`${width} px: long tabs scroll inside their
     await page.keyboard.press(id === 'old' && (await page.evaluate(() => (window as any).__views?.at(-1))) === 'all' ? 'ArrowLeft' : 'ArrowRight');
     await page.waitForFunction((want: string) => (window as any).__views.at(-1) === want && document.activeElement?.id === `panel-tab-${want}` && document.activeElement?.getAttribute('aria-selected') === 'true', id);
     await inView(page);
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${id}: no sideways scroll`);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth ? [] : [...document.querySelectorAll('button, a, input, div, li')].filter((el) => el.getBoundingClientRect().right > window.innerWidth && !el.parentElement!.closest('[role="tablist"]')).map((el) => `${el.className || el.tagName} ${el.textContent} to ${el.getBoundingClientRect().right}`));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${id}: no sideways scroll, but ${wide.join('; ')}`);
   }
   assert.equal(await page.evaluate(() => window.scrollY), 0, 'the page stays where it was');
   await page.keyboard.press('Home');
@@ -387,6 +393,37 @@ test('a dialog: Tab goes round only what it can reach, a menu inside closes on T
   await active(page, 'Last');
   await page.keyboard.press('Escape');
   await active(page, 'Open menu');
+});
+
+for (const kind of ['words', 'letters', 'short']) test(`390 x 700: a dialog titled in ${kind} keeps Close at the top right, and its field and buttons in reach`, async (t) => {
+  const { page } = await open(t, { part: 'focus', width: 390, height: 700, touch: true });
+  await page.getByRole('button', { name: `Open ${kind}` }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.waitFor();
+  const full = kind === 'words' ? 'Plans '.repeat(34).trim() : kind === 'letters' ? 'x'.repeat(200) : 'Plans';
+  const panel = (await dialog.boundingBox())!;
+  const close = (await dialog.getByRole('button', { name: 'Close' }).boundingBox())!;
+  const heading = dialog.getByRole('heading');
+  const title = (await heading.boundingBox())!;
+  const save = (await dialog.getByRole('button', { name: 'Save' }).boundingBox())!;
+  assert.ok(close.y - panel.y < 24 && panel.x + panel.width - close.x - close.width < 24, JSON.stringify({ panel, close }));
+  assert.ok(title.x + title.width <= close.x, 'the title ends before Close');
+  assert.ok(title.height <= panel.height / 3, `${title.height} of ${panel.height}`);
+  assert.ok(save.y + save.height <= panel.y + panel.height && panel.y + panel.height <= 700, 'Save is on the screen');
+  if (kind === 'short') {
+    assert.ok(Math.abs(title.y + title.height / 2 - close.y - close.height / 2) < 2, 'one line, level with Close');
+    assert.equal(await dialog.locator('[data-full-title]').count(), 0);
+  } else assert.equal(await dialog.locator('[data-full-title]').textContent(), full, 'the whole title is in the body');
+  assert.equal(await heading.textContent(), full, 'the name is whole');
+  const field = dialog.getByRole('textbox', { name: 'Field' });
+  await field.scrollIntoViewIfNeeded();
+  const at = (await field.boundingBox())!;
+  assert.ok(at.y >= title.y + title.height && at.y + at.height <= save.y, 'the field can be reached');
+});
+
+for (const theme of ['light', 'dark'] as const) test(`${theme}: a date field is in the mode of the page`, async (t) => {
+  const { page } = await open(t, { part: 'states', theme });
+  assert.equal((await style(page.getByLabel('Day'), 'color-scheme'))['color-scheme'], theme);
 });
 
 test('360 px: a long name in a dialog wraps', async (t) => {
