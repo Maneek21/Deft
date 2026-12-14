@@ -56,6 +56,7 @@ import {
   sanitizeModuleActionParamsForReceipt,
   hasHumanMcpBulkProvenance,
 } from '../lib/agent-approval-resolver.js';
+import { approvalReviewFacts, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -818,6 +819,8 @@ agentRoutes.get('/conversations/:id/messages', async (c) => {
       visibleActionSql(user),
     ))).map(redactActionContent);
 
+  const actionFacts = await approvalReviewFacts(user, actionList.map((action) => action.id));
+
   // Map to the shape AgentChat expects and attach pending_actions.
   const visibleToolNames = new Map<string, string>();
   const messagesWithActions = (await projectMessagesForViewer(user, visible)).map((r) => {
@@ -853,6 +856,7 @@ agentRoutes.get('/conversations/:id/messages', async (c) => {
             executed_at: a.executed_at,
             error: a.error,
             ...(a.content_redacted ? { content_redacted: true as const } : {}),
+            ...actionFacts.get(a.id),
           };
         }),
     };
@@ -914,11 +918,7 @@ agentRoutes.get('/actions/pending', async (c) => {
   // The pending queue is reviewer-gated (the gate's room check included), so
   // this redacts nothing in practice; it keeps the one rule on every list.
   const rowsWithSources = (await attachSourceMessagePreviews(user, rows)).map(redactActionContent);
-  const actions = rowsWithSources.map((r) => ({
-    ...r,
-    proposer: hasHumanMcpBulkProvenance(r) ? 'user' : r.source === 'defty_capture' || !r.agent_employee_id ? 'defty' : 'employee',
-  }));
-  return c.json({ actions });
+  return c.json({ actions: await withApprovalReviewFacts(user, rowsWithSources) });
 });
 
 // P4-4 — Pending actions keyed by message, scoped to a space.
@@ -1007,7 +1007,6 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
             source_message_space_id: row.source_message_space_id ?? null,
           }
         : row.params,
-      proposer: hasHumanMcpBulkProvenance(row) ? 'user' : row.source === 'defty_capture' || !row.agent_employee_id ? 'defty' : 'employee',
       created_at: normalizeTimestamp(row.created_at),
       updated_at: normalizeTimestamp(row.updated_at),
       approved_at: normalizeTimestamp(row.approved_at),
@@ -1016,7 +1015,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     };
   });
 
-  return c.json(normalizedRows);
+  return c.json(await withApprovalReviewFacts(user, normalizedRows as Array<{ id: string }>));
 });
 
 // Block 3.8 — Agent trace export. Downloads the full tool-call tree
@@ -1165,17 +1164,12 @@ agentRoutes.get('/actions/recent', async (c) => {
     .limit(limit);
 
   return c.json({
-    actions: rows.map((r) => {
+    actions: await withApprovalReviewFacts(user, rows.map((r) => {
       // M7 fix round 3: a document draft's text only for the person who asked.
       // D-003 last, so it always wins: content the reader may not read is redacted.
-      const redacted = redactActionContent(documentTextParamsForViewer(r, user.id));
-      const { user_id: _requester, ...shown } = redacted;
-      return {
-        ...shown,
-        // As on master: the proposer is read from the redacted row.
-        proposer: hasHumanMcpBulkProvenance(redacted) ? 'user' : redacted.source === 'defty_capture' || !redacted.agent_employee_id ? 'defty' : 'employee',
-      };
-    }),
+      const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(r, user.id));
+      return shown;
+    })),
   });
 });
 
@@ -1276,7 +1270,15 @@ async function notReviewableAnswer(c: Context, user: ActionReviewer, actionId: s
   return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
 }
 
-agentRoutes.post('/actions/:id/approve', (c) => approveActionAsReviewer(c, c.get('user'), c.req.param('id')));
+agentRoutes.post('/actions/:id/approve', async (c) => {
+  const user = c.get('user');
+  const actionId = c.req.param('id');
+  const response = await approveActionAsReviewer(c, user, actionId);
+  if (!response.ok) return response;
+  // What the card needs to say once it is approved, with the answer.
+  const facts = (await approvalReviewFacts(user, [actionId])).get(actionId);
+  return c.json({ ...await response.json() as Record<string, unknown>, ...facts }, response.status as 200 | 202);
+});
 
 /** Approve an action for `user`: the web approve route and the personal MCP tool. */
 export async function approveActionAsReviewer(c: Context, user: ActionReviewer, actionId: string): Promise<Response> {
@@ -2183,11 +2185,11 @@ agentRoutes.get('/actions', async (c) => {
     LIMIT 100
   `);
   const rawRows = ((rows as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[])) as Array<{
-    action: string; params?: unknown; user_id?: string | null; content_visible?: unknown;
+    id: string; action: string; params?: unknown; user_id?: string | null; content_visible?: unknown;
   }>;
   // M7 fix round 3: a document draft's text only for the person who asked.
   // D-003 last, so it always wins: content the reader may not read is redacted.
-  return c.json(rawRows.map((row) => redactActionContent(documentTextParamsForViewer(row, user.id))));
+  return c.json(await withApprovalReviewFacts(user, rawRows.map((row) => redactActionContent(documentTextParamsForViewer(row, user.id)))));
 });
 
 // Phase 7 — fetch the most-recent receipt for an action and report whether
