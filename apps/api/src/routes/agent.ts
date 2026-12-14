@@ -58,6 +58,7 @@ import {
 } from '../lib/agent-approval-resolver.js';
 import { checkUndo, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
 import { approvalReviewFacts, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
+import { proposerWithoutEmployee } from '../lib/direct-action-receipt.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -1346,10 +1347,16 @@ agentRoutes.post('/actions/:id/approve', async (c) => {
   const actionId = c.req.param('id');
   const response = await approveActionAsReviewer(c, user, actionId);
   if (!response.ok) return response;
-  // What the card needs to say once it is approved, with the answer.
-  const [receipted] = await withActionReceipts(user, [{ id: actionId }]);
-  const facts = (await approvalReviewFacts(user, [actionId])).get(actionId);
-  return c.json({ ...await response.json() as Record<string, unknown>, ...facts, receipt: receipted?.receipt ?? null }, response.status as 200 | 202);
+  // What the card needs to say once it is approved, with the answer. The
+  // action is done: when this cannot be read, the answer goes without it.
+  try {
+    const [receipted] = await withActionReceipts(user, [{ id: actionId }]);
+    const facts = (await approvalReviewFacts(user, [actionId])).get(actionId);
+    return c.json({ ...await response.clone().json() as Record<string, unknown>, ...facts, receipt: receipted?.receipt ?? null }, response.status as 200 | 202);
+  } catch {
+    console.warn('[approve] The receipt could not be read');
+    return response;
+  }
 });
 
 /** Approve an action for `user`: the web approve route and the personal MCP tool. */
@@ -1951,7 +1958,7 @@ export async function rejectActionAsReviewer(
       orgId: action.org_id,
       employeeId: action.agent_employee_id ?? null,
       // A person's own bulk create is signed as theirs, as on the approve path.
-      proposer: hasHumanMcpBulkProvenance(action) ? 'user' : action.agent_employee_id ? 'employee' : 'defty',
+      proposer: hasHumanMcpBulkProvenance(action) ? 'user' : action.agent_employee_id ? 'employee' : proposerWithoutEmployee(action.source),
       proposerId: action.agent_employee_id ?? action.user_id,
       approverId: user.id,
       decision: 'rejected',

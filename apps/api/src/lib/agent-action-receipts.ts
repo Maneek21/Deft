@@ -248,8 +248,10 @@ export async function undoRefusalText(viewer: Viewer, refused: { message: string
 // ── The receipt ──
 
 export type ActionReceipt = {
-  /** Null when it ran without approval. */
+  /** Null when it ran without approval, or nobody was recorded. */
   approved_by_name: string | null;
+  /** True only when nothing says that anyone approved it. */
+  ran_without_approval: boolean;
   executed_at: string | null;
   undone_at: string | null;
   /** Null also for an undo from before its name was kept. */
@@ -278,7 +280,7 @@ export async function agentActionReceipts(viewer: Viewer, actionIds: readonly st
     .where(and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id)));
   const actions = rows.map((row) => ({ ...row.action, employee: row.employee }));
 
-  const approvers = await approversOf(viewer.org_id, actions);
+  const { approvers, approved } = await approversOf(viewer.org_id, actions);
   const undoers = await undoersOf(viewer.org_id, actions);
   const nameOf = await namesFor(viewer, [...approvers.values(), ...undoers.values()]);
   const now = Date.now();
@@ -294,6 +296,7 @@ export async function agentActionReceipts(viewer: Viewer, actionIds: readonly st
     const canUndo = undoable.has(action.id);
     return [action.id, {
       approved_by_name: nameOf(approvers.get(action.id)),
+      ran_without_approval: action.approval_status === 'approved' && action.executed_at !== null && !approved.has(action.id),
       executed_at: action.executed_at?.toISOString() ?? null,
       undone_at: action.undone_at?.toISOString() ?? null,
       undone_by_name: nameOf(undoers.get(action.id)),
@@ -311,18 +314,26 @@ export async function withActionReceipts<T extends { id: string }>(
   return rows.map((row) => ({ ...row, receipt: receipts.get(row.id) ?? null }));
 }
 
-/** Who approved each action: the person on the row, else on its signed receipt. */
+/**
+ * Who approved each action: the person on the row, else on its signed receipt.
+ * `approved` also holds an action signed as approved by nobody named, such as
+ * a step of a plan from before its approver was kept.
+ */
 async function approversOf(
   orgId: string, actions: ReadonlyArray<{ id: string; approval_status: string | null; approved_by_user_id: string | null }>,
-): Promise<Map<string, string>> {
-  const approved = actions.filter((action) => action.approval_status === 'approved');
-  const approvers = new Map(approved.flatMap((action) => action.approved_by_user_id ? [[action.id, action.approved_by_user_id] as const] : []));
-  const left = approved.filter((action) => !approvers.has(action.id)).map((action) => action.id);
-  if (left.length === 0) return approvers;
+): Promise<{ approvers: Map<string, string>; approved: Set<string> }> {
+  const settled = actions.filter((action) => action.approval_status === 'approved');
+  const approvers = new Map(settled.flatMap((action) => action.approved_by_user_id ? [[action.id, action.approved_by_user_id] as const] : []));
+  const approved = new Set(approvers.keys());
+  const left = settled.filter((action) => !approvers.has(action.id)).map((action) => action.id);
+  if (left.length === 0) return { approvers, approved };
   const signed = await db.select({ action_id: signedReceipts.action_id, approver_id: signedReceipts.approver_id }).from(signedReceipts)
     .where(and(inArray(signedReceipts.action_id, left), eq(signedReceipts.org_id, orgId), eq(signedReceipts.decision, 'approved')));
-  for (const receipt of signed) if (receipt.approver_id) approvers.set(receipt.action_id, receipt.approver_id);
-  return approvers;
+  for (const receipt of signed) {
+    approved.add(receipt.action_id);
+    if (receipt.approver_id) approvers.set(receipt.action_id, receipt.approver_id);
+  }
+  return { approvers, approved };
 }
 
 /** Who undid each action, from the audit entry written with the undo: the action itself keeps only when. */
