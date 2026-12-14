@@ -154,6 +154,11 @@ for (const width of [1440, 1023]) for (const folded of [false, true]) test(`${wi
     await palette.waitFor({ state: 'detached' });
     await page.keyboard.press('Control+k');
     await palette.waitFor();
+    // Also once the keyboard has left the field.
+    await page.keyboard.press('Tab');
+    assert.equal(await palette.evaluate((el: Element) => el === document.activeElement), false);
+    await page.keyboard.press('Escape');
+    await palette.waitFor({ state: 'detached' });
     assert.deepEqual(errors, [], at);
     await page.close();
   }
