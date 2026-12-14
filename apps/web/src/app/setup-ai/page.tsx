@@ -179,7 +179,7 @@ export default function SetupAIPage() {
                 <div
                   role="alert"
                   className="px-3 py-2 text-[0.8125rem] rounded-md"
-                  style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}
+                  style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}
                 >
                   {err}
                 </div>

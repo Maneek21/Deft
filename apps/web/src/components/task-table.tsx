@@ -93,7 +93,7 @@ type SortField = 'number' | 'title' | 'status' | 'priority' | 'assignee' | 'star
 type SortDir = 'asc' | 'desc';
 type GroupField = 'status' | 'priority' | 'assignee' | 'due_date' | 'project' | 'labels';
 
-const DEFAULT_STATUS_OPTIONS = TASK_STATUS_COLUMNS.map((s) => ({ value: s.id, label: s.label, color: s.color }));
+const DEFAULT_STATUS_OPTIONS = TASK_STATUS_COLUMNS.map((s) => ({ value: s.id, label: s.label }));
 
 const PRIORITY_ORDER = { p0: 0, p1: 1, p2: 2, p3: 3 };
 const PAGE_SIZE = 50;
@@ -169,7 +169,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
     if (!statuses || statuses.length === 0) return DEFAULT_STATUS_OPTIONS;
     return [...statuses]
       .sort((a, b) => a.order - b.order)
-      .map((s) => ({ value: s.id, label: s.label, color: s.color }));
+      .map((s) => ({ value: s.id, label: s.label }));
   }, [statuses]);
 
   const statusOptionsFor = (currentStatus: string) => {

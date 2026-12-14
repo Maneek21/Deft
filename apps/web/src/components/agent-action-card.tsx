@@ -1258,8 +1258,8 @@ export function AgentActionCard({
             disabled={isBusy || retiredEmailAction
               || (needsTaskLinkReview && !reviewedTaskLink)
               || (needsRuntimeReview && !runtimeReviewReady) || (needsNativeReview && !nativeReviewReady)}
-            className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 text-[12px] font-semibold text-white shadow-sm disabled:opacity-60"
-            style={{ background: 'var(--accent-fill)', minHeight: needsNativeReview ? 44 : undefined }}
+            className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 text-[12px] font-semibold text-white disabled:opacity-60"
+            style={{ background: 'var(--accent-fill)', boxShadow: 'inset 0 0 0 1px var(--accent-fill-line)', minHeight: needsNativeReview ? 44 : undefined }}
           >
             <CheckCircle2 size={13} strokeWidth={1.9} />
             {compactApproveLabel}
@@ -1520,7 +1520,7 @@ export function AgentActionCard({
             || (needsTaskLinkReview && !reviewedTaskLink)
             || (needsRuntimeReview && !runtimeReviewReady) || (needsNativeReview && !nativeReviewReady)}
           className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] font-medium text-white disabled:opacity-60 min-h-[32px]"
-          style={{ background: 'var(--status-green)', minHeight: needsNativeReview || needsRuntimeReview ? 44 : undefined }}
+          style={{ background: 'var(--accent-fill)', boxShadow: 'inset 0 0 0 1px var(--accent-fill-line)', minHeight: needsNativeReview || needsRuntimeReview ? 44 : undefined }}
         >
           <CheckCircle2 size={13} strokeWidth={1.8} />
           {approveLabel}
