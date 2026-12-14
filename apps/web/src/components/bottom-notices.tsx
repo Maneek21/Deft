@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { BOTTOM_EDGE_ID, COLUMN_BOTTOM, useNoticeColumn } from '@/lib/bottom-dock';
 
@@ -20,17 +20,7 @@ const COLUMN = 'fixed left-4 right-4 sm:left-auto sm:w-[360px]';
 export function BottomNotices({ children }: { children?: ReactNode }) {
   const column = useRef<HTMLDivElement>(null);
   useNoticeColumn(column);
-  // With too little room, what has just arrived is what shows: it is at the top.
-  useEffect(() => {
-    const element = column.current;
-    if (!element) return;
-    const arrivals = new MutationObserver((records) => {
-      const arrived = records.some((record) => record.addedNodes.length > 0);
-      if (arrived && element.scrollHeight > element.clientHeight) element.scrollTop = -element.scrollHeight;
-    });
-    arrivals.observe(element, { childList: true, subtree: true });
-    return () => arrivals.disconnect();
-  }, []);
+  useArrivals(column);
   return (
     <>
       {/* The bottom edge and the column's sides, for lib/bottom-dock.ts to measure from. */}
@@ -48,6 +38,8 @@ export function BottomNotices({ children }: { children?: ReactNode }) {
           overflowX: 'hidden',
           overflowY: 'auto',
           overscrollBehavior: 'contain',
+          // useArrivals keeps the place; the browser must not do it as well.
+          overflowAnchor: 'none',
           display: 'flex',
           flexDirection: 'column-reverse',
           gap: 8,
@@ -58,6 +50,57 @@ export function BottomNotices({ children }: { children?: ReactNode }) {
       </div>
     </>
   );
+}
+
+/**
+ * With too little room for all of them, a notice that has just arrived is brought into view. One that somebody is
+ * using (the pointer is on it, or the keyboard) stays where it is, and the new one is shown when they are done.
+ */
+function useArrivals(column: RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const element = column.current;
+    if (!element) return;
+    let waiting: Element | null = null;
+    let held: { on: Element; up: number } | null = null;
+    const up = (on: Element) => element.getBoundingClientRect().bottom - on.getBoundingClientRect().top;
+    const used = () => (element.contains(document.activeElement) ? document.activeElement
+      // After a tap a phone keeps "hover" where the finger was.
+      : window.matchMedia('(hover: hover)').matches ? [...element.querySelectorAll(':hover')].pop() ?? null : null);
+    const hold = () => { const on = used(); held = on && { on, up: up(on) }; };
+    const reveal = () => {
+      hold();
+      if (held || !waiting) return;
+      const card = waiting.getBoundingClientRect();
+      const view = element.getBoundingClientRect();
+      const edge = 8;
+      if (waiting.isConnected) element.scrollTop += Math.max(Math.min(0, card.top - view.top - edge), card.bottom - view.bottom + edge);
+      waiting = null;
+    };
+    const arrivals = new MutationObserver((records) => {
+      // A notice stands in the column itself or in one of its lists; what changes inside a notice is not an arrival.
+      const added = records.filter(({ target }) => target === element || (target.parentNode === element && (target as Element).getAttribute('role') === 'region'))
+        .flatMap((record) => [...record.addedNodes]).filter((node): node is Element => node instanceof Element && node.tagName !== 'BUTTON');
+      waiting = added.pop() ?? waiting;
+      if (held?.on.isConnected && held.on === used()) element.scrollTop -= up(held.on) - held.up;
+      reveal();
+    });
+    arrivals.observe(element, { childList: true, subtree: true });
+    // A moment later: focus is then where it went.
+    const later = () => { setTimeout(reveal); };
+    element.addEventListener('mouseover', hold);
+    element.addEventListener('focusin', hold);
+    element.addEventListener('scroll', hold);
+    element.addEventListener('mouseleave', later);
+    element.addEventListener('focusout', later);
+    return () => {
+      arrivals.disconnect();
+      element.removeEventListener('mouseover', hold);
+      element.removeEventListener('focusin', hold);
+      element.removeEventListener('scroll', hold);
+      element.removeEventListener('mouseleave', later);
+      element.removeEventListener('focusout', later);
+    };
+  }, [column]);
 }
 
 /** Shows its children in the shell's bottom notice column (nothing until it is found). */

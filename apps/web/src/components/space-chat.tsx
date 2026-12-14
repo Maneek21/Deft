@@ -97,6 +97,7 @@ import {
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
 import { JumpToLatestPill } from './jump-to-latest-pill';
+import { CALL_ROOM } from '@/lib/bottom-dock';
 import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
 import { SpaceDocsTab } from './documents/space-docs-tab';
 import {
@@ -2403,7 +2404,7 @@ export function SpaceChat({
               </div>
             );
           })}
-          <div ref={messagesEndRef} />
+          <div ref={messagesEndRef} className={CALL_ROOM} />
           {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} />}
         </div>
 
