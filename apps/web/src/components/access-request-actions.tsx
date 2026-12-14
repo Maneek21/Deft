@@ -42,31 +42,35 @@ export function AccessRequestDecision({ documentId, requestId, requested, onDone
 }) {
   const [role, setRole] = useState<AccessRequestRole>(requested);
   const [busy, setBusy] = useState(false);
-  const [ownMessage, setMessage] = useState<string | null>(null);
+  // An object, so that the same words a second time are said again.
+  const [said, setMessage] = useState<{ text: string } | null>(null);
   // The request was closed by another answer: nothing more can be sent, and OK lets the list reload.
   const [ownClosed, setClosed] = useState(false);
   const closed = ownClosed || !!closedMessage;
-  const message = ownMessage ?? (closedMessage || null);
+  const message = said?.text ?? (closedMessage || null);
   const [acknowledged, setAcknowledged] = useState(false);
   const locked = busy || closed;
   // The pressed button is off while the answer is awaited, and the keyboard is off with it: what came of it takes it.
   const messageRef = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const active = document.activeElement;
-    if (ownMessage && (!active || active === document.body || active.matches(':disabled'))) messageRef.current?.focus({ preventScroll: true });
-  }, [ownMessage]);
+    if (!said) return;
+    if (!active || active === document.body || active.matches(':disabled')) messageRef.current?.focus({ preventScroll: true });
+    messageRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [said]);
 
   const decide = async (decision: { grant: AccessRequestRole } | 'decline') => {
     if (locked) return;
     setBusy(true);
     const outcome = await decideAccessRequest(api, documentId, requestId, decision);
-    setBusy(false);
     if (outcome.ok) {
+      // It is answered, so it stays off, also when the list cannot be read again and keeps the row.
       setMessage(null);
       onDone();
       return;
     }
-    setMessage(outcome.message);
+    setBusy(false);
+    setMessage({ text: outcome.message });
     if (outcome.code && CLOSED.has(outcome.code)) {
       setClosed(true);
       onClosed?.(requestId, outcome.message);
@@ -77,7 +81,7 @@ export function AccessRequestDecision({ documentId, requestId, requested, onDone
     if (acknowledged) return;
     // Keep the closed state as this row's own: the parent forgets it on OK, and the row stays locked until the reload drops it.
     setClosed(true);
-    setMessage(message);
+    setMessage((now) => now ?? (message ? { text: message } : null));
     setAcknowledged(true);
     onDone();
   };

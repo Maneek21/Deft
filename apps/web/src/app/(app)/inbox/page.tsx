@@ -20,7 +20,8 @@ import { accessRequestRow } from '@/lib/access-requests';
 import { sharedWithYouRow } from '@/lib/shared-with-you';
 import { readSpaceListThroughLedger } from '@/lib/space-access';
 import { api } from '@/lib/api';
-import { isNoAccess, LoadError } from '@/lib/load-error';
+import { isNoAccess, keepingRefusal, LoadError } from '@/lib/load-error';
+import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { approvalRowId, inCards, inListOrder, type NotificationEntry } from '@/lib/notification-order';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
@@ -54,11 +55,11 @@ type WorkIntent = {
   updated_at: string;
 };
 
-async function fetchWorkIntents(url: string): Promise<{ intents: WorkIntent[] }> {
+const fetchWorkIntents = (url: string): Promise<{ intents: WorkIntent[] }> => keepingRefusal(`work ${getActiveSessionCacheScope()}`, async () => {
   const response = await api.get(url);
   if (!response.ok) throw new LoadError(response.status, 'Could not load activity history');
   return response.json() as Promise<{ intents: WorkIntent[] }>;
-}
+});
 
 export default function InboxPage() {
   const params = useSearchParams();
@@ -74,6 +75,7 @@ export default function InboxPage() {
     counts,
     error,
     isLoading,
+    reads,
     refresh,
     markSeen,
     acknowledge,
@@ -104,7 +106,12 @@ export default function InboxPage() {
   });
   const chats: ReadonlyMap<string, string> = useMemo(() => new Map((Array.isArray(spaces.data) ? spaces.data : [])
     .filter((s) => typeof s.id === 'string').map((s) => [s.id, typeof s.name === 'string' ? s.name : ''] as const)), [spaces.data]);
-  const seenLaneRef = useRef<string | null>(null);
+  const autoSeen = useRef<{ lane: AttentionLane; failedAt: number | null } | null>(null);
+  const readsNow = useRef(reads);
+  // Which tab's "Mark seen" failed, said on that tab only. A late answer to an earlier press says nothing any more.
+  const [notSeen, setNotSeen] = useState<Partial<Record<AttentionLane, boolean>>>({});
+  const markTries = useRef({ needs_you: 0, updates: 0 });
+  const sayNotSeen = useCallback((of: AttentionLane, failed: boolean) => setNotSeen((now) => (Boolean(now[of]) === failed ? now : { ...now, [of]: failed })), []);
   const { data: activityData, error: activityError, isLoading: activityLoading, mutate: refreshActivity } = useSWR(
     tab === 'activity' ? '/api/work-intents?limit=40' : null,
     fetchWorkIntents,
@@ -112,12 +119,15 @@ export default function InboxPage() {
   );
 
   useEffect(() => {
-    if (!lane || isLoading || error || seenLaneRef.current === lane) return;
+    readsNow.current = reads;
+    const last = autoSeen.current;
+    if (!lane || isLoading || error || (last?.lane === lane && (last.failedAt === null || last.failedAt === reads))) return;
     if (!items.some((item) => item.state === 'open_unseen')) return;
-    seenLaneRef.current = lane;
+    const sent: { lane: AttentionLane; failedAt: number | null } = { lane, failedAt: null };
+    autoSeen.current = sent;
     // Nobody pressed anything, so a failure is not said: the next read of the list tries again.
-    markAllSeen(lane).catch(() => { if (seenLaneRef.current === lane) seenLaneRef.current = null; });
-  }, [error, isLoading, items, lane, markAllSeen]);
+    markAllSeen(lane).catch(() => { sent.failedAt = readsNow.current; });
+  }, [error, isLoading, items, lane, markAllSeen, reads]);
 
   const setTab = useCallback((next: InboxTab) => {
     const nextParams = new URLSearchParams(params.toString());
@@ -131,10 +141,11 @@ export default function InboxPage() {
 
   const boxRef = useRef<HTMLDivElement>(null);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [notSeen, setNotSeen] = useState(false);
+  if (lane && notSeen[lane] && !error && !isLoading && counts[lane].unseen === 0) sayNotSeen(lane, false);
   const pressMarkSeen = (of: AttentionLane) => {
-    setNotSeen(false);
-    markAllSeen(of).catch(() => setNotSeen(true));
+    const attempt = ++markTries.current[of];
+    sayNotSeen(of, false);
+    markAllSeen(of).catch(() => { if (attempt === markTries.current[of]) sayNotSeen(of, true); });
   };
 
   const { decide, retainedFor } = useRetainedApprovalFailures();
@@ -153,15 +164,16 @@ export default function InboxPage() {
   const droppedRequests = closedRequests.droppedFrom(tab, items
     .filter((item) => item.source_type === 'document_access_request').map((item) => accessRequestIdOf(item)));
   const kept = [
-    ...failedApprovals.map((action) => ({ id: approvalRowId(action.id), at: action.listed_at ?? action.created_at, action, requestId: null, message: '' })),
-    ...droppedRequests.map(({ row, at, ...request }) => ({ id: row ?? `closed-request:${request.requestId}`, at, action: null, ...request })),
+    ...failedApprovals.map((action) => ({ id: approvalRowId(action.id), at: action.listed_at ?? action.created_at, itemId: action.listed_id, action, requestId: null, message: '' })),
+    ...droppedRequests.map(({ row, at, ...request }) => ({ id: row ?? `closed-request:${request.requestId}`, at, itemId: row, action: null, ...request })),
   ];
   const entries = inListOrder(items, kept);
   const totalOpen = counts.needs_you.count + counts.updates.count;
   const loadError = error ?? (tab === 'activity' ? activityError : null);
   // Once a first read has failed that stays on screen, with its Try again, while it is read again.
   const loading = !loadError && (isLoading || (tab === 'activity' && activityLoading));
-  const noAccess = isNoAccess(loadError);
+  // Each read on its own: one that only failed does not hide that the other was refused.
+  const noAccess = isNoAccess(error) || (tab === 'activity' && isNoAccess(activityError));
   const linkedApprovalState = deepLinkedApprovalState({
     actionId: linkedActionId,
     approvalIds: [
@@ -292,9 +304,9 @@ export default function InboxPage() {
 
         <div id={LIST_ID} role="tabpanel" aria-labelledby={segmentedTabId(LIST_ID, tab)} className="min-w-0 px-4">
           {helpOpen && rowActions.length > 0 && <div className="mb-3"><RowActionHelp id={HELP_ID} actions={rowActions} /></div>}
-          {notSeen && (
+          {lane && notSeen[lane] && !noAccess && (
             <div className="mb-3">
-              <Callout tone="error" urgent onClose={() => setNotSeen(false)}>These were not marked as seen. Try again.</Callout>
+              <Callout tone="error" urgent onClose={() => sayNotSeen(lane, false)}>These were not marked as seen. Try again.</Callout>
             </div>
           )}
           {linkedApprovalState === 'missing' && (
@@ -312,7 +324,10 @@ export default function InboxPage() {
               {loadError && (
                 <div className="mb-3">
                   <Callout tone="error" action={(
-                    <button type="button" data-row-action="again" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void (error ? refresh() : refreshActivity()); }}>
+                    <button type="button" data-row-action="again" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => {
+                      if (error) void refresh();
+                      if (closed && activityError) void refreshActivity();
+                    }}>
                       Try again
                     </button>
                   )}>

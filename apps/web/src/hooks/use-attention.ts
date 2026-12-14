@@ -1,9 +1,9 @@
 'use client';
 
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
-import { LoadError } from '@/lib/load-error';
+import { keepingRefusal, LoadError } from '@/lib/load-error';
 import { getSocket } from '@/lib/socket';
 import { useAuth } from '@/lib/auth-context';
 import type { ApprovalFacts } from '@/lib/approval-action';
@@ -79,6 +79,8 @@ async function fetchAttention(key: string): Promise<AttentionResponse> {
   if (!isActiveSessionCacheKey(key)) throw new Error('Attention access changed.');
   return { ...value, session_scope: sessionSWRScope(key)! } as AttentionResponse;
 }
+/** The page and the bell read the same thing: a refusal of one holds for the other. */
+const readAttention = (key: string) => keepingRefusal(`attention ${sessionSWRScope(key)}`, () => fetchAttention(key));
 
 export function useAttention(options: {
   lane?: AttentionLane;
@@ -98,9 +100,11 @@ export function useAttention(options: {
     if (pageIndex > 0 && previousPage?.next_cursor) pageQuery.set('cursor', previousPage.next_cursor);
     return sessionSWRKey(sessionCacheScope, `/api/attention?${pageQuery.toString()}`);
   };
-  const { data, error, isLoading, isValidating, mutate, size, setSize } = useSWRInfinite<AttentionResponse>(getKey, fetchAttention, {
+  const [reads, setReads] = useState(0);
+  const { data, error, isLoading, isValidating, mutate, size, setSize } = useSWRInfinite<AttentionResponse>(getKey, readAttention, {
     refreshInterval: 30_000,
     revalidateOnFocus: true,
+    onSuccess: () => setReads((read) => read + 1),
   });
   const pages = data?.filter((page) => page.session_scope === sessionCacheScope) ?? [];
   const firstPage = pages[0];
@@ -182,6 +186,8 @@ export function useAttention(options: {
     isLoadingMore: isValidating && Boolean(data) && (data?.length ?? 0) < size,
     error,
     isLoading,
+    /** Counts the reads that worked: the items alone do not say that they were read again. */
+    reads,
     refresh: mutate,
     markSeen: (id: string) => transition(id, 'seen'),
     acknowledge: (id: string) => transition(id, 'acknowledge'),

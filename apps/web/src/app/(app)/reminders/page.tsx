@@ -12,6 +12,12 @@ import { isNoAccess, LoadError } from '@/lib/load-error';
 
 const TITLE_ID = 'reminders-title';
 
+async function readReminders(): Promise<Reminder[]> {
+  const res = await api.get('/api/reminders');
+  if (!res.ok) throw new LoadError(res.status, 'Reminders failed to load');
+  return res.json() as Promise<Reminder[]>;
+}
+
 export default function RemindersPage() {
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -19,18 +25,26 @@ export default function RemindersPage() {
   const boxRef = useRef<HTMLDivElement>(null);
   const keepFocus = useRowFocus(boxRef, `#${TITLE_ID}`);
 
-  const load = useCallback(() => api.get('/api/reminders').then(async (res) => {
-    if (!res.ok) throw new LoadError(res.status, 'Reminders failed to load');
-    setReminders(await res.json());
+  const load = useCallback(() => readReminders().then((read) => {
+    setReminders(read);
     setLoadError(null);
   }).catch((error: unknown) => setLoadError(error ?? true)).finally(() => setLoading(false)), []);
 
   useEffect(() => { void load(); }, [load]);
 
   const handleDelete = async (id: string) => {
-    const res = await api.delete(`/api/reminders/${id}`);
-    if (!res.ok) throw new LoadError(res.status, 'Reminder was not deleted');
-    setReminders((prev) => prev.filter((r) => r.id !== id));
+    const deleted = await api.delete(`/api/reminders/${id}`).then((res) => res.ok, () => false);
+    if (deleted) {
+      setReminders((prev) => prev.filter((r) => r.id !== id));
+      return;
+    }
+    // Its answer may have been lost on the way: the list knows whether it is still there.
+    const now = await readReminders().catch((error: unknown) => {
+      if (isNoAccess(error)) setLoadError(error);
+      throw error;
+    });
+    setReminders(now);
+    if (now.some((r) => r.id === id)) throw new Error('Reminder was not deleted');
   };
 
   const now = new Date();

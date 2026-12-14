@@ -27,6 +27,8 @@ export type ApprovalFacts = {
   target?: ApprovalTarget | null;
   /** When its notification was last new: its place in Notifications and the bell. */
   listed_at?: string;
+  /** That notification's own id: the server orders by it where the times are equal. */
+  listed_id?: string;
 };
 
 export type ApprovalAction = AgentAction & ApprovalFacts;
@@ -73,6 +75,6 @@ export function actionFromApproval(item: ApprovalItem): ApprovalAction {
     content_withheld: approval.content_withheld === true,
     content_redacted: approval.content_redacted === true,
     target: approval.target as ApprovalTarget | null | undefined,
-    ...(item.last_event_at ? { listed_at: item.last_event_at } : {}),
+    ...(item.last_event_at ? { listed_at: item.last_event_at, listed_id: item.id } : {}),
   };
 }

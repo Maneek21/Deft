@@ -8,8 +8,8 @@ const isApprovalRow = (id: string) => id.startsWith(approvalRowId(''));
 export const rowIdOf = (item: Pick<AttentionItem, 'id' | 'kind' | 'approval'>) =>
   (item.kind === 'approval' && item.approval ? approvalRowId(item.approval.id) : item.id);
 
-/** `at`: when its item was last new, which is where the list had it. */
-type Kept = { id: string; at?: string };
+/** `at` and `itemId`: when its item was last new, and that item's id, which is where the list had it. */
+type Kept = { id: string; at?: string; itemId?: string };
 export type NotificationEntry<K> = { id: string; item: AttentionItem; kept?: undefined } | { id: string; item?: undefined; kept: K };
 
 const time = (value: string | undefined) => {
@@ -17,25 +17,31 @@ const time = (value: string | undefined) => {
   return Number.isNaN(at) ? Infinity : at;
 };
 
+/** Newest first, and of the same moment by id downwards, as the server sorts (routes/attention.ts). A place nobody knows is the top. */
+const byPlace = (a: Kept, b: Kept) => {
+  const [first, second] = time(a.at) === time(b.at) ? [a.itemId ?? '~', b.itemId ?? '~'] : [time(a.at), time(b.at)];
+  return first === second ? 0 : first! > second! ? -1 : 1;
+};
+
 /** `items` as the server sent them, with each of `kept` in place of its own item, or where that item was. */
 export function inListOrder<K extends Kept>(items: readonly AttentionItem[], kept: readonly K[]): NotificationEntry<K>[] {
   const own = new Map(kept.map((one) => [one.id, one]));
   const live = new Set(items.map(rowIdOf));
-  const gone = kept.filter((one) => !live.has(one.id)).sort((a, b) => (time(a.at) === time(b.at) ? 0 : time(b.at) - time(a.at)));
+  const gone = kept.filter((one) => !live.has(one.id)).sort(byPlace);
   const entries: NotificationEntry<K>[] = [];
-  const takeGone = (until: number) => {
-    while (gone.length > 0 && time(gone[0]!.at) >= until) {
+  const takeGone = (next?: Kept) => {
+    while (gone.length > 0 && (!next || byPlace(gone[0]!, next) <= 0)) {
       const one = gone.shift()!;
       entries.push({ id: one.id, kept: one });
     }
   };
   for (const item of items) {
-    takeGone(time(item.last_event_at));
+    takeGone({ id: item.id, at: item.last_event_at, itemId: item.id });
     const id = rowIdOf(item);
     const decided = own.get(id);
     entries.push(decided ? { id, kept: decided } : { id, item });
   }
-  takeGone(-Infinity);
+  takeGone();
   return entries;
 }
 

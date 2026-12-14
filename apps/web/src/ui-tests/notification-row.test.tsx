@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AttentionRow, RowActionHelp, rowActionsOf } from '@/components/attention-row';
 import type { AttentionItem } from '@/hooks/use-attention';
-import { isNoAccess, LoadError } from '@/lib/load-error';
+import { isNoAccess, keepingRefusal, LoadError } from '@/lib/load-error';
 import { approvalRowId, inCards, inListOrder } from '@/lib/notification-order';
 
 // A row of the Notifications page and of the bell (170): the buttons beside the link, what each says it does, and long
@@ -126,6 +126,27 @@ test('what was decided here keeps the place its card had', () => {
     ['new', 'a', 'approval:one kept', 'b', 'approval:three kept', 'c', 'approval:two kept']);
   assert.deepEqual(order([], [kept('two', at(5)), kept('one', at(40))]), ['approval:one kept', 'approval:two kept']);
   assert.deepEqual(order([listed('a', 50)], [kept('one')]), ['approval:one kept', 'a'], 'a place nobody knows is the top');
+});
+
+test('what was made at the same moment keeps the server\'s order, by id downwards', () => {
+  const same = [waits('three', 40), waits('one', 40), listed('a', 40)];
+  const mine = (id: string) => ({ ...kept(id, at(40)), itemId: `i-${id}` });
+  for (const id of ['three', 'one']) {
+    assert.deepEqual(order(same.filter((one) => one.id !== `i-${id}`), [mine(id)]).map((one) => one.replace(' kept', '')), ['approval:three', 'approval:one', 'a']);
+  }
+  assert.deepEqual(order([listed('a', 40)], [mine('one'), mine('three')]), ['approval:three kept', 'approval:one kept', 'a']);
+});
+
+test('a refused read stays refused until one works again', async () => {
+  const read = (error?: Error) => keepingRefusal('a list', async () => { if (error) throw error; return 'rows'; }).catch((caught) => caught);
+  const status = async (error?: Error) => { const answer = await read(error); return answer instanceof LoadError ? answer.status : answer; };
+  assert.equal(await status(new LoadError(500, 'x')), 500);
+  assert.equal(await status(new LoadError(403, 'x')), 403);
+  assert.equal(await status(new LoadError(500, 'x')), 403);
+  assert.equal(await status(new TypeError('no connection')), 403);
+  assert.equal(await keepingRefusal('another list', async () => 'rows'), 'rows');
+  assert.equal(await status(), 'rows');
+  assert.equal(await status(new LoadError(500, 'x')), 500);
 });
 
 test('rows that stand together look like one card, and an approval is one of its own', () => {

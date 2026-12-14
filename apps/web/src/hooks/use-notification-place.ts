@@ -69,65 +69,73 @@ export function showReceipt(event: FocusEvent<HTMLElement>) {
   if (event.target.matches('[data-notification] [role="status"][tabindex]')) event.target.scrollIntoView({ block: 'nearest' });
 }
 
-/**
- * Clear, Later, Grant and the rest take a row, or their own button, off the screen, and the keyboard's place with it. It
- * then goes to the same row if that is still there, else to the next one, the one before, and last to `fallback` (a
- * selector in the document), and never onto a button. A button above the list that goes when it is pressed (Mark seen)
- * goes to `fallback` at once. A press on anything else ends it: that is where the person is now. Put the returned handler
- * on the list's box as `onClickCapture`: some rows keep their presses to themselves.
- */
-export function useRowFocus(boxRef: RefObject<HTMLElement | null>, fallback: string) {
-  const pressed = useRef<{ order: string[]; at: number } | null>(null);
+/** The last press on a button of a row: which rows there were, and which of them it was in (-1: above them). */
+type Pressed = { order: string[]; at: number };
 
+/** A press on one of `buttons` is kept; a press on anything else, also outside the list, ends it: that is where the person is now. */
+function usePressed(boxRef: RefObject<HTMLElement | null>, buttons: string) {
+  const pressed = useRef<Pressed | null>(null);
+  // Heard on the document, so before `record`.
   useEffect(() => {
-    const box = boxRef.current;
-    const last = pressed.current;
-    if (!box || !last) return;
-    const focused = document.activeElement;
-    if (focused && focused !== document.body) {
-      // Someone moved on by themselves: leave them there. In the pressed row they may still go with it.
-      const inRow = last.at >= 0 && focused.closest<HTMLElement>('[data-notification]')?.dataset.notification === last.order[last.at];
-      if (!inRow && !focused.closest('[data-row-action]')) pressed.current = null;
-      return;
-    }
-    const near = last.at < 0 ? [] : [...last.order.slice(last.at), ...last.order.slice(0, last.at).reverse()];
-    const row = near.map((id) => rowOf(box, id)).find(Boolean);
-    if (row?.dataset.notification !== last.order[last.at]) pressed.current = null;
-    const target = row?.querySelector<HTMLElement>(SAFE) ?? document.querySelector<HTMLElement>(fallback);
-    target?.focus({ preventScroll: Boolean(row) });
-  });
-
-  // Heard on the document, so before the handler below and also outside the list.
-  useEffect(() => {
-    const elsewhere = (event: globalThis.MouseEvent) => { if (!(event.target as Element).closest(ROW_BUTTON)) pressed.current = null; };
+    const elsewhere = (event: globalThis.MouseEvent) => { if (!(event.target as Element).closest(buttons)) pressed.current = null; };
     document.addEventListener('click', elsewhere, true);
     return () => document.removeEventListener('click', elsewhere, true);
-  }, []);
-
-  return useCallback((event: MouseEvent<HTMLElement>) => {
+  }, [buttons]);
+  const record = useCallback((event: MouseEvent<HTMLElement>) => {
     const box = boxRef.current;
-    const button = (event.target as Element).closest(ROW_BUTTON);
+    const button = (event.target as Element).closest(buttons);
     if (!box || !button) return;
     const row = button.closest<HTMLElement>('[data-notification]');
     const order = rows(box).map((each) => each.dataset.notification!);
     pressed.current = { order, at: row ? order.indexOf(row.dataset.notification!) : -1 };
-  }, [boxRef]);
+  }, [boxRef, buttons]);
+  return { pressed, record };
+}
+
+/** Once the press has taken the keyboard's place: the same row if it is still there, else the next one, else the one before. Null while nothing is lost. */
+function lostRow(box: HTMLElement | null, pressed: RefObject<Pressed | null>): { row?: HTMLElement } | null {
+  const last = pressed.current;
+  if (!box || !last) return null;
+  const focused = document.activeElement;
+  if (focused && focused !== document.body) {
+    // Someone moved on by themselves: leave them there. In the pressed row they may still go with it.
+    const inRow = last.at >= 0 && focused.closest<HTMLElement>('[data-notification]')?.dataset.notification === last.order[last.at];
+    if (!inRow && !focused.closest('[data-row-action]')) pressed.current = null;
+    return null;
+  }
+  const near = last.at < 0 ? [] : [...last.order.slice(last.at), ...last.order.slice(0, last.at).reverse()];
+  const row = near.map((id) => rowOf(box, id)).find(Boolean);
+  if (last.at < 0 || row?.dataset.notification !== last.order[last.at]) pressed.current = null;
+  return { row };
 }
 
 /**
- * The bell's list gives a lost keyboard the next control (use-keep-focus-in.ts). After "Own this" that is Later, which one
- * more Enter would press: it goes to the row's own link instead, before the list looks. Put the returned handler on the
- * list as `onClickCapture`.
+ * Clear, Later, Grant and the rest take a row, or their own button, off the screen, and the keyboard's place with it. It
+ * then goes to the row of `lostRow`, or last to `fallback` (a selector in the document), and never onto a button. A button
+ * above the list that goes when it is pressed (Mark seen) goes to `fallback` at once. Put the returned handler on the
+ * list's box as `onClickCapture`: some rows keep their presses to themselves.
  */
-export function useOwnedRowFocus(boxRef: RefObject<HTMLElement | null>) {
-  const owned = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    const box = boxRef.current;
-    if (!box || owned.current === null || (document.activeElement && document.activeElement !== document.body)) return;
-    rowOf(box, owned.current)?.querySelector<HTMLElement>(SAFE)?.focus({ preventScroll: true });
-    owned.current = null;
+export function useRowFocus(boxRef: RefObject<HTMLElement | null>, fallback: string) {
+  const { pressed, record } = usePressed(boxRef, ROW_BUTTON);
+  useEffect(() => {
+    const lost = lostRow(boxRef.current, pressed);
+    if (!lost) return;
+    const target = lost.row?.querySelector<HTMLElement>(SAFE) ?? document.querySelector<HTMLElement>(fallback);
+    target?.focus({ preventScroll: Boolean(lost.row) });
   });
-  return useCallback((event: MouseEvent<HTMLElement>) => {
-    owned.current = (event.target as Element).closest('[data-row-action="own"]')?.closest<HTMLElement>('[data-notification]')?.dataset.notification ?? null;
-  }, []);
+  return record;
+}
+
+/**
+ * The bell gives a lost keyboard the next control (use-keep-focus-in.ts), which may be another row's Clear, or Later after
+ * "Own this", and one more Enter would press it. A press on a row's button goes to a row's link or words instead, before
+ * the bell looks. Next to an approval the bell's own rule stands.
+ */
+export function useBellRowFocus(boxRef: RefObject<HTMLElement | null>) {
+  const { pressed, record } = usePressed(boxRef, '[data-row-action]');
+  useLayoutEffect(() => {
+    const row = lostRow(boxRef.current, pressed)?.row;
+    if (row && !row.matches('[data-approval]')) row.querySelector<HTMLElement>(SAFE)?.focus();
+  });
+  return record;
 }

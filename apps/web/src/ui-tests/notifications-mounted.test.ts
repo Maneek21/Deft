@@ -327,6 +327,10 @@ test('Mark seen that fails says so; the seen nobody pressed tries again with the
   const sent = () => server.posted.filter((one) => one === 'mark-all-seen').length;
   await page.waitForTimeout(200);
   assert.equal(sent(), 1);
+  // Drawn again, and not read again: it waits.
+  for (let i = 0; i < 2; i += 1) await button(page, 'What the buttons do').click();
+  await page.waitForTimeout(100);
+  assert.equal(sent(), 1, 'only a new read tries again');
   await readAgain(page);
   assert.equal(sent(), 2, 'tried again');
   await readAgain(page);
@@ -348,7 +352,113 @@ for (const at of ['/inbox', '/bell']) {
     assert.equal(await button(page, 'Try again').count(), 0);
     assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /BCN-17|Words of one|resting|403/);
   });
+
+  test(`${at}: refused, then a read that only failed: still no access, until one works`, async (t) => {
+    let answer: boolean | number = false;
+    const { page } = await open(t, { width: 1280, height: 800, at, rows: listOf(2), fails: (p) => p === '/api/attention' && answer });
+    if (at === '/bell') await button(page, 'Bell').click();
+    await row(page, 'n1').waitFor();
+    for (const next of [403, 500] as const) {
+      answer = next;
+      await readAgain(page);
+      await page.getByText("You don't have access to these notifications.").waitFor();
+      assert.equal(await page.locator('[data-notification]').count(), 0, String(next));
+      assert.equal(await page.getByText('Could not load your notifications.').count(), 0, String(next));
+    }
+    answer = false;
+    await readAgain(page);
+    await row(page, 'n1').waitFor();
+    assert.equal(await page.getByText("You don't have access to these notifications.").count(), 0);
+  });
+
+  test(`${at}: the second of two approvals made at the same moment keeps its place when it is decided`, async (t) => {
+    const same = new Date(Date.now() - 3_600_000).toISOString();
+    const { page } = await open(t, { width: 1280, height: 900, at, rows: ['c', 'b', 'a'].map((id) => ({ ...approval(id, 1), last_event_at: same })) });
+    if (at === '/bell') await button(page, 'Bell').click();
+    const second = row(page, 'approval:b');
+    await button(second, 'Post message').click();
+    await button(second, 'Undo post').waitFor();
+    await page.waitForTimeout(100);
+    assert.deepEqual(await ids(page), ['approval:c', 'approval:b', 'approval:a']);
+  });
 }
+
+test('in Activity a read that only failed does not hide that the other was refused', async (t) => {
+  for (const [notifications, work] of [[500, 403], [403, 500]]) {
+    const { page } = await open(t, { width: 1280, height: 800, at: '/inbox?lane=activity', fails: (p) => (p === '/api/attention' ? notifications! : p === '/api/work-intents' && work!) });
+    await page.getByText("You don't have access to this activity.").waitFor();
+    assert.equal(await page.locator('[data-notification]').count(), 0);
+    assert.equal(await button(page, 'Try again').count(), 0);
+  }
+});
+
+test('"These were not marked as seen" stands on its own tab, and goes when a retry works', async (t) => {
+  let broken = true;
+  const { page } = await open(t, { width: 1280, height: 800, unseen: 3, fails: (p) => broken && p.endsWith('/mark-all-seen') });
+  const said = page.getByText('These were not marked as seen. Try again.');
+  await button(page, 'Mark seen').click();
+  await said.waitFor();
+  await page.getByRole('tab', { name: /^Updates/ }).click();
+  await said.waitFor({ state: 'detached' });
+  await page.getByRole('tab', { name: /^Needs you/ }).click();
+  await said.waitFor();
+  broken = false;
+  await button(page, 'Mark seen').click();
+  await button(page, 'Mark seen').waitFor({ state: 'detached' });
+  assert.equal(await said.count(), 0);
+});
+
+for (const at of ['/inbox', '/bell']) {
+  test(`${at}: "These were not marked as seen" goes when nothing is new any more, and when the list is refused`, async (t) => {
+    for (const ends of ['seen', 'refused']) {
+      let refused = false;
+      const { page, server } = await open(t, { width: 1280, height: 800, at, unseen: 3, fails: (p) => p.endsWith('/mark-all-seen') || (refused && p === '/api/attention' && 403) });
+      if (at === '/bell') await button(page, 'Bell').click();
+      await button(page, 'Mark seen').click();
+      const said = page.getByText('These were not marked as seen. Try again.');
+      await said.waitFor();
+      if (ends === 'seen') server.unseen = 0;
+      else refused = true;
+      await readAgain(page);
+      await said.waitFor({ state: 'detached' });
+    }
+  });
+}
+
+test('in Activity, Try again reads both lists when both failed', async (t) => {
+  let broken = true;
+  const { page } = await open(t, { width: 1280, height: 800, at: '/inbox?lane=activity', fails: (p) => broken && (p === '/api/attention' || p === '/api/work-intents') });
+  await button(page, 'Try again').waitFor();
+  broken = false;
+  const both = ['/api/attention', '/api/work-intents'].map((path) => page.waitForResponse((r: any) => new URL(r.url()).pathname === path));
+  await button(page, 'Try again').click();
+  await Promise.all(both);
+  await button(page, 'Try again').waitFor({ state: 'detached' });
+});
+
+test('after Mark seen a later read does not take the keyboard back to the tab', async (t) => {
+  const { page } = await open(t, { width: 1280, height: 600, unseen: 3 });
+  await button(page, 'Mark seen').click();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'tab');
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await readAgain(page);
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+});
+
+test('in the bell, Clear above a row without a link, and on the last row, never leads to a button', async (t) => {
+  const [first, second, third] = listOf(3);
+  const { page, server } = await open(t, { width: 1280, height: 800, at: '/bell', rows: [first!, { ...second!, link: null }, third!] });
+  await button(page, 'Bell').click();
+  for (const [from, to] of [['n1', 'n2'], ['n3', 'n2']] as const) {
+    await button(row(page, from), 'Clear').focus();
+    await page.keyboard.press('Enter');
+    await row(page, from).waitFor({ state: 'detached' });
+    await page.waitForFunction((id: string) => document.activeElement?.matches(`[data-notification="${id}"] [data-row-words]`), to);
+    await page.keyboard.press('Enter');
+  }
+  await page.waitForTimeout(100);
+  assert.deepEqual(server.posted, ['n1 resolve', 'n3 resolve']);
+});
 
 test('Enter on Clear and Enter again: the keyboard is on the approval\'s card, and nothing is approved', async (t) => {
   const { page, server } = await open(t, { width: 1280, height: 800, rows: [listOf(1)[0]!, approval('one', 5)] });
@@ -489,6 +599,34 @@ for (const at of ['/inbox', '/bell']) {
   });
 }
 
+test('a Grant that worked stays off when the list cannot be read again', async (t) => {
+  let broken = false;
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: [request(0), { ...listOf(2)[1]!, id: 'n2' }], fails: (p) => broken && p === '/api/attention' });
+  await button(row(page, 'ask'), 'Grant').waitFor();
+  broken = true;
+  await button(row(page, 'ask'), 'Grant').click();
+  await page.getByText('Could not load your notifications.').waitFor();
+  assert.deepEqual(server.decided, ['grant']);
+  for (const name of ['Grant', 'Decline']) assert.equal(await button(row(page, 'ask'), name).isDisabled(), true, name);
+});
+
+test('the same refusal a second time is on the screen and has the keyboard again', async (t) => {
+  const { page } = await open(t, { width: 1280, height: 600, rows: [...listOf(9), request(20)] });
+  await page.route('**/access-requests/**', async (route: any) => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'x', code: 'TEST' }) });
+  });
+  const ask = row(page, 'ask');
+  for (let i = 0; i < 2; i += 1) {
+    await button(ask, 'Grant').focus();
+    const answered = page.waitForResponse('**/access-requests/**');
+    await page.keyboard.press('Enter');
+    await answered;
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'alert');
+    assert.equal(await inView(ask.getByRole('alert')), true);
+  }
+});
+
 test('after Grant the keyboard is on the next row, and never on its button', async (t) => {
   const { page, server } = await open(t, { width: 1280, height: 800, rows: [request(0), approval('one', 5)] });
   await button(row(page, 'ask'), 'Grant').focus();
@@ -537,6 +675,15 @@ test('Reminders: a delete that fails says so on its card; one that worked passes
   await twelfth.waitFor({ state: 'detached' });
   await page.waitForFunction(() => document.activeElement?.textContent === 'Call hotel 13');
   assert.deepEqual(server.errors, []);
+
+  // Deleted, and only the answer was lost: the list knows.
+  await page.route('**/api/reminders/r13', (route: any) => {
+    server.reminders = server.reminders.filter((each) => each.id !== 'r13');
+    return route.abort();
+  });
+  await remove(row(page, 'r13')).click();
+  await row(page, 'r13').waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('alert').count(), 0);
 
   const one = await open(t, { width: 1280, height: 800, at: '/inbox' });
   one.server.reminders = reminders(1);
