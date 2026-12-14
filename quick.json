@@ -1,7 +1,7 @@
 {
-  "lane": "notifications",
-  "sha": "236065a367a71174c814b092a0f1fd2719773872",
+  "lane": "chat",
+  "sha": "e9616e3fab3ee88f88c64d4bf93b4641ec1540d7",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-  "api": false,
-  "at": "2026-12-14T15:12:20.080Z"
+  "api": true,
+  "at": "2026-12-14T15:22:42.517Z"
 }
