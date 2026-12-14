@@ -1,36 +1,14 @@
 {
-  "asked_at": "2026-12-14T21:39:58.673Z",
+  "asked_at": "2026-12-14T21:40:26.339Z",
   "jobs": [
     {
-      "name": "t4-people",
+      "name": "t4-frame",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "1602dc324b2cb183e189ad4ed0706db5510061a0",
       "pages": [
-        "chat",
-        "chat-dm",
-        "thread",
-        "home",
-        "notifications",
-        "notifications-needs-you",
-        "tasks",
-        "my-tasks",
-        "task-detail",
-        "calendar",
-        "calendar-month",
-        "knowledge",
-        "knowledge-page",
-        "drive",
-        "drive-folder",
-        "drive-shared",
-        "doc",
-        "sheet",
-        "file",
-        "settings",
-        "appearance",
-        "profile",
-        "members",
-        "agents",
-        "apps"
+        "frame",
+        "keep-dark",
+        "not-found"
       ],
       "modes": [
         "light",
@@ -38,14 +16,14 @@
       ],
       "devices": [
         "laptop",
-        "phone"
+        "phone",
+        "w900"
       ],
       "accents": [
         "violet"
       ],
       "as": [
-        "member",
-        "guest"
+        "owner"
       ],
       "kind": "pictures"
     }
