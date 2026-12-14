@@ -1,19 +1,18 @@
 {
-  "asked_at": "2026-12-14T13:02:57.252Z",
+  "asked_at": "2026-12-14T13:03:18.515Z",
   "jobs": [
     {
-      "name": "drive-1",
+      "name": "people-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "3600df3f8961f81f83bcda2f1068d7b13f8c31ba",
+      "after": "3b611e7c9c1e715d48840aa7a18547a6f8ffad13",
       "pages": [
-        "drive",
-        "drive-folder",
-        "drive-shared",
-        "drive-favorites",
-        "sheet",
-        "file",
-        "file-pdf",
-        "settings-drives"
+        "chat",
+        "thread",
+        "chat-dm",
+        "members",
+        "agents",
+        "task-detail",
+        "drive-folder"
       ],
       "modes": [
         "light",
