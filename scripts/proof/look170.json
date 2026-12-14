@@ -1,34 +1,128 @@
 {
-  "asked_at": "2026-12-14T13:58:31.489Z",
+  "asked_at": "2026-12-14T13:58:42.698Z",
   "jobs": [
     {
-      "name": "apps-1",
+      "name": "try-states",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "bfac44864feaba4e036a2e38a49b166955210cbf",
+      "after": "f424c171c",
       "pages": [
-        "apps",
-        "app-record-list",
-        "app-record",
-        "settings-modules",
-        "modules",
-        "app-detail",
-        "app-screen",
-        "app-resource",
-        "app-resource-share",
-        "app-resource-mcp",
-        "app-attachment",
-        "app-source",
-        "app-source-email",
-        "app-action-batch",
-        "app-connection-callback",
-        "app-operator",
-        "private-app",
-        "private-app-sharing",
-        "private-shared"
+        "controls",
+        "all-tasks",
+        "all-drive",
+        "all-knowledge",
+        "all-calendar",
+        "members-invite",
+        "agents-row-menu"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ]
+    },
+    {
+      "name": "try-more",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "2fe1fff38",
+      "pages": [
+        "all-sign-in",
+        "appearance",
+        "keep-dark",
+        "two-step-setting-up",
+        "two-step-on",
+        "members-bulk-invite",
+        "tool-add",
+        "mention-group-delete",
+        "task-rule-new",
+        "task-rule-delete",
+        "teams",
+        "agent-save-template",
+        "mention-groups"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ]
+    },
+    {
+      "name": "try-accents",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "2fe1fff38",
+      "pages": [
+        "appearance"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop"
+      ],
+      "accents": [
+        "violet",
+        "moss",
+        "blue",
+        "plum",
+        "teal",
+        "graphite"
+      ],
+      "as": [
+        "owner"
+      ]
+    },
+    {
+      "name": "try-people",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "2fe1fff38",
+      "pages": [
+        "chat",
+        "tasks",
+        "drive-folder",
+        "settings",
+        "doc"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "w360",
+        "w768",
+        "w1280"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner",
+        "member",
+        "guest"
+      ]
+    },
+    {
+      "name": "try-sweep",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "2fe1fff38",
+      "pages": [
+        "layouts"
+      ],
+      "modes": [
+        "light"
       ],
       "devices": [
         "laptop",
@@ -40,7 +134,54 @@
       "as": [
         "owner"
       ],
-      "kind": "pictures"
+      "kind": "sweep",
+      "content": "hard"
+    },
+    {
+      "name": "try-theme",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "2fe1fff38",
+      "pages": [
+        "appearance"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ],
+      "kind": "video",
+      "journey": "theme"
+    },
+    {
+      "name": "try-approval",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "pages": [
+        "chat"
+      ],
+      "modes": [
+        "light"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ],
+      "as": [
+        "owner"
+      ],
+      "kind": "video",
+      "journey": "approval"
     }
   ]
 }
