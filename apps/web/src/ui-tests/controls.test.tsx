@@ -93,6 +93,12 @@ test('an outlined button, a filter and a chip have an edge on every surface', ()
   }
 });
 
+test('a field tells the browser which mode it is in, so the calendar and the clock of a date or time field show', () => {
+  const scheme = (selector: string) => RULES.filter((r) => r.selectors.includes(selector)).map((r) => /color-scheme: (\w+)/.exec(r.body)?.[1]).filter(Boolean).at(-1);
+  assert.equal(scheme('.deft-input'), 'dark');
+  assert.equal(scheme('.light .deft-input'), 'light');
+});
+
 test('the ring keeps 2 px of air: outside a field, inside a row and a menu item', () => {
   const offset = (name: string) => RULES.filter((r) => r.selectors.includes(`.${name}:focus-visible`)).map((r) => /outline-offset: (-?\d+)px/.exec(r.body)?.[1]).filter(Boolean);
   assert.deepEqual(['deft-input', 'deft-list-row', 'deft-nav-row', 'deft-menu-item'].map(offset), [['2'], ['-4'], ['-4'], ['-4']]);
