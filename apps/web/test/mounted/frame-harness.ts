@@ -47,12 +47,15 @@ export const bellItems = (count: number, title = 'A task was handed to you') => 
 }));
 /**
  * What the server answers, as a script for the page. It reads window.__deftTestData ({ spaces, people, unread?, items?,
- * unseen?, agents?, aiNote?, search?, fail? }) on each request, and changes it as the real one would. `fail` holds, by address, an HTTP status, or
- * 'network-error' for a server that cannot be reached.
+ * unseen?, agents?, aiNote?, search?, fail?, hold? }) on each request, and changes it as the real one would. `fail` holds,
+ * by address, an HTTP status, or 'network-error' for a server that cannot be reached; `hold` a promise that one answer
+ * waits for.
  */
 export const SERVER = `(() => { return (method, bare) => {
   const data = window.__deftTestData;
   const items = data.items || [];
+  const held = data.hold && data.hold[bare];
+  if (held) { delete data.hold[bare]; return held.then(() => ({ body: {} })); }
   const failing = data.fail && data.fail[bare];
   if (failing) return failing === 'network-error' ? failing : { status: failing, body: { error: 'No', code: 'NO' } };
   const change = /^\\/api\\/attention\\/([^/]+)\\/(seen|acknowledge|resolve|snooze)$/.exec(bare);
