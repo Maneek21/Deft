@@ -8,13 +8,14 @@ import { StatusMark } from '@/components/status-mark';
 import { attentionChipKeys } from './lib/attention-chip-key';
 import { formatAttentionTitle } from './lib/dashboard-helpers';
 import { HOME_ROW, HOME_ROW_LINK, HomePill, PriorityTag } from './lib/shared';
-import type { DashboardAttention, Task } from './lib/facade';
+import type { DashboardAgentActivity, DashboardAttention, Task } from './lib/facade';
 
 /** The mark at the start of a row: whose request it is, or the task's status. */
-function mark(item: DashboardAttention, task: Task | undefined): ReactNode {
+function mark(item: DashboardAttention, task: Task | undefined, action: DashboardAgentActivity | undefined): ReactNode {
   if (item.kind === 'agent_approval') {
-    // No agent behind it means Defty asked.
-    return <PersonAvatar kind="agent" isDefty={!item.employee_slug} size={22} />;
+    if (action?.proposer === 'user') return <PersonAvatar name={action.requested_by_name || 'Workspace user'} size={22} />;
+    // Defty only where the server says so. Without its word, an agent.
+    return <PersonAvatar kind="agent" isDefty={action?.proposer === 'defty'} size={22} />;
   }
   if (item.kind === 'agent_error') return <AlertTriangle size={15} aria-hidden="true" className="shrink-0 text-[var(--danger)]" />;
   if (task) return <StatusMark status={task.status} size={15} />;
@@ -36,7 +37,12 @@ function end(item: DashboardAttention): ReactNode {
  * without is plain text. Each is keyed on the row it stands for
  * (attentionChipKey), so two rows that read the same stay two rows.
  */
-export function AttentionChips({ items, tasks = [] }: { items: readonly DashboardAttention[]; tasks?: readonly Task[] }) {
+export function AttentionChips({ items, tasks = [], activity = [] }: {
+  items: readonly DashboardAttention[];
+  tasks?: readonly Task[];
+  /** The recent actions, which say who proposed the one a row stands for. */
+  activity?: readonly DashboardAgentActivity[];
+}) {
   if (items.length === 0) return null;
   const keys = attentionChipKeys(items);
   return (
@@ -44,9 +50,10 @@ export function AttentionChips({ items, tasks = [] }: { items: readonly Dashboar
       {items.map((item, position) => {
         const displayTitle = formatAttentionTitle(item);
         const task = item.task_id ? tasks.find((candidate) => candidate.id === item.task_id) : undefined;
+        const action = item.action_id ? activity.find((candidate) => candidate.id === item.action_id) : undefined;
         const row = (
           <>
-            {mark(item, task)}
+            {mark(item, task, action)}
             <span data-row-title className="min-w-0 flex-1 truncate">{displayTitle}</span>
             {task && <PriorityTag priority={task.priority} />}
             {end(item)}

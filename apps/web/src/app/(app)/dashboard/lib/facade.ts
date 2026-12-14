@@ -98,8 +98,6 @@ export type DashboardAttention = {
   action_id?: string;
   task_id?: string;
   wiki_page_id?: string;
-  /** The connected agent behind an action; none means Defty. */
-  employee_slug?: string | null;
   at: string | null;
 };
 
@@ -114,7 +112,7 @@ export type DashboardAgentActivity = {
   error: string | null;
   employee_name: string | null;
   employee_slug: string | null;
-};
+} & Partial<Pick<ApprovalAction, 'proposer' | 'requested_by_name'>>;
 
 export type DashboardDecision = {
   id: string;

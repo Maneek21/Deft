@@ -27,7 +27,7 @@ function useNeedsYou() {
 function Rows({ needs }: { needs: ReturnType<typeof useNeedsYou> }) {
   return (
     <div className="flex min-w-0 flex-col">
-      <AttentionChips items={needs.items} tasks={needs.tasks} />
+      <AttentionChips items={needs.items} tasks={needs.tasks} activity={needs.core?.agent_activity} />
       {needs.unlisted && (
         <Link href="/inbox?tab=approvals" className={`${HOME_ROW} ${HOME_ROW_LINK}`}>
           <Inbox size={15} aria-hidden="true" className="shrink-0 text-[var(--outline)]" />

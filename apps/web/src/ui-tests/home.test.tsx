@@ -14,6 +14,7 @@ import { PersonAvatar } from '@/components/person-avatar';
 import { StatusMark } from '@/components/status-mark';
 import { RecordKey } from '@/components/record-key';
 import * as shared from '@/app/(app)/dashboard/lib/shared';
+import * as approvalAction from '@/lib/approval-action';
 import * as helpers from '@/app/(app)/dashboard/lib/dashboard-helpers';
 import { AttentionChips } from '@/app/(app)/dashboard/attention-chips';
 import { WidgetShell } from '@/app/(app)/dashboard/grid/widget-shell';
@@ -197,9 +198,9 @@ function needsYou(data: unknown, queue = approvals(), coreError: string | null =
 const widgetHtml = (...args: Parameters<typeof needsYou>) => html(React.createElement(needsYou(...args).needsYouDefinition.Component, {}));
 const cardHtml = (...args: Parameters<typeof needsYou>) => html(React.createElement(needsYou(...args).NeedsYouCard, {}));
 
-const approvalItem = (slug?: string) => ({
+const approvalItem = (id: string) => ({
   kind: 'agent_approval', severity: 'warning', title: 'Forge needs approval: create_task', href: '/inbox?tab=approvals',
-  action_id: slug ?? 'own', employee_slug: slug ?? null, at: null,
+  action_id: id, at: null,
 });
 const overdueItem = { kind: 'overdue_task', severity: 'critical', title: 'Task a', href: '/tasks?task=FEST-4', task_id: 'a', at: null };
 
@@ -211,12 +212,22 @@ test('Needs you shows an overdue task with its status, priority and the word Ove
   assert.match(markup, />Overdue</);
 });
 
-test('Needs you shows who asks for approval, an agent apart from Defty, with a way to review', () => {
-  const markup = widgetHtml(core({ attention: [approvalItem('forge'), approvalItem()] }), approvals({ count: 2 }));
-  assert.equal([...markup.matchAll(/data-avatar="agent"/g)].length, 1);
+test('Needs you shows who asks for approval, Defty only where the server says so, with a way to review', () => {
+  const agent_activity = [{ id: 'forge', proposer: 'employee' }, { id: 'own', proposer: 'defty' }];
+  // The third has no row in the recent list, so nothing proves who asked: an agent, never Defty.
+  const attention = [approvalItem('forge'), approvalItem('own'), approvalItem('older')];
+  const markup = widgetHtml(core({ attention, agent_activity }), approvals({ count: 3 }));
+  assert.equal([...markup.matchAll(/data-avatar="agent"/g)].length, 2);
   assert.equal([...markup.matchAll(/data-avatar="defty"/g)].length, 1);
-  assert.equal([...markup.matchAll(/>Review</g)].length, 2);
+  assert.equal([...markup.matchAll(/>Review</g)].length, 3);
   assert.doesNotMatch(markup, /is waiting in your Inbox|are waiting in your Inbox/, 'the rows already say it');
+});
+
+test('a request a person made themselves shows that person, not an agent', () => {
+  const agent_activity = [{ id: 'mine', proposer: 'user', requested_by_name: 'Ravi Lund' }];
+  const markup = widgetHtml(core({ attention: [approvalItem('mine')], agent_activity }), approvals({ count: 1 }));
+  assert.match(markup, /data-avatar="person"/);
+  assert.doesNotMatch(markup, /data-avatar="(agent|defty)"/);
 });
 
 test('an approval older than the recent list still has a row', () => {
@@ -327,6 +338,8 @@ function widget(file: string, name: string, data: unknown) {
     '@/components/person-avatar': { PersonAvatar },
     '@/components/status-mark': { StatusMark },
     '@/components/record-key': { RecordKey },
+    '@/components/action-receipt': { ActionReceipt: ({ action }: { action: { id: string } }) => React.createElement('div', { 'data-receipt': action.id }) },
+    '@/lib/approval-action': approvalAction,
   })[name].Component as React.ComponentType<Record<string, unknown>>;
 }
 
@@ -361,4 +374,12 @@ test('an agent on the Agent card is the agent square, Defty the reversed one', (
   const markup = html(React.createElement(agent, {}));
   assert.match(markup, /data-avatar="agent"/);
   assert.match(markup, /data-avatar="defty"/);
+});
+
+test('a finished action on the Agent card is its receipt, with the same Undo as under its message', () => {
+  const agent = widget('agent', 'agentDefinition', {
+    agentActivity: [{ id: 'done-1', action: 'post_message', params: {}, approval_status: 'approved', executed_at: '2026-12-14T09:00:00Z', created_at: '2026-12-14T08:00:00Z', error: null, agent_employee_id: null, receipt: { executed_at: '2026-12-14T09:00:00Z' } }],
+    agentLoading: false, agentError: null, agentEmployees: [],
+  });
+  assert.match(html(React.createElement(agent, {})), /data-receipt="done-1"/);
 });
