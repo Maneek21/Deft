@@ -87,7 +87,7 @@ export function CommandPalette() {
   const router = useRouter();
   const pathname = usePathname();
   const { user } = useAuth();
-  const { confirmStatus } = useOwnStatus();
+  const { saveStatus } = useOwnStatus();
   const { openDmWith } = useChatContext();
   const { toggleTheme } = useTheme();
   const [open, setOpen] = useState(false);
@@ -166,8 +166,10 @@ export function CommandPalette() {
       prompt: {
         placeholder: 'e.g. 🍕 Lunch',
         submit: async (args) => {
-          const saved = await setStatusFromArgs(api, args);
-          confirmStatus({ status_emoji: saved.emoji, status_text: saved.text });
+          await saveStatus(async () => {
+            const saved = await setStatusFromArgs(api, args);
+            return { status_emoji: saved.emoji, status_text: saved.text };
+          });
         },
       },
     },
@@ -177,8 +179,7 @@ export function CommandPalette() {
       action: async () => {
         setPromptError(null);
         try {
-          const { dndOn } = await toggleDnd(api, user?.status_text ?? null);
-          confirmStatus(dndOn ? DO_NOT_DISTURB : NO_STATUS);
+          await saveStatus(async () => ((await toggleDnd(api, user?.status_text ?? null)).dndOn ? DO_NOT_DISTURB : NO_STATUS));
           close();
         } catch {
           // It stays open and says so, as for a document that could not be made.
@@ -217,7 +218,7 @@ export function CommandPalette() {
         }, 0);
       },
     },
-  ], [router, pathname, toggleTheme, user?.status_text, confirmStatus, openDmWith, close]);
+  ], [router, pathname, toggleTheme, user?.status_text, saveStatus, openDmWith, close]);
 
   // Keyboard shortcut: Cmd/Ctrl+K or Cmd/Ctrl+P (respects editor selection link handler via defaultPrevented)
   useEffect(() => {
@@ -476,14 +477,15 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center pt-[20vh]"
+      className="fixed inset-0 z-[100] flex items-start justify-center pb-3 pt-[20vh]"
       style={{ background: 'rgba(0, 0, 0, 0.5)', backdropFilter: 'blur(12px)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) close();
       }}
     >
+      {/* Never taller than the room below it: on a short screen the results give way, and scroll. */}
       <div
-        className="w-[calc(100vw-2rem)] max-w-[640px] overflow-hidden"
+        className="flex max-h-full w-[calc(100vw-2rem)] max-w-[640px] flex-col overflow-hidden"
         style={{
           background: 'var(--glass-bg)',
           backdropFilter: 'var(--glass-blur)',
@@ -493,7 +495,7 @@ export function CommandPalette() {
       >
         {/* Search input */}
         <div
-          className="flex items-center gap-3 px-4"
+          className="flex flex-shrink-0 items-center gap-3 px-4"
           style={{ height: '52px' }}
         >
           <div
@@ -548,7 +550,7 @@ export function CommandPalette() {
         {/* Results */}
         <div
           ref={resultsRef}
-          className="max-h-[360px] overflow-y-auto py-2"
+          className="max-h-[360px] min-h-0 overflow-y-auto py-2"
         >
           {mode === 'prompt' ? (
             <div className="py-6 text-center">
@@ -892,7 +894,7 @@ export function CommandPalette() {
 
         {/* Footer */}
         <div
-          className="hidden md:flex items-center justify-between px-4 py-2"
+          className="hidden md:flex flex-shrink-0 items-center justify-between px-4 py-2"
           style={{ fontFamily: 'var(--font-mono)', fontSize: '0.6875rem', color: 'var(--outline)' }}
         >
           <span>↑↓ to navigate &nbsp; ↵ to select</span>

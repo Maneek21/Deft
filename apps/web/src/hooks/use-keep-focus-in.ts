@@ -9,6 +9,11 @@ export function focusStops(list: HTMLElement): HTMLElement[] {
   return Array.from(list.querySelectorAll<HTMLElement>(STOPS)).filter((element) => element.getClientRects().length > 0);
 }
 
+/** Whether a window is open on the screen. One that is on the page but hidden does not count: an open call keeps its phone sheet there on a laptop. */
+export function windowOpen(): boolean {
+  return Array.from(document.querySelectorAll('[aria-modal="true"]')).some((element) => element.getClientRects().length > 0);
+}
+
 /**
  * Keeps the keyboard in an open list when the control it was on goes away or is switched off (a row that was cleared,
  * "Mark seen" once all is seen): it moves to the next control, or else to the list itself. It never lands on a button
@@ -37,7 +42,7 @@ export function useKeepFocusIn(ref: RefObject<HTMLElement | null>) {
         if (active === last) remember();
         return;
       }
-      if (document.querySelector('[aria-modal="true"]')) return;
+      if (windowOpen()) return;
       const stops = new Set(focusStops(list));
       const at = order.indexOf(last);
       const next = [...order.slice(at + 1), ...order.slice(0, Math.max(at, 0)).reverse()].find((element) => stops.has(element));
