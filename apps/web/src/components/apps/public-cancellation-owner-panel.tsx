@@ -87,7 +87,7 @@ export function PublicCancellationOwnerPanel({ installationId }: { installationI
   if (!scope || user?.role === 'guest') return null;
   return <section aria-label="Your public cancellation requests" className="rounded-xl border p-4" style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container-low)' }}>
     <h2 className="text-sm font-semibold">Your public cancellation requests</h2>
-    <p className="mt-1 text-xs">Choose a current owner-consented cancellation action. Each effect still requires your exact-input approval in Inbox.</p>
+    <p className="mt-1 text-xs">Choose a current owner-consented cancellation action. Each effect still requires your exact-input approval in Notifications.</p>
     <button type="button" className="deft-btn deft-btn-secondary mt-3" disabled={waiting} onClick={() => void load()}>Refresh requests</button>
     {waiting && <p role="status" className="mt-2 text-xs">{busy?.value}…</p>}
     {notice?.scope === scope && <p role="alert" className="mt-2 text-xs">{notice.value}</p>}
@@ -110,10 +110,10 @@ export function PublicCancellationOwnerPanel({ installationId }: { installationI
         <dl className="space-y-1 break-all"><dt>Original create Run</dt><dd>{review.input.create_run_id}</dd><dt>Calendar event</dt><dd>{review.input.event_ref.resource_id}</dd><dt>Current cancellation binding</dt><dd>{review.native_binding_id}</dd></dl>
         <p>Review expires {new Date(review.expires_at).toLocaleTimeString()}.</p>
         <label className="flex items-center gap-2" style={controlStyle}><input type="checkbox" checked={view.consent} disabled={waiting}
-          onChange={event => setStored({ ...view, consent: event.target.checked })} />I accept this current action and understand that Inbox approval is still required.</label>
+          onChange={event => setStored({ ...view, consent: event.target.checked })} />I accept this current action and understand that approval in Notifications is still required.</label>
         <button type="button" className="deft-btn deft-btn-primary" disabled={waiting || !view.consent} onClick={() => void submit()}>Prepare owner approval</button>
       </div>}
-      {view.runId && <div role="status"><p className="text-sm">{statusLabel[view.context.state]}. Open Inbox to inspect the retained Run and any required exact-input approval.</p><Link href="/inbox" className="deft-btn deft-btn-secondary mt-2">Open Inbox</Link></div>}
+      {view.runId && <div role="status"><p className="text-sm">{statusLabel[view.context.state]}. Open Notifications to inspect the retained Run and any required exact-input approval.</p><Link href="/inbox" className="deft-btn deft-btn-secondary mt-2">Open Notifications</Link></div>}
     </div>}
   </section>;
 }

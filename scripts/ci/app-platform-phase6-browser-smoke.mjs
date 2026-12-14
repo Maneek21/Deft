@@ -467,7 +467,7 @@ async function invokePackedProviderThroughUi(
     typeof invokedRunId === 'string' && invokedRunId.length > 0 && invokedRunId.length <= 512,
     'PACKED_PROVIDER_RUN_ID_INVALID',
   );
-  const inboxLink = actionDialog.getByRole('link', { name: 'Review approval in Inbox', exact: true });
+  const inboxLink = actionDialog.getByRole('link', { name: 'Review approval in Notifications', exact: true });
   await inboxLink.waitFor({ state: 'visible', timeout: 20_000 });
   await assertSafeRenderedSurface(page, markers, 'PACKED_PROVIDER_ACTION');
   const attentionResponsePromise = page.waitForResponse((response) => {
