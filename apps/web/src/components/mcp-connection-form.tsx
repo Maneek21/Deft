@@ -184,16 +184,13 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
       >
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 p-1 rounded"
-          style={{ color: 'var(--muted)' }}
+          className="deft-icon-button absolute top-4 right-4"
+          aria-label="Close"
         >
           <X size={16} />
         </button>
 
-        <h3
-          className="text-[16px] font-semibold mb-5"
-          style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-        >
+        <h3 className="deft-section-title mb-5">
           {isEdit ? 'Edit MCP Connection' : 'Add MCP Server'}
         </h3>
 
@@ -218,8 +215,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. My Zapier Server"
               required
-              className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+              className="deft-input"
             />
           </div>
 
@@ -234,12 +230,8 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                   key={t}
                   type="button"
                   onClick={() => setTransport(t)}
-                  className="px-3 py-1.5 text-[12px] font-medium rounded-md"
-                  style={{
-                    background: transport === t ? 'var(--accent-fill)' : 'var(--surface)',
-                    color: transport === t ? 'white' : 'var(--foreground-secondary)',
-                    border: `1px solid ${transport === t ? 'var(--accent)' : 'var(--border)'}`,
-                  }}
+                  className="deft-chip"
+                  aria-pressed={transport === t}
                 >
                   {t === 'sse' ? 'SSE' : t === 'streamable-http' ? 'Streamable HTTP' : 'Stdio'}
                 </button>
@@ -259,8 +251,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                 onChange={(e) => setServerUrl(e.target.value)}
                 placeholder="https://mcp.example.com/mcp"
                 required
-                className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                className="deft-input"
               />
             </div>
           )}
@@ -278,8 +269,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                   onChange={(e) => setStdioCommand(e.target.value)}
                   placeholder="e.g. npx"
                   required
-                  className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                  style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                  className="deft-input"
                 />
               </div>
               <div>
@@ -291,8 +281,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                   value={stdioArgs}
                   onChange={(e) => setStdioArgs(e.target.value)}
                   placeholder="e.g. -y @modelcontextprotocol/server-filesystem /tmp"
-                  className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                  style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                  className="deft-input"
                 />
               </div>
             </>
@@ -309,12 +298,8 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                   key={a}
                   type="button"
                   onClick={() => setAuthType(a)}
-                  className="px-3 py-1.5 text-[12px] font-medium rounded-md"
-                  style={{
-                    background: authType === a ? 'var(--accent-fill)' : 'var(--surface)',
-                    color: authType === a ? 'white' : 'var(--foreground-secondary)',
-                    border: `1px solid ${authType === a ? 'var(--accent)' : 'var(--border)'}`,
-                  }}
+                  className="deft-chip"
+                  aria-pressed={authType === a}
                 >
                   {a === 'none' ? 'None' : 'API Key'}
                 </button>
@@ -334,8 +319,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder={isEdit ? '(unchanged)' : 'Enter API key'}
                 required={!isEdit || !connection?.has_credentials}
-                className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                className="deft-input"
               />
               <p className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
                 Stored encrypted and never returned by the API.
@@ -352,8 +336,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                     onChange={(e) => setEnvVar(e.target.value)}
                     placeholder="MCP_API_KEY"
                     required
-                    className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                    style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                    className="deft-input"
                   />
                 </div>
               ) : (
@@ -368,8 +351,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                       onChange={(e) => setHeaderName(e.target.value)}
                       placeholder="Authorization"
                       required
-                      className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                      style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                      className="deft-input"
                     />
                   </div>
                   <div>
@@ -381,8 +363,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                       value={authScheme}
                       onChange={(e) => setAuthScheme(e.target.value)}
                       placeholder="Bearer"
-                      className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                      style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                      className="deft-input"
                     />
                   </div>
                 </div>
@@ -398,8 +379,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
             <select
               value={defaultTrustTier}
               onChange={(e) => setDefaultTrustTier(e.target.value as 'auto' | 'quick' | 'full')}
-              className="h-9 px-3 text-[13px] rounded-md outline-none"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+              className="deft-input w-auto"
             >
               {TRUST_TIERS.map((t) => (
                 <option key={t.value} value={t.value}>{t.label}</option>
@@ -428,8 +408,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                   type="button"
                   onClick={handleTest}
                   disabled={testing}
-                  className="px-3 py-1.5 text-[12px] font-medium rounded-md disabled:opacity-50"
-                  style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
+                  className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
                   {testing ? 'Testing...' : 'Test Connection'}
                 </button>
@@ -439,16 +418,14 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3 py-1.5 text-[12px] font-medium rounded-md"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving || !name.trim()}
-                className="px-4 py-1.5 text-[12px] font-medium rounded-md disabled:opacity-50"
-                style={{ background: 'var(--accent-fill)', color: 'white' }}
+                className="deft-btn deft-btn-primary deft-btn-sm"
               >
                 {saving ? 'Saving...' : isEdit ? 'Update' : 'Add Server'}
               </button>

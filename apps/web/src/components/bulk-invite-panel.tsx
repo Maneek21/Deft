@@ -68,7 +68,7 @@ function BuySeatsInlineLink({ href }: { href: string | null }) {
         target="_blank"
         rel="noopener noreferrer"
         className="font-semibold underline underline-offset-2"
-        style={{ color: 'var(--accent)' }}
+        style={{ color: 'var(--primary)' }}
       >
         Buy more seats
       </a>
@@ -308,7 +308,7 @@ export function BulkInvitePanel({
       <div className="mb-3 flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Users size={15} style={{ color: 'var(--accent)' }} />
+            <Users size={15} style={{ color: 'var(--primary)' }} />
             <p className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>
               Bulk invite teammates
             </p>
@@ -321,8 +321,7 @@ export function BulkInvitePanel({
           type="button"
           onClick={onClose}
           disabled={sending || checkingSeats}
-          className="shrink-0 disabled:opacity-50"
-          style={{ color: 'var(--muted)' }}
+          className="deft-icon-button shrink-0 disabled:opacity-50"
           aria-label="Close bulk invite"
         >
           <X size={16} />
@@ -347,8 +346,7 @@ export function BulkInvitePanel({
               value={rawInput}
               onChange={(e) => setRawInput(e.target.value)}
               placeholder={'maya@company.com, omar@company.com\npriya@company.com'}
-              className="w-full min-w-0 rounded-md p-3 font-mono text-[12px] outline-none disabled:opacity-60"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+              className="deft-input font-mono text-[12px]"
             />
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--muted)' }}>
               <span>
@@ -379,8 +377,7 @@ export function BulkInvitePanel({
                 disabled={checkingSeats}
                 value={role}
                 onChange={(e) => setRole(e.target.value as BulkInviteRole)}
-                className="h-9 w-full rounded-md px-2 text-[12px] outline-none disabled:opacity-60 sm:w-40"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                className="deft-input sm:w-40"
               >
                 {ROLE_OPTIONS.map((r) => (
                   <option key={r} value={r}>
@@ -393,8 +390,7 @@ export function BulkInvitePanel({
               type="submit"
               data-testid="bulk-invite-review-btn"
               disabled={checkingSeats || livePlan.valid.length === 0 || livePlan.overMaxAddresses}
-              className="h-9 rounded-md px-4 text-[12px] font-semibold disabled:opacity-50"
-              style={{ background: 'var(--accent-fill)', color: 'white' }}
+              className="deft-btn deft-btn-primary"
             >
               {checkingSeats ? 'Checking seats...' : 'Review & check seats'}
             </button>
@@ -451,8 +447,7 @@ export function BulkInvitePanel({
                   type="button"
                   onClick={handleRetrySeatCheck}
                   disabled={checkingSeats}
-                  className="inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] font-semibold"
-                  style={{ border: '1px solid var(--border)', color: 'var(--foreground)', background: 'var(--card-bg)' }}
+                  className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
                   <RefreshCw size={11} />
                   Retry
@@ -554,8 +549,7 @@ export function BulkInvitePanel({
               data-testid="bulk-invite-back-btn"
               disabled={sending || checkingSeats}
               onClick={() => { setPreflightNotice(''); setStep('input'); }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-[12px] font-semibold disabled:opacity-50"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+              className="deft-btn deft-btn-secondary"
             >
               <ArrowLeft size={13} />
               Back to edit
@@ -565,8 +559,7 @@ export function BulkInvitePanel({
               data-testid="bulk-invite-send-btn"
               disabled={!seatCheck.allowed || activePlan.newValidCount === 0 || sending || checkingSeats}
               onClick={handleConfirmSend}
-              className="h-9 rounded-md px-4 text-[12px] font-semibold disabled:opacity-50"
-              style={{ background: 'var(--accent-fill)', color: 'white' }}
+              className="deft-btn deft-btn-primary"
             >
               {checkingSeats
                 ? 'Re-checking seats...'
@@ -636,20 +629,14 @@ export function BulkInvitePanel({
                         aria-label={`Invite link for ${row.email}`}
                         value={row.inviteUrl}
                         onFocus={(e) => e.currentTarget.select()}
-                        className="deft-soft-card h-8 min-w-0 flex-1 px-2.5 font-mono text-[11px] outline-none"
-                        style={{ color: 'var(--foreground)' }}
+                        className="deft-input min-w-0 flex-1 font-mono text-[11px]"
                       />
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           data-testid={`bulk-invite-copy-${row.email}`}
                           onClick={() => handleCopyRowLink(row.email, row.inviteUrl!)}
-                          className="inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold"
-                          style={{
-                            background: isCopied ? 'var(--accent-fill)' : 'var(--card-bg)',
-                            color: isCopied ? 'white' : 'var(--foreground)',
-                            border: '1px solid var(--border)',
-                          }}
+                          className={`deft-btn deft-btn-sm ${isCopied ? 'deft-btn-primary' : 'deft-btn-secondary'}`}
                         >
                           {isCopied ? <Check size={12} /> : <Copy size={12} />}
                           {isCopied ? 'Copied' : 'Copy link'}
@@ -685,8 +672,7 @@ export function BulkInvitePanel({
                         type="button"
                         onClick={() => handleRecoverLink(row)}
                         disabled={reissuingEmail === row.email}
-                        className="inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold disabled:opacity-50"
-                        style={{ background: 'var(--card-bg)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
+                        className="deft-btn deft-btn-secondary deft-btn-sm"
                       >
                         <RefreshCw size={12} />
                         {reissuingEmail === row.email ? 'Generating...' : 'Get fresh link'}
@@ -707,16 +693,14 @@ export function BulkInvitePanel({
               <button
                 type="button"
                 onClick={handleStartAnother}
-                className="h-9 rounded-md px-3 text-[12px] font-semibold"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                className="deft-btn deft-btn-secondary"
               >
                 Invite more
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="h-9 rounded-md px-4 text-[12px] font-semibold"
-                style={{ background: 'var(--accent-fill)', color: 'white' }}
+                className="deft-btn deft-btn-primary"
               >
                 Done
               </button>

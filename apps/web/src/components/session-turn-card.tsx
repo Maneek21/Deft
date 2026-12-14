@@ -217,12 +217,8 @@ export function SessionTurnCard({
                 <button
                   key={t}
                   onClick={() => setTab(t)}
-                  className="px-2 py-0.5 rounded text-[10px] font-medium"
-                  style={{
-                    background: active ? 'var(--accent-fill)' : 'var(--surface-container)',
-                    color: active ? 'white' : 'var(--foreground-secondary)',
-                    border: '1px solid var(--border)',
-                  }}
+                  className="deft-chip"
+                  aria-pressed={active}
                   data-testid={`turn-tab-${t}-${turn.id}`}
                 >
                   {t === 'messages'
@@ -337,12 +333,7 @@ export function SessionTurnCard({
           {receiptAvailable && onViewReceipt && (
             <button
               onClick={onViewReceipt}
-              className="mt-3 text-[10px] px-2 py-1 rounded"
-              style={{
-                background: 'var(--surface-container)',
-                color: 'var(--foreground-secondary)',
-                border: '1px solid var(--border)',
-              }}
+              className="deft-btn deft-btn-secondary deft-btn-sm mt-3"
               data-testid={`turn-view-receipt-${turn.id}`}
             >
               View receipt
