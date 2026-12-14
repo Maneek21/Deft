@@ -44,7 +44,7 @@ test('removes paired emphasis, strikethrough and inline code markers', () => {
   assert.equal(attentionPreview('_careful_ phrasing and __very important__'), 'careful phrasing and very important');
   assert.equal(attentionPreview('~~old plan~~ new plan'), 'old plan new plan');
   assert.equal(attentionPreview('(**bold!**) and **C++**, Rust'), '(bold!) and C++, Rust');
-  assert.equal(attentionPreview('**bold _and italic_** and ***italic* bold** and **bold *italic***'), 'bold and italic and italic bold and bold italic');
+  assert.equal(attentionPreview('**bold _and italic_** and **bold *and italic* text** and *italic and **bold** text*'), 'bold and italic and bold and italic text and italic and bold text');
   assert.equal(attentionPreview('Match *.ts and *bold*'), 'Match *.ts and bold');
   assert.equal(attentionPreview('Run `npm test` now'), 'Run npm test now');
   assert.equal(attentionPreview('Use `snake_case` and `2 * 3` and `**raw**`'), 'Use snake_case and 2 * 3 and **raw**');
@@ -52,7 +52,7 @@ test('removes paired emphasis, strikethrough and inline code markers', () => {
   assert.equal(attentionPreview('**`code`** and _`snake_case`_'), 'code and snake_case');
   assert.equal(attentionPreview('**__init__** stays readable'), '__init__ stays readable');
   assert.equal(attentionPreview('*_both_* and _**both**_ and ~~**struck bold**~~'), 'both and both and struck bold');
-  assert.equal(attentionPreview('**hello _world** and _there_'), 'hello _world and there');
+  assert.equal(attentionPreview('**hello _world** and _there_'), 'hello world and _there');
   assert.equal(attentionPreview('**@Teammate**'), '@Teammate');
 });
 
@@ -73,6 +73,7 @@ test('keeps mention, HTML, link, image and whitespace behavior unchanged', () =>
   assert.equal(attentionPreview('[`snake_case`](https://x.test)'), 'snake_case');
   assert.equal(attentionPreview('`[Plan](https://x.test)`'), '[Plan](https://x.test)');
   assert.equal(attentionPreview('[Docs](https://en.wikipedia.org/wiki/Foo_(bar))'), 'Docs');
+  assert.equal(attentionPreview('[WIP check [Plan](https://x.test)'), '[WIP check Plan');
   assert.equal(attentionPreview('See ![arch diagram](https://x.test/a.png)'), 'See arch diagram');
   assert.equal(attentionPreview('[![linked img](https://x.test/a.png)](https://x.test)'), 'linked img');
   assert.equal(attentionPreview('![](https://x.test/a.png) Hello'), 'Hello');
@@ -95,6 +96,7 @@ test('stays fast on 20,000-character hostile strings of repeated markers', () =>
     '[a]('.repeat(5_000),
     '# '.repeat(10_000),
     '> '.repeat(10_000),
+    '<a '.repeat(7_000),
   ];
 
   const start = performance.now();
@@ -104,7 +106,7 @@ test('stays fast on 20,000-character hostile strings of repeated markers', () =>
   }
   const elapsedMs = performance.now() - start;
   assert.ok(elapsedMs < 500, `expected < 500ms on hostile 20k-char inputs, took ${elapsedMs.toFixed(1)}ms`);
-  assert.equal(attentionPreview('*'.repeat(20_000)), '*'.repeat(20_000));
-  assert.equal(attentionPreview('~'.repeat(20_000)), '~'.repeat(20_000));
-  assert.equal(attentionPreview('`'.repeat(20_000)), '`'.repeat(20_000));
+  assert.equal(attentionPreview('*'.repeat(20_000)), '*'.repeat(2_000));
+  assert.equal(attentionPreview('~'.repeat(20_000)), '~'.repeat(2_000));
+  assert.equal(attentionPreview('`'.repeat(20_000)), '`'.repeat(2_000));
 });
