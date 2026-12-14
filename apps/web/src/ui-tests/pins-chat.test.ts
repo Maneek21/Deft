@@ -21,3 +21,34 @@ test('DOCS-UI verify2 V21: the chat day divider uses the pair measured for it', 
 test('the jump-to-latest pill is highlight text on a white card, the pair measured for links: Send is the one solid button', () => {
   assert.match(read('../components/jump-to-latest-pill.tsx'), /background: 'var\(--surface-container\)', color: 'var\(--primary\)'/);
 });
+
+const CHAT = ['space-chat', 'space-chat-header', 'thread-panel', 'rich-composer', 'huddle-overlay', 'space-members-panel', 'create-space-modal', 'browse-spaces-modal',
+  'create-dm-modal', 'pinned-messages', 'saved-messages', 'scheduled-panel', 'forward-dialog', 'clip-card', 'clip-recorder', 'reminder-card', 'plan-approval', 'plan-progress',
+  'mention-autocomplete', 'slash-command-autocomplete', 'task-autocomplete', 'emoji-picker', 'agent-message-blocks', 'public-space-preview', 'chat-load-error', 'jump-to-latest-pill'];
+
+test('170: Chat has no text under 11px, no colour of its own, no sparkles and no uppercase label', () => {
+  for (const name of CHAT) {
+    const source = read(`../components/${name}.tsx`);
+    assert.doesNotMatch(source, /text-\[(?:[0-9]|10)px\]|text-\[0\.(?:[0-5]\d*|6[0-7]\d*)rem\]|fontSize(?:: | = )(?:[0-9]|10)\b/, `${name}: text under 11px`);
+    assert.doesNotMatch(source, /'#[0-9a-fA-F]{3,8}'|, ?#[0-9a-fA-F]{3,8}\)/, `${name}: a raw colour`);
+    assert.doesNotMatch(source, /\bSparkles\b/, `${name}: sparkles`);
+    assert.doesNotMatch(source, /className="[^"]*\buppercase\b/, `${name}: an uppercase label`);
+  }
+});
+
+test('170: a message is 14px on 21px and at most 75 characters wide, in a channel, a thread and a preview', () => {
+  for (const [name, bodies] of [['space-chat', 2], ['thread-panel', 1], ['public-space-preview', 1]] as const) {
+    const found = [...read(`../components/${name}.tsx`).matchAll(/className="([^"]*\bmax-w-\[75ch\][^"]*)"/g)].map((match) => match[1]!)
+      .filter((classes) => classes.includes('break-words'));
+    assert.equal(found.length, bodies, name);
+    for (const classes of found) assert.match(classes, /text-\[14px\] leading-\[21px\]/, name);
+  }
+});
+
+test('170: a name tagged while typing has the pair it has once sent', () => {
+  const pair = /background:var\(--accent-subtle\);color:var\(--(?:primary|accent)\)/;
+  assert.match(read('../components/rich-composer.tsx'), pair);
+  assert.match(read('../lib/chat-links.ts'), pair);
+  const css = read('../app/globals.css');
+  assert.equal(/--primary: ([^;]+);/.exec(css)?.[1], /--accent: ([^;]+);/.exec(css)?.[1], 'both names are the highlight text');
+});

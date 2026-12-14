@@ -125,20 +125,20 @@ function ThreadMessageFiles({ files, onImageClick, onImageRevoked }: {
           file={file}
           onOpen={onImageClick}
           onRevoke={onImageRevoked}
-          buttonClassName="rounded-lg overflow-hidden"
+          buttonClassName="rounded-[var(--radius-md)] overflow-hidden"
           className="max-w-full max-h-[300px] object-cover"
         />
       ) : (
         <ProtectedDownload
           key={file.id}
           file={file}
-          className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg no-underline"
-          style={{ background: 'var(--surface-container)', color: 'var(--on-surface)' }}
+          className="flex max-w-full items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-md)] no-underline transition-colors hover:bg-[var(--bg-hover)]"
+          style={{ border: '1px solid var(--ghost-border)', color: 'var(--on-surface)' }}
         >
           <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
           <div className="min-w-0">
             <p className="text-[13px] font-medium truncate max-w-[200px]">{file.name}</p>
-            <p className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+            <p className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
               {formatAttachmentSize(file.size)}
             </p>
           </div>
@@ -197,7 +197,7 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
     }
 
     const h2Match = trimmed.match(/^## (.+)$/);
-    if (h2Match) { htmlParts.push(`<h2 style="font-size:15px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`); continue; }
+    if (h2Match) { htmlParts.push(`<h2 style="font-size:14px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`); continue; }
     const h3Match = trimmed.match(/^### (.+)$/);
     if (h3Match) { htmlParts.push(`<h3 style="font-size:14px;font-weight:600;margin:10px 0 4px">${inlineFormat(h3Match[1]!)}</h3>`); continue; }
 
@@ -741,35 +741,35 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     return (
       <div className={`flex gap-3 ${isParent ? 'py-3' : 'py-2'}`}>
         <div className="flex-shrink-0">
-          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={36} fontSize={12} />
+          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="flex items-baseline gap-2">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
             <span
-              className="text-[13px] font-medium"
+              className="min-w-0 break-words text-[14px] font-semibold leading-[21px]"
               style={{ color: 'var(--on-surface)' }}
             >
               {msg.user_name}
             </span>
             {sender.isAgent && <AIBadge />}
             {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
-            <span className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
               {formatMessageTime(msg.created_at)}
             </span>
           </div>
           {msg.is_deleted ? (
-            <p className="text-[13px] italic mt-0.5" style={{ color: 'var(--muted)' }}>
+            <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>
               This message was deleted
             </p>
           ) : (
             <>
               <div
-                className="text-[13px] break-words mt-0.5"
-                style={{ color: 'var(--text-primary)', lineHeight: '20px' }}
+                className="max-w-[75ch] break-words text-[14px] leading-[21px]"
+                style={{ color: 'var(--on-surface)' }}
               >
                 <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} />
                 {msg.edited_at && (
-                  <span className="text-[10px] ml-1.5" style={{ color: 'var(--muted)' }}>
+                  <span className="text-[12px] ml-1.5" style={{ color: 'var(--outline)' }}>
                     (edited)
                   </span>
                 )}
@@ -794,34 +794,31 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
 
               {/* Reactions */}
               {msg.reactions && msg.reactions.length > 0 && (
-                <div className="flex flex-wrap gap-1 mt-1.5">
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
                   {msg.reactions.map((reaction) => {
                     const userReacted = user ? reaction.users.includes(user.id) : false;
                     return (
                       <button
                         key={reaction.emoji}
                         onClick={() => toggleReaction(msg.id, reaction.emoji)}
-                        className="flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px]"
-                        style={{
-                          background: userReacted ? 'var(--accent-fill)' : 'var(--surface-container-highest)',
-                          color: userReacted ? '#fff' : 'var(--on-surface)',
-                          transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-                        }}
+                        type="button"
+                        aria-pressed={userReacted}
+                        className="deft-chip justify-center"
                       >
                         <span>{displayEmoji(reaction.emoji)}</span>
-                        <span className="text-[11px]" style={{ color: userReacted ? '#fff' : 'var(--outline)' }}>
-                          {reaction.count}
-                        </span>
+                        <span className="deft-num">{reaction.count}</span>
                       </button>
                     );
                   })}
                   <div className="relative">
                     <button
                       onClick={() => setEmojiPickerMsgId(emojiPickerMsgId === msg.id ? null : msg.id)}
-                      className="flex items-center justify-center w-9 h-9 md:w-6 md:h-6 rounded-md"
-                      style={{ background: 'var(--surface-container-highest)', color: 'var(--outline)' }}
+                      type="button"
+                      aria-label="Add reaction"
+                      aria-expanded={emojiPickerMsgId === msg.id}
+                      className="deft-chip h-6 justify-center"
                     >
-                      <Smile size={12} strokeWidth={1.5} />
+                      <Smile size={14} strokeWidth={1.7} aria-hidden />
                     </button>
                     {emojiPickerMsgId === msg.id && (
                       <EmojiPicker
@@ -851,37 +848,34 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
         ? "fixed inset-0 z-50 flex flex-col"
         : "w-[400px] h-full flex flex-col flex-shrink-0"
       }
-      style={{ background: 'var(--surface)', borderLeft: isMobile ? undefined : '1px solid var(--border)' }}
+      style={{ background: 'var(--surface)', borderLeft: isMobile ? undefined : '1px solid var(--ghost-border)' }}
     >
       {/* Header */}
       <div
-        className="px-4 h-[48px] flex items-center justify-between flex-shrink-0"
-        style={isMobile ? { borderBottom: '1px solid var(--border, var(--ghost-border))' } : undefined}
+        className="flex min-h-[48px] flex-shrink-0 items-center justify-between px-4"
+        style={{ borderBottom: '1px solid var(--ghost-border)' }}
       >
         <div className="flex items-center gap-2">
           {isMobile && (
             <button
+              type="button"
               onClick={closeThread}
-              className="flex items-center justify-center min-h-[44px] min-w-[44px] rounded-md mr-1"
-              style={{ color: 'var(--muted)' }}
+              aria-label="Back to the chat"
+              className="deft-icon-button -ml-2"
             >
               <ArrowLeft size={18} strokeWidth={1.5} />
             </button>
           )}
-          <h3
-            className="text-[14px] font-semibold"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            Thread
-          </h3>
+          <h3 className="deft-section-title">Thread</h3>
         </div>
         {!isMobile && (
           <button
+            type="button"
             onClick={closeThread}
-            className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:p-1 rounded-md"
-            style={{ color: 'var(--muted)' }}
+            aria-label="Close thread"
+            className="deft-icon-button -mr-2"
           >
-            <X size={16} strokeWidth={1.5} />
+            <X size={18} strokeWidth={1.7} />
           </button>
         )}
       </div>
@@ -901,7 +895,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           <>
             {/* Parent message */}
             {shownParent && (
-              <div style={{ paddingBottom: '12px', marginBottom: '4px', background: 'var(--surface-container-low)', borderRadius: 'var(--radius-lg)', padding: '12px' }}>
+              <div className="mb-1 mt-3 rounded-[var(--radius-md)] px-3" style={{ background: 'var(--surface-container-low)' }}>
                 {renderMessage(shownParent, true)}
               </div>
             )}
@@ -909,10 +903,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             {/* Reply count */}
             {replies.length > 0 && (
               <div className="flex items-center justify-center py-3">
-                <span
-                  className="text-[11px] font-semibold uppercase"
-                  style={{ color: 'var(--outline)', letterSpacing: '0.05em', fontFamily: 'var(--font-mono)' }}
-                >
+                <span className="deft-num text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
                   {replies.length} {replies.length === 1 ? 'reply' : 'replies'}
                 </span>
               </div>
@@ -953,7 +944,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           onChange={handleFileSelect}
         />
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
-        {reactionError && <div role="alert" className="px-4 py-1.5 text-[12px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
+        {reactionError && <div role="alert" className="px-4 py-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
         <RichComposer
           key={messageId}
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}

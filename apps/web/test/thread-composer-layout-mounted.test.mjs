@@ -91,6 +91,12 @@ test('thread reply Send owns its centre and sends at desktop and mobile sizes', 
             return {x, y, ownsCentre: document.elementsFromPoint(x, y)[0]?.closest('button') === button};
           });
           assert.equal(centre.ownsCentre, true, 'Send centre must hit Send, not Emoji');
+          // The text is on top and its tools are in a row under it, at every width; Send is a round button.
+          const shape = await send.evaluate(button => {
+            const text = document.querySelector('.deft-editor').getBoundingClientRect(), box = button.getBoundingClientRect();
+            return {under: box.top >= text.bottom, width: box.width, height: box.height, right: box.right <= window.innerWidth};
+          });
+          assert.deepEqual(shape, {under: true, width: width < 768 ? 44 : 32, height: width < 768 ? 44 : 32, right: true});
           // Raw coordinates prevent Playwright from retrying a different click point.
           await page.mouse.click(centre.x, centre.y);
           await page.waitForFunction(() => window.threadSent.length === 1).catch(async error => {

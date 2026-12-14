@@ -49,7 +49,7 @@ import {
   ChevronRight,
   MailOpen,
   Forward,
-  Sparkles,
+  ScrollText,
 } from 'lucide-react';
 import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
 import { SpaceChatHeader } from './space-chat-header';
@@ -212,7 +212,7 @@ function renderSimpleMarkdown(text: string): string {
     // Check for heading
     const h2Match = trimmed.match(/^## (.+)$/);
     if (h2Match) {
-      htmlParts.push(`<h2 style="font-size:15px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`);
+      htmlParts.push(`<h2 style="font-size:14px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`);
       continue;
     }
     const h3Match = trimmed.match(/^### (.+)$/);
@@ -547,13 +547,11 @@ function ApprovalContinuationControl({
   return (
     <button
       type="button"
-      className="mt-2 inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-60"
-      style={{ background: 'var(--accent-fill)', color: '#fff' }}
+      className="deft-btn deft-btn-secondary deft-btn-sm mt-2"
       disabled={disabled}
       aria-busy={disabled}
       onClick={onContinue}
     >
-      <Sparkles size={13} strokeWidth={1.7} className={disabled ? 'animate-pulse' : ''} />
       {disabled ? 'Defty is continuing…' : 'Continue with Defty'}
     </button>
   );
@@ -777,6 +775,12 @@ export function SpaceChat({
     }
     const description = `<blockquote>${msg.content}</blockquote><p><em>Created from chat in #${spaceName}</em></p>`;
     setCreateTaskMsg({ title: title || 'New task', description, messageId: msg.id });
+  };
+
+  const markUnread = async (messageId: string) => {
+    const { done } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: messageId }));
+    if (done) say('Marked unread');
+    else sayFailed('Failed to mark unread');
   };
 
   const togglePinForMessage = async (msg: Message) => {
@@ -1675,19 +1679,17 @@ export function SpaceChat({
         {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} />}
 
         {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
-        <div className={`flex-1 overflow-y-auto px-2 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
+        <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
           <div ref={listContentRef}>
           {recapSummary && (
-            <div className="sticky top-0 z-10 mx-4 mb-4 p-4 rounded-lg" style={{ background: 'var(--surface-container)', boxShadow: '0 2px 8px rgba(0,0,0,0.1)' }}>
+            <div className="deft-soft-card sticky top-2 z-10 mx-1 mb-4 mt-2 p-4">
               <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-[0.75rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Catch Up Summary</span>
-                </div>
-                <button type="button" onClick={() => setRecapSummary(null)} aria-label="Dismiss catch up summary" className="p-1" style={{ color: 'var(--outline)' }}>
-                  <X size={12} strokeWidth={1.5} />
+                <span className="deft-section-title">Catch up</span>
+                <button type="button" onClick={() => setRecapSummary(null)} aria-label="Dismiss catch up summary" className="deft-icon-button -my-1 -mr-2">
+                  <X size={16} strokeWidth={1.7} />
                 </button>
               </div>
-              <div className="text-[0.8125rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(recapSummary)) }} />
+              <div className="max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(recapSummary)) }} />
             </div>
           )}
           {historyStatus === 'error' && (
@@ -1702,8 +1704,7 @@ export function SpaceChat({
                 type="button"
                 onClick={() => { void loadEarlierHistory(); }}
                 disabled={loadingEarlier || replacingBusy}
-                className="rounded-md px-3 py-1 text-[12px] font-semibold disabled:opacity-60"
-                style={{ border: '1px solid var(--border)', color: 'var(--on-surface)' }}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
               >
                 {loadingEarlier ? 'Loading earlier messages…' : 'Load earlier messages'}
               </button>
@@ -1758,15 +1759,8 @@ export function SpaceChat({
               <div key={msg.id} data-message-id={msg.id}>
                 {/* Day separator */}
                 {showDaySeparator && (
-                  <div className="flex items-center justify-center my-6">
-                    <span
-                      className="text-[11px] font-semibold uppercase"
-                      style={{
-                        color: 'var(--outline)',
-                        letterSpacing: '0.05em',
-                        fontFamily: 'var(--font-mono)',
-                      }}
-                    >
+                  <div className="my-5 flex items-center justify-center">
+                    <span className="text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
                       {formatDayLabel(msg.created_at)}
                     </span>
                   </div>
@@ -1776,7 +1770,7 @@ export function SpaceChat({
                 {showUnreadDivider && (
                   <div className="flex items-center gap-3 my-3 px-4">
                     <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
-                    <span className="text-[11px] font-semibold" style={{ color: 'var(--status-red)' }}>
+                    <span className="text-[12px] font-semibold" style={{ color: 'var(--danger)' }}>
                       New messages
                     </span>
                     <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
@@ -1789,8 +1783,8 @@ export function SpaceChat({
                     <span
                       className="text-[12px] px-3 py-1 rounded-full"
                       style={{
-                        color: 'var(--muted)',
-                        background: 'var(--surface)',
+                        color: 'var(--on-surface-variant)',
+                        background: 'var(--surface-container-low)',
                       }}
                     >
                       {renderContent(displayContentForMessage(msg), broadcasts)}
@@ -1800,10 +1794,10 @@ export function SpaceChat({
 
                 {/* Message row */}
                 {!isSystemMessage && <div
-                  className={`relative px-3 -mx-2 md:-mx-3 rounded-lg ${highlightedId === msg.id ? 'message-highlight' : ''}`}
+                  className={`relative px-3 -mx-2 md:-mx-1 rounded-[var(--radius-md)] ${highlightedId === msg.id ? 'message-highlight' : ''}`}
                   style={{
                     background: highlightedId === msg.id ? 'var(--accent-subtle)' : 'transparent',
-                    marginTop: grouped ? '2px' : (i === 0 || showDaySeparator) ? '0px' : '16px',
+                    marginTop: grouped || i === 0 || showDaySeparator ? '0px' : '6px',
                     transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                   }}
                   onMouseEnter={() => setHoveredId(msg.id)}
@@ -1817,7 +1811,7 @@ export function SpaceChat({
                   {!msg.is_deleted && editingId !== msg.id && (
                     <button
                       aria-label="Open message actions"
-                      className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0 opacity-45 active:opacity-80"
+                      className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0"
                       style={{ color: 'var(--outline)' }}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1832,14 +1826,15 @@ export function SpaceChat({
                   {/* Hover toolbar (desktop only) */}
                   {isHovered && !msg.is_deleted && editingId !== msg.id && (
                     <div
-                      className="hidden md:flex absolute -top-3 right-3 items-center px-1 z-10"
-                      style={{ background: 'var(--surface-container)', boxShadow: 'var(--glass-shadow)', borderRadius: '6px' }}
+                      className="hidden md:flex absolute -top-5 right-3 items-center p-0.5 z-10 rounded-[var(--radius-md)]"
+                      style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
                     >
                       {/* React button */}
                       <div className="relative">
                         <button
-                          className="p-1.5 rounded-full"
-                          style={{ color: 'var(--muted)' }}
+                          type="button"
+                          className="deft-icon-button"
+                          aria-expanded={emojiPickerMsgId === msg.id}
                           title="React"
                           onClick={() => setEmojiPickerMsgId(emojiPickerMsgId === msg.id ? null : msg.id)}
                         >
@@ -1855,8 +1850,8 @@ export function SpaceChat({
 
                       {/* Reply button */}
                       <button
-                        className="p-1.5 rounded-full"
-                        style={{ color: 'var(--muted)' }}
+                        type="button"
+                        className="deft-icon-button"
                         title="Reply"
                         onClick={() => setThreadMessage(msg)}
                       >
@@ -1864,8 +1859,9 @@ export function SpaceChat({
                       </button>
 
                       <button
-                        className="p-1.5 rounded-full"
-                        style={{ color: msg.is_pinned ? 'var(--primary)' : 'var(--outline)' }}
+                        type="button"
+                        className="deft-icon-button"
+                        style={{ color: msg.is_pinned ? 'var(--primary)' : undefined }}
                         title={msg.is_pinned ? 'Unpin' : 'Pin'}
                         onClick={() => void togglePinForMessage(msg)}
                       >
@@ -1873,8 +1869,9 @@ export function SpaceChat({
                       </button>
 
                       <button
-                        className="p-1.5 rounded-full"
-                        style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : 'var(--muted)' }}
+                        type="button"
+                        className="deft-icon-button"
+                        style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : undefined }}
                         title={savedMessageIds.has(msg.id) ? 'Remove from saved' : 'Save for later'}
                         onClick={() => toggleBookmark(msg.id)}
                       >
@@ -1882,8 +1879,8 @@ export function SpaceChat({
                       </button>
 
                       <button
-                        className="p-1.5 rounded-full"
-                        style={{ color: 'var(--muted)' }}
+                        type="button"
+                        className="deft-icon-button"
                         title="Create task"
                         onClick={() => {
                           // Strip mention/file markers, then use the shared
@@ -1911,8 +1908,9 @@ export function SpaceChat({
 
                       <div className="relative">
                         <button
-                          className="p-1.5 rounded-full"
-                          style={{ color: 'var(--muted)' }}
+                          type="button"
+                          className="deft-icon-button"
+                          aria-expanded={moreMenuId === msg.id}
                           title="More"
                           aria-label="More message actions"
                           onClick={(event) => {
@@ -1927,53 +1925,45 @@ export function SpaceChat({
                           <MoreHorizontal size={16} strokeWidth={1.5} />
                         </button>
                         {moreMenuId === msg.id && (
-                          <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHoveredId(null); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={176} role="menu" ariaLabel="More message actions">
+                          <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHoveredId(null); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
                             {msg.user_id === user?.id && (
                               <button
-                                className="w-full text-left px-3.5 py-2 text-[13px] flex items-center gap-2.5"
-                                style={{ color: 'var(--foreground-secondary)' }}
+                                className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
                               >
-                                <Pencil size={13} strokeWidth={1.5} /> Edit
+                                <Pencil size={16} strokeWidth={1.7} aria-hidden /> Edit
                               </button>
                             )}
                             <button onClick={() => {
                               copyMessageLink(msg);
                               setMoreMenuId(null);
-                            }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                              style={{ color: 'var(--on-surface-variant)' }}>
-                              <Copy size={13} strokeWidth={1.5} /> Copy link
+                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                              <Copy size={16} strokeWidth={1.7} aria-hidden /> Copy link
                             </button>
-                            <button onClick={async () => {
-                              const res = await api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: msg.id });
-                              if (res.ok) say('Marked unread');
-                              else sayFailed('Failed to mark unread');
+                            <button onClick={() => {
+                              void markUnread(msg.id);
                               setMoreMenuId(null);
-                            }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5 hover:bg-[var(--bg-hover)]"
-                              style={{ color: 'var(--on-surface-variant)' }}>
-                              <MailOpen size={13} strokeWidth={1.5} /> Mark unread
+                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                              <MailOpen size={16} strokeWidth={1.7} aria-hidden /> Mark unread
                             </button>
                             <button onClick={() => {
                               const plain = plainMessageText(msg.content).slice(0, 200);
                               setQuotedMessage({ userName: msg.user_name, content: plain });
                               setMoreMenuId(null);
-                            }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                              style={{ color: 'var(--on-surface-variant)' }}>
-                              <MessageSquare size={13} strokeWidth={1.5} /> Quote
+                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                              <MessageSquare size={16} strokeWidth={1.7} aria-hidden /> Quote
                             </button>
                             <button onClick={() => {
                               setForwardMsgId(msg.id);
                               setMoreMenuId(null);
-                            }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5 hover:bg-[var(--bg-hover)]"
-                              style={{ color: 'var(--on-surface-variant)' }}>
-                              <Forward size={13} strokeWidth={1.5} /> Forward
+                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                              <Forward size={16} strokeWidth={1.7} aria-hidden /> Forward
                             </button>
                             <button onClick={() => {
                               void saveMessageToKnowledge(msg);
                               setMoreMenuId(null);
-                            }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                              style={{ color: 'var(--on-surface-variant)' }}>
-                              <BookOpen size={13} strokeWidth={1.5} /> {messageHasAttachments(msg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
+                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {messageHasAttachments(msg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
                             </button>
                             <button
                               onClick={() => {
@@ -1981,20 +1971,17 @@ export function SpaceChat({
                                 setMoreMenuId(null);
                               }}
                               disabled={capturingDiscussion}
-                              className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5 disabled:opacity-50"
-                              style={{ color: 'var(--on-surface-variant)' }}
+                              className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                             >
-                              <Sparkles size={13} strokeWidth={1.5} /> Capture recent discussion
+                              <ScrollText size={16} strokeWidth={1.7} aria-hidden /> Capture recent discussion
                             </button>
                             <div className="relative">
-                              <button className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                                style={{ color: 'var(--on-surface-variant)' }}
+                              <button className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 onClick={(e) => { e.stopPropagation(); setReminderMenuId(reminderMenuId === msg.id ? null : msg.id); }}>
-                                <Clock size={13} strokeWidth={1.5} /> Remind me
+                                <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
                               </button>
                               {reminderMenuId === msg.id && (
-                                <div className="absolute right-full top-0 mr-1 w-44 py-1 rounded-lg z-50"
-                                  style={{ background: 'var(--surface-container-highest)', boxShadow: 'var(--glass-shadow)' }}>
+                                <div className="deft-menu-surface absolute right-full top-0 mr-1 w-44 py-1.5 z-50">
                                   {[
                                     { label: 'In 20 minutes', mins: 20 },
                                     { label: 'In 1 hour', mins: 60 },
@@ -2015,8 +2002,7 @@ export function SpaceChat({
                                       if (response.ok) say(`Reminder set: ${opt.label.toLowerCase()}`);
                                       else sayFailed(await apiErrorMessage(response, 'Failed to set reminder'));
                                     }}
-                                      className="w-full text-left px-3 py-1.5 text-[0.75rem]"
-                                      style={{ color: 'var(--on-surface-variant)' }}>
+                                      className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
                                       {opt.label}
                                     </button>
                                   ))}
@@ -2025,14 +2011,14 @@ export function SpaceChat({
                             </div>
                             {msg.user_id === user?.id && (
                               <button
-                                className="w-full text-left px-3.5 py-2 text-[13px] flex items-center gap-2.5"
+                                className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 style={{ color: 'var(--danger)' }}
                                 onClick={() => {
                                   setDeleteConfirmId(msg.id);
                                   setMoreMenuId(null);
                                 }}
                               >
-                                <Trash2 size={13} strokeWidth={1.5} /> Delete
+                                <Trash2 size={16} strokeWidth={1.7} aria-hidden /> Delete
                               </button>
                             )}
                           </AnchoredOverlay>
@@ -2043,54 +2029,51 @@ export function SpaceChat({
 
                   {/* Mobile more-menu (rendered at message level, outside hover toolbar) */}
                   {moreMenuId === msg.id && !isHovered && !msg.is_deleted && (
-                    <AnchoredOverlay open onClose={() => setMoreMenuId(null)} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={176} role="menu" ariaLabel="More message actions">
+                    <AnchoredOverlay open onClose={() => setMoreMenuId(null)} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
                       {msg.user_id === user?.id && (
                         <button
-                          className="w-full text-left px-3.5 py-2 text-[13px] flex items-center gap-2.5"
-                          style={{ color: 'var(--foreground-secondary)' }}
+                          className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                           onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
                         >
-                          <Pencil size={13} strokeWidth={1.5} /> Edit
+                          <Pencil size={16} strokeWidth={1.7} aria-hidden /> Edit
                         </button>
                       )}
                       <button onClick={() => {
                         navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}`);
                         setMoreMenuId(null);
-                      }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                        style={{ color: 'var(--on-surface-variant)' }}>
-                        <Copy size={13} strokeWidth={1.5} /> Copy link
+                      }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                        <Copy size={16} strokeWidth={1.7} aria-hidden /> Copy link
                       </button>
                       <button
-                        className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                        style={{ color: 'var(--on-surface-variant)' }}
+                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                         onClick={() => setThreadMessage(msg)}
                       >
-                        <MessageSquare size={13} strokeWidth={1.5} /> Reply
+                        <MessageSquare size={16} strokeWidth={1.7} aria-hidden /> Reply
                       </button>
                       <button
-                        className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                        style={{ color: msg.is_pinned ? 'var(--primary)' : 'var(--on-surface-variant)' }}
+                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                        style={{ color: msg.is_pinned ? 'var(--primary)' : undefined }}
                         onClick={() => { void togglePinForMessage(msg); setMoreMenuId(null); }}
                       >
-                        <Pin size={13} strokeWidth={1.5} /> {msg.is_pinned ? 'Unpin' : 'Pin'}
+                        <Pin size={16} strokeWidth={1.7} aria-hidden /> {msg.is_pinned ? 'Unpin' : 'Pin'}
                       </button>
                       <button
-                        className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5"
-                        style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : 'var(--on-surface-variant)' }}
+                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                        style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : undefined }}
                         onClick={() => { toggleBookmark(msg.id); setMoreMenuId(null); }}
                       >
-                        <Bookmark size={13} strokeWidth={1.5} fill={savedMessageIds.has(msg.id) ? 'currentColor' : 'none'} /> {savedMessageIds.has(msg.id) ? 'Unsave' : 'Save'}
+                        <Bookmark size={16} strokeWidth={1.7} aria-hidden fill={savedMessageIds.has(msg.id) ? 'currentColor' : 'none'} /> {savedMessageIds.has(msg.id) ? 'Unsave' : 'Save'}
                       </button>
                       {msg.user_id === user?.id && (
                         <button
-                          className="w-full text-left px-3.5 py-2 text-[13px] flex items-center gap-2.5"
+                          className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                           style={{ color: 'var(--danger)' }}
                           onClick={() => {
                             setDeleteConfirmId(msg.id);
                             setMoreMenuId(null);
                           }}
                         >
-                          <Trash2 size={13} strokeWidth={1.5} /> Delete
+                          <Trash2 size={16} strokeWidth={1.7} aria-hidden /> Delete
                         </button>
                       )}
                     </AnchoredOverlay>
@@ -2098,19 +2081,20 @@ export function SpaceChat({
 
                   {grouped ? (
                     <div className="flex gap-3 py-[2px]">
-                      <div className="w-9 flex-shrink-0 flex items-start justify-center">
+                      <div className="w-8 flex-shrink-0 flex items-start justify-center">
                         <div className="flex items-center justify-center gap-1 pt-[3px]">
                           {isHovered && (
-                            <span className="text-[10px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}
+                            <span className="deft-num whitespace-nowrap text-[11px]" style={{ color: 'var(--outline)' }}
                               title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
-                              {formatMessageTime(msg.created_at)}
+                              {/* Beside a name the time is whole; here only the digits fit. */}
+                              {formatMessageTime(msg.created_at).replace(/\s*[AP]M$/i, '')}
                             </span>
                           )}
                         </div>
                       </div>
                       <div className="flex-1 min-w-0">
                         {msg.is_deleted ? (
-                          <p className="text-[13px] italic" style={{ color: 'var(--muted)' }}>This message was deleted</p>
+                          <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
                           <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
                         ) : (
@@ -2132,7 +2116,7 @@ export function SpaceChat({
                               }
                               return (
                                 <>
-                                  <div className="text-[13px] whitespace-pre-wrap break-words" style={{ color: 'var(--foreground)', lineHeight: '20px' }}>
+                                  <div className="max-w-[75ch] whitespace-pre-wrap break-words text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }}>
                                     {renderContent(displayContentForMessage(msg), broadcasts)}
                                     <WorkIntentReceiptChips intents={messageWorkIntents} inline className="ml-1 align-middle" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
@@ -2231,7 +2215,7 @@ export function SpaceChat({
                     </div>
                   ) : (
                     <div className="flex gap-3 py-1.5">
-                      <div className="relative h-9 w-9 flex-shrink-0 self-start">
+                      <div className="relative h-8 w-8 flex-shrink-0 self-start">
                         <div
                           className="cursor-pointer hover:opacity-80"
                           onClick={(e) => {
@@ -2239,7 +2223,7 @@ export function SpaceChat({
                             setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
                           }}
                         >
-                          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={36} fontSize={12} />
+                          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
                         </div>
                         {sender.kind === 'human' && (presence.get(msg.user_id) === 'online' || presence.get(msg.user_id) === 'idle') && (
                           <div
@@ -2252,9 +2236,9 @@ export function SpaceChat({
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-baseline gap-2">
+                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 pr-10 md:pr-0">
                           <span
-                            className="text-[13px] font-medium cursor-pointer hover:underline"
+                            className="min-w-0 break-words text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline"
                             style={{ color: 'var(--on-surface)' }}
                             onClick={(e) => {
                               const rect = e.currentTarget.getBoundingClientRect();
@@ -2265,17 +2249,17 @@ export function SpaceChat({
                           </span>
                           {sender.isAgent && <AIBadge />}
                           {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
-                          <span className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}
+                          <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
                             title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
                             {formatMessageTime(msg.created_at)}
                           </span>
                           <WorkIntentReceiptChips intents={messageWorkIntents} inline />
                           {msg.is_pinned && (
-                            <span className="text-[0.6875rem] ml-1" style={{ color: 'var(--outline)' }}>pinned</span>
+                            <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
                           )}
                         </div>
                         {msg.is_deleted ? (
-                          <p className="text-[13px] italic mt-0.5" style={{ color: 'var(--muted)' }}>This message was deleted</p>
+                          <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
                           <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
                         ) : (
@@ -2297,7 +2281,7 @@ export function SpaceChat({
                               }
                               return (
                                 <>
-                                  <div className="text-[13px] whitespace-pre-wrap break-words mt-0.5" style={{ color: 'var(--foreground)', lineHeight: '20px' }}>
+                                  <div className="max-w-[75ch] whitespace-pre-wrap break-words text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }}>
                                     {renderContent(displayContentForMessage(msg), broadcasts)}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
@@ -2407,8 +2391,8 @@ export function SpaceChat({
 
         {/* Typing indicator */}
         {typingText.length > 0 && (
-          <div className="px-6 py-1 text-[12px] flex-shrink-0" style={{ color: 'var(--text-tertiary)' }}>
-            <span style={{ color: 'var(--foreground-secondary)' }}>{typingText.join(', ')}</span>
+          <div className="px-6 py-1 text-[12px] flex-shrink-0" style={{ color: 'var(--outline)' }}>
+            <span style={{ color: 'var(--on-surface-variant)' }}>{typingText.join(', ')}</span>
             {' '}{typingText.length === 1 ? 'is' : 'are'} typing...
           </div>
         )}
@@ -2443,15 +2427,14 @@ export function SpaceChat({
 
         {/* Quote preview */}
         {quotedMessage && (
-          <div className="mx-4 px-3 py-2 rounded-t-lg flex items-center gap-2 text-[11px]"
-            style={{ background: 'var(--surface-container-high, var(--accent-muted))', borderLeft: '3px solid var(--primary)' }}>
-            <div className="flex-1 min-w-0">
+          <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]"
+            style={{ background: 'var(--surface-container-high)' }}>
+            <div className="min-w-0 flex-1 truncate">
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
-              <span className="ml-2 truncate" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
             </div>
-            <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="p-0.5 hover:opacity-70"
-              style={{ color: 'var(--outline)' }}>
-              <X size={12} />
+            <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
+              <X size={16} strokeWidth={1.7} />
             </button>
           </div>
         )}
@@ -2656,7 +2639,7 @@ export function SpaceChat({
               }}
             />
             <MobileMessageAction
-              icon={<Sparkles size={18} strokeWidth={1.7} />}
+              icon={<ScrollText size={18} strokeWidth={1.7} />}
               label={capturingDiscussion ? 'Capture queued...' : 'Capture recent discussion'}
               onClick={() => {
                 void captureRecentDiscussion();
@@ -2683,13 +2666,13 @@ export function SpaceChat({
               icon={<MailOpen size={18} strokeWidth={1.7} />}
               label="Mark unread"
               onClick={() => {
-                void api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: mobileActionMsg.id });
+                void markUnread(mobileActionMsg.id);
                 setMobileActionMsg(null);
               }}
             />
             {mobileActionMsg.user_id === user?.id && (
               <>
-                <div className="h-px my-1" style={{ background: 'var(--outline-variant)' }} />
+                <div className="h-px my-1" style={{ background: 'var(--ghost-border)' }} />
                 <MobileMessageAction
                   icon={<Pencil size={18} strokeWidth={1.7} />}
                   label="Edit"
@@ -2759,11 +2742,12 @@ function MessageReactions({
   onCloseEmojiPicker: () => void;
   orgMembers?: { id: string; name: string }[];
 }) {
-  if (!reactions || reactions.length === 0) return null;
+  // The first reaction, chosen from a phone's message sheet, opens the list here: there is no reaction to stand beside yet.
+  if ((!reactions || reactions.length === 0) && !emojiPickerOpen) return null;
 
   return (
-    <div className="flex flex-wrap gap-1 mt-1.5">
-      {reactions.map((reaction) => {
+    <div className="flex flex-wrap gap-1.5 mt-1.5">
+      {(reactions ?? []).map((reaction) => {
         const userReacted = userId ? reaction.users.includes(userId) : false;
         const names = orgMembers
           ? reaction.users.map(id => orgMembers.find(m => m.id === id)?.name).filter(Boolean)
@@ -2776,17 +2760,12 @@ function MessageReactions({
             key={reaction.emoji}
             onClick={() => onToggle(reaction.emoji)}
             title={tooltip || undefined}
-            className="flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px]"
-            style={{
-              background: userReacted ? 'var(--accent-fill)' : 'var(--surface-container-highest)',
-              color: userReacted ? '#fff' : 'var(--on-surface)',
-              transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-            }}
+            type="button"
+            aria-pressed={userReacted}
+            className="deft-chip justify-center"
           >
             <span>{displayEmoji(reaction.emoji)}</span>
-            <span className="text-[11px]" style={{ color: userReacted ? '#fff' : 'var(--outline)' }}>
-              {reaction.count}
-            </span>
+            <span className="deft-num">{reaction.count}</span>
           </button>
         );
       })}
@@ -2796,10 +2775,9 @@ function MessageReactions({
           onClick={onToggleEmojiPicker}
           aria-label="Add reaction"
           aria-expanded={emojiPickerOpen}
-          className="flex items-center justify-center w-6 h-6 rounded-md"
-          style={{ background: 'var(--surface-container-highest)', color: 'var(--outline)' }}
+          className="deft-chip h-6 justify-center"
         >
-          <Smile size={12} strokeWidth={1.5} />
+          <Smile size={14} strokeWidth={1.7} aria-hidden />
         </button>
         {emojiPickerOpen && (
           <EmojiPicker
@@ -2828,19 +2806,20 @@ function ThreadIndicator({
 
   return (
     <button
+      type="button"
       onClick={onClick}
-      className="flex items-center gap-1.5 mt-1.5 text-[12px] font-medium group"
-      style={{ color: 'var(--accent)', fontWeight: 500, transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+      className="group mt-1 flex min-h-6 items-center gap-1.5 text-[13px] font-medium max-md:min-h-11"
+      style={{ color: 'var(--primary)' }}
     >
       {hasUnread && (
         <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--primary)' }} />
       )}
       <span className="group-hover:underline inline-flex items-center gap-1">
         {replyCount} thread {replyCount === 1 ? 'reply' : 'replies'}
-        <ChevronRight size={12} strokeWidth={2} />
+        <ChevronRight size={14} strokeWidth={2} aria-hidden />
       </span>
       {latestReplyAt && (
-        <span className="text-[11px]" style={{ color: 'var(--outline)' }}>
+        <span className="deft-num text-[12px] font-normal" style={{ color: 'var(--outline)' }}>
           Last reply {formatMessageTime(latestReplyAt)}
         </span>
       )}
@@ -2853,41 +2832,41 @@ function EditedIndicator({ messageId }: { messageId: string }) {
   const [open, setOpen] = useState(false);
   const [versions, setVersions] = useState<{ id: string; content: string; edited_at: string }[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const handleClick = async () => {
     if (open) { setOpen(false); return; }
     setOpen(true);
     if (versions.length === 0) {
       setLoading(true);
+      setFailed(false);
       try {
         const res = await api.get(`/api/messages/${messageId}/history`);
         if (res.ok) {
           const data = await res.json();
           setVersions(data.versions || []);
-        }
-      } catch {} finally { setLoading(false); }
+        } else setFailed(true);
+      } catch { setFailed(true); } finally { setLoading(false); }
     }
   };
 
   return (
     <span className="relative inline-block">
-      <button onClick={handleClick}
-        className="text-[10px] ml-1.5 hover:underline cursor-pointer"
-        style={{ color: 'var(--muted)' }}>
+      <button type="button" onClick={handleClick} aria-expanded={open}
+        className="text-[12px] ml-1.5 hover:underline cursor-pointer"
+        style={{ color: 'var(--outline)' }}>
         (edited)
       </button>
       {open && (
-        <div className="absolute left-0 top-5 z-50 w-[280px] max-h-[200px] overflow-y-auto rounded-lg shadow-lg p-3"
-          style={{ background: 'var(--card-bg, var(--surface-container-low))', border: '1px solid var(--border-default, var(--outline-variant))' }}>
-          <div className="text-[10px] font-semibold mb-2" style={{ color: 'var(--on-surface-variant)' }}>
-            Edit History
-          </div>
-          {loading && <div className="text-[11px]" style={{ color: 'var(--muted)' }}>Loading...</div>}
-          {!loading && versions.length === 0 && <div className="text-[11px]" style={{ color: 'var(--muted)' }}>No previous versions</div>}
+        <div className="deft-menu-surface absolute left-0 top-6 z-50 max-h-[200px] w-[280px] overflow-y-auto p-3">
+          <div className="deft-label mb-2">Edit history</div>
+          {loading && <div className="text-[12px]" style={{ color: 'var(--outline)' }}>Loading...</div>}
+          {!loading && failed && <div role="alert" className="text-[12px]" style={{ color: 'var(--danger)' }}>Could not load the earlier versions. Close this and try again.</div>}
+          {!loading && !failed && versions.length === 0 && <div className="text-[12px]" style={{ color: 'var(--outline)' }}>No previous versions</div>}
           {versions.map((v) => (
-            <div key={v.id} className="border-b last:border-b-0 py-1.5" style={{ borderColor: 'var(--border-default, var(--outline-variant))' }}>
-              <div className="text-[10px]" style={{ color: 'var(--outline)' }}>{formatMessageTime(v.edited_at)}</div>
-              <div className="text-[11px] mt-0.5 line-clamp-3" style={{ color: 'var(--on-surface-variant)' }}>
+            <div key={v.id} className="border-b last:border-b-0 py-1.5" style={{ borderColor: 'var(--ghost-border)' }}>
+              <div className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>{formatMessageTime(v.edited_at)}</div>
+              <div className="text-[13px] mt-0.5 line-clamp-3" style={{ color: 'var(--on-surface-variant)' }}>
                 {stripHtml(v.content).slice(0, 150)}
               </div>
             </div>
@@ -2921,24 +2900,20 @@ function MessageFiles({
             file={file}
             onOpen={setLightboxSrc}
             onRevoke={(src) => setLightboxSrc((open) => (open === src ? null : open))}
-            buttonClassName="rounded-lg overflow-hidden"
+            buttonClassName="rounded-[var(--radius-md)] overflow-hidden"
             className="max-w-full md:max-w-[400px] max-h-[300px] object-cover"
           />
         ) : (
           <ProtectedDownload
             key={file.id}
             file={file}
-            className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg no-underline"
-            style={{
-              background: 'var(--surface-container)',
-              color: 'var(--on-surface)',
-              transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-            }}
+            className="flex max-w-full items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-md)] no-underline transition-colors hover:bg-[var(--bg-hover)]"
+            style={{ border: '1px solid var(--ghost-border)', color: 'var(--on-surface)' }}
           >
             <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
             <div className="min-w-0">
               <p className="text-[13px] font-medium truncate max-w-[200px]">{file.name}</p>
-              <p className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+              <p className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
                 {formatFileSize(file.size)}
               </p>
             </div>
@@ -2959,8 +2934,8 @@ function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
       href={preview.url}
       target="_blank"
       rel="noopener noreferrer"
-      className="block mt-2 rounded-lg overflow-hidden max-w-full md:max-w-[400px] no-underline"
-      style={{ background: 'var(--surface-container)' }}
+      className="block mt-2 rounded-[var(--radius-md)] overflow-hidden max-w-full md:max-w-[400px] no-underline transition-colors hover:bg-[var(--bg-hover)]"
+      style={{ border: '1px solid var(--ghost-border)' }}
     >
       {preview.image && (
         <img src={preview.image} alt="" className="w-full max-w-full h-[160px] object-cover" />
@@ -2968,22 +2943,22 @@ function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
       <div className="px-3 py-2.5">
         <div className="flex items-center gap-1.5 mb-1">
           {preview.favicon && <img src={preview.favicon} className="w-4 h-4 rounded" alt="" />}
-          <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+          <span className="min-w-0 truncate text-[12px]" style={{ color: 'var(--outline)' }}>
             {preview.siteName || hostname}
           </span>
         </div>
         {preview.title && (
           <p
-            className="text-[13px] font-medium leading-snug"
-            style={{ color: 'var(--text-primary)' }}
+            className="text-[14px] font-semibold leading-snug"
+            style={{ color: 'var(--on-surface)' }}
           >
             {preview.title}
           </p>
         )}
         {preview.description && (
           <p
-            className="text-[12px] mt-0.5 line-clamp-2"
-            style={{ color: 'var(--foreground-secondary)' }}
+            className="text-[13px] mt-0.5 line-clamp-2"
+            style={{ color: 'var(--on-surface-variant)' }}
           >
             {preview.description}
           </p>
@@ -3008,22 +2983,11 @@ function MobileMessageAction({
     <button
       type="button"
       onClick={onClick}
-      className="w-full flex items-center gap-3 min-h-[48px] px-3 py-2 rounded-xl text-left"
-      style={{
-        background: 'var(--surface-container-low)',
-        color: danger ? 'var(--danger)' : 'var(--on-surface)',
-      }}
+      className="deft-menu-item flex w-full items-center gap-3 px-3 py-2 text-left text-[14px]"
+      style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}
     >
-      <span
-        className="flex items-center justify-center w-9 h-9 rounded-full flex-shrink-0"
-        style={{
-          background: danger ? 'var(--status-blocked-bg)' : 'var(--accent-subtle)',
-          color: danger ? 'var(--danger)' : 'var(--primary)',
-        }}
-      >
-        {icon}
-      </span>
-      <span className="text-[0.875rem] font-semibold">{label}</span>
+      <span aria-hidden className="flex-shrink-0" style={{ color: danger ? undefined : 'var(--on-surface-variant)' }}>{icon}</span>
+      <span className="min-w-0 flex-1">{label}</span>
     </button>
   );
 }
@@ -3054,19 +3018,19 @@ function EditBox({ content, onChange, onSave, onCancel, error }: { content: stri
 
   return (
     <div className="mt-1">
-      <div className="text-[11px] mb-1 font-medium" style={{ color: 'var(--accent)' }}>Editing</div>
+      <div className="text-[12px] mb-1 font-semibold" style={{ color: 'var(--primary)' }}>Editing</div>
       <div className="flex gap-2 items-start">
         <div
-          className="flex-1 px-3 py-1.5 rounded-lg text-[13px] outline-none"
-          style={{ background: 'var(--input-bg)', border: '1px solid var(--input-border)', color: 'var(--foreground)', minHeight: '2.5rem' }}
+          className="min-w-0 flex-1 rounded-[var(--radius-md)] px-3 py-2 text-[14px] leading-[21px] focus-within:outline-2 focus-within:outline-[var(--primary-container)]"
+          style={{ background: 'var(--input-bg)', border: '1px solid var(--input-border)', color: 'var(--on-surface)' }}
         >
           <EditorContent editor={editor} />
         </div>
-        <button type="button" onClick={onSave} aria-label="Save message" className="p-1" style={{ color: 'var(--success)' }}><Check size={15} /></button>
-        <button type="button" onClick={onCancel} aria-label="Cancel editing" className="p-1" style={{ color: 'var(--danger)' }}><X size={15} /></button>
+        <button type="button" onClick={onSave} aria-label="Save message" className="deft-icon-button" style={{ color: 'var(--primary)' }}><Check size={16} /></button>
+        <button type="button" onClick={onCancel} aria-label="Cancel editing" className="deft-icon-button"><X size={16} /></button>
       </div>
-      {error && <div role="alert" className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
-      <div className="text-[10px] mt-0.5" style={{ color: 'var(--muted)' }}>Escape to cancel &middot; Enter to save</div>
+      {error && <div role="alert" className="text-[12px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
+      <div className="text-[12px] mt-1" style={{ color: 'var(--outline)' }}>Escape to cancel &middot; Enter to save</div>
     </div>
   );
 }
