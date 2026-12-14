@@ -54,7 +54,8 @@ function Bell() {
   const ref = useRef(null);
   const [open, setOpen] = useState(false);
   const [close] = useState(() => () => setOpen(false));
-  return createElement('div', null, createElement('button', { ref, onClick: () => setOpen(!open) }, 'Bell'),
+  // At the top of the window, as in the app: the panel starts beside it and is as tall as what is left under it.
+  return createElement('div', { style: { position: 'fixed', left: 8, top: 8, zIndex: 1 } }, createElement('button', { ref, onClick: () => setOpen(!open) }, 'Bell'),
     open ? createElement(NotificationPanel, { onClose: close, anchorRef: ref }) : null);
 }
 function App() {

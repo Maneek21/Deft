@@ -197,7 +197,7 @@ for (const width of [1440, 1023]) for (const folded of [false, true]) test(`${wi
 for (const [width, height, folded] of [[1440, 900, false], [1280, 720, true], [1023, 700, false], [768, 600, false]] as const) test(`${width} × ${height}, menu ${folded ? 'folded' : 'open'}: the bell's panel is whole on screen, beside the menu, and gives the focus back`, async (t) => {
   const { page } = await open(t, { width, height, folded });
   const bell = bellOf(page);
-  const panel = page.getByRole('dialog', { name: 'Needs your attention' });
+  const panel = page.getByRole('dialog', { name: 'Notifications' });
   await bell.focus();
   await page.keyboard.press('Enter');
   await panel.waitFor();
@@ -229,7 +229,7 @@ for (const width of [390, 360]) test(`${width} px: the bar stays, and the menu d
     assert.ok(target.width >= 44 && target.height >= 44, `${name} is a 44 px target`);
   }
   await bellOf(page).click();
-  const sheet = await box(page.getByRole('dialog', { name: 'Needs your attention' }));
+  const sheet = await box(page.getByRole('dialog', { name: 'Notifications' }));
   near(sheet.x, 0, 'the sheet is as wide as the phone'); near(sheet.width, width, 'the sheet is as wide as the phone'); near(sheet.y + sheet.height, 844, 'at the bottom');
   await page.keyboard.press('Escape');
 
