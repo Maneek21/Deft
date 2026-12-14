@@ -1,19 +1,22 @@
 {
-  "asked_at": "2026-12-14T19:06:45.744Z",
+  "asked_at": "2026-12-14T19:10:16.473Z",
   "jobs": [
     {
-      "name": "calendar-6b",
+      "name": "t1-chat",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "43d5adce083b9548a6e38706e707502a8d1ebedc",
+      "after": "0e3f71cc9d6bf078b0da311889526f30d8a39f47",
       "pages": [
-        "calendar-same-time"
+        "all-chat",
+        "calls",
+        "frame"
       ],
       "modes": [
         "light",
         "dark"
       ],
       "devices": [
-        "laptop"
+        "laptop",
+        "phone"
       ],
       "accents": [
         "violet"
