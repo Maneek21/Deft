@@ -1,12 +1,13 @@
 {
-  "asked_at": "2026-12-14T18:14:09.799Z",
+  "asked_at": "2026-12-14T18:25:04.770Z",
   "jobs": [
     {
-      "name": "home-1",
+      "name": "settings-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "be59181a438effb4b2a27e74a61fb00eadc9b17c",
+      "after": "cde68bf32ab967961f04a856c880ea5793ee98d5",
       "pages": [
-        "home"
+        "all-settings",
+        "control-remove-member"
       ],
       "modes": [
         "light",
@@ -20,8 +21,7 @@
         "violet"
       ],
       "as": [
-        "owner",
-        "guest"
+        "owner"
       ],
       "kind": "pictures"
     }
