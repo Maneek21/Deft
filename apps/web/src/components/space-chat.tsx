@@ -81,6 +81,8 @@ import { useAgentStates } from '@/hooks/use-agent-states';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { parseReminderTime } from './slash-command-autocomplete';
 import ConfirmDialog from './confirm-dialog';
+import { useToast } from './toast';
+import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
 import {
   ConversationReads,
@@ -626,6 +628,9 @@ export function SpaceChat({
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const listContentRef = useRef<HTMLDivElement>(null);
+  // Approvals, pictures and previews arrive after the messages: the list stays at its end until the person scrolls.
+  const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => setShowJumpToLatest(away > 200));
   const previousSpaceIdRef = useRef(spaceId);
   const messageIntentRef = useRef<{ spaceId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
@@ -655,7 +660,10 @@ export function SpaceChat({
   // Mirror mute state to the slash-menu's chat-mute-toggle command so its
   // label + dispatched action match what the user actually expects.
   useEffect(() => { setCurrentSpaceMuted(isMuted); }, [isMuted]);
-  const [cmdToast, setCmdToast] = useState<string | null>(null);
+  // Said in passing, in the app's notice column, clear of the message box.
+  const toast = useToast();
+  const say = useCallback((message: string) => toast({ message }), [toast]);
+  const sayFailed = useCallback((message: string) => toast({ message, tone: 'error' }), [toast]);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
   const [continuingApprovalId, setContinuingApprovalId] = useState<string | null>(null);
   const continuingApprovalIdRef = useRef<string | null>(null);
@@ -777,7 +785,7 @@ export function SpaceChat({
       ? await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id }), [409])
       : await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`));
     if (done) setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
-    else setCmdToast(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
+    else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
   const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
@@ -790,9 +798,8 @@ export function SpaceChat({
       content: plainMessageText(msg.content),
       source_message_id: msg.id,
     });
-    setCmdToast(res.ok
-      ? messageHasAttachments(msg) ? 'Saved message text; attachments were not included' : 'Saved to knowledge'
-      : 'Failed to save knowledge');
+    if (res.ok) say(messageHasAttachments(msg) ? 'Saved message text; attachments were not included' : 'Saved to knowledge');
+    else sayFailed('Failed to save knowledge');
   };
 
   const captureRecentDiscussion = async () => {
@@ -802,7 +809,8 @@ export function SpaceChat({
       const res = await api.post(`/api/spaces/${spaceId}/knowledge/capture-discussion`, {
         lookback_minutes: 120,
       });
-      setCmdToast(res.ok ? 'Discussion capture queued' : 'Failed to queue discussion capture');
+      if (res.ok) say('Discussion capture queued');
+      else sayFailed('Failed to queue discussion capture');
     } finally {
       setCapturingDiscussion(false);
     }
@@ -862,7 +870,7 @@ export function SpaceChat({
       // Refresh approval state before allowing another continue.
       if (pendingBySpaceKey) await swrMutate(pendingBySpaceKey).catch(() => undefined);
       if (activeSpaceIdRef.current === requestSpaceId) {
-        setCmdToast('Defty could not continue. Try again.');
+        sayFailed('Defty could not continue. Try again.');
       }
     } finally {
       if (continuingApprovalIdRef.current === confirmationId) {
@@ -874,13 +882,8 @@ export function SpaceChat({
 
   const copyMessageLink = (msg: Message) => {
     navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}`);
-    setCmdToast('Message link copied');
+    say('Message link copied');
   };
-
-  // Auto-dismiss command toast
-  useEffect(() => {
-    if (cmdToast) { const t = setTimeout(() => setCmdToast(null), 3000); return () => clearTimeout(t); }
-  }, [cmdToast]);
 
   // Space-scoped surfaces should not visually follow the user into another channel or DM.
   useEffect(() => {
@@ -972,8 +975,9 @@ export function SpaceChat({
   }, [createTaskMsg, defaultProjectId]);
 
   const scrollToBottom = useCallback(() => {
+    listEnd.toEnd();
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, []);
+  }, [listEnd]);
 
   // Capture the last read message ID ONCE per space visit, before markSpaceRead fires
   const lastReadMsgIdRef = useRef<string | null>(null);
@@ -1066,7 +1070,7 @@ export function SpaceChat({
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, page.messages, { earlier: true }), events));
       setEarlierCursor(page.nextCursor);
     } catch {
-      if (visit.isCurrent() && reads.isLatest(ticket)) setCmdToast('Could not load earlier messages. Try again.');
+      if (visit.isCurrent() && reads.isLatest(ticket)) sayFailed('Could not load earlier messages. Try again.');
     } finally {
       reads.settle(ticket);
       // A read from a space the view has since left does not touch the new
@@ -1076,7 +1080,7 @@ export function SpaceChat({
         setLoadingEarlier(false);
       }
     }
-  }, [spaceId, sessionCacheScope, setEarlierCursor]);
+  }, [spaceId, sessionCacheScope, setEarlierCursor, sayFailed]);
 
   useEffect(() => {
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
@@ -1120,6 +1124,7 @@ export function SpaceChat({
       reads.finishInitialLoad(ticket);
     }
     function positionInitialHistory() {
+      listEnd.open(!highlightMessageId);
       if (highlightMessageId) {
         // Scroll to the highlighted message after render
         setTimeout(() => {
@@ -1136,7 +1141,7 @@ export function SpaceChat({
         }, 200);
       } else {
         setTimeout(() => {
-          if (!cancelled && visit.isCurrent()) scrollToBottom();
+          if (!cancelled && visit.isCurrent() && listEnd.staying) scrollToBottom();
         }, 100);
       }
     }
@@ -1144,7 +1149,7 @@ export function SpaceChat({
       if (!cancelled && visit.isCurrent() && reads.isLatest(ticket)) setHistoryStatus('error');
     }).finally(() => { reads.settle(ticket); releaseLoad(); });
     return () => { cancelled = true; visit.dispose(); };
-  }, [spaceId, sessionCacheScope, scrollToBottom, highlightMessageId, trackReplacingRead, setEarlierCursor]);
+  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, highlightMessageId, trackReplacingRead, setEarlierCursor]);
 
   // Retry a failed history read without resetting the conversation: shown
   // messages (for example ones the socket delivered) and the draft stay, and
@@ -1460,7 +1465,7 @@ export function SpaceChat({
     setEditError(null);
     const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content: editContent }));
     if (attempt !== editAttempt.current) {
-      if (!done && attempt === replacedAttempt.current) setCmdToast('Your edit to the earlier message was not saved.');
+      if (!done && attempt === replacedAttempt.current) sayFailed('Your edit to the earlier message was not saved.');
       return;
     }
     // Not saved: the box stays open with the text, and says why.
@@ -1483,13 +1488,13 @@ export function SpaceChat({
     setMessages((prev) => prev.map((message) => (
       message.id === id ? { ...message, is_deleted: false } : message
     )));
-    setCmdToast("Couldn't delete the message. Try again.");
+    sayFailed("Couldn't delete the message. Try again.");
   };
 
   const handleReaction = async (msgId: string, emoji: string) => {
     setEmojiPickerMsgId(null);
     const { done } = await tryChatWrite(() => api.post(`/api/messages/${msgId}/reactions`, { emoji }), [409]);
-    if (!done) setCmdToast("Couldn't add your reaction. Try again.");
+    if (!done) sayFailed("Couldn't add your reaction. Try again.");
   };
 
   const toggleReaction = async (msgId: string, emoji: string) => {
@@ -1498,7 +1503,7 @@ export function SpaceChat({
     const reaction = msg.reactions?.find((r) => r.emoji === emoji);
     if (reaction && user && reaction.users.includes(user.id)) {
       const { done } = await tryChatWrite(() => api.delete(`/api/messages/${msgId}/reactions/${encodeURIComponent(emoji)}`), [404]);
-      if (!done) setCmdToast("Couldn't remove your reaction. Try again.");
+      if (!done) sayFailed("Couldn't remove your reaction. Try again.");
     } else {
       await handleReaction(msgId, emoji);
     }
@@ -1570,7 +1575,7 @@ export function SpaceChat({
                       if (activeSpaceIdRef.current === spaceId) setRenamingSpace(false);
                       refreshSpaces();
                     } else if (activeSpaceIdRef.current === spaceId) {
-                      setCmdToast("Couldn't rename this channel. Try again.");
+                      sayFailed("Couldn't rename this channel. Try again.");
                     }
                   }
                   if (e.key === 'Escape') { setRenamingSpace(false); setRenameValue(displayName); }
@@ -1595,7 +1600,7 @@ export function SpaceChat({
             onNotifyLevel={(level) => {
               void levels.save(spaceId, currentSpace, { level }, refreshSpaces)
                 .then((response) => { if (!response.ok) throw new Error('not saved'); })
-                .catch(() => { setCmdToast(`Couldn't change alerts for ${displayName}. Try again.`); });
+                .catch(() => { sayFailed(`Couldn't change alerts for ${displayName}. Try again.`); });
             }}
             huddle={HUDDLES_ENABLED ? (() => {
               const inThisHuddle = huddleSpaceId === spaceId;
@@ -1670,10 +1675,8 @@ export function SpaceChat({
         {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} />}
 
         {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
-        <div className={`flex-1 overflow-y-auto px-2 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef} onScroll={(e) => {
-          const el = e.currentTarget;
-          setShowJumpToLatest(el.scrollHeight - el.scrollTop - el.clientHeight > 200);
-        }}>
+        <div className={`flex-1 overflow-y-auto px-2 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
+          <div ref={listContentRef}>
           {recapSummary && (
             <div className="sticky top-0 z-10 mx-4 mb-4 p-4 rounded-lg" style={{ background: 'var(--surface-container)', boxShadow: '0 2px 8px rgba(0,0,0,0.1)' }}>
               <div className="flex items-center justify-between mb-2">
@@ -1943,7 +1946,8 @@ export function SpaceChat({
                             </button>
                             <button onClick={async () => {
                               const res = await api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: msg.id });
-                              setCmdToast(res.ok ? 'Marked unread' : 'Failed to mark unread');
+                              if (res.ok) say('Marked unread');
+                              else sayFailed('Failed to mark unread');
                               setMoreMenuId(null);
                             }} className="w-full text-left px-3.5 py-2 text-[0.8125rem] flex items-center gap-2.5 hover:bg-[var(--bg-hover)]"
                               style={{ color: 'var(--on-surface-variant)' }}>
@@ -2008,7 +2012,8 @@ export function SpaceChat({
                                       setMoreMenuId(null);
                                       setReminderMenuId(null);
                                       // A refusal (the workspace's reminder limit) says why; nothing was set.
-                                      setCmdToast(response.ok ? `Reminder set: ${opt.label.toLowerCase()}` : await apiErrorMessage(response, 'Failed to set reminder'));
+                                      if (response.ok) say(`Reminder set: ${opt.label.toLowerCase()}`);
+                                      else sayFailed(await apiErrorMessage(response, 'Failed to set reminder'));
                                     }}
                                       className="w-full text-left px-3 py-1.5 text-[0.75rem]"
                                       style={{ color: 'var(--on-surface-variant)' }}>
@@ -2395,6 +2400,7 @@ export function SpaceChat({
           })}
           <div ref={messagesEndRef} />
           {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} />}
+          </div>
         </div>
 
         {visibleDeftyWork(deftyWork, spaceId, null, messages.filter(message => !message.is_deleted).map(message => message.id)).length > 0 && <DeftyWorkingIndicator />}
@@ -2474,7 +2480,7 @@ export function SpaceChat({
           onClipRecord={() => setClipRecording(true)}
           onAskDefty={() => {
             void openDeftyDm(api, openDmWith).then((opened) => {
-              if (!opened) setCmdToast('Could not open a chat with Defty. Try again.');
+              if (!opened) sayFailed('Could not open a chat with Defty. Try again.');
             });
           }}
           spaceId={spaceId}
@@ -2497,7 +2503,7 @@ export function SpaceChat({
                 const remindAt = new Date(Date.now() + ms).toISOString();
                 const response = await api.post('/api/reminders', { content: text, remind_at: remindAt });
                 if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to set reminder'));
-                setCmdToast(`Reminder set ${label}: "${text}"`);
+                say(`Reminder set ${label}: "${text}"`);
                 break;
               }
 
@@ -2508,7 +2514,7 @@ export function SpaceChat({
                 const text = emojiMatch?.[2]?.trim() || args || 'Busy';
                 const response = await api.patch('/api/users/status', { emoji, text });
                 if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to update status'));
-                setCmdToast(`Status set: ${emoji} ${text}`);
+                say(`Status set: ${emoji} ${text}`);
                 break;
               }
 
@@ -2517,11 +2523,11 @@ export function SpaceChat({
                 if (isDndNow) {
                   const response = await api.delete('/api/users/status');
                   if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to disable Do Not Disturb'));
-                  setCmdToast('Do Not Disturb disabled');
+                  say('Do Not Disturb disabled');
                 } else {
                   const response = await api.patch('/api/users/dnd', { enabled: true });
                   if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to enable Do Not Disturb'));
-                  setCmdToast('Do Not Disturb enabled');
+                  say('Do Not Disturb enabled');
                 }
                 break;
               }
@@ -2529,14 +2535,14 @@ export function SpaceChat({
               case 'mute': {
                 const response = await levels.save(spaceId, currentSpace, { muted: true }, refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
-                setCmdToast(`#${spaceName} muted`);
+                say(`#${spaceName} muted`);
                 break;
               }
 
               case 'unmute': {
                 const response = await levels.save(spaceId, currentSpace, { muted: false }, refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
-                setCmdToast(`#${spaceName} unmuted`);
+                say(`#${spaceName} unmuted`);
                 break;
               }
 
@@ -2551,7 +2557,7 @@ export function SpaceChat({
                 const title = args.trim();
                 const outcome = await createNoteInChat<Message>({ api }, { spaceId: requestSpaceId }, title || undefined);
                 if (!outcome.ok) {
-                  setCmdToast(outcome.message);
+                  sayFailed(outcome.message);
                   break;
                 }
                 if (activeSpaceIdRef.current === requestSpaceId) {
@@ -2563,7 +2569,7 @@ export function SpaceChat({
                   setPostingPrompts((current) => ({ ...current, [outcome.messageId]: [outcome.documentId] }));
                   setTimeout(scrollToBottom, 50);
                 }
-                setCmdToast(`Document "${title || 'Untitled'}" posted`);
+                say(`Document "${title || 'Untitled'}" posted`);
                 break;
               }
             }
@@ -2592,7 +2598,7 @@ export function SpaceChat({
             initialDescription={createTaskMsg.description}
             sourceMessageId={createTaskMsg.messageId}
             onClose={() => setCreateTaskMsg(null)}
-            onCreated={() => { setCreateTaskMsg(null); setCmdToast('Task created'); }}
+            onCreated={() => { setCreateTaskMsg(null); say('Task created'); }}
           />
         )}
 
@@ -2707,13 +2713,6 @@ export function SpaceChat({
           </div>
         )}
       </MobileActionSheet>
-      {/* Command toast */}
-      {cmdToast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[12px] font-medium"
-          style={{ background: 'var(--foreground)', color: 'var(--background)' }}>
-          {cmdToast}
-        </div>
-      )}
       {profileCard && (
         <UserProfileCard
           userId={profileCard.userId}

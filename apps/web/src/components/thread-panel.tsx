@@ -27,6 +27,8 @@ import { RichComposer } from './rich-composer';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
+import { useToast } from './toast';
+import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
@@ -293,6 +295,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const [loading, setLoading] = useState(true);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const repliesEndRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listContentRef = useRef<HTMLDivElement>(null);
+  // As in the channel: the thread stays at its newest reply while approvals and pictures arrive.
+  const listEnd = useKeepAtEnd(listRef, listContentRef);
   const [isMobile, setIsMobile] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<{ id: string; url: string; name: string; type: string; size: number }[]>([]);
   const activeMessageIdRef = useRef(messageId);
@@ -303,10 +309,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   // The poster's prompts (reply id -> documents) under a card `/note` posted here, as in the chat (F13), and the
   // notice that says it was posted. Keyed by reply, so a prompt shows only under its own card.
   const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
-  const [noteToast, setNoteToast] = useState<string | null>(null);
-  useEffect(() => {
-    if (noteToast) { const t = setTimeout(() => setNoteToast(null), 3000); return () => clearTimeout(t); }
-  }, [noteToast]);
+  const toast = useToast();
 
   const { retain: retainFailure, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   const pendingBySpaceKey = spaceId
@@ -363,8 +366,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   }, [messageId, router, spaceId]);
 
   const scrollToBottom = useCallback(() => {
+    listEnd.toEnd();
     repliesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, []);
+  }, [listEnd]);
 
   const [loadError, setLoadError] = useState(false);
   const [loadRetrying, setLoadRetrying] = useState(false);
@@ -406,9 +410,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     threadReadsRef.current.dispose();
     const reads = new ConversationReads<MessageEvent<Message>>(() => {
       void api.post(`/api/messages/${messageId}/thread-read`).catch(() => {});
+      listEnd.open(true);
       // A later read of this same thread must not cancel its opening scroll.
       setTimeout(() => {
-        if (!cancelled && activeMessageIdRef.current === messageId) scrollToBottom();
+        if (!cancelled && activeMessageIdRef.current === messageId && listEnd.staying) scrollToBottom();
       }, 100);
     });
     threadReadsRef.current = reads;
@@ -445,7 +450,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     }
     void load();
     return () => { cancelled = true; reads.dispose(); };
-  }, [messageId, scrollToBottom]);
+  }, [messageId, scrollToBottom, listEnd]);
 
   // Retry a failed replies read without resetting the thread: shown replies,
   // the draft and pending attachments stay, and a successful read is merged in.
@@ -882,7 +887,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto px-4">
+      <div ref={listRef} className="flex-1 overflow-y-auto px-4">
+        <div ref={listContentRef}>
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="flex gap-1.5">
@@ -932,6 +938,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             <div ref={repliesEndRef} />
           </>
         )}
+        </div>
       </div>
 
       {visibleDeftyWork(deftyWork, spaceId, messageId).length > 0 && <DeftyWorkingIndicator />}
@@ -974,7 +981,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
                 // while the socket is down; the later socket event adds nothing.
                 applyLive({ type: 'new', message });
                 setPostingPrompts((current) => ({ ...current, [replyId]: [documentId] }));
-                setNoteToast(`Document "${args.trim() || 'Untitled'}" posted`);
+                toast({ message: `Document "${args.trim() || 'Untitled'}" posted` });
                 setTimeout(scrollToBottom, 50);
               },
             });
@@ -982,11 +989,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           slashCommandsOnly={THREAD_SLASH_COMMANDS}
         />
       </div>
-      {noteToast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[12px] font-medium bg-[var(--foreground)] text-[var(--background)]" role="status">
-          {noteToast}
-        </div>
-      )}
       {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightbox(null)} />}
     </div>
   );

@@ -29,6 +29,7 @@ const ENTRY = `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthProvider } from ${src('lib/auth-context.tsx')};
 import { ThreadPanel } from ${src('components/thread-panel.tsx')};
+import ${JSON.stringify(path.join(web, 'test/mounted/toasts.tsx'))};
 const parent = { id: 'parent-1', content: 'The parent message', space_id: 'space-1', user_id: 'user-a', user_name: 'Ana', user_avatar: null,
   is_deleted: false, edited_at: null, created_at: '2026-11-26T10:00:00.000Z', reactions: [], metadata: {} };
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(ThreadPanel, { parentMessage: parent, spaceId: 'space-1', spaceName: 'team', isDm: false, onClose: () => {} })));`;
