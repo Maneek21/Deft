@@ -1,20 +1,17 @@
 {
-  "asked_at": "2026-12-14T11:54:53.601Z",
+  "asked_at": "2026-12-14T11:55:17.514Z",
   "jobs": [
     {
-      "name": "names-1",
+      "name": "look-first",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "96952ee29d65df64f387d8a374eb73dffcc16f1b",
+      "after": "0b198cdaaa21240438b51211a80b0dafd18324a7",
       "pages": [
         "chat",
         "notifications",
         "tasks",
         "home",
-        "calendar",
-        "knowledge-page",
-        "drive",
-        "doc",
         "settings",
+        "doc",
         "sign-in"
       ],
       "modes": [
