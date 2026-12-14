@@ -1546,6 +1546,15 @@ export function SpaceChat({
   // The panel, the thread's or Knowledge, that lies over this conversation.
   const lies = threadLies === 'beside' ? knowledgeLies : threadLies;
   const over = lies === 'over';
+  // Knowledge may be open behind a thread that lies over the room. Its button then says "Open" and puts it in the thread's place.
+  const knowledgeSeen = showKnowledge && threadLies === 'beside';
+  const toggleKnowledge = () => {
+    if (threadLies !== 'beside') {
+      router.replace(`/chat?space=${spaceId}`);
+      setThreadMessage(null);
+    }
+    setShowKnowledge(!knowledgeSeen);
+  };
   // The messages go on under a panel that lies over them. What can be pressed there, and what is centred, keeps clear of it.
   const clearOfPanel = over ? 'md:pr-[400px]' : '';
   // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
@@ -1673,8 +1682,8 @@ export function SpaceChat({
               } catch { setRecapSummary('Failed to connect to the server.'); }
               setRecapLoading(false);
             }}
-            showKnowledge={showKnowledge}
-            onToggleKnowledge={() => setShowKnowledge(!showKnowledge)}
+            showKnowledge={knowledgeSeen}
+            onToggleKnowledge={toggleKnowledge}
           />
         </div>
         {showMembers && (

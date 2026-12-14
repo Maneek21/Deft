@@ -271,6 +271,29 @@ async function panelOpen(page: any, panel: 'Thread' | 'Knowledge') {
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(null)))));
 }
 
+test('over the conversation, “Open knowledge panel” puts Knowledge in the place of an open thread', async () => {
+  for (const [width, room] of [[1280, 1030], [1024, 774]] as const) {
+    const { page, errors, close } = await open({ width, room, thread: true });
+    try {
+      await panelOpen(page, 'Thread');
+      const thread = page.getByText('Thread', { exact: true });
+      const knowledge = page.getByText('Knowledge', { exact: true });
+      await page.getByRole('button', { name: 'Open knowledge panel' }).click();
+      await thread.waitFor({ state: 'detached' });
+      await knowledge.last().waitFor();
+      // A thread opened now lies on top of Knowledge, and the button says so.
+      await page.locator('[data-message-id="m1"]').hover({ position: { x: 60, y: 10 } });
+      await page.locator('[data-message-id="m1"]').getByRole('button', { name: 'Reply', exact: true }).click();
+      await thread.last().waitFor();
+      await page.getByRole('button', { name: 'Open knowledge panel' }).click();
+      await thread.waitFor({ state: 'detached' });
+      await page.getByRole('button', { name: 'Close', exact: true }).click();
+      await knowledge.waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  }
+});
+
 for (const panel of ['Thread', 'Knowledge'] as const) {
   test(`${panel} over the conversation: every button of the channel's message box can be pressed, and the centred notice is whole`, async () => {
     // 774px is what a page of 1024px leaves beside the sidebar.
