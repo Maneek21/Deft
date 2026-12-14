@@ -153,8 +153,8 @@ const anyForm = (hexes: string[]) => new RegExp(hexes.map((hex) => {
 
 /** Palettes people choose from: the colour is their data. */
 const USER_COLOURS = ['components/label-picker.tsx', 'app/(app)/settings/tags/page.tsx', 'components/create-project-modal.tsx', 'components/project-settings-modal.tsx', 'app/(app)/settings/agent-employees/create/page.tsx'];
-/** A set of colours that tells kinds of things apart (record groups, calendar sources). */
-const CATEGORY_COLOURS = ['components/modules/module-record-explorer.tsx', 'lib/calendar.ts'];
+/** A set of colours that tells kinds of things apart (knowledge types, record groups, calendar sources). */
+const CATEGORY_COLOURS = ['app/(app)/knowledge/graph.tsx', 'app/(app)/knowledge/page.tsx', 'components/modules/module-record-explorer.tsx', 'lib/calendar.ts'];
 /** The App renderer's fill, hover and white text, used together when a page has no tokens. Measured in its own test. */
 const RENDERER = { file: 'lib/app-experience-renderer.ts', values: ['5F4FD1', '5647BC'] };
 
