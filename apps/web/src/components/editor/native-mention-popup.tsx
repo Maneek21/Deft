@@ -25,19 +25,18 @@ export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentio
       return false;
     } }));
     return <div role="listbox" aria-label="Mention people, agents, tasks, wikis or documents"
-      className="w-[320px] max-w-[calc(100vw-24px)] max-h-[340px] overflow-y-auto rounded-xl border p-2 shadow-xl"
-      style={{ background: 'var(--surface-container-low)', borderColor: 'var(--border-default)' }}>
-      {loading && <div className="p-3 text-sm">Searching…</div>}
-      {error && <div role="alert" className="p-3 text-sm">{error}</div>}
-      {!loading && !error && !items.length && <div className="p-3 text-sm">No matching references</div>}
+      className="deft-menu-surface max-h-[340px] w-[320px] max-w-[calc(100vw-24px)] overflow-y-auto p-1 text-[13px] text-[var(--on-surface)]">
+      {loading && <div className="px-2.5 py-2 text-[var(--on-surface-variant)]">Searching…</div>}
+      {error && <div role="alert" className="px-2.5 py-2 text-[var(--error)]">{error}</div>}
+      {!loading && !error && !items.length && <div className="px-2.5 py-2 text-[var(--on-surface-variant)]">No matching references</div>}
       {!loading && !error && items.map((item, i) => <div key={item.ref.resource_type + item.ref.resource_id}>
-        {item.group !== items[i - 1]?.group && <div className="px-2 pt-2 pb-1 text-xs opacity-60">{item.group}</div>}
+        {item.group !== items[i - 1]?.group && <div className="deft-label px-2.5 pb-1 pt-1.5">{item.group}</div>}
         <button type="button" role="option" aria-selected={selected === i}
-          className="w-full rounded-lg px-2 py-2 text-left text-sm"
-          style={{ background: selected === i ? 'var(--surface-container-high)' : undefined }}
+          className="deft-menu-item w-full px-2.5 py-1.5 text-left !text-[var(--on-surface)]"
+          style={{ background: selected === i ? 'var(--bg-active)' : undefined }}
           onMouseDown={e => e.preventDefault()} onClick={() => command(item)}>
           <span className="block truncate">{item.label}</span>
-          {item.description && <span className="block truncate text-xs opacity-60">{item.description}</span>}
+          {item.description && <span className="block truncate text-[12px] leading-4 text-[var(--outline)]">{item.description}</span>}
         </button>
       </div>)}
     </div>;

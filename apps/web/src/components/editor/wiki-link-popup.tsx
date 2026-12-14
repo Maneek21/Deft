@@ -66,11 +66,8 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
       <div
         role="listbox"
         aria-label="Link a document or create a sub-page"
-        className="w-[320px] max-w-[calc(100vw-24px)] max-h-[340px] overflow-y-auto rounded-xl border p-1.5 shadow-xl"
-        style={{
-          background: 'var(--surface-container)',
-          borderColor: 'var(--outline-variant)',
-        }}
+        className="deft-menu-surface max-h-[340px] w-[320px] max-w-[calc(100vw-24px)] overflow-y-auto p-1 shadow-xl"
+        style={{ background: 'var(--surface-container)' }}
       >
         {creating && (
           <div className="px-2.5 py-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
@@ -83,7 +80,7 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
           </div>
         )}
         {!creating && error && (
-          <div role="alert" className="px-2.5 py-2 text-[12px]" style={{ color: 'var(--danger-text, var(--on-surface-variant))' }}>
+          <div role="alert" className="px-2.5 py-2 text-[12px]" style={{ color: 'var(--error)' }}>
             {error}
           </div>
         )}
@@ -95,8 +92,7 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
         {!creating && docItems.length > 0 && (
           <div>
             <div
-              className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider"
-              style={{ color: 'var(--outline)' }}
+              className="deft-label px-2.5 pb-1 pt-1.5"
             >
               {trimmedQuery ? 'Documents' : 'Recent documents'}
             </div>
@@ -112,7 +108,7 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => setIndex(i)}
                   onClick={() => command(item)}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
+                  className="deft-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[13px]"
                   style={{
                     background: isSelected ? 'var(--bg-active)' : 'transparent',
                     color: 'var(--on-surface)',
@@ -132,7 +128,7 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
         {!creating && createItem && (
           <div
             className={docItems.length > 0 || loading ? 'mt-1 border-t pt-1' : ''}
-            style={docItems.length > 0 || loading ? { borderColor: 'var(--outline-variant)' } : undefined}
+            style={docItems.length > 0 || loading ? { borderColor: 'var(--ghost-border)' } : undefined}
           >
             {(() => {
               const createIdx = docItems.length;
@@ -147,13 +143,13 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => setIndex(createIdx)}
                   onClick={() => command(createItem)}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors"
+                  className="deft-menu-item flex w-full items-center gap-2 px-2.5 py-2 text-left text-[13px] font-medium"
                   style={{
                     background: isSelected ? 'var(--bg-active)' : 'transparent',
                     color: 'var(--on-surface)',
                   }}
                 >
-                  <FilePlus2 size={14} strokeWidth={1.75} aria-hidden className="flex-shrink-0" style={{ color: 'var(--accent, var(--on-surface-variant))' }} />
+                  <FilePlus2 size={14} strokeWidth={1.75} aria-hidden className="flex-shrink-0" style={{ color: 'var(--primary)' }} />
                   <span className="min-w-0 flex-1 truncate">
                     {`Create sub-page “${createItem.title}”`}
                   </span>
