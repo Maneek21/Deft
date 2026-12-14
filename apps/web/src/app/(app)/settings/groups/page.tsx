@@ -56,7 +56,8 @@ export default function GroupsPage() {
   // Who can be added, and who is in an opened group: until they have come, neither is "no one".
   const [people, setPeople] = useState<'loading' | 'ok' | { refused: boolean }>('loading');
   const [membersFailed, setMembersFailed] = useState<Record<string, { refused: boolean } | undefined>>({});
-  // Only the latest read of a group's members writes.
+  // Only the latest read of the list, and of a group's members, writes.
+  const listRequest = useRef(0);
   const membersRequest = useRef<Record<string, number>>({});
   const [creating, setCreating] = useState(false);
   const [expandedGroupId, setExpandedGroupId] = useState<string | null>(null);
@@ -72,7 +73,9 @@ export default function GroupsPage() {
   const [groupToDelete, setGroupToDelete] = useState<Group | null>(null);
 
   async function loadGroups() {
+    const request = ++listRequest.current;
     const answer = await read<any>(api.get('/api/groups'));
+    if (request !== listRequest.current) return;
     setLoadFailed(answer.ok ? null : { refused: answer.refused });
     if (answer.ok) {
       const rows: Group[] = Array.isArray(answer.data) ? answer.data : answer.data.groups ?? answer.data.data ?? [];
@@ -180,8 +183,7 @@ export default function GroupsPage() {
     await loadGroups();
   };
 
-  const handleAddMember = async (groupId: string) => {
-    const userId = memberPicker[groupId];
+  const handleAddMember = async (groupId: string, userId: string) => {
     if (!userId) return;
     const added = await send(api.post(`/api/groups/${groupId}/members`, { user_ids: [userId] }));
     if (!added.ok) failed('Could not add the member.', added.reason);
@@ -268,6 +270,8 @@ export default function GroupsPage() {
         <div className="space-y-3">
           {groups.map((group) => {
             const expanded = expandedGroupId === group.id;
+            // Someone chosen from a list read before is offered, and sent, only while they can still be added.
+            const choice = expanded && addableMembers.some((member) => member.id === memberPicker[group.id]) ? memberPicker[group.id]! : '';
             return (
               <div key={group.id} className="deft-soft-card">
                 <div className="flex items-center gap-3 p-3">
@@ -300,7 +304,7 @@ export default function GroupsPage() {
                       <select
                         aria-label="Add a member"
                         disabled={!group.members || people !== 'ok'}
-                        value={memberPicker[group.id] ?? ''}
+                        value={choice}
                         onChange={(event) => setMemberPicker((prev) => ({ ...prev, [group.id]: event.target.value }))}
                         className="deft-input min-w-0 flex-1"
                       >
@@ -310,8 +314,8 @@ export default function GroupsPage() {
                         ))}
                       </select>
                       <button
-                        onClick={() => handleAddMember(group.id)}
-                        disabled={!memberPicker[group.id]}
+                        onClick={() => handleAddMember(group.id, choice)}
+                        disabled={!group.members || people !== 'ok' || !choice}
                         className="deft-btn deft-btn-secondary"
                       >
                         <Plus size={13} strokeWidth={2} /> Add

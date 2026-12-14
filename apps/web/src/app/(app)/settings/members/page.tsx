@@ -389,8 +389,17 @@ export default function MembersPage() {
   // Only the latest directory request writes, the bulk check's too: an older answer that lands late (the one
   // asked before the viewer was known) never moves the selection.
   const directoryRequest = useRef(0);
-  // Someone who may no longer see the directory keeps none of it on screen: people, or invitations and their addresses.
+  // Someone who may no longer see the directory keeps none of it on screen: people, or invitations, their addresses
+  // and a link just made. The refusals are counted, so a link asked for before one is not shown after it.
+  const refusals = useRef(0);
+  /** Call before sending: what it returns shows the link that comes back. */
+  const linkAsked = () => {
+    const sentAt = refusals.current;
+    return (link: ShareLink) => { if (sentAt === refusals.current) setShareLink(link); };
+  };
   const clearDirectory = () => {
+    refusals.current++;
+    setShareLink(null);
     setMembers([]);
     setInvites([]);
     setSummary({ active: 0, pending: 0, inactive: 0, agents: 0 });
@@ -404,7 +413,8 @@ export default function MembersPage() {
     try {
       const [dirRes, seatsRes] = await Promise.all([
         api.get('/api/members/directory'),
-        api.get('/api/members/seats'),
+        // A seat read that fails must not keep the directory's answer from being judged.
+        api.get('/api/members/seats').catch(() => null),
       ]);
       if (latest()) setDirectoryFailed(dirRes.ok ? null : { refused: dirRes.status === 403 });
       if (dirRes.status === 403 && latest()) clearDirectory();
@@ -414,9 +424,10 @@ export default function MembersPage() {
         setInvites(dirData.invites);
         setSummary(dirData.summary);
       }
-      const nextSeats = seatsRes.ok ? await seatsRes.json() as SeatStatus : null;
+      const nextSeats = seatsRes?.ok ? await seatsRes.json() as SeatStatus : null;
       if (latest()) setSeatStatus(nextSeats);
-      if (!dirData || !nextSeats) return null;
+      // A check that was overtaken gives no plan to send.
+      if (!latest() || !dirData || !nextSeats) return null;
       return {
         seatStatus: nextSeats,
         existingActiveEmails: dirData.members
@@ -575,6 +586,7 @@ export default function MembersPage() {
     setShareLink(null);
     setInviteLoading(true);
     try {
+      const showLink = linkAsked();
       const res = await api.post('/api/members/invite', { email: inviteEmail, role: inviteRole });
       const data = await res.json();
       if (!res.ok) {
@@ -584,7 +596,7 @@ export default function MembersPage() {
         showInviteError(message, buySeatsHrefForRefusal(data));
         return;
       }
-      setShareLink({
+      showLink({
         url: data.invite_url,
         expiresAt: data.expires_at,
         context: `Invite link for ${inviteEmail}`,
@@ -682,10 +694,11 @@ export default function MembersPage() {
     setShareLink(null);
     showInviteError('');
     try {
+      const showLink = linkAsked();
       const res = await api.post(`/api/members/${m.id}/recovery-url`, {});
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to generate recovery link');
-      setShareLink({
+      showLink({
         url: data.recovery_url,
         expiresAt: data.expires_at,
         context: `Password recovery link for ${m.name}`,
@@ -702,10 +715,11 @@ export default function MembersPage() {
     setShareLink(null);
     showInviteError('');
     try {
+      const showLink = linkAsked();
       const res = await api.post(`/api/members/invites/${invite.id}/reissue`, {});
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to reissue invite');
-      setShareLink({
+      showLink({
         url: data.invite_url,
         expiresAt: data.expires_at,
         context: `Fresh invite link for ${invite.email}`,

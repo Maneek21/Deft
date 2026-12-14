@@ -99,6 +99,8 @@ export default function IntegrationsPage() {
   // Only the latest answer writes: one asked for before a later write, or a newer read, is dropped.
   const listRequest = useRef(0);
   const detailRequest = useRef<Record<string, number>>({});
+  // A change on its way: the switches wait for it, whatever is read in the meantime.
+  const [writing, setWriting] = useState<Record<string, boolean>>({});
   const expandedNow = useRef<string | null>(null);
   expandedNow.current = expandedMcp;
   const [mcpPrefill, setMcpPrefill] = useState<{
@@ -198,13 +200,17 @@ export default function IntegrationsPage() {
   };
 
   const handleToolOverride = async (connectionId: string, toolName: string, update: { trust_tier_override?: string | null; is_disabled?: boolean }) => {
-    if (details[connectionId]?.stale) return;
+    if (writing[connectionId] || details[connectionId]?.stale) return;
+    setWriting(prev => ({ ...prev, [connectionId]: true }));
     changing(connectionId);
     const saved = await send(api.fetch(`/api/mcp-connections/${connectionId}/tools/${encodeURIComponent(toolName)}`, {
       method: 'PUT',
       body: JSON.stringify(update),
     }));
     if (!saved.ok) failed('Could not change the tool.', saved.reason);
+    // What was read while it was being saved is the old state.
+    changing(connectionId);
+    setWriting(prev => ({ ...prev, [connectionId]: false }));
     await loadMcpDetail(connectionId);
   };
 
@@ -484,7 +490,7 @@ export default function IntegrationsPage() {
                                   role="switch"
                                   aria-checked={!isDisabled}
                                   disabled={!!detail.failed}
-                                  aria-disabled={!!(detail.failed || detail.stale)}
+                                  aria-disabled={!!(detail.failed || detail.stale || writing[conn.id])}
                                   aria-label={tool.name}
                                   onClick={() => handleToolOverride(conn.id, tool.originalName ?? tool.name, { is_disabled: !isDisabled })}
                                   className="deft-control deft-control-sm flex flex-shrink-0 items-center justify-center"
@@ -528,7 +534,7 @@ export default function IntegrationsPage() {
                                   }}
                                   aria-label={`Approval for ${tool.name}`}
                                   disabled={!!detail.failed}
-                                  aria-disabled={!!(detail.failed || detail.stale)}
+                                  aria-disabled={!!(detail.failed || detail.stale || writing[conn.id])}
                                   className="deft-input w-full sm:w-auto"
                                 >
                                   {TRUST_TIER_OPTIONS.map(t => (

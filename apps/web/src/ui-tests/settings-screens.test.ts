@@ -833,3 +833,175 @@ test('teams: read once at the start, and a late answer without archived teams do
   await settle();
   assert.match(page.text(), /Gamma/);
 });
+
+// ── Final fixes: what a refusal, a slow write or an old list must not do ─────
+
+const SEATS = { hosted: false, growth_frozen: false, invites_allowed: true, active_members: 1, pending_invites: 2, seat_limit: null, guests: 0, guest_limit: null };
+const SECOND = { ...INVITE, id: 'i2', email: 'second.hire@example.test' };
+const FRESH = { invite_url: 'https://deft.example.test/invite/fresh', expires_at: null };
+const linkShown = (page: any) => !!page.document.querySelector('input[readonly]') || page.text().includes('Fresh invite link');
+const buttons = (page: any, name: string) => page.all('button').filter((element: any) => element.textContent.trim() === name);
+
+test('People: a refusal after “Reissue” closes the link panel with the rest', async () => {
+  let sent = false;
+  const page = await show(PEOPLE_PAGE, {
+    api: (method, at) => {
+      if (method === 'POST') { sent = true; return { body: FRESH }; }
+      if (at === '/api/members/directory') return sent ? { status: 403, body: {} } : { body: DIRECTORY };
+      return at.startsWith('/api/members/') ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.click('Reissue');
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  assert.ok(!linkShown(page) && !page.text().includes(INVITE.email));
+});
+
+test('People: a reissue that answers after a refused “Revoke” brings no link back', async () => {
+  const gate = held();
+  let revoked = false;
+  const page = await show(PEOPLE_PAGE, {
+    api: (method, at) => {
+      if (method === 'POST') return { wait: gate.wait, body: FRESH };
+      if (method === 'DELETE') { revoked = true; return { body: {} }; }
+      // The read after the late reissue fails for another reason, so nothing else would close the panel.
+      if (at === '/api/members/directory') return revoked ? (revoked = false, { status: 403, body: {} }) : page_answer();
+      return at.startsWith('/api/members/') ? { status: 500, body: {} } : undefined;
+    },
+  });
+  let reads = 0;
+  function page_answer() { return reads++ === 0 ? { body: { ...DIRECTORY, invites: [INVITE, SECOND] } } : { status: 500, body: {} }; }
+  await page.until('both invitations', () => page.text().includes(SECOND.email));
+  buttons(page, 'Reissue')[0].click();
+  await settle();
+  buttons(page, 'Revoke')[1].click();
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  gate.release();
+  await settle();
+  assert.ok(!linkShown(page));
+});
+
+/** Opens the bulk invite box, writes one address and presses “review”. */
+async function reviewOneAddress(page: any) {
+  (page.document.querySelector('[data-testid="open-bulk-invite-btn"]') as any).click();
+  const area: any = await page.until('the box', () => page.document.querySelector('[data-testid="bulk-invite-textarea"]'));
+  Object.getOwnPropertyDescriptor(page.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(area, 'someone@example.test');
+  area.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+  const review: any = await page.until('the review button', () => page.document.querySelector('[data-testid="bulk-invite-review-btn"]:not([disabled])'));
+  review.click();
+}
+
+test('People: the bulk check takes a refusal in even when the seat read fails', async () => {
+  let refused = false;
+  const page = await show(PEOPLE_PAGE, {
+    api: (_method, at) => {
+      if (at === '/api/members/directory') return refused ? { status: 403, body: {} } : { body: DIRECTORY };
+      if (at === '/api/members/seats') return refused ? { status: 0, body: {} } : { body: SEATS };
+      return at === '/api/members/u1/detail' ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.until('the invitation', () => page.text().includes(INVITE.email));
+  refused = true;
+  await reviewOneAddress(page);
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  assert.ok(!page.text().includes(INVITE.email));
+});
+
+test('People: a bulk check that was overtaken gives no plan to send', async () => {
+  const gate = held();
+  let next: 'ok' | 'slow' | 'refused' = 'ok';
+  const page = await show(PEOPLE_PAGE, {
+    api: (method, at) => {
+      if (method === 'DELETE') { next = 'refused'; return { body: {} }; }
+      if (at === '/api/members/directory') return next === 'refused' ? { status: 403, body: {} } : next === 'slow' ? { wait: gate.wait, body: DIRECTORY } : { body: DIRECTORY };
+      if (at === '/api/members/seats') return { body: SEATS };
+      return at === '/api/members/u1/detail' ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.until('the invitation', () => page.text().includes(INVITE.email));
+  next = 'slow';
+  await reviewOneAddress(page);
+  await settle();
+  await page.click('Revoke');
+  await page.until('the refusal', () => page.text().includes('You don’t have access to people.'));
+  gate.release();
+  const send: any = await page.until('the review', () => page.document.querySelector('[data-testid="bulk-invite-send-btn"]'));
+  assert.ok(send.disabled);
+});
+
+test('a server’s switches wait for a write, also after closing and opening it again', async () => {
+  const gate = held();
+  let puts = 0;
+  const page = await show(INTEGRATIONS, {
+    api: (method, at) => {
+      if (method === 'PUT') { puts++; return { wait: gate.wait, body: {} }; }
+      if (at === '/api/mcp-connections') return { body: [server()] };
+      return at === '/api/mcp-connections/c1' ? { body: server({ tool_overrides: [] }) } : undefined;
+    },
+  });
+  await page.click(/^Zapier MCP/);
+  const toggle = () => page.document.querySelector('[role="switch"]') as any;
+  (await page.until('the switch', toggle)).click();
+  await settle();
+  await page.click(/^Zapier MCP/);
+  await page.click(/^Zapier MCP/);
+  await settle();
+  assert.equal(toggle().getAttribute('aria-disabled'), 'true', 'the switch still waits');
+  assert.equal(page.document.querySelector('select')!.getAttribute('aria-disabled'), 'true', 'and its level');
+  toggle().click();
+  await settle();
+  assert.equal(puts, 1);
+  gate.release();
+  await page.until('the switch is back', () => toggle().getAttribute('aria-disabled') === 'false');
+});
+
+test('mention groups: an older list does not overwrite a newer one', async () => {
+  const gate = held();
+  let count = 0;
+  let listReads = 0;
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'POST') { count = 1; return { body: {} }; }
+      if (method === 'DELETE') { count = 0; return { body: {} }; }
+      if (at === '/api/members') return { body: [{ id: 'u1', name: 'Ada', email: 'ada@example.test' }] };
+      // The second list, the one after the add, is slow and says one member.
+      if (at === '/api/groups') return ++listReads === 2 ? { wait: gate.wait, body: [{ ...GROUP, member_count: 1 }] } : { body: [{ ...GROUP, member_count: count }] };
+      return at === '/api/groups/g1' ? { body: { ...GROUP, member_count: count, members: count ? [person('u1', 'Ada')] : [] } } : undefined;
+    },
+  });
+  await page.click(/Press crew@press/);
+  choose(page, await page.until('the picker', () => page.document.querySelector('[aria-label="Add a member"]:not([disabled])')), 'u1');
+  await page.click('Add');
+  await page.click('Remove Ada');
+  await page.until('the empty group', () => page.text().includes('No members yet.'));
+  gate.release();
+  await settle();
+  assert.match(page.text(), /0 members/);
+});
+
+test('mention groups: “Add” waits with its picker, and a choice from an old list is not sent', async () => {
+  const gate = held();
+  let removed = false;
+  let posts = 0;
+  const page = await show(GROUPS, {
+    api: (method, at) => {
+      if (method === 'POST') { posts++; return { body: {} }; }
+      if (method === 'DELETE') { removed = true; return { body: {} }; }
+      if (at === '/api/members') return { body: [{ id: 'u3', name: 'Cy', email: 'cy@example.test' }] };
+      if (at === '/api/groups') return { body: [GROUP] };
+      // After the removal someone else has added Cy in the meantime.
+      if (at !== '/api/groups/g1') return undefined;
+      return removed ? { wait: gate.wait, body: { ...GROUP, members: [person('u2', 'Bo'), person('u3', 'Cy')] } } : { body: { ...GROUP, members: [person('u1', 'Ada'), person('u2', 'Bo')] } };
+    },
+  });
+  await page.click(/Press crew@press/);
+  choose(page, await page.until('the picker', () => page.document.querySelector('[aria-label="Add a member"]:not([disabled])')), 'u3');
+  await page.click('Remove Ada');
+  await settle();
+  assert.ok(page.button('Add')!.disabled, 'Add waits with the picker');
+  gate.release();
+  await page.until('the new list', () => page.button('Remove Cy'));
+  assert.ok(page.button('Add')!.disabled, 'and the old choice is not offered again');
+  page.button('Add')!.click();
+  await settle();
+  assert.equal(posts, 0);
+});
