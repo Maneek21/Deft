@@ -59,45 +59,19 @@ export function AddWidgetDrawer({
 
   return (
     <>
-      <div
-        aria-hidden="true"
-        onClick={onClose}
-        style={{
-          position: 'fixed', inset: 0, zIndex: 90,
-          background: 'rgba(0,0,0,0.35)', backdropFilter: 'blur(2px)',
-        }}
-      />
+      <div aria-hidden="true" onClick={onClose} className="deft-scrim fixed inset-0 z-[90]" />
       <div
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        style={{
-          position: 'fixed', top: 0, right: 0, bottom: 0,
-          width: 'min(360px, 100vw)',
-          zIndex: 91,
-          background: 'var(--bg-surface)',
-          borderLeft: '1px solid var(--border-default)',
-          boxShadow: '-8px 0 30px rgba(0,0,0,0.35)',
-          display: 'flex', flexDirection: 'column',
-          outline: 'none',
-        }}
+        className="fixed bottom-0 right-0 top-0 z-[91] flex w-[min(360px,100vw)] flex-col border-l border-[var(--ghost-border)] bg-[var(--surface-container)] shadow-[var(--shadow-dialog)] outline-none"
       >
-        <header style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          padding: '16px 18px', borderBottom: '1px solid var(--border-default)',
-        }}>
+        <header className="flex items-center justify-between border-b border-[var(--ghost-border)] px-[18px] py-4">
           <div>
-            <h2
-              id={titleId}
-              style={{
-                fontSize: 14, fontWeight: 600, color: 'var(--text-primary)', margin: 0,
-              }}
-            >Add a widget</h2>
-            <p style={{
-              fontSize: 12, color: 'var(--text-tertiary)', margin: '2px 0 0',
-            }}>
+            <h2 id={titleId} className="deft-section-title m-0 text-[var(--on-surface)]">Add a widget</h2>
+            <p className="mb-0 mt-0.5 text-[12px] text-[var(--on-surface-variant)]">
               {available.length === 0 ? 'Every widget is already on your dashboard.' : `${available.length} available`}
             </p>
           </div>
@@ -105,25 +79,17 @@ export function AddWidgetDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close add widget drawer"
-            className="dash-touch-target"
-            style={{
-              padding: 4, color: 'var(--text-tertiary)', background: 'transparent',
-              border: 'none', cursor: 'pointer', borderRadius: 6,
-            }}
+            className="deft-icon-button dash-touch-target"
           >
             <X size={16} />
           </button>
         </header>
 
-        <div style={{ flex: 1, overflowY: 'auto', padding: '12px 16px 24px' }}>
+        <div className="flex-1 overflow-y-auto px-4 pb-6 pt-3">
           {Object.entries(byCategory).map(([cat, widgets]) => (
-            <section key={cat} style={{ marginBottom: 20 }}>
-              <h3 style={{
-                fontSize: 10, fontWeight: 700, letterSpacing: '0.12em',
-                textTransform: 'uppercase', color: 'var(--text-tertiary)',
-                margin: '0 0 8px',
-              }}>{CATEGORY_LABEL[cat] ?? cat}</h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <section key={cat} className="mb-5">
+              <h3 className="deft-label mb-2 mt-0">{CATEGORY_LABEL[cat] ?? cat}</h3>
+              <div className="flex flex-col gap-1.5">
                 {widgets.map(w => {
                   const Icon = w.icon;
                   return (
@@ -131,45 +97,18 @@ export function AddWidgetDrawer({
                       key={w.id}
                       type="button"
                       onClick={() => onAdd(w.id)}
-                      style={{
-                        display: 'flex', alignItems: 'center', gap: 10,
-                        padding: '10px 12px', borderRadius: 8,
-                        background: 'var(--bg-primary)',
-                        border: '1px solid var(--border-default)',
-                        textAlign: 'left', cursor: 'pointer',
-                        transition: 'background 140ms, border-color 140ms',
-                      }}
-                      onMouseEnter={e => {
-                        e.currentTarget.style.background = 'var(--bg-hover)';
-                        e.currentTarget.style.borderColor = 'var(--border-strong)';
-                      }}
-                      onMouseLeave={e => {
-                        e.currentTarget.style.background = 'var(--bg-primary)';
-                        e.currentTarget.style.borderColor = 'var(--border-default)';
-                      }}
+                      className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-2.5 text-left hover:border-[var(--outline-variant)] hover:bg-[var(--surface-container-low)]"
                     >
-                      <div style={{
-                        display: 'grid', placeItems: 'center',
-                        width: 28, height: 28, borderRadius: 6,
-                        background: 'var(--bg-surface)',
-                        border: '1px solid var(--border-default)',
-                        color: 'var(--text-secondary)', flexShrink: 0,
-                      }}>
+                      <div className="grid h-7 w-7 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-[var(--surface-container-high)] text-[var(--on-surface-variant)]">
                         {Icon ? <Icon size={14} strokeWidth={1.8} /> : <Plus size={14} strokeWidth={1.8} />}
                       </div>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{
-                          fontSize: 13, fontWeight: 500, color: 'var(--text-primary)',
-                        }}>{w.title}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-[var(--on-surface)]">{w.title}</div>
                         {w.description && (
-                          <div style={{
-                            fontSize: 11, color: 'var(--text-tertiary)',
-                            marginTop: 2, lineHeight: 1.35,
-                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                          }}>{w.description}</div>
+                          <div className="mt-0.5 truncate text-[12px] text-[var(--on-surface-variant)]">{w.description}</div>
                         )}
                       </div>
-                      <Plus size={14} strokeWidth={1.8} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
+                      <Plus size={14} strokeWidth={1.8} className="shrink-0 text-[var(--outline)]" />
                     </button>
                   );
                 })}
@@ -178,10 +117,7 @@ export function AddWidgetDrawer({
           ))}
 
           {available.length === 0 && (
-            <div style={{
-              textAlign: 'center', padding: '40px 20px',
-              color: 'var(--text-tertiary)', fontSize: 13,
-            }}>
+            <div className="px-5 py-10 text-center text-[13px] text-[var(--on-surface-variant)]">
               You've added every widget. Remove one from the dashboard to add it again.
             </div>
           )}

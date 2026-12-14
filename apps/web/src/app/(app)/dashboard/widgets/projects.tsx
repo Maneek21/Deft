@@ -2,12 +2,13 @@
 import Link from 'next/link';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
+import { HOME_NOTE } from '../lib/shared';
 
 function LinearProgress({ pct, color }: { pct: number; color: string }) {
   return (
     <div style={{
       position: 'relative', height: 4, width: '100%',
-      background: 'var(--border-default)',
+      background: 'var(--surface-container-high)',
       borderRadius: 2, overflow: 'hidden',
     }}>
       <div style={{
@@ -23,35 +24,26 @@ function ProjectsWidget(_props: WidgetProps) {
   const { core, coreError } = useDashboardData();
   if (coreError || !core) {
     return (
-      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+      <p role="alert" className={HOME_NOTE}>
         Couldn’t load projects.
       </p>
     );
   }
   if (core.projects.length === 0) {
-    return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>No projects yet.</p>;
+    return <p className={HOME_NOTE}>No projects yet.</p>;
   }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div className="flex flex-col gap-2.5">
       {core.projects.slice(0, 6).map(p => {
         const pct = p.total_tasks > 0 ? Math.round((p.done_tasks / p.total_tasks) * 100) : 0;
+        // The colour a person picked paints the bar; the figures are text, and stay readable.
         const color = p.color || 'var(--accent)';
         return (
-          <Link key={p.id} href={`/tasks?project=${p.id}`} style={{
-            textDecoration: 'none', color: 'inherit', display: 'block',
-          }}>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 4 }}>
-              <span style={{
-                fontSize: 12.5, fontWeight: 500, color: 'var(--text-primary)',
-                flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-              }}>{p.name}</span>
-              <span style={{
-                fontSize: 10, fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)',
-              }}>{p.done_tasks}/{p.total_tasks}</span>
-              <span style={{
-                fontSize: 11, fontWeight: 700, color, fontVariantNumeric: 'tabular-nums',
-                minWidth: 32, textAlign: 'right',
-              }}>{pct}%</span>
+          <Link key={p.id} href={`/tasks?project=${p.id}`} className="block text-[var(--on-surface)] no-underline hover:bg-[var(--bg-hover)]">
+            <div className="mb-1 flex items-baseline gap-2.5">
+              <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{p.name}</span>
+              <span className="deft-label deft-num">{p.done_tasks}/{p.total_tasks}</span>
+              <span className="deft-num min-w-[32px] text-right text-[12px] font-semibold">{pct}%</span>
             </div>
             <LinearProgress pct={pct} color={color} />
           </Link>

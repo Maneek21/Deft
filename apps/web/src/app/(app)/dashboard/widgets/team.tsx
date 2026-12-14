@@ -6,7 +6,8 @@ import { useDashboardData } from '../lib/data-provider';
 import type { OneOnePrep } from '../lib/facade';
 import { normalizePrepList, resolvePrepReportName } from '../lib/dashboard-helpers';
 import { useDialogA11y } from '../lib/use-dialog-a11y';
-import { initials } from '../lib/shared';
+import { HOME_NOTE, HOME_ROW } from '../lib/shared';
+import { PersonAvatar } from '@/components/person-avatar';
 import { formatDateTime } from '@/lib/time';
 
 const TEAM_LEGEND = [
@@ -31,17 +32,17 @@ function TeamWidget(_props: WidgetProps) {
   });
 
   if (teamLoading) {
-    return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>Loading team health…</p>;
+    return <p className={HOME_NOTE}>Loading team health…</p>;
   }
   if (teamError) {
     return (
-      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+      <p role="alert" className={HOME_NOTE}>
         Couldn’t load team health.
       </p>
     );
   }
   if (!teamHealth || teamHealth.healthCards.length === 0) {
-    return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>No team data yet.</p>;
+    return <p className={HOME_NOTE}>No team data yet.</p>;
   }
 
   const wins = normalizePrepList(prepModal?.prep_content?.wins);
@@ -57,21 +58,18 @@ function TeamWidget(_props: WidgetProps) {
 
   return (
     <>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <div style={{
-          display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
-          gap: 8, fontSize: 10, color: 'var(--text-tertiary)',
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div className="flex flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1 text-[12px] text-[var(--on-surface-variant)]">
+          <div className="flex items-center gap-2.5">
             {TEAM_LEGEND.map((item) => (
-              <span key={item.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ width: 6, height: 6, borderRadius: 99, background: item.color }} />
+              <span key={item.label} className="inline-flex items-center gap-1">
+                <span className="h-1.5 w-1.5 rounded-full" style={{ background: item.color }} />
                 {item.label}
               </span>
             ))}
           </div>
           {teamHealth.created_at && (
-            <span style={{ fontFamily: 'var(--font-mono)' }}>
+            <span className="deft-num">
               As of {formatDateTime(teamHealth.created_at)}
             </span>
           )}
@@ -81,26 +79,18 @@ function TeamWidget(_props: WidgetProps) {
           const dot = c.status === 'green' ? 'var(--status-green)' :
             c.status === 'yellow' ? 'var(--status-amber)' : 'var(--status-red)';
           return (
-            <div key={c.userId} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{
-                display: 'grid', placeItems: 'center', width: 22, height: 22,
-                borderRadius: 5, flexShrink: 0,
-                background: 'var(--bg-hover)',
-                color: 'var(--text-secondary)', fontSize: 9, fontWeight: 700,
-              }}>{initials(c.name)}</span>
-              <span style={{
-                fontSize: 12.5, color: 'var(--text-primary)', flex: 1,
-                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-              }}>{c.name}</span>
-              <span style={{ width: 6, height: 6, borderRadius: 99, background: dot }} />
-              <span style={{ fontSize: 10, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}>
+            <div key={c.userId} className={HOME_ROW}>
+              <PersonAvatar name={c.name} size={22} />
+              <span className="min-w-0 flex-1 truncate">{c.name}</span>
+              <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} />
+              <span className="deft-label deft-num">
                 {c.activeTasks}t
               </span>
             </div>
           );
         })}
         {oneonePreps.length > 0 && (
-          <div style={{ marginTop: 4, paddingTop: 8, borderTop: '1px solid var(--border-default)', display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <div className="mt-1 flex flex-col items-start gap-1 border-t border-[var(--ghost-border)] pt-2">
             {oneonePreps.map(prep => (
               <button
                 key={prep.id}
@@ -109,12 +99,8 @@ function TeamWidget(_props: WidgetProps) {
                   prepOpenerRef.current = e.currentTarget;
                   setPrepModal(prep);
                 }}
-                style={{
-                  fontSize: 11, display: 'flex', alignItems: 'center', gap: 6,
-                  width: '100%', textAlign: 'left',
-                  color: 'var(--accent)', background: 'none', border: 'none', padding: 0, cursor: 'pointer',
-                }}>
-                <Users size={11} /> 1:1 prep · {resolvePrepReportName(prep, teamHealth.healthCards)}
+                className="deft-btn deft-btn-ghost deft-btn-sm">
+                <Users size={13} /> 1:1 prep · {resolvePrepReportName(prep, teamHealth.healthCards)}
               </button>
             ))}
           </div>
@@ -122,7 +108,7 @@ function TeamWidget(_props: WidgetProps) {
       </div>
 
       {prepModal && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 50, display: 'grid', placeItems: 'center', background: 'rgba(0,0,0,0.5)' }}
+        <div className="deft-scrim fixed inset-0 z-50 grid place-items-center"
           onClick={e => { if (e.target === e.currentTarget) closePrep(); }}>
           <div
             ref={prepPanelRef}
@@ -130,52 +116,45 @@ function TeamWidget(_props: WidgetProps) {
             aria-modal="true"
             aria-labelledby={prepTitleId}
             tabIndex={-1}
-            style={{
-              width: 'calc(100vw - 2rem)', maxWidth: 520, maxHeight: '90vh',
-              padding: 20, borderRadius: 14, overflowY: 'auto',
-              background: 'var(--bg-surface)', border: '1px solid var(--border-default)',
-              boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
-              outline: 'none',
-            }}
+            className="max-h-[90vh] w-[calc(100vw-2rem)] max-w-[520px] overflow-y-auto rounded-[var(--radius-2xl)] border border-[var(--ghost-border)] bg-[var(--surface-container)] p-5 shadow-[var(--shadow-dialog)] outline-none"
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-              <h3 id={prepTitleId} style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
+            <div className="mb-3.5 flex items-center justify-between">
+              <h3 id={prepTitleId} className="deft-section-title m-0 text-[var(--on-surface)]">
                 1:1 Prep — {modalReportName}
               </h3>
               <button
                 type="button"
                 onClick={closePrep}
                 aria-label="Close 1:1 prep"
-                className="dash-touch-target"
-                style={{ padding: 4, color: 'var(--text-tertiary)', background: 'transparent', border: 'none', cursor: 'pointer', borderRadius: 6 }}
+                className="deft-icon-button dash-touch-target"
               >
                 <X size={16} />
               </button>
             </div>
             {prepModal.prep_content && (
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="flex flex-col gap-2.5 text-[13px] text-[var(--on-surface-variant)]">
                 {summaryText && (
-                  <div><span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Summary</span>
-                    <p style={{ marginTop: 4 }}>{summaryText}</p></div>
+                  <div><span className="font-semibold text-[var(--on-surface)]">Summary</span>
+                    <p className="mt-1">{summaryText}</p></div>
                 )}
                 {wins.length > 0 && (
-                  <div><span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Wins</span>
-                    <ul style={{ marginTop: 4, paddingLeft: 16, listStyle: 'disc' }}>{wins.map((w, i) => <li key={i}>{w}</li>)}</ul>
+                  <div><span className="font-semibold text-[var(--on-surface)]">Wins</span>
+                    <ul className="mt-1 list-disc pl-4">{wins.map((w, i) => <li key={i}>{w}</li>)}</ul>
                   </div>
                 )}
                 {currentFocus.length > 0 && (
-                  <div><span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Current focus</span>
-                    <ul style={{ marginTop: 4, paddingLeft: 16, listStyle: 'disc' }}>{currentFocus.map((f, i) => <li key={i}>{f}</li>)}</ul>
+                  <div><span className="font-semibold text-[var(--on-surface)]">Current focus</span>
+                    <ul className="mt-1 list-disc pl-4">{currentFocus.map((f, i) => <li key={i}>{f}</li>)}</ul>
                   </div>
                 )}
                 {concerns.length > 0 && (
-                  <div><span style={{ fontWeight: 600, color: 'var(--status-amber)' }}>Concerns</span>
-                    <ul style={{ marginTop: 4, paddingLeft: 16, listStyle: 'disc' }}>{concerns.map((c, i) => <li key={i}>{c}</li>)}</ul>
+                  <div><span className="font-semibold text-[var(--status-amber)]">Concerns</span>
+                    <ul className="mt-1 list-disc pl-4">{concerns.map((c, i) => <li key={i}>{c}</li>)}</ul>
                   </div>
                 )}
                 {talkingPoints.length > 0 && (
-                  <div><span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Talking points</span>
-                    <ul style={{ marginTop: 4, paddingLeft: 16, listStyle: 'disc' }}>{talkingPoints.map((t, i) => <li key={i}>{t}</li>)}</ul>
+                  <div><span className="font-semibold text-[var(--on-surface)]">Talking points</span>
+                    <ul className="mt-1 list-disc pl-4">{talkingPoints.map((t, i) => <li key={i}>{t}</li>)}</ul>
                   </div>
                 )}
               </div>
