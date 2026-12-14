@@ -25,8 +25,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-type Options = { at?: string; width?: number; height?: number; folded?: boolean; dnd?: boolean; context?: string; theme?: 'light' | 'dark'; touch?: boolean; scale?: number; from?: any; data?: Record<string, unknown> };
-async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, folded = false, dnd = false, context = '', theme = 'light', touch = false, scale = 1, from = browser, data = {} }: Options = {}) {
+type Options = { at?: string; width?: number; height?: number; folded?: boolean; dnd?: boolean; context?: string; theme?: 'light' | 'dark'; touch?: boolean; scale?: number; from?: any; notch?: number; data?: Record<string, unknown> };
+async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, folded = false, dnd = false, context = '', theme = 'light', touch = false, scale = 1, from = browser, notch = 0, data = {} }: Options = {}) {
   const session = await from.newContext({ viewport: { width, height }, hasTouch: touch, deviceScaleFactor: scale });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -36,10 +36,11 @@ async function open(t: any, { at = '/chat?space=space-a', width = 1280, height =
   await page.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
     ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) }) : route.abort());
   await page.goto(`${ORIGIN}${at}`);
-  await start(page, { spaces: SPACES, people: PEOPLE, context, dnd, folded, ...data });
+  await start(page, { spaces: SPACES, people: PEOPLE, context, dnd, folded, ...data }, notch);
   return { page, errors };
 }
-async function start(page: any, data: Record<string, unknown>) {
+/** `notch` is a made-up inset at the left, as of a phone held sideways. */
+async function start(page: any, data: Record<string, unknown>, notch = 0) {
   await page.evaluate((data: any) => {
     const w = window as any;
     w.__deftTestData = data;
@@ -48,7 +49,7 @@ async function start(page: any, data: Record<string, unknown>) {
     localStorage.setItem('deft-sidebar-collapsed', String(data.folded));
   }, data);
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
-  await page.addScriptTag({ content: js });
+  await page.addScriptTag({ content: notch ? js.replaceAll('env(safe-area-inset-left, 0px)', `${notch}px`) : js });
   await page.locator('#page').waitFor();
 }
 const box = async (locator: any) => { const b = await locator.boundingBox(); assert.ok(b, 'it is on screen'); return b as { x: number; y: number; width: number; height: number }; };
@@ -240,6 +241,21 @@ for (const [width, height] of [[844, 390], [800, 320]] as const) test(`${width} 
   }
 });
 
+for (const folded of [false, true]) test(`a phone with a notch held sideways, menu ${folded ? 'folded' : 'open'}: the notch takes nothing from the menu`, async (t) => {
+  const { page } = await open(t, { width: 844, height: 390, folded, touch: true, notch: 59, data: { unseen: 27 } });
+  await bellOf(page).locator('.deft-count').waitFor();
+  const menu = await box(page.locator('aside'));
+  near(menu.width, (folded ? 56 : 240) + 59, 'the width');
+  const clear = { x: 59, y: 0, width: menu.width - 59, height: 390 };
+  for (const part of [bellOf(page), searchOf(page), page.getByRole('button', { name: folded ? 'Expand sidebar' : 'Collapse sidebar' })]) {
+    const at = await box(part);
+    assert.ok(inside(at, clear), `whole beside the notch: ${JSON.stringify(at)}`);
+  }
+  near((await box(page.locator('main'))).x, menu.width, 'the page starts where the menu ends');
+  await page.getByRole('button', { name: folded ? 'Expand sidebar' : 'Collapse sidebar' }).click();
+  await page.waitForFunction((width: number) => Math.abs(document.querySelector('aside')!.getBoundingClientRect().width - width) < 1, (folded ? 240 : 56) + 59);
+});
+
 for (const width of [390, 360]) test(`${width} px: in search nothing is smaller than 11 px, and everything to press is 44 px`, async (t) => {
   const search = {
     people: [{ id: 'u-1', name: 'Person 01' }],
@@ -265,6 +281,42 @@ for (const width of [390, 360]) test(`${width} px: in search nothing is smaller 
     assert.ok(look.buttons.length > rows, `${typed}: ${look.buttons.length} buttons`);
     assert.deepEqual(look.buttons.filter((button) => button.width < 44 || button.height < 44), [], typed);
   }
+});
+
+for (const [width, height] of [[800, 320], [844, 390], [390, 600]] as const) test(`${width} × ${height}, touch: search fits under its top, and its last command can be reached and tapped`, async (t) => {
+  const { page } = await open(t, { width, height, touch: true });
+  await searchOf(page).click();
+  const field = page.getByPlaceholder('Search anything...');
+  const last = field.locator('xpath=ancestor::*[contains(@class, "fixed")][1]').locator('button').last();
+  const screen = { x: 0, y: 0, width, height };
+  for (const [typed, name] of [['/', 'Print / Save as PDF'], ['/o', 'Go to Calendar']] as const) {
+    await field.fill(typed);
+    await page.waitForFunction((wanted: string) => [...document.querySelectorAll('.fixed button')].at(-1)?.textContent === wanted, name);
+    await last.evaluate((el: Element) => el.scrollIntoView({ block: 'nearest' }));
+    assert.ok(inside(await box(last), screen), `${typed}: ${JSON.stringify(await box(last))}`);
+    assert.ok(await last.evaluate((el: Element) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); }), `${typed}: nothing cuts it off`);
+    assert.ok(inside(await box(field), screen), 'the field stays in sight');
+  }
+  await last.tap();
+  await page.waitForFunction(() => location.pathname === '/calendar');
+});
+
+test('a phone turned sideways with the menu open: the menu beside the page takes over, and the bell answers to Tab, Escape and a press outside', async (t) => {
+  const { page } = await open(t, { width: 390, height: 844, touch: true, data: { items: bellItems(3) } });
+  await page.getByRole('button', { name: 'Open navigation' }).tap();
+  await page.getByRole('dialog', { name: 'Navigation' }).waitFor();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.getByRole('dialog', { name: 'Navigation' }).waitFor({ state: 'detached' });
+  const list = listOf(page);
+  await bellOf(page).click();
+  await list.locator('a[href^="/tasks"]').first().waitFor();
+  for (let i = 0; i < 4; i += 1) { await page.keyboard.press('Tab'); assert.ok(await list.evaluate((el: Element) => el.contains(document.activeElement)), 'Tab stays in it'); }
+  await page.keyboard.press('Escape');
+  await list.waitFor({ state: 'detached' });
+  await bellOf(page).click();
+  await list.waitFor();
+  await page.mouse.click(820, 370);
+  await list.waitFor({ state: 'detached' });
 });
 
 test('by mouse: Mark seen keeps the keyboard in the list, and a window opened from a card lies over it and can be used', async (t) => {
