@@ -352,7 +352,7 @@ export default function DriveDetailPage() {
         </header>
         {adminPath && <NoAccess admin />}
         <SegmentedTabs
-          label="Drive sections" showZero panelId={`drive-panel-${tab}`} value={tab} onChange={selectTab}
+          label="Drive sections" showZero activation="manual" panelId={`drive-panel-${tab}`} value={tab} onChange={selectTab}
           items={tabs.map(({ id, count }) => ({ id, count, label: TAB_LABEL[id] }))}
         />
         <div role="tabpanel" id={`drive-panel-${tab}`} aria-labelledby={segmentedTabId(`drive-panel-${tab}`, tab)} className="flex flex-col gap-4 pt-3">

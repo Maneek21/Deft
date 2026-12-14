@@ -542,6 +542,11 @@ test('"Trash is empty" only when the documents and the files are both known to b
   assert.match(list('pending'), /aria-busy="true"/);
 });
 
+test('on the drive page the arrows only move the focus: a tab opens when it is pressed', () => {
+  // Opening is a navigation, and leaving Members drops a person picked but not yet added.
+  assert.match(read('app/(app)/drive/[driveId]/page.tsx'), /<SegmentedTabs\b[\s\S]{0,200}\bactivation="manual"/);
+});
+
 test('both page titles leave room below the letters that hang', () => {
   for (const file of ['app/(app)/drive/[driveId]/page.tsx', 'components/drive/drive-file-page.tsx']) {
     const heading = /<h1[^>]*?className="([^"]*)"/.exec(read(file))![1]!;
