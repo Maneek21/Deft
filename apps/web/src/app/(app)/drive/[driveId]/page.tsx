@@ -31,6 +31,7 @@ import { useDrives, useDriveTree } from '@/components/drive/drive-sidebar';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
 import { DeleteDocumentDialog, DriveEmptyState, DriveTable, DriveTableSkeleton } from '@/components/drive/drive-table';
 import { DriveTrashList, type TrashItem } from '@/components/drive/drive-trash-list';
+import { trashTabCount } from '@/components/drive/trash-count';
 import { createDocumentFromTemplate, NewDocumentMenu } from '@/components/documents/new-document-menu';
 import { DocumentMoveDialog } from '@/components/documents/document-move-dialog';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
@@ -287,7 +288,11 @@ export default function DriveDetailPage() {
       { id: 'documents' },
       ...(canEdit ? [{
         id: 'trash' as const,
-        count: trash.error || !trash.data ? undefined : trash.data.items.length + (fileTrash.data && !fileTrash.error ? fileTrash.data.files.length : 0),
+        count: trashTabCount(trash.error ? undefined : trash.data?.items.length, {
+          count: filesOn ? fileTrash.data?.files.length : undefined,
+          pending: fileCaps.loading || (filesOn && !fileTrash.data && !fileTrash.error),
+          failed: fileCaps.failed || (filesOn && fileTrash.error !== undefined),
+        }),
       }] : []),
       ...(canManage ? [{ id: 'members' as const, count: membersCount }] : []),
     ];
@@ -337,7 +342,7 @@ export default function DriveDetailPage() {
         </header>
         {adminPath && <NoAccess admin />}
         <SegmentedTabs
-          label="Drive sections" panelId={`drive-panel-${tab}`} value={tab} onChange={selectTab}
+          label="Drive sections" showZero panelId={`drive-panel-${tab}`} value={tab} onChange={selectTab}
           items={tabs.map(({ id, count }) => ({ id, count, label: TAB_LABEL[id] }))}
         />
         <div role="tabpanel" id={`drive-panel-${tab}`} aria-labelledby={segmentedTabId(`drive-panel-${tab}`, tab)} className="flex flex-col gap-4 pt-3">

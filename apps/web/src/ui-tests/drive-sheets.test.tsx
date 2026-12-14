@@ -15,6 +15,7 @@ import { cellKey, createEmptySnapshot, evaluateSheet, snapshotToYDoc, yDocToSnap
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
 import { DriveTable } from '@/components/drive/drive-table';
 import { TreeNodes } from '@/components/drive/drive-sidebar';
+import { trashTabCount } from '@/components/drive/trash-count';
 import { SheetEditor, SheetReadOnly } from '@/components/sheets/sheet-editor';
 import { membersKey } from '@/components/documents/document-keys';
 import { AuthContext } from '@/lib/auth-context';
@@ -310,4 +311,16 @@ test('the open file in the side menu is a raised row, marked for assistive techn
   for (const id of ['f1', 'f2']) assert.match(link(id), /class="deft-nav-row\b/);
   assert.match(link('f1'), /aria-current="page"/);
   assert.doesNotMatch(link('f2'), /aria-current/);
+});
+
+test('the Trash tab says 0 once both lists are in, and nothing while one loads or when a failed one would read as 0', () => {
+  const files = (over: Partial<Parameters<typeof trashTabCount>[1]> = {}) => ({ count: 0, pending: false, failed: false, ...over });
+  assert.equal(trashTabCount(0, files()), 0);
+  assert.equal(trashTabCount(2, files({ count: 1 })), 3);
+  assert.equal(trashTabCount(0, files({ count: undefined })), 0, 'files are switched off');
+  assert.equal(trashTabCount(undefined, files()), undefined, 'documents still loading, or failed');
+  assert.equal(trashTabCount(2, files({ count: undefined, pending: true })), undefined);
+  assert.equal(trashTabCount(0, files({ count: undefined, failed: true })), undefined, 'a failed list is never counted as 0');
+  assert.equal(trashTabCount(2, files({ count: undefined, failed: true })), 2);
+  assert.match(read('app/(app)/drive/[driveId]/page.tsx'), /<SegmentedTabs\b[\s\S]{0,120}\bshowZero\b/);
 });
