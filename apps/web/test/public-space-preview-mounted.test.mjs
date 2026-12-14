@@ -38,12 +38,13 @@ const bundled = build({
   plugins: [{
     name: 'preview-boundaries',
     setup(build) {
-      build.onResolve({ filter: /^(?:next\/navigation|@\/components\/(?:space-chat|thread-panel)|@\/lib\/(?:api|chat-context)|\.\/(?:api|thread-panel))$/ }, (args) => ({ path: args.path, namespace: 'preview-boundaries' }));
+      build.onResolve({ filter: /^(?:next\/navigation|@\/components\/(?:space-chat|thread-panel)|@\/lib\/(?:api|auth-context|chat-context)|\.\/(?:api|thread-panel))$/ }, (args) => ({ path: args.path, namespace: 'preview-boundaries' }));
       build.onLoad({ filter: /.*/, namespace: 'preview-boundaries' }, () => ({
         contents: `import React from 'react';
           const context = {spaces: [], refreshSpaces: () => {}, setThreadMessage: () => {}, syncActiveSpaceIdFromUrl: () => {}, ...(window.chatContextOverrides || {})};
           const router = {replace: value => {window.destination = value;}};
           const search = new URLSearchParams(window.location.search);
+          export const AuthContext = React.createContext(null);
           export const useRouter = () => router, useSearchParams = () => search;
           export const useChatContext = () => context;
           export const isSameWebSession = (a,b) => a === b;
