@@ -859,17 +859,19 @@ test('People: a refusal after “Reissue” closes the link panel with the rest'
 test('People: a reissue that answers after a refused “Revoke” brings no link back', async () => {
   const gate = held();
   let revoked = false;
+  let reads = 0;
   const page = await show(PEOPLE_PAGE, {
     api: (method, at) => {
       if (method === 'POST') return { wait: gate.wait, body: FRESH };
       if (method === 'DELETE') { revoked = true; return { body: {} }; }
-      // The read after the late reissue fails for another reason, so nothing else would close the panel.
-      if (at === '/api/members/directory') return revoked ? (revoked = false, { status: 403, body: {} }) : page_answer();
+      if (at === '/api/members/directory') {
+        if (revoked) { revoked = false; return { status: 403, body: {} }; }
+        // The read after the late reissue fails for another reason, so nothing else would close the panel.
+        return reads++ === 0 ? { body: { ...DIRECTORY, invites: [INVITE, SECOND] } } : { status: 500, body: {} };
+      }
       return at.startsWith('/api/members/') ? { status: 500, body: {} } : undefined;
     },
   });
-  let reads = 0;
-  function page_answer() { return reads++ === 0 ? { body: { ...DIRECTORY, invites: [INVITE, SECOND] } } : { status: 500, body: {} }; }
   await page.until('both invitations', () => page.text().includes(SECOND.email));
   buttons(page, 'Reissue')[0].click();
   await settle();
