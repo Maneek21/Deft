@@ -47,6 +47,9 @@ const BUSY = bucket([
   event('retro', 'Retro', at('10:00'), at('11:00')),
 ]);
 
+// The page needs an address of its own: the app's API client reads localStorage as the bundle loads.
+const ORIGIN = 'http://calendar.test';
+
 let css = '';
 let js = '';
 let browser: any;
@@ -99,10 +102,13 @@ async function mount(view: 'week' | 'day' | 'month' | 'header', value: unknown, 
   tab.setDefaultTimeout(6000);
   const errors: string[] = [];
   tab.on('pageerror', (error: Error) => errors.push(error.message));
-  await tab.setContent(appHtml({ theme: 'light', css }));
+  await tab.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
+    ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }) : route.abort());
+  await tab.goto(`${ORIGIN}/calendar`);
   await tab.evaluate((given: unknown) => { (window as any).__mount = given; }, { view, bucket: value, width });
   await tab.addScriptTag({ content: js });
-  await tab.locator('button').first().waitFor();
+  // A page that does not render says why.
+  await tab.locator('button').first().waitFor().catch((error: Error) => { throw new Error(`${error.message}\n${errors.join('\n')}`); });
   return { context, tab, errors };
 }
 const seen = (tab: any): Promise<string[]> => tab.evaluate(() => (window as any).__seen ?? []);
