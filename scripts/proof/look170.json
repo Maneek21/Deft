@@ -1,15 +1,12 @@
 {
-  "asked_at": "2026-12-14T23:06:55.148Z",
+  "asked_at": "2026-12-14T23:07:22.799Z",
   "jobs": [
     {
-      "name": "t9-chat",
+      "name": "t9-apps",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "952c65530845e792b1d31fbd1e223c059d5a8a3b",
+      "after": "ac2d3910564fa224041d888a0bf5c53548ca03c2",
       "pages": [
-        "chat",
-        "chat-dm",
-        "thread",
-        "chat-knowledge-panel"
+        "apps"
       ],
       "modes": [
         "light"
