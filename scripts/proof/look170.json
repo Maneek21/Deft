@@ -1,22 +1,14 @@
 {
-  "asked_at": "2026-12-14T12:38:30.312Z",
+  "asked_at": "2026-12-14T12:39:43.567Z",
   "jobs": [
     {
-      "name": "frame-1",
+      "name": "calendar-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "4b249fc0acb2a9184ae3f13dd3238861ad648dc4",
+      "after": "d0986a868624e401a930b0ba0d67fd2ae0d48fc7",
       "pages": [
-        "chat",
-        "thread",
-        "tasks",
-        "home",
-        "doc",
-        "settings",
-        "drive",
-        "knowledge",
         "calendar",
-        "notifications",
-        "app-records"
+        "calendar-month",
+        "home"
       ],
       "modes": [
         "light",
