@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';import test from 'node:test';import {createElement} from 'react';import {renderToStaticMarkup} from 'react-dom/server';import {readFileSync} from 'node:fs';import ts from 'typescript';import {runInNewContext} from 'node:vm';import {createRequire} from 'node:module';
 import { KeyboardShortcutList, shortcutGroupsForPlatform } from './keyboard-shortcuts';
 
-test('shortcut help describes the Inbox and chat actions and omits unbound view keys', () => {
+test('shortcut help describes the Notifications and chat actions and omits unbound view keys', () => {
   for (const mac of [false, true]) {
     const shortcuts = shortcutGroupsForPlatform(mac).flatMap((group) => group.shortcuts);
     const label = (...keys: string[]) => shortcuts.find((row) => row.keys.join(' ') === keys.join(' '))?.description;
     assert.deepEqual(
       [label('G', 'A'), label(mac ? '⌘' : 'Ctrl', 'Shift', 'M'), label('V', 'B'), label('V', 'L')],
-      ['Go to Inbox → Needs you', 'Mark current chat as read', undefined, undefined],
+      ['Go to Notifications → Needs you', 'Mark current chat as read', undefined, undefined],
     );
     assert.equal(label('C'), 'Create new task');
     assert.equal(label('↑'), 'Edit last message');

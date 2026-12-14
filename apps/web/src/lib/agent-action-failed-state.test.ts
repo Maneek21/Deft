@@ -9,6 +9,7 @@ import {
   getApprovalMutationStatus,
   retryableApprovalMessage,
 } from './agent-action-presentation';
+import { actionFromApproval } from './approval-action';
 
 test('E04: an approved native action with an error is shown as failed', () => {
   assert.equal(getAgentActionDisplayStatus({
@@ -66,8 +67,10 @@ test('E04: the card derives its server status from the shared display status', (
 test('E04: inbox and Needs-you hydration pass the execution outcome to the card', () => {
   for (const path of ['../app/(app)/inbox/page.tsx', '../components/notification-panel.tsx']) {
     const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-    assert.match(source, /error: item\.approval\.error/, path);
-    assert.match(source, /approval_status: item\.approval\.approval_status/, path);
-    assert.match(source, /result: item\.approval\.result/, path);
+    assert.match(source, /const action: AgentAction = actionFromApproval\(item\);/, path);
   }
+  // Both build the card in one place, which keeps the outcome (170).
+  const outcome = { error: 'It did not complete', approval_status: 'approved', result: { task_id: 't1' } };
+  const action = actionFromApproval({ id: 'item', created_at: 'now', approval: { id: 'a', action: 'create_task', params: {}, ...outcome } });
+  assert.deepEqual({ error: action.error, approval_status: action.approval_status, result: action.result }, outcome);
 });
