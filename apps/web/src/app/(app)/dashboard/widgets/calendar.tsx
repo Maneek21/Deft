@@ -100,8 +100,7 @@ function CalendarWidget(_props: WidgetProps) {
               aria-label={formatCalendarDayAriaLabel(date, total)}
               aria-pressed={isSelected}
               aria-current={isToday ? 'date' : undefined}
-              className={`relative flex min-h-[32px] flex-col items-center justify-center rounded-[var(--radius-md)] border ${isToday ? 'border-[var(--primary-container)]' : 'border-transparent'} ${isSelected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'}`}
-              style={{ aspectRatio: '1 / 1' }}
+              className={`relative flex h-11 flex-col items-center justify-center rounded-[var(--radius-md)] border ${isToday ? 'border-[var(--primary-container)]' : 'border-transparent'} ${isSelected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'}`}
             >
               <span className={`deft-num text-[12px] ${isToday ? 'font-bold text-[var(--primary)]' : inMonth ? 'font-medium text-[var(--on-surface)]' : 'font-medium text-[var(--outline)]'}`}>
                 {date.getDate()}

@@ -54,7 +54,7 @@ export function AttentionChips({ items, tasks = [], activity = [] }: {
         const row = (
           <>
             {mark(item, task, action)}
-            <span data-row-title className="min-w-0 flex-1 truncate">{displayTitle}</span>
+            <span data-row-title className="line-clamp-2 min-w-0 flex-1 break-words">{displayTitle}</span>
             {task && <PriorityTag priority={task.priority} />}
             {end(item)}
           </>

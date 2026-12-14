@@ -538,7 +538,7 @@ function DashboardBody() {
       `}</style>
 
       {/* The end padding keeps the last widget above whatever covers the bottom of the screen. */}
-      <div style={{ width: '100%', maxWidth: 1320, margin: '0 auto', padding: '20px 20px calc(64px + var(--bottom-clear, 0px))' }}>
+      <div className="mx-auto w-full max-w-[1320px] px-4 pt-3.5 md:px-6 md:pt-[18px]" style={{ paddingBottom: 'calc(64px + var(--bottom-clear, 0px))' }}>
         <AIProviderBanner />
         <Hero
           onStandup={handleStandup}

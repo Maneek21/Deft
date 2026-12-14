@@ -387,3 +387,22 @@ test('a finished action on the Agent card is its receipt, with the same Undo as 
   });
   assert.match(html(React.createElement(agent, {})), /data-receipt="done-1"/);
 });
+
+// ───── what the pictures showed ─────
+
+test('a Needs you row shows its whole title on a narrow screen, on up to two lines', () => {
+  const markup = widgetHtml(core({ attention: [approvalItem('forge')] }), approvals({ count: 1 }));
+  const title = /data-row-title="true" class="([^"]*)"/.exec(markup)![1]!;
+  assert.match(title, /\bline-clamp-2\b/);
+  assert.doesNotMatch(title, /\btruncate\b/);
+});
+
+test('the month’s days have their own height, so a wide Calendar card still shows every week', () => {
+  const source = readFileSync(new URL('../app/(app)/dashboard/widgets/calendar.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /aspectRatio|aspect-square/);
+  assert.match(source, /className=\{`relative flex h-11 /);
+});
+
+test('the page takes the drawing’s edges, narrower on a phone', () => {
+  assert.match(home(), /class="[^"]*\bpx-4\b[^"]*\bmd:px-6\b/);
+});
