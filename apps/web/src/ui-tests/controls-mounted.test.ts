@@ -89,7 +89,7 @@ function Focus() {
    onConfirm={async () => { await new Promise(done => { window.__finish = done; }); setRows(['Sheet']); }}/>
  <AppBottomSheet open={open === 'sheet'} onClose={close} title="Row"><button onClick={() => { setRows(['Trust']); close(); }}>Remove the row</button></AppBottomSheet>
  <AppMenu open={open === 'menu'} onClose={() => setOpen(now => now === 'menu' ? '' : now)} anchorRef={menu} ariaLabel="Row menu" items={[{ label: 'Rename', onSelect: () => setOpen('dialog') }]}/>
- <AppDialog open={open === 'dialog'} onClose={close} title="Edit"><SegmentedTabs label="Parts" items={[{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }]} value={view} onChange={setView}/>
+ <AppDialog open={open === 'dialog'} onClose={close} title="Edit" description={'Change ' + LONG + '?'}><p>{LONG}</p><SegmentedTabs label="Parts" items={[{ id: 'one', label: 'One' }, { id: 'two', label: 'Two' }]} value={view} onChange={setView}/>
   <MenuSelect ariaLabel="Trust" value="a" options={[{ value: 'a', label: 'Careful' }, { value: 'b', label: 'Standard' }]} onChange={() => {}}/><button>Last</button><button style={{ display: 'none' }}>Hidden</button></AppDialog>
  </main>;
 }
@@ -387,6 +387,14 @@ test('a dialog: Tab goes round only what it can reach, a menu inside closes on T
   await active(page, 'Last');
   await page.keyboard.press('Escape');
   await active(page, 'Open menu');
+});
+
+test('360 px: a long name in a dialog wraps', async (t) => {
+  const { page } = await open(t, { part: 'focus', width: 360, touch: true });
+  await page.getByRole('button', { name: 'Open dialog' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Edit' });
+  await dialog.waitFor();
+  assert.deepEqual(await dialog.locator('p').evaluateAll((all: Element[]) => all.map((el) => el.scrollWidth <= el.clientWidth)), [true, true]);
 });
 
 test('360 px: counts that arrive and a new order leave the open tab in view; a strip fades only while there is more and nobody is in it', async (t) => {

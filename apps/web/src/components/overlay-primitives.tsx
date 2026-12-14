@@ -387,13 +387,13 @@ export function AppDialog({
             {headerActions && <div className="ml-auto flex min-w-0 items-center gap-1">{headerActions}</div>}
             </div>
             {description && (
-              <p id={descriptionId} className="mt-2 text-[0.8125rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
+              <p id={descriptionId} className="mt-2 text-[0.8125rem] leading-relaxed [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
                 {description}
               </p>
             )}
           </div>
         )}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto break-words px-5 py-4">{children}</div>
         {footer && (
           <div className="flex-shrink-0 px-5 pb-5 pt-1">
             {footer}
@@ -475,11 +475,11 @@ export function AppBottomSheet({
       >
         <div className="mx-auto mt-2 h-1 w-10 rounded-full" style={{ background: 'var(--outline-variant)' }} />
         {title && (
-          <div id={titleId} className={titleHidden ? 'sr-only' : 'px-4 pb-2 pt-3 text-[0.8125rem] font-semibold'} style={{ color: 'var(--on-surface-variant)' }}>
+          <div id={titleId} className={titleHidden ? 'sr-only' : 'px-4 pb-2 pt-3 text-[0.8125rem] font-semibold [overflow-wrap:anywhere]'} style={{ color: 'var(--on-surface-variant)' }}>
             {title}
           </div>
         )}
-        <div className="max-h-[60vh] overflow-y-auto px-2 pb-2">{children}</div>
+        <div className="max-h-[60vh] overflow-y-auto break-words px-2 pb-2">{children}</div>
         {footer && <div className="px-4 pb-2 pt-2">{footer}</div>}
       </div>
     </div>

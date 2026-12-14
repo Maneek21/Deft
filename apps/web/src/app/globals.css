@@ -562,7 +562,7 @@ input:focus, textarea:focus {
   padding: 0.25rem 0.75rem;
   color: var(--text-secondary);
   background: var(--surface-container);
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--outline-variant);
   font-size: 0.75rem;
   font-weight: 500;
   line-height: 1rem;
@@ -581,7 +581,7 @@ input:focus, textarea:focus {
 
 .deft-pill:hover:not(:where(:disabled, [aria-disabled="true"])) {
   background: var(--bg-hover);
-  border-color: var(--border-strong);
+  border-color: var(--input-border);
   color: var(--on-surface);
 }
 .deft-pill:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
@@ -830,7 +830,7 @@ button.deft-soft-card:disabled { background: var(--surface-container-low); color
   gap: 5px;
   max-width: 100%;
   padding: 2px 9px;
-  border: 1px solid var(--ghost-border);
+  border: 1px solid var(--outline-variant);
   border-radius: 999px;
   background: var(--surface-container);
   color: var(--on-surface-variant);
@@ -841,7 +841,7 @@ button.deft-soft-card:disabled { background: var(--surface-container-low); color
 }
 .deft-chip > svg { flex-shrink: 0; }
 button.deft-chip, a.deft-chip { transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy); }
-button.deft-chip:hover:not(:where(:disabled, [aria-disabled="true"])), a.deft-chip:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); border-color: var(--outline-variant); color: var(--on-surface); }
+button.deft-chip:hover:not(:where(:disabled, [aria-disabled="true"])), a.deft-chip:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); border-color: var(--input-border); color: var(--on-surface); }
 button.deft-chip:active:not(:where(:disabled, [aria-disabled="true"])), a.deft-chip:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
 .deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])) { background: var(--bg-active); border-color: var(--primary-container); color: var(--primary); font-weight: 600; }
 :is(button, a).deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])):hover:not(:where(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--on-surface) 6%, var(--bg-active)); border-color: var(--primary-container); color: var(--primary); }

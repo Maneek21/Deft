@@ -82,6 +82,17 @@ test('long labels wrap inside their box', () => {
   assert.match(RULES.filter((r) => r.selectors.includes('.deft-menu-item')).map((r) => r.body).join(';'), /overflow-wrap: anywhere/);
 });
 
+test('an outlined button, a filter and a chip have an edge on every surface', () => {
+  for (const name of ['deft-btn-secondary', 'deft-pill', 'deft-chip']) {
+    const edge = RULES.filter((r) => r.selectors.includes(`.${name}`)).map((r) => /border(?:-color)?: (?:1px solid )?var\((--[\w-]+)\)/.exec(r.body)?.[1]).filter(Boolean).at(-1)!;
+    for (const theme of ['light', 'dark'] as const) for (const ground of SURFACES) {
+      const tokens = tokensFor(theme);
+      const value = ratio(resolve(tokens, edge), resolve(tokens, ground));
+      assert.ok(value >= 1.2, `${name} ${edge} ${theme} on ${ground}: ${value.toFixed(2)}`);
+    }
+  }
+});
+
 test('the ring keeps 2 px of air: outside a field, inside a row and a menu item', () => {
   const offset = (name: string) => RULES.filter((r) => r.selectors.includes(`.${name}:focus-visible`)).map((r) => /outline-offset: (-?\d+)px/.exec(r.body)?.[1]).filter(Boolean);
   assert.deepEqual(['deft-input', 'deft-list-row', 'deft-nav-row', 'deft-menu-item'].map(offset), [['2'], ['-4'], ['-4'], ['-4']]);
