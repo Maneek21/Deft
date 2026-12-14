@@ -1,16 +1,17 @@
 {
-  "asked_at": "2026-12-14T14:01:37.082Z",
+  "asked_at": "2026-12-14T14:08:31.404Z",
   "jobs": [
     {
-      "name": "docs-1",
+      "name": "card-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "63df2bd62ca0a0cec499691b9d679d6da17be4e2",
+      "after": "034d39e0c72d8c16e3868c9082bb8407eb1b1edb",
       "pages": [
-        "doc",
-        "file-pdf",
-        "drive-new",
-        "drive-document-move",
-        "notes"
+        "chat",
+        "chat-late-approvals",
+        "thread",
+        "notifications",
+        "notifications-needs-you",
+        "home"
       ],
       "modes": [
         "light",
