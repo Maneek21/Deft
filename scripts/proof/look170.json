@@ -1,15 +1,13 @@
 {
-  "asked_at": "2026-12-14T20:54:50.356Z",
+  "asked_at": "2026-12-14T21:16:43.133Z",
   "jobs": [
     {
-      "name": "t4-settings",
+      "name": "t4-home",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "852d909f1ed65b70117ea7fca84c9bd87f1a1bdd",
+      "after": "f4a420a91936f46b13589feb4acb6fa8c040f237",
       "pages": [
-        "all-settings",
-        "appearance",
-        "apps-installed",
-        "apps"
+        "all-home",
+        "all-notifications"
       ],
       "modes": [
         "light",
