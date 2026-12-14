@@ -25,6 +25,13 @@ for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as con
     assert.deepEqual(below(tokens, 4.5, cross(['--hl-text'], [...SURFACES, '--raised-bg', '--hl-soft'])), []);
     assert.deepEqual(below(tokens, 4.5, cross(TEXT, ['--hl-soft', '--raised-bg'])), []);
     assert.deepEqual(below(tokens, 3, cross(['--hl-ring'], [...SURFACES, '--raised-bg', '--hl-soft'])), []);
+    // The edge of a field or an unticked box, also in a chosen row; in the dark also under the pointer.
+    const grounds = [...SURFACES, '--raised-bg', '--hl-soft'];
+    assert.deepEqual(below(tokens, 3, cross(['--input-border'], grounds)), []);
+    if (theme === 'dark') for (const ground of grounds) {
+      const value = ratio(resolve(tokens, '--input-border'), over(resolve(tokens, '--bg-hover'), resolve(tokens, ground)));
+      assert.ok(value >= 3, `the edge of a field on ${ground} under the pointer: ${value.toFixed(2)}`);
+    }
     // A filled button's edge: the fill itself in light; in dark the line inside it, at rest and on hover.
     const line = resolve(tokens, '--accent-fill-line');
     for (const fill of ['--hl-fill', '--hl-fill-hover']) for (const surface of SURFACES) {

@@ -44,8 +44,8 @@
    value of its own, except the colours people pick for their tags and projects. */
 :root {
   /* ── Surfaces ──────────────────────────────────────────────── */
-  --surface-lowest: #080807;            /* the window ground, the sidebar */
-  --surface-dim: #080807;
+  --surface-lowest: #040403;            /* the window ground, the sidebar */
+  --surface-dim: #040403;
   --surface: #0F0E0D;                   /* the main panel */
   --surface-container-low: #151412;     /* wells */
   --surface-container: #1A1916;         /* cards, inputs, menus, dialogs */
@@ -65,7 +65,7 @@
   /* ── Lines ─────────────────────────────────────────────────── */
   --ghost-border: #2A2723;              /* decoration: card, chip and panel edges, dividers */
   --outline-variant: #3E3A34;           /* decoration: button line */
-  --input-border: #7A7468;              /* 3:1 on every surface: inputs, checkboxes, toggles */
+  --input-border: #867F73;              /* 3:1 on every surface: inputs, checkboxes, toggles */
 
   /* ── Highlight: the one colour a person can change ─────────────
      Violet here and in `.light`; the others are in the [data-accent] blocks below. Only these five values change. */
