@@ -13,10 +13,15 @@ type PersonAvatarProps = {
   fontSize?: number;
   className?: string;
   style?: CSSProperties;
+  /** Only where no name is written beside the avatar: its name, also shown on hover. */
   title?: string;
   /** The letters shown (at most two); the name's first letter when not given. */
   initials?: string;
-  /** Names the avatar for assistive technology (`role="img"`). An agent or a webhook is always named. */
+  /**
+   * Only where no name is written beside the avatar: its name for assistive
+   * technology. With neither this nor `title` the avatar is decoration, so a
+   * row never says a name twice.
+   */
   ariaLabel?: string;
   /** Defty itself: compare the id with `org.defty_user_id`, never the name. */
   isDefty?: boolean;
@@ -49,7 +54,8 @@ function tintOf(name: string) {
 /**
  * Who this is, at a glance: a person is a circle, an agent a rounded square
  * with Deft's slash and its initial, Defty that square reversed, and a channel
- * webhook a plug. An agent's own picture is cropped to the square.
+ * webhook a plug. An agent's own picture is cropped to the square. Beside a
+ * written name it is silent; give `title` or `ariaLabel` where it stands alone.
  */
 export function PersonAvatar({
   name,
@@ -66,6 +72,8 @@ export function PersonAvatar({
 }: PersonAvatarProps) {
   const label = name?.trim() || 'User';
   const isAgent = isDefty || kind === 'agent';
+  const spoken = ariaLabel ?? title;
+  const who = isDefty ? 'defty' : isAgent ? 'agent' : kind === 'system' ? 'webhook' : 'person';
   const isWebhook = !isAgent && kind === 'system';
   const shape = !isAgent ? 'rounded-full' : size < 32 ? 'rounded-[6px]' : 'rounded-[10px]';
   // As drawn: 14px beside the slash in a 32px square, 12px in a 32px circle.
@@ -75,15 +83,16 @@ export function PersonAvatar({
     return (
       <img
         src={avatarUrl}
-        alt={ariaLabel ?? label}
-        title={title ?? label}
+        alt={spoken ?? ''}
+        title={title}
+        aria-hidden={spoken ? undefined : true}
+        data-avatar={who}
         className={`${shape} object-cover flex-shrink-0 ${className}`}
         style={{ width: size, height: size, fontSize: letterSize, ...style }}
       />
     );
   }
 
-  const named = isAgent || isWebhook ? ariaLabel ?? label : ariaLabel;
   const slashAlone = isAgent && size < SLASH_ALONE_BELOW_PX;
   const tint = tintOf(label);
   const colours: CSSProperties = isDefty ? { background: 'var(--defty-square-bg)', color: 'var(--defty-square-fg)' }
@@ -93,9 +102,11 @@ export function PersonAvatar({
 
   return (
     <div
-      title={title ?? label}
-      role={named ? 'img' : undefined}
-      aria-label={named}
+      title={title}
+      role={spoken ? 'img' : undefined}
+      aria-label={spoken}
+      aria-hidden={spoken ? undefined : true}
+      data-avatar={who}
       className={`${shape} flex items-center justify-center ${isAgent ? 'font-medium' : 'font-semibold'} flex-shrink-0 ${className}`}
       style={{
         width: size,
