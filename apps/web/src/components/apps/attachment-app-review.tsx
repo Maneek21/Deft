@@ -81,7 +81,7 @@ function Workspace({app}:{app:AppInstallation}){
       try{const found=await context(s.controller.signal);if(current(s)&&found.state==='active'&&found.current_activation){setActive(true);await refreshApps();return;}}catch{/* Recover by current status only, never resubmit activation. */}
       if(current(s))setError('Activation could not be confirmed. Review the current version before trying again.');
     }finally{if(current(s))setBusy(false);}};
-  return <section aria-label="Attachment App activation" className="mt-4 min-w-0 space-y-3 rounded-lg border p-3 text-sm">
+  return <section aria-label="Attachment App activation" className="mt-4 min-w-0 space-y-3 rounded-lg border border-[var(--ghost-border)] p-3 text-sm">
     {busy&&<p role="status">Checking the current App version…</p>}{error&&<p role="alert" className="break-words">{error}</p>}
     {active?<><p>This reviewed App is active. Private resource consent and action operator consent are separate steps.</p><Link className="deft-btn deft-btn-secondary" href="/settings/apps/private-resources">Connect private resources</Link></>:review?<>
       <h3 className="font-semibold">Activate {app.name} {app.version}?</h3><p>This exact package declares saved private resources and the actions below. Activation does not grant access to your mailbox or attachments.</p>

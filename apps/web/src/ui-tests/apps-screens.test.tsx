@@ -240,3 +240,28 @@ test('the Apps title is on a phone too', () => {
   assert.ok(header, 'the header is found');
   assert.doesNotMatch(header[0], /sr-only/);
 });
+
+test('a plain edge is never left in the text colour', () => {
+  const wrong = FILES.flatMap(({ file, text }) => tags(text, '[A-Za-z][\\w.]*')
+    .filter(({ tag }) => /(?:^|[\s"'`])border(?:-[tblrxy])?(?=$|[\s"'`])/.test(tag))
+    .filter(({ tag }) => /\bborder-border\b/.test(tag) || !/\bborder(?:-[tblrxy])?-(?:\[|current|transparent)|border(?:Top|Bottom|Left|Right)?(?:Color)?:/.test(tag))
+    .map(({ line }) => `${file}:${line}`));
+  assert.deepEqual([...new Set(wrong)], []);
+});
+
+test('the results have a heading of their own, and a tile is not named twice', () => {
+  const explorer = FILES.find((f) => f.file === 'components/modules/module-record-explorer.tsx')!.text;
+  assert.doesNotMatch(explorer, /<h2[^>]*>\s*\{collection\.name\}/);
+  const tiles = FILES.find((f) => f.file === 'components/apps/home/app-tiles.tsx')!.text;
+  assert.doesNotMatch(tiles, /<article[^>]*aria-label/);
+});
+
+test('every tile state has a shape of its own beside its word', () => {
+  const shapes = (['on', 'off', 'review', 'failed'] as const).map((tone) => {
+    const html = render(<StatusPill tone={tone}>word</StatusPill>);
+    assert.match(html, /aria-hidden="true"/);
+    return /<svg[^>]*class="([^"]*)"/.exec(html)?.[1] ?? `none:${tone}`;
+  });
+  assert.equal(new Set(shapes).size, 4, shapes.join(' | '));
+  assert.deepEqual(shapes.filter((shape) => shape.startsWith('none')), []);
+});

@@ -33,7 +33,7 @@ export function InstallationUpgradeTrust({ installationId }: { installationId: s
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to change upgrade trust.'); }
     finally { setBusy(false); }
   };
-  return <section aria-label="Compatible update trust" className="rounded-xl border p-4 space-y-3">
+  return <section aria-label="Compatible update trust" className="deft-soft-card space-y-3 p-4">
     <h2 className="text-sm font-semibold">Compatible update trust</h2>
     {error && !policy ? <p role="status" className="text-sm">Update trust could not be checked</p> : <UpgradeTrustState trusted={policy?.trusted ?? null} />}
     <p className="text-sm">Compatible updates can keep your existing approvals when this is on. Changes to permissions, providers,

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, type ReactNode } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Check, ChevronRight, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, CircleCheck, OctagonMinus, ShieldCheck } from 'lucide-react';
 import type {
   ExperienceSettingsAccess,
   ExperienceSettingsAccount,
@@ -116,10 +116,10 @@ export function ExperienceSettings({
                 <p className="break-words pb-2 leading-5 [overflow-wrap:anywhere]">{selectedAccount.detail}</p>
               </details>}
             </div>
-            <span className="shrink-0 rounded-full px-2.5 py-1 text-xs font-medium" style={{
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium" style={{
               background: statusNeedsAttention ? 'var(--status-blocked-bg)' : 'var(--status-done-bg)',
               color: statusNeedsAttention ? 'var(--status-blocked-fg)' : 'var(--status-done-fg)',
-            }}>{status}</span>
+            }}>{statusNeedsAttention ? <OctagonMinus size={12} aria-hidden="true" /> : <CircleCheck size={12} aria-hidden="true" />}{status}</span>
           </div>
           <p role="status" className="text-sm leading-6" style={{ color: healthy ? 'var(--status-done-fg)' : statusNeedsAttention ? 'var(--status-blocked-fg)' : 'var(--text-secondary)' }}>
             {statusSummary}

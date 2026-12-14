@@ -278,6 +278,9 @@ export function ModuleWorkspace() {
     );
   }
 
+  const appName = appOwner?.name ?? installedModule.manifest.name;
+  const pageTitle = showFollowUps ? 'Linked tasks' : collection?.name ?? installedModule.manifest.name;
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <header
@@ -291,9 +294,11 @@ export function ModuleWorkspace() {
           <ModuleIcon token={installedModule.manifest.icon} size={20} />
         </span>
         <div className="min-w-0 flex-1 basis-40">
+          {/* Which app this list belongs to, when the title does not say it. */}
+          {appName !== pageTitle && <p className="text-[0.6875rem] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{appName}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="deft-page-title min-w-0 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>
-              {showFollowUps ? 'Linked tasks' : collection?.name ?? installedModule.manifest.name}
+              {pageTitle}
             </h1>
           </div>
           <p className="mt-0.5 hidden sm:block line-clamp-1 max-w-2xl text-[0.6875rem] md:text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>

@@ -115,9 +115,7 @@ export function ModuleRecordExplorer({
         <div className="flex flex-row flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h2 className="sr-only" style={{ color: 'var(--on-surface)' }}>
-                {collection.name}
-              </h2>
+              <h2 className="sr-only">Records</h2>
               <span className="deft-chip tabular-nums">
                 {formatModuleRecordCount(records.length, Boolean(hasMore), Boolean(isQuerying))}
               </span>
@@ -142,8 +140,10 @@ export function ModuleRecordExplorer({
         </div>
 
         <div className="flex items-center gap-2">
+          {/* The whole box writes in the field, its edges and the icon too. */}
           <div
-            className="flex min-h-9 min-w-0 flex-1 items-center gap-2 max-[720px]:min-h-11! pointer-coarse:min-h-11! rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 sm:max-w-md"
+            onClick={(event) => { if (!(event.target as Element).closest('button, input')) event.currentTarget.querySelector('input')?.focus(); }}
+            className="flex min-h-9 min-w-0 flex-1 cursor-text items-center gap-2 max-[720px]:min-h-11! pointer-coarse:min-h-11! rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 sm:max-w-md"
           >
             <Search size={15} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
             <input
@@ -228,7 +228,7 @@ export function ModuleRecordExplorer({
         {hasActiveControls && (
           <div className="flex items-center justify-between gap-3 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
             <span>Search, filters, and sorting run across every record of this type.</span>
-            <button type="button" onClick={clearControls} className="flex-shrink-0 font-medium" style={{ color: 'var(--primary)' }}>
+            <button type="button" onClick={clearControls} className="flex-shrink-0 font-medium max-[720px]:min-h-11 max-[720px]:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" style={{ color: 'var(--primary)' }}>
               Clear all
             </button>
           </div>
@@ -387,7 +387,7 @@ function ModuleRecordTable({
                   <td key={field.key} className="max-w-[280px] px-4 py-3 text-[0.8125rem]" style={{ color: index === 0 ? 'var(--on-surface)' : 'var(--on-surface-variant)', fontWeight: index === 0 ? 500 : 400 }}>
                     {index === 0 ? (
                       <div className="min-w-0">
-                        <Link href={recordHref(record.id)} className="block truncate hover:underline">
+                        <Link href={recordHref(record.id)} className="block truncate hover:underline pointer-coarse:-my-3 pointer-coarse:py-3 pointer-coarse:leading-5">
                           {formatModuleRecordFieldValue(record, field)}
                         </Link>
                         {outcomeForRecord(record.id) && <div className="mt-1"><ModuleAppRunOutcomeBadge outcome={outcomeForRecord(record.id)} /></div>}
@@ -617,7 +617,7 @@ function ModuleTimeline({
                   <div className="absolute inset-y-0 left-3/4 border-l border-dashed border-[var(--ghost-border)]" />
                   <Link
                     href={recordHref(record.id)}
-                    className="absolute top-1/2 h-6 -translate-y-1/2 rounded-md bg-[var(--accent-fill)] px-2 text-[11px] font-medium leading-6 text-[var(--on-primary-container)]"
+                    className="absolute top-1/2 h-6 -translate-y-1/2 rounded-md bg-[var(--accent-fill)] px-2 text-[11px] font-medium leading-6 text-[var(--on-primary-container)] pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:h-11 pointer-coarse:after:w-full pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2 pointer-coarse:after:content-['']"
                     style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%`, minWidth: 28 }}
                     title={`${getModuleRecordTitle(record, collection)} · ${formatCompactDate(start)}${end.getTime() !== start.getTime() ? ` – ${formatCompactDate(end)}` : ''}`}
                   >
@@ -673,8 +673,7 @@ function RecordCardLink({
           {selectStates.map(({ field, value }) => <span
             key={field.key}
             aria-label={`${field.label}: ${value}`}
-            className="inline-flex max-w-full rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
-            style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
+            className="deft-chip"
           ><span className="truncate">{value}</span></span>)}
         </div>}
         <p className="mt-1 truncate text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>{context || getModuleRecordSubtitle(record, collection) || 'No additional details'}</p>

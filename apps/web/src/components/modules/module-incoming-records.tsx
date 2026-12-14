@@ -88,7 +88,7 @@ function IncomingCollection({ installedModule, collection, field, target, target
       <div className="min-w-0"><h2 className="text-sm font-semibold">{collection.name}</h2><p className="mt-0.5 text-xs" style={{ color: 'var(--on-surface-variant)' }}>{dateField ? `Newest first · Linked to this ${field.label.toLowerCase()}` : `Linked through ${field.label.toLowerCase()}`}</p></div>
       {canWrite && <button type="button" onClick={() => startCreate()} className="deft-btn deft-btn-secondary"><Plus size={14} />Add {collection.singularName.toLowerCase()}</button>}
     </header>
-    {canWrite && typeField && typeField.options.length > 0 && typeField.options.length <= 6 && <div className="flex flex-wrap gap-2 border-b px-4 py-2" style={{ borderColor: 'var(--ghost-border)' }} aria-label={`Quick add ${collection.singularName.toLowerCase()}`}>
+    {canWrite && typeField && typeField.options.length > 0 && typeField.options.length <= 6 && <div className="flex flex-wrap gap-2 border-b px-4 py-2 max-[720px]:grid max-[720px]:grid-cols-2 max-[720px]:*:w-full max-[720px]:*:last:odd:col-span-2" style={{ borderColor: 'var(--ghost-border)' }} aria-label={`Quick add ${collection.singularName.toLowerCase()}`}>
       {typeField.options.map((option) => <button key={option.value} type="button" onClick={() => startCreate({ [typeField.key]: option.value })} className="deft-btn deft-btn-secondary text-[var(--primary)] disabled:text-[var(--outline)]">+ {option.label}</button>)}
     </div>}
     {notice && <p role="status" className="break-words px-4 pt-3 text-xs" style={{ color: 'var(--status-green)' }}>{notice}</p>}

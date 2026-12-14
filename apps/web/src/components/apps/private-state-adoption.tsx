@@ -36,7 +36,7 @@ function AdoptionControl({ label, groups, currentTarget, request, onAdopted }: {
     finally { if (mounted.current) setBusy(false); }
   }
   if (!groups.length) return null;
-  return <section className="border-b border-border px-5 py-4" aria-label="Recover private App state">
+  return <section className="border-b border-[var(--ghost-border)] px-5 py-4" aria-label="Recover private App state">
     <p className="text-sm font-medium">Recover your {label.toLowerCase()}</p>
     <p className="mt-1 text-xs text-muted-foreground">Your prior App version has private saved records. Recovery moves only your records to this reviewed version and preserves their expiry.</p>
     {groups.map(group => <p key={group.source_artifact_digest} className="mt-2 text-xs text-muted-foreground" title={group.source_app_version_id}>Source version {group.source_version} · {group.count} records · {group.records.reduce((sum, item) => sum + item.byte_length, 0).toLocaleString()} bytes · Earliest original expiry {new Date(Math.min(...group.records.map(item => Date.parse(item.expires_at)))).toLocaleString()}</p>)}

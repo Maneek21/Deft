@@ -2,8 +2,9 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { AppWindow, Bot, Download, FileUp, Loader2, Power, RefreshCw } from 'lucide-react';
+import { AppWindow, Bot, Download, FileUp, Loader2, OctagonMinus, Power, RefreshCw, type LucideIcon } from 'lucide-react';
 import { ModuleIcon } from '@/components/modules/module-primitives';
+import { statusVisual } from '@/lib/task-visuals';
 import type { AppInstallation } from '@/lib/apps';
 import type { BundledModule, ModuleInstallation } from '@/lib/modules';
 
@@ -18,18 +19,27 @@ const TONES: Record<Tone, { background: string; color: string }> = {
   failed: { background: 'var(--status-blocked-bg)', color: 'var(--status-blocked-fg)' },
 };
 
+/** Each state has a shape as well as its colour, the same shapes a task's status uses. */
+const SHAPES: Record<Tone, LucideIcon> = {
+  on: statusVisual('done').icon,
+  off: statusVisual('todo').icon,
+  review: statusVisual('in_review').icon,
+  failed: OctagonMinus,
+};
+
 export function StatusPill({ tone, children }: { tone: Tone; children: ReactNode }) {
+  const Shape = SHAPES[tone];
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium" style={TONES[tone]}>
-      <span aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: 'currentColor' }} />
+      <Shape size={12} aria-hidden />
       {children}
     </span>
   );
 }
 
-function TileShell({ label, children }: { label: string; children: ReactNode }) {
+function TileShell({ children }: { children: ReactNode }) {
   return (
-    <article aria-label={label} className="deft-soft-card flex min-w-0 flex-col p-4">
+    <article className="deft-soft-card flex min-w-0 flex-col p-4">
       {children}
     </article>
   );
@@ -70,15 +80,18 @@ function plural(count: number, one: string, many = `${one}s`) {
 export function AgentAccessPicker({ module, label, disabled, onChange }: { module: ModuleInstallation; label: string; disabled: boolean; onChange: (value: AgentAccess) => void }) {
   const name = module.manifest.name || module.slug;
   return (
-    <label className="flex min-h-11 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 text-[0.75rem] focus-within:ring-2 focus-within:ring-[var(--primary-container)] md:min-h-9 md:pointer-coarse:min-h-11!" style={{ color: 'var(--on-surface-variant)' }}>
-      <Bot size={14} className="shrink-0" aria-hidden />
-      <span className="min-w-0 truncate">{label}</span>
+    <label className="flex min-h-11 flex-wrap items-center gap-x-2 rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 text-[0.75rem] focus-within:ring-2 focus-within:ring-[var(--primary-container)] md:min-h-9 md:pointer-coarse:min-h-11!" style={{ color: 'var(--on-surface-variant)' }}>
+      {/* A long name wraps in full, and the selector then stands under it: two names may differ only at the end. */}
+      <span className="flex min-w-0 flex-auto items-center gap-2 py-1.5">
+        <Bot size={14} className="shrink-0" aria-hidden />
+        <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+      </span>
       <select
         data-boxed
         value={module.agentAccess}
         onChange={(event) => onChange(event.target.value as AgentAccess)}
         disabled={disabled}
-        className="ml-auto min-w-0 bg-transparent text-right text-[0.75rem] font-medium outline-none disabled:opacity-60"
+        className="ml-auto min-w-0 max-w-full self-stretch bg-transparent text-right text-[0.75rem] font-medium outline-none disabled:opacity-60 max-[720px]:min-h-11 pointer-coarse:min-h-11"
         style={{ color: 'var(--on-surface)' }}
         aria-label={`What Defty and agents can do in ${name}`}
       >
@@ -124,7 +137,7 @@ export function ModuleAppTile({
   const owned = Boolean(module.owningAppInstallationId);
   const disabled = busy || locked;
   return (
-    <TileShell label={name}>
+    <TileShell>
       <TileHeading
         icon={<ModuleIcon token={module.manifest.icon} size={20} />}
         name={name}
@@ -192,7 +205,7 @@ export function PackageAppTile({ app, canManage, parts = [], locked = false, onA
   const href = `/settings/apps/${encodeURIComponent(app.id)}`;
   const meta = `v${app.version} · App Kit package`;
   return (
-    <TileShell label={app.name}>
+    <TileShell>
       <TileHeading icon={<AppWindow size={20} aria-hidden />} name={app.name} status={<StatusPill tone={state.tone}>{state.label}</StatusPill>} meta={meta} />
       <Description text={app.manifest.description ?? null} />
       {canManage && onAgentAccess && parts.length > 0 && (
@@ -223,7 +236,7 @@ export function AvailableAppTile({
   onInstall: () => void;
 }) {
   return (
-    <TileShell label={module.name}>
+    <TileShell>
       <TileHeading icon={<ModuleIcon token={module.icon} size={20} />} name={module.name} meta={`v${module.version ?? '—'} · Comes with Deft`} />
       <Description text={module.description} />
       <div className="mt-auto pt-4">

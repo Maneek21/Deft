@@ -32,6 +32,7 @@ import { ExperienceSettings } from '@/components/apps/experience-settings';
 import { AppsClient } from ${file('src/app/(app)/settings/apps/apps-client.tsx')};
 import RecordPage from ${file('src/app/(app)/modules/[slug]/[collectionKey]/[recordId]/page.tsx')};
 import NotFound from ${file('src/app/not-found.tsx')};
+import { renderExperienceView, EXPERIENCE_RENDERER_CSS } from '@/lib/app-experience-renderer';
 setActiveSessionCacheScope('mounted-session');
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 const data = window.__deftTestData;
@@ -41,6 +42,9 @@ const scenes = {
   workspace: () => h(ModuleWorkspace),
   record: () => h(RecordPage),
   apps: () => h(AppsClient),
+  app: () => h(AppsClient, { selectedId: 'app-1' }),
+  experience: () => h('div', null, h('style', null, EXPERIENCE_RENDERER_CSS),
+    h('div', { ref: (el) => { if (el) renderExperienceView(el, data.view, nothing); } })),
   missing: () => h(NotFound),
   form: () => h(ModuleRecordFormDialog, { open: true, slug: data.installation.slug, collections: installed().manifest.collections,
     collection: installed().manifest.collections[0], record: normalizeModuleRecord(data.record), onClose: nothing, onSubmit: async () => {} }),
@@ -58,7 +62,24 @@ const LONG = 'Extraordinarily Comprehensive Photographic Equipment';
 /** A second list that also points at an item, so an item's page has two kinds of related work to switch between. */
 const REPAIRS = { ...MANIFEST.collections[0], key: 'repairs', name: 'Repairs', singular_name: 'Repair' };
 
-function fixture({ long = false, recordOf = 'loans' as 'loans' | 'items' } = {}) {
+/** An App Kit package with two apps whose long names differ only at the end. */
+const KIT_NAMES = [`${LONG} Lending Register North`, `${LONG} Lending Register South`] as const;
+const DIGEST = `sha256:${'a1b2c3d4'.repeat(8)}`;
+const KIT_MANIFEST = { schema_version: '0', compatibility: { app_protocol: '0' }, id: 'workspace.kit', version: '1.0.0', name: 'Kit', license: 'MIT',
+  modules: [{ module_id: 'workspace.north', version: '1.0.0', manifest_path: 'north.json', manifest_digest: DIGEST }] };
+const KIT = { id: 'app-1', version_id: 'v1', app_id: 'workspace.kit', name: 'Lending kit', version: '1.0.0', state: 'active', lifecycle_epoch: 1, grant_epoch: 1,
+  active_version_id: 'v1', package_digest: DIGEST, manifest_digest: DIGEST, manifest: KIT_MANIFEST, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
+const KIT_PARTS = KIT_NAMES.map((name, at) => ({ id: `part-${at}`, slug: `register-${at}`, module_id: `workspace.register-${at}`, source: 'uploaded', enabled: true,
+  agent_access: 'write', manifest_digest: DIGEST, owning_app_installation_id: 'app-1', manifest: { ...MANIFEST, id: `workspace.register-${at}`, slug: `register-${at}`, name } }));
+/** A package waiting for review, with an unbroken name and a full-length digest. */
+const INSPECTION = { inspection: { manifest: { ...KIT_MANIFEST, name: 'Lendingregister'.repeat(5) }, package: { package_format: 'deft.app.package.v0' },
+  manifest_digest: DIGEST, package_digest: DIGEST, canonical_package_json: '{}', permissions: [] } };
+const VIEW = { root: { kind: 'stack', id: 'root', children: [
+  { kind: 'input', id: 'query', label: 'Search shipments', placeholder: 'Search shipments', value: '', appearance: 'search' },
+  { kind: 'grid', id: 'steps', columns: ['Step', 'Who'], rows: [{ id: 'one', cells: ['Packed', 'Jonah'] }] },
+] } };
+
+function fixture({ long = false, recordOf = 'loans' as 'loans' | 'items', kit = false, timeline = false } = {}) {
   const manifest = JSON.parse(JSON.stringify({ ...MANIFEST, collections: [...MANIFEST.collections, REPAIRS] }));
   // The fixture has no yes/no and no several-choice field: the form's two boxes.
   manifest.collections[0].fields.push({ key: 'insured', label: 'Insured', type: 'boolean', required: false },
@@ -70,10 +91,25 @@ function fixture({ long = false, recordOf = 'loans' as 'loans' | 'items' } = {})
     manifest.collections[0].singular_name = `${LONG} Loan`;
     manifest.collections[0].views[1].name = `Every ${LONG} loan`;
   }
+  // A list whose first layout is a timeline also has the quick-add buttons on an item's page.
+  if (timeline) {
+    const loans = manifest.collections[0];
+    loans.fields.push({ key: 'lent_on', label: 'Lent on', type: 'date', required: false });
+    loans.fields.find((field: any) => field.key === 'status').options.push({ value: 'lost', label: 'Lost' });
+    loans.search.subtitle_fields = ['status'];
+    loans.views.unshift({ key: 'timeline', name: 'Timeline', type: 'timeline', start_field: 'lent_on', end_field: 'due_on', fields: ['title'] });
+  }
   const record = recordOf === 'loans'
     ? { id: 'r1', collection_key: 'loans', revision: 1, data: { title: long ? `${LONG}Loan` : 'Camera for Ola', status: 'out', due_on: '2026-12-20', notes: 'Back by Friday.' } }
     : { id: 'r1', collection_key: 'items', revision: 1, data: { name: 'Camera', kind: 'camera' } };
+  // One day beside half a year: the one-day loan is a very short bar.
+  const loan = (id: string, title: string, lent_on: string, due_on: string) => ({ id, collection_key: 'loans', revision: 1, data: { title, status: 'out', lent_on, due_on } });
   return {
+    records: timeline ? [loan('r1', 'Lens', '2026-12-01', '2026-12-01'), loan('r2', 'Tripod', '2026-12-02', '2027-06-30')] : null,
+    apps: kit ? [KIT] : [],
+    modules: kit ? KIT_PARTS : null,
+    inspection: INSPECTION,
+    view: VIEW,
     installation: { id: 'inst-1', slug: SLUG, module_id: manifest.id, source: 'upload', enabled: true, agent_access: 'none', manifest_digest: 'digest-1', manifest },
     record,
     label: long ? `${LONG} Desk` : 'Front desk',
@@ -82,13 +118,14 @@ function fixture({ long = false, recordOf = 'loans' as 'loans' | 'items' } = {})
 }
 
 const SERVER = `(() => { const data = window.__deftTestData; const at = '/api/modules/${SLUG}'; return (method, bare) => {
-  if (bare === '/api/modules') return { body: { modules: [data.installation] } };
+  if (bare === '/api/modules') return { body: { modules: data.modules ?? [data.installation] } };
   if (bare === at) return { body: { module: data.installation } };
   if (bare === at + '/records/r1') return { body: { record: data.record } };
-  if (bare === at + '/records/query' || bare === at + '/records') return { body: { records: [data.record], next_cursor: null } };
+  if (bare === at + '/records/query' || bare === at + '/records') return { body: { records: data.records ?? [data.record], next_cursor: null } };
   if (bare === '/api/members') return { body: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human', avatar_url: null }] };
   if (bare === '/api/projects') return { body: [{ id: 'p1', name: 'Front office' }, { id: 'p2', name: 'Studio' }] };
-  if (bare === '/api/apps') return { body: { apps: [] } };
+  if (bare === '/api/apps') return { body: { apps: data.apps } };
+  if (bare === '/api/apps/inspect') return { body: data.inspection };
   if (bare === '/api/apps/navigation') return { body: { apps: [] } };
   if (bare.startsWith('/api/')) return { body: {} };
   return undefined; }; })()`;
@@ -102,7 +139,7 @@ before(async () => {
     stdin: { contents: ENTRY, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
-    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_FEATURE_APPS': '"true"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
     alias: {
       'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'),
       '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'),
@@ -120,8 +157,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-type Options = { width?: number; height?: number; touch?: boolean; theme?: 'light' | 'dark'; at?: string; long?: boolean; recordOf?: 'loans' | 'items'; role?: string; status?: string };
-async function open(t: any, scene: string, { width = 1440, height = 900, touch = false, theme = 'light', at, long, recordOf, role = 'member', status }: Options = {}) {
+type Options = { width?: number; height?: number; touch?: boolean; theme?: 'light' | 'dark'; at?: string; long?: boolean; recordOf?: 'loans' | 'items'; role?: string; status?: string; kit?: boolean; timeline?: boolean };
+async function open(t: any, scene: string, { width = 1440, height = 900, touch = false, theme = 'light', at, long, recordOf, role = 'member', status, kit, timeline }: Options = {}) {
   const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -130,7 +167,7 @@ async function open(t: any, scene: string, { width = 1440, height = 900, touch =
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
     ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css: `${css}\n*{transition:none!important}` }) }) : route.abort());
-  const data = fixture({ long, recordOf });
+  const data = fixture({ long, recordOf, kit, timeline });
   if (status) data.status = status;
   const collectionKey = recordOf ?? 'loans';
   await page.goto(`${ORIGIN}${at ?? `/modules/${SLUG}/${collectionKey}${scene === 'record' ? '/r1' : '?view=all'}`}`);
@@ -149,9 +186,9 @@ async function open(t: any, scene: string, { width = 1440, height = 900, touch =
 /** A colour token as the browser draws it. */
 const token = (page: any, name: string): Promise<string> => page.evaluate(`(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'var(${name})'; const colour = getComputedStyle(probe).color; probe.remove(); return colour; })()`);
 /** The drawn height of everything the selector finds that is on screen. */
-const heights = (page: any, selector: string): Promise<number[]> => page.evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].filter(el => el.getClientRects().length).map(el => Math.round(el.getBoundingClientRect().height))`);
+const heights = (page: any, selector: string): Promise<number[]> => page.evaluate((wanted: string) => [...document.querySelectorAll(wanted)].filter((el) => el.getClientRects().length).map((el) => Math.round(el.getBoundingClientRect().height)), selector);
 /** Edge and fill of everything the selector finds that is on screen, after focus has left. */
-const paint = (page: any, selector: string): Promise<Array<{ edge: string; fill: string; width: string; shadow: string }>> => page.evaluate(`(() => { document.activeElement?.blur(); return [...document.querySelectorAll(${JSON.stringify(selector)})].filter(el => el.getClientRects().length).map(el => { const s = getComputedStyle(el); return { edge: s.borderTopColor, fill: s.backgroundColor, width: s.borderTopWidth, shadow: s.boxShadow }; }); })()`);
+const paint = (page: any, selector: string): Promise<Array<{ edge: string; fill: string; width: string; shadow: string }>> => page.evaluate((wanted: string) => { (document.activeElement as HTMLElement | null)?.blur(); return [...document.querySelectorAll(wanted)].filter((el) => el.getClientRects().length).map((el) => { const s = getComputedStyle(el); return { edge: s.borderTopColor, fill: s.backgroundColor, width: s.borderTopWidth, shadow: s.boxShadow }; }); }, selector);
 const visibleFilterButtons = (page: any): Promise<number> => page.evaluate(`[...document.querySelectorAll('button')].filter(el => el.getClientRects().length && /^Filter( \\d+)?$/.test(el.textContent.trim())).length`);
 
 for (const width of [1440, 1280, 834, 390, 360]) test(`${width} px: one Filter button`, async (t) => {
@@ -193,6 +230,7 @@ for (const [status, pair] of [['Connected', 'done'], ['Review needed', 'blocked'
   await pill.waitFor();
   const drawn = await pill.evaluate((el: Element) => { const s = getComputedStyle(el); return [s.color, s.backgroundColor]; });
   assert.deepEqual(drawn, [await token(page, `--status-${pair}-fg`), await token(page, `--status-${pair}-bg`)]);
+  assert.equal(await pill.locator('svg[aria-hidden="true"]').count(), 1, 'the state has a shape too');
 });
 
 test('the table and the record page panels are white floating cards, and only the table head is a well', async (t) => {
@@ -209,7 +247,7 @@ test('the table and the record page panels are white floating cards, and only th
   await page.locator('section[aria-label="Loan fields"]').waitFor();
   await page.locator('section[aria-label="Linked tasks"]').waitFor();
   const panels = await paint(page, 'section[aria-label="Loan fields"], section[aria-label="Linked tasks"], section[aria-label="Related records"], section[aria-label="Activity"], details:has(> summary)');
-  const outer = await page.evaluate(`[...document.querySelectorAll('.grid section, .grid details')].filter(el => el.getClientRects().length && !el.parentElement.closest('section, details')).map(el => { const s = getComputedStyle(el); return { name: el.getAttribute('aria-label') ?? el.textContent.slice(0, 30), white: s.backgroundColor === ${JSON.stringify(card)}, floats: s.boxShadow !== 'none' }; })`);
+  const outer = await page.evaluate((white: string) => [...document.querySelectorAll('.grid section, .grid details')].filter((el) => el.getClientRects().length && !el.parentElement!.closest('section, details')).map((el) => { const s = getComputedStyle(el); return { name: el.getAttribute('aria-label') ?? el.textContent!.slice(0, 30), white: s.backgroundColor === white, floats: s.boxShadow !== 'none' }; }), card);
   assert.ok(panels.length >= 2 && (outer as unknown[]).length >= 3, 'the panels are found');
   assert.deepEqual((outer as Array<{ white: boolean; floats: boolean }>).filter((panel) => !panel.white || !panel.floats), []);
   assert.deepEqual(errors, []);
@@ -268,5 +306,123 @@ test('the missing page has a page title and the main button', async (t) => {
   const fill = await button.evaluate((el: Element) => getComputedStyle(el).backgroundColor);
   assert.equal(fill, await token(page, '--accent-fill'));
   assert.ok((await button.evaluate((el: Element) => parseFloat(getComputedStyle(el).borderTopLeftRadius))) > 100, 'it is the round button');
+  assert.deepEqual(errors, []);
+});
+
+for (const width of [390, 360]) for (const scene of ['apps', 'app'] as const) test(`${width} px, ${scene}: two long names that differ only at the end are both read in full`, async (t) => {
+  const { page, errors } = await open(t, scene, { width, height: 800, touch: true, kit: true, role: 'owner', at: scene === 'app' ? '/settings/apps/app-1' : '/settings/apps' });
+  for (const name of KIT_NAMES) {
+    const written = page.getByText(name, { exact: true });
+    await written.waitFor();
+    const drawn = await written.evaluate((el: HTMLElement) => ({ cut: el.scrollWidth > el.clientWidth + 1 || getComputedStyle(el).textOverflow === 'ellipsis', right: el.getBoundingClientRect().right, below: el.closest('label')!.querySelector('select')!.getBoundingClientRect().top - el.getBoundingClientRect().bottom }));
+    assert.equal(drawn.cut, false, name);
+    assert.ok(drawn.right <= width, name);
+    assert.ok(drawn.below >= 0, 'the selector stands under the name');
+  }
+  assert.ok((await heights(page, 'label > select')).every((height) => height >= 44));
+  assert.deepEqual(await page.evaluate(SPILL), []);
+  assert.deepEqual(errors, []);
+});
+
+test('the package page panels are the floating card of its tile', async (t) => {
+  const { page, errors } = await open(t, 'app', { kit: true, role: 'owner', at: '/settings/apps/app-1' });
+  await page.locator('section[aria-labelledby="package-parts-title"]').waitFor();
+  const panels = await paint(page, 'article, section[aria-labelledby="package-parts-title"]');
+  const card = await token(page, '--surface-container');
+  assert.equal(panels.length, 2);
+  assert.deepEqual(panels.filter((panel) => panel.fill !== card || panel.shadow === 'none'), []);
+  assert.deepEqual(errors, []);
+});
+
+test('390 px: a package waiting for review never scrolls sideways', async (t) => {
+  const { page, errors } = await open(t, 'apps', { width: 390, height: 844, touch: true, role: 'owner', at: '/settings/apps' });
+  await page.getByRole('button', { name: /^Download the file of/ }).waitFor();
+  await page.locator('input[aria-label="Choose an app file"]').setInputFiles({ name: 'kit.json', mimeType: 'application/json', buffer: Buffer.from('{"package_format":"deft.app.package.v0"}') });
+  await page.getByRole('heading', { name: /^Review / }).waitFor();
+  await page.getByText(DIGEST, { exact: false }).first().waitFor();
+  assert.deepEqual(await page.evaluate(SPILL), []);
+  assert.deepEqual(errors, []);
+});
+
+test('a list says which app it belongs to when its title does not', async (t) => {
+  for (const long of [false, true]) {
+    const { page, errors } = await open(t, 'workspace', { width: 390, height: 844, touch: true, long });
+    const app = page.getByText(long ? `${LONG} Lending` : MANIFEST.name, { exact: true });
+    await app.waitFor();
+    assert.equal(await app.isVisible(), true);
+    const [line, title] = [await app.boundingBox(), await page.getByRole('heading', { level: 1 }).boundingBox()];
+    assert.ok(line && title && line.y < title.y, 'the line stands above the title');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('with a search on, a phone has a 44 px Clear all, and the whole search box writes in the field', async (t) => {
+  const { page, errors } = await open(t, 'workspace', { width: 390, height: 844, touch: true, at: `/modules/${SLUG}/loans?view=all&q=Cam` });
+  const clear = page.getByRole('button', { name: 'Clear all' });
+  await clear.waitFor();
+  const size = await clear.boundingBox();
+  assert.ok(size && size.height >= 44 && size.width >= 44, JSON.stringify(size));
+  const search = page.getByRole('textbox', { name: 'Search records' });
+  await page.getByRole('button', { name: 'Clear search' }).click();
+  await search.evaluate((el: HTMLElement) => el.blur());
+  const box = await search.locator('xpath=..').boundingBox();
+  for (const at of [{ x: box!.x + 4, y: box!.y + 3 }, { x: box!.x + 18, y: box!.y + box!.height - 2 }]) {
+    await search.evaluate((el: HTMLElement) => el.blur());
+    await page.mouse.click(at.x, at.y);
+    assert.equal(await search.evaluate((el: Element) => el === document.activeElement), true, JSON.stringify(at));
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('on a touch tablet the first column of a table is 44 px', async (t) => {
+  const { page, errors } = await open(t, 'workspace', { width: 834, height: 1112, touch: true });
+  await page.locator('tbody a').first().waitFor();
+  assert.ok((await heights(page, 'tbody td:first-child a')).every((height) => height >= 44));
+  assert.deepEqual(errors, []);
+});
+
+test('a short bar in the timeline is 44 px to touch and drawn no longer', async (t) => {
+  const { page, errors } = await open(t, 'workspace', { width: 1180, height: 820, touch: true, timeline: true, at: `/modules/${SLUG}/loans?view=timeline` });
+  const bar = page.getByTitle(/^Lens ·/);
+  await bar.waitFor();
+  await bar.scrollIntoViewIfNeeded();
+  const drawn = await bar.evaluate((el: HTMLElement) => {
+    const box = el.getBoundingClientRect();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    const hit = (dx: number, dy: number) => document.elementFromPoint(x + dx, y + dy)?.closest('a') === el;
+    return { height: box.height, width: box.width, track: el.parentElement!.clientWidth, touched: [hit(0, -21), hit(0, 21), hit(-21, 0), hit(21, 0)] };
+  });
+  assert.equal(drawn.height, 24);
+  assert.ok(drawn.width < 44 && drawn.width <= Math.max(28, drawn.track * 0.03), JSON.stringify(drawn));
+  assert.deepEqual(drawn.touched, [true, true, true, true]);
+  assert.deepEqual(errors, []);
+});
+
+test('on a phone the quick actions of a record share the width', async (t) => {
+  const { page, errors } = await open(t, 'record', { width: 390, height: 844, touch: true, timeline: true, recordOf: 'items' });
+  const row = page.locator('[aria-label="Quick add loan"]').first();
+  await row.waitFor();
+  const boxes = await row.locator('button').evaluateAll((buttons: Element[]) => buttons.map((button) => { const box = button.getBoundingClientRect(); return { y: Math.round(box.y), width: Math.round(box.width) }; }));
+  assert.equal(boxes.length, 4);
+  assert.equal(new Set(boxes.map((box) => box.width)).size, 1, JSON.stringify(boxes));
+  assert.equal(new Set(boxes.map((box) => box.y)).size, 2, JSON.stringify(boxes));
+  assert.deepEqual(errors, []);
+});
+
+for (const width of [1440, 390]) test(`${width} px, an open App: the search words clear the icon, and table cells are quiet until used`, async (t) => {
+  const { page, errors } = await open(t, 'experience', { width, touch: width < 700 });
+  const search = page.getByPlaceholder('Search shipments');
+  await search.waitFor();
+  const room = await search.evaluate((el: HTMLElement) => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft) - el.closest('label')!.querySelector('svg')!.getBoundingClientRect().right);
+  assert.ok(room >= 4, `the words start after the icon: ${room}`);
+  const cell = page.getByRole('textbox', { name: 'Step, row 1' });
+  const edge = () => cell.evaluate((el: Element) => getComputedStyle(el).borderTopColor);
+  assert.equal(await edge(), 'rgba(0, 0, 0, 0)');
+  if (width >= 700) {
+    await cell.hover();
+    assert.equal(await edge(), await token(page, '--input-border'));
+  }
+  await cell.focus();
+  assert.equal(await edge(), await token(page, '--primary-container'));
   assert.deepEqual(errors, []);
 });

@@ -43,7 +43,7 @@ export function SourceNominationPanel({surface,onClose}:{surface:NominatedSource
   </section>}
   </aside>
   </div>
-  {!taskOnly&&<details className="rounded-xl border p-4"><summary className="min-h-11 cursor-pointer py-2 text-sm">Source settings</summary><div className="space-y-5 pt-4">
+  {!taskOnly&&<details className="rounded-xl border border-[var(--ghost-border)] p-4"><summary className="min-h-11 cursor-pointer py-2 text-sm">Source settings</summary><div className="space-y-5 pt-4">
   {!taskOnly&&!knowledgeOnly&&<CalendarInvitationControls source={source} ports={surface.calendar} current={surface.current} signal={surface.signal} scopeKey={surface.scopeKey}/>}
   {!taskOnly&&!knowledgeOnly&&<IntegrationAccessSettings account={accessAccount} current={surface.current} signal={surface.signal}/>}
   {!taskOnly&&<KnowledgeCaptureSettings source={source} spaces={spaces} current={surface.current} signal={surface.signal}/>}

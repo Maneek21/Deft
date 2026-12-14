@@ -67,6 +67,9 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience input:not([type="checkbox"]):not([type="radio"]),.deft-experience textarea { width:100%; min-width:80px; padding:10px 12px; border:1px solid var(--input-border); border-radius:var(--radius-md); color:var(--on-surface); background:transparent; font:inherit }
 .deft-experience input[type="checkbox"],.deft-experience input[type="radio"] { width:auto; min-width:0; margin:0 }
 .deft-experience input:focus,.deft-experience textarea:focus { outline:2px solid var(--primary-container); border-color:var(--primary-container); background:var(--surface) }
+.deft-experience .ex-grid-scroll td input:not([type="checkbox"]):not([type="radio"]) { border-color:transparent; background:transparent }
+.deft-experience .ex-grid-scroll td input:not([type="checkbox"]):not([type="radio"]):hover { border-color:var(--input-border) }
+.deft-experience .ex-grid-scroll td input:not([type="checkbox"]):not([type="radio"]):focus { border-color:var(--primary-container); background:var(--surface) }
 .deft-experience button { min-height:44px; border:1px solid transparent; background:var(--ex-primary-fill); color:var(--ex-primary-text); border-radius:999px; padding:10px 16px; cursor:pointer; font:inherit; font-weight:600; transition:background-color 150ms,opacity 150ms }
 .deft-experience button:hover { filter:brightness(.97) }
 .deft-experience .ex-button-primary,.deft-experience button[data-record-primary] { border-color:var(--ex-primary-line) }
@@ -121,6 +124,7 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-field-search .ex-field-label,.deft-experience .ex-field-body .ex-field-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .deft-experience .ex-field-search .ex-icon { position:absolute; left:12px; top:14px; color:var(--on-surface-variant) }
 .deft-experience .ex-field-search input { padding-left:38px; border-radius:999px; border-color:var(--input-border); background:var(--surface-container-low); font-size:13px }
+.deft-experience .ex-field.ex-field-search input { padding-left:38px }
 .deft-experience .ex-field-inline label { display:flex; align-items:center; gap:16px; font-weight:400; font-size:13px }
 .deft-experience .ex-field-inline .ex-field-label { flex:0 0 56px }
 .deft-experience .ex-field-inline input { border:0; border-bottom:1px solid var(--input-border); border-radius:0; padding:12px 0; background:transparent }

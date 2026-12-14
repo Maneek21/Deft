@@ -83,7 +83,7 @@ function Workspace({app,operatorId,target}:{app:AppInstallation;operatorId:strin
       if(current(s)&&deadline>Date.now()){credentialDeadline.current=deadline;setCredential(value);setNotice('Shown once in this page. Keep it private in your provider configuration.');}
     }catch{if(current(s))setError('Credential delivery could not be confirmed. No automatic reissue. Any created credential remains subject to its expiry.');}finally{if(current(s))setBusy(false);}};
   const showCredential=isSameWebSession(sessionAnchor.current,api.getAccessToken())&&credential&&credentialDeadline.current>Date.now()&&runtimeSetupWebDeadline(api.getAccessToken())>Date.now();
-  return <section aria-label="Runtime action setup" className="mt-4 min-w-0 space-y-3 border-t pt-3 text-sm">
+  return <section aria-label="Runtime action setup" className="mt-4 min-w-0 space-y-3 border-t border-[var(--ghost-border)] pt-3 text-sm">
     <h3 className="break-words font-semibold">Action access{target?` — ${target.target_key.replaceAll('_',' ')} / ${target.resource_key}`:''}</h3><p>Review each action you want to manage. Each use still needs its own approval in Deft. Approving an action here does not connect its account.</p>
     {busy&&<p role="status">Checking action access…</p>}{error&&<p role="alert" className="break-words">{error}</p>}{notice&&<p role="status" className="break-words">{notice}</p>}
     {!context&&!busy&&<button className="deft-btn deft-btn-secondary" onClick={()=>void load()}>Reload setup</button>}
