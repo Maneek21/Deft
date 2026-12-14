@@ -92,8 +92,7 @@ function RingCard({
   onDismiss: (ringId: string) => void;
 }) {
   const [progress, setProgress] = useState(100);
-  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const intervalRef = useRef<ReturnType<typeof setInterval>>(undefined);
+  const joinRef = useRef<HTMLButtonElement>(null);
   const pausedRef = useRef(false);
   const soundPlayedRef = useRef(false);
 
@@ -106,24 +105,25 @@ function RingCard({
     }
   }, [ring]);
 
-  // Auto-dismiss timer + progress bar
+  // Its time runs only while Join can be seen: in a full column it may have to wait (components/bottom-notices.tsx).
   useEffect(() => {
-    const startTime = Date.now();
-
-    intervalRef.current = setInterval(() => {
-      if (pausedRef.current) return;
-      const elapsed = Date.now() - startTime;
-      const remaining = Math.max(0, 100 - (elapsed / AUTO_DISMISS_MS) * 100);
-      setProgress(remaining);
+    let left = AUTO_DISMISS_MS;
+    let last = Date.now();
+    let seen = false;
+    const watcher = new IntersectionObserver((entries) => { seen = entries.at(-1)!.intersectionRatio >= 0.9; }, { threshold: 0.9 });
+    if (joinRef.current) watcher.observe(joinRef.current);
+    const ticks = setInterval(() => {
+      const now = Date.now();
+      if (seen) left -= now - last;
+      last = now;
+      if (left <= 0) {
+        clearInterval(ticks);
+        onDismiss(ring.id);
+      } else if (!pausedRef.current) setProgress((left / AUTO_DISMISS_MS) * 100);
     }, 50);
-
-    timerRef.current = setTimeout(() => {
-      onDismiss(ring.id);
-    }, AUTO_DISMISS_MS);
-
     return () => {
-      clearTimeout(timerRef.current);
-      clearInterval(intervalRef.current);
+      watcher.disconnect();
+      clearInterval(ticks);
     };
   }, [ring.id, onDismiss]);
 
@@ -136,6 +136,7 @@ function RingCard({
   return (
     <div
       role="status"
+      data-notice-first
       className="rounded-xl overflow-hidden motion-safe:animate-[ringSlideIn_200ms_ease-out]"
       style={{
         background: 'var(--surface-container-highest, #1e1e2e)',
@@ -171,7 +172,7 @@ function RingCard({
 
           {/* Actions */}
           <div className="flex items-center gap-2 mt-2.5">
-            <button onClick={handleJoin}
+            <button ref={joinRef} onClick={handleJoin}
               disabled={busy}
               aria-busy={busy}
               className="min-h-[44px] px-3.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors hover:opacity-90 disabled:cursor-wait disabled:opacity-60"
