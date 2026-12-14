@@ -1,14 +1,12 @@
 {
-  "asked_at": "2026-12-14T21:40:26.339Z",
+  "asked_at": "2026-12-14T21:56:42.665Z",
   "jobs": [
     {
-      "name": "t4-frame",
+      "name": "t5-graph",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "1602dc324b2cb183e189ad4ed0706db5510061a0",
+      "after": "8a9e5f108ed6ced83776b81c7bbdca4a1eb4271a",
       "pages": [
-        "frame",
-        "keep-dark",
-        "not-found"
+        "knowledge-graph"
       ],
       "modes": [
         "light",
@@ -16,8 +14,7 @@
       ],
       "devices": [
         "laptop",
-        "phone",
-        "w900"
+        "phone"
       ],
       "accents": [
         "violet"
