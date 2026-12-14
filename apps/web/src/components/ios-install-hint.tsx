@@ -48,7 +48,7 @@ export function IosInstallHint() {
         pointerEvents: 'auto',
         background: 'var(--surface-container-highest)',
         border: '1px solid var(--border)',
-        boxShadow: '0 8px 32px rgba(0,0,0,0.3)',
+        boxShadow: 'var(--shadow-pop)',
       }}
       role="status"
     >
