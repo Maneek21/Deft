@@ -2,7 +2,7 @@
 import type {DeftExperienceRecordFormV2Profile} from '../../../../../packages/app-kit/src/app-data';
 import type {ExperienceRecordValue} from '@/lib/app-experience-record-writer';
 import {repeatedRecordEdit} from '@/lib/app-experience-record-fields';
-const control='mt-1 block min-h-11 w-full rounded-lg bg-[var(--surface-container-low)] px-3 text-sm text-[var(--foreground)]';
+const control='deft-input mt-1 block';
 const button='min-h-10 rounded-full px-4 py-2 text-sm hover:bg-[var(--hover-tint)] focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50';
 /** Same trusted record writer owns all rows; author events contain metadata only. */
 export function ExperienceRepeatedRecordFields({groups,value,disabled,readonly,onChange}:{groups:NonNullable<DeftExperienceRecordFormV2Profile['repeated_fields']>;value:ExperienceRecordValue;disabled:boolean;readonly:boolean;onChange:(value:ExperienceRecordValue)=>void}){

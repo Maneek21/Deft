@@ -14,7 +14,6 @@ async function sharingApiError(response: Response, fallback: string) {
   return /^[A-Z][A-Z0-9_]+$/.test(message) ? fallback : message;
 }
 
-const control = 'min-h-11 rounded border border-border px-3 py-2 text-sm';
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 type Identity = { registrationId: string; resourceType: string; projectionId: string };
 type Operation = 'cite' | 'read' | 'search';
@@ -124,14 +123,14 @@ function ShareReviewView(identity: Identity) {
   };
   return <Shell><p>Share one saved record with one human in this workspace. No Worker, agent or action authority is granted.</p>
     {busy&&<p role="status">Checking private access...</p>}{error&&<p role="alert">{error}</p>}
-    {!!fields.length&&<><label className="block">Human recipient<select className={`${control} mt-1 block w-full`} value={recipient} onChange={e=>{change();setRecipient(e.target.value);}}><option value="">Choose a human</option>{members.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+    {!!fields.length&&<><label className="block">Human recipient<select className="deft-input mt-1 block" value={recipient} onChange={e=>{change();setRecipient(e.target.value);}}><option value="">Choose a human</option>{members.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
       <fieldset><legend>Selected fields</legend>{fields.map(k=><label className="flex min-h-11 items-center gap-2 break-all" key={k}><input type="checkbox" checked={selected.includes(k)} onChange={e=>{change();setSelected(v=>e.target.checked?[...v,k]:v.filter(x=>x!==k));}}/>{k}</label>)}</fieldset>
       <fieldset><legend>Selected operations</legend>{(['read','search','cite'] as Operation[]).map(op=><label className="flex min-h-11 items-center gap-2" key={op}><input type="checkbox" checked={operations.includes(op)} onChange={e=>{change();setOperations(v=>e.target.checked?[...v,op]:v.filter(x=>x!==op));}}/>{op==='read'?'Read selected fields':op==='search'?'Search selected fields':'Create a live-authorized citation'}</label>)}</fieldset>
-      <label className="block">Maximum hours (owner consent may end sooner)<input className={`${control} mt-1 block w-full`} type="number" min={1} max={24} value={hours} onChange={e=>{change();setHours(Math.max(1,Math.min(24,Number(e.target.value)||1)));}}/></label>
-      <button className={control} disabled={busy||!recipient||!selected.length||!operations.length} onClick={()=>void prepare()}>Review exact sharing</button></>}
+      <label className="block">Maximum hours (owner consent may end sooner)<input className="deft-input mt-1 block" type="number" min={1} max={24} value={hours} onChange={e=>{change();setHours(Math.max(1,Math.min(24,Number(e.target.value)||1)));}}/></label>
+      <button className="deft-btn deft-btn-primary" disabled={busy||!recipient||!selected.length||!operations.length} onClick={()=>void prepare()}>Review exact sharing</button></>}
     {review&&<section className="space-y-3 rounded border border-border p-4" aria-label="Exact sharing review"><h2 className="font-semibold">Review human access</h2><p className="break-words">{review.snapshot.app_label}: {review.record_label}</p><p className="break-words">Recipient: {review.snapshot.recipient_label}</p><p className="break-words">Fields: {review.snapshot.field_keys.join(', ')}</p><p>Operations: {review.snapshot.operations.join(', ')}</p><p>Ends: {new Date(review.snapshot.expires_at).toLocaleString()}</p><p>Access is pinned to this exact saved content. Changed content, lost owner consent or revocation makes the link unavailable.</p>
       <dl className="space-y-3" aria-label="Exact selected values">{Object.entries(review.selected_data).map(([k,v])=><div key={k}><dt className="font-semibold">{k}</dt><dd className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{String(v)}</dd></div>)}</dl>
-      {!grant&&<div className="flex flex-wrap gap-2"><button className={control} disabled={busy} onClick={()=>void accept()}>Accept human access</button><button className={control} disabled={busy} onClick={()=>{generation.current++;setReview(null);}}>Cancel review</button></div>}
+      {!grant&&<div className="flex flex-wrap gap-2"><button className="deft-btn deft-btn-primary" disabled={busy} onClick={()=>void accept()}>Accept human access</button><button className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>{generation.current++;setReview(null);}}>Cancel review</button></div>}
       {grant&&<p><Link className="inline-flex min-h-11 items-center underline" href={`/private-app-resources/shared/${grant}`}>Shared App record</Link></p>}
       <Link className="inline-flex min-h-11 items-center underline" href={`/private-app-resources/sharing/${review.snapshot.app_installation_id}`}>Manage this App’s sharing</Link></section>}
   </Shell>;
@@ -208,13 +207,13 @@ function SharedResourceView({grantId}:{grantId:string}) {
   return <Shell><h2 className="break-words text-lg font-semibold [overflow-wrap:anywhere]">{label}</h2><p>Exact owner-approved content. Provider freshness is unknown.</p>
     {busy&&<p role="status">Checking shared access...</p>}{error&&<p role="alert" className="break-words">{error}</p>}
     {data&&<dl className="space-y-4">{Object.entries(data).map(([k,v])=><div key={k}><dt className="font-semibold">{k}</dt><dd className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{String(v)}</dd></div>)}</dl>}
-    {scope?.operations.includes('cite')&&<button className={control} disabled={busy} onClick={()=>void cite()}>Copy generic reference</button>}
-    {scope?.operations.includes('search')&&<section className="space-y-3"><label className="block">Literal search of approved fields<input className={`${control} mt-1 block w-full`} disabled={busy} maxLength={200} value={query} onChange={e=>{generation.current++;setQuery(e.target.value);setHits([]);setCursor(null);setComplete(null);setBusy(false);}}/></label>
-      <button className={control} disabled={busy||!query.trim()} onClick={()=>void search(false)}>Start search</button>
+    {scope?.operations.includes('cite')&&<button className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>void cite()}>Copy generic reference</button>}
+    {scope?.operations.includes('search')&&<section className="space-y-3"><label className="block">Literal search of approved fields<input className="deft-input mt-1 block" disabled={busy} maxLength={200} value={query} onChange={e=>{generation.current++;setQuery(e.target.value);setHits([]);setCursor(null);setComplete(null);setBusy(false);}}/></label>
+      <button className="deft-btn deft-btn-primary" disabled={busy||!query.trim()} onClick={()=>void search(false)}>Start search</button>
       {complete!==null&&<p>{complete?'Search complete for this snapshot.':'More approved grants remain. Continue to finish this snapshot.'}</p>}
       {hits.map(h=><article className="space-y-2 rounded border border-border p-3" key={h.grant_id}><Link className="inline-flex min-h-11 items-center break-words underline" href={`/private-app-resources/shared/${h.grant_id}`}>{h.label}</Link>{Object.entries(h.snippets).map(([k,text])=><p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]" key={k}>{k}: {text}</p>)}</article>)}
-      {cursor&&<button className={control} disabled={busy} onClick={()=>void search(true)}>Continue search</button>}</section>}
-    <button className={control} disabled={busy} onClick={()=>setReload(v=>v+1)}>Refresh shared access</button>
+      {cursor&&<button className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>void search(true)}>Continue search</button>}</section>}
+    <button className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>setReload(v=>v+1)}>Refresh shared access</button>
     <Link className="inline-flex min-h-11 items-center underline" href="/private-app-resources/shared">Received sharing</Link></Shell>;
 }
 
@@ -257,7 +256,7 @@ function InventoryView({appId}:{appId?:string}) {
     {busy&&<p role="status">Checking sharing inventory...</p>}{error&&<p role="alert">{error}</p>}
     {!busy&&!error&&!items.length&&<p>No sharing grants in this page.</p>}
     {items.map(i=><article className="space-y-2 rounded border border-border p-3" key={i.grant_id}><Link className="inline-flex min-h-11 items-center underline" href={`/private-app-resources/shared/${i.grant_id}`}>{i.label}</Link><p>Grant {i.state}. Ends {new Date(i.expires_at).toLocaleString()}.</p>
-      {appId&&i.state!=='revoked'&&<button className={control} disabled={busy} onClick={()=>void revoke(i.grant_id)}>Revoke human access</button>}</article>)}
-    {cursor&&<button className={control} disabled={busy} onClick={()=>void load(cursor)}>Next sharing page</button>}
-    <button className={control} disabled={busy} onClick={()=>void load()}>Refresh sharing</button></Shell>;
+      {appId&&i.state!=='revoked'&&<button className="deft-btn deft-btn-ghost text-[var(--danger)]" disabled={busy} onClick={()=>void revoke(i.grant_id)}>Revoke human access</button>}</article>)}
+    {cursor&&<button className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>void load(cursor)}>Next sharing page</button>}
+    <button className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>void load()}>Refresh sharing</button></Shell>;
 }

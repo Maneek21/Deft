@@ -38,7 +38,7 @@ export function InstallationUpgradeTrust({ installationId }: { installationId: s
     {error && !policy ? <p role="status" className="text-sm">Update trust could not be checked</p> : <UpgradeTrustState trusted={policy?.trusted ?? null} />}
     <p className="text-sm">Compatible updates can keep your existing approvals when this is on. Changes to permissions, providers,
       destinations, actions, schemas, or connection settings require review. Expiry dates and revocations still apply.</p>
-    <button type="button" className="deft-pill min-h-11" disabled={!policy || busy} onClick={() => void change()}>
+    <button type="button" className="deft-btn deft-btn-secondary" disabled={!policy || busy} onClick={() => void change()}>
       {busy ? 'Saving...' : policy?.trusted ? 'Turn off upgrade trust' : 'Trust compatible upgrades'}
     </button>
     {error && <p role="alert" className="text-sm">{error}</p>}

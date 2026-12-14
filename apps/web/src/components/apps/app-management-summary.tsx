@@ -36,6 +36,6 @@ export function SavedResourceUnavailable() {
   return <section role="alert" className="max-w-xl space-y-3 rounded-xl border p-4" style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container-low)' }}>
     <h2 className="text-base font-semibold">This saved item isn’t available</h2>
     <p className="text-sm leading-6">Your access may have ended, or the app connection may need attention. Check your connection, then open this link again.</p>
-    <Link className="deft-pill min-h-11" href="/settings/apps/private-resources">Check connection</Link>
+    <Link className="deft-btn deft-btn-secondary" href="/settings/apps/private-resources">Check connection</Link>
   </section>;
 }

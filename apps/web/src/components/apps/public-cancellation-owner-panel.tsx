@@ -88,32 +88,32 @@ export function PublicCancellationOwnerPanel({ installationId }: { installationI
   return <section aria-label="Your public cancellation requests" className="rounded-xl border p-4" style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface-container-low)' }}>
     <h2 className="text-sm font-semibold">Your public cancellation requests</h2>
     <p className="mt-1 text-xs">Choose a current owner-consented cancellation action. Each effect still requires your exact-input approval in Inbox.</p>
-    <button type="button" className="deft-pill mt-3" style={controlStyle} disabled={waiting} onClick={() => void load()}>Refresh requests</button>
+    <button type="button" className="deft-btn deft-btn-secondary mt-3" disabled={waiting} onClick={() => void load()}>Refresh requests</button>
     {waiting && <p role="status" className="mt-2 text-xs">{busy?.value}…</p>}
     {notice?.scope === scope && <p role="alert" className="mt-2 text-xs">{notice.value}</p>}
     {view && view.items.length === 0 && <p className="mt-3 text-sm">No cancellation requests for your Calendar.</p>}
     {view?.items.map(item => <div key={item.id} className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3" style={{ borderColor: 'var(--ghost-border)' }}>
       <div className="min-w-0"><p className="text-sm">{statusLabel[item.state]}</p><p className="mt-1 text-xs">App v{item.original_version} · {new Date(item.accepted_at).toLocaleString()}</p></div>
       {['cancellation_unavailable', 'withdrawal_requested', 'cancel_run_pending', 'cancel_failed', 'unknown_outcome'].includes(item.state)
-        && <button type="button" className="deft-pill" style={controlStyle} disabled={waiting} onClick={() => void inspect(item)}>Choose cancellation action</button>}
+        && <button type="button" className="deft-btn deft-btn-secondary" disabled={waiting} onClick={() => void inspect(item)}>Choose cancellation action</button>}
     </div>)}
-    {view?.next && <button type="button" className="deft-pill mt-3" style={controlStyle} disabled={waiting} onClick={() => void load(view?.next ?? undefined)}>Next requests</button>}
+    {view?.next && <button type="button" className="deft-btn deft-btn-secondary mt-3" disabled={waiting} onClick={() => void load(view?.next ?? undefined)}>Next requests</button>}
     {view?.context && <div className="mt-4 space-y-3 rounded-lg border p-3" style={{ borderColor: 'var(--ghost-border)' }}>
       <h3 className="text-sm font-semibold">Current owner selection</h3>
       {!view.context.choices.length && !view.runId ? <p className="text-sm">No eligible current cancellation action. Ask an App manager to stage a current action, then review and consent to it as the Calendar owner.</p>
-        : !view.runId && <><label className="block text-xs">Cancellation action<select aria-label="Cancellation action" className="mt-1 block w-full rounded-lg border px-2 text-sm" style={{ ...controlStyle, background: 'var(--surface-container)', borderColor: 'var(--border)' }}
+        : !view.runId && <><label className="block text-xs">Cancellation action<select aria-label="Cancellation action" className="deft-input mt-1 block"
           value={view.binding} disabled={waiting} onChange={event => { generation.current++; active.current?.abort(); setStored({ ...view, binding: event.target.value, review: null, consent: false }); }}>
           <option value="">Choose an action</option>{view.context.choices.map(choice => <option key={choice.native_binding_id} value={choice.native_binding_id}>{choice.action_label}{choice.historical_create_authorized ? ' · explicitly consented historical create' : ''}</option>)}
-        </select></label><button type="button" className="deft-pill" style={controlStyle} disabled={waiting || !view.binding} onClick={() => void prepareReview()}>Review cancellation</button></>}
+        </select></label><button type="button" className="deft-btn deft-btn-secondary" disabled={waiting || !view.binding} onClick={() => void prepareReview()}>Review cancellation</button></>}
       {review && <div className="space-y-2 text-xs" aria-label="Exact cancellation input">
         <p>This cancels one event created by App v{view.context.original_version}. It does not execute the old grant or automatically rebind.</p>
         <dl className="space-y-1 break-all"><dt>Original create Run</dt><dd>{review.input.create_run_id}</dd><dt>Calendar event</dt><dd>{review.input.event_ref.resource_id}</dd><dt>Current cancellation binding</dt><dd>{review.native_binding_id}</dd></dl>
         <p>Review expires {new Date(review.expires_at).toLocaleTimeString()}.</p>
         <label className="flex items-center gap-2" style={controlStyle}><input type="checkbox" checked={view.consent} disabled={waiting}
           onChange={event => setStored({ ...view, consent: event.target.checked })} />I accept this current action and understand that Inbox approval is still required.</label>
-        <button type="button" className="deft-pill" style={controlStyle} disabled={waiting || !view.consent} onClick={() => void submit()}>Prepare owner approval</button>
+        <button type="button" className="deft-btn deft-btn-primary" disabled={waiting || !view.consent} onClick={() => void submit()}>Prepare owner approval</button>
       </div>}
-      {view.runId && <div role="status"><p className="text-sm">{statusLabel[view.context.state]}. Open Inbox to inspect the retained Run and any required exact-input approval.</p><Link href="/inbox" className="deft-pill mt-2" style={controlStyle}>Open Inbox</Link></div>}
+      {view.runId && <div role="status"><p className="text-sm">{statusLabel[view.context.state]}. Open Inbox to inspect the retained Run and any required exact-input approval.</p><Link href="/inbox" className="deft-btn deft-btn-secondary mt-2">Open Inbox</Link></div>}
     </div>}
   </section>;
 }

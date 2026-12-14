@@ -112,15 +112,15 @@ function GenericConnectionSettings(props:SettingsProps&{ownerId:string;orgId:str
     finally{if(current()){operation.current=false;setWorking(false);setReuseWorking(null);props.onBusy(false);}}
   }
   const diagnostics=<div className="space-y-3">
-    <button type="button" className="deft-pill min-h-11" disabled={working||props.disabled} onClick={()=>setReload(n=>n+1)}>Reload account connections</button>
-    {target?.session&&!reusePending&&<button type="button" className="deft-pill min-h-11" disabled={working||props.disabled||!target.runtime_ready} onClick={()=>void act('status')}>Check connection status</button>}
-    {!reusePending&&(state==='connected'||state==='not_connected')&&<button type="button" className="deft-pill min-h-11 text-[var(--error)]" disabled={working||props.disabled} onClick={()=>void act('disconnect')}>Disconnect account</button>}
+    <button type="button" className="deft-btn deft-btn-secondary" disabled={working||props.disabled} onClick={()=>setReload(n=>n+1)}>Reload account connections</button>
+    {target?.session&&!reusePending&&<button type="button" className="deft-btn deft-btn-secondary" disabled={working||props.disabled||!target.runtime_ready} onClick={()=>void act('status')}>Check connection status</button>}
+    {!reusePending&&(state==='connected'||state==='not_connected')&&<button type="button" className="deft-btn deft-btn-secondary text-[var(--danger)]" disabled={working||props.disabled} onClick={()=>void act('disconnect')}>Disconnect account</button>}
   </div>;
   const controls=<div className="space-y-3">
     {notice&&<AppRequestNotice message={notice} role="status" className="text-sm text-[var(--on-surface-variant)]"/>}
     {!!context?.targets.length&&<section aria-label="Account connection" className="space-y-3">
       <h4 className="text-sm font-medium">Account connection</h4>
-      {context.targets.length>1&&<label className="block text-sm">Account connection<select className="mt-1 min-h-11 w-full rounded-xl bg-[var(--surface-container-high)] px-3" value={selected} disabled={working||props.disabled} onChange={event=>{setSelected(event.target.value);setNotice('');}}>
+      {context.targets.length>1&&<label className="block text-sm">Account connection<select className="deft-input mt-1" value={selected} disabled={working||props.disabled} onChange={event=>{setSelected(event.target.value);setNotice('');}}>
         {context.targets.map(t=><option key={t.target_key} value={t.target_key}>{t.session?.account?.label??`${t.profile.label} · ${t.target_key.replaceAll('_',' ')}`}</option>)}
       </select></label>}
       {props.appOwnedRecords&&target&&state==='connected'&&<ExperienceInitialConnectCompletion installationId={props.installationId} ownerId={props.ownerId} orgId={props.orgId} sessionScope={props.sessionScope} target={target} disabled={working||props.disabled}/>}
@@ -128,23 +128,23 @@ function GenericConnectionSettings(props:SettingsProps&{ownerId:string;orgId:str
         onBusy={busy=>{operation.current=busy;setWorking(busy);props.onBusy(busy);}} onContext={setContext} onNavigate={url=>{props.onConnectionNavigation(null);window.location.assign(url);}}
         onUse={props.onSetupComplete?()=>props.onSetupComplete?.(selected):undefined} onConnect={()=>void act('begin')} onStatus={()=>void act('status')} onDisconnect={()=>void act('disconnect')}/>:target&&<>{flow.current&&<ExperienceCredentialRepair target={target} client={flow.current} disabled={working||props.disabled} onBusy={busy=>{operation.current=busy;setWorking(busy);props.onBusy(busy);}} onContext={setContext} onNavigate={url=>{props.onConnectionNavigation(null);window.location.assign(url);}}/>}
         <ExperienceConnectionStatus label={target.session?.account?.label??target.reattachment?.candidate?.account.label??visibleReview?.account.label??target.profile.label} state={state} reviewAvailable={reviewAvailable} reusePending={reusePending} working={reuseWorking}/>
-        {notice==='Review the current action operator setup before reusing this account. No account activation was requested.'&&<a className="deft-pill min-h-11" href="/settings/apps">Review action operator setup</a>}
+        {notice==='Review the current action operator setup before reusing this account. No account activation was requested.'&&<a className="deft-btn deft-btn-secondary" href="/settings/apps">Review action operator setup</a>}
         {!target.runtime_ready&&<p className="text-sm">Your workspace needs to finish configuring the approved account operator before connecting.</p>}
 
         <div className="flex flex-wrap gap-2">
-          {(!state||state==='disconnected'||state==='not_connected')&&!reusePending&&<button type="button" className="deft-pill min-h-11" disabled={working||props.disabled||!target.runtime_ready} onClick={()=>void act('begin')}>{working?'Opening setup…':'Connect account'}</button>}
-          {!reusePending&&state==='connected'&&props.onSetupComplete&&<button type="button" className="deft-pill min-h-11" disabled={working||props.disabled} onClick={()=>props.onSetupComplete?.(selected)}>Use account</button>}
+          {(!state||state==='disconnected'||state==='not_connected')&&!reusePending&&<button type="button" className="deft-btn deft-btn-secondary" disabled={working||props.disabled||!target.runtime_ready} onClick={()=>void act('begin')}>{working?'Opening setup…':'Connect account'}</button>}
+          {!reusePending&&state==='connected'&&props.onSetupComplete&&<button type="button" className="deft-btn deft-btn-secondary" disabled={working||props.disabled} onClick={()=>props.onSetupComplete?.(selected)}>Use account</button>}
         </div>
         {target.reattachment?.candidate&&!reusePending&&<div className="space-y-2 text-sm">
           <p className="break-words">Existing account: {target.reattachment.candidate.account.label}</p>
-          <button type="button" className="deft-pill min-h-11" disabled={working||props.disabled||!target.runtime_ready} onClick={()=>void reuse('review')}>Use existing account</button>
+          <button type="button" className="deft-btn deft-btn-secondary" disabled={working||props.disabled||!target.runtime_ready} onClick={()=>void reuse('review')}>Use existing account</button>
         </div>}
         <ExperienceExistingAccountReview canCloseUnstarted={canCloseUnstarted} onCloseUnstarted={()=>void reuse('close')} review={visibleReview} uncertain={reusePending&&!reviewAvailable&&!reuseWorking}
           now={clock} disabled={working||props.disabled||!target.runtime_ready} onAllow={()=>void reuse('activate')} onCheck={()=>void reuse('status')}
           onClose={()=>{setReuseReview(null);setNotice('Review remains pending. Resume it or check status before continuing.');}}/>
         {reusePending&&!reuseReview&&reviewAvailable&&<div className="flex flex-wrap gap-2">
-          <button type="button" className="deft-pill min-h-11" disabled={working||props.disabled} onClick={()=>{try{setReuseReview(flow.current?.existingReview(selected)??null);}catch{setNotice('Account reuse changed. Check status before continuing.');}}}>Resume review</button>
-          <button type="button" className="deft-pill min-h-11" disabled={working||props.disabled||!target.runtime_ready} onClick={()=>void reuse('status')}>Check status</button>
+          <button type="button" className="deft-btn deft-btn-secondary" disabled={working||props.disabled} onClick={()=>{try{setReuseReview(flow.current?.existingReview(selected)??null);}catch{setNotice('Account reuse changed. Check status before continuing.');}}}>Resume review</button>
+          <button type="button" className="deft-btn deft-btn-secondary" disabled={working||props.disabled||!target.runtime_ready} onClick={()=>void reuse('status')}>Check status</button>
         </div>}
       </>}
     </section>}
@@ -177,7 +177,7 @@ function RetainedConnectionSettings(props:SettingsProps&{excludedTargets?:string
     return()=>{mounted=false;controller.abort();};
   },[props.installationId,props.targetKey]);
   return <div>{notice&&<p role="status" className="text-sm">{notice}</p>}
-    {targets.length>1&&<label className="block text-sm">Account connection<select className="mt-1 min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-container-high)] px-3 focus-visible:ring-2 focus-visible:ring-[var(--primary)]" value={selected} disabled={props.disabled} onChange={event=>setSelected(event.target.value)}>
+    {targets.length>1&&<label className="block text-sm">Account connection<select className="deft-input mt-1" value={selected} disabled={props.disabled} onChange={event=>setSelected(event.target.value)}>
       {targets.map(target=><option key={target} value={target}>{target.replaceAll('_',' ')}</option>)}
     </select></label>}
     {selected&&targets.includes(selected)&&<AdminConnectionSettings key={selected} {...props} targetKey={selected}
@@ -254,13 +254,13 @@ function AdminConnectionSettings({ sessionId, targetKey, installationId, experie
     {status?.state === 'reauth_required' && <p className="text-sm leading-6" style={{ color: 'var(--text-secondary)' }}>Reconnect this account to restore provider access.</p>}
     {notice && <p role="status" className="text-sm text-[var(--on-surface-variant)]">{notice}</p>}
     {status && <div className="flex flex-wrap gap-2">
-      {status.state !== 'connected' && sessionId && <button type="button" className="deft-pill" style={{ minHeight: 44 }} disabled={disabled || working} onClick={() => void act('begin')}>
+      {status.state !== 'connected' && sessionId && <button type="button" className="deft-btn deft-btn-secondary" disabled={disabled || working} onClick={() => void act('begin')}>
         {working ? 'Opening setup…' : status.state === 'reauth_required' ? 'Reconnect account' : 'Connect account'}
       </button>}
     </div>}
     {(status?.state === 'connected'||status?.state==='reauth_required') && <details className="text-sm">
       <summary className="flex min-h-11 cursor-pointer items-center" style={{ color: 'var(--text-secondary)' }}>Manage connection</summary>
-      <button type="button" className="deft-pill" style={{ minHeight: 44, color: 'var(--error)' }} disabled={disabled || working} onClick={() => void act('disconnect')}>{working ? 'Disconnecting…' : 'Disconnect account'}</button>
+      <button type="button" className="deft-btn deft-btn-secondary text-[var(--danger)]" disabled={disabled || working} onClick={() => void act('disconnect')}>{working ? 'Disconnecting…' : 'Disconnect account'}</button>
     </details>}
   </section>;
 }
@@ -352,7 +352,7 @@ function OwnerConnectionSettings({ ownerId, orgId, onSetupComplete, ...props }: 
   return <div className="min-w-0 space-y-3" aria-label="Set up your account">
     <h3 className="text-sm font-medium">Account access</h3>
     {!props.targetKey && <label className="block space-y-1 text-sm">Account identifier
-      <select aria-label="Account identifier" className="w-full rounded border px-3 py-2" value={accountIdentifier}
+      <select aria-label="Account identifier" className="deft-input" value={accountIdentifier}
         disabled={busy || disabled} onChange={event => { setAccountIdentifier(event.target.value); setReview(null); }}>
         {!accountChoices.length && <option value="">No account identifiers available</option>}
         {accountChoices.map(target => <option key={target} value={target}>{target.replaceAll('_', ' ')}{retainedTargets.includes(target) ? ' (existing account)' : ''}</option>)}
@@ -360,9 +360,9 @@ function OwnerConnectionSettings({ ownerId, orgId, onSetupComplete, ...props }: 
       <span className="block text-xs text-[var(--on-surface-variant)]">Choose an existing account to reconnect its saved records.</span>
     </label>}
     {notice && <p role="status" className="break-words text-sm text-[var(--on-surface-variant)]">{notice}</p>}
-    {!policies && <button type="button" className="deft-pill" style={{ minHeight: 44 }} disabled={busy || disabled} onClick={() => setReload(value => value + 1)}>Reload account setup</button>}
+    {!policies && <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || disabled} onClick={() => setReload(value => value + 1)}>Reload account setup</button>}
     {policies?.length === 0 && <p className="text-sm">This app needs an administrator to enable personal account setup.</p>}
-    {!!policies && policies.length > 1 && <label className="block text-sm">Account setup<select className="mt-1 min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-container-high)] px-3 focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+    {!!policies && policies.length > 1 && <label className="block text-sm">Account setup<select className="deft-input mt-1"
       value={selected} disabled={busy || disabled} onChange={event => { setSelected(event.target.value); setReview(null); }}>
       {policies.map(item => <option key={item.policy.key} value={item.policy.key}>{item.policy.key.replaceAll('_', ' ')}</option>)}
     </select></label>}
@@ -386,16 +386,16 @@ function OwnerConnectionSettings({ ownerId, orgId, onSetupComplete, ...props }: 
             <p>Saved attachments are encrypted. Only you can download them while your account access remains active. Expired or removed copies cannot be recovered from Deft.</p>
           </div></details>
         </> : <p>The approved operator may perform this action for your account. Each action still requires your confirmation; agent requests require a separate permission and your approval. An uncertain result is not retried automatically.</p>}
-        <div className="flex flex-wrap gap-2 border-t pt-3" style={{ borderColor: 'var(--border-default)' }}><button type="button" className="deft-pill" style={{ minHeight: 44, background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }} disabled={busy || disabled} onClick={() => void activate()}>{busy ? 'Saving access…' : 'Allow access'}</button>
-          <button type="button" className="deft-pill" style={{ minHeight: 44 }} disabled={busy} onClick={() => setReview(null)}>Cancel</button></div>
+        <div className="flex flex-wrap gap-2 border-t pt-3" style={{ borderColor: 'var(--border-default)' }}><button type="button" className="deft-btn deft-btn-primary" disabled={busy || disabled} onClick={() => void activate()}>{busy ? 'Saving access…' : 'Allow access'}</button>
+          <button type="button" className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => setReview(null)}>Cancel</button></div>
       </section> : <div className="space-y-3">
         {binding && <p className="text-sm leading-6" style={{ color: 'var(--text-secondary)' }}>Account records are allowed {binding.consent_lifetime==='until_revoked'?'until revoked':`until ${new Date(binding.consent_expires_at!).toLocaleString()}`}. Action permissions are reviewed separately.</p>}
         <div className="flex flex-wrap gap-2">
-        {!binding && <button type="button" className="deft-pill" style={{ minHeight: 44 }} disabled={busy || disabled} onClick={() => void requestReview('resources')}>Review account access</button>}
-        {binding && missingActions.map(action => <button type="button" key={action} className="deft-pill" style={{ minHeight: 44 }} disabled={busy || disabled}
+        {!binding && <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || disabled} onClick={() => void requestReview('resources')}>Review account access</button>}
+        {binding && missingActions.map(action => <button type="button" key={action} className="deft-btn deft-btn-secondary" disabled={busy || disabled}
           onClick={() => void requestReview('actions', action)}>Review {action.replaceAll('_', ' ')}</button>)}
         {binding && !props.sessionId && <>
-          <button type="button" className="deft-pill" style={{ minHeight: 44 }} disabled={busy || disabled || !onSetupComplete}
+          <button type="button" className="deft-btn deft-btn-secondary" disabled={busy || disabled || !onSetupComplete}
             onClick={() => onSetupComplete?.(binding.target_key)}>Continue to connect account</button>
           {!onSetupComplete && <p className="w-full text-sm" style={{ color: 'var(--text-secondary)' }}>Return to the app and review private access before connecting this account.</p>}
         </>}

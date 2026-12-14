@@ -22,7 +22,7 @@ export function ExperienceRecordChanges(props:{node:ExperienceRecordFormNode;wri
    <h3 className="text-sm font-medium">Template values</h3><p className="text-xs text-[var(--muted)]">Enter values, then update the preview. Unentered values remain visible placeholders.</p>
    {state.parameterFields.map(field=><label key={field.key} className="block space-y-1 text-xs">{field.label}<textarea aria-label={field.label} maxLength={field.max_characters} rows={2}
     value={state.parameters?.[field.key]??''} disabled={!props.current()||preparing||state.phase==='unconfirmed'}
-    className="block w-full rounded-lg bg-[var(--surface)] px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+    className="deft-input block"
     onChange={event=>ref.current?.editParameter(field.key,event.target.value)}/></label>)}
    {state.phase==='parameters'&&<div className="flex flex-wrap gap-2"><button type="button" className="min-h-10 rounded-full px-3 text-xs" onClick={()=>ref.current?.close()}>Cancel</button>
     <button type="button" className="min-h-10 rounded-full px-4 text-xs" disabled={!props.current()} onClick={()=>void ref.current?.updatePreview()}>Update preview</button></div>}

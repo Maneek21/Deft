@@ -32,10 +32,10 @@ export function ExperienceConnectionForms(props:Props){
   }catch{if(current()){setNotice('Account setup was not confirmed. Check status; setup is not repeated automatically.');await flow.load().then(value=>{if(current())setContext(value);}).catch(()=>undefined);}}
   finally{if(current()){working.current=false;setBusy(false);props.onBusy(false);}}
  }
- if(!context?.targets.length)return notice?<div className="text-sm text-[var(--on-surface-variant)]"><p role="status">{notice}</p><button className="deft-pill min-h-11" disabled={props.disabled||busy} onClick={()=>setReload(value=>value+1)}>Reload connections</button></div>:null;
+ if(!context?.targets.length)return notice?<div className="text-sm text-[var(--on-surface-variant)]"><p role="status">{notice}</p><button className="deft-btn deft-btn-secondary" disabled={props.disabled||busy} onClick={()=>setReload(value=>value+1)}>Reload connections</button></div>:null;
  return <section aria-label="Server account connections" className="space-y-3">
   <h4 className="text-sm font-medium">Server accounts</h4>
-  {context.targets.length>1&&<label className="block text-sm">Account<select className="mt-1 min-h-11 w-full rounded-xl bg-[var(--surface-container-high)] px-3" value={selected} disabled={busy||props.disabled} onChange={event=>{setSelected(event.target.value);setNotice('');}}>{context.targets.map(value=><option key={value.target_key} value={value.target_key}>{value.session?.account?.label??value.candidate?.account.label??value.profile.label}</option>)}</select></label>}
+  {context.targets.length>1&&<label className="block text-sm">Account<select className="deft-input mt-1" value={selected} disabled={busy||props.disabled} onChange={event=>{setSelected(event.target.value);setNotice('');}}>{context.targets.map(value=><option key={value.target_key} value={value.target_key}>{value.session?.account?.label??value.candidate?.account.label??value.profile.label}</option>)}</select></label>}
   {target&&<><p>{target.session?.account?.label??target.candidate?.account.label??target.profile.label}</p>
    {target.session?.account&&<p className="text-sm text-[var(--on-surface-variant)]">{target.session.account.address}</p>}
    <p className="text-sm text-[var(--on-surface-variant)]">{state==='connected'?'Connected':state==='awaiting_input'?'Waiting for account setup':state==='indeterminate'?'Check setup status':state==='disconnected'?'Disconnected':'Connect using your mail server details.'}</p>
@@ -44,11 +44,11 @@ export function ExperienceConnectionForms(props:Props){
     session:{schema_version:'deft.app_connection_session.v1',session_id:target.session.session_id,state:'connected',scope:target.scope,
      expires_at:target.scope.consent_expires_at,account:{account_ref:target.session.account.account_ref,label:target.session.account.label}}}}/>}
    <div className="flex flex-wrap gap-2">
-    {(!state||state==='not_connected'||state==='disconnected')&&<button className="deft-pill min-h-11" disabled={busy||props.disabled||!target.runtime_ready} onClick={()=>void act('begin')}>{target.candidate?'Reconnect existing account':'Connect account'}</button>}
-    {target.session&&<button className="deft-pill min-h-11" disabled={busy||props.disabled||!target.runtime_ready} onClick={()=>void act('status')}>Check connection status</button>}
-    {state==='connected'&&props.onSetupComplete&&<button className="deft-pill min-h-11" disabled={busy||props.disabled} onClick={()=>props.onSetupComplete?.(target.target_key)}>Use account</button>}
+    {(!state||state==='not_connected'||state==='disconnected')&&<button className="deft-btn deft-btn-secondary" disabled={busy||props.disabled||!target.runtime_ready} onClick={()=>void act('begin')}>{target.candidate?'Reconnect existing account':'Connect account'}</button>}
+    {target.session&&<button className="deft-btn deft-btn-secondary" disabled={busy||props.disabled||!target.runtime_ready} onClick={()=>void act('status')}>Check connection status</button>}
+    {state==='connected'&&props.onSetupComplete&&<button className="deft-btn deft-btn-secondary" disabled={busy||props.disabled} onClick={()=>props.onSetupComplete?.(target.target_key)}>Use account</button>}
    </div>
-   {state==='connected'&&<details className="text-sm"><summary className="min-h-11 cursor-pointer py-3">Manage connection</summary><button className="deft-pill min-h-11 text-[var(--error)]" disabled={busy||props.disabled} onClick={()=>void act('disconnect')}>Disconnect account</button></details>}
+   {state==='connected'&&<details className="text-sm"><summary className="min-h-11 cursor-pointer py-3">Manage connection</summary><button className="deft-btn deft-btn-secondary text-[var(--danger)]" disabled={busy||props.disabled} onClick={()=>void act('disconnect')}>Disconnect account</button></details>}
    {!target.runtime_ready&&<p className="text-sm">Your workspace needs to finish configuring this account connection.</p>}
   </>}
  </section>;

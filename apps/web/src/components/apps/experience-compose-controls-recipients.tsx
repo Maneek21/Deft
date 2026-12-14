@@ -5,7 +5,6 @@ import { X } from 'lucide-react';
 import { composeAddressLabel, parseComposeAddresses, selectedComposeIdentity, type ComposeAddress, type ComposeIdentityOption } from '@/lib/app-experience-compose-controls';
 import { formatAddressList, parseAddressList, type StructuredAddress } from '../../../../../packages/app-kit/src/structured-address';
 
-const control = 'w-full min-h-11 rounded-lg border border-[var(--outline-variant)] px-3 py-2 bg-transparent outline-none focus:border-[var(--primary)] disabled:opacity-60';
 const secondary = 'text-xs text-[var(--on-surface-variant)]';
 
 type AddressEdit = { value: string; addresses: readonly StructuredAddress[]; pending: string };
@@ -46,13 +45,13 @@ export function ExperienceComposeMailboxControl({ label, value, maxItems = 32, m
   return <div className="min-w-0">
     <div className="flex min-w-0 items-start gap-3">
       <label htmlFor={id} className="w-14 shrink-0 py-3.5 text-xs text-[var(--on-surface-variant)]">{label}</label>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 border-b border-[var(--input-border)]">
         {current.addresses.map((address, index) => <span key={`${address.address}-${index}`} className="inline-flex min-w-0 max-w-full items-center rounded-full bg-[var(--surface-container-high)] pl-3 text-xs">
           <span className="min-w-0 truncate" title={composeAddressLabel(address)}>{composeAddressLabel(address)}</span>
-          <button type="button" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50"
+          <button type="button" className="deft-icon-button shrink-0"
             aria-label={`Remove ${address.address} from ${label}`} disabled={disabled} onClick={() => { write(current.addresses.filter((_, item) => item !== index), current.pending); setNotice(''); }}><X size={13} aria-hidden="true" /></button>
         </span>)}
-        <input id={id} data-compose-writing-control="true" data-compose-has-value={current.addresses.length > 0 || Boolean(current.pending.trim())} type="text" inputMode="email" autoComplete="off" spellCheck={false}
+        <input id={id} data-boxed data-compose-writing-control="true" data-compose-has-value={current.addresses.length > 0 || Boolean(current.pending.trim())} type="text" inputMode="email" autoComplete="off" spellCheck={false}
           value={current.pending} disabled={disabled} placeholder={current.addresses.length ? 'Add recipient' : 'Add an email address'}
           aria-invalid={invalid} aria-describedby={`${id}-detail`}
           className="min-h-11 min-w-0 flex-1 rounded-full bg-transparent px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-60"
@@ -81,7 +80,7 @@ export function ExperienceComposeIdentityControl({ label, options, selectedKey, 
   const id = useId(), selected = selectedComposeIdentity(options, selectedKey);
   return <div className="min-w-0 space-y-1.5">
     <label htmlFor={id} className="block text-sm font-medium">{label}</label>
-    <select id={id} className={`${control} text-sm`} value={selected.ok ? selectedKey : ''} disabled={disabled || options.length === 0}
+    <select id={id} className="deft-input" value={selected.ok ? selectedKey : ''} disabled={disabled || options.length === 0}
       aria-invalid={!selected.ok} aria-describedby={`${id}-detail`} onChange={event => {
         if (selectedComposeIdentity(options, event.target.value).ok) onChange(event.target.value);
       }}>
@@ -114,12 +113,12 @@ export function ExperienceComposeAddressControl({ label, value, pendingText, max
       {value.length > 0 && <ul className="mb-1 flex flex-wrap gap-1.5" aria-label={`${label} addresses`}>
         {value.map((address, index) => <li key={`${address.address.toLowerCase()}-${index}`} className="flex min-w-0 max-w-full items-center gap-1 rounded-full bg-[var(--surface-container-high)] pl-2.5 text-sm">
           <span className="min-w-0 truncate py-1" title={composeAddressLabel(address)}>{composeAddressLabel(address)}</span>
-          <button type="button" className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50"
+          <button type="button" className="deft-icon-button shrink-0"
             aria-label={`Remove ${address.address} from ${label}`} disabled={disabled} onClick={() => onChange(value.filter((_, item) => item !== index))}><X size={14} aria-hidden="true" /></button>
         </li>)}
       </ul>}
-      <div className="flex min-w-0 gap-1">
-        <textarea id={id} rows={1} inputMode="email" autoComplete="off" spellCheck={false} value={pendingText} disabled={disabled}
+      <div className="flex min-w-0 gap-1 border-b border-[var(--input-border)]">
+        <textarea data-boxed id={id} rows={1} inputMode="email" autoComplete="off" spellCheck={false} value={pendingText} disabled={disabled}
           placeholder="Add an email address" aria-invalid={Boolean(error)} aria-describedby={`${id}-detail`}
           className="min-h-11 w-full min-w-0 resize-none bg-transparent px-1 py-3 text-sm leading-normal outline-none disabled:opacity-60"
           onChange={event => { onPendingTextChange(event.target.value); setNotice(''); }} onBlur={commit}
@@ -130,7 +129,7 @@ export function ExperienceComposeAddressControl({ label, value, pendingText, max
               event.preventDefault(); commit();
             }
           }} />
-        <button type="button" className="min-h-11 shrink-0 rounded-lg px-2.5 text-sm text-[var(--primary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50"
+        <button type="button" className="deft-btn deft-btn-ghost shrink-0 text-[var(--primary)]"
           disabled={disabled || !pendingText.trim() || Boolean(error)} onClick={commit}>Add</button>
       </div>
     </div>

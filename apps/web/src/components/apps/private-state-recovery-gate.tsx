@@ -74,11 +74,11 @@ export function PrivateStateRecoveryGate({ sessionId, exposure, states, currentT
   if (suspended) return null;
   return <div className="min-h-0 overflow-y-auto" aria-label="Private App state recovery">
     {busy && <p role="status" className="px-5 py-4 text-sm">Checking your saved app state…</p>}
-    {error && <div className="px-5 py-4"><p role="alert" className="text-sm">{error}</p><button className="deft-pill mt-3 min-h-11" onClick={() => void load()}>Retry recovery check</button></div>}
+    {error && <div className="px-5 py-4"><p role="alert" className="text-sm">{error}</p><button className="deft-btn deft-btn-secondary mt-3" onClick={() => void load()}>Retry recovery check</button></div>}
     {!busy && !error && recovery.map(state => <PrivateStateAdoption key={state.key} label={state.label} groups={state.context.groups} currentTarget={currentTarget}
       request={(operation, body) => request(state.key, operation, body)} onAdopted={() => void load()} />)}
     {!busy && !error && recovery.length > 0 && <div className="px-5 py-4"><p className="text-sm">You can continue without recovery. Previous records stay private to their old version until they expire.</p>
-      <button className="deft-pill mt-3 min-h-11" onClick={() => {
+      <button className="deft-btn deft-btn-secondary mt-3" onClick={() => {
         if (!dismissalOwnerToken.current || !isSameWebSession(dismissalOwnerToken.current, api.getAccessToken()) || suspended || document.hidden || Date.parse(exposure.expires_at) <= Date.now()) return;
         try { if (dismissal.current) sessionStorage.setItem(dismissal.current, '1'); } catch { /* Continue still works without storage. */ }
         onContinue();

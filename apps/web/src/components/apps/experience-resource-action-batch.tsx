@@ -39,8 +39,8 @@ export function ExperienceResourceActionBatch({request}:{request:ResourceActionB
  }
  return <AppDialog open title="Review selected records" description="Confirm this exact selection once. Groups run in order; an unknown outcome stops later groups." onClose={()=>{if(!busy)request.finish(unknown?{unknown:true}:{cancelled:true});}}>
   <div className="space-y-4 text-sm">{notice&&<p role="status">{notice}</p>}{review&&<ExperienceResourceActionBatchPreview review={review}/>}
-   <div className="flex flex-wrap gap-2">{unknown?<button type="button" className="deft-pill min-h-11" disabled={busy} onClick={()=>void submit(true)}>Check status</button>
-    :<button type="button" className="deft-pill min-h-11" disabled={!review||busy||!request.current()||!!review&&Date.parse(review.expires_at)<=Date.now()} onClick={()=>void submit()}>{busy?'Confirming…':'Confirm selected records'}</button>}
-    <button type="button" className="deft-pill min-h-11 !bg-transparent" disabled={busy} onClick={()=>request.finish(unknown?{unknown:true}:{cancelled:true})}>Close</button>
+   <div className="flex flex-wrap gap-2">{unknown?<button type="button" className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>void submit(true)}>Check status</button>
+    :<button type="button" className="deft-btn deft-btn-primary" disabled={!review||busy||!request.current()||!!review&&Date.parse(review.expires_at)<=Date.now()} onClick={()=>void submit()}>{busy?'Confirming…':'Confirm selected records'}</button>}
+    <button type="button" className="deft-btn deft-btn-ghost" disabled={busy} onClick={()=>request.finish(unknown?{unknown:true}:{cancelled:true})}>Close</button>
    </div></div></AppDialog>;
 }

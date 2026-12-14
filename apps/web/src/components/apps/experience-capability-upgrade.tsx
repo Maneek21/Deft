@@ -18,9 +18,9 @@ export function ExperienceCapabilityUpgradeReview({review,now,disabled,onAllow,o
   <p>Only these reviewed permissions are included. Each action still requires its own confirmation. Draft access and background refresh remain separate.</p>
   <p className="text-xs text-[var(--on-surface-variant)]">To change permissions, review their account bindings separately, then review this update again.</p>
   {expired&&<p role="status">This review expired. Check status before reviewing again.</p>}
-  <div className="flex flex-wrap gap-2">{expired?<button type="button" className="deft-pill min-h-11 !bg-transparent" disabled={disabled} onClick={onCheck}>Check status</button>
-   :<button type="button" className="deft-pill min-h-11" disabled={disabled} onClick={onAllow}>Allow and connect</button>}
-   <button type="button" className="deft-pill min-h-11 !bg-transparent" disabled={disabled} onClick={onClose}>Close</button></div>
+  <div className="flex flex-wrap gap-2">{expired?<button type="button" className="deft-btn deft-btn-ghost" disabled={disabled} onClick={onCheck}>Check status</button>
+   :<button type="button" className="deft-btn deft-btn-primary" disabled={disabled} onClick={onAllow}>Allow and connect</button>}
+   <button type="button" className="deft-btn deft-btn-ghost" disabled={disabled} onClick={onClose}>Close</button></div>
   <p className="text-xs text-[var(--on-surface-variant)]">Closing leaves the review pending.</p>
  </section>;
 }
@@ -28,7 +28,7 @@ type Flow=ReturnType<typeof createAppConnectionSessionFlow>;
 export function ExperienceCapabilityUpgradeRecovery({consumed,disabled,onCheck}:{consumed:boolean;disabled:boolean;onCheck:()=>void}){
  return <div className="space-y-2 text-sm">
   <p>{consumed?'Check the original account update. If the operator confirms setup never started and the review expired, this safely closes it so you can review again.':'Account update is pending. Use its original callback or check status. This attempt will not be repeated.'}</p>
-  <button type="button" className="deft-pill min-h-11 !bg-transparent" disabled={disabled} onClick={onCheck}>{consumed?'Recover account setup':'Check status'}</button>
+  <button type="button" className="deft-btn deft-btn-ghost" disabled={disabled} onClick={onCheck}>{consumed?'Recover account setup':'Check status'}</button>
  </div>;
 }
 export function ExperienceCapabilityUpgradeSettings({target,client,disabled,onBusy,onContext,onNavigate,onUse,onConnect,onStatus,onDisconnect,ownerId,orgId,appOwnedRecords,backgroundRefreshDescription}:{
@@ -74,15 +74,15 @@ export function ExperienceCapabilityUpgradeSettings({target,client,disabled,onBu
   {notice&&<p role="status" className="text-sm text-[var(--on-surface-variant)]">{notice}</p>}
   {!target.runtime_ready&&<p className="text-sm">Your workspace needs to finish configuring the approved account operator before connecting.</p>}
   {!pending&&target.upgrade?.candidate&&<div className="space-y-2 text-sm"><p className="break-words">Existing account: {target.upgrade.candidate.account.label}</p>
-   <button type="button" className="deft-pill min-h-11" disabled={!!working||disabled||!target.runtime_ready} onClick={()=>void act('review')}>Review account update</button></div>}
+   <button type="button" className="deft-btn deft-btn-secondary" disabled={!!working||disabled||!target.runtime_ready} onClick={()=>void act('review')}>Review account update</button></div>}
   {shown&&<ExperienceCapabilityUpgradeReview review={shown} now={clock} disabled={!!working||disabled||!target.runtime_ready} onAllow={()=>void act('begin')} onCheck={()=>void act('status')} onClose={()=>{setClosed(true);setNotice('Review remains pending. Resume it or check status before continuing.');}}/>}
   {pending&&!shown&&<div className="space-y-2 text-sm">
-   <div className="flex flex-wrap gap-2">{review&&<button type="button" className="deft-pill min-h-11 !bg-transparent" disabled={!!working||disabled} onClick={()=>setClosed(false)}>Resume review</button>}
+   <div className="flex flex-wrap gap-2">{review&&<button type="button" className="deft-btn deft-btn-ghost" disabled={!!working||disabled} onClick={()=>setClosed(false)}>Resume review</button>}
     <ExperienceCapabilityUpgradeRecovery consumed={!!target.upgrade?.pending?.callback_consumed} disabled={!!working||disabled||!target.runtime_ready} onCheck={()=>void act('status')}/></div></div>}
-  {!pending&&(!state||state==='not_connected'||state==='disconnected')&&<button type="button" className="deft-pill min-h-11 !bg-transparent" disabled={!!working||disabled||!target.runtime_ready} onClick={onConnect}>Connect a new account</button>}
-  {!pending&&target.session&&<button type="button" className="deft-pill min-h-11 !bg-transparent" disabled={!!working||disabled||!target.runtime_ready} onClick={onStatus}>Check connection status</button>}
-  {!pending&&state==='connected'&&onUse&&<button type="button" className="deft-pill min-h-11" disabled={!!working||disabled} onClick={onUse}>Use account</button>}
-  {!pending&&(state==='connected'||state==='not_connected')&&<details className="text-sm"><summary className="min-h-11 cursor-pointer py-3">Manage connection</summary><button type="button" className="deft-pill min-h-11 !bg-transparent text-[var(--error)]" disabled={!!working||disabled} onClick={onDisconnect}>Disconnect account</button></details>}
+  {!pending&&(!state||state==='not_connected'||state==='disconnected')&&<button type="button" className="deft-btn deft-btn-ghost" disabled={!!working||disabled||!target.runtime_ready} onClick={onConnect}>Connect a new account</button>}
+  {!pending&&target.session&&<button type="button" className="deft-btn deft-btn-ghost" disabled={!!working||disabled||!target.runtime_ready} onClick={onStatus}>Check connection status</button>}
+  {!pending&&state==='connected'&&onUse&&<button type="button" className="deft-btn deft-btn-secondary" disabled={!!working||disabled} onClick={onUse}>Use account</button>}
+  {!pending&&(state==='connected'||state==='not_connected')&&<details className="text-sm"><summary className="min-h-11 cursor-pointer py-3">Manage connection</summary><button type="button" className="deft-btn deft-btn-ghost text-[var(--danger)]" disabled={!!working||disabled} onClick={onDisconnect}>Disconnect account</button></details>}
   {appOwnedRecords&&!pending&&state==='connected'&&<ExperienceBackgroundRefresh description={backgroundRefreshDescription} target={target} ownerId={ownerId} orgId={orgId} disabled={!!working||disabled} onBusy={onBusy}/>}
   {appOwnedRecords&&!pending&&state==='connected'&&<ExperienceBackgroundAccess target={target} disabled={!!working||disabled} onBusy={onBusy}/>}
  </div>;
