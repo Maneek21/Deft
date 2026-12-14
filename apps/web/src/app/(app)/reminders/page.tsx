@@ -50,7 +50,7 @@ export default function RemindersPage() {
             <Callout tone="error">{"You don't have access to these reminders."}</Callout>
           ) : loadError ? (
             <Callout tone="error" action={(
-              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { setLoading(true); void load(); }}>Try again</button>
+              <button type="button" data-row-action="again" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void load(); }}>Try again</button>
             )}>
               {"Couldn't load your reminders."}
             </Callout>

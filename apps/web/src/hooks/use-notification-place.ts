@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FocusEvent, type MouseEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type MouseEvent, type RefObject } from 'react';
 
 // Keeping your place in a list of notifications (170). Each row and each approval card carries `data-notification`.
 
@@ -60,6 +60,7 @@ export function useNotificationPlace(boxRef: RefObject<HTMLElement | null>, read
   return { returning: place !== null, remember };
 }
 
+const ROW_BUTTON = '[data-row-action], [data-approval-card] button';
 /** Where the keyboard may land in a row by itself: an approval's card or its receipt, else the row's link or its words. Never a button, which one more Enter would press. */
 const SAFE = '[data-approval-card], [role="status"][tabindex], a[href], [data-row-words]';
 
@@ -72,8 +73,8 @@ export function showReceipt(event: FocusEvent<HTMLElement>) {
  * Clear, Later, Grant and the rest take a row, or their own button, off the screen, and the keyboard's place with it. It
  * then goes to the same row if that is still there, else to the next one, the one before, and last to `fallback` (a
  * selector in the document), and never onto a button. A button above the list that goes when it is pressed (Mark seen)
- * goes to `fallback` at once. Put the returned handler on the list's box as `onClickCapture`: some rows keep their
- * presses to themselves.
+ * goes to `fallback` at once. A press on anything else ends it: that is where the person is now. Put the returned handler
+ * on the list's box as `onClickCapture`: some rows keep their presses to themselves.
  */
 export function useRowFocus(boxRef: RefObject<HTMLElement | null>, fallback: string) {
   const pressed = useRef<{ order: string[]; at: number } | null>(null);
@@ -96,12 +97,37 @@ export function useRowFocus(boxRef: RefObject<HTMLElement | null>, fallback: str
     target?.focus({ preventScroll: Boolean(row) });
   });
 
+  // Heard on the document, so before the handler below and also outside the list.
+  useEffect(() => {
+    const elsewhere = (event: globalThis.MouseEvent) => { if (!(event.target as Element).closest(ROW_BUTTON)) pressed.current = null; };
+    document.addEventListener('click', elsewhere, true);
+    return () => document.removeEventListener('click', elsewhere, true);
+  }, []);
+
   return useCallback((event: MouseEvent<HTMLElement>) => {
     const box = boxRef.current;
-    const button = (event.target as Element).closest('[data-row-action], [data-approval-card] button');
+    const button = (event.target as Element).closest(ROW_BUTTON);
     if (!box || !button) return;
     const row = button.closest<HTMLElement>('[data-notification]');
     const order = rows(box).map((each) => each.dataset.notification!);
     pressed.current = { order, at: row ? order.indexOf(row.dataset.notification!) : -1 };
   }, [boxRef]);
+}
+
+/**
+ * The bell's list gives a lost keyboard the next control (use-keep-focus-in.ts). After "Own this" that is Later, which one
+ * more Enter would press: it goes to the row's own link instead, before the list looks. Put the returned handler on the
+ * list as `onClickCapture`.
+ */
+export function useOwnedRowFocus(boxRef: RefObject<HTMLElement | null>) {
+  const owned = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    if (!box || owned.current === null || (document.activeElement && document.activeElement !== document.body)) return;
+    rowOf(box, owned.current)?.querySelector<HTMLElement>(SAFE)?.focus({ preventScroll: true });
+    owned.current = null;
+  });
+  return useCallback((event: MouseEvent<HTMLElement>) => {
+    owned.current = (event.target as Element).closest('[data-row-action="own"]')?.closest<HTMLElement>('[data-notification]')?.dataset.notification ?? null;
+  }, []);
 }

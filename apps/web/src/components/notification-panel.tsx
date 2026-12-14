@@ -9,7 +9,7 @@ import { AttentionRow, RowActionHelp, RowActionHelpButton, rowActionsOf } from '
 import { Callout } from '@/components/controls/callout';
 import { openedBy, OverlayParentContext, useOverlayDismiss } from '@/components/overlay-primitives';
 import { useAttention } from '@/hooks/use-attention';
-import { showReceipt } from '@/hooks/use-notification-place';
+import { showReceipt, useOwnedRowFocus } from '@/hooks/use-notification-place';
 import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { focusStops, useKeepFocusIn, windowOpen } from '@/hooks/use-keep-focus-in';
@@ -65,11 +65,12 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
     openedBy.set(list, () => list);
   }, []);
   useKeepFocusIn(ref);
+  const ownPressed = useOwnedRowFocus(ref);
   const {
     items,
     counts,
     error,
-    isLoading,
+    isLoading: reading,
     refresh,
     markSeen,
     acknowledge,
@@ -111,6 +112,8 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   const [helpOpen, setHelpOpen] = useState(false);
   const [notSeen, setNotSeen] = useState(false);
   const noAccess = isNoAccess(error);
+  // Once a first read has failed that stays on screen, with its Try again, while it is read again.
+  const isLoading = reading && !error;
   const entries = inListOrder(items, failedApprovals.map((action) => ({ id: approvalRowId(action.id), at: action.listed_at ?? action.created_at, action })));
   const rowActions = isLoading || noAccess ? [] : rowActionsOf(items, false);
   const pressMarkSeen = () => {
@@ -147,6 +150,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
       tabIndex={-1}
       aria-label="Notifications"
       onClick={pressed}
+      onClickCapture={ownPressed}
       onFocus={showReceipt}
       className="deft-menu-surface fixed bottom-0 left-0 right-0 z-[85] flex max-h-[70vh] flex-col overflow-hidden outline-none max-md:rounded-b-none max-md:rounded-t-2xl md:bottom-auto md:left-[var(--panel-left)] md:right-auto md:top-[var(--panel-top)] md:max-h-[min(540px,calc(100dvh-var(--panel-top)-12px))] md:w-[min(400px,calc(100vw-var(--panel-left)-12px))]"
       style={{ '--panel-left': `${place.left}px`, '--panel-top': `${place.top}px`, paddingBottom: 'env(safe-area-inset-bottom)' } as CSSProperties}
@@ -172,7 +176,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
       <div className="min-h-0 flex-1 overflow-y-auto px-3">
         {helpOpen && rowActions.length > 0 && <div className="pt-3"><RowActionHelp id={HELP_ID} actions={rowActions} /></div>}
         {/* Older rows stay under it: they are still the reader's, and may only be late. */}
-        {error && !noAccess && !isLoading && (
+        {error && !noAccess && (
           <div className="py-3">
             <Callout tone="error" action={<button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void refresh(); }}>Try again</button>}>
               Could not load your notifications.

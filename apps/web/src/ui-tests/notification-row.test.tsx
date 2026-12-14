@@ -128,12 +128,11 @@ test('what was decided here keeps the place its card had', () => {
   assert.deepEqual(order([listed('a', 50)], [kept('one')]), ['approval:one kept', 'a'], 'a place nobody knows is the top');
 });
 
-test('rows that stand together share one card, and what comes in above leaves the card under it the same one', () => {
-  const cards = (rows: AttentionItem[]) => inCards(inListOrder(rows, [])).map((block) => [block.key, ...(block.rows ?? []).map((one) => one.id)]);
-  const old = [listed('a', 50), listed('b', 45), waits('one', 40), listed('c', 10)];
-  assert.deepEqual(cards(old), [['rows-above:approval:one', 'a', 'b'], ['approval:one'], ['rows-above:end', 'c']]);
-  assert.deepEqual(cards([listed('new', 59), waits('two', 55), ...old]),
-    [['rows-above:approval:two', 'new'], ['approval:two'], ['rows-above:approval:one', 'a', 'b'], ['approval:one'], ['rows-above:end', 'c']]);
+test('rows that stand together look like one card, and an approval is one of its own', () => {
+  const cards = (rows: AttentionItem[]) => inCards(inListOrder(rows, [])).map(({ entry, approval, first, last }) => (approval ? entry.id : `${first ? '[' : ''}${entry.id}${last ? ']' : ''}`));
+  const rows = [listed('a', 50), listed('b', 45), listed('b2', 44), waits('one', 40), listed('c', 10)];
+  assert.deepEqual(cards(rows), ['[a', 'b', 'b2]', 'approval:one', '[c]']);
+  assert.deepEqual(cards(rows.filter((one) => one.id !== 'i-one')), ['[a', 'b', 'b2', 'c]']);
   assert.deepEqual(cards([]), []);
 });
 

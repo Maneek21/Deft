@@ -33,6 +33,8 @@ type InboxTab = AttentionLane | 'activity';
 
 const LIST_ID = 'notifications-list';
 const HELP_ID = 'notifications-row-help';
+/** A row's piece of the card it shares with its neighbours (`inCards`): the sides of `deft-soft-card`, with the line under the row. */
+const CARD_ROW = 'relative min-w-0 border-x bg-[var(--surface-container)] px-3 before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:shadow-[var(--shadow-card)]';
 const EMPTY: Record<InboxTab, { title: string; description: string }> = {
   needs_you: { title: 'Nothing is waiting on you.', description: 'Mentions, approvals and tasks that need your answer come here. Look in Updates for news.' },
   updates: { title: "You're caught up.", description: 'News about your work comes here. Look in Needs you for what wants an answer.' },
@@ -156,8 +158,9 @@ export default function InboxPage() {
   ];
   const entries = inListOrder(items, kept);
   const totalOpen = counts.needs_you.count + counts.updates.count;
-  const loading = isLoading || (tab === 'activity' && activityLoading);
   const loadError = error ?? (tab === 'activity' ? activityError : null);
+  // Once a first read has failed that stays on screen, with its Try again, while it is read again.
+  const loading = !loadError && (isLoading || (tab === 'activity' && activityLoading));
   const noAccess = isNoAccess(loadError);
   const linkedApprovalState = deepLinkedApprovalState({
     actionId: linkedActionId,
@@ -178,13 +181,14 @@ export default function InboxPage() {
   const { returning, remember } = useNotificationPlace(boxRef, !loading && !noAccess && entries.length > 0);
   const keepFocus = useRowFocus(boxRef, `#${segmentedTabId(LIST_ID, tab)}`);
   const scrolledToRef = useRef<string | null>(null);
+  const [openedWith] = useState(linkedActionId);
   useEffect(() => {
     if (linkedApprovalState !== 'found' || !linkedActionId || scrolledToRef.current === linkedActionId) return;
     scrolledToRef.current = linkedActionId;
     // Back to this page: the list is already where it was left.
-    if (returning) return;
+    if (returning && linkedActionId === openedWith) return;
     document.getElementById(`approval-${linkedActionId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [linkedActionId, linkedApprovalState, returning]);
+  }, [linkedActionId, linkedApprovalState, openedWith, returning]);
 
   const closed = tab === 'activity';
   // A count that did not load is not shown as zero.
@@ -231,13 +235,12 @@ export default function InboxPage() {
     if (!item) {
       const { requestId, message } = closedRow;
       return (
-        <ClosedAccessRequest key={id} row={id} message={message}
+        <ClosedAccessRequest row={id} message={message}
           onOk={() => { if (requestId) closedRequests.dismiss(requestId); void refresh(); }} />
       );
     }
     return (
       <AttentionRow
-        key={id}
         item={item}
         {...(item.source_type === 'document_access_request' ? {
           display: accessRequestRow(item, names),
@@ -309,7 +312,7 @@ export default function InboxPage() {
               {loadError && (
                 <div className="mb-3">
                   <Callout tone="error" action={(
-                    <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void (error ? refresh() : refreshActivity()); }}>
+                    <button type="button" data-row-action="again" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => { void (error ? refresh() : refreshActivity()); }}>
                       Try again
                     </button>
                   )}>
@@ -324,11 +327,21 @@ export default function InboxPage() {
                   description={empty.description}
                 />
               )}
-              {inCards(entries).map(({ key, approval, rows }) => {
-                if (rows) return <div key={key} className="deft-soft-card mb-3 min-w-0 px-3 py-1">{rows.map(plainRow)}</div>;
-                if (approval.item) return waitingApproval(approval.id, approval.item);
-                return approval.kept.action && approvalRow(approval.id, approval.kept.action);
-              })}
+              {/* Their shadows lie under all of them, so that a row casts none on the next one of its card. */}
+              <div className="relative isolate min-w-0">
+                {inCards(entries).map(({ entry, approval, first, last }) => {
+                  if (!approval) {
+                    return (
+                      <div key={entry.id} data-card-row="" style={{ borderColor: 'var(--ghost-border)' }}
+                        className={`${CARD_ROW} ${first ? 'rounded-t-[var(--radius-xl)] border-t pt-1 before:rounded-t-[var(--radius-xl)]' : ''} ${last ? 'mb-3 rounded-b-[var(--radius-xl)] border-b pb-1 before:rounded-b-[var(--radius-xl)]' : '[&>.border-b]:border-b!'}`}>
+                        {plainRow(entry)}
+                      </div>
+                    );
+                  }
+                  if (entry.item) return waitingApproval(entry.id, entry.item);
+                  return entry.kept.action && approvalRow(entry.id, entry.kept.action);
+                })}
+              </div>
 
               {closed && historicIntents.length > 0 && (
                 <section className="mt-7">

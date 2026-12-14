@@ -72,7 +72,7 @@ function App() {
     bell ? createElement(Bell) : null);
 }
 createRoot(document.getElementById('root')).render(createElement(SWRConfig,
-  { value: { shouldRetryOnError: false, dedupingInterval: 0, refreshInterval: 0, revalidateOnFocus: false } }, createElement(App)));`;
+  { value: { shouldRetryOnError: Boolean(window.retrying), errorRetryInterval: 100, dedupingInterval: 0, refreshInterval: 0, revalidateOnFocus: false } }, createElement(App)));`;
 
 let css = '';
 let js = '';
@@ -126,9 +126,9 @@ const request = (hoursAgo: number): Row => ({ ...listOf(1)[0]!, id: 'ask', kind:
   metadata: { document_id: 'doc-1', access_request_id: 'req-1', document_title: 'Board deck', role_requested: 'edit' } });
 const reminders = (length: number) => Array.from({ length }, (_, i) => ({ id: `r${i + 1}`, message: `Call hotel ${i + 1}`, remind_at: new Date(Date.now() + (i + 1) * 3_600_000).toISOString(), source_message_id: null }));
 
-/** `fails`: true is a 500, a number is that answer. `gate` holds every read of the list until it is settled. */
-type Options = { width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; fails?: (path: string) => boolean | number; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
-async function open(t: any, { width, height, touch = false, mobile = false, at = '/inbox', rows = listOf(14), fails = () => false, theme = 'light', unseen = 0, gate }: Options) {
+/** `fails`: true is a 500, a number is that answer. `gate` holds every read of the list until it is settled. `retry`: a failed read is tried again by itself, as in the app. */
+type Options = { retry?: boolean; width: number; height: number; touch?: boolean; mobile?: boolean; at?: string; rows?: Row[]; fails?: (path: string) => boolean | number; theme?: 'light' | 'dark'; unseen?: number; gate?: Promise<void> };
+async function open(t: any, { width, height, touch = false, mobile = false, at = '/inbox', rows = listOf(14), fails = () => false, theme = 'light', unseen = 0, gate, retry = false }: Options) {
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: mobile });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -173,6 +173,7 @@ async function open(t: any, { width, height, touch = false, mobile = false, at =
     return reply(route, []);
   });
   await page.goto(`${ORIGIN}${at}`);
+  await page.evaluate((on: boolean) => { (window as any).retrying = on; }, retry);
   await page.addScriptTag({ content: js });
   return { page, server };
 }
@@ -417,6 +418,77 @@ for (const [what, rows] of [['among other rows', MIXED], ['with nothing else lef
   });
 }
 
+test('approve, read on and press an empty spot: the list stays where it is when it is read again', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 600, rows: [...MIXED(), ...listOf(20).slice(9)] });
+  const third = row(page, 'approval:three');
+  await button(third, 'Post message').click();
+  await button(third, 'Undo post').waitFor();
+  const box = page.locator('.overflow-y-auto').filter({ has: page.getByRole('tabpanel') }).first();
+  await box.evaluate((el: HTMLElement) => { el.scrollTop = el.scrollHeight; });
+  await page.mouse.click(1275, 300);
+  const before = await box.evaluate((el: HTMLElement) => el.scrollTop);
+  assert.ok(before > 300, `${before} px down`);
+  assert.equal(await inView(third), false);
+  for (let i = 0; i < 2; i += 1) {
+    await readAgain(page);
+    await page.waitForTimeout(150);
+    assert.equal(await box.evaluate((el: HTMLElement) => el.scrollTop), before);
+    assert.equal(await focusedRow(page), undefined);
+  }
+  assert.deepEqual(server.errors, []);
+});
+
+test('a chosen role, and a press that failed, stay when the approval under them goes', async (t) => {
+  let broken = false;
+  const { page, server } = await open(t, { width: 1280, height: 900, rows: [request(0), { ...listOf(2)[1]!, id: 'n2' }, approval('one', 5), { ...listOf(1)[0]!, id: 'n9' }], fails: (p) => broken && p.startsWith('/api/attention/n2') });
+  await row(page, 'ask').getByRole('button', { name: /^Role to grant/ }).click();
+  await page.getByRole('menu').getByText('Can view', { exact: true }).click();
+  broken = true;
+  await button(row(page, 'n2'), 'Clear').click();
+  await row(page, 'n2').getByText('That did not go through. Try again.').waitFor();
+  server.rows = server.rows.filter((one) => one.id !== 'i-one');
+  await readAgain(page);
+  await row(page, 'approval:one').waitFor({ state: 'detached' });
+  assert.equal(await row(page, 'ask').getByRole('button', { name: 'Role to grant: Can view' }).count(), 1);
+  assert.equal(await row(page, 'n2').getByRole('alert').count(), 1);
+  const sent = page.waitForRequest((r: any) => /\/access-requests\//.test(r.url()));
+  await button(row(page, 'ask'), 'Grant').click();
+  assert.match((await sent).postData() ?? '', /"view"/);
+});
+
+for (const at of ['/inbox', '/bell']) {
+  test(`${at}: after "Own this" by keyboard, Enter again opens the row and hides nothing`, async (t) => {
+    const { page, server } = await open(t, { width: 1280, height: 800, at, rows: listOf(3) });
+    if (at === '/bell') await button(page, 'Bell').click();
+    await button(row(page, 'n2'), 'Own this').focus();
+    await page.keyboard.press('Enter');
+    await row(page, 'n2').getByText('Yours').waitFor();
+    await page.waitForFunction(() => document.activeElement?.tagName === 'A');
+    assert.equal(await focusedRow(page), 'n2');
+    assert.deepEqual(server.posted, ['n2 acknowledge']);
+  });
+
+  test(`${at}: a first read that failed stays readable while it is tried again, and the keyboard stays on Try again`, async (t) => {
+    let broken = true;
+    const { page } = await open(t, { width: 1280, height: 800, at, rows: listOf(3), retry: true, fails: (p) => broken && p === '/api/attention' });
+    if (at === '/bell') await button(page, 'Bell').click();
+    const again = button(page, 'Try again');
+    await again.waitFor();
+    await page.evaluate(() => {
+      (window as any).flickers = 0;
+      new MutationObserver(() => { if (document.body.innerText.includes('Loading…')) (window as any).flickers += 1; }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await again.focus();
+    await page.keyboard.press('Enter');
+    for (let i = 0; i < 3; i += 1) await page.waitForResponse((r: any) => new URL(r.url()).pathname === '/api/attention');
+    assert.equal(await page.evaluate(() => (window as any).flickers), 0);
+    assert.equal(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.innerText), 'Try again');
+    broken = false;
+    await row(page, 'n1').waitFor();
+    await page.waitForFunction(() => document.activeElement !== document.body);
+  });
+}
+
 test('after Grant the keyboard is on the next row, and never on its button', async (t) => {
   const { page, server } = await open(t, { width: 1280, height: 800, rows: [request(0), approval('one', 5)] });
   await button(row(page, 'ask'), 'Grant').focus();
@@ -495,14 +567,19 @@ test('on a phone the buttons stand close under their text; on a laptop at the ri
     return el.querySelector('button')!.getBoundingClientRect().top - [...el.querySelectorAll('a p')].at(-1)!.getBoundingClientRect().bottom;
   });
   assert.ok(gap >= 2 && gap <= 9, `${gap} px`);
-  assert.equal(await phone.page.locator('.deft-soft-card').count(), 1, 'the rows stand together in one card');
+  const pieces: Array<{ top: number; bottom: number; left: number; right: number }> = await phone.page.locator('[data-card-row]').evaluateAll((all: HTMLElement[]) =>
+    all.map((el) => { const box = el.getBoundingClientRect(); return { top: box.top, bottom: box.bottom, left: box.left, right: box.right }; }));
+  assert.equal(pieces.length, 14);
+  for (const [i, piece] of pieces.slice(1).entries()) assert.ok(Math.abs(piece.top - pieces[i]!.bottom) < 0.1 && piece.left === pieces[i]!.left && piece.right === pieces[i]!.right, 'the rows stand together in one card');
+  const lines: number[] = await phone.page.locator('[data-card-row] > div').evaluateAll((all: HTMLElement[]) => all.map((el) => parseFloat(getComputedStyle(el).borderBottomWidth)));
+  assert.deepEqual([lines.slice(0, -1).every((line) => line > 0), lines.at(-1)], [true, 0], 'a line between rows, and none under the last');
   const { page } = await open(t, { width: 1280, height: 800, rows: [...listOf(2), approval('one', 5), { ...listOf(1)[0]!, id: 'last' }] });
   const edges = async (at: any) => { const box = await at.boundingBox(); return [box.x, box.x + box.width].map(Math.round); };
-  const cards = page.locator('.deft-soft-card');
-  await cards.nth(2).waitFor();
-  assert.equal(await cards.count(), 3, 'two rows, an approval, a row');
+  const cards = page.locator('[data-card-row], .deft-soft-card');
+  await cards.nth(3).waitFor();
+  assert.equal(await cards.count(), 4, 'two rows, an approval, a row');
   const first = await edges(cards.nth(0));
-  for (const at of [1, 2]) assert.deepEqual(await edges(cards.nth(at)), first);
+  for (const at of [1, 2, 3]) assert.deepEqual(await edges(cards.nth(at)), first);
   const [line, clear] = [await row(page, 'n1').boundingBox(), await button(row(page, 'n1'), 'Clear').boundingBox()];
   assert.ok(line.x - first[0]! >= 8 && first[1]! - (line.x + line.width) >= 8, 'the line between rows ends before the edges');
   assert.ok(line.x + line.width - (clear.x + clear.width) <= 2, 'at the right end');

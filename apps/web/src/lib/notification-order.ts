@@ -39,27 +39,12 @@ export function inListOrder<K extends Kept>(items: readonly AttentionItem[], kep
   return entries;
 }
 
-export type NotificationBlock<K> = { key: string; approval: NotificationEntry<K>; rows?: undefined } | { key: string; approval?: undefined; rows: NotificationEntry<K>[] };
-
 /**
- * The page's cards: an approval is one of its own, and the rows between two approvals stand together in one. A card of rows
- * is named after the approval under it: news comes in above, so the card, and the keyboard in it, stays where it is.
+ * The page's cards: an approval is one of its own, and the rows between two approvals look like one. The rows stay beside
+ * each other in the page all the same, and only know whether they are the first or the last of their card: in a box of
+ * their own they would be drawn anew when an approval between them goes, and a role chosen in one would be lost.
  */
-export function inCards<K>(entries: readonly NotificationEntry<K>[]): NotificationBlock<K>[] {
-  const blocks: NotificationBlock<K>[] = [];
-  let rows: NotificationEntry<K>[] = [];
-  const close = (below: string) => {
-    if (rows.length > 0) blocks.push({ key: `rows-above:${below}`, rows });
-    rows = [];
-  };
-  for (const entry of entries) {
-    if (!isApprovalRow(entry.id)) {
-      rows.push(entry);
-      continue;
-    }
-    close(entry.id);
-    blocks.push({ key: entry.id, approval: entry });
-  }
-  close('end');
-  return blocks;
+export function inCards<K>(entries: readonly NotificationEntry<K>[]): Array<{ entry: NotificationEntry<K>; approval: boolean; first: boolean; last: boolean }> {
+  const isRow = (entry: NotificationEntry<K> | undefined) => Boolean(entry && !isApprovalRow(entry.id));
+  return entries.map((entry, i) => ({ entry, approval: !isRow(entry), first: !isRow(entries[i - 1]), last: !isRow(entries[i + 1]) }));
 }
