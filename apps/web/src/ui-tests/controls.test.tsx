@@ -150,7 +150,7 @@ test('RecordKey and RecordPath: one small tag, and a path read as a list with th
   assert.equal((html.match(/<svg/g) ?? []).length, 1, 'a slash between, none before or after');
   assert.match(html, /<svg[^>]*aria-hidden="true"/);
   assert.ok(html.includes(key));
-  assert.equal(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 'Beacon BCN-17');
+  assert.deepEqual([...html.matchAll(/>([^<]+)</g)].map((m) => m[1]), ['Beacon', 'BCN-17']);
 });
 
 test('PageHeader: title, one quiet line, actions, tabs; the older names still work', () => {

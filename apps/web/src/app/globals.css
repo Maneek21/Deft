@@ -656,6 +656,7 @@ button.deft-soft-card:disabled { opacity: .5; cursor: not-allowed; }
 
 .deft-icon-button {
   display: inline-flex;
+  width: fit-content; /* a column would stretch it to its own width */
   min-width: 2rem;
   min-height: 2rem;
   align-items: center;
@@ -901,11 +902,12 @@ textarea.deft-input { padding-block: 7px; }
 /* Forced colours take fills and shadows away, so what is chosen gets a line, inside its edge, and an underline that
    stays when the focus ring takes the line's place. */
 @media (forced-colors: active) {
-  .deft-pill[data-active="true"],
-  .deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])),
-  .deft-tab:is([aria-selected="true"], [aria-current]:not([aria-current="false"])),
-  .deft-list-row:is([data-selected]:not([data-selected="false"]), [aria-selected="true"]),
-  .deft-nav-row[aria-current]:not([aria-current="false"]) {
+  /* :where keeps these weaker than the focus rule below. */
+  .deft-pill:where([data-active="true"]),
+  .deft-chip:where([aria-pressed="true"], [data-selected]:not([data-selected="false"])),
+  .deft-tab:where([aria-selected="true"], [aria-current]:not([aria-current="false"])),
+  .deft-list-row:where([data-selected]:not([data-selected="false"]), [aria-selected="true"]),
+  .deft-nav-row:where([aria-current]:not([aria-current="false"])) {
     outline: 2px solid Highlight;
     outline-offset: -2px;
     text-decoration: underline;
