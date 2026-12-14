@@ -527,7 +527,8 @@ export function AgentActionCard({
     : restRefused === 'failed' && view === 'full' ? 'failed'
     : content.part ? 'part'
     : compactCut ? 'cut' : 'complete';
-  const press = approvalPress({ view, content: contentState, level: approvalLevel(action), unnamed: content.unnamed });
+  const restUnread = restRefused === 'failed' && view === 'full';
+  const press = restUnread ? 'none' : approvalPress({ view, content: contentState, level: approvalLevel(action), unnamed: content.unnamed });
   // An agent's suggested document edit (M9; DOCS-UI U7): DocumentSuggestionCard while it is pending, the review's words once settled.
   const isDocumentEdit = action.action === 'edit_document';
   const documentEditIds = isDocumentEdit && typeof action.params.document_id === 'string' && typeof action.params.suggestion_id === 'string'
@@ -849,7 +850,7 @@ export function AgentActionCard({
   const notShown = contentState === 'unseen' ? 'Someone who can open this has to approve it.'
     : contentState === 'refused' ? (commentRefused || restRefused === 'gone' ? GONE : lostDocument ? LOST_DOCUMENT
       : restRefused === 'withheld' ? `Only ${reader} can read the rest of this.` : ONLY_REQUESTER)
-    : contentState === 'failed' && restRefused === 'failed' ? `${content.part} The rest could not be loaded.`
+    : restUnread ? `${content.part} The rest could not be loaded.`
     : !special && content.part ? content.part
     : contentState !== 'withheld' ? null
     : action.content_withheld ? `Only ${reader} can read this draft.`
@@ -932,9 +933,10 @@ export function AgentActionCard({
       {localError && <Callout tone="error" urgent><span className="break-words [overflow-wrap:anywhere]">{approvalErrorText(localError)}</span></Callout>}
 
       <div className="flex flex-wrap items-center gap-2">
-        {reviewControls.approve && restRefused === 'failed' && view === 'full' ? (
+        {reviewControls.approve && restUnread && (
           <button type="button" onClick={tryRestAgain} disabled={isBusy} className="deft-btn deft-btn-secondary">Try again</button>
-        ) : reviewControls.approve && press !== 'none' && (
+        )}
+        {reviewControls.approve && press !== 'none' && (
           <button type="button" ref={approveRef} onClick={pressMain} disabled={isBusy || press === 'wait'} className="deft-btn deft-btn-primary">
             {press === 'review' ? 'Review' : presentation.approveLabel}
           </button>

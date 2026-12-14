@@ -48,10 +48,13 @@ export function AppHeader({
   );
 }
 
-/** The moon: pop-ups and sounds are held back. Beside the person's name in the side menu, in the bar on a phone. */
-export function DoNotDisturbSign({ className = '' }: { className?: string }) {
+/**
+ * The moon: pop-ups and sounds are held back. Beside the person's name in the side menu, in the bar on a phone.
+ * `decorative` where the words are written beside it.
+ */
+export function DoNotDisturbSign({ decorative = false, className = '' }: { decorative?: boolean; className?: string }) {
   return (
-    <span role="img" aria-label="Do Not Disturb is on" title="Do Not Disturb is on" className={`inline-flex flex-shrink-0 items-center ${className}`} style={{ color: 'var(--warning)' }}>
+    <span {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': 'Do Not Disturb is on', title: 'Do Not Disturb is on' })} data-dnd-sign="" className={`inline-flex flex-shrink-0 items-center ${className}`} style={{ color: 'var(--warning)' }}>
       <Moon size={16} strokeWidth={1.5} aria-hidden="true" />
     </span>
   );
