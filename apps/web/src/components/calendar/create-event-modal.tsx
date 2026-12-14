@@ -11,7 +11,7 @@ import { X, Users } from 'lucide-react';
 import { PersonAvatar } from '../person-avatar';
 import { AIBadge } from '../ai-badge';
 import { AppDialog } from '../overlay-primitives';
-import { AuthContext } from '@/lib/auth-context';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 
 type OrgMember = { id: string; name: string | null; email: string | null; avatar_url: string | null; kind?: string | null };
 
@@ -28,7 +28,7 @@ export function CreateEventModal({
   editEvent?: CalEvent;
 }) {
   const today = new Date();
-  const deftyUserId = useContext(AuthContext)?.org?.defty_user_id ?? null;
+  const deftyUserId = useDeftyUserId();
   const fieldId = useId();
   const todayStr = dateKeyInUserTimezone(today);
 
@@ -224,7 +224,7 @@ export function CreateEventModal({
                     <button key={m.id} type="button"
                       onClick={() => { setAttendees(prev => [...prev, m]); setAttendeeSearch(''); setShowAttendeeDropdown(false); }}
                       className="deft-menu-item flex w-full items-center gap-2 px-2 text-left text-[13px]">
-                      <PersonAvatar name={calendarMemberDisplayName(m)} avatarUrl={m.avatar_url} kind={m.kind} isDefty={Boolean(deftyUserId) && m.id === deftyUserId} size={20} />
+                      <PersonAvatar name={calendarMemberDisplayName(m)} avatarUrl={m.avatar_url} kind={m.kind} isDefty={m.id === deftyUserId} size={20} />
                       <span className="min-w-0 truncate">{calendarMemberDisplayName(m)}</span>
                       {m.kind === 'agent' && <AIBadge />}
                       <span className="ml-auto min-w-0 truncate text-[12px]" style={{ color: 'var(--outline)' }}>{m.email}</span>

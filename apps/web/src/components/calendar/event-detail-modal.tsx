@@ -23,6 +23,7 @@ import { PersonAvatar } from '@/components/person-avatar';
 import { AIBadge } from '@/components/ai-badge';
 import { AppDialog } from '@/components/overlay-primitives';
 import ConfirmDialog from '@/components/confirm-dialog';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import {
   X, MapPin, ExternalLink, Users, Video, FileText, FilePlus,
   Clock, Edit2, Trash2,
@@ -56,6 +57,7 @@ export function EventDetailModal({
 }) {
   const [showEdit, setShowEdit] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const deftyUserId = useDeftyUserId();
   const [deleting, setDeleting] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
   const router = useRouter();
@@ -91,7 +93,6 @@ export function EventDetailModal({
   // emails a guest may not see; a member without an email can't match.
   const auth = useContext(AuthContext);
   const scope = auth?.sessionCacheScope ?? null;
-  const deftyUserId = auth?.org?.defty_user_id ?? null;
   const members = useSWR<VisibleMember[]>(attendees.length > 0 ? membersKey(scope) : null, fetchScopedJson, { revalidateOnFocus: false });
   const memberByEmail = useMemo(() => {
     const byEmail = new Map<string, VisibleMember & { name: string }>();
@@ -236,7 +237,7 @@ export function EventDetailModal({
                   const response = responseOf(a.responseStatus);
                   return (
                     <li key={`${a.email ?? ''}-${i}`} data-testid="event-attendee" className="flex min-w-0 items-center gap-2">
-                      {member && <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={Boolean(deftyUserId) && member.id === deftyUserId} size={20} />}
+                      {member && <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind} isDefty={member.id === deftyUserId} size={20} />}
                       <span className="min-w-0 truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>
                         {attendeeLabel(a, nameByEmail)}
                       </span>

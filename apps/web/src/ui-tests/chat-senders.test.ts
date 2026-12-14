@@ -103,6 +103,10 @@ async function show(surface: 'channel' | 'thread') {
   window.__deftApiOverride = (_method: string, bare: string) => {
     if (bare === '/api/messages/s1') return { body: { messages: MESSAGES, next_cursor: null } };
     if (bare === '/api/messages/nadia/thread') return { body: { parent: MESSAGES[0], replies: MESSAGES.slice(1) } };
+    if (bare.startsWith('/api/members/u-')) {
+      const sender = MESSAGES.find((entry) => `/api/members/${entry.user_id}` === bare)!;
+      return { body: { id: sender.user_id, name: sender.user_name, kind: sender.user_kind, email: '', avatar_url: null, role: 'member', last_seen_at: null } };
+    }
     if (bare === '/api/agent-employees') return { body: EMPLOYEES };
     return undefined;
   };
@@ -162,3 +166,36 @@ for (const surface of ['channel', 'thread'] as const) {
     });
   });
 }
+
+test('the profile card keeps the shape and says the state, and only a person is online there', async () => {
+  const document = await show('channel');
+  const card = async (id: string, name: string) => {
+    row(document, id, name).querySelector(`[title="${name}"]`).click();
+    const started = Date.now();
+    for (;;) {
+      const open = document.querySelector('.fixed.w-\\[280px\\]');
+      if (open?.querySelector(`[title="${name}"]`)) return open;
+      assert.ok(Date.now() - started < 5_000, `the card of ${id}`);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  };
+  const facts = async (id: string, name: string) => {
+    const open = await card(id, name);
+    const avatar = open.querySelector(`[title="${name}"]`);
+    const seen = {
+      square: avatar.className.includes('rounded-[10px]'),
+      dot: open.querySelector('[style*="--status-green"]') !== null,
+      active: open.textContent.includes('Active now'),
+      offline: open.textContent.includes('Offline'),
+      words: ['Agent', 'Paused', 'Stopped', 'Over budget'].filter((word) => [...open.querySelectorAll('span')].some((span: any) => span.textContent.trim() === word)),
+    };
+    open.querySelector('button').click();
+    return seen;
+  };
+  const agent = { square: true, dot: false, active: false, offline: false };
+  assert.deepEqual(await facts('nadia', 'Nadia'), { square: false, dot: true, active: true, offline: false, words: [] });
+  assert.deepEqual(await facts('paused', 'Fern'), { ...agent, words: ['Agent', 'Paused'] });
+  assert.deepEqual(await facts('over', 'Flint'), { ...agent, words: ['Agent', 'Over budget'] });
+  assert.deepEqual(await facts('defty', 'Defty'), { ...agent, words: ['Agent'] });
+  assert.deepEqual(await facts('hook', 'Deploys'), { ...agent, square: false, words: [] });
+});
