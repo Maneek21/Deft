@@ -877,7 +877,7 @@ export default function McpAccessPage() {
                       <summary className="flex cursor-pointer list-none items-center gap-3 py-4 focus-visible:outline-2">
                         <span
                           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg"
-                          style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
+                          style={{ background: 'var(--bg-active)', color: 'var(--primary)' }}
                         >
                           {connection.kind === 'token' ? <KeyRound size={18} /> : <Globe2 size={18} />}
                         </span>

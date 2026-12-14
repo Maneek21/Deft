@@ -69,7 +69,7 @@
 }
 
 .setup nav [aria-current='step'] > span:first-child {
-  background: var(--primary-container);
+  background: var(--bg-active);
 }
 
 .clientChoice {
