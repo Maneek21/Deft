@@ -2699,6 +2699,7 @@ export function SpaceChat({
       {profileCard && (
         <UserProfileCard
           userId={profileCard.userId}
+          known={messages.find((message) => message.user_id === profileCard.userId)}
           anchorRect={profileCard.rect}
           onClose={() => setProfileCard(null)}
         />

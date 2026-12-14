@@ -6,7 +6,10 @@ import { api } from '@/lib/api';
 import { useChatContext } from '@/lib/chat-context';
 import { canPreviewSpace, joinPublicSpacePath, previewMessagesPath, publicSpaceDetailsPath } from '@/lib/public-spaces';
 import { formatDayLabel, formatMessageTime, isSameDay } from '@/lib/time';
+import { messageSender, type SenderKind } from '@/lib/message-sender';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { PersonAvatar } from './person-avatar';
+import { AIBadge } from './ai-badge';
 import { ThreadMessageContent } from './thread-panel';
 import { ProtectedDownload } from './protected-file';
 import { ClipCard } from './clip-card';
@@ -17,8 +20,10 @@ type PreviewSpace = { id: string; name: string; type: string; topic?: string | n
 type PreviewMessage = {
   id: string;
   content: string;
+  user_id: string;
   user_name: string;
   user_avatar: string | null;
+  user_kind?: SenderKind | null;
   created_at: string;
   is_deleted: boolean;
   reply_count?: number;
@@ -58,6 +63,7 @@ function displayedMessage(message: PreviewMessage) {
 
 /** Fetches only replies: opening a preview thread never marks it read or subscribes to writes. */
 function PreviewThread({ parentId, highlightMessageId, onClose }: { parentId: string; highlightMessageId?: string; onClose: () => void }) {
+  const deftyUserId = useDeftyUserId();
   const [replies, setReplies] = useState<PreviewMessage[] | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -87,7 +93,9 @@ function PreviewThread({ parentId, highlightMessageId, onClose }: { parentId: st
             <div key={reply.id} ref={reply.id === highlightMessageId ? target : undefined}
               data-highlighted={reply.id === highlightMessageId || undefined}
               className={`py-2 ${reply.id === highlightMessageId ? 'rounded-[var(--radius-sm)] ring-1 ring-current' : ''}`}>
-              <p className="text-[14px] font-semibold">{reply.user_name} <span className="deft-num text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{formatMessageTime(reply.created_at)}</span></p>
+              <p className="text-[14px] font-semibold">
+                {reply.user_name} {messageSender(reply, deftyUserId).isAgent && <AIBadge />} <span className="deft-num text-[12px] font-normal" style={{ color: 'var(--outline)' }}>{formatMessageTime(reply.created_at)}</span>
+              </p>
               <PreviewMessageBody message={reply} />
             </div>
           ))}
@@ -106,6 +114,7 @@ function PreviewThread({ parentId, highlightMessageId, onClose }: { parentId: st
  */
 export function PublicSpacePreview({ spaceId, ready, highlightMessageId, initialThreadId }: Props) {
   const { refreshSpaces } = useChatContext();
+  const deftyUserId = useDeftyUserId();
   const [state, setState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const [space, setSpace] = useState<PreviewSpace | null>(null);
   const [messages, setMessages] = useState<PreviewMessage[]>([]);
@@ -231,6 +240,7 @@ export function PublicSpacePreview({ spaceId, ready, highlightMessageId, initial
           <p className="py-6 text-center text-[13px]" style={{ color: 'var(--outline)' }}>No messages yet.</p>
         )}
         {messages.filter(displayedMessage).map((message, index, displayed) => {
+          const sender = messageSender(message, deftyUserId);
           const previous = displayed[index - 1];
           const newDay = !previous || !isSameDay(previous.created_at, message.created_at);
           return (
@@ -239,10 +249,11 @@ export function PublicSpacePreview({ spaceId, ready, highlightMessageId, initial
                 <p className="py-2 text-center text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>{formatDayLabel(message.created_at)}</p>
               )}
               <div className="flex gap-3 py-1.5">
-                <PersonAvatar name={message.user_name} avatarUrl={message.user_avatar} size={32} />
+                <PersonAvatar name={message.user_name} avatarUrl={message.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} />
                 <div className="flex-1 min-w-0">
                   <p className="text-[14px]">
                     <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{message.user_name}</span>
+                    {sender.isAgent && <AIBadge className="ml-2" />}
                     <span className="deft-num ml-2 text-[12px]" style={{ color: 'var(--outline)' }}>{formatMessageTime(message.created_at)}</span>
                   </p>
                   <PreviewMessageBody message={message} />
