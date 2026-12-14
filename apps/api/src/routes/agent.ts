@@ -11,7 +11,7 @@ import { getModuleInstallation, getModuleRecord, humanModuleActor, listModuleRec
 import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
-import { eq, and, asc, desc, sql, inArray, isNull, notInArray, getTableColumns } from 'drizzle-orm';
+import { eq, and, asc, desc, gte, sql, inArray, isNotNull, isNull, notInArray, getTableColumns } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
@@ -56,11 +56,13 @@ import {
   sanitizeModuleActionParamsForReceipt,
   hasHumanMcpBulkProvenance,
 } from '../lib/agent-approval-resolver.js';
+import { checkUndo, undoKindOf, withActionReceipts } from '../lib/agent-action-receipts.js';
+import { approvalReviewFacts, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
-import { getIO } from '../socket.js';
+import { emitOrgTaskEvent, getIO } from '../socket.js';
 import { formatApprovalConfirmation } from '../lib/agent-action-confirmation.js';
 import { recordActionApproverDecision, resolveAttentionBySource } from '../lib/attention.js';
 import {
@@ -81,6 +83,7 @@ import {
   redactReceiptContent,
   visibleModuleActionSql,
 } from '../lib/module-action-visibility.js';
+import { canReadSpace } from '../lib/space-membership.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { sanitizeAgentMetadataForStorage } from '../lib/module-agent-history.js';
 import {
@@ -818,6 +821,8 @@ agentRoutes.get('/conversations/:id/messages', async (c) => {
       visibleActionSql(user),
     ))).map(redactActionContent);
 
+  const actionFacts = await approvalReviewFacts(user, actionList.map((action) => action.id));
+
   // Map to the shape AgentChat expects and attach pending_actions.
   const visibleToolNames = new Map<string, string>();
   const messagesWithActions = (await projectMessagesForViewer(user, visible)).map((r) => {
@@ -853,6 +858,7 @@ agentRoutes.get('/conversations/:id/messages', async (c) => {
             executed_at: a.executed_at,
             error: a.error,
             ...(a.content_redacted ? { content_redacted: true as const } : {}),
+            ...actionFacts.get(a.id),
           };
         }),
     };
@@ -914,11 +920,7 @@ agentRoutes.get('/actions/pending', async (c) => {
   // The pending queue is reviewer-gated (the gate's room check included), so
   // this redacts nothing in practice; it keeps the one rule on every list.
   const rowsWithSources = (await attachSourceMessagePreviews(user, rows)).map(redactActionContent);
-  const actions = rowsWithSources.map((r) => ({
-    ...r,
-    proposer: hasHumanMcpBulkProvenance(r) ? 'user' : r.source === 'defty_capture' || !r.agent_employee_id ? 'defty' : 'employee',
-  }));
-  return c.json({ actions });
+  return c.json({ actions: await withApprovalReviewFacts(user, rowsWithSources) });
 });
 
 // P4-4 — Pending actions keyed by message, scoped to a space.
@@ -1007,7 +1009,6 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
             source_message_space_id: row.source_message_space_id ?? null,
           }
         : row.params,
-      proposer: hasHumanMcpBulkProvenance(row) ? 'user' : row.source === 'defty_capture' || !row.agent_employee_id ? 'defty' : 'employee',
       created_at: normalizeTimestamp(row.created_at),
       updated_at: normalizeTimestamp(row.updated_at),
       approved_at: normalizeTimestamp(row.approved_at),
@@ -1016,7 +1017,76 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     };
   });
 
-  return c.json(normalizedRows);
+  return c.json(await withApprovalReviewFacts(user, normalizedRows as Array<{ id: string }>));
+});
+
+const settledBySpaceSchema = z.object({
+  space_id: z.string().min(1),
+  since: z.string().datetime({ offset: true }).optional(),
+});
+
+/** Work queued for a connected agent, not something an agent did. */
+const QUEUED_WORK_ACTIONS = ['chat_mention', 'heartbeat_tick', 'trigger_dispatch', 'task_assigned', 'delegation_self_report'];
+
+// The finished actions of a room, each with its receipt, so a receipt stays
+// with its message. For every reader of the room who may see the action at
+// all (`visibleActionSql`), not only for the person who reviewed it. A capture
+// is never listed in a room, as in pending-by-space.
+agentRoutes.get('/actions/settled-by-space', async (c) => {
+  const user = c.get('user');
+  const query = settledBySpaceSchema.safeParse({ space_id: c.req.query('space_id'), since: c.req.query('since') });
+  if (!query.success) {
+    return c.json({ error: 'space_id is required, and since must be a date and time', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const { space_id: spaceId, since } = query.data;
+  // An empty list rather than a 403, as in pending-by-space.
+  if (!(await canReadSpace(spaceId, user.id, user.org_id))) return c.json([]);
+
+  const rows = await db
+    .select({
+      id: agentActions.id,
+      message_id: agentActions.message_id,
+      user_id: agentActions.user_id,
+      action: agentActions.action,
+      params: agentActions.params,
+      result: agentActions.result,
+      error: agentActions.error,
+      source: agentActions.source,
+      approval_tier: agentActions.approval_tier,
+      approval_status: agentActions.approval_status,
+      created_at: agentActions.created_at,
+      executed_at: agentActions.executed_at,
+      agent_employee_id: agentActions.agent_employee_id,
+      employee_name: agentEmployees.name,
+      employee_slug: agentEmployees.slug,
+      employee_avatar: agentEmployees.avatar_url,
+      content_visible: actionContentSql(user),
+    })
+    .from(agentActions)
+    .innerJoin(messages, and(eq(messages.id, agentActions.message_id), eq(messages.org_id, agentActions.org_id)))
+    .leftJoin(agentEmployees, and(
+      eq(agentActions.agent_employee_id, agentEmployees.id),
+      eq(agentEmployees.org_id, user.org_id),
+    ))
+    .where(and(
+      eq(agentActions.org_id, user.org_id),
+      eq(messages.space_id, spaceId),
+      eq(agentActions.approval_status, 'approved'),
+      since ? gte(agentActions.executed_at, new Date(since)) : isNotNull(agentActions.executed_at),
+      notInArray(agentActions.action, QUEUED_WORK_ACTIONS),
+      sql`${agentActions.source} IS DISTINCT FROM 'defty_capture'`,
+      visibleActionSql(user),
+    ))
+    .orderBy(desc(agentActions.executed_at), desc(agentActions.id))
+    .limit(200);
+
+  // The same hiding as the other lists: a draft's text only for the person who asked,
+  // and D-003 last, so it always wins.
+  const shown = rows.map((row) => {
+    const { user_id: _requester, ...rest } = redactActionContent(documentTextParamsForViewer(row, user.id));
+    return rest;
+  });
+  return c.json(await withActionReceipts(user, await withApprovalReviewFacts(user, shown)));
 });
 
 // Block 3.8 — Agent trace export. Downloads the full tool-call tree
@@ -1165,17 +1235,12 @@ agentRoutes.get('/actions/recent', async (c) => {
     .limit(limit);
 
   return c.json({
-    actions: rows.map((r) => {
+    actions: await withApprovalReviewFacts(user, rows.map((r) => {
       // M7 fix round 3: a document draft's text only for the person who asked.
       // D-003 last, so it always wins: content the reader may not read is redacted.
-      const redacted = redactActionContent(documentTextParamsForViewer(r, user.id));
-      const { user_id: _requester, ...shown } = redacted;
-      return {
-        ...shown,
-        // As on master: the proposer is read from the redacted row.
-        proposer: hasHumanMcpBulkProvenance(redacted) ? 'user' : redacted.source === 'defty_capture' || !redacted.agent_employee_id ? 'defty' : 'employee',
-      };
-    }),
+      const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(r, user.id));
+      return shown;
+    })),
   });
 });
 
@@ -1276,7 +1341,16 @@ async function notReviewableAnswer(c: Context, user: ActionReviewer, actionId: s
   return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
 }
 
-agentRoutes.post('/actions/:id/approve', (c) => approveActionAsReviewer(c, c.get('user'), c.req.param('id')));
+agentRoutes.post('/actions/:id/approve', async (c) => {
+  const user = c.get('user');
+  const actionId = c.req.param('id');
+  const response = await approveActionAsReviewer(c, user, actionId);
+  if (!response.ok) return response;
+  // What the card needs to say once it is approved, with the answer.
+  const [receipted] = await withActionReceipts(user, [{ id: actionId }]);
+  const facts = (await approvalReviewFacts(user, [actionId])).get(actionId);
+  return c.json({ ...await response.json() as Record<string, unknown>, ...facts, receipt: receipted?.receipt ?? null }, response.status as 200 | 202);
+});
 
 /** Approve an action for `user`: the web approve route and the personal MCP tool. */
 export async function approveActionAsReviewer(c: Context, user: ActionReviewer, actionId: string): Promise<Response> {
@@ -1943,20 +2017,6 @@ function approvalRetryableBody(error: string) {
   };
 }
 
-function nothingRecorded() {
-  return new UndoRefusal(409, 'UNDO_NOT_APPLICABLE', 'This action did not record what it changed, so it cannot be undone.');
-}
-
-/** Action names undo can reverse, mapped to the reversal that applies. */
-const UNDO_KIND_BY_ACTION: Record<string, 'create_task' | 'update_task_status' | 'assign_task' | 'post_message'> = {
-  create_task: 'create_task',
-  update_task_status: 'update_task_status',
-  close_task: 'update_task_status',
-  reopen_task: 'update_task_status',
-  assign_task: 'assign_task',
-  post_message: 'post_message',
-};
-
 agentRoutes.post('/actions/:id/undo', async (c) => {
   const user = c.get('user');
   const actionId = c.req.param('id');
@@ -1972,7 +2032,7 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
     .limit(1);
   // close_task / reopen_task are stored under their own names but executed
   // (and reversed) as a status change.
-  const undoKind = action ? UNDO_KIND_BY_ACTION[action.action] : undefined;
+  const undoKind = action ? undoKindOf(action.action) : undefined;
   // Only the requester or an owner/admin who can still see the target may
   // undo; anyone else gets the same answer as for a missing action.
   if (!action || !(await canUndoAgentAction(user, { ...action, action: undoKind ?? action.action }))) {
@@ -1990,15 +2050,14 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
 
   const beforeState = action.before_state as Record<string, any> | null;
   const afterState = action.after_state as Record<string, any> | null;
-  const result = action.result as Record<string, any> | null;
 
-  // The reversal and the undone_at stamp commit together. The stamp is a
-  // conditional claim, so two undos cannot both run, and each reversal only
-  // applies while the target still holds the value this action wrote: a
-  // later change by someone else is never overwritten.
-  let audit: Parameters<typeof logAuditEvent>[0] | null = null;
+  // The undone_at stamp, the check, the reversal and the audit entry commit
+  // together. The stamp is a conditional claim, so two undos cannot both run,
+  // and the check locks what it reads: an undo never throws away what came
+  // after the action (lib/agent-action-receipts.ts).
+  let sent: () => void;
   try {
-    await db.transaction(async (tx) => {
+    sent = await db.transaction(async (tx) => {
       const [claimed] = await tx
         .update(agentActions)
         .set({ undone_at: new Date() })
@@ -2010,146 +2069,77 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
         .returning({ id: agentActions.id });
       if (!claimed) throw new UndoRefusal(400, 'ALREADY_UNDONE', 'Already undone');
 
+      const check = await checkUndo(tx, undoKind, action, true);
+      if (!check.ok) throw new UndoRefusal(check.status, check.code, check.message);
+      const [targetId, ...subtaskIds] = check.ids;
+      const logUndo = (entityType: 'task' | 'message', undoneState: unknown, metadata: Record<string, unknown> = {}) => logAuditEvent({
+        orgId: user.org_id,
+        actorType: 'user',
+        actorId: user.id,
+        action: `undo_${undoKind}`,
+        entityType,
+        entityId: targetId,
+        beforeState: afterState,
+        afterState: undoneState,
+        metadata: { action_id: actionId, ...metadata },
+      }, tx);
+
       switch (undoKind) {
         case 'create_task': {
-          const taskId = result?.task_id;
-          if (!taskId) throw nothingRecorded();
-          const [deleted] = await tx.update(tasks).set({ is_deleted: true })
-            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-            .returning({ id: tasks.id });
-          if (!deleted) throw new UndoRefusal(409, 'UNDO_CONFLICT', 'The task was already deleted.');
-          // Subtasks this action created go with their parent. Only ids the
-          // action recorded, still under that parent, in this org.
-          const subtaskIds = (Array.isArray(result?.subtasks) ? result.subtasks : [])
-            .map((subtask: unknown) => (subtask && typeof subtask === 'object'
-              ? (subtask as Record<string, unknown>).id ?? (subtask as Record<string, unknown>).task_id
-              : null))
-            .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0);
-          const deletedSubtasks = subtaskIds.length === 0 ? [] : await tx.update(tasks).set({ is_deleted: true })
-            .where(and(
-              inArray(tasks.id, subtaskIds),
-              eq(tasks.org_id, user.org_id),
-              eq(tasks.parent_task_id, taskId),
-              eq(tasks.is_deleted, false),
-            ))
-            .returning({ id: tasks.id });
-          await tx.insert(taskActivity).values([taskId, ...deletedSubtasks.map((row) => row.id)].map((id) => ({
+          // Subtasks this action created go with their parent.
+          await tx.update(tasks).set({ is_deleted: true })
+            .where(and(inArray(tasks.id, check.ids), eq(tasks.org_id, user.org_id)));
+          await tx.insert(taskActivity).values(check.ids.map((id) => ({
             org_id: user.org_id,
             task_id: id,
             user_id: user.id,
             action: 'deleted',
           })));
-          audit = {
-            orgId: user.org_id,
-            actorType: 'user',
-            actorId: user.id,
-            action: 'undo_create_task',
-            entityType: 'task',
-            entityId: taskId,
-            beforeState: afterState,
-            afterState: { is_deleted: true },
-            metadata: { action_id: actionId, deleted_subtask_ids: deletedSubtasks.map((row) => row.id) },
-          };
-          break;
+          await logUndo('task', { is_deleted: true }, { deleted_subtask_ids: subtaskIds });
+          return () => { for (const id of check.ids) emitOrgTaskEvent(user.org_id, 'task:deleted', { id }); };
         }
 
         case 'update_task_status': {
-          const taskId = beforeState?.task_id || result?.task_id;
-          const oldStatus = beforeState?.status;
-          if (!taskId || !oldStatus) throw nothingRecorded();
-          const writtenStatus = afterState?.status;
-          if (typeof writtenStatus !== 'string') {
-            throw new UndoRefusal(409, 'UNDO_CONFLICT', 'This action did not record the status it set, so it cannot be undone safely.');
-          }
-          const [reverted] = await tx.update(tasks).set({ status: oldStatus })
-            .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.status, writtenStatus as any)))
-            .returning({ id: tasks.id });
-          if (!reverted) {
-            throw new UndoRefusal(409, 'UNDO_CONFLICT', 'The task status has changed since this action. Undo would overwrite that change.');
-          }
+          await tx.update(tasks).set({ status: beforeState?.status })
+            .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
           await tx.insert(taskActivity).values({
             org_id: user.org_id,
-            task_id: taskId,
+            task_id: targetId,
             user_id: user.id,
             action: 'status_changed',
             field: 'status',
-            old_value: writtenStatus,
-            new_value: oldStatus,
+            old_value: afterState?.status,
+            new_value: beforeState?.status,
           });
-          audit = {
-            orgId: user.org_id,
-            actorType: 'user',
-            actorId: user.id,
-            action: 'undo_update_task_status',
-            entityType: 'task',
-            entityId: taskId,
-            beforeState: afterState,
-            afterState: beforeState,
-            metadata: { action_id: actionId },
-          };
-          break;
+          await logUndo('task', beforeState);
+          return () => emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['status'] });
         }
 
         case 'assign_task': {
-          const taskId = beforeState?.task_id || result?.task_id;
           const oldAssigneeId = beforeState?.assignee_id ?? null;
-          if (!taskId) throw nothingRecorded();
-          if (!afterState || !('assignee_id' in afterState)) {
-            throw new UndoRefusal(409, 'UNDO_CONFLICT', 'This action did not record the assignee it set, so it cannot be undone safely.');
-          }
-          const writtenAssigneeId: string | null = afterState.assignee_id ?? null;
-          const [reverted] = await tx.update(tasks).set({ assignee_id: oldAssigneeId })
-            .where(and(
-              eq(tasks.id, taskId),
-              eq(tasks.org_id, user.org_id),
-              writtenAssigneeId === null ? isNull(tasks.assignee_id) : eq(tasks.assignee_id, writtenAssigneeId),
-            ))
-            .returning({ id: tasks.id });
-          if (!reverted) {
-            throw new UndoRefusal(409, 'UNDO_CONFLICT', 'The task has been reassigned since this action. Undo would overwrite that change.');
-          }
+          await tx.update(tasks).set({ assignee_id: oldAssigneeId })
+            .where(and(eq(tasks.id, targetId), eq(tasks.org_id, user.org_id)));
           await tx.insert(taskActivity).values({
             org_id: user.org_id,
-            task_id: taskId,
+            task_id: targetId,
             user_id: user.id,
             action: 'field_changed',
             field: 'assignee',
-            old_value: writtenAssigneeId,
+            old_value: afterState?.assignee_id ?? null,
             new_value: oldAssigneeId,
           });
-          audit = {
-            orgId: user.org_id,
-            actorType: 'user',
-            actorId: user.id,
-            action: 'undo_assign_task',
-            entityType: 'task',
-            entityId: taskId,
-            beforeState: afterState,
-            afterState: beforeState,
-            metadata: { action_id: actionId },
-          };
-          break;
+          await logUndo('task', beforeState);
+          return () => emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['assignee_id'] });
         }
 
         case 'post_message': {
-          const messageId = result?.message_id;
-          if (!messageId) throw nothingRecorded();
           const [deleted] = await tx.update(messages).set({ is_deleted: true })
-            .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
-            .returning({ id: messages.id });
-          if (!deleted) throw new UndoRefusal(409, 'UNDO_CONFLICT', 'The message was already deleted.');
-          audit = {
-            orgId: user.org_id,
-            actorType: 'user',
-            actorId: user.id,
-            action: 'undo_post_message',
-            entityType: 'message',
-            entityId: messageId,
-            beforeState: afterState,
-            afterState: { is_deleted: true },
-            metadata: { action_id: actionId },
+            .where(and(eq(messages.id, targetId), eq(messages.org_id, user.org_id)))
+            .returning({ space_id: messages.space_id });
+          await logUndo('message', { is_deleted: true });
+          return () => {
+            if (deleted) getIO()?.to(`space:${deleted.space_id}`).emit('message:deleted', { id: targetId, space_id: deleted.space_id });
           };
-          break;
         }
       }
     });
@@ -2161,7 +2151,8 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
     return c.json({ error: 'Failed to undo action', code: 'UNDO_FAILED' }, 500);
   }
 
-  if (audit) await logAuditEvent(audit);
+  // Only once it is committed, to the people a normal delete or edit tells.
+  try { sent(); } catch { console.warn('[undo] Live update failed'); }
   return c.json({ success: true });
 });
 
@@ -2183,11 +2174,11 @@ agentRoutes.get('/actions', async (c) => {
     LIMIT 100
   `);
   const rawRows = ((rows as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[])) as Array<{
-    action: string; params?: unknown; user_id?: string | null; content_visible?: unknown;
+    id: string; action: string; params?: unknown; user_id?: string | null; content_visible?: unknown;
   }>;
   // M7 fix round 3: a document draft's text only for the person who asked.
   // D-003 last, so it always wins: content the reader may not read is redacted.
-  return c.json(rawRows.map((row) => redactActionContent(documentTextParamsForViewer(row, user.id))));
+  return c.json(await withApprovalReviewFacts(user, rawRows.map((row) => redactActionContent(documentTextParamsForViewer(row, user.id)))));
 });
 
 // Phase 7 — fetch the most-recent receipt for an action and report whether

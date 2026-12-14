@@ -5,6 +5,7 @@ import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { useAuth } from '@/lib/auth-context';
+import type { ApprovalFacts } from '@/lib/approval-action';
 import { sessionSWRKey, sessionSWRPath, sessionSWRScope, isActiveSessionCacheKey, getActiveSessionCacheScope } from '@/lib/session-cache';
 
 export type AttentionLane = 'needs_you' | 'updates';
@@ -35,7 +36,7 @@ export type AttentionApproval = {
   /** Absent from servers that predate it: the card then keeps its controls. */
   viewer_can_approve?: boolean;
   viewer_can_reject?: boolean;
-};
+} & Partial<ApprovalFacts>;
 
 export type AttentionItem = {
   id: string;

@@ -108,7 +108,8 @@ function measure() {
 function watch() {
   const wanted = new Set<Element>([...parts].flatMap(([element, kind]) => {
     if (kind === 'box') return [...boxParts(element), ...element.querySelectorAll(`[${DOCK_POPUP_ATTRIBUTE}]`)];
-    return kind === 'column' ? [element, ...element.children] : [element];
+    // Not the column itself: its height follows the numbers written here, and would go round in a circle.
+    return kind === 'column' ? [...element.children] : [element];
   }));
   for (const element of watched) if (!wanted.has(element)) { sizes?.unobserve(element); watched.delete(element); }
   for (const element of wanted) if (!watched.has(element)) { sizes?.observe(element); watched.add(element); }
