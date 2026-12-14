@@ -30,6 +30,7 @@ import { Lightbox } from './lightbox';
 import { useToast } from './toast';
 import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
+import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
@@ -326,7 +327,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
       const map: Record<string, AgentAction[]> = {};
       for (const action of list) {
         if (!action.message_id) continue;
-        (map[action.message_id] ??= []).push(action);
+        (map[action.message_id] ??= []).push(actionFromApproval(action));
       }
       return map;
     },
