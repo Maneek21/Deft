@@ -35,7 +35,7 @@ import { approvalContent, compactBlocks, namedIn } from '@/lib/approval-content'
 import { checkApproval, isCheckingApproval, keepAcceptedInPart, readActionNow, watchApprovals, type ActionNow } from '@/lib/approval-decision';
 import { approvalPress, type ApprovalContentState } from '@/lib/approval-press';
 import { useChatContext } from '@/lib/chat-context';
-import { loadTaskReviewLabels, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
+import { loadTaskReviewLabels, namesDeftTasks, taskIdFields, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
 import { stripHtml } from '@/lib/strip-html';
 import {
@@ -88,6 +88,8 @@ export type AgentAction = {
   receipt?: AgentActionReceipt | null;
   /** Said beside how it ended when the press here did not decide it: somebody else was first. */
   decision_note?: string;
+  /** What this card looked up by id, for the words of its receipt. Not from the server. */
+  names?: Record<string, string>;
 } & Partial<ApprovalFacts>;
 
 /**
@@ -404,8 +406,15 @@ export function AgentActionCard({
   }, [openedFor]);
   const [taskReviewLabels, setTaskReviewLabels] = useState<TaskReviewLabels | null>(null);
   const isTaskReview = ['create_task', 'task_create', 'task_update'].includes(action.action);
-  const taskTargetsJson = JSON.stringify(isTaskReview ? taskReviewTargets(action.params) : []);
-  const taskLabelKey = user && org && sessionCacheScope && isTaskReview
+  // Tasks are looked up for a decision that is still to be made, and their names are kept for its receipt. A list of
+  // what was decided long ago asks for none.
+  const [waitedFor, setWaitedFor] = useState(serverStatus === 'pending' ? action.id : null);
+  if (serverStatus === 'pending' && waitedFor !== action.id) setWaitedFor(action.id);
+  const taskIds = taskIdFields(action);
+  const taskTargets = [...(isTaskReview ? taskReviewTargets(action.params) : []),
+    ...(waitedFor === action.id ? taskIds.map(({ id }) => ({ kind: 'tasks' as const, id })) : [])];
+  const taskTargetsJson = JSON.stringify(taskTargets);
+  const taskLabelKey = user && org && sessionCacheScope && taskTargets.length > 0
     ? JSON.stringify([user.id, org.id, sessionCacheScope, action.id, action.action, taskTargetsJson]) : null;
   const currentTaskLabels = taskReviewLabels?.key === taskLabelKey
     && getActiveSessionCacheScope() === sessionCacheScope ? taskReviewLabels : null;
@@ -423,7 +432,7 @@ export function AgentActionCard({
 
   const humanized = humanizeToolName(action.action);
   const displayParams = isTaskReview ? taskReviewDisplayParams(action.params, currentTaskLabels) : action.params;
-  const presentation = getAgentActionPresentation({ ...action, params: displayParams }, chat);
+  const presentation = getAgentActionPresentation({ ...action, params: displayParams, names: currentTaskLabels?.names }, chat);
   const displayLabel = ACTION_LABELS[action.action] ?? humanized.full;
   const captureLabel = typeof action.params.capture_kind === 'string'
     ? CAPTURE_LABELS[action.params.capture_kind] ?? null
@@ -737,7 +746,7 @@ export function AgentActionCard({
     );
   }
 
-  const finished: AgentAction = { ...action, result: localResult ?? action.result, receipt: action.receipt ?? localReceipt };
+  const finished: AgentAction = { ...action, names: currentTaskLabels?.names, result: localResult ?? action.result, receipt: action.receipt ?? localReceipt };
   const signedReceiptLink = !isAppRunAction && hasReceipt && (
     <button type="button" onClick={() => setShowReceipt(true)} className={LINE_LINK}>
       <ReceiptText size={12} strokeWidth={1.7} aria-hidden="true" />
@@ -900,7 +909,7 @@ export function AgentActionCard({
       {contentState !== 'unseen' && !special && (shownBlocks.length > 0 || commentPreviewPanel) ? (
         <ApprovalContentView blocks={shownBlocks} compact={view === 'compact'} onFits={onFits}
           onShowAll={compactCut && (compactContent.cut || fits === false) ? openFull : undefined}>{commentPreviewPanel}</ApprovalContentView>
-      ) : !special && !disclosed && !notShown && (
+      ) : !special && !disclosed && !notShown && taskIds.length === 0 && (
         <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Nothing more was sent with this.</p>
       )}
       {reviewAbove}
@@ -913,6 +922,8 @@ export function AgentActionCard({
         <div id={detailsId} className="grid min-w-0 gap-1.5 break-words border-t pt-2.5 text-[12px] leading-4 [overflow-wrap:anywhere]"
           style={{ borderColor: 'var(--ghost-border)', color: 'var(--on-surface-variant)' }}>
           <p>{isAppRunAction ? presentation.sourceLabel : `Source: ${agent}`}{action.requested_by_name && action.proposer !== 'user' ? `, asked by ${action.requested_by_name}` : ''}</p>
+          {namesDeftTasks(action) && typeof action.params.requested_by_agent === 'string' && <p>Requested by agent {action.params.requested_by_agent}</p>}
+          {taskIds.map(({ key, id }) => <p key={id}>{key.startsWith('parent_') ? 'Parent task' : key.startsWith('target_') ? 'Other task' : 'Task'} ID: {id}</p>)}
           {captureLabel && <p>{captureLabel}</p>}
           {captureReason && <p>Why: {captureReason}</p>}
           {sourceQuote && <p>“{sourceQuote}”</p>}

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { approvalContent, namedIn, compactBlocks, type ReviewBlock } from '../lib/approval-content';
-import { approvalRequest } from '../lib/agent-action-presentation';
+import { agentActionDone, approvalRequest } from '../lib/agent-action-presentation';
 import type { AgentAction } from '../components/agent-action-card';
 import { blocksText, contentText } from './approval-content-text';
 
@@ -294,4 +294,43 @@ test('the box that asks once more names both ends of a link between tasks', () =
     assert.equal(approvalRequest({ action: 'add_dependency', params: { ...both, type }, proposer: 'defty' }).headline, `Defty wants to ${words}`);
   }
   assert.equal(approvalRequest({ action: 'remove_dependency', params: both, proposer: 'defty' }).headline, 'Defty wants to unlink BCN-3 and BCN-9');
+});
+
+test('a task held by its raw id is said by its key and title, or as "a task", and never by the id', () => {
+  const [one, two] = ['986c32e8-6818-4c7a-90e3-20a616df5f3d', '33333333-3333-4333-8333-333333333333'];
+  const names = { [`tasks:${one}`]: 'BCN-11, Press embargo list', [`tasks:${two}`]: 'BCN-3, Call the venue' };
+  const all = (action: string, params: Record<string, unknown>, known: Record<string, string>, target?: AgentAction['target']) => {
+    const before = structuredClone(params);
+    const card = { id: 'a', action, params, target, proposer: 'defty' };
+    const shown = { headline: approvalRequest({ ...card, names: known }).headline.replace('Defty wants to ', ''), body: blocksText(approvalContent(card, { key: 'k', names: known }).blocks) };
+    assert.doesNotMatch(`${shown.headline} ${shown.body}`, /986c32e8|33333333/, action);
+    assert.deepEqual(params, before, 'what is sent stays as it was');
+    return [shown.headline, shown.body];
+  };
+  const beacon = { kind: 'project', id: 'p', name: 'Beacon' } as const;
+  for (const [action, params] of [['task_update', { task_id: one, patch: { comment: 'Ten.' } }], ['add_task_comment', { task_id: one, comment: 'Ten.' }], ['comment_on_task', { task_identifier: one, content: 'Ten.' }]] as const) {
+    assert.deepEqual(all(action, params, names, beacon), ['comment on BCN-11, Press embargo list, in Beacon', 'Ten.'], action);
+    assert.deepEqual(all(action, params, {}, beacon), ['comment on a task in Beacon', 'Ten.'], `${action}: no name`);
+  }
+  assert.deepEqual(all('set_due_date', { task_identifier: one, due_date: '' }, names)[0], 'clear when BCN-11, Press embargo list, is due');
+  const ends = { source_task_identifier: one, target_task_identifier: two, type: 'blocks' };
+  assert.equal(all('add_dependency', ends, names)[0], 'make BCN-3, Call the venue, wait for BCN-11, Press embargo list');
+  assert.equal(all('add_dependency', ends, {})[0], 'make another task wait for one task');
+  assert.equal(all('remove_dependency', ends, { [`tasks:${one}`]: names[`tasks:${one}`]! })[0], 'unlink BCN-11, Press embargo list, and another task');
+  assert.match(all('link_decision_to_tasks', { decision_id: 'd', task_ids: [one, two, 'BCN-9'] }, names)[1]!, /Tasks: BCN-11, Press embargo list; BCN-3, Call the venue; BCN-9/);
+  assert.match(all('bulk_update_tasks', { task_identifiers: [one, two], updates: { status: 'done' } }, { [`tasks:${two}`]: 'BCN-3, Call the venue' })[1]!, /Tasks: a task; BCN-3, Call the venue/);
+  assert.match(all('create_task', { title: 'Book it', parent_task_id: one }, names)[1]!, /Parent task: BCN-11, Press embargo list/);
+  assert.match(all('create_task', { title: 'Book it', parent_task_id: one }, {})[1]!, /Parent task: a task/);
+  assert.match(all('update_task_status', { task_identifier: 'the embargo one', resolved_task_id: one, new_status: 'done' }, names)[1]!, /Changes the task: BCN-11, Press embargo list/);
+  assert.match(all('create_plan', { title: 'P', steps: [{ description: 'S', tool: 'x', params: { task_identifier: one } }] }, names)[1]!, /Task: BCN-11, Press embargo list/);
+  // Its receipt keeps the name, and an older one that looked nothing up does not show the id.
+  const commented = { id: 'a', action: 'comment_on_task', params: { task_identifier: one, content: 'Ten.' }, target: beacon, proposer: 'defty' };
+  assert.equal(agentActionDone({ ...commented, names }), 'Defty commented on BCN-11, Press embargo list, in Beacon');
+  assert.equal(agentActionDone(commented), 'Defty commented on a task in Beacon');
+  // A connected tool is shown what it gets, to the letter.
+  assert.match(contentText('mcp__tracker__comment', { task_id: one }), new RegExp(one));
+});
+
+test('who asked through an agent is under Details, not in the content', () => {
+  assert.equal(contentText('task_update', { task_id: 'BCN-11', patch: { comment: 'Ten.' }, requested_by_agent: 'scout' }).includes('scout'), false);
 });

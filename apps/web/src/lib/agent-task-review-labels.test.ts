@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from './agent-task-review-labels';
+import { loadTaskReviewLabels, taskIdFields, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from './agent-task-review-labels';
 import { getAgentActionPresentation } from './agent-action-presentation';
 
 const member = '11111111-1111-4111-8111-111111111111';
@@ -53,4 +53,37 @@ test('unavailable, mismatched and deleted labels preserve exact IDs and never su
   await loadTaskReviewLabels({ key: 'current', targets: [{ kind: 'projects', id: project }], current: () => true,
     request: async () => response({ id: project, name: 'Deleted', is_deleted: true }), publish: value => seen.push(value) }).finished;
   assert.equal(taskReviewAssignmentLines({ project_id: project }, seen[0]), `Project: ID: ${project}`);
+});
+
+const task = '986c32e8-6818-4c7a-90e3-20a616df5f3d', other = '33333333-3333-4333-8333-333333333333';
+
+test('every field of an action that holds a task by its raw id is found, and nothing that only looks like one', () => {
+  const found = (action: string, params: Record<string, unknown>) => taskIdFields({ action, params }).map((field) => `${field.key} ${field.id}`);
+  assert.deepEqual(found('task_update', { task_id: task, patch: { comment: 'x', parent_task_id: other } }), [`task_id ${task}`, `parent_task_id ${other}`]);
+  assert.deepEqual(found('add_task_comment', { id: task }), [`id ${task}`]);
+  assert.deepEqual(found('comment_on_task', { task_identifier: task }), [`task_identifier ${task}`]);
+  assert.deepEqual(found('add_dependency', { source_task_identifier: task, target_task_id: other }), [`source_task_identifier ${task}`, `target_task_id ${other}`]);
+  assert.deepEqual(found('link_decision_to_tasks', { task_ids: [task, 'BCN-2', other], requester_visible_task_ids: [task] }), [`task_ids ${task}`, `task_ids ${other}`], 'each task once');
+  assert.deepEqual(found('create_plan', { steps: [{ id: other, params: { task_identifier: task } }] }), [`task_identifier ${task}`]);
+  assert.deepEqual(found('task_update', { task_id: 'BCN-11' }), [], 'a key says which task it is');
+  // An App's own fields, and what a connected tool is sent, are not Deft's tasks.
+  assert.deepEqual(found('module_record_update', { record_id: task, patch: { task_id: task } }), []);
+  assert.deepEqual(found('mcp__tracker__comment', { task_id: task }), []);
+  assert.deepEqual(taskIdFields({ action: 'update', connected_tool: true, params: { task_id: task } }), []);
+  assert.deepEqual(taskIdFields({ action: 'comment_on_task', content_redacted: true, params: { task_id: task } }), []);
+});
+
+test('a task is named by its key and title through its own endpoint; refused, failed, deleted or another one it has no name', async () => {
+  const load = async (request: (path: string) => Promise<ReturnType<typeof response>>) => {
+    const seen: TaskReviewLabels[] = [];
+    await loadTaskReviewLabels({ key: 'k', targets: [{ kind: 'tasks', id: task }], current: () => true, request, publish: (value) => seen.push(value) }).finished;
+    return seen[0]?.names;
+  };
+  const row = { id: task, number: 11, project_prefix: 'BCN', title: ' Press  embargo\nlist ', is_deleted: false };
+  const paths: string[] = [];
+  assert.deepEqual(await load(async (path) => { paths.push(path); return response(row); }), { [`tasks:${task}`]: 'BCN-11, Press embargo list' });
+  assert.deepEqual(paths, [`/api/tasks/${task}`]);
+  for (const value of [{ ...row, id: other }, { ...row, is_deleted: true }, { ...row, number: null }, { ...row, project_prefix: '' }, null]) assert.deepEqual(await load(async () => response(value)), {});
+  assert.deepEqual(await load(async () => response({ error: 'Task not found', code: 'NOT_FOUND' }, false)), {});
+  assert.deepEqual(await load(async () => { throw new TypeError('network'); }), {});
 });
