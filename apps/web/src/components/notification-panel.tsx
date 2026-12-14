@@ -47,7 +47,9 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
     // A box that a card opens lies over the panel and answers for itself: a press in it, or Escape, is not for the
     // panel. The box may be gone before the panel hears of it, so this is asked first, while the event comes down.
     let forBox = false;
-    const noteBox = () => { forBox = document.querySelector('[aria-modal="true"]') !== null; };
+    const noteBox = () => {
+      forBox = [...document.querySelectorAll('[aria-modal="true"]')].some((box) => !box.contains(anchorRef.current));
+    };
     const handlePointer = (event: MouseEvent) => {
       if (forBox) return;
       const target = event.target as Node;

@@ -230,7 +230,7 @@ test('a reply names the room of the message it answers, and the thread it lands 
   await q(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Between us')`, [private_, orgId, room.secret, asker]);
   const hidden = await action('post_thread_reply', { parent_message_id: private_, content: 'Yes.' });
   assert.equal(((await facts(hidden)).target as { starts_with?: string }).starts_with, 'Between us');
-  assert.deepEqual((await facts(hidden, admin)).target, { kind: 'thread', id: '', name: null, room_name: null });
+  assert.equal((await facts(hidden, admin)).target, null, 'nothing of it to someone who cannot read that room');
 });
 
 test('a room is named only to someone who can read it, and a conversation by its people', skip, async () => {
@@ -251,7 +251,7 @@ test("a connected agent's task names its default project, and lands there after 
   const queued = await taskCreate({ caller_employee_slug: `helper-${s}`, title },
     { org_id: orgId, employee_id: helper, employee_slug: `helper-${s}`, trust_level: 'conservative' });
   assert.equal(queued.isError ?? false, false, queued.content[0]?.text);
-  const { rows: [row] } = await q(`SELECT id, params FROM agent_actions WHERE org_id=$1 AND action='task_create'`, [orgId]);
+  const { rows: [row] } = await q(`SELECT id, params FROM agent_actions WHERE org_id=$1 AND action='task_create' AND params->>'title'=$2`, [orgId, title]);
   assert.equal(row.params.project_id, project.first);
   const said = await facts(row.id, admin);
   assert.deepEqual(said.target, { kind: 'project', id: project.first, name: 'Website' });
