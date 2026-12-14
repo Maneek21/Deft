@@ -840,7 +840,7 @@ button.deft-soft-card:disabled { background: var(--surface-container-low); color
   overflow-wrap: anywhere;
 }
 .deft-chip > svg { flex-shrink: 0; }
-button.deft-chip, a.deft-chip { transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy); }
+button.deft-chip, a.deft-chip { justify-content: center; transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy); }
 button.deft-chip:hover:not(:where(:disabled, [aria-disabled="true"])), a.deft-chip:hover:not(:where(:disabled, [aria-disabled="true"])) { background: var(--bg-hover); border-color: var(--input-border); color: var(--on-surface); }
 button.deft-chip:active:not(:where(:disabled, [aria-disabled="true"])), a.deft-chip:active:not(:where(:disabled, [aria-disabled="true"])) { background: var(--surface-container-highest); }
 .deft-chip:is([aria-pressed="true"], [data-selected]:not([data-selected="false"])) { background: var(--bg-active); border-color: var(--primary-container); color: var(--primary); font-weight: 600; }
