@@ -1,31 +1,18 @@
 {
-  "asked_at": "2026-12-14T22:51:13.608Z",
+  "asked_at": "2026-12-14T22:51:41.436Z",
   "jobs": [
     {
-      "name": "t8-drive",
+      "name": "t8-tablet",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "ab9fd269a882d6e16a361f39a365a93e720c4dcb",
+      "after": "1ac3b38da12e081887be015470c29792e4f34f04",
       "pages": [
-        "drive",
-        "drive-folder",
-        "drive-shared",
-        "drive-favorites",
-        "drive-long",
-        "drive-long-folder",
-        "drive-new",
-        "drive-trash",
-        "drive-members",
-        "file-menu"
+        "layouts"
       ],
       "modes": [
         "light"
       ],
       "devices": [
-        "w768",
-        "w900",
-        "w1280",
-        "laptop",
-        "phone"
+        "w768"
       ],
       "accents": [
         "violet"
