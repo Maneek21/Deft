@@ -997,6 +997,14 @@ textarea.deft-input { padding-block: 7px; }
   }
 }
 
+/* ── The page's panel, from 1024 px ──────────────────────────────
+   The corner is a fifth of a pixel off a true circle, which no one can see. For a true circle Chrome takes a shortcut
+   that, drawing without a graphics card on a sharp screen, leaves black corners under a page that scrolls on a solid
+   ground of its own. Keep the two values apart: grouping the page instead would put its pop-ups under the call strip. */
+@media (min-width: 1024px) {
+  .deft-page-panel { border-radius: var(--radius-2xl) / calc(var(--radius-2xl) + 0.2px); }
+}
+
 /* ── The chosen row of a floating list ───────────────────────────
    The slash menu, the document link list, the Share picker: the row Enter takes. Its tint alone is faint on a card, so
    the text is heavier too and a bar runs down its leading edge. */
