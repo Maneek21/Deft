@@ -63,7 +63,8 @@ type Props = {
   onTaskClick: (task: Task) => void;
   onStatusChange: (taskId: string, newStatus: string) => void;
   onReorder: (taskId: string, newSortOrder: number) => void;
-  onColumnAdd: (status: string) => void;
+  /** Left out where a task cannot be added, and then no column offers it. */
+  onColumnAdd?: (status: string) => void;
   selectedTaskId: string | null;
   onDuplicate?: (taskId: string) => void;
   onDelete?: (taskId: string) => void;
@@ -243,7 +244,7 @@ export function TaskBoard({
               id={col.id}
               label={col.label}
               count={colItems.length}
-              onAdd={() => onColumnAdd(col.id)}
+              onAdd={onColumnAdd && (() => onColumnAdd(col.id))}
               folded={folded.has(col.id)}
               onToggleFold={() => toggleColumn(col.id)}
             >

@@ -1,13 +1,17 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, Save, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
-import { ChevronDown, ChevronLeft, ChevronRight, X, User, AlertTriangle, Calendar, FolderOpen, Bookmark, Save, SlidersHorizontal, CircleDashed, Tag } from 'lucide-react';
 import { STATUS_LABELS, statusLabel } from '@/lib/task-status-labels';
 import type { PriorityVocab, ResolvedStatus, CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { priorityFullLabel } from '@/hooks/use-project-resolved-config';
-import { AppBottomSheet } from '@/components/overlay-primitives';
+import { AnchoredOverlay, AppBottomSheet } from '@/components/overlay-primitives';
+import { Checkbox } from '@/components/controls/checkbox';
+import { MenuSelect } from '@/components/controls/menu-select';
+import { PersonAvatar } from '@/components/person-avatar';
+import { StatusMark } from '@/components/status-mark';
 import {
   isTaskTableColumnVisible,
   moveTaskTableColumn,
@@ -40,9 +44,15 @@ type Props = {
   priorityVocab?: PriorityVocab;
   viewConfig: TaskViewConfigV1;
   onApplyViewConfig: (config: TaskViewConfigV1) => void;
+  /** The view tabs: on the left of the row above the filters. Not shown on a phone, which gets `viewMenu`. */
+  viewSwitcher?: ReactNode;
+  /** The phone's view menu: first in its one row. */
+  viewMenu?: ReactNode;
+  /** Controls beside Views. */
+  tools?: ReactNode;
 };
 
-type Member = { id: string; name: string; email: string | null; avatar_url: string | null };
+type Member = { id: string; name: string; email: string | null; avatar_url: string | null; kind?: string | null };
 type Label = { id: string; name: string; color: string };
 type SavedView = { id: string; name: string; config: unknown; user_id: string; is_shared: boolean };
 
@@ -57,8 +67,126 @@ const DUE_DATE_OPTIONS = [
   { value: 'this_week', label: 'This week' },
 ];
 
-export function TaskFilters({ filters, onChange, projects, statuses, priorityVocab, viewConfig, onApplyViewConfig }: Props) {
-  const { user } = useAuth();
+const GROUP_OPTIONS = [
+  { value: '', label: 'None' },
+  { value: 'status', label: 'Status' },
+  { value: 'priority', label: 'Priority' },
+  { value: 'assignee', label: 'Assignee' },
+  { value: 'due_date', label: 'Due date' },
+  { value: 'project', label: 'Project' },
+  { value: 'labels', label: 'First label' },
+];
+
+type LoadName = 'members' | 'labels' | 'views';
+type OpenMenu = 'assignee' | 'priority' | 'status' | 'labels' | 'project' | 'dueDate' | 'views';
+
+/** One filter: its pill, and its choices in a menu, or on a phone in a sheet. */
+function FilterMenu({ name, label = name, icon, count = 0, active, open, isMobile, width = 240, align = 'start', onOpen, onClose, children }: {
+  /** Names the menu, and the pill unless `label` differs. */
+  name: string;
+  label?: string;
+  icon?: ReactNode;
+  count?: number;
+  active?: boolean;
+  open: boolean;
+  isMobile: boolean;
+  width?: number;
+  align?: 'start' | 'end';
+  onOpen: () => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const anchor = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button
+        ref={anchor}
+        type="button"
+        className="deft-pill"
+        data-active={active ? 'true' : undefined}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={open ? onClose : onOpen}
+      >
+        {icon}
+        {label}
+        {count > 0 && <span className="deft-count">{count}</span>}
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+      {isMobile ? (
+        <AppBottomSheet open={open} onClose={onClose} title={name}>{children}</AppBottomSheet>
+      ) : (
+        <AnchoredOverlay open={open} onClose={onClose} anchorRef={anchor} width={width} align={align} ariaLabel={name}>
+          <FocusFirst>{children}</FocusFirst>
+        </AnchoredOverlay>
+      )}
+    </>
+  );
+}
+
+/** The menu is drawn at the end of the page, so the keyboard is taken there when it opens. */
+function FocusFirst({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>('input, button')?.focus({ preventScroll: true });
+  }, []);
+  return <div ref={ref}>{children}</div>;
+}
+
+/** One choice in a filter's menu: on or off. */
+function Choice({ on, onToggle, single = false, children }: { on: boolean; onToggle: () => void; single?: boolean; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      role={single ? 'radio' : 'checkbox'}
+      aria-checked={on}
+      onClick={onToggle}
+      className="deft-menu-item mx-1 flex min-h-8 w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-1.5 text-left text-[13px] leading-5"
+    >
+      <span
+        aria-hidden="true"
+        className={`flex h-4 w-4 flex-shrink-0 items-center justify-center border ${single ? 'rounded-full' : 'rounded-[5px]'}`}
+        style={{ borderColor: on ? 'var(--primary-container)' : 'var(--input-border)', background: on ? 'var(--accent-fill)' : 'transparent' }}
+      >
+        {on && <Check size={11} strokeWidth={3} style={{ color: 'var(--on-primary-container)' }} />}
+      </span>
+      {children}
+    </button>
+  );
+}
+
+/** A filter that is on, with a button to take it off. */
+function ActiveFilter({ name, onRemove, children }: { name: string; onRemove: () => void; children?: ReactNode }) {
+  return (
+    <span className="deft-chip max-w-[220px] !pr-1">
+      {children}
+      <span className="min-w-0 truncate">{name}</span>
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Remove filter: ${name}`}
+        className="flex h-[18px] w-[18px] flex-shrink-0 items-center justify-center rounded-full text-[var(--outline)] hover:bg-[var(--surface-container-highest)] hover:text-[var(--on-surface)]"
+      >
+        <X size={11} aria-hidden="true" />
+      </button>
+    </span>
+  );
+}
+
+const Dot = ({ color, square = false }: { color: string; square?: boolean }) => (
+  <span aria-hidden="true" className={`h-2 w-2 flex-shrink-0 ${square ? 'rounded-[2px]' : 'rounded-full'}`} style={{ background: color }} />
+);
+
+const MenuNote = ({ children }: { children: ReactNode }) => <p className="px-3 py-2 text-[12px] leading-4 text-[var(--outline)]">{children}</p>;
+const MenuSearch = ({ value, onChange, label }: { value: string; onChange: (value: string) => void; label: string }) => (
+  <div className="px-2 pb-1.5 pt-0.5">
+    <input value={value} onChange={(event) => onChange(event.target.value)} placeholder={label} aria-label={label} className="deft-input px-2.5 text-[13px]" />
+  </div>
+);
+const Line = () => <div role="separator" className="my-1.5 h-px bg-[var(--outline-variant)]" />;
+
+export function TaskFilters({ filters, onChange, projects, statuses, priorityVocab, viewConfig, onApplyViewConfig, viewSwitcher, viewMenu, tools }: Props) {
+  const { user, org } = useAuth();
   // Sharing a saved view is for owners and admins (the API refuses anyone else).
   const canShareViews = user?.role === 'owner' || user?.role === 'admin';
   const PRIORITY_OPTIONS = (['p0', 'p1', 'p2', 'p3'] as CanonicalPriority[]).map((value) => ({
@@ -69,7 +197,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
   const STATUS_OPTIONS = statuses && statuses.length > 0
     ? [...statuses].sort((a, b) => a.order - b.order).map((s) => ({ value: s.id, label: s.label }))
     : DEFAULT_STATUS_OPTIONS;
-  const [openDropdown, setOpenDropdown] = useState<string | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<OpenMenu | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [memberSearch, setMemberSearch] = useState('');
   const [availableLabels, setAvailableLabels] = useState<Label[]>([]);
@@ -80,6 +208,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
   const [saveShared, setSaveShared] = useState(false);
   const [activeSavedViewId, setActiveSavedViewId] = useState<string | null>(null);
   const [isMobile, setIsMobile] = useState(false);
+  const [failed, setFailed] = useState<ReadonlySet<LoadName>>(() => new Set());
+  const [viewError, setViewError] = useState<string | null>(null);
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
@@ -88,31 +218,36 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
     return () => window.removeEventListener('resize', check);
   }, []);
 
-  // Close any open dropdown on Escape so the fixed inset-0 backdrop is removed.
-  useEffect(() => {
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape' && openDropdown) {
-        setOpenDropdown(null);
-        setMemberSearch('');
-        setLabelSearch('');
-        setShowSaveInput(false);
-      }
+  const close = useCallback(() => {
+    setOpenDropdown(null);
+    setMemberSearch('');
+    setLabelSearch('');
+    setShowSaveInput(false);
+    setViewError(null);
+  }, []);
+
+  // A list that could not be read says so, with a way to try again: an empty one means there is nothing.
+  const load = useCallback(async (name: LoadName) => {
+    const read = async <T,>(path: string, set: (value: T) => void) => {
+      const res = await api.get(path);
+      if (!res.ok) throw new Error(path);
+      set(await res.json());
+    };
+    try {
+      if (name === 'members') await read<Member[]>('/api/members', setMembers);
+      else if (name === 'labels') await read<Label[]>('/api/tasks/labels', setAvailableLabels);
+      else await read<SavedView[]>('/api/tasks/saved-views', setSavedViews);
+      setFailed((now) => { const next = new Set(now); next.delete(name); return next; });
+    } catch {
+      setFailed((now) => new Set(now).add(name));
     }
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [openDropdown]);
+  }, []);
 
   useEffect(() => {
-    api.get('/api/members').then(async res => {
-      if (res.ok) setMembers(await res.json());
-    }).catch(() => {});
-    api.get('/api/tasks/labels').then(async res => {
-      if (res.ok) setAvailableLabels(await res.json());
-    }).catch(() => {});
-    api.get('/api/tasks/saved-views').then(async res => {
-      if (res.ok) setSavedViews(await res.json());
-    }).catch(() => {});
-  }, []);
+    void load('members');
+    void load('labels');
+    void load('views');
+  }, [load]);
 
   const handleSaveView = async () => {
     if (!saveViewName.trim()) return;
@@ -129,13 +264,14 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
       setShowSaveInput(false);
       setSaveShared(false);
       setActiveSavedViewId(view.id);
-    }
+      setViewError(null);
+    } else setViewError('The view was not saved. Try again.');
   };
 
   const handleLoadView = (view: SavedView) => {
     onApplyViewConfig(normalizeTaskViewConfig(view.config));
     setActiveSavedViewId(view.user_id === user?.id ? view.id : null);
-    setOpenDropdown(null);
+    close();
   };
 
   const handleUpdateView = async () => {
@@ -144,18 +280,19 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
       config: viewConfig,
       project_id: viewConfig.projectId,
     });
-    if (!res.ok) return;
+    if (!res.ok) { setViewError('The view was not updated. Try again.'); return; }
+    setViewError(null);
     const updated = await res.json();
     setSavedViews((current) => current.map((view) => view.id === updated.id ? updated : view));
   };
 
-  const handleDeleteView = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleDeleteView = async (id: string) => {
     const res = await api.delete(`/api/tasks/saved-views/${id}`);
     if (res.ok) {
       setSavedViews(prev => prev.filter(v => v.id !== id));
       if (activeSavedViewId === id) setActiveSavedViewId(null);
-    }
+      setViewError(null);
+    } else setViewError('The view was not deleted. Try again.');
   };
 
   const hasActive =
@@ -168,15 +305,6 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
     filters.dateTo !== null ||
     filters.projectId !== null;
   const canSaveCurrent = hasActive || viewConfig.view === 'table';
-
-  const activeFilterCount =
-    filters.assigneeIds.length +
-    filters.priorities.length +
-    filters.status.length +
-    filters.labels.length +
-    (filters.dueDate ? 1 : 0) +
-    (filters.dateFrom || filters.dateTo ? 1 : 0) +
-    (filters.projectId ? 1 : 0);
 
   const clearAll = () => {
     onChange({ assigneeIds: [], priorities: [], status: [], labels: [], dueDate: null, dateFrom: null, dateTo: null, projectId: null });
@@ -220,1011 +348,282 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
     l.name.toLowerCase().includes(labelSearch.toLowerCase())
   );
 
-  // Mobile: single "Filters" button with stacked dropdown
-  const mobileFilterBar = (
+  const couldNotLoad = (name: LoadName, what: string) => (
+    <div className="flex items-center justify-between gap-2 px-3 py-2 text-[12px] leading-4 text-[var(--on-surface-variant)]">
+      <span>{what} could not load.</span>
+      <button type="button" onClick={() => void load(name)} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>
+    </div>
+  );
+  const menu = (id: OpenMenu) => ({ open: openDropdown === id, isMobile, onOpen: () => setOpenDropdown(id), onClose: close });
+  const customRange = filters.dateFrom !== null || filters.dateTo !== null;
+  const choosesDue = filters.dueDate !== null || customRange;
+
+  const filterMenus = (
     <>
-      <div
-        className="flex items-center gap-2 px-4 py-2 flex-shrink-0"
-        style={{ borderBottom: '1px solid var(--border)' }}
+      <FilterMenu name="Assignee" count={filters.assigneeIds.length} active={filters.assigneeIds.length > 0} {...menu('assignee')}>
+        {user && <Choice on={filters.assigneeIds.includes(user.id)} onToggle={() => toggleAssignee(user.id)}>My tasks</Choice>}
+        <Line />
+        {failed.has('members') ? couldNotLoad('members', 'Members') : (
+          <>
+            <MenuSearch value={memberSearch} onChange={setMemberSearch} label="Search members..." />
+            <div className="max-h-60 overflow-y-auto">
+              {filteredMembers.length === 0 && <MenuNote>No members match</MenuNote>}
+              {filteredMembers.map((m) => (
+                <Choice key={m.id} on={filters.assigneeIds.includes(m.id)} onToggle={() => toggleAssignee(m.id)}>
+                  <PersonAvatar name={m.name} avatarUrl={m.avatar_url} kind={m.kind} isDefty={Boolean(org?.defty_user_id) && m.id === org?.defty_user_id} size={20} />
+                  <span className="min-w-0 truncate" title={m.name}>{m.name}</span>
+                </Choice>
+              ))}
+            </div>
+          </>
+        )}
+      </FilterMenu>
+
+      <FilterMenu name="Priority" count={filters.priorities.length} active={filters.priorities.length > 0} width={200} {...menu('priority')}>
+        {PRIORITY_OPTIONS.map((opt) => (
+          <Choice key={opt.value} on={filters.priorities.includes(opt.value)} onToggle={() => togglePriority(opt.value)}>
+            <Dot color={opt.color} />
+            {opt.label}
+          </Choice>
+        ))}
+      </FilterMenu>
+
+      <FilterMenu name="Status" count={filters.status.length} active={filters.status.length > 0} width={200} {...menu('status')}>
+        {STATUS_OPTIONS.map((opt) => (
+          <Choice key={opt.value} on={filters.status.includes(opt.value)} onToggle={() => toggleStatus(opt.value)}>
+            <StatusMark status={opt.value} size={14} decorative />
+            {opt.label}
+          </Choice>
+        ))}
+      </FilterMenu>
+
+      <FilterMenu name="Labels" count={filters.labels.length} active={filters.labels.length > 0} {...menu('labels')}>
+        {failed.has('labels') ? couldNotLoad('labels', 'Labels')
+          : availableLabels.length === 0 ? <MenuNote>No labels yet. Create one from a task.</MenuNote>
+            : (
+              <>
+                <MenuSearch value={labelSearch} onChange={setLabelSearch} label="Search labels..." />
+                <div className="max-h-60 overflow-y-auto">
+                  {filteredLabels.length === 0 && <MenuNote>No labels match</MenuNote>}
+                  {filteredLabels.map((l) => (
+                    <Choice key={l.id} on={filters.labels.includes(l.id)} onToggle={() => toggleLabel(l.id)}>
+                      <Dot color={l.color} />
+                      <span className="min-w-0 truncate" title={l.name}>{l.name}</span>
+                    </Choice>
+                  ))}
+                </div>
+              </>
+            )}
+      </FilterMenu>
+
+      {projects && projects.length > 0 && (
+        <FilterMenu name="Project" active={filters.projectId !== null} {...menu('project')}>
+          <div role="radiogroup" aria-label="Project" className="max-h-72 overflow-y-auto">
+            <Choice single on={!filters.projectId} onToggle={() => { onChange({ ...filters, projectId: null }); close(); }}>All projects</Choice>
+            {projects.map((p) => (
+              <Choice single key={p.id} on={filters.projectId === p.id} onToggle={() => { onChange({ ...filters, projectId: p.id }); close(); }}>
+                <Dot square color={p.color || 'var(--outline)'} />
+                <span className="min-w-0 flex-1 truncate" title={p.name}>{p.name}</span>
+                {p.prefix && <span className="deft-key text-[var(--outline)]">{p.prefix}</span>}
+              </Choice>
+            ))}
+          </div>
+        </FilterMenu>
+      )}
+
+      <FilterMenu
+        name="Due date"
+        label={filters.dueDate ? DUE_DATE_OPTIONS.find((d) => d.value === filters.dueDate)?.label : 'Due date'}
+        active={choosesDue}
+        width={280}
+        {...menu('dueDate')}
       >
-        <div className="relative">
-          <button
-            onClick={() => setOpenDropdown(openDropdown === 'mobile-filters' ? null : 'mobile-filters')}
-            className="deft-pill min-h-[38px]"
-            style={{
-              background: activeFilterCount > 0 ? 'var(--accent-subtle)' : 'transparent',
-              color: activeFilterCount > 0 ? 'var(--accent)' : 'var(--foreground-secondary)',
-              border: `1px solid ${activeFilterCount > 0 ? 'var(--accent)' : 'var(--border)'}`,
-              fontFamily: 'var(--font-heading)',
-              transition: 'all 150ms',
+        {DUE_DATE_OPTIONS.map((opt) => (
+          <Choice
+            key={opt.value}
+            on={filters.dueDate === opt.value}
+            onToggle={() => {
+              onChange({ ...filters, dueDate: filters.dueDate === opt.value ? null : opt.value as Filters['dueDate'], dateFrom: null, dateTo: null });
+              close();
             }}
           >
-            <SlidersHorizontal size={12} />
-            {activeFilterCount > 0 ? `Filters (${activeFilterCount})` : 'Filters'}
-            <ChevronDown size={11} />
-          </button>
-          <AppBottomSheet
-            open={openDropdown === 'mobile-filters'}
-            onClose={() => { setOpenDropdown(null); setMemberSearch(''); setLabelSearch(''); setShowSaveInput(false); }}
-            title={`Task filters${activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}`}
-          >
-            <div className="pb-2">
-              {/* Assignee section */}
-              <div className="px-3 py-1.5">
-                <p className="text-[10px] font-semibold uppercase tracking-wide mb-1.5" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>Assignee</p>
-                <button
-                  onClick={() => { if (user) toggleAssignee(user.id); }}
-                  className="w-full text-left px-2 py-1.5 flex items-center gap-2 text-[12px] font-medium rounded-md"
-                  style={{
-                    color: user && filters.assigneeIds.includes(user.id) ? 'var(--accent)' : 'var(--foreground)',
-                    fontFamily: 'var(--font-body)',
-                    background: user && filters.assigneeIds.includes(user.id) ? 'var(--accent-subtle)' : 'transparent',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = user && filters.assigneeIds.includes(user.id) ? 'var(--accent-subtle)' : 'transparent')}
-                >
-                  <User size={12} />
-                  My tasks
-                </button>
-                {members.map(m => (
-                  <button
-                    key={m.id}
-                    onClick={() => toggleAssignee(m.id)}
-                    className="w-full text-left px-2 py-1.5 flex items-center gap-2 text-[12px] rounded-md"
-                    style={{
-                      color: filters.assigneeIds.includes(m.id) ? 'var(--accent)' : 'var(--foreground)',
-                      fontFamily: 'var(--font-body)',
-                      background: filters.assigneeIds.includes(m.id) ? 'var(--accent-subtle)' : 'transparent',
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = filters.assigneeIds.includes(m.id) ? 'var(--accent-subtle)' : 'transparent')}
-                  >
-                    <div
-                      className="w-3.5 h-3.5 rounded border flex items-center justify-center flex-shrink-0"
-                      style={{
-                        borderColor: filters.assigneeIds.includes(m.id) ? 'var(--accent)' : 'var(--border)',
-                        background: filters.assigneeIds.includes(m.id) ? 'var(--accent)' : 'transparent',
-                      }}
-                    >
-                      {filters.assigneeIds.includes(m.id) && (
-                        <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-                          <path d="M1 4L3 6L7 2" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      )}
-                    </div>
-                    {m.name}
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ borderTop: '1px solid var(--border)' }} className="my-1" />
-
-              {/* Priority section */}
-              <div className="px-3 py-1.5">
-                <p className="text-[10px] font-semibold uppercase tracking-wide mb-1.5" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>Priority</p>
-                {PRIORITY_OPTIONS.map(opt => (
-                  <button
-                    key={opt.value}
-                    onClick={() => togglePriority(opt.value)}
-                    className="w-full text-left px-2 py-1.5 flex items-center gap-2 text-[12px] rounded-md"
-                    style={{
-                      color: filters.priorities.includes(opt.value) ? 'var(--accent)' : 'var(--foreground)',
-                      fontFamily: 'var(--font-body)',
-                      background: filters.priorities.includes(opt.value) ? 'var(--accent-subtle)' : 'transparent',
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = filters.priorities.includes(opt.value) ? 'var(--accent-subtle)' : 'transparent')}
-                  >
-                    <div
-                      className="w-3.5 h-3.5 rounded border flex items-center justify-center flex-shrink-0"
-                      style={{
-                        borderColor: filters.priorities.includes(opt.value) ? 'var(--accent)' : 'var(--border)',
-                        background: filters.priorities.includes(opt.value) ? 'var(--accent)' : 'transparent',
-                      }}
-                    >
-                      {filters.priorities.includes(opt.value) && (
-                        <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-                          <path d="M1 4L3 6L7 2" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      )}
-                    </div>
-                    <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: opt.color }} />
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ borderTop: '1px solid var(--border)' }} className="my-1" />
-
-              {/* Status section */}
-              <div className="px-3 py-1.5">
-                <p className="text-[10px] font-semibold uppercase tracking-wide mb-1.5" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>Status</p>
-                {STATUS_OPTIONS.map(opt => (
-                  <button
-                    key={opt.value}
-                    onClick={() => toggleStatus(opt.value)}
-                    className="w-full text-left px-2 py-1.5 flex items-center gap-2 text-[12px] rounded-md"
-                    style={{
-                      color: filters.status.includes(opt.value) ? 'var(--accent)' : 'var(--foreground)',
-                      fontFamily: 'var(--font-body)',
-                      background: filters.status.includes(opt.value) ? 'var(--accent-subtle)' : 'transparent',
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = filters.status.includes(opt.value) ? 'var(--accent-subtle)' : 'transparent')}
-                  >
-                    <div
-                      className="w-3.5 h-3.5 rounded border flex items-center justify-center flex-shrink-0"
-                      style={{
-                        borderColor: filters.status.includes(opt.value) ? 'var(--accent)' : 'var(--border)',
-                        background: filters.status.includes(opt.value) ? 'var(--accent)' : 'transparent',
-                      }}
-                    >
-                      {filters.status.includes(opt.value) && (
-                        <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-                          <path d="M1 4L3 6L7 2" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      )}
-                    </div>
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              <div style={{ borderTop: '1px solid var(--border)' }} className="my-1" />
-
-              {/* Labels section */}
-              {availableLabels.length > 0 && (
-                <>
-                  <div className="px-3 py-1.5">
-                    <p className="text-[10px] font-semibold uppercase tracking-wide mb-1.5" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>Labels</p>
-                    <div className="max-h-32 overflow-y-auto">
-                      {availableLabels.map(l => (
-                        <button
-                          key={l.id}
-                          onClick={() => toggleLabel(l.id)}
-                          className="w-full text-left px-2 py-1.5 flex items-center gap-2 text-[12px] rounded-md"
-                          style={{
-                            color: filters.labels.includes(l.id) ? 'var(--accent)' : 'var(--foreground)',
-                            fontFamily: 'var(--font-body)',
-                            background: filters.labels.includes(l.id) ? 'var(--accent-subtle)' : 'transparent',
-                          }}
-                          onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                          onMouseLeave={(e) => (e.currentTarget.style.background = filters.labels.includes(l.id) ? 'var(--accent-subtle)' : 'transparent')}
-                        >
-                          <div
-                            className="w-3.5 h-3.5 rounded border flex items-center justify-center flex-shrink-0"
-                            style={{
-                              borderColor: filters.labels.includes(l.id) ? 'var(--accent)' : 'var(--border)',
-                              background: filters.labels.includes(l.id) ? 'var(--accent)' : 'transparent',
-                            }}
-                          >
-                            {filters.labels.includes(l.id) && (
-                              <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-                                <path d="M1 4L3 6L7 2" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                              </svg>
-                            )}
-                          </div>
-                          <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: l.color }} />
-                          <span className="truncate">{l.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div style={{ borderTop: '1px solid var(--border)' }} className="my-1" />
-                </>
-              )}
-
-              {/* Due date section */}
-              <div className="px-3 py-1.5">
-                <p className="text-[10px] font-semibold uppercase tracking-wide mb-1.5" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>Due date</p>
-                {DUE_DATE_OPTIONS.map(opt => (
-                  <button
-                    key={opt.value}
-                    onClick={() => {
-                      onChange({ ...filters, dueDate: filters.dueDate === opt.value ? null : opt.value as Filters['dueDate'], dateFrom: null, dateTo: null });
-                    }}
-                    className="w-full text-left px-2 py-1.5 flex items-center gap-2 text-[12px] rounded-md"
-                    style={{
-                      color: filters.dueDate === opt.value ? 'var(--accent)' : 'var(--foreground)',
-                      fontFamily: 'var(--font-body)',
-                      background: filters.dueDate === opt.value ? 'var(--accent-subtle)' : 'transparent',
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = filters.dueDate === opt.value ? 'var(--accent-subtle)' : 'transparent')}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-                {/* Custom date range (mobile) */}
-                <div className="mt-2 pt-2" style={{ borderTop: '1px solid var(--border)' }}>
-                  <p className="text-[10px] font-medium mb-1.5" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>Custom range</p>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="date"
-                      value={filters.dateFrom || ''}
-                      onChange={e => onChange({ ...filters, dateFrom: e.target.value || null, dueDate: null })}
-                      className="flex-1 px-1.5 py-1 text-[11px] rounded outline-none"
-                      style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-                    />
-                    <input
-                      type="date"
-                      value={filters.dateTo || ''}
-                      onChange={e => onChange({ ...filters, dateTo: e.target.value || null, dueDate: null })}
-                      className="flex-1 px-1.5 py-1 text-[11px] rounded outline-none"
-                      style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ borderTop: '1px solid var(--border)' }} className="my-1" />
-
-              {/* Secondary and saved views (mobile) */}
-              <div className="px-3 py-1.5">
-                <p className="text-[10px] font-semibold uppercase tracking-wide mb-1.5" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>Views</p>
-                {savedViews.map(v => (
-                  <div
-                    key={v.id}
-                    className="flex items-center px-2 py-1.5 text-[12px] rounded-md"
-                    style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                    onMouseEnter={e => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
-                  >
-                    <button onClick={() => handleLoadView(v)} className="flex-1 text-left truncate flex items-center gap-2">
-                      <Bookmark size={12} />
-                      {v.name}
-                    </button>
-                    <button onClick={(e) => handleDeleteView(v.id, e)} className="ml-1 p-0.5" style={{ color: 'var(--muted)' }}>
-                      <X size={10} />
-                    </button>
-                  </div>
-                ))}
-                {canSaveCurrent && (
-                  <div className="mt-1">
-                    {showSaveInput ? (
-                      <div className="flex gap-1">
-                        <input
-                          value={saveViewName}
-                          onChange={e => setSaveViewName(e.target.value)}
-                          onKeyDown={e => { if (e.key === 'Enter') handleSaveView(); }}
-                          placeholder="View name..."
-                          className="flex-1 px-2 py-1 text-[11px] rounded outline-none"
-                          style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-                          autoFocus
-                        />
-                        <button onClick={handleSaveView} className="p-1" style={{ color: 'var(--accent)' }}>
-                          <Save size={12} />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        onClick={() => setShowSaveInput(true)}
-                        className="w-full text-left px-2 py-1.5 text-[11px] font-medium rounded-md"
-                        style={{ color: 'var(--accent)', fontFamily: 'var(--font-heading)' }}
-                      >
-                        + Save current filters
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </AppBottomSheet>
+            {opt.label}
+          </Choice>
+        ))}
+        <Line />
+        <div className="px-3 pb-1.5">
+          <p className="deft-label mb-1.5">Custom range</p>
+          <div className="flex gap-1.5">
+            <input type="date" aria-label="From" value={filters.dateFrom || ''} onChange={(e) => onChange({ ...filters, dateFrom: e.target.value || null, dueDate: null })} className="deft-input flex-1 px-2 text-[12px]" />
+            <input type="date" aria-label="To" value={filters.dateTo || ''} onChange={(e) => onChange({ ...filters, dateTo: e.target.value || null, dueDate: null })} className="deft-input flex-1 px-2 text-[12px]" />
+          </div>
         </div>
-
-        {activeFilterCount > 0 && (
-          <button
-            onClick={clearAll}
-            className="text-[11px] font-medium px-2 py-0.5 rounded-md"
-            style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)', transition: 'color 150ms' }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--foreground)')}
-            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--muted)')}
-          >
-            Clear
-          </button>
-        )}
-      </div>
+      </FilterMenu>
     </>
   );
 
-  return (
-    <>
-      {isMobile ? mobileFilterBar : (
-      <>
-      {openDropdown && <div className="fixed inset-0 z-10" onClick={() => { setOpenDropdown(null); setMemberSearch(''); setLabelSearch(''); setShowSaveInput(false); }} />}
-
-      {/* Fix 5: position: relative + z-index: 20 ensures filter buttons sit above
-          the fixed z-10 backdrop, so clicking Assignee/Status after Priority
-          dropdown is open goes directly to the new dropdown without a double-click. */}
-      <div
-        className="flex items-center gap-2 px-6 py-2 flex-shrink-0 flex-wrap relative z-20"
-        style={{ borderBottom: '1px solid var(--border)' }}
-      >
-        {/* Assignee dropdown */}
-        <div className="relative">
-          <button
-            onClick={() => setOpenDropdown(openDropdown === 'assignee' ? null : 'assignee')}
-            className="deft-pill min-h-[38px] md:min-h-[30px]"
-            style={{
-              background: filters.assigneeIds.length > 0 ? 'var(--accent-subtle)' : 'transparent',
-              color: filters.assigneeIds.length > 0 ? 'var(--accent)' : 'var(--foreground-secondary)',
-              border: `1px solid ${filters.assigneeIds.length > 0 ? 'var(--accent)' : 'var(--border)'}`,
-              fontFamily: 'var(--font-heading)',
-              transition: 'all 150ms',
-            }}
-          >
-            <User size={12} />
-            Assignee
-            {filters.assigneeIds.length > 0 && (
-              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--accent-fill)', color: 'white' }}>
-                {filters.assigneeIds.length}
-              </span>
-            )}
-            <ChevronDown size={11} />
-          </button>
-          {openDropdown === 'assignee' && (
-            <div
-              className="absolute top-full left-0 mt-1 w-56 rounded-lg py-1 z-20"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-            >
-              {/* Quick: My tasks */}
-              <button
-                onClick={() => {
-                  if (user) toggleAssignee(user.id);
-                }}
-                className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[12px] font-medium"
-                style={{
-                  color: user && filters.assigneeIds.includes(user.id) ? 'var(--accent)' : 'var(--foreground)',
-                  fontFamily: 'var(--font-body)',
-                  borderBottom: '1px solid var(--border)',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-              >
-                <User size={12} />
-                My tasks
+  const viewsMenu = (
+    <FilterMenu name="Views" icon={<Bookmark size={13} aria-hidden="true" />} count={savedViews.length} width={340} align="end" {...menu('views')}>
+      {failed.has('views') ? couldNotLoad('views', 'Saved views')
+        : savedViews.length === 0 ? <MenuNote>No saved views yet.</MenuNote>
+          : savedViews.map((v) => (
+            <div key={v.id} className="mx-1 flex items-center gap-1">
+              <button type="button" onClick={() => handleLoadView(v)} className="deft-menu-item flex min-h-8 min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-[13px] leading-5">
+                <span className="min-w-0 truncate" title={v.name}>{v.name}</span>
+                {v.is_shared && <span className="flex-shrink-0 text-[12px] text-[var(--outline)]">Shared</span>}
               </button>
-              {/* Search */}
-              <div className="px-2 py-1.5">
-                <input
-                  value={memberSearch}
-                  onChange={e => setMemberSearch(e.target.value)}
-                  placeholder="Search members..."
-                  className="w-full px-2 py-1 text-[12px] rounded outline-none"
-                  style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-                  autoFocus
-                />
-              </div>
-              <div className="max-h-40 overflow-y-auto">
-                {filteredMembers.map(m => (
-                  <button
-                    key={m.id}
-                    onClick={() => toggleAssignee(m.id)}
-                    className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[12px]"
-                    style={{
-                      color: filters.assigneeIds.includes(m.id) ? 'var(--accent)' : 'var(--foreground)',
-                      fontFamily: 'var(--font-body)',
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                  >
-                    <div
-                      className="w-3.5 h-3.5 rounded border flex items-center justify-center"
-                      style={{
-                        borderColor: filters.assigneeIds.includes(m.id) ? 'var(--accent)' : 'var(--border)',
-                        background: filters.assigneeIds.includes(m.id) ? 'var(--accent)' : 'transparent',
-                      }}
-                    >
-                      {filters.assigneeIds.includes(m.id) && (
-                        <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-                          <path d="M1 4L3 6L7 2" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      )}
-                    </div>
-                    {m.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Priority dropdown */}
-        <div className="relative">
-          <button
-            onClick={() => setOpenDropdown(openDropdown === 'priority' ? null : 'priority')}
-            className="deft-pill min-h-[38px] md:min-h-[30px]"
-            style={{
-              background: filters.priorities.length > 0 ? 'var(--accent-subtle)' : 'transparent',
-              color: filters.priorities.length > 0 ? 'var(--accent)' : 'var(--foreground-secondary)',
-              border: `1px solid ${filters.priorities.length > 0 ? 'var(--accent)' : 'var(--border)'}`,
-              fontFamily: 'var(--font-heading)',
-              transition: 'all 150ms',
-            }}
-          >
-            <AlertTriangle size={12} />
-            Priority
-            {filters.priorities.length > 0 && (
-              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--accent-fill)', color: 'white' }}>
-                {filters.priorities.length}
-              </span>
-            )}
-            <ChevronDown size={11} />
-          </button>
-          {openDropdown === 'priority' && (
-            <div
-              className="absolute top-full left-0 mt-1 w-48 rounded-lg py-1 z-20"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-            >
-              {PRIORITY_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  onClick={() => togglePriority(opt.value)}
-                  className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[12px]"
-                  style={{
-                    color: filters.priorities.includes(opt.value) ? 'var(--accent)' : 'var(--foreground)',
-                    fontFamily: 'var(--font-body)',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                >
-                  <div
-                    className="w-3.5 h-3.5 rounded border flex items-center justify-center"
-                    style={{
-                      borderColor: filters.priorities.includes(opt.value) ? 'var(--accent)' : 'var(--border)',
-                      background: filters.priorities.includes(opt.value) ? 'var(--accent)' : 'transparent',
-                    }}
-                  >
-                    {filters.priorities.includes(opt.value) && (
-                      <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-                        <path d="M1 4L3 6L7 2" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    )}
-                  </div>
-                  <div className="w-2 h-2 rounded-full" style={{ background: opt.color }} />
-                  {opt.label}
+              {v.user_id === user?.id && (
+                <button type="button" onClick={() => void handleDeleteView(v.id)} className="deft-icon-button" aria-label={`Delete ${v.name}`} title={`Delete ${v.name}`}>
+                  <X size={14} aria-hidden="true" />
                 </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Status dropdown */}
-        <div className="relative">
-          <button
-            onClick={() => setOpenDropdown(openDropdown === 'status' ? null : 'status')}
-            className="deft-pill min-h-[38px] md:min-h-[30px]"
-            style={{
-              background: filters.status.length > 0 ? 'var(--accent-subtle)' : 'transparent',
-              color: filters.status.length > 0 ? 'var(--accent)' : 'var(--foreground-secondary)',
-              border: `1px solid ${filters.status.length > 0 ? 'var(--accent)' : 'var(--border)'}`,
-              fontFamily: 'var(--font-heading)',
-              transition: 'all 150ms',
-            }}
-          >
-            <CircleDashed size={12} />
-            Status
-            {filters.status.length > 0 && (
-              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--accent-fill)', color: 'white' }}>
-                {filters.status.length}
-              </span>
-            )}
-            <ChevronDown size={11} />
-          </button>
-          {openDropdown === 'status' && (
-            <div
-              className="absolute top-full left-0 mt-1 w-48 rounded-lg py-1 z-20"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-            >
-              {STATUS_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  onClick={() => toggleStatus(opt.value)}
-                  className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[12px]"
-                  style={{
-                    color: filters.status.includes(opt.value) ? 'var(--accent)' : 'var(--foreground)',
-                    fontFamily: 'var(--font-body)',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                >
-                  <div
-                    className="w-3.5 h-3.5 rounded border flex items-center justify-center"
-                    style={{
-                      borderColor: filters.status.includes(opt.value) ? 'var(--accent)' : 'var(--border)',
-                      background: filters.status.includes(opt.value) ? 'var(--accent)' : 'transparent',
-                    }}
-                  >
-                    {filters.status.includes(opt.value) && (
-                      <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-                        <path d="M1 4L3 6L7 2" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    )}
-                  </div>
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Labels dropdown */}
-        <div className="relative">
-          <button
-            onClick={() => setOpenDropdown(openDropdown === 'labels' ? null : 'labels')}
-            className="deft-pill min-h-[38px] md:min-h-[30px]"
-            style={{
-              background: filters.labels.length > 0 ? 'var(--accent-subtle)' : 'transparent',
-              color: filters.labels.length > 0 ? 'var(--accent)' : 'var(--foreground-secondary)',
-              border: `1px solid ${filters.labels.length > 0 ? 'var(--accent)' : 'var(--border)'}`,
-              fontFamily: 'var(--font-heading)',
-              transition: 'all 150ms',
-            }}
-          >
-            <Tag size={12} />
-            Labels
-            {filters.labels.length > 0 && (
-              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--accent-fill)', color: 'white' }}>
-                {filters.labels.length}
-              </span>
-            )}
-            <ChevronDown size={11} />
-          </button>
-          {openDropdown === 'labels' && (
-            <div
-              className="absolute top-full left-0 mt-1 w-56 rounded-lg py-1 z-20"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-            >
-              {availableLabels.length > 0 ? (
-                <>
-                  <div className="px-2 py-1.5">
-                    <input
-                      value={labelSearch}
-                      onChange={e => setLabelSearch(e.target.value)}
-                      placeholder="Search labels..."
-                      className="w-full px-2 py-1 text-[12px] rounded outline-none"
-                      style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-                      autoFocus
-                    />
-                  </div>
-                  <div className="max-h-48 overflow-y-auto">
-                    {filteredLabels.length === 0 ? (
-                      <div className="px-3 py-2 text-[11px]" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                        No labels match
-                      </div>
-                    ) : (
-                      filteredLabels.map(l => (
-                        <button
-                          key={l.id}
-                          onClick={() => toggleLabel(l.id)}
-                          className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[12px]"
-                          style={{
-                            color: filters.labels.includes(l.id) ? 'var(--accent)' : 'var(--foreground)',
-                            fontFamily: 'var(--font-body)',
-                          }}
-                          onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                          onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                        >
-                          <div
-                            className="w-3.5 h-3.5 rounded border flex items-center justify-center flex-shrink-0"
-                            style={{
-                              borderColor: filters.labels.includes(l.id) ? 'var(--accent)' : 'var(--border)',
-                              background: filters.labels.includes(l.id) ? 'var(--accent)' : 'transparent',
-                            }}
-                          >
-                            {filters.labels.includes(l.id) && (
-                              <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-                                <path d="M1 4L3 6L7 2" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                              </svg>
-                            )}
-                          </div>
-                          <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: l.color }} />
-                          <span className="truncate">{l.name}</span>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </>
-              ) : (
-                <div className="px-3 py-2 text-[11px]" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                  No labels yet. Create one from a task.
-                </div>
               )}
-            </div>
-          )}
-        </div>
-
-        {/* Project dropdown */}
-        {projects && projects.length > 0 && (
-          <div className="relative">
-            <button
-              onClick={() => setOpenDropdown(openDropdown === 'project' ? null : 'project')}
-              className="deft-pill min-h-[38px] md:min-h-[30px]"
-              style={{
-                background: filters.projectId ? 'var(--accent-subtle)' : 'transparent',
-                color: filters.projectId ? 'var(--accent)' : 'var(--foreground-secondary)',
-                border: `1px solid ${filters.projectId ? 'var(--accent)' : 'var(--border)'}`,
-                fontFamily: 'var(--font-heading)',
-                transition: 'all 150ms',
-              }}
-            >
-              <FolderOpen size={12} />
-              Project
-              <ChevronDown size={11} />
-            </button>
-            {openDropdown === 'project' && (
-              <div
-                className="absolute top-full left-0 mt-1 w-48 rounded-lg py-1 z-20"
-                style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-              >
-                <button
-                  onClick={() => { onChange({ ...filters, projectId: null }); setOpenDropdown(null); }}
-                  className="w-full text-left px-3 py-1.5 text-[12px]"
-                  style={{ color: !filters.projectId ? 'var(--accent)' : 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                >
-                  All projects
-                </button>
-                {projects.map(p => (
-                  <button
-                    key={p.id}
-                    onClick={() => { onChange({ ...filters, projectId: p.id }); setOpenDropdown(null); }}
-                    className="w-full text-left px-3 py-1.5 flex items-center gap-2 text-[12px]"
-                    style={{
-                      color: filters.projectId === p.id ? 'var(--accent)' : 'var(--foreground)',
-                      fontFamily: 'var(--font-body)',
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                  >
-                    <div className="w-2 h-2 rounded-full" style={{ background: p.color || 'var(--accent)' }} />
-                    {p.prefix || p.name}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Due date dropdown */}
-        <div className="relative">
-          <button
-            onClick={() => setOpenDropdown(openDropdown === 'dueDate' ? null : 'dueDate')}
-            className="deft-pill min-h-[38px] md:min-h-[30px]"
-            style={{
-              background: (filters.dueDate || filters.dateFrom) ? 'var(--accent-subtle)' : 'transparent',
-              color: (filters.dueDate || filters.dateFrom) ? 'var(--accent)' : 'var(--foreground-secondary)',
-              border: `1px solid ${(filters.dueDate || filters.dateFrom) ? 'var(--accent)' : 'var(--border)'}`,
-              fontFamily: 'var(--font-heading)',
-              transition: 'all 150ms',
-            }}
-          >
-            <Calendar size={12} />
-            {filters.dueDate ? DUE_DATE_OPTIONS.find((d) => d.value === filters.dueDate)?.label : 'Due date'}
-            <ChevronDown size={11} />
-          </button>
-          {openDropdown === 'dueDate' && (
-            <div
-              className="absolute top-full left-0 mt-1 w-52 rounded-lg py-1 z-20"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-            >
-              {DUE_DATE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  onClick={() => {
-                    onChange({ ...filters, dueDate: filters.dueDate === opt.value ? null : opt.value as Filters['dueDate'], dateFrom: null, dateTo: null });
-                    setOpenDropdown(null);
-                  }}
-                  className="w-full text-left px-3 py-1.5 text-[12px]"
-                  style={{
-                    color: filters.dueDate === opt.value ? 'var(--accent)' : 'var(--foreground)',
-                    fontFamily: 'var(--font-body)',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                >
-                  {opt.label}
-                </button>
-              ))}
-              {/* Custom date range */}
-              <div className="px-3 py-2" style={{ borderTop: '1px solid var(--border)' }}>
-                <p className="text-[10px] font-medium mb-1.5" style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}>Custom range</p>
-                <div className="flex gap-1.5">
-                  <input
-                    type="date"
-                    value={filters.dateFrom || ''}
-                    onChange={e => onChange({ ...filters, dateFrom: e.target.value || null, dueDate: null })}
-                    className="flex-1 px-1.5 py-1 text-[11px] rounded outline-none"
-                    style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-                  />
-                  <input
-                    type="date"
-                    value={filters.dateTo || ''}
-                    onChange={e => onChange({ ...filters, dateTo: e.target.value || null, dueDate: null })}
-                    className="flex-1 px-1.5 py-1 text-[11px] rounded outline-none"
-                    style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Active filter pills */}
-        {filters.assigneeIds.length > 0 &&
-          filters.assigneeIds.map(id => {
-            const m = members.find(x => x.id === id);
-            return (
-              <div
-                key={id}
-                className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--hover-tint)', color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-              >
-                {m?.name || 'Unknown'}
-                <button onClick={() => toggleAssignee(id)} style={{ color: 'var(--muted)' }} className="ml-0.5">
-                  <X size={10} />
-                </button>
-              </div>
-            );
-          })}
-
-        {filters.priorities.length > 0 &&
-          filters.priorities.map((p) => {
-            const opt = PRIORITY_OPTIONS.find((o) => o.value === p);
-            return (
-              <div
-                key={p}
-                className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--hover-tint)', color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-              >
-                <div className="w-1.5 h-1.5 rounded-full" style={{ background: opt?.color }} />
-                {opt?.label.split(' ')[0]}
-                <button onClick={() => togglePriority(p)} style={{ color: 'var(--muted)' }} className="ml-0.5">
-                  <X size={10} />
-                </button>
-              </div>
-            );
-          })}
-
-        {filters.status.length > 0 &&
-          filters.status.map((s) => (
-            <div
-              key={s}
-              className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-              style={{ background: 'var(--hover-tint)', color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-            >
-              {statusLabel(s)}
-              <button onClick={() => toggleStatus(s)} style={{ color: 'var(--muted)' }} className="ml-0.5">
-                <X size={10} />
-              </button>
             </div>
           ))}
 
-        {filters.labels.length > 0 &&
-          filters.labels.map((id) => {
-            const l = availableLabels.find(x => x.id === id);
-            return (
-              <div
-                key={id}
-                className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--hover-tint)', color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-              >
-                <div className="w-1.5 h-1.5 rounded-full" style={{ background: l?.color || 'var(--muted)' }} />
-                {l?.name || 'Label'}
-                <button onClick={() => toggleLabel(id)} style={{ color: 'var(--muted)' }} className="ml-0.5">
-                  <X size={10} />
-                </button>
-              </div>
-            );
-          })}
-
-        {filters.projectId && projects && (
-          <div className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-            style={{ background: 'var(--hover-tint)', color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}>
-            {projects.find(p => p.id === filters.projectId)?.prefix || 'Project'}
-            <button onClick={() => onChange({ ...filters, projectId: null })} style={{ color: 'var(--muted)' }} className="ml-0.5">
-              <X size={10} />
-            </button>
-          </div>
-        )}
-
-        {filters.dueDate && (
-          <div
-            className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-            style={{ background: 'var(--hover-tint)', color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-          >
-            {DUE_DATE_OPTIONS.find((d) => d.value === filters.dueDate)?.label}
-            <button onClick={() => onChange({ ...filters, dueDate: null })} style={{ color: 'var(--muted)' }} className="ml-0.5">
-              <X size={10} />
-            </button>
-          </div>
-        )}
-
-        {(filters.dateFrom || filters.dateTo) && (
-          <div className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-            style={{ background: 'var(--hover-tint)', color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}>
-            {filters.dateFrom || '...'} — {filters.dateTo || '...'}
-            <button onClick={() => onChange({ ...filters, dateFrom: null, dateTo: null })} style={{ color: 'var(--muted)' }} className="ml-0.5">
-              <X size={10} />
-            </button>
-          </div>
-        )}
-
-        {/* Secondary and saved views */}
-        <div className="relative ml-auto">
-          <button
-            onClick={() => setOpenDropdown(openDropdown === 'views' ? null : 'views')}
-            className="deft-pill min-h-[38px] md:min-h-[30px]"
-            style={{
-              background: 'transparent',
-              color: 'var(--foreground-secondary)',
-              border: '1px solid var(--border)',
-              fontFamily: 'var(--font-heading)',
-              transition: 'all 150ms',
-            }}
-          >
-            <Bookmark size={12} />
-            Views
-            {savedViews.length > 0 && (
-              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--muted)', color: 'white' }}>
-                {savedViews.length}
-              </span>
-            )}
-            <ChevronDown size={11} />
-          </button>
-          {openDropdown === 'views' && (
-              <div className="absolute right-0 top-full mt-1 w-80 max-w-[calc(100vw-2rem)] rounded-lg py-1 z-20"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}>
-              {savedViews.length === 0 ? (
-                <div className="px-3 py-2 text-[11px]" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                  No saved views yet.
-                </div>
-              ) : (
-                savedViews.map(v => (
-                  <div key={v.id} className="flex items-center px-3 py-1.5 text-[12px]"
-                    style={{ color: 'var(--foreground)' }}
-                    onMouseEnter={e => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
-                    <button onClick={() => handleLoadView(v)} className="flex-1 text-left truncate">
-                      {v.name}
-                      {v.is_shared && <span className="ml-1 text-[9px] uppercase" style={{ color: 'var(--muted)' }}>Shared</span>}
-                    </button>
-                    {v.user_id === user?.id && (
-                      <button onClick={(e) => handleDeleteView(v.id, e)} className="ml-1 p-0.5" style={{ color: 'var(--muted)' }} aria-label={`Delete ${v.name}`}>
-                        <X size={10} />
-                      </button>
-                    )}
-                  </div>
-                ))
-              )}
-              {viewConfig.view === 'table' && (
-                <div className="px-3 py-2 space-y-2" style={{ borderTop: '1px solid var(--border)' }}>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Density</span>
-                    <div className="flex rounded-full p-0.5" style={{ background: 'var(--surface-container-low)' }}>
-                      {(['comfortable', 'compact'] as const).map((density) => (
-                        <button
-                          key={density}
-                          onClick={() => onApplyViewConfig({ ...viewConfig, density })}
-                          className="rounded-full px-2 py-1 text-[10px] font-medium capitalize"
-                          style={{ background: viewConfig.density === density ? 'var(--accent-fill)' : 'transparent', color: viewConfig.density === density ? 'white' : 'var(--muted)' }}
-                        >
-                          {density}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <label className="flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--foreground-secondary)' }}>
-                    Group rows
-                    <select
-                      value={viewConfig.groupBy?.field ?? ''}
-                      onChange={(event) => onApplyViewConfig({ ...viewConfig, groupBy: event.target.value ? { field: event.target.value, direction: 'asc' } : null })}
-                      className="task-table-select rounded-md px-2 py-1 text-[11px]"
-                      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)' }}
-                    >
-                      <option value="">None</option>
-                      <option value="status">Status</option>
-                      <option value="priority">Priority</option>
-                      <option value="assignee">Assignee</option>
-                      <option value="due_date">Due date</option>
-                      <option value="project">Project</option>
-                      <option value="labels">First label</option>
-                    </select>
-                  </label>
-                  <div>
-                    <span className="text-[10px] font-semibold uppercase" style={{ color: 'var(--muted)' }}>Columns</span>
-                    <div className="mt-1 space-y-1">
-                      {TASK_TABLE_COLUMNS.map((column) => (
-                        <div key={column.id} className="flex items-center gap-1 text-[11px]" style={{ color: 'var(--foreground-secondary)' }}>
-                          <input
-                            type="checkbox"
-                            checked={isTaskTableColumnVisible(viewConfig, column.id)}
-                            disabled={'required' in column && column.required}
-                            onChange={(event) => onApplyViewConfig(setTaskTableColumnVisibility(viewConfig, column.id, event.target.checked))}
-                          />
-                          <span className="min-w-0 flex-1 truncate">{column.label}</span>
-                          <button disabled={'required' in column && column.required} onClick={() => onApplyViewConfig(moveTaskTableColumn(viewConfig, column.id, -1))} aria-label={`Move ${column.label} left`} className="p-0.5 disabled:opacity-30"><ChevronLeft size={12} /></button>
-                          <button disabled={'required' in column && column.required} onClick={() => onApplyViewConfig(moveTaskTableColumn(viewConfig, column.id, 1))} aria-label={`Move ${column.label} right`} className="p-0.5 disabled:opacity-30"><ChevronRight size={12} /></button>
-                          <input
-                            type="number"
-                            min={64}
-                            max={800}
-                            step={8}
-                            value={taskTableColumnConfig(viewConfig, column.id).width ?? (column.width.endsWith('px') ? parseInt(column.width, 10) : 280)}
-                            onChange={(event) => onApplyViewConfig(setTaskTableColumnWidth(viewConfig, column.id, Number(event.target.value)))}
-                            aria-label={`${column.label} width`}
-                            className="w-14 rounded px-1 py-0.5 text-[10px]"
-                            style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)' }}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  {activeSavedViewId && (
-                    <button onClick={handleUpdateView} className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
-                      Update saved view
-                    </button>
-                  )}
-                </div>
-              )}
-              {/* Save current */}
-              <div className="px-3 py-2" style={{ borderTop: '1px solid var(--border)' }}>
-                {canSaveCurrent ? (
-                  showSaveInput ? (
-                    <div className="space-y-1">
-                    <div className="flex gap-1">
-                      <input
-                        value={saveViewName}
-                        onChange={e => setSaveViewName(e.target.value)}
-                        onKeyDown={e => { if (e.key === 'Enter') handleSaveView(); }}
-                        placeholder="Save current filter set as..."
-                        className="flex-1 px-2 py-1 text-[11px] rounded outline-none"
-                        style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-                        autoFocus
-                      />
-                      <button onClick={handleSaveView} className="p-1" style={{ color: 'var(--accent)' }}>
-                        <Save size={12} />
-                      </button>
-                    </div>
-                    {canShareViews && (
-                      <label className="flex items-center gap-1.5 text-[10px]" style={{ color: 'var(--muted)' }}>
-                        <input type="checkbox" checked={saveShared} onChange={(event) => setSaveShared(event.target.checked)} />
-                        Share with workspace
-                      </label>
-                    )}
-                    </div>
-                  ) : (
-                    <button onClick={() => setShowSaveInput(true)}
-                      className="text-[11px] font-medium" style={{ color: 'var(--accent)', fontFamily: 'var(--font-heading)' }}>
-                      + Save current view as...
-                    </button>
-                  )
-                ) : (
-                  <p className="text-[11px]" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                    Apply a filter to save a view.
-                  </p>
-                )}
+      {!isMobile && viewConfig.view === 'table' && (
+        <>
+          <Line />
+          <div className="space-y-2.5 px-3 py-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="deft-label">Density</span>
+              <div className="flex gap-1">
+                {(['comfortable', 'compact'] as const).map((density) => (
+                  <button key={density} type="button" aria-pressed={viewConfig.density === density} data-active={viewConfig.density === density ? 'true' : undefined} onClick={() => onApplyViewConfig({ ...viewConfig, density })} className="deft-pill capitalize">
+                    {density}
+                  </button>
+                ))}
               </div>
             </div>
-          )}
-        </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="deft-label">Group rows</span>
+              <MenuSelect
+                size="sm"
+                ariaLabel="Group rows"
+                value={viewConfig.groupBy?.field ?? ''}
+                options={GROUP_OPTIONS}
+                onChange={(field) => onApplyViewConfig({ ...viewConfig, groupBy: field ? { field, direction: 'asc' } : null })}
+              />
+            </div>
+            <div>
+              <span className="deft-label">Columns</span>
+              <div className="mt-1">
+                {TASK_TABLE_COLUMNS.map((column) => {
+                  const required = 'required' in column && Boolean(column.required);
+                  return (
+                    <div key={column.id} className="flex items-center gap-0.5 text-[13px] text-[var(--on-surface)]">
+                      <Checkbox
+                        className="min-w-0 flex-1 !justify-start"
+                        checked={isTaskTableColumnVisible(viewConfig, column.id)}
+                        disabled={required}
+                        onChange={(checked) => onApplyViewConfig(setTaskTableColumnVisibility(viewConfig, column.id, checked))}
+                        label={<span className="min-w-0 truncate">{column.label}</span>}
+                      />
+                      <button type="button" disabled={required} onClick={() => onApplyViewConfig(moveTaskTableColumn(viewConfig, column.id, -1))} aria-label={`Move ${column.label} left`} className="deft-icon-button"><ChevronLeft size={14} aria-hidden="true" /></button>
+                      <button type="button" disabled={required} onClick={() => onApplyViewConfig(moveTaskTableColumn(viewConfig, column.id, 1))} aria-label={`Move ${column.label} right`} className="deft-icon-button"><ChevronRight size={14} aria-hidden="true" /></button>
+                      <input
+                        type="number"
+                        min={64}
+                        max={800}
+                        step={8}
+                        value={taskTableColumnConfig(viewConfig, column.id).width ?? (column.width.endsWith('px') ? parseInt(column.width, 10) : 280)}
+                        onChange={(event) => onApplyViewConfig(setTaskTableColumnWidth(viewConfig, column.id, Number(event.target.value)))}
+                        aria-label={`${column.label} width`}
+                        className="deft-input min-h-7 w-[68px] flex-none px-1.5 text-[12px]"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            {activeSavedViewId && (
+              <button type="button" onClick={() => void handleUpdateView()} className="deft-btn deft-btn-secondary deft-btn-sm">Update saved view</button>
+            )}
+          </div>
+        </>
+      )}
 
-        {/* Clear all */}
-        {hasActive && (
-          <button
-            onClick={clearAll}
-            className="text-[11px] font-medium px-2 py-0.5 rounded-md ml-1"
-            style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)', transition: 'color 150ms' }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--foreground)')}
-            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--muted)')}
-          >
-            Clear all
-          </button>
+      <Line />
+      <div className="px-3 pb-1.5 pt-0.5">
+        {viewError && <p role="alert" className="mb-1.5 text-[12px] leading-4 text-[var(--danger)]">{viewError}</p>}
+        {!canSaveCurrent ? (
+          <p className="text-[12px] leading-4 text-[var(--outline)]">Apply a filter to save a view.</p>
+        ) : !showSaveInput ? (
+          <button type="button" onClick={() => setShowSaveInput(true)} className="deft-btn deft-btn-secondary deft-btn-sm">Save current view as...</button>
+        ) : (
+          <div className="space-y-1">
+            <div className="flex gap-1.5">
+              <input
+                value={saveViewName}
+                onChange={(e) => setSaveViewName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') void handleSaveView(); }}
+                placeholder="View name..."
+                aria-label="View name"
+                className="deft-input flex-1 px-2.5 text-[13px]"
+                autoFocus
+              />
+              <button type="button" onClick={() => void handleSaveView()} disabled={!saveViewName.trim()} aria-label="Save view" title="Save view" className="deft-icon-button">
+                <Save size={15} aria-hidden="true" />
+              </button>
+            </div>
+            {canShareViews && (
+              <Checkbox className="!justify-start text-[12px] text-[var(--on-surface-variant)]" checked={saveShared} onChange={setSaveShared} label="Share with workspace" />
+            )}
+          </div>
         )}
       </div>
-      </>
-      )}
+    </FilterMenu>
+  );
+
+  const clear = hasActive && (
+    <button type="button" onClick={clearAll} className="deft-btn deft-btn-ghost deft-btn-sm flex-shrink-0">Clear all</button>
+  );
+
+  // A phone: the view, then every filter, in one row that scrolls sideways.
+  if (isMobile) {
+    return (
+      <div className="no-scrollbar flex flex-shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--ghost-border)] px-4 pb-2.5 pt-1">
+        {viewMenu}
+        {filterMenus}
+        {viewsMenu}
+        {clear}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-6 pb-3">
+        <div className="min-w-0 max-w-full">{viewSwitcher}</div>
+        <div className="flex items-center gap-1.5">
+          {tools}
+          {viewsMenu}
+        </div>
+      </div>
+      <div className="flex flex-shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--ghost-border)] px-6 pb-3.5 pt-0.5">
+        {filterMenus}
+
+        {/* Each filter that is on, to take off on its own */}
+        {filters.assigneeIds.map((id) => <ActiveFilter key={id} name={members.find((m) => m.id === id)?.name || 'Unknown'} onRemove={() => toggleAssignee(id)} />)}
+        {filters.priorities.map((p) => {
+          const opt = PRIORITY_OPTIONS.find((o) => o.value === p);
+          return <ActiveFilter key={p} name={opt?.label.split(' ')[0] ?? p.toUpperCase()} onRemove={() => togglePriority(p)}><Dot color={opt?.color ?? 'var(--outline)'} /></ActiveFilter>;
+        })}
+        {filters.status.map((s) => <ActiveFilter key={s} name={statusLabel(s)} onRemove={() => toggleStatus(s)}><StatusMark status={s} size={12} decorative /></ActiveFilter>)}
+        {filters.labels.map((id) => {
+          const l = availableLabels.find((x) => x.id === id);
+          return <ActiveFilter key={id} name={l?.name || 'Label'} onRemove={() => toggleLabel(id)}><Dot color={l?.color || 'var(--outline)'} /></ActiveFilter>;
+        })}
+        {filters.projectId && projects && (
+          <ActiveFilter name={projects.find((p) => p.id === filters.projectId)?.name || 'Project'} onRemove={() => onChange({ ...filters, projectId: null })} />
+        )}
+        {filters.dueDate && (
+          <ActiveFilter name={DUE_DATE_OPTIONS.find((d) => d.value === filters.dueDate)?.label ?? 'Due date'} onRemove={() => onChange({ ...filters, dueDate: null })} />
+        )}
+        {customRange && (
+          <ActiveFilter name={`${filters.dateFrom || '...'} to ${filters.dateTo || '...'}`} onRemove={() => onChange({ ...filters, dateFrom: null, dateTo: null })} />
+        )}
+        {clear}
+      </div>
     </>
   );
 }

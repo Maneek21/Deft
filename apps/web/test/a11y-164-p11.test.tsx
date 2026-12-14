@@ -515,16 +515,14 @@ test('023: TabStrip is not a tablist unless its caller makes it one', () => {
   assert.match(tabs, /role="tablist"/);
 });
 
-test('023: the /tasks view switcher is a named group of pressed-state buttons', () => {
+test('023: the /tasks view switcher is a named list of tabs, and the open view is their panel', () => {
+  // Since 170 the switcher is the shared SegmentedTabs (ui-tests/controls.test.tsx): role="tablist" with real tabs in it.
+  // task-view-pills.test.tsx checks that exactly one is selected, Docs included.
   const tasks = read('app/(app)/tasks/page.tsx');
-  const strip = tasks.slice(tasks.indexOf('<TabStrip'), tasks.indexOf('</TabStrip>'));
-  assert.match(strip, /role="group"/);
-  assert.match(strip, /aria-label="Task view"/);
-  // The pills live in components/documents/task-view-pills.tsx (#711): each is a pressed-state button, and
-  // task-view-pills.test.tsx checks that exactly one is pressed, Docs included.
-  assert.match(strip, /<TaskViewPills\b/);
+  assert.match(tasks, /<TaskViewPills\b/);
+  assert.match(tasks, /id=\{TASK_VIEW_PANEL_ID\}/);
   const pills = read('components/documents/task-view-pills.tsx');
-  const buttons = pills.match(/<button\b/g) ?? [];
-  assert.ok(buttons.length >= 2);
-  assert.equal((pills.match(/aria-pressed=\{/g) ?? []).length, buttons.length);
+  assert.match(pills, /<SegmentedTabs\b/);
+  assert.match(pills, /label="Task view"/);
+  assert.match(pills, /panelId=\{TASK_VIEW_PANEL_ID\}/);
 });

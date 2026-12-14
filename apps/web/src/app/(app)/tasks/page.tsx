@@ -9,7 +9,6 @@ import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch, taskEventConcernsList, taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { useSearchParams, useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
 import { TaskDetail } from '@/components/task-detail';
@@ -18,7 +17,7 @@ import { TaskQuickCreate } from '@/components/task-quick-create';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
 import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
-import { TaskViewPills } from '@/components/documents/task-view-pills';
+import { TASK_VIEW_PANEL_ID, TaskViewPills } from '@/components/documents/task-view-pills';
 import { useProjectDocsEnabled } from '@/components/documents/linked-docs';
 import { statusLabel } from '@/lib/task-status-labels';
 import { useProjectResolvedConfig } from '@/hooks/use-project-resolved-config';
@@ -28,26 +27,20 @@ import {
   List,
   Plus,
   Loader2,
-  FolderKanban,
   CheckSquare,
-  User,
+  CircleAlert,
   MousePointerSquareDashed,
-  X,
-  Trash2,
   GanttChartSquare,
   CalendarDays,
   FileText,
-  ArrowRight,
-  Flag,
-  MoreHorizontal,
 } from 'lucide-react';
-import { TabStrip } from '@/components/tab-strip';
-import { AppDialog, AppMenu } from '@/components/overlay-primitives';
+import { TaskBulkBar } from '@/components/task-bulk-bar';
+import { segmentedTabId } from '@/components/segmented-tabs';
+import { AnchoredOverlay, AppDialog, AppMenu } from '@/components/overlay-primitives';
 
 const TaskTimeline = lazy(() => import('./timeline'));
 import { EmptyState } from '@/components/empty-state';
 import { CreateProjectModal } from '@/components/create-project-modal';
-import { PersonAvatar } from '@/components/person-avatar';
 import ConfirmDialog from '@/components/confirm-dialog';
 import {
   DEFAULT_TASK_VIEW_CONFIG,
@@ -59,6 +52,7 @@ import {
 } from '@/lib/task-view-config';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { getUserTimezone } from '@/lib/time';
+import { taskCountNote } from '@/lib/task-count-note';
 
 type Task = {
   id: string;
@@ -71,6 +65,10 @@ type Task = {
   assignee_id: string | null;
   assignee_name: string | null;
   assignee_avatar: string | null;
+  /** From the members list, so an agent is shown as one. */
+  assignee_kind?: string | null;
+  assignee_is_defty?: boolean;
+  additional_assignees?: { user_id: string; user_name: string | null; user_avatar: string | null; user_kind?: string | null; user_is_defty?: boolean }[];
   created_by: string;
   creator_name: string | null;
   due_date: string | null;
@@ -105,23 +103,9 @@ type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_
   label_ids?: string[];
 };
 
-const STATUS_OPTIONS = [
-  { value: 'backlog', label: statusLabel('backlog') },
-  { value: 'todo', label: statusLabel('todo') },
-  { value: 'in_progress', label: statusLabel('in_progress') },
-  { value: 'in_review', label: statusLabel('in_review') },
-  { value: 'done', label: statusLabel('done') },
-];
-
-const PRIORITY_OPTIONS = [
-  { value: 'p0', label: 'P0 — Urgent' },
-  { value: 'p1', label: 'P1 — High' },
-  { value: 'p2', label: 'P2 — Medium' },
-  { value: 'p3', label: 'P3 — Low' },
-];
-
 export default function TasksPage() {
-  const { user, sessionCacheScope } = useAuth();
+  const { user, org, sessionCacheScope } = useAuth();
+  const deftyUserId = org?.defty_user_id ?? null;
   const searchParams = useSearchParams();
   const router = useRouter();
   const routeIdentity = searchParams.toString();
@@ -168,6 +152,10 @@ export default function TasksPage() {
     view: 'table',
   }));
   const [loading, setLoading] = useState(true);
+  // A failed read is an error with a Retry, never an empty workspace or an empty board.
+  const [projectsFailed, setProjectsFailed] = useState(false);
+  const [projectsAttempt, setProjectsAttempt] = useState(0);
+  const [taskLoad, setTaskLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [pasteCreateOpen, setPasteCreateOpen] = useState(false);
@@ -178,10 +166,7 @@ export default function TasksPage() {
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set());
-  const [bulkActionDropdown, setBulkActionDropdown] = useState<string | null>(null);
-  const [bulkDueDate, setBulkDueDate] = useState('');
-  const [bulkStartDate, setBulkStartDate] = useState('');
-  const [bulkEstimate, setBulkEstimate] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<Pick<Task, 'id' | 'title'> | null>(null);
   const [pendingBulkAction, setPendingBulkAction] = useState<{
     title: string;
     message: string;
@@ -190,7 +175,7 @@ export default function TasksPage() {
     danger?: boolean;
     success: string;
   } | null>(null);
-  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null }[]>([]);
+  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
   const [orgLabels, setOrgLabels] = useState<{ id: string; name: string; color: string }[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [velocity, setVelocity] = useState<{ average: number } | null>(null);
@@ -206,6 +191,8 @@ export default function TasksPage() {
   });
   const pastedTaskTitles = useMemo(() => pasteTaskText.split(/\r?\n/).map((title) => title.trim()).filter(Boolean).slice(0, 50), [pasteTaskText]);
   const viewMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const projectButtonRef = useRef<HTMLButtonElement | null>(null);
+  const templatesButtonRef = useRef<HTMLButtonElement | null>(null);
   const inlineCreateIntentRef = useRef<{ projectId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const pastedCreateIntentRefs = useRef(new Map<string, { intent: ReturnType<typeof createNativeCreateIntent>; key?: string }>());
   const pastedCreateBatchRef = useRef<{ projectId: string; identity: string; completed: Set<string> } | null>(null);
@@ -225,7 +212,6 @@ export default function TasksPage() {
   ], []);
 
   const activeViewOption = primaryViewOptions.find((option) => option.value === view) ?? primaryViewOptions[0]!;
-  const mobileViewOptions = primaryViewOptions;
 
   const currentProjectId = searchParams.get('project');
   const isMyTasksView = searchParams.get('view') === 'my';
@@ -252,17 +238,19 @@ export default function TasksPage() {
     let active = true;
     const session = api.getAccessToken();
     async function loadProjects() {
-      const res = await api.get('/api/projects');
-      if (res.ok) {
-        const data = await res.json();
-        if (!active || !isSameWebSession(session, api.getAccessToken())) return;
-        setProjects(data);
-      }
-      if (active && isSameWebSession(session, api.getAccessToken())) setLoading(false);
+      let data: Project[] | null = null;
+      try {
+        const res = await api.get('/api/projects');
+        if (res.ok) data = await res.json();
+      } catch { /* no connection: shown as the same error */ }
+      if (!active || !isSameWebSession(session, api.getAccessToken())) return;
+      if (data) setProjects(data);
+      setProjectsFailed(!data);
+      setLoading(false);
     }
     void loadProjects();
     return () => { active = false; };
-  }, [user]);
+  }, [user, projectsAttempt]);
 
   // Sync selectedProject when URL changes
   useEffect(() => {
@@ -280,6 +268,7 @@ export default function TasksPage() {
       setSelectedProject(urlProject);
       setSelectedTask(null);
       setTasks([]);
+      setTaskLoad('loading');
     }
     // The initial default project only names itself in the address. A
     // history update, which Next.js syncs with useSearchParams, so
@@ -294,10 +283,11 @@ export default function TasksPage() {
   // The table page being read or shown, so an event reload asks for the
   // page the user navigated to, not the one shown before it.
   const requestedTableCursorRef = useRef<string | null>(null);
-  const loadTasks = useCallback(async (cursor: string | null = null) => {
+  /** True when a list was applied, false when the read failed, null when its answer no longer matters. */
+  const readTasks = useCallback(async (cursor: string | null): Promise<boolean | null> => {
     const requestedRoute = routeRef.current;
     const session = api.getAccessToken();
-    if (!isMyTasksView && currentProjectId !== selectedProject?.id) return;
+    if (!isMyTasksView && currentProjectId !== selectedProject?.id) return null;
     // Only the latest list read may apply, so an earlier response that
     // arrives late cannot replace newer task data.
     const request = ++taskLoadSeqRef.current;
@@ -311,7 +301,7 @@ export default function TasksPage() {
       const projectId = isMyTasksView ? filters.projectId : selectedProject?.id;
       // Project state resolves after the URL on first paint. Do not send an
       // invalid unscoped table request while that selection is still loading.
-      if (!isMyTasksView && !projectId) return;
+      if (!isMyTasksView && !projectId) return null;
       if (projectId) params.set('project_id', projectId);
       if (filters.assigneeIds.length) params.set('assignee', filters.assigneeIds.join(','));
       if (filters.priorities.length) params.set('priority', filters.priorities.join(','));
@@ -331,10 +321,10 @@ export default function TasksPage() {
 
       setTablePage((current) => ({ ...current, loading: true }));
       const tableResponse = await api.get(`/api/tasks/table?${params}`);
-      if (!current()) return;
+      if (!current()) return null;
       if (tableResponse.ok) {
         const page = await tableResponse.json();
-        if (!current()) return;
+        if (!current()) return null;
         setTasks(page.data);
         setTablePage((current) => ({
           ...current,
@@ -345,7 +335,7 @@ export default function TasksPage() {
           previousCursors: cursor === null ? [] : current.previousCursors,
           loading: false,
         }));
-        return;
+        return true;
       }
       // Keep the pre-Loop-3 loader as a safe rollback path.
       setTablePage((current) => ({ ...current, serverBacked: false, loading: false }));
@@ -353,21 +343,32 @@ export default function TasksPage() {
     if (isMyTasksView) {
       // Load all tasks assigned to the current user across all projects
       const res = await api.get('/api/tasks/my');
-      if (res.ok) {
-        const data = await res.json();
-        if (!current()) return;
-        setTasks(data);
-      }
-      return;
-    }
-    if (!selectedProject) return;
-    const res = await api.get(`/api/projects/${selectedProject.id}/tasks`);
-    if (res.ok) {
+      if (!current()) return null;
+      if (!res.ok) return false;
       const data = await res.json();
-      if (!current()) return;
+      if (!current()) return null;
       setTasks(data);
+      return true;
     }
+    if (!selectedProject) return null;
+    const res = await api.get(`/api/projects/${selectedProject.id}/tasks`);
+    if (!current()) return null;
+    if (!res.ok) return false;
+    const data = await res.json();
+    if (!current()) return null;
+    setTasks(data);
+    return true;
   }, [selectedProject, currentProjectId, routeIdentity, isMyTasksView, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile]);
+
+  const loadTasks = useCallback(async (cursor: string | null = null) => {
+    const reading = readTasks(cursor);
+    const request = taskLoadSeqRef.current;
+    const applied = await reading.catch(() => (request === taskLoadSeqRef.current ? false : null));
+    if (applied === null) return;
+    // A list already on the screen stays when a later read fails.
+    setTaskLoad((now) => (applied || now === 'ready' ? 'ready' : 'error'));
+    if (!applied) setTablePage((now) => ({ ...now, loading: false }));
+  }, [readTasks]);
 
   useEffect(() => {
     loadTasks();
@@ -450,7 +451,6 @@ export default function TasksPage() {
   useEffect(() => {
     if (!selectionMode) {
       setSelectedTaskIds(new Set());
-      setBulkActionDropdown(null);
     }
   }, [selectionMode]);
 
@@ -476,7 +476,6 @@ export default function TasksPage() {
 
   const queueBulkUpdate = (title: string, change: string, updates: Record<string, unknown>, success: string) => {
     const count = selectedTaskIds.size;
-    setBulkActionDropdown(null);
     setPendingBulkAction({
       title,
       message: `${change} for ${count} selected task${count === 1 ? '' : 's'}?`,
@@ -495,7 +494,6 @@ export default function TasksPage() {
     if (res.ok) {
       setSelectedTaskIds(new Set());
       setSelectionMode(false);
-      setBulkActionDropdown(null);
       await loadTasks();
       setToast(pendingBulkAction.success);
     } else {
@@ -605,6 +603,8 @@ export default function TasksPage() {
     function handleKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement;
       const isEditing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
+      // An open dialog or menu has the keyboard: Escape closes it, not the task behind it.
+      if (e.defaultPrevented || document.querySelector('[role="dialog"][aria-modal="true"], .deft-menu-surface')) return;
       if (e.key === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (isEditing) return;
         e.preventDefault();
@@ -718,8 +718,17 @@ export default function TasksPage() {
         if (filters.dateTo && dueKey > filters.dateTo.slice(0, 10)) return false;
       }
       return true;
+    }).map((task) => {
+      const kind = (id: string | null) => orgMembers.find((member) => member.id === id)?.kind ?? null;
+      const isDefty = (id: string | null) => deftyUserId !== null && id === deftyUserId;
+      return {
+        ...task,
+        assignee_kind: kind(task.assignee_id),
+        assignee_is_defty: isDefty(task.assignee_id),
+        additional_assignees: task.additional_assignees?.map((person) => ({ ...person, user_kind: kind(person.user_id), user_is_defty: isDefty(person.user_id) })),
+      };
     });
-  }, [tasks, filters, user?.id, isMyTasksView]);
+  }, [tasks, filters, user?.id, isMyTasksView, orgMembers, deftyUserId]);
 
   // Group tasks by project (for My Tasks view)
   const groupedByProject = useMemo(() => {
@@ -729,7 +738,7 @@ export default function TasksPage() {
         map.set(task.project_id, {
           name: task.project_name,
           prefix: task.project_prefix,
-          color: task.project_color || '#6B7280',
+          color: task.project_color || 'var(--outline)',
           tasks: [],
         });
       }
@@ -900,13 +909,19 @@ export default function TasksPage() {
     }
   };
 
-  const handleDeleteTask = async (taskId: string) => {
-    if (!confirm('Delete this task? This cannot be undone.')) return;
-    const res = await api.delete(`/api/tasks/${taskId}`);
-    if (res.ok) {
-      setTasks(prev => prev.filter(t => t.id !== taskId));
-      if (selectedTask?.id === taskId) setSelectedTask(null);
-    }
+  const handleDeleteTask = (taskId: string) => {
+    const task = tasks.find((t) => t.id === taskId) ?? (selectedTask?.id === taskId ? selectedTask : null);
+    setPendingDelete({ id: taskId, title: task?.title ?? '' });
+  };
+
+  const runPendingDelete = async () => {
+    if (!pendingDelete) return;
+    const taskId = pendingDelete.id;
+    setPendingDelete(null);
+    const deleted = await api.delete(`/api/tasks/${taskId}`).then((res) => res.ok, () => false);
+    if (!deleted) { setToast('The task was not deleted. Try again.'); return; }
+    setTasks(prev => prev.filter(t => t.id !== taskId));
+    if (selectedTask?.id === taskId) setSelectedTask(null);
   };
 
   const handleColumnAdd = (status: string) => {
@@ -926,8 +941,21 @@ export default function TasksPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-full" style={{ color: 'var(--muted)' }}>
-        <Loader2 size={24} className="animate-spin" />
+      <div role="status" aria-label="Loading tasks" className="flex h-full items-center justify-center text-[var(--outline)]">
+        <Loader2 size={24} className="animate-spin" aria-hidden="true" />
+      </div>
+    );
+  }
+
+  if (projectsFailed && projects.length === 0 && !isMyTasksView) {
+    return (
+      <div role="alert" className="h-full">
+        <EmptyState
+          icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />}
+          title="Projects could not load"
+          description="Nothing is lost. Check your connection and try again."
+          action={{ label: 'Retry', onClick: () => { setLoading(true); setProjectsAttempt((n) => n + 1); } }}
+        />
       </div>
     );
   }
@@ -937,7 +965,7 @@ export default function TasksPage() {
       <>
         {/* Guests can't create projects (the API refuses with 403): they see the projects connected to their rooms and tasks. */}
         <EmptyState
-          icon={<CheckSquare size={20} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}
+          icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
           title={user?.role === 'guest' ? 'No projects shared with you yet' : 'Create a project to start tracking work'}
           description={user?.role === 'guest'
             ? "Guests can't create projects; ask a member to share a project's room or a task with you."
@@ -957,130 +985,147 @@ export default function TasksPage() {
     );
   }
 
-  return (
-    <div className="flex h-full overflow-hidden">
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Header bar */}
-        <div
-          className="flex items-center justify-between px-3 md:px-6 min-h-[52px] flex-shrink-0 gap-2"
-          style={{ borderBottom: '1px solid var(--border)' }}
-        >
-          <div className="flex items-center gap-2 md:gap-4 flex-shrink-0">
-            {isMyTasksView ? (
-              /* My Tasks header */
-              <div className="flex items-center gap-2 px-3 py-1.5">
-                <User size={16} style={{ color: 'var(--accent)' }} />
-                <span
-                  style={{
-                    color: 'var(--foreground)',
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '14px',
-                    fontWeight: 600,
-                  }}
-                >
-                  My Tasks
-                </span>
-              </div>
-            ) : (
-              /* Project selector */
-              <div className="relative z-50">
-                <button
-                  onClick={() => setProjectDropdownOpen(!projectDropdownOpen)}
-                  className="deft-pill min-h-[33px] min-w-0 max-w-[48vw] justify-start px-3 md:max-w-none"
-                  style={{
-                    color: 'var(--foreground)',
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '14px',
-                    fontWeight: 600,
-                    background: projectDropdownOpen ? 'var(--accent-subtle)' : 'var(--surface-container-low)',
-                    transition: 'background 150ms',
-                  }}
-                >
-                  {selectedProject?.color && (
-                    <div
-                      className="w-3 h-3 rounded-sm flex-shrink-0"
-                      style={{ background: selectedProject.color }}
-                    />
-                  )}
-                  <span className="min-w-0 truncate">{selectedProject?.name || 'Select project'}</span>
-                  <ChevronDown size={14} style={{ color: 'var(--muted)' }} />
-                </button>
-                {!isMobile && velocity && velocity.average > 0 && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full ml-2"
-                    style={{ background: 'var(--surface-container-low)', color: 'var(--muted)' }}>
-                    ~{velocity.average} {velocity.average === 1 ? 'task' : 'tasks'}/week
-                  </span>
-                )}
-                {projectDropdownOpen && (
-                  <>
-                    <div className="fixed inset-0 z-40" onClick={() => setProjectDropdownOpen(false)} />
-                    <div
-                      className="absolute top-full left-0 mt-1 w-56 rounded-lg py-1 z-50"
-                      style={{
-                        background: 'var(--card-bg)',
-                        border: '1px solid var(--border)',
-                        boxShadow: 'var(--shadow-lg)',
-                      }}
-                    >
-                      {projects.map((project) => (
-                        <button
-                          key={project.id}
-                          onClick={() => handleSelectProject(project)}
-                          className="w-full text-left px-3 py-2 flex items-center gap-2.5 text-[13px]"
-                          style={{
-                            color: selectedProject?.id === project.id ? 'var(--accent)' : 'var(--foreground)',
-                            fontFamily: 'var(--font-body)',
-                            background: selectedProject?.id === project.id ? 'var(--accent-subtle)' : 'transparent',
-                          }}
-                          onMouseEnter={(e) => {
-                            if (selectedProject?.id !== project.id) {
-                              e.currentTarget.style.background = 'var(--hover-tint)';
-                            }
-                          }}
-                          onMouseLeave={(e) => {
-                            if (selectedProject?.id !== project.id) {
-                              e.currentTarget.style.background = 'transparent';
-                            }
-                          }}
-                        >
-                          {project.color && (
-                            <div className="w-3 h-3 rounded-sm flex-shrink-0" style={{ background: project.color }} />
-                          )}
-                          <span className="truncate">{project.name}</span>
-                          <span style={{ color: 'var(--muted)' }} className="ml-auto text-[11px]">
-                            {project.prefix}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+  const total = view === 'table' && tablePage.serverBacked && !isMyTasksView ? tablePage.total : filteredTasks.length;
+  const filtered = filters.assigneeIds.length + filters.priorities.length + filters.status.length + filters.labels.length > 0
+    || Boolean(filters.projectId || filters.dueDate || filters.dateFrom || filters.dateTo);
+  const note = taskLoad === 'error' ? 'Tasks could not load'
+    : taskLoad === 'loading' ? 'Loading tasks'
+      : `${taskCountNote(filteredTasks, total)}${filtered ? ', filtered' : ''}`;
+  const openQuickCreate = () => {
+    setQuickCreateStatus(undefined);
+    setQuickCreateDueDate(undefined);
+    setQuickCreateOpen(true);
+  };
+  const applyTemplate = async (template: { id: string; name: string }) => {
+    if (!selectedProject) return;
+    const res = await api.post(`/api/projects/${selectedProject.id}/apply-template`, { template_id: template.id });
+    if (res.ok) {
+      const data = await res.json();
+      await loadTasks();
+      setToast(`${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"`);
+    } else {
+      setToast('Failed to apply template');
+    }
+  };
 
-            {/* View toggle */}
-            <div className="md:hidden">
+  return (
+    // A container: an open task sits beside the list while the list keeps 640px, and lies over it when there is less room.
+    <div className="@container relative flex h-full overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Where you are, and what you can add */}
+        <header className="flex flex-shrink-0 items-start justify-between gap-3 px-4 pb-3 pt-2.5 md:pl-6 md:pr-[18px] md:pt-4">
+          <div className="min-w-0">
+            {isMyTasksView ? (
+              <h1 className="deft-page-title text-[var(--on-surface)]">My Tasks</h1>
+            ) : (
+              <h1 className="deft-place-title min-w-0 text-[var(--on-surface)]">
+                <button
+                  ref={projectButtonRef}
+                  type="button"
+                  onClick={() => setProjectDropdownOpen((open) => !open)}
+                  aria-haspopup="dialog"
+                  aria-expanded={projectDropdownOpen}
+                  title={selectedProject?.name}
+                  className="-mx-1.5 flex max-w-full items-center gap-2 rounded-[var(--radius-md)] px-1.5 text-left hover:bg-[var(--surface-container-high)] [@media(pointer:coarse)]:min-h-11"
+                >
+                  <span className="min-w-0 truncate">{selectedProject?.name || 'Select project'}</span>
+                  <ChevronDown size={16} aria-hidden="true" className="mt-1 flex-shrink-0 text-[var(--on-surface-variant)]" />
+                </button>
+              </h1>
+            )}
+            <p className="text-[12px] leading-4 text-[var(--outline)]" aria-live="polite">
+              {note}
+              {!isMyTasksView && velocity && velocity.average > 0 && (
+                <span className="max-md:hidden" title="Finished in a usual week">, ~{velocity.average} {velocity.average === 1 ? 'task' : 'tasks'}/week</span>
+              )}
+            </p>
+            <AnchoredOverlay open={projectDropdownOpen} onClose={() => setProjectDropdownOpen(false)} anchorRef={projectButtonRef} width={280} align="start" ariaLabel="Choose a project">
+              {projects.map((project) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  aria-current={selectedProject?.id === project.id ? 'true' : undefined}
+                  onClick={() => handleSelectProject(project)}
+                  className={`deft-menu-item mx-1 flex min-h-9 w-[calc(100%-0.5rem)] items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px] ${selectedProject?.id === project.id ? 'bg-[var(--bg-active)] font-semibold' : ''}`}
+                >
+                  <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[3px]" style={{ background: project.color || 'var(--outline)' }} />
+                  <span className="min-w-0 flex-1 truncate" title={project.name}>{project.name}</span>
+                  <span className="deft-key text-[var(--outline)]">{project.prefix}</span>
+                </button>
+              ))}
+            </AnchoredOverlay>
+          </div>
+
+          {!isMyTasksView && (
+            <div className="flex flex-shrink-0 items-center gap-2 pt-0.5">
+              {selectedProject && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
+                <>
+                  <button ref={templatesButtonRef} type="button" aria-haspopup="menu" aria-expanded={templatesDropdownOpen} onClick={() => setTemplatesDropdownOpen((open) => !open)} className="deft-btn deft-btn-secondary max-md:hidden">
+                    Templates
+                    <ChevronDown size={13} aria-hidden="true" />
+                  </button>
+                  <AppMenu
+                    open={templatesDropdownOpen}
+                    onClose={() => setTemplatesDropdownOpen(false)}
+                    anchorRef={templatesButtonRef}
+                    width={264}
+                    ariaLabel="Templates"
+                    items={[
+                      ...resolvedConfig!.task_templates.map((template) => ({
+                        label: template.name,
+                        description: `${template.tasks.length} task${template.tasks.length === 1 ? '' : 's'}`,
+                        onSelect: () => applyTemplate(template),
+                      })),
+                      { label: 'See task templates', separatorBefore: true, onSelect: () => router.push('/settings/library') },
+                      { label: 'Automations', onSelect: () => router.push('/settings/workflows') },
+                      { label: 'Project recovery', onSelect: () => router.push('/settings/projects') },
+                    ]}
+                  />
+                </>
+              )}
+              <button type="button" onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>
+              <button type="button" onClick={openQuickCreate} className="deft-btn deft-btn-primary">
+                <Plus size={15} aria-hidden="true" />
+                New task
+              </button>
+            </div>
+          )}
+        </header>
+
+        {/* Views and filters */}
+        <TaskFilters
+          filters={filters}
+          onChange={handleFiltersChange}
+          projects={projects}
+          statuses={resolvedConfig?.statuses}
+          priorityVocab={resolvedConfig?.priority_vocab}
+          viewConfig={currentViewConfig}
+          onApplyViewConfig={handleApplyViewConfig}
+          viewSwitcher={
+            <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
+              onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
+          }
+          viewMenu={
+            <>
               <button
                 ref={viewMenuButtonRef}
+                type="button"
                 onClick={() => setViewMenuOpen((open) => !open)}
-                className="deft-pill min-h-[36px] px-3"
-                style={{
-                  color: 'var(--foreground-secondary)',
-                  fontFamily: 'var(--font-heading)',
-                }}
+                className="deft-btn flex-shrink-0 bg-[var(--surface-container-high)] font-semibold text-[var(--on-surface)]"
+                aria-label={`Task view: ${docsView ? 'Docs' : activeViewOption.label}`}
                 aria-haspopup="menu"
                 aria-expanded={viewMenuOpen}
               >
-                {docsView ? <FileText size={14} /> : activeViewOption.icon}
+                {docsView ? <FileText size={14} aria-hidden="true" /> : activeViewOption.icon}
                 <span>{docsView ? 'Docs' : activeViewOption.label}</span>
-                <ChevronDown size={12} style={{ color: 'var(--muted)' }} />
+                <ChevronDown size={12} aria-hidden="true" />
               </button>
               <AppMenu
                 open={viewMenuOpen}
                 onClose={() => setViewMenuOpen(false)}
                 anchorRef={viewMenuButtonRef}
                 ariaLabel="Task view"
-                items={[...mobileViewOptions.map((option) => ({
+                items={[...primaryViewOptions.map((option) => ({
                   label: option.label,
                   icon: option.icon,
                   onSelect: () => {
@@ -1096,165 +1141,50 @@ export default function TasksPage() {
                   },
                 }] : [])]}
               />
-            </div>
-            <TabStrip
-              role="group"
-              aria-label="Task view"
-              className="hidden md:flex items-center"
-              style={{}}
-            >
-              <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
-                onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
-            </TabStrip>
-
-            {/* Select toggle */}
-            {!isMobile && (
-              <button
-                onClick={() => setSelectionMode(!selectionMode)}
-                className="deft-pill"
-                data-active={selectionMode}
-                style={{
-                  background: selectionMode ? 'var(--accent-subtle)' : 'transparent',
-                  color: selectionMode ? 'var(--accent)' : 'var(--muted)',
-                  border: `1px solid ${selectionMode ? 'var(--accent)' : 'var(--border)'}`,
-                  fontFamily: 'var(--font-heading)',
-                  transition: 'all 150ms',
-                }}
-              >
-                <MousePointerSquareDashed size={13} />
-                Select
-              </button>
-            )}
-          </div>
-
-          {!isMyTasksView && (
-            <div className="hidden md:flex items-center gap-2">
-              {selectedProject && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
-                <div className="relative">
-                  <button
-                    onClick={() => setTemplatesDropdownOpen((v) => !v)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[13px] font-medium"
-                    style={{
-                      background: 'var(--surface)',
-                      color: 'var(--foreground-secondary)',
-                      border: '1px solid var(--border)',
-                      fontFamily: 'var(--font-heading)',
-                    }}
-                  >
-                    <FileText size={13} />
-                    Templates
-                    <ChevronDown size={12} />
-                  </button>
-                  {templatesDropdownOpen && (
-                    <>
-                      <div className="fixed inset-0 z-10" onClick={() => setTemplatesDropdownOpen(false)} />
-                      <div
-                        className="absolute right-0 top-full mt-1 w-64 rounded-lg py-1 z-20"
-                        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                      >
-                        {resolvedConfig!.task_templates.map((tpl) => (
-                          <button
-                            key={tpl.id}
-                            onClick={async () => {
-                              setTemplatesDropdownOpen(false);
-                              const res = await api.post(
-                                `/api/projects/${selectedProject.id}/apply-template`,
-                                { template_id: tpl.id },
-                              );
-                              if (res.ok) {
-                                const data = await res.json();
-                                await loadTasks();
-                                setToast(`${data.count} task${data.count === 1 ? '' : 's'} created from "${tpl.name}"`);
-                              } else {
-                                setToast('Failed to apply template');
-                              }
-                            }}
-                            className="w-full text-left px-3 py-2 text-[12px]"
-                            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                          >
-                            <div className="font-medium">{tpl.name}</div>
-                            <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                              {tpl.tasks.length} task{tpl.tasks.length === 1 ? '' : 's'}
-                            </div>
-                          </button>
-                        ))}
-                        <div className="mt-1 border-t px-2 pt-1" style={{ borderColor: 'var(--border)' }}>
-                          <Link href="/settings/library" className="block rounded-md px-2 py-2 text-[11px] font-medium hover:bg-[var(--hover-tint)]" style={{ color: 'var(--accent)' }}>Manage task templates</Link>
-                          <Link href="/settings/workflows" className="block rounded-md px-2 py-2 text-[11px] hover:bg-[var(--hover-tint)]" style={{ color: 'var(--muted)' }}>Automations</Link>
-                          <Link href="/settings/projects" className="block rounded-md px-2 py-2 text-[11px] hover:bg-[var(--hover-tint)]" style={{ color: 'var(--muted)' }}>Project recovery</Link>
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-              <button
-                onClick={() => setPasteCreateOpen(true)}
-                className="deft-pill min-h-[36px] px-3 text-[13px]"
-                style={{ color: 'var(--foreground)', border: '1px solid var(--border)' }}
-              >
-                <FileText size={14} />
-                Paste tasks
-              </button>
-              <button
-                onClick={() => {
-                  setQuickCreateStatus(undefined);
-                  setQuickCreateDueDate(undefined);
-                  setQuickCreateOpen(true);
-                }}
-                className="deft-pill deft-pill-active min-h-[36px] px-4 text-[13px]"
-                style={{
-                  background: 'var(--accent-fill)',
-                  fontFamily: 'var(--font-heading)',
-                }}
-              >
-                <Plus size={14} />
-                New task
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Filter bar */}
-        <TaskFilters
-          filters={filters}
-          onChange={handleFiltersChange}
-          projects={projects}
-          statuses={resolvedConfig?.statuses}
-          priorityVocab={resolvedConfig?.priority_vocab}
-          viewConfig={currentViewConfig}
-          onApplyViewConfig={handleApplyViewConfig}
+            </>
+          }
+          tools={
+            <button type="button" onClick={() => setSelectionMode(!selectionMode)} aria-pressed={selectionMode} className="deft-pill" data-active={selectionMode ? 'true' : undefined}>
+              <MousePointerSquareDashed size={13} aria-hidden="true" />
+              Select
+            </button>
+          }
         />
 
         {/* Primary and secondary task views */}
-        <div className="flex-1 overflow-hidden">
+        <div
+          id={TASK_VIEW_PANEL_ID}
+          role={isMobile ? undefined : 'tabpanel'}
+          aria-labelledby={isMobile ? undefined : segmentedTabId(TASK_VIEW_PANEL_ID, docsView ? 'docs' : view)}
+          className="min-h-0 flex-1 overflow-hidden bg-[var(--surface-container-low)]"
+        >
           {docsView && selectedProject ? (
             <ProjectDocsTab sessionScope={sessionCacheScope} projectId={selectedProject.id} projectName={selectedProject.name} />
+          ) : taskLoad === 'error' ? (
+            <div role="alert" className="h-full">
+              <EmptyState
+                icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />}
+                title="Tasks could not load"
+                description="Nothing is lost. Check your connection and try again."
+                action={{ label: 'Retry', onClick: () => { setTaskLoad('loading'); void loadTasks(); } }}
+              />
+            </div>
           ) : isMyTasksView ? (
             /* My Tasks: grouped by project */
             <div className="h-full overflow-y-auto">
-              {groupedByProject.length === 0 && (
-                <div className="flex items-center justify-center py-16" style={{ color: 'var(--muted)' }}>
-                  <p className="text-[14px]" style={{ fontFamily: 'var(--font-body)' }}>No tasks assigned to you</p>
-                </div>
+              {groupedByProject.length === 0 && taskLoad === 'ready' && (
+                <EmptyState
+                  icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
+                  title={filtered ? 'No tasks match these filters' : 'No tasks assigned to you'}
+                  description={filtered ? 'Take a filter off to see more.' : 'Tasks from every project show up here once they are yours.'}
+                />
               )}
               {groupedByProject.map((group) => (
-                <div key={group.prefix} className="mb-6">
-                  {/* Project section header */}
-                  <div className="flex items-center gap-2 px-6 py-2" style={{ borderBottom: '1px solid var(--border)' }}>
-                    <div
-                      className="w-3 h-3 rounded-sm flex-shrink-0"
-                      style={{ background: group.color }}
-                    />
-                    <span
-                      className="text-[13px] font-semibold"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-                    >
-                      {group.name}
-                    </span>
-                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                <section key={group.prefix} aria-label={group.name} className="mb-6 pt-4">
+                  <div className="flex items-center gap-2 px-4 md:px-6">
+                    <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[3px]" style={{ background: group.color }} />
+                    <h2 className="deft-section-title min-w-0 truncate text-[var(--on-surface)]" title={group.name}>{group.name}</h2>
+                    <span className="deft-num flex-shrink-0 text-[12px] leading-4 text-[var(--outline)]">
                       {group.tasks.length} {group.tasks.length === 1 ? 'task' : 'tasks'}
                     </span>
                   </div>
@@ -1265,7 +1195,6 @@ export default function TasksPage() {
                       onTaskClick={handleTaskClick}
                       onStatusChange={handleStatusChange}
                       onReorder={handleReorder}
-                      onColumnAdd={handleColumnAdd}
                       selectedTaskId={selectedTask?.id || null}
                       onDuplicate={handleDuplicate}
                       onDelete={handleDeleteTask}
@@ -1290,31 +1219,13 @@ export default function TasksPage() {
                       onViewConfigChange={setLayoutConfig}
                     />
                   )}
-                </div>
+                </section>
               ))}
             </div>
           ) : (
             /* Project view: one canonical renderer per task view */
             <div className="flex flex-col h-full">
-              {/* Fix 2: scope label so users always know what they're seeing */}
-              {!isMobile && (
-                <div className="flex items-center gap-2 px-6 py-1.5 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
-                  <span className="text-[11px]" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-                    Showing{' '}
-                    <span style={{ color: 'var(--foreground-secondary)', fontWeight: 500 }}>
-                      {view === 'table' && tablePage.serverBacked ? tablePage.total : filteredTasks.length}{' '}
-                      {(view === 'table' && tablePage.serverBacked ? tablePage.total : filteredTasks.length) === 1 ? 'task' : 'tasks'}
-                    </span>
-                    {selectedProject ? (
-                      <> in <span style={{ color: 'var(--foreground-secondary)', fontWeight: 500 }}>{selectedProject.name}</span></>
-                    ) : null}
-                    {filters.priorities.length > 0 && <> · Priority filtered</>}
-                    {filters.assigneeIds.length > 0 && <> · Assignee filtered</>}
-                    {filters.status.length > 0 && <> · Status filtered</>}
-                  </span>
-                </div>
-              )}
-              <div className="flex-1 overflow-hidden">
+              <div className="min-h-0 flex-1 overflow-hidden">
             {view === 'board' ? (
               <TaskBoard
                 tasks={filteredTasks}
@@ -1376,7 +1287,7 @@ export default function TasksPage() {
               />
             ) : (
               view === 'timeline' && selectedProject && (
-                <Suspense fallback={<div className="flex items-center justify-center py-12"><Loader2 size={20} className="animate-spin" /></div>}>
+                <Suspense fallback={<div role="status" aria-label="Loading the timeline" className="flex items-center justify-center py-12 text-[var(--outline)]"><Loader2 size={20} className="animate-spin" aria-hidden="true" /></div>}>
                   <TaskTimeline
                     tasks={filteredTasks}
                     onTaskClick={(taskId) => {
@@ -1458,345 +1369,19 @@ export default function TasksPage() {
         />
       )}
 
-      {/* Mobile FAB */}
-      {isMobile && !isMyTasksView && !selectedTask && (
-        <button
-          onClick={() => { setQuickCreateStatus(undefined); setQuickCreateDueDate(undefined); setQuickCreateOpen(true); }}
-          aria-label="Create task"
-          title="Create task"
-          className="fixed z-30 w-12 h-12 rounded-full flex items-center justify-center text-white shadow-lg"
-          style={{
-            background: 'var(--accent-fill)',
-            bottom: 'calc(env(safe-area-inset-bottom, 0px) + 80px)',
-            right: '16px',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
-          }}
-        >
-          <Plus size={22} />
-        </button>
-      )}
-
-      {/* Selection mode active indicator (shown when in select mode but nothing chosen yet) */}
-      {selectionMode && selectedTaskIds.size === 0 && (
-        <div
-          className="fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-3 py-2 rounded-full"
-          style={{
-            background: 'var(--card-bg)',
-            border: '1px solid var(--border)',
-            boxShadow: 'var(--shadow-lg)',
-          }}
-        >
-          <span
-            className="text-[13px] font-medium"
-            style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-          >
-            Select tasks to edit together
-          </span>
-          <button
-            onClick={() => setSelectionMode(false)}
-            className="text-[12px] px-2 py-1 rounded"
-            style={{ color: 'var(--accent)', fontFamily: 'var(--font-heading)' }}
-          >
-            Cancel
-          </button>
-        </div>
-      )}
-
-      {/* Floating bulk action bar */}
-      {selectedTaskIds.size > 0 && (
-        <>
-          {bulkActionDropdown && (
-            <div className="fixed inset-0 z-40" onClick={() => setBulkActionDropdown(null)} />
-          )}
-          <div
-            className="fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-50 w-[min(760px,calc(100vw-1rem))] rounded-lg p-2"
-            style={{
-              background: 'var(--card-bg)',
-              border: '1px solid var(--border)',
-              boxShadow: 'var(--shadow-lg)',
-            }}
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap">
-              <div className="flex shrink-0 items-center gap-2 px-2" style={{ color: 'var(--foreground)' }}>
-                <span className="grid h-7 w-7 place-items-center rounded-full" style={{ background: 'var(--accent-subtle)', color: 'var(--accent)' }}>
-                  <CheckSquare size={14} />
-                </span>
-                <span className="text-[13px] font-semibold whitespace-nowrap" style={{ fontFamily: 'var(--font-heading)' }}>
-                  {selectedTaskIds.size} selected
-                </span>
-              </div>
-              <div className="hidden h-6 w-px shrink-0 md:block" style={{ background: 'var(--border)' }} />
-              <div className="order-3 grid w-full grid-cols-2 gap-1.5 pt-1 md:order-none md:flex md:min-w-0 md:flex-1 md:items-center md:pt-0.5">
-
-            {/* Status dropdown */}
-            <div className="relative min-w-0 md:flex-none">
-              <button
-                onClick={() => setBulkActionDropdown(bulkActionDropdown === 'status' ? null : 'status')}
-                className="flex h-9 w-full items-center justify-center gap-1.5 px-3 rounded-full text-[12px] font-medium whitespace-nowrap md:w-auto"
-                style={{
-                  background: bulkActionDropdown === 'status' ? 'var(--hover-tint)' : 'var(--surface)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-heading)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <ArrowRight size={13} />
-                Status
-                <ChevronDown size={12} />
-              </button>
-              {bulkActionDropdown === 'status' && (
-                <div
-                  className="absolute bottom-full left-0 mb-2 w-44 rounded-lg py-1 z-50"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                >
-                  {STATUS_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      onClick={() => handleBulkStatusChange(opt.value)}
-                      className="w-full text-left px-3 py-1.5 text-[12px]"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Assignee dropdown */}
-            <div className="relative min-w-0 md:flex-none">
-              <button
-                onClick={() => setBulkActionDropdown(bulkActionDropdown === 'assignee' ? null : 'assignee')}
-                className="flex h-9 w-full items-center justify-center gap-1.5 px-3 rounded-full text-[12px] font-medium whitespace-nowrap md:w-auto"
-                style={{
-                  background: bulkActionDropdown === 'assignee' ? 'var(--hover-tint)' : 'var(--surface)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-heading)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <User size={13} />
-                Assignee
-                <ChevronDown size={12} />
-              </button>
-              {bulkActionDropdown === 'assignee' && (
-                <div
-                  className="absolute bottom-full left-0 mb-2 w-48 rounded-lg py-1 z-50 max-h-56 overflow-y-auto"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                >
-                  <button
-                    onClick={() => handleBulkAssigneeChange(null)}
-                    className="w-full text-left px-3 py-1.5 text-[12px]"
-                    style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                  >
-                    Unassign
-                  </button>
-                  {orgMembers.map((member) => (
-                    <button
-                      key={member.id}
-                      onClick={() => handleBulkAssigneeChange(member.id)}
-                      className="w-full text-left px-3 py-1.5 text-[12px] flex items-center gap-2"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <PersonAvatar name={member.name} avatarUrl={member.avatar_url} size={16} fontSize={9} />
-                      <span className="truncate">{member.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Priority dropdown */}
-            <div className="relative min-w-0 md:flex-none">
-              <button
-                onClick={() => setBulkActionDropdown(bulkActionDropdown === 'priority' ? null : 'priority')}
-                className="flex h-9 w-full items-center justify-center gap-1.5 px-3 rounded-full text-[12px] font-medium whitespace-nowrap md:w-auto"
-                style={{
-                  background: bulkActionDropdown === 'priority' ? 'var(--hover-tint)' : 'var(--surface)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-heading)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <Flag size={13} />
-                Priority
-                <ChevronDown size={12} />
-              </button>
-              {bulkActionDropdown === 'priority' && (
-                <div
-                  className="absolute bottom-full left-0 mb-2 w-44 rounded-lg py-1 z-50"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                >
-                  {PRIORITY_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      onClick={() => handleBulkPriorityChange(opt.value)}
-                      className="w-full text-left px-3 py-1.5 text-[12px]"
-                      style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--hover-tint)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Dates, estimate, and labels */}
-            <div className="relative min-w-0 md:flex-none">
-              <button
-                onClick={() => setBulkActionDropdown(bulkActionDropdown === 'more' ? null : 'more')}
-                className="flex h-9 w-full items-center justify-center gap-1.5 px-3 rounded-full text-[12px] font-medium whitespace-nowrap md:w-auto"
-                style={{
-                  background: bulkActionDropdown === 'more' ? 'var(--hover-tint)' : 'var(--surface)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-heading)',
-                  border: '1px solid var(--border)',
-                }}
-              >
-                <MoreHorizontal size={14} />
-                More
-                <ChevronDown size={12} />
-              </button>
-              {bulkActionDropdown === 'more' && (
-                <div
-                  className="absolute bottom-full right-0 mb-2 w-72 rounded-lg p-3 z-50 space-y-3 max-h-[60vh] overflow-y-auto"
-                  style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <label className="block text-[11px] font-medium" style={{ color: 'var(--muted)' }}>
-                    Due date
-                    <div className="mt-1 flex gap-1">
-                      <input
-                        type="date"
-                        value={bulkDueDate}
-                        onChange={(event) => setBulkDueDate(event.target.value)}
-                        className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-[12px]"
-                        style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
-                      />
-                      <button
-                        disabled={!bulkDueDate}
-                        onClick={() => queueBulkUpdate('Set due date', `Set due date to ${bulkDueDate}`, { due_date: bulkDueDate }, `${selectedTaskIds.size} task due dates updated`)}
-                        className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--accent-fill)', color: 'white' }}
-                      >Set</button>
-                      <button
-                        onClick={() => queueBulkUpdate('Clear due date', 'Remove their due dates', { due_date: null }, `${selectedTaskIds.size} task due dates cleared`)}
-                        className="rounded-md px-2 text-[11px]"
-                        style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
-                      >Clear</button>
-                    </div>
-                  </label>
-                  <label className="block text-[11px] font-medium" style={{ color: 'var(--muted)' }}>
-                    Start date
-                    <div className="mt-1 flex gap-1">
-                      <input
-                        type="date"
-                        value={bulkStartDate}
-                        onChange={(event) => setBulkStartDate(event.target.value)}
-                        className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-[12px]"
-                        style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
-                      />
-                      <button
-                        disabled={!bulkStartDate}
-                        onClick={() => queueBulkUpdate('Set start date', `Set start date to ${bulkStartDate}`, { start_date: bulkStartDate }, `${selectedTaskIds.size} task start dates updated`)}
-                        className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--accent-fill)', color: 'white' }}
-                      >Set</button>
-                      <button
-                        onClick={() => queueBulkUpdate('Clear start date', 'Remove their start dates', { start_date: null }, `${selectedTaskIds.size} task start dates cleared`)}
-                        className="rounded-md px-2 text-[11px]"
-                        style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
-                      >Clear</button>
-                    </div>
-                  </label>
-                  <label className="block text-[11px] font-medium" style={{ color: 'var(--muted)' }}>
-                    Estimate
-                    <div className="mt-1 flex gap-1">
-                      <input
-                        value={bulkEstimate}
-                        onChange={(event) => setBulkEstimate(event.target.value)}
-                        placeholder="e.g. 2h"
-                        className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-[12px]"
-                        style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
-                      />
-                      <button
-                        disabled={!bulkEstimate.trim()}
-                        onClick={() => queueBulkUpdate('Set estimate', `Set estimate to ${bulkEstimate.trim()}`, { estimation: bulkEstimate.trim() }, `${selectedTaskIds.size} task estimates updated`)}
-                        className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--accent-fill)', color: 'white' }}
-                      >Set</button>
-                      <button
-                        onClick={() => queueBulkUpdate('Clear estimate', 'Remove their estimates', { estimation: null }, `${selectedTaskIds.size} task estimates cleared`)}
-                        className="rounded-md px-2 text-[11px]"
-                        style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
-                      >Clear</button>
-                    </div>
-                  </label>
-                  {orgLabels.length > 0 && (
-                    <div>
-                      <div className="text-[11px] font-medium mb-1" style={{ color: 'var(--muted)' }}>Labels</div>
-                      <div className="space-y-1">
-                        {orgLabels.map((label) => (
-                          <div key={label.id} className="flex items-center gap-2 text-[12px]">
-                            <span className="h-2 w-2 rounded-full" style={{ background: label.color }} />
-                            <span className="min-w-0 flex-1 truncate" style={{ color: 'var(--foreground)' }}>{label.name}</span>
-                            <button
-                              onClick={() => queueBulkUpdate('Add label', `Add ${label.name}`, { add_label_ids: [label.id] }, `${label.name} added to selected tasks`)}
-                              className="px-2 py-1 rounded-md"
-                              style={{ color: 'var(--accent)', border: '1px solid var(--border)' }}
-                            >Add</button>
-                            <button
-                              onClick={() => queueBulkUpdate('Remove label', `Remove ${label.name}`, { remove_label_ids: [label.id] }, `${label.name} removed from selected tasks`)}
-                              className="px-2 py-1 rounded-md"
-                              style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
-                            >Remove</button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <div className="pt-2" style={{ borderTop: '1px solid var(--border)' }}>
-                    <button
-                      onClick={handleBulkDelete}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-[12px] font-medium"
-                      style={{ color: 'var(--danger)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(220, 38, 38, 0.08)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                    >
-                      <Trash2 size={13} />
-                      Delete selected tasks
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-              </div>
-
-            {/* Clear selection */}
-            <button
-              onClick={() => {
-                setSelectedTaskIds(new Set());
-                setSelectionMode(false);
-              }}
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-full"
-              style={{ color: 'var(--muted)' }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--foreground)')}
-              onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--muted)')}
-              title="Clear selection"
-            >
-              <X size={15} />
-            </button>
-            </div>
-          </div>
-        </>
+      {selectionMode && (
+        <TaskBulkBar
+          count={selectedTaskIds.size}
+          members={orgMembers}
+          deftyUserId={deftyUserId}
+          labels={orgLabels}
+          onStatus={handleBulkStatusChange}
+          onAssignee={handleBulkAssigneeChange}
+          onPriority={handleBulkPriorityChange}
+          onChange={queueBulkUpdate}
+          onDelete={handleBulkDelete}
+          onCancel={() => { setSelectedTaskIds(new Set()); setSelectionMode(false); }}
+        />
       )}
 
       {pasteCreateOpen && selectedProject && (
@@ -1808,22 +1393,14 @@ export default function TasksPage() {
           width={520}
           footer={
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[12px]" style={{ color: 'var(--muted)' }}>
+              <span className="deft-num text-[12px] text-[var(--outline)]">
                 {pastedTaskTitles.length} task{pastedTaskTitles.length === 1 ? '' : 's'}
               </span>
               <div className="flex gap-2">
-                <button
-                  disabled={pasteCreating}
-                  onClick={() => { clearPastedTaskBatch(); setPasteCreateOpen(false); }}
-                  className="rounded-lg px-4 py-2 text-[13px]"
-                  style={{ color: 'var(--foreground)', border: '1px solid var(--border)' }}
-                >Cancel</button>
-                <button
-                  disabled={pastedTaskTitles.length === 0 || pasteCreating}
-                  onClick={() => void createPastedTasks()}
-                  className="rounded-lg px-4 py-2 text-[13px] text-white disabled:opacity-40"
-                  style={{ background: 'var(--accent-fill)' }}
-                >{pasteCreating ? 'Creating...' : `Create ${pastedTaskTitles.length}`}</button>
+                <button type="button" disabled={pasteCreating} onClick={() => { clearPastedTaskBatch(); setPasteCreateOpen(false); }} className="deft-btn deft-btn-secondary">Cancel</button>
+                <button type="button" disabled={pastedTaskTitles.length === 0 || pasteCreating} aria-busy={pasteCreating || undefined} onClick={() => void createPastedTasks()} className="deft-btn deft-btn-primary">
+                  {pasteCreating ? 'Creating...' : `Create ${pastedTaskTitles.length}`}
+                </button>
               </div>
             </div>
           }
@@ -1833,18 +1410,18 @@ export default function TasksPage() {
             value={pasteTaskText}
             onChange={(event) => { clearPastedTaskBatch(); setPasteTaskText(event.target.value); }}
             placeholder={'Confirm sample count\nDraft buyer update\nSchedule launch review'}
-            className="h-40 w-full resize-y rounded-lg p-3 text-[13px] outline-none"
-            style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
+            aria-label="Task titles, one on each line"
+            className="deft-input h-40 resize-y"
           />
           {pastedTaskTitles.length > 0 && (
-            <div className="mt-3 max-h-36 overflow-y-auto rounded-lg p-2" style={{ background: 'var(--surface)' }}>
+            <ol className="mt-3 max-h-36 overflow-y-auto rounded-[var(--radius-md)] bg-[var(--surface-container-low)] p-2 text-[13px] leading-5 text-[var(--on-surface)]">
               {pastedTaskTitles.map((title, index) => (
-                <div key={`${title}-${index}`} className="flex gap-2 py-1 text-[12px]" style={{ color: 'var(--foreground)' }}>
-                  <span style={{ color: 'var(--muted)' }}>{index + 1}.</span>
-                  <span>{title}</span>
-                </div>
+                <li key={`${title}-${index}`} className="flex gap-2 py-0.5">
+                  <span className="deft-num text-[var(--outline)]">{index + 1}.</span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+                </li>
               ))}
-            </div>
+            </ol>
           )}
         </AppDialog>
       )}
@@ -1860,17 +1437,19 @@ export default function TasksPage() {
         />
       )}
 
-      {/* Toast notification */}
+      {pendingDelete && (
+        <ConfirmDialog
+          title="Delete this task?"
+          message={`${pendingDelete.title ? `"${pendingDelete.title}" will be deleted. ` : ''}This cannot be undone.`}
+          confirmLabel="Delete task"
+          danger
+          onConfirm={() => void runPendingDelete()}
+          onCancel={() => setPendingDelete(null)}
+        />
+      )}
+
       {toast && (
-        <div
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[13px] font-medium"
-          style={{
-            background: 'var(--foreground)',
-            color: 'var(--background)',
-            fontFamily: 'var(--font-body)',
-            boxShadow: 'var(--shadow-lg)',
-          }}
-        >
+        <div role="status" className="fixed bottom-20 left-1/2 z-[120] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-[var(--radius-md)] border border-[var(--outline-variant)] bg-[var(--surface-container)] px-4 py-2.5 text-[13px] font-medium text-[var(--on-surface)] shadow-[var(--shadow-pop)] md:bottom-6">
           {toast}
         </div>
       )}

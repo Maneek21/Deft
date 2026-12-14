@@ -8,7 +8,7 @@ type Props = {
   id: string;
   label: string;
   count: number;
-  onAdd: () => void;
+  onAdd?: () => void;
   children: React.ReactNode;
   folded: boolean;
   onToggleFold: () => void;
@@ -65,9 +65,11 @@ export function BoardColumn({ id, label, count, onAdd, children, folded, onToggl
           {count}
         </span>
         <div className="ml-auto flex flex-shrink-0 items-center">
-          <button type="button" onClick={onAdd} aria-label={`Add task to ${label}`} title={`Add task to ${label}`} className={`${TOOL} max-md:hidden`}>
-            <Plus size={15} aria-hidden="true" />
-          </button>
+          {onAdd && (
+            <button type="button" onClick={onAdd} aria-label={`Add task to ${label}`} title={`Add task to ${label}`} className={`${TOOL} max-md:hidden`}>
+              <Plus size={15} aria-hidden="true" />
+            </button>
+          )}
           <button type="button" onClick={onToggleFold} aria-expanded aria-label={`Fold ${label}`} title={`Fold ${label}`} className={TOOL}>
             <ChevronsRightLeft size={15} aria-hidden="true" />
           </button>
