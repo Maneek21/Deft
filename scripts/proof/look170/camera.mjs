@@ -83,7 +83,12 @@ async function doStep(page, written, say) {
     else if (step.focus) {
       await page.keyboard.press('Shift'); // the browser shows the ring only after a key
       await (await find(page, step.focus, any, look)).focus();
-    } else await (await find(page, step.click, any, look)).click({ timeout: 8000 });
+    } else {
+      let target = await find(page, step.click, any, look);
+      // Some tick boxes are an unseen input under the box its label draws: a person presses the label.
+      if (await target.evaluate((e) => e.matches('input[type="checkbox"], input[type="radio"]') && Boolean(e.closest('label')))) target = target.locator('xpath=ancestor::label[1]');
+      await target.click({ timeout: 8000 });
+    }
   } catch (e) { if (!step.optional) throw e; }
 }
 

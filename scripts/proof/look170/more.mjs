@@ -83,9 +83,7 @@ await step('a mention group, a task rule and a team', async () => {
   const team = await nadia.post('/api/teams', { name: 'Product', handle: 'product', description: 'Plans and builds Beacon.', lead_user_id: nadia.userId, member_ids: [id('kai'), id('mei'), id('jonah')] });
   await nadia.post(`/api/teams/${(team.team ?? team).id}/resources`, { resource_type: 'project', resource_id: state.ids.projects.launch });
 });
-await step('agents in the company drive', async () => {
-  for (const [id, role] of [[scout.userId, 'edit'], [state.ids.defty, 'edit']]) await nadia.post(`/api/drives/${state.ids.drives.company}/members`, { principal_type: 'user', principal_id: id, role });
-});
+await step('an agent in the company drive', () => nadia.post(`/api/drives/${state.ids.drives.company}/members`, { principal_type: 'user', principal_id: scout.userId, role: 'edit' }));
 
 // ---- Defty ----
 await step('a Defty answer', async () => {

@@ -47,46 +47,64 @@ async function press(page, target) {
 const journeys = {
   approval: {
     path: '/chat?space={space}',
-    async play(page, note) {
+    async play(page, note, device) {
       const space = state.ids.spaces.launch;
+      // Scout is awake before the question, so chat does not say it is offline.
+      await agent.initialize();
+      await tool('fetch_unread', {}).catch(() => {});
+      const title = device === 'laptop' ? 'Collect the last three pricing answers' : `Collect the missing pricing answers (${device})`;
+      const words = device === 'laptop' ? 'please make a task for the pricing answers that are still missing' : 'please add a task to collect the missing pricing answers';
       const box = page.locator('[contenteditable="true"]').last();
       await press(page, box);
       await page.keyboard.type('@Sco', { delay: 90 });
       const choice = page.getByRole('option', { name: /Scout/ }).first();
       await choice.waitFor({ timeout: 8000 });
       await press(page, choice);
-      const words = 'please make a task for the pricing answers that are still missing';
       await page.keyboard.type(words, { delay: 40 });
       await pause(500);
       const send = page.getByRole('button', { name: /^Send/ }).last();
       if (await send.count()) await press(page, send); else await page.keyboard.press('Enter');
       const asked = await eventually(async () => {
         const answer = await nadia.get(`/api/messages/${space}?limit=10`);
-        const mine = (answer.messages ?? answer).find((m) => m.content.includes('pricing answers that are still missing'));
+        const mine = (answer.messages ?? answer).find((m) => m.content.includes(words));
         if (!mine) throw new Error('the question did not arrive');
         return mine;
       }, { tries: 15, waitMs: 1000 });
       await pause(1500);
-      await agent.initialize();
       await tool('fetch_unread', {}).catch(() => {});
       await tool('send_message', { target: { space_id: space }, content: 'I can add it to the launch project. Please check it first.' });
       await pause(1200);
       await tool('request_human_approval', { action: 'task_create', summary: 'Create a task for the missing pricing answers',
-        params: { source_message_id: asked.id, project_id: state.ids.projects.launch, title: 'Collect the last three pricing answers', priority: 'p1' } });
-      const approve = await find(page, ['Approve', 'Approve*', 'Create task', 'Create*'], [button, (b, n) => b.getByRole('button', { name: new RegExp(`^${n.replace('*', '')}`) })]);
+        params: { source_message_id: asked.id, project_id: state.ids.projects.launch, title, priority: 'p1' } });
+      // This film's own card: other cards can wait in the same channel.
+      // The smallest box with its title and the button. If that box holds other cards' buttons too, the button is not ours.
+      const card = async (name, tries) => {
+        for (let i = 0; i < tries; i += 1) {
+          const box = page.locator('div, section, article').filter({ hasText: title }).filter({ has: page.getByRole('button', { name }) }).last();
+          if (await box.count() && await box.getByRole('button', { name: /^(Approve|Undo)/ }).count() === 1) return box.getByRole('button', { name }).elementHandle();
+          await pause(500);
+        }
+        return null;
+      };
+      const made = async () => { const a = await nadia.get(`/api/projects/${state.ids.projects.launch}/tasks`); return (a.tasks ?? a).some((t) => t.title === title); };
+      const approve = await card(/^Approve/, 30);
+      if (!approve) throw new Error('the card for this question did not show');
       await approve.scrollIntoViewIfNeeded();
       await pause(2500);
       await press(page, approve);
-      await pause(4000);
-      note.receipt = (await page.getByText('Collect the last three pricing answers').count()) > 0;
-      const undo = await find(page, ['Undo'], [button], { tries: 20 }).catch(() => null);
-      note.undo = Boolean(undo);
-      if (undo) {
+      note.task_made = await eventually(async () => { if (!await made()) throw new Error('not yet'); return true; }, { tries: 15, waitMs: 1000 }).catch(() => false);
+      await pause(3500);
+      note.button_gone = !await approve.isVisible();
+      note.still_shown_in_chat = await page.getByText(title).count() > 0;
+      const undo = await card(/^Undo/, 10);
+      note.undo_offered = Boolean(undo);
+      if (note.undo_offered) {
         await press(page, undo);
         await pause(1500);
-        const sure = await find(page, ['Undo'], [(b, n) => page.locator('[role="dialog"], [role="alertdialog"]').getByRole('button', { name: n })], { tries: 5 }).catch(() => null);
-        if (sure) await press(page, sure);
+        const sure = page.locator('[role="dialog"], [role="alertdialog"]').getByRole('button', { name: /^Undo/ }).first();
+        if (await sure.count()) await press(page, sure);
         await pause(3500);
+        note.task_gone = !await made();
       }
     },
   },
@@ -122,7 +140,7 @@ for (const device of job.devices) {
   try {
     visit = await cam.open(browser, { route: { path: which.path, who: 'everyone' }, as: 'owner', device: { ...DEVICES[device], deviceScaleFactor: 1 }, mode: job.modes[0], r, more: { recordVideo: { dir, size }, reducedMotion: 'no-preference' }, init: pointer });
     if (r.missing) throw new Error('this page does not exist in this commit');
-    await which.play(visit.page, r.note);
+    await which.play(visit.page, r.note, device);
   } catch (e) {
     r.failed = String(e.message ?? e).split('\n')[0].slice(0, 300);
     await visit?.page.screenshot({ path: path.join(OUT, `${job.journey}-${device}-stopped.png`) }).catch(() => {});

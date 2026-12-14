@@ -20,6 +20,8 @@ const load = (f) => { try { return JSON.parse(fs.readFileSync(path.join(OUT, f),
 const touch = (width, height) => ({ viewport: { width, height }, isMobile: true, hasTouch: true });
 const SIZES = { 360: touch(360, 780), 390: touch(390, 844), 768: touch(768, 1024), 1280: { viewport: { width: 1280, height: 800 } }, 1440: { viewport: { width: 1440, height: 900 } } };
 
+const REFUSED = 'refused to a member or guest (not counted)';
+
 async function walk(visits, look) {
   const clock = new Date(load('fixed-times.json').clock);
   const cam = camera({ base: arg('base'), privateDir: path.resolve(arg('private')), clock });
@@ -66,6 +68,15 @@ function audit(byTouch) {
     }
     return x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
   };
+  // A panel or dialog over the page hides what is behind it on purpose: those controls are not the page's fault.
+  const behind = (hit, el) => {
+    for (let p = hit; p && !p.contains(el); p = p.parentElement) {
+      if (!['fixed', 'absolute'].includes(getComputedStyle(p).position)) continue;
+      const b = p.getBoundingClientRect();
+      if (b.width * b.height > innerWidth * innerHeight * 0.3) return true;
+    }
+    return false;
+  };
   const control = 'a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="checkbox"], [role="switch"], [role="menuitem"]';
   for (const el of document.querySelectorAll(control)) {
     if (el.disabled || el.type === 'hidden' || !shown(el)) continue;
@@ -80,7 +91,7 @@ function audit(byTouch) {
     const owner = (px, py) => document.elementFromPoint(px, py);
     const mine = (hit) => Boolean(hit) && (target.contains(hit) || hit.contains(el) && hit.tagName === 'LABEL');
     const hit = owner(x, y);
-    if (!mine(hit)) { if (hit && !hit.contains(target)) out.push(['covered control', `"${name(el)}" lies under "${name(hit)}"`]); continue; }
+    if (!mine(hit)) { if (hit && !hit.contains(target) && !behind(hit, target)) out.push(['covered control', `"${name(el)}" lies under "${name(hit)}"`]); continue; }
     // Measured by where a tap still reaches it, so an enlarged tap area counts.
     const reach = (dx, dy) => { let d = 0; while (d < 24 && mine(owner(x + dx * (d + 1), y + dy * (d + 1)))) d += 1; return d; };
     const edge = (at, d, limit) => (at + d > limit - 2 || at - d < 2 ? 24 : d);
@@ -118,10 +129,14 @@ if (PASS === 'controls') {
     await page.evaluate(axe);
     const bad = await page.evaluate(() => window.axe.run(document, { resultTypes: ['violations'] }).then((a) => a.violations.filter((v) => ['serious', 'critical'].includes(v.impact)).map((v) => ({ id: v.id, help: v.help, impact: v.impact, nodes: v.nodes.slice(0, 6).map((n) => n.html.replace(/\s+/g, ' ').slice(0, 140)), more: v.nodes.length }))));
     for (const v of bad) { add(r, `accessibility (${v.impact})`, `${v.help} [${v.id}]`); const f = found.get(`accessibility (${v.impact})|${r.page}|${v.help} [${v.id}]`); f.examples = [...new Set([...(f.examples ?? []), ...v.nodes])].slice(0, 8); }
-    for (const e of new Set(r.errors)) add(r, 'console error', e);
+    for (const e of new Set(r.errors)) {
+      if (/Failed to load resource/.test(e)) continue; // the same thing as its "answer" line
+      // A member or guest is refused what is not theirs. That is listed, not counted.
+      add(r, r.as !== 'owner' && /^answer 40[34]:/.test(e) ? REFUSED : 'console error', e.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '…'));
+    }
   });
   write('sweep.json', { commit: job.after, visits: visits.length, findings: [...found.values()] });
-  console.log(`${visits.length} visits, ${found.size} findings`);
+  console.log(`${visits.length} visits, ${[...found.values()].filter((f) => f.check !== REFUSED).length} findings`);
 } else {
   const sweep = load('sweep.json');
   const b = load('controls-before.json') ?? {}; const a = load('controls-after.json') ?? {};
@@ -133,15 +148,24 @@ if (PASS === 'controls') {
     if (missing.length) gone[k] = missing;
   }
   write('controls-gone.json', gone);
-  const list = sweep?.findings ?? [];
-  const by = new Map(); for (const f of list) by.set(f.check, [...(by.get(f.check) ?? []), f]);
-  const sizes = (f) => `${[...new Set(f.where.map((w) => w.split(' ')[0]))].join(', ')} (${[...new Set(f.where.map((w) => w.split(' ')[2]))].join(', ')}${new Set(f.where.map((w) => w.split(' ')[1])).size === 1 ? `, ${f.where[0].split(' ')[1]} only` : ''})`;
+  const all = sweep?.findings ?? [];
+  const list = all.filter((f) => f.check !== REFUSED);
+  const by = new Map(); for (const f of all) by.set(f.check, [...(by.get(f.check) ?? []), f]);
+  const sizes = (w) => {
+    const part = (i) => [...new Set(w.map((x) => x.split(' ')[i]))];
+    return `${part(0).sort((x, y) => x - y).join(', ')} (${part(2).join(', ')}${part(1).length === 1 ? `, ${part(1)[0]} only` : ''})`;
+  };
+  // One line per page and kind of finding, with the first few things by name. sweep.json has every one.
+  const perPage = (l) => {
+    const pages = new Map(); for (const f of l) pages.set(f.page, [...(pages.get(f.page) ?? []), f]);
+    return [...pages].sort((x, y) => y[1].length - x[1].length).map(([page, f]) => `${page} (${f.length}): ${f.slice(0, 5).map((x) => x.detail).join('; ')}${f.length > 5 ? `; and ${f.length - 5} more` : ''}   at ${sizes(f.flatMap((x) => x.where))}`);
+  };
   const lines = [
     `${job.name}: sweep of ${job.after.slice(0, 9)}${job.content === 'hard' ? ' with hard content' : ''}`,
     sweep ? `${sweep.visits} visits, ${list.length} findings` : 'THE SWEEP DID NOT FINISH',
     ...[...by].map(([c, l]) => `  ${String(l.length).padStart(4)}  ${c}`),
     `controls that ${job.before.slice(0, 9)} has and this commit has not: ${Object.values(gone).flat().length}. To be judged by a person: a new name counts as gone (controls-gone.json)`,
-    ...[...by].flatMap(([c, l]) => ['', `## ${c}`, ...l.sort((x, y) => x.page.localeCompare(y.page)).slice(0, 150).map((f) => `${f.page}: ${f.detail}   at ${sizes(f)}`), ...(l.length > 150 ? [`and ${l.length - 150} more in sweep.json`] : [])]),
+    ...[...by].flatMap(([c, l]) => ['', `## ${c}`, ...perPage(l)]),
   ];
   write('summary.txt', `${lines.join('\n')}\n`);
   write('verdict.txt', !sweep || list.length ? 'findings' : 'clean');
