@@ -14,7 +14,7 @@ import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
 import './globals.css';
 import { Providers } from './providers';
-import { DEFT_APP_NAME, DEFT_ICON_PATH, DEFT_THEME_COLOR } from '@/lib/web-app-identity';
+import { DEFT_APP_NAME, DEFT_ICON_PATH, DEFT_THEME_COLOR, DEFT_THEME_COLOR_LIGHT } from '@/lib/web-app-identity';
 import { THEME_FIRST_PAINT_SCRIPT } from '@/lib/theme-first-paint';
 
 export const metadata: Metadata = {
@@ -34,7 +34,10 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: process.env.NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL === 'true' ? DEFT_THEME_COLOR : undefined,
+  themeColor: process.env.NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL === 'true' ? [
+    { media: '(prefers-color-scheme: light)', color: DEFT_THEME_COLOR_LIGHT },
+    { media: '(prefers-color-scheme: dark)', color: DEFT_THEME_COLOR },
+  ] : undefined,
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

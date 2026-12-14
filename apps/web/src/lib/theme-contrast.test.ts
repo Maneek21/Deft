@@ -287,3 +287,89 @@ test('V21: the components use the pairs measured here', () => {
   assert.match(choice, /text-\[var\(--on-surface-variant\)\]/, 'the description');
   assert.match(css, /\.eyebrow \{[^}]*color: var\(--outline\);/);
 });
+
+// ── The 170 look: the fixed colours, on every surface, in both modes ────────────────────────────────────────────────
+
+/** The six surfaces anything can sit on: ground, main panel, well, card, neutral chip, strong neutral. */
+const SURFACES = ['--surface-lowest', '--surface', '--surface-container-low', '--surface-container', '--surface-container-high', '--surface-container-highest'] as const;
+const STATUSES = ['neutral', 'progress', 'review', 'done', 'blocked'] as const;
+const STATUS_FILLS = STATUSES.map((s) => `--status-${s}-bg`);
+const TEXT_ROLES = ['--on-surface', '--on-surface-variant', '--outline', '--muted', '--text-primary', '--text-secondary', '--text-tertiary'] as const;
+
+/** Each [ink, ground] pair below `floor`, named. */
+function below(theme: Theme, floor: number, list: Array<[string, string]>): string[] {
+  return list.flatMap(([ink, ground]) => {
+    const value = ratio(color(theme, ink), color(theme, ground));
+    return value < floor ? [`${ink} on ${ground}: ${value.toFixed(2)}`] : [];
+  });
+}
+const cross = (inks: readonly string[], grounds: readonly string[]) => inks.flatMap((ink) => grounds.map((ground): [string, string] => [ink, ground]));
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`170 (${theme}): every text role reads on every surface, every status fill and the agent-edit fill`, () => {
+    assert.deepEqual(below(theme, 4.5, cross(TEXT_ROLES, [...SURFACES, ...STATUS_FILLS, '--agent-edit-bg', '--bg-hover', '--muted-bg', '--input-bg'])), []);
+  });
+
+  test(`170 (${theme}): a status colour reads on its own fill and on every surface`, () => {
+    assert.deepEqual(below(theme, 4.5, STATUSES.flatMap((s) => cross([`--status-${s}-fg`], [`--status-${s}-bg`, ...SURFACES]))), []);
+    assert.deepEqual(below(theme, 4.5, [['--on-error-container', '--error-container'], ['--error', '--danger-subtle'], ['--warning', '--warning-subtle']]), []);
+  });
+
+  test(`170 (${theme}): inserted, deleted, agent and avatar text reads on its fill, and white on the destructive fill`, () => {
+    assert.deepEqual(below(theme, 4.5, [
+      ['--diff-ins-fg', '--diff-ins-bg'], ['--diff-del-fg', '--diff-del-bg'], ['--agent-edit-label-fg', '--agent-edit-label-bg'],
+      ['--agent-square-fg', '--agent-square-bg'], ['--defty-square-fg', '--defty-square-bg'],
+      ...[1, 2, 3, 4, 5, 6].map((n): [string, string] => [`--person-tint-${n}-fg`, `--person-tint-${n}-bg`]),
+      ['#fff', '--danger-fill'],
+    ]), []);
+  });
+
+  test(`170 (${theme}): the edge of an input, and of a checked control, shows on every surface`, () => {
+    assert.deepEqual(below(theme, 3, cross(['--input-border', '--primary-container', '--agent-edit-bar'], SURFACES)), []);
+  });
+}
+
+test('170: the older status names are the five fixed colours, so no second palette survives', () => {
+  const same: Array<[string, string]> = [
+    ...['--status-red', '--danger', '--error'].map((n): [string, string] => [n, '--status-blocked-fg']),
+    ...['--status-amber', '--status-orange', '--status-yellow', '--warning', '--conflict-fg'].map((n): [string, string] => [n, '--status-review-fg']),
+    ...['--status-green', '--success'].map((n): [string, string] => [n, '--status-done-fg']),
+    ['--status-blue', '--status-progress-fg'],
+    ...['--status-gray', '--status-purple', '--status-teal', '--status-pink'].map((n): [string, string] => [n, '--status-neutral-fg']),
+    ['--danger-container', '--status-blocked-bg'], ['--error-container', '--status-blocked-bg'], ['--warning-container', '--status-review-bg'], ['--success-container', '--status-done-bg'],
+  ];
+  for (const theme of ['dark', 'light'] as const) for (const [older, name] of same) assert.deepEqual(color(theme, older), color(theme, name), `${older} in ${theme}`);
+});
+
+test('170: three shadows and five corners, and no shadow colour anywhere else in globals.css', () => {
+  assert.equal(THEMES.light['--shadow-card'], '0 1px 2px rgba(60,45,20,.06), 0 4px 14px rgba(60,45,20,.06)');
+  assert.equal(THEMES.dark['--shadow-card'], '0 1px 2px rgba(0,0,0,.35), 0 4px 14px rgba(0,0,0,.18)');
+  assert.equal(THEMES.light['--shadow-pop'], '0 10px 30px rgba(60,45,20,.12)');
+  assert.equal(THEMES.dark['--shadow-pop'], '0 10px 30px rgba(0,0,0,.45)');
+  assert.equal(THEMES.light['--shadow-dialog'], '0 24px 60px rgba(60,45,20,.22)');
+  assert.equal(THEMES.dark['--shadow-dialog'], '0 24px 60px rgba(0,0,0,.6)');
+  for (const tokens of Object.values(THEMES)) {
+    for (const older of ['--shadow-sm', '--shadow-md', '--shadow-lg', '--glass-shadow']) assert.match(tokens[older]!, /^var\(--shadow-(?:card|pop|dialog)\)$/, older);
+    assert.deepEqual(['sm', 'md', 'lg', 'xl', '2xl'].map((size) => tokens[`--radius-${size}`]), ['6px', '10px', '10px', '16px', '18px']);
+    assert.equal(tokens['--glass-blur'], 'none');
+  }
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const stray = [...plain.matchAll(/box-shadow\s*:\s*([^;}]+)/g)].map((m) => m[1]!.trim()).filter((value) => /#[0-9a-f]{3,8}\b|\b(?:rgb|hsl)a?\(/i.test(value));
+  assert.deepEqual(stray, []);
+});
+
+test('170: nothing animates every element, and reduced motion stops the pulsing dot and the lifting card', () => {
+  assert.doesNotMatch(css, /(?:^|\n)\*\s*\{[^}]*transition/);
+  const reduced = [...css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]).join('\n');
+  assert.match(reduced, /\.status-pulse \{ animation: none; \}/);
+  assert.match(reduced, /\.card-lift \{ transition: none; \}/);
+  assert.match(reduced, /\.card-lift:hover \{ transform: none; \}/);
+});
+
+test('170: print uses the light set of every status, edit and avatar colour', () => {
+  const print = css.slice(css.indexOf('@media print'));
+  const printed = Object.fromEntries([...print.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
+  const fixed = Object.keys(block('.light')).filter((name) => /^--(?:status|diff|agent|defty|person-tint)-|^--danger-fill$/.test(name));
+  assert.ok(fixed.length >= 30, `${fixed.length} fixed colours`);
+  for (const name of fixed) assert.equal(printed[name], THEMES.light[name], name);
+});

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import manifest from '../app/manifest';
-import { DEFT_THEME_COLOR } from './web-app-identity';
+import { DEFT_BACKGROUND_COLOR, DEFT_THEME_COLOR, DEFT_THEME_COLOR_LIGHT } from './web-app-identity';
 
 function enabledManifest() {
   const original = process.env.NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL;
@@ -38,11 +38,16 @@ test('the manifest makes Deft installable as a standalone app', () => {
   assert.match(String(value.background_color), /^#[0-9A-Fa-f]{6}$/);
 });
 
-test('the theme colour is the default dark surface from globals.css', () => {
+test('the theme colours are the main panel of each mode in globals.css', () => {
   const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8');
-  const root = css.slice(css.indexOf(':root {'), css.indexOf('.light {'));
-  const surface = /--surface:\s*(#[0-9A-Fa-f]{6});/.exec(root)?.[1];
-  assert.equal(surface?.toLowerCase(), DEFT_THEME_COLOR.toLowerCase());
+  const panel = (selector: string) => {
+    const start = css.indexOf(`\n${selector} {`);
+    assert.ok(start >= 0, selector);
+    return /--surface:\s*(#[0-9A-Fa-f]{6});/.exec(css.slice(start, css.indexOf('\n}', start)))?.[1]?.toLowerCase();
+  };
+  assert.equal(panel(':root'), DEFT_THEME_COLOR.toLowerCase());
+  assert.equal(panel(':root'), DEFT_BACKGROUND_COLOR.toLowerCase());
+  assert.equal(panel('.light'), DEFT_THEME_COLOR_LIGHT.toLowerCase());
   assert.equal(enabledManifest().theme_color, DEFT_THEME_COLOR);
 });
 
@@ -63,7 +68,9 @@ test('every manifest icon exists and is declared at its real size only', () => {
 
 test('the root layout carries the theme colour and Apple home-screen tags', () => {
   const layout = readFileSync(new URL('../app/layout.tsx', import.meta.url), 'utf8');
-  assert.match(layout, /themeColor:.*DEFT_THEME_COLOR/);
+  assert.match(layout, /themeColor: process\.env\.NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL === 'true' \? \[/);
+  assert.match(layout, /media: '\(prefers-color-scheme: light\)', color: DEFT_THEME_COLOR_LIGHT \}/);
+  assert.match(layout, /media: '\(prefers-color-scheme: dark\)', color: DEFT_THEME_COLOR \}/);
   assert.match(layout, /appleWebApp:[\s\S]*capable:\s*true/);
   assert.match(layout, /name="apple-mobile-web-app-capable" content="yes"/);
   assert.match(layout, /rel="apple-touch-icon" href=\{DEFT_ICON_PATH\}/);
