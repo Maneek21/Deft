@@ -5,15 +5,8 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { X, Archive, Trash2 } from 'lucide-react';
 import ConfirmDialog from './confirm-dialog';
-
-const PRESET_COLORS = [
-  '#D4A853', // amber
-  '#3B82F6', // blue
-  '#8B5CF6', // purple
-  '#22C55E', // green
-  '#EF4444', // red
-  '#6B7280', // gray
-];
+import { PROJECT_COLORS, ProjectColorField } from './create-project-modal';
+import { AppDialog } from './overlay-primitives';
 
 type Project = {
   id: string;
@@ -51,7 +44,7 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
     || (user?.role === 'member' && !!project.lead_id && project.lead_id === user.id);
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description ?? '');
-  const [color, setColor] = useState(project.color ?? PRESET_COLORS[0]!);
+  const [color, setColor] = useState(project.color ?? PROJECT_COLORS[0]!.value);
   const [leadId, setLeadId] = useState<string | ''>(project.lead_id ?? '');
   const [members, setMembers] = useState<Member[]>([]);
 
@@ -63,18 +56,7 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
 
   const nameRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    nameRef.current?.focus();
-    nameRef.current?.select();
-  }, []);
-
-  useEffect(() => {
-    function handleEscape(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !confirmDelete) onClose();
-    }
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [onClose, confirmDelete]);
+  const selectedOnce = useRef(false);
 
   // Load org members for the lead picker. Silent-fail — if it fails the
   // lead dropdown simply shows only the currently-selected lead (if any).
@@ -93,7 +75,7 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
   const hasChanges =
     name.trim() !== project.name ||
     (description.trim() || null) !== (project.description ?? null) ||
-    color !== (project.color ?? PRESET_COLORS[0]) ||
+    color !== (project.color ?? PROJECT_COLORS[0]!.value) ||
     (leadId || null) !== (project.lead_id ?? null);
 
   const handleSave = async () => {
@@ -170,273 +152,86 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
 
   return (
     <>
-      <div
-        className="fixed inset-0 z-[80] flex items-center justify-center"
-        style={{ background: 'rgba(0, 0, 0, 0.5)' }}
-        onClick={() => {
-          if (!busy) onClose();
-        }}
-      >
-        <div
-          className="w-[calc(100vw-2rem)] max-w-[480px] max-h-[90vh] overflow-y-auto rounded-2xl"
-          style={{
-            background: 'var(--card-bg)',
-            border: '1px solid var(--border)',
-            boxShadow: 'var(--shadow-lg)',
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* Header */}
-          <div
-            className="px-5 py-4 flex items-center justify-between"
-            style={{ borderBottom: '1px solid var(--border)' }}
-          >
-            <h2
-              className="text-[15px] font-semibold"
-              style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-            >
-              Project settings
-            </h2>
-            <button
-              onClick={onClose}
-              disabled={busy}
-              className="p-1 rounded-md"
-              style={{ color: 'var(--muted)' }}
-              aria-label="Close"
-            >
-              <X size={16} strokeWidth={1.5} />
+      <AppDialog
+        onClose={() => { if (!busy) onClose(); }}
+        title="Project settings"
+        width={480}
+        initialFocusRef={nameRef}
+        headerActions={<button type="button" onClick={onClose} disabled={busy} className="deft-icon-button" aria-label="Close"><X size={16} aria-hidden="true" /></button>}
+        footer={
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-secondary">Cancel</button>
+            <button type="button" onClick={handleSave} disabled={busy || !name.trim() || !hasChanges} aria-busy={saving} className="deft-btn deft-btn-primary">
+              {saving ? 'Saving...' : 'Save changes'}
             </button>
           </div>
+        }
+      >
+        <div className="flex flex-col gap-4">
+          <label className="block">
+            <span className="deft-label mb-1 block">Name</span>
+            <input
+              ref={nameRef}
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              // Opens with the whole name selected, ready to be replaced.
+              onFocus={(e) => { if (selectedOnce.current) return; selectedOnce.current = true; e.currentTarget.select(); }}
+              className="deft-input"
+            />
+          </label>
 
-          <div className="p-5">
-            {/* Name */}
-            <div className="mb-3">
-              <label
-                className="text-[12px] font-medium mb-1 block"
-                style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-              >
-                Name
-              </label>
-              <input
-                ref={nameRef}
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-                style={{
-                  background: 'var(--input-bg)',
-                  border: '1px solid var(--input-border)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-body)',
-                }}
-              />
-            </div>
+          <label className="block">
+            <span className="deft-label mb-1 block">Prefix (immutable — task IDs reference it)</span>
+            <input type="text" value={project.prefix} readOnly disabled className="deft-input font-mono" />
+          </label>
 
-            {/* Prefix (read-only) */}
-            <div className="mb-3">
-              <label
-                className="text-[12px] font-medium mb-1 block"
-                style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-              >
-                Prefix{' '}
-                <span style={{ color: 'var(--muted)' }}>
-                  (immutable — task IDs reference it)
-                </span>
-              </label>
-              <input
-                type="text"
-                value={project.prefix}
-                readOnly
-                disabled
-                className="w-full px-3 py-2 rounded-lg text-[13px] uppercase cursor-not-allowed"
-                style={{
-                  background: 'var(--surface-container)',
-                  border: '1px solid var(--input-border)',
-                  color: 'var(--muted)',
-                  fontFamily: 'var(--font-body)',
-                  letterSpacing: '0.05em',
-                }}
-              />
-            </div>
+          <label className="block">
+            <span className="deft-label mb-1 block">Description (optional)</span>
+            <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} className="deft-input resize-none" />
+          </label>
 
-            {/* Description */}
-            <div className="mb-3">
-              <label
-                className="text-[12px] font-medium mb-1 block"
-                style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-              >
-                Description <span style={{ color: 'var(--muted)' }}>(optional)</span>
-              </label>
-              <textarea
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                rows={2}
-                className="w-full px-3 py-2 rounded-lg text-[13px] outline-none resize-none"
-                style={{
-                  background: 'var(--input-bg)',
-                  border: '1px solid var(--input-border)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-body)',
-                }}
-              />
-            </div>
+          <ProjectColorField value={color} onChange={setColor} />
 
-            {/* Color */}
-            <div className="mb-4">
-              <label
-                className="text-[12px] font-medium mb-2 block"
-                style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-              >
-                Color
-              </label>
-              <div className="flex gap-2">
-                {PRESET_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setColor(c)}
-                    className="w-7 h-7 rounded-full flex items-center justify-center transition-transform"
-                    style={{
-                      background: c,
-                      transform: color === c ? 'scale(1.15)' : 'scale(1)',
-                      boxShadow:
-                        color === c ? `0 0 0 2px var(--card-bg), 0 0 0 4px ${c}` : 'none',
-                    }}
-                    aria-label={`Color ${c}`}
-                  />
-                ))}
-              </div>
-            </div>
+          <label className="block">
+            <span className="deft-label mb-1 block">Project lead (optional)</span>
+            <select value={leadId} onChange={(e) => setLeadId(e.target.value)} className="deft-input">
+              <option value="">No lead</option>
+              {members.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+              {leadId && !members.some((m) => m.id === leadId) && (
+                <option value={leadId}>(current lead)</option>
+              )}
+            </select>
+          </label>
 
-            {/* Lead */}
-            <div className="mb-4">
-              <label
-                className="text-[12px] font-medium mb-1 block"
-                style={{ color: 'var(--foreground-secondary)', fontFamily: 'var(--font-body)' }}
-              >
-                Project lead <span style={{ color: 'var(--muted)' }}>(optional)</span>
-              </label>
-              <select
-                value={leadId}
-                onChange={(e) => setLeadId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg text-[13px] outline-none"
-                style={{
-                  background: 'var(--input-bg)',
-                  border: '1px solid var(--input-border)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-body)',
-                }}
-              >
-                <option value="">No lead</option>
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-                {leadId && !members.some((m) => m.id === leadId) && (
-                  <option value={leadId}>(current lead)</option>
-                )}
-              </select>
-            </div>
+          {error && <p role="alert" className="text-[13px] leading-5 text-[var(--danger)]">{error}</p>}
 
-            {error && (
-              <p className="text-[12px] mb-3" style={{ color: 'var(--danger)' }}>
-                {error}
-              </p>
-            )}
-
-            {/* Primary save action */}
-            <div className="flex items-center gap-2 mb-5">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={busy}
-                className="px-3 py-2 rounded-lg text-[13px] font-medium transition-colors"
-                style={{
-                  background: 'transparent',
-                  border: '1px solid var(--border)',
-                  color: 'var(--foreground-secondary)',
-                  fontFamily: 'var(--font-heading)',
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSave}
-                disabled={busy || !name.trim() || !hasChanges}
-                className="flex-1 py-2 rounded-lg text-[13px] font-medium text-white transition-opacity"
-                style={{
-                  background: 'var(--accent-fill)',
-                  opacity: busy || !name.trim() || !hasChanges ? 0.5 : 1,
-                  fontFamily: 'var(--font-heading)',
-                }}
-              >
-                {saving ? 'Saving...' : 'Save changes'}
-              </button>
-            </div>
-
-            {/* Destructive zone */}
-            {canManageLifecycle && (
-            <div
-              className="pt-4 flex flex-col gap-2"
-              style={{ borderTop: '1px solid var(--border)' }}
-            >
-              <div
-                className="text-[11px] font-medium uppercase tracking-wide mb-1"
-                style={{ color: 'var(--muted)' }}
-              >
-                Danger zone
-              </div>
-
-              <button
-                type="button"
-                onClick={handleArchive}
-                disabled={busy || project.is_archived}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] font-medium transition-colors"
-                style={{
-                  background: 'var(--surface-container)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--foreground)',
-                  fontFamily: 'var(--font-body)',
-                  opacity: busy || project.is_archived ? 0.5 : 1,
-                }}
-              >
+          {/* Archive and delete */}
+          {canManageLifecycle && (
+            <div className="flex flex-col gap-1 border-t border-[var(--ghost-border)] pt-4">
+              <p className="deft-label mb-1">Danger zone</p>
+              <button type="button" onClick={handleArchive} disabled={busy || project.is_archived} aria-busy={archiving} className="deft-list-row flex min-h-11 w-full items-center justify-between gap-3 px-3 text-left text-[13px] disabled:opacity-50">
                 <span className="flex items-center gap-2">
-                  <Archive size={14} strokeWidth={1.5} />
+                  <Archive size={16} aria-hidden="true" />
                   {project.is_archived ? 'Already archived' : 'Archive project'}
                 </span>
-                <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                  {archiving ? 'Archiving...' : 'Hide from sidebar'}
-                </span>
+                <span className="text-[12px] text-[var(--outline)]">{archiving ? 'Archiving...' : 'Hide from sidebar'}</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                disabled={busy}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] font-medium transition-colors"
-                style={{
-                  background: 'transparent',
-                  border: '1px solid var(--danger)',
-                  color: 'var(--danger)',
-                  fontFamily: 'var(--font-body)',
-                  opacity: busy ? 0.5 : 1,
-                }}
-              >
+              <button type="button" onClick={() => setConfirmDelete(true)} disabled={busy} className="deft-list-row flex min-h-11 w-full items-center justify-between gap-3 px-3 text-left text-[13px] text-[var(--danger)] disabled:opacity-50">
                 <span className="flex items-center gap-2">
-                  <Trash2 size={14} strokeWidth={1.5} />
+                  <Trash2 size={16} aria-hidden="true" />
                   Delete project
                 </span>
-                <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
-                  7-day recovery window
-                </span>
+                <span className="text-[12px] text-[var(--outline)]">7-day recovery window</span>
               </button>
             </div>
-            )}
-          </div>
+          )}
         </div>
-      </div>
+      </AppDialog>
 
       {confirmDelete && (
         <ConfirmDialog
