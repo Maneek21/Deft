@@ -14,6 +14,7 @@ import { agentActions, agentEmployees, mcpConnections, projects, tasks, users } 
 import { documents, drives } from '@deft/db/documents';
 import { db } from './db.js';
 import { authorizeNativeActionTarget, memberSpaces } from './agent-action-visibility.js';
+import { loadActionRequesterIds, requesterActionColumns } from './agent-action-requester.js';
 import { parseProjectTaskIdentifier } from './agent-actions.js';
 import { TOOL_APPROVAL_TIERS, isDestructiveAction, wasHeldAsDestructive, type ToolAnnotations } from './agent-approval.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
@@ -22,6 +23,7 @@ import { documentTextHiddenFrom, noteToWikiParamsWithoutTitle } from './document
 import { actionContentVisibleSql } from './module-action-visibility.js';
 import { hasHumanMcpBulkProvenance } from './module-record-bulk-create.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
+import { toPlainText } from './plain-text.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
@@ -34,11 +36,12 @@ export type ApprovalProposer = 'user' | 'employee' | 'defty' | 'unknown';
  * Where the action posts, sends or creates. `id` is empty and `name` null
  * when the place could not be found, or this reader may not open it. A room
  * has `direct` when it is a conversation between people, not a channel, so it
- * is written without `#`. `place` is anywhere else something is made: a drive, a document, an app, Knowledge, a repository.
+ * is written without `#`. `starts_with` is how the thread begins, for a reader
+ * of its room. `place` is anywhere else something is made: a drive, a document, an app, Knowledge, a repository.
  */
 export type ApprovalTarget =
   | { kind: 'space'; id: string; name: string | null; direct?: true }
-  | { kind: 'thread'; id: string; name: string | null; room_name: string | null; direct?: true }
+  | { kind: 'thread'; id: string; name: string | null; room_name: string | null; direct?: true; starts_with?: string }
   | { kind: 'person' | 'project' | 'place'; id: string; name: string | null };
 
 export type ApprovalReviewFacts = {
@@ -49,7 +52,12 @@ export type ApprovalReviewFacts = {
   /** Null when the action posts, sends and creates nothing, or when its content is hidden from this reader. */
   target: ApprovalTarget | null;
   proposer: ApprovalProposer;
-  /** Who asked for it, for the line "Only Nadia can read this draft." Null when this reader may not see that person. */
+  /**
+   * Who asked for it, for the line "Only Nadia can read this draft." The one
+   * rule of who asked (lib/agent-action-requester.ts), so also for a task Defty
+   * found in a chat and for what a connected agent was asked to do. Null when
+   * nobody asked the agent, or this reader may not see that person.
+   */
   requested_by_name: string | null;
 };
 
@@ -321,19 +329,15 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
   const ids = unique(actionIds);
   if (ids.length === 0) return new Map();
   const rows = await db.select({
-    id: agentActions.id,
-    user_id: agentActions.user_id,
+    ...requesterActionColumns,
     action: agentActions.action,
-    params: agentActions.params,
     result: agentActions.result,
     before_state: agentActions.before_state,
     after_state: agentActions.after_state,
     executed_at: agentActions.executed_at,
     approval_status: agentActions.approval_status,
-    source: agentActions.source,
     approval_tier: agentActions.approval_tier,
     mcp_connection_id: agentActions.mcp_connection_id,
-    agent_employee_id: agentActions.agent_employee_id,
     employee: { slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa },
     employee_user_id: agentEmployees.user_id,
     content_visible: actionContentVisibleSql(viewer.role, { userId: viewer.id, orgId: viewer.org_id }),
@@ -347,7 +351,12 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
     row.action === 'comment_on_document' ? text(record(row.params).document_id) : null;
   const openDocuments = await documentsFor(viewer, unique(rows.map(commentedOn)));
   const targets = await approvalTargets(viewer, rows.filter((row) => row.content_visible !== false), openDocuments);
-  const askers = await peopleFor(viewer, rows.map((row) => row.user_id));
+  const askedBy = await loadActionRequesterIds(rows);
+  const asker = (row: { id: string; user_id: string; employee_user_id: string | null }) => {
+    const id = askedBy.get(row.id) ?? row.user_id;
+    return id === row.employee_user_id ? null : id;
+  };
+  const askers = await peopleFor(viewer, unique(rows.map(asker)));
   return new Map(rows.map((row) => [row.id, {
     review_level: approvalReviewLevel(row, annotations(row)),
     connected_tool: isConnectedToolAction(row),
@@ -355,7 +364,7 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
       || (row.action === 'comment_on_document' && !openDocuments.has(commentedOn(row) ?? '')),
     target: targets.get(row.id) ?? null,
     proposer: approvalProposer(row),
-    requested_by_name: askers.get(row.user_id) ?? null,
+    requested_by_name: askers.get(asker(row) ?? '') ?? null,
   }]));
 }
 
@@ -434,7 +443,11 @@ async function approvalTargets(
         const room = rooms.get(ref.space_id ?? place?.space_id ?? '');
         const name = room ? room.person(row)?.name ?? room.name : null;
         // The message may be in another room than the one that gets the post.
-        return { kind: 'thread', id: place && rooms.has(place.space_id) ? place.root_id : '', name, room_name: name, ...(room?.direct ? { direct: true as const } : {}) };
+        const open = place && rooms.has(place.space_id) ? place : null;
+        return {
+          kind: 'thread', id: open?.root_id ?? '', name, room_name: name,
+          ...(room?.direct ? { direct: true as const } : {}), ...(open?.starts_with ? { starts_with: open.starts_with } : {}),
+        };
       }
       case 'person':
         return { kind: 'person', ...told(ref.id, people.get(ref.id)) };
@@ -492,11 +505,20 @@ async function namedRoom(orgId: string, row: LoadedRow, roomsOf: typeof memberSp
   return id ? { kind: 'space', id } : unknown('space');
 }
 
-/** Each message's room, and the first message of the thread it is in (lib/thread-root.ts, for many). */
-async function threadPlaces(orgId: string, messageIds: readonly string[]): Promise<Map<string, { root_id: string; space_id: string }>> {
+/** How a message begins, in its plain words: whole when it is short, else cut after a word. */
+export function firstWords(content: string | null, limit = 60): string | null {
+  // A mention is stored as `<@id|Name>`, which reads as a tag to the plain-text reader.
+  const words = toPlainText(content?.replace(/(?:<|&lt;)[@#][^|&<>\s]{1,80}\|([^<>\n]{1,200}?)(?:>|&gt;)/g, '@$1'));
+  if (words.length <= limit) return words || null;
+  const cut = words.lastIndexOf(' ', limit);
+  return `${words.slice(0, cut > limit / 2 ? cut : limit).trimEnd()}…`;
+}
+
+/** Each message's room, and the first message of the thread it is in (lib/thread-root.ts, for many), with how it begins while it is there. */
+async function threadPlaces(orgId: string, messageIds: readonly string[]): Promise<Map<string, { root_id: string; space_id: string; starts_with: string | null }>> {
   const ids = unique(messageIds);
   if (ids.length === 0) return new Map();
-  const found = rowsOf<{ start_id: string; id: string; space_id: string }>(await db.execute(sql`
+  const found = rowsOf<{ start_id: string; id: string; space_id: string; content: string | null }>(await db.execute(sql`
     WITH RECURSIVE up AS (
       SELECT id AS start_id, id, parent_id, space_id, 0 AS depth FROM messages
       WHERE id IN (${idList(ids)}) AND org_id = ${orgId} AND is_deleted = false
@@ -504,8 +526,9 @@ async function threadPlaces(orgId: string, messageIds: readonly string[]): Promi
       SELECT up.start_id, m.id, m.parent_id, m.space_id, up.depth + 1 FROM up JOIN messages m ON m.id = up.parent_id
       WHERE m.org_id = ${orgId} AND m.space_id = up.space_id AND up.depth < 50
     )
-    SELECT DISTINCT ON (start_id) start_id, id, space_id FROM up ORDER BY start_id, depth DESC`));
-  return new Map(found.map((place) => [place.start_id, { root_id: place.id, space_id: place.space_id }]));
+    SELECT DISTINCT ON (up.start_id) up.start_id, up.id, up.space_id, CASE WHEN root.is_deleted THEN NULL ELSE root.content END AS content
+    FROM up JOIN messages root ON root.id = up.id ORDER BY up.start_id, up.depth DESC`));
+  return new Map(found.map((place) => [place.start_id, { root_id: place.id, space_id: place.space_id, starts_with: firstWords(place.content) }]));
 }
 
 type NamedRoom = { name: string | null; direct: boolean; person: (row: LoadedRow) => { id: string; name: string | null } | null };

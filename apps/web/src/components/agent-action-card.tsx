@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import Link from 'next/link';
 import { api } from '@/lib/api';
 import {
   AlertTriangle,
@@ -20,17 +21,18 @@ import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-in
 import { neutralDocumentEditParams } from './documents/document-edit-preview';
 import { DocumentSuggestionCard } from './documents/document-suggestion-card';
 import { PendingCommentPreview, type CommentPreviewState } from './documents/pending-comment-preview';
-import { ActionLine, ActionReceipt, LINE_LINK } from './action-receipt';
+import { ActionLine, ActionReceipt, LINE_LINK, pressedAction, usePassFocusOn } from './action-receipt';
 import { ApprovalContentView, ApprovalTime, OPENED_GUARD_MS } from './approval-content-view';
 import { Callout } from './controls/callout';
 import ConfirmDialog from './confirm-dialog';
 import { suggestionReviewHref } from '@/lib/suggestion-review';
-import { acceptedSome, REVIEW_IN_DOCUMENT, SUGGESTED_EDIT, SUGGESTION_ACCEPTED, SUGGESTION_EXPIRED, SUGGESTION_REJECTED } from '@/lib/document-copy';
+import { acceptedSome, REVIEW_IN_DOCUMENT, SUGGESTION_ACCEPTED_IN_PART, SUGGESTED_EDIT, SUGGESTION_ACCEPTED, SUGGESTION_EXPIRED, SUGGESTION_REJECTED } from '@/lib/document-copy';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
 import type { ApprovalFacts } from '@/lib/approval-action';
-import { approvalContent, compactBlocks } from '@/lib/approval-content';
+import { approvalContent, compactBlocks, namedIn } from '@/lib/approval-content';
+import { checkApproval, isCheckingApproval, readActionNow, watchApprovals } from '@/lib/approval-decision';
 import { approvalPress, type ApprovalContentState } from '@/lib/approval-press';
 import { useChatContext } from '@/lib/chat-context';
 import { loadTaskReviewLabels, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
@@ -51,6 +53,9 @@ import {
 } from '@/lib/agent-action-presentation';
 
 const NO_PLACE = 'Deft cannot tell where this will go.';
+const NO_THREAD = 'Deft cannot tell which thread this answers.';
+const ONLY_REQUESTER = 'Only the person who asked can review this.';
+const GONE = 'This is no longer here.';
 const RUNS_OUTSIDE = 'This runs in a connected tool. Deft cannot undo it.';
 /** Verbs that take something away, so the box that asks has a red button. */
 const TAKES_AWAY = /^(?:remove|delete|archive|cancel|unlink|revoke|clear|void|refund)\b/i;
@@ -77,6 +82,8 @@ export type AgentAction = {
   viewer_can_reject?: boolean;
   /** Who approved it, when it ran and whether it can be undone, once it is finished. */
   receipt?: AgentActionReceipt | null;
+  /** Said beside how it ended when the press here did not decide it: somebody else was first. */
+  decision_note?: string;
 } & Partial<ApprovalFacts>;
 
 /**
@@ -90,7 +97,7 @@ function getViewerReviewControls(action: { viewer_can_approve?: boolean; viewer_
   return { approve, reject, waiting: !approve && !reject };
 }
 
-type LocalStatus = 'approving' | 'rejecting' | 'approved' | 'rejected' | 'failed' | 'executing' | null;
+type LocalStatus = 'approving' | 'rejecting' | ReturnType<typeof getApprovalMutationStatus> | null;
 type AgentActionCardVariant = 'review' | 'compact';
 export type AgentActionMutationResult = {
   status?: string;
@@ -99,6 +106,7 @@ export type AgentActionMutationResult = {
   result?: unknown;
   error?: string;
   receipt?: AgentActionReceipt | null;
+  decision_note?: string;
 } | void;
 
 const ACTION_LABELS: Record<string, string> = {
@@ -255,6 +263,13 @@ function getTierLabel(tier?: string | null) {
   return null;
 }
 
+/** A suggested edit of which only some changes were taken, as the server keeps the decision. */
+function wasAcceptedInPart(result: unknown): boolean {
+  const outer = result !== null && typeof result === 'object' ? result as Record<string, unknown> : {};
+  const inner = outer.result !== null && typeof outer.result === 'object' ? outer.result as Record<string, unknown> : {};
+  return outer.status === 'partially_accepted' || inner.status === 'partially_accepted';
+}
+
 /** A line of the card that has to be read: where it runs, what cannot be told or shown. */
 function CardNotice({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
   return (
@@ -316,6 +331,8 @@ export function AgentActionCard({
   const [localResult, setLocalResult] = useState<unknown>(null);
   // What the answer to this card's own approval said, until the list it is in is read again.
   const [localReceipt, setLocalReceipt] = useState<AgentActionReceipt | null>(null);
+  const [localNote, setLocalNote] = useState<string | null>(null);
+  const checking = useSyncExternalStore(watchApprovals, () => isCheckingApproval(givenAction.id), () => false);
   const [taskLinkReview, setTaskLinkReview] = useState<{ actionId: string; record: { label: string; href: string }; task: { identifier: string; title: string; project_name: string; href: string } } | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const { user, org, sessionCacheScope } = useAuth();
@@ -354,9 +371,20 @@ export function AgentActionCard({
   const [confirming, setConfirming] = useState(false);
   const [fits, onFits] = useState<boolean | null>(null);
   const [commentState, setCommentState] = useState<CommentPreviewState>('loading');
+  // Its preview is gone with the words, so the card remembers which comment it may not show.
+  const [refusedComment, setRefusedComment] = useState<string | null>(null);
+  const onCommentState = useCallback((state: CommentPreviewState) => {
+    setCommentState(state);
+    if (state === 'refused') setRefusedComment(givenAction.id);
+  }, [givenAction.id]);
+  // The whole action, read once when the list sent only a part of it; `null` until then.
+  const [whole, setWhole] = useState<{ id: string; action: AgentAction | null } | null>(null);
   const cardRef = useRef<HTMLElement>(null);
   const approveRef = useRef<HTMLButtonElement>(null);
   const openedAt = useRef(0);
+  // One decision at a time, also before React has drawn the disabled button.
+  const deciding = useRef(false);
+  usePassFocusOn(cardRef);
   const detailsId = useId();
   // The button that was pressed goes with the other view, so the card itself keeps the place.
   const shownFor = useRef(openedFor);
@@ -443,7 +471,23 @@ export function AgentActionCard({
   // What this card shows, and so what its main button does (lib/approval-press.ts). Nobody approves what they have
   // not been shown: the compact card approves only when all of it is on screen, else the whole card opens in place.
   const view = variant === 'compact' && openedFor !== action.id ? 'compact' : 'full';
-  const content = useMemo(() => approvalContent(action, currentTaskLabels), [action, currentTaskLabels]);
+  const sent = useMemo(() => approvalContent(action, currentTaskLabels), [action, currentTaskLabels]);
+  const rest = whole?.id === action.id ? whole : null;
+  const content = useMemo(() => {
+    if (!sent.part || !rest?.action) return sent;
+    const all = approvalContent({ ...action, params: rest.action.params }, currentTaskLabels);
+    return all.part || all.withheld ? sent : all;
+  }, [sent, rest, action, currentTaskLabels]);
+  const restWanted = view === 'full' && sent.part !== null && !sent.withheld && rest === null && resolvedStatus === 'pending';
+  useEffect(() => {
+    if (!restWanted) return;
+    let here = true;
+    const scope = getActiveSessionCacheScope();
+    void readActionNow(action.id).then((now) => {
+      if (here && scope === getActiveSessionCacheScope()) setWhole({ id: action.id, action: now === null || now === 'gone' ? null : now });
+    });
+    return () => { here = false; };
+  }, [restWanted, action.id]);
   const compactContent = useMemo(() => compactBlocks(content.blocks), [content.blocks]);
   // Read by a panel of their own, which says when it has the exact input.
   const special = retiredEmailAction || needsTaskLinkReview || needsRuntimeReview || needsNativeReview;
@@ -451,14 +495,18 @@ export function AgentActionCard({
   // What these are goes beyond their parameters, so it is said on both cards.
   const disclosed = isAppRunAction || needsTaskLinkReview || presentation.fullSummary === true || typeof action.params.__deft_bulk_retry_of_action_id === 'string';
   const isComment = action.action === 'comment_on_document';
-  const readsComment = isComment && reviewControls.approve && !action.content_withheld && !action.content_redacted;
+  const commentRefused = isComment && refusedComment === action.id;
+  const readsComment = isComment && reviewControls.approve && !action.content_withheld && !action.content_redacted && !commentRefused;
   const compactCut = view === 'compact' && (compactContent.cut || (fits !== true && (content.blocks.length > 0 || isComment)));
   const contentState: ApprovalContentState = action.content_redacted ? 'unseen'
     : retiredEmailAction ? 'loading'
     : special ? (view === 'compact' ? 'cut' : specialReady ? 'complete' : 'loading')
-    : isComment && (!readsComment || commentState === 'refused') ? 'withheld'
-    : isComment && commentState !== 'shown' ? commentState
-    : content.partial ? 'withheld'
+    : isComment && action.content_withheld ? 'withheld'
+    : isComment && !readsComment ? 'refused'
+    : isComment && commentState !== 'shown' ? (commentState === 'failed' ? 'failed' : 'loading')
+    : content.withheld ? 'withheld'
+    : restWanted ? 'loading'
+    : content.part ? 'part'
     : compactCut ? 'cut' : 'complete';
   const press = approvalPress({ view, content: contentState, level: action.review_level ?? 'confirm', unnamed: content.unnamed });
   // An agent's suggested document edit (M9; DOCS-UI U7): DocumentSuggestionCard while it is pending, the review's words once settled.
@@ -504,7 +552,7 @@ export function AgentActionCard({
   // it (the action keeps ids only; pending-comment-preview.tsx reads them, and the server answers no one else).
   const commentPreviewPanel = readsComment ? (
     <PendingCommentPreview actionId={action.id} canReview={serverStatus === 'pending' && resolvedStatus === 'pending'}
-      scope={sessionCacheScope} onState={setCommentState} />
+      scope={sessionCacheScope} onState={onCommentState} />
   ) : null;
   const runtimeReviewPanel = needsRuntimeReview ? (
     <RuntimeAppInputReview runId={runtimeRunId} bindingId={runtimeBindingId}
@@ -531,13 +579,41 @@ export function AgentActionCard({
     />
   ) : null;
 
+  /** Shows the answer until the list this card is in is read again. */
+  function settle(result: AgentActionMutationResult, asked: 'approved' | 'rejected') {
+    const status = getApprovalMutationStatus(result, asked);
+    if (result && typeof result === 'object') {
+      if ('result' in result) setLocalResult(result.result);
+      if (result.receipt) setLocalReceipt(result.receipt);
+      setLocalNote(result.decision_note ?? null);
+    }
+    if (status === 'failed') {
+      setLocalError(result && typeof result.error === 'string' ? result.error : 'The approved action did not complete.');
+    }
+    setLocalStatus(status);
+  }
+
+  async function checkAgain() {
+    setLocalError(null);
+    pressedAction(action.id);
+    try {
+      const now = await checkApproval(action.id);
+      if (now.status === 'pending') setLocalStatus(null);
+      else settle(now as AgentActionMutationResult, 'approved');
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Could not check. Try again.');
+    }
+  }
+
   async function handleApprove() {
-    if (isBusy || retiredEmailAction
+    if (deciding.current || isBusy || retiredEmailAction
       || (needsTaskLinkReview && !reviewedTaskLink)
       || (needsRuntimeReview && !runtimeReviewReady) || (needsNativeReview && (!nativeReviewReady
         || !nativeReviewed || Date.now() >= nativeReviewed.expiresAt))) return;
+    deciding.current = true;
     setLocalError(null);
     setLocalStatus('approving');
+    pressedAction(action.id);
     try {
       const result = await onApprove();
       // A retryable failure leaves the action pending: keep the controls and say so.
@@ -547,18 +623,12 @@ export function AgentActionCard({
         setLocalError(retryMessage);
         return;
       }
-      const status = getApprovalMutationStatus(result, 'approved');
-      if (result && typeof result === 'object' && 'result' in result) {
-        setLocalResult(result.result);
-      }
-      if (result && typeof result === 'object' && result.receipt) setLocalReceipt(result.receipt);
-      if (status === 'failed') {
-        setLocalError(result && typeof result.error === 'string' ? result.error : 'The approved action did not complete.');
-      }
-      setLocalStatus(status);
+      settle(result, 'approved');
     } catch (err) {
       setLocalStatus(null);
       setLocalError(err instanceof Error ? err.message : 'Approval failed.');
+    } finally {
+      deciding.current = false;
     }
   }
 
@@ -575,16 +645,18 @@ export function AgentActionCard({
   }
 
   async function handleReject() {
-    if (isBusy) return;
+    if (deciding.current || isBusy) return;
+    deciding.current = true;
     setLocalError(null);
     setLocalStatus('rejecting');
+    pressedAction(action.id);
     try {
-      const result = await onReject();
-      const status = getApprovalMutationStatus(result, 'rejected');
-      setLocalStatus(status);
+      settle(await onReject(), 'rejected');
     } catch (err) {
       setLocalStatus(null);
       setLocalError(err instanceof Error ? err.message : 'Rejection failed.');
+    } finally {
+      deciding.current = false;
     }
   }
 
@@ -610,16 +682,29 @@ export function AgentActionCard({
   }
 
   if (resolvedStatus === 'executing' || resolvedStatus === 'approving' || resolvedStatus === 'rejecting') {
-    const verb = resolvedStatus === 'rejecting'
-      ? 'Rejecting'
-      : resolvedStatus === 'approving'
-        ? 'Approving'
-        : 'Executing';
+    const what = isCapture && captureAction ? captureAction : displayLabel.toLowerCase();
     return (
-      <ActionLine tone="quiet" icon={<InlineSpinner />}>
-        <span role="status" className="min-w-0 break-words font-medium [overflow-wrap:anywhere]">
-          {verb} {isCapture && captureAction ? captureAction : displayLabel.toLowerCase()}...
+      <ActionLine tone="quiet" icon={<InlineSpinner />} focusFor={action.id}>
+        <span className="min-w-0 break-words font-medium [overflow-wrap:anywhere]">
+          {checking ? 'We could not read the answer. Checking…'
+            : resolvedStatus === 'executing' ? `Approved. Running… ${presentation.headline}.`
+            : `${resolvedStatus === 'rejecting' ? 'Rejecting' : 'Approving'} ${what}...`}
         </span>
+      </ActionLine>
+    );
+  }
+
+  const note = action.decision_note ?? localNote;
+  const noted = note ? <span className="min-w-0 break-words">{note}</span> : null;
+  if (resolvedStatus === 'unknown') {
+    return (
+      <ActionLine tone="wait" icon={<CircleHelp size={16} strokeWidth={1.8} />} focusFor={action.id}>
+        <div className="min-w-40 flex-1 break-words [overflow-wrap:anywhere]">
+          <p className="font-medium">{checking ? 'We could not read the answer. Checking…' : 'We could not read the answer, so this may or may not be done.'}</p>
+          <p style={{ color: 'var(--on-surface-variant)' }}>{presentation.headline}.{note ? ` ${note}` : ''}</p>
+          {localError && <p role="alert" style={{ color: 'var(--error)' }}>{approvalErrorText(localError)}</p>}
+        </div>
+        <button type="button" onClick={() => { void checkAgain(); }} disabled={checking} className="deft-btn deft-btn-secondary">Check again</button>
       </ActionLine>
     );
   }
@@ -634,6 +719,7 @@ export function AgentActionCard({
   if (resolvedStatus === 'approved') {
     // How much of a suggested edit was accepted; one that went straight in was never suggested.
     const said = documentEditPartial ? acceptedSome(documentEditPartial.applied, documentEditPartial.total)
+      : isDocumentEdit && wasAcceptedInPart(finished.result) ? SUGGESTION_ACCEPTED_IN_PART
       : isDocumentEdit && !finished.receipt?.ran_without_approval ? SUGGESTION_ACCEPTED
       : isAppRunAction ? completedLabel : undefined;
     const unsettledRun = appRunTerminalFailure || appRunPendingOutcome || appRunOutcomeUnavailable;
@@ -643,17 +729,18 @@ export function AgentActionCard({
           <ActionLine tone={appRunTerminalFailure ? 'error' : appRunPendingOutcome ? 'wait' : 'quiet'}
             icon={appRunTerminalFailure ? <AlertTriangle size={16} strokeWidth={1.8} />
               : appRunPendingOutcome ? <Clock3 size={16} strokeWidth={1.8} />
-              : <ReceiptText size={16} strokeWidth={1.8} />}>
+              : <ReceiptText size={16} strokeWidth={1.8} />} focusFor={action.id}>
             <span className="font-medium">{completedLabel}</span>
+            {noted}
             {appRunInspectorButton}
           </ActionLine>
         ) : (
-          <ActionReceipt action={finished} label={completedLabel} said={said}>
+          <ActionReceipt action={finished} label={completedLabel} said={said} note={note}>
             {documentEditReviewHref && (
-              <a href={documentEditReviewHref} className={LINE_LINK}>
+              <Link href={documentEditReviewHref} className={LINE_LINK}>
                 <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
                 {REVIEW_IN_DOCUMENT}
-              </a>
+              </Link>
             )}
             {appRunInspectorButton}
             {signedReceiptLink}
@@ -669,7 +756,7 @@ export function AgentActionCard({
     const failedAction = captureAction ?? (action.action === 'task_update' ? 'update a task' : 'complete this action');
     return (
       <>
-        <ActionLine tone="error" icon={<AlertTriangle size={16} strokeWidth={1.8} />}>
+        <ActionLine tone="error" icon={<AlertTriangle size={16} strokeWidth={1.8} />} focusFor={action.id}>
           <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
             <p className="font-medium">
               {isAppRunAction
@@ -681,11 +768,12 @@ export function AgentActionCard({
             <p className="mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
               {(action.error ?? localError) ? truncate(stripHtml((action.error ?? localError)!), 160) : 'The proposal is preserved for review.'}
             </p>
+            {note && <p className="mt-0.5">{note}</p>}
             {isAppRunAction ? appRunInspectorButton : isCapture ? (
-              <a href="/inbox?lane=activity" className={LINE_LINK} style={{ color: 'var(--primary)' }}>
+              <Link href="/inbox?lane=activity" className={LINE_LINK} style={{ color: 'var(--primary)' }}>
                 Open Inbox activity
                 <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
-              </a>
+              </Link>
             ) : null}
           </div>
         </ActionLine>
@@ -697,9 +785,10 @@ export function AgentActionCard({
   if (resolvedStatus === 'expired') {
     return (
       <>
-        <ActionLine tone="quiet" icon={<Clock3 size={16} strokeWidth={1.7} />}>
+        <ActionLine tone="quiet" icon={<Clock3 size={16} strokeWidth={1.7} />} focusFor={action.id}>
           <span className="min-w-0 flex-1 break-words">{isAppRunAction ? 'App action expired before review.' : isDocumentEdit ? SUGGESTION_EXPIRED
             : `${presentation.headline}. It expired before review. Check the source before recreating it.`}</span>
+          {noted}
           {appRunInspectorButton}
         </ActionLine>
         {appRunInspector}
@@ -708,16 +797,17 @@ export function AgentActionCard({
   }
 
   if (resolvedStatus === 'undone') {
-    return finished.receipt ? <ActionReceipt action={finished} /> : (
-      <ActionLine tone="quiet" icon={<RotateCcw size={16} strokeWidth={1.8} />}><span>{displayLabel} undone</span></ActionLine>
+    return finished.receipt ? <ActionReceipt action={finished} note={note} /> : (
+      <ActionLine tone="quiet" icon={<RotateCcw size={16} strokeWidth={1.8} />} focusFor={action.id}><span>{displayLabel} undone</span>{noted}</ActionLine>
     );
   }
 
   if (resolvedStatus === 'rejected') {
     return (
       <>
-        <ActionLine tone="quiet" icon={<XCircle size={16} strokeWidth={1.8} />}>
+        <ActionLine tone="quiet" icon={<XCircle size={16} strokeWidth={1.8} />} focusFor={action.id}>
           <span>{isAppRunAction ? 'App action rejected' : isDocumentEdit ? SUGGESTION_REJECTED : isCapture ? 'Capture dismissed' : `${displayLabel} rejected`}</span>
+          {noted}
           {appRunInspectorButton}
           {signedReceiptLink}
         </ActionLine>
@@ -730,21 +820,18 @@ export function AgentActionCard({
   const agent = getAgentActionProposerName(action);
   const reader = action.requested_by_name?.trim() || 'the person who asked';
   const notShown = contentState === 'unseen' ? 'Someone who can open this has to approve it.'
+    : contentState === 'refused' ? (commentRefused ? GONE : ONLY_REQUESTER)
+    : !special && content.part ? content.part
     : contentState !== 'withheld' ? null
-    : action.action === 'comment_on_document' ? 'You cannot open this document, so the comment is not shown.'
-    : action.action === 'note_to_wiki' ? 'You are not shown which document this is.'
     : action.content_withheld ? `Only ${reader} can read this draft.`
     : 'Deft cannot show all of this here.';
   const connected = action.connected_tool === true || action.action.startsWith('mcp__');
-  const lead = content.blocks.find((block) => block.kind === 'text' && block.lead);
-  const firstField = content.blocks.find((block) => block.kind === 'field');
-  const thing = disclosed && presentation.title ? presentation.title
-    : lead?.kind === 'text' ? lead.text
-    : firstField?.kind === 'field' ? `${firstField.label} ${firstField.value}` : '';
+  const noPlace = action.target?.kind === 'thread' && action.target.name ? NO_THREAD : NO_PLACE;
+  const thing = disclosed && presentation.title ? truncate(presentation.title, 160) : namedIn(content.blocks);
   const confirmText = [
-    `${presentation.headline}${thing ? `: ${truncate(thing, 160)}` : ''}.`,
-    notShown ? `You have not been shown all of it. ${notShown}` : '',
-    content.unnamed ? NO_PLACE : '',
+    `${presentation.headline}${thing ? `: ${thing}` : ''}.`,
+    !notShown ? '' : content.part === notShown ? notShown : `You have not been shown all of it. ${notShown}`,
+    content.unnamed ? noPlace : '',
     connected ? RUNS_OUTSIDE : '',
   ].filter(Boolean).join(' ');
   const time = action.created_at ? <ApprovalTime at={action.created_at} /> : null;
@@ -755,7 +842,7 @@ export function AgentActionCard({
   const reviewAbove = view === 'full' && <>{taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}</>;
 
   return (
-    <section ref={cardRef} tabIndex={-1} aria-label={presentation.headline} data-approval-view={view}
+    <section ref={cardRef} tabIndex={-1} aria-label={presentation.headline} data-approval-card="" data-approval-view={view}
       className="deft-soft-card mt-2.5 grid w-full min-w-0 max-w-[460px] gap-2.5 px-4 py-3.5 outline-none sm:max-w-[540px]"
       style={{ color: 'var(--on-surface)' }}>
       <header className="min-w-0">
@@ -780,13 +867,14 @@ export function AgentActionCard({
       )}
 
       {contentState !== 'unseen' && !special && (shownBlocks.length > 0 || commentPreviewPanel) ? (
-        <ApprovalContentView blocks={shownBlocks} compact={view === 'compact'} onFits={onFits}>{commentPreviewPanel}</ApprovalContentView>
+        <ApprovalContentView blocks={shownBlocks} compact={view === 'compact'} onFits={onFits}
+          onShowAll={compactCut && (compactContent.cut || fits === false) ? openFull : undefined}>{commentPreviewPanel}</ApprovalContentView>
       ) : !special && !disclosed && !notShown && (
         <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Nothing more was sent with this.</p>
       )}
       {reviewAbove}
       {notShown && <CardNotice icon={<Lock size={14} strokeWidth={1.9} />}>{notShown}</CardNotice>}
-      {content.unnamed && <CardNotice icon={<CircleHelp size={14} strokeWidth={1.9} />}>{NO_PLACE}</CardNotice>}
+      {content.unnamed && <CardNotice icon={<CircleHelp size={14} strokeWidth={1.9} />}>{noPlace}</CardNotice>}
       {connected && <CardNotice icon={<Plug size={14} strokeWidth={1.9} />}>{RUNS_OUTSIDE}</CardNotice>}
       {retiredEmailAction && <p role="status" className="text-[13px]">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
 
@@ -803,10 +891,10 @@ export function AgentActionCard({
           {isPossiblyStale && <p>This draft is older than an hour. Re-read the thread if the work has moved on.</p>}
           <p>Nothing changes until you approve.</p>
           {sourceMessageId && sourceSpaceId && (
-            <a href={`/chat?space=${sourceSpaceId}&message=${sourceMessageId}`} className={LINE_LINK} style={{ color: 'var(--primary)' }}>
+            <Link href={`/chat?space=${sourceSpaceId}&message=${sourceMessageId}`} className={LINE_LINK} style={{ color: 'var(--primary)' }}>
               Open source message
               <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
-            </a>
+            </Link>
           )}
         </div>
       )}
@@ -825,9 +913,6 @@ export function AgentActionCard({
           </button>
         )}
         {waitingForReview}
-        {!reviewControls.approve && press === 'review' && (
-          <button type="button" onClick={openFull} className="deft-btn deft-btn-secondary">Show all</button>
-        )}
         {appRunInspectorButton}
         <button type="button" onClick={() => setShowDetails((value) => !value)} aria-expanded={showDetails} aria-controls={showDetails ? detailsId : undefined}
           className="deft-btn deft-btn-ghost">

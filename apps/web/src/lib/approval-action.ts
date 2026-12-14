@@ -10,7 +10,8 @@ export type ApprovalReviewLevel = 'card' | 'open' | 'confirm';
 /** Where the action posts, sends or creates. `name` is null when the server cannot tell this person. */
 export type ApprovalTarget =
   | { kind: 'space'; id: string; name: string | null; direct?: boolean }
-  | { kind: 'thread'; id: string; name: string | null; room_name?: string | null; direct?: boolean }
+  /** `starts_with`: the first words of the thread, when this person can read it. */
+  | { kind: 'thread'; id: string; name: string | null; room_name?: string | null; direct?: boolean; starts_with?: string }
   | { kind: 'person' | 'project' | 'place'; id: string; name: string | null };
 
 export type ApprovalFacts = {

@@ -5,11 +5,12 @@
 // who did what and where, who approved it and when, and who undid it. Undo is
 // there only while the server would take it.
 
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import Link from 'next/link';
 import { CheckCircle2, ExternalLink, Undo2 } from 'lucide-react';
 import type { AgentAction } from '@/components/agent-action-card';
 import { agentActionDone } from '@/lib/agent-action-presentation';
-import { undoAgentAction, undoneHere, watchUndone } from '@/lib/agent-action-undo';
+import { cannotUndo, undoAgentAction, undoneHere, watchUndone } from '@/lib/agent-action-undo';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { ApprovalTime } from './approval-content-view';
@@ -22,11 +23,42 @@ const LINE_TONES = {
   quiet: { background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' },
 } as const;
 
-export function ActionLine({ tone, icon, children, className = 'mt-2.5' }: {
-  tone: keyof typeof LINE_TONES; icon: ReactNode; children: ReactNode; className?: string;
+// ── Where the focus goes ──
+// A pressed button goes away with its card. The line that comes in its place
+// takes the focus, and when a card leaves its list, the next one does.
+
+let pressed: { id: string; until: number } | null = null;
+/** A button of this action's card was pressed, so its line may take the focus. */
+export function pressedAction(id: string): void { pressed = { id, until: Date.now() + 60_000 }; }
+const focusIsLost = () => document.activeElement === null || document.activeElement === document.body;
+const useBeforePaint = typeof window === 'undefined' ? useEffect : useLayoutEffect;
+
+/** Gives the focus on when the card or line in `ref` goes while it holds it: to the next card of the list, or the one before. */
+export function usePassFocusOn(ref: { current: HTMLElement | null }): void {
+  useBeforePaint(() => {
+    const own = ref.current;
+    return () => {
+      if (!own || !own.contains(document.activeElement)) return;
+      const cards = [...document.querySelectorAll<HTMLElement>('[data-approval-card]')].filter((card) => card !== own);
+      const next = cards.find((card) => own.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) ?? cards.at(-1);
+      setTimeout(() => { if (focusIsLost() && next?.isConnected) next.focus({ preventScroll: false }); }, 0);
+    };
+  }, [ref]);
+}
+
+/** `focusFor`: the action whose card this line stands in place of. */
+export function ActionLine({ tone, icon, children, className = 'mt-2.5', focusFor, lineRef }: {
+  tone: keyof typeof LINE_TONES; icon: ReactNode; children: ReactNode; className?: string; focusFor?: string; lineRef?: { current: HTMLDivElement | null };
 }) {
+  const own = useRef<HTMLDivElement>(null);
+  const ref = lineRef ?? own;
+  // Before the paint, and so before the card that went gives the focus to the next one.
+  useBeforePaint(() => {
+    if (focusFor && pressed?.id === focusFor && pressed.until > Date.now() && focusIsLost()) ref.current?.focus({ preventScroll: true });
+  }, [focusFor, ref]);
+  usePassFocusOn(ref);
   return (
-    <div className={`flex min-h-12 w-full min-w-0 max-w-[540px] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[var(--radius-xl)] py-2 pl-3.5 pr-2 text-[13px] leading-[18px] ${className}`}
+    <div ref={ref} role="status" tabIndex={-1} className={`flex min-h-12 w-full min-w-0 max-w-[540px] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[var(--radius-xl)] py-2 pl-3.5 pr-2 text-[13px] leading-[18px] ${className}`}
       style={{ background: LINE_TONES[tone].background, color: 'var(--on-surface)' }}>
       <span aria-hidden="true" className="flex shrink-0" style={{ color: LINE_TONES[tone].color }}>{icon}</span>
       {children}
@@ -64,13 +96,17 @@ function linkOf(action: AgentAction): { href: string; label: string } | null {
  * one does not; `said` always stands in place of who did what (how much of a
  * suggested edit was accepted). `children` are links of the surface's own.
  */
-export function ActionReceipt({ action, label, said, children, className }: {
-  action: AgentAction; label?: string; said?: string; children?: ReactNode; className?: string;
+export function ActionReceipt({ action, label, said, note, children, className }: {
+  action: AgentAction; label?: string; said?: string; /** Who was first, when it was not the press here. */ note?: string | null; children?: ReactNode; className?: string;
 }) {
   const { user } = useAuth();
   const chat = useChatContext();
   const receipt = action.receipt ?? null;
   const undoneNow = useSyncExternalStore(watchUndone, () => undoneHere(action.id), () => null);
+  const refusedForGood = useSyncExternalStore(watchUndone, () => cannotUndo(action.id), () => false);
+  const lineRef = useRef<HTMLDivElement>(null);
+  const undoRef = useRef<HTMLButtonElement>(null);
+  const hadFocus = useRef(false);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const until = receipt?.can_undo && receipt.undo_until ? Date.parse(receipt.undo_until) : 0;
@@ -79,17 +115,29 @@ export function ActionReceipt({ action, label, said, children, className }: {
     const left = until - Date.now();
     setInTime(left > 0);
     if (left <= 0) return;
-    const timer = setTimeout(() => setInTime(false), left);
+    const timer = setTimeout(() => {
+      if (document.activeElement === undoRef.current) hadFocus.current = true;
+      setInTime(false);
+    }, left);
     return () => clearTimeout(timer);
   }, [until]);
 
-  const undoneAt = receipt?.undone_at ?? undoneNow;
-  const undoneBy = receipt?.undone_at ? receipt.undone_by_name : user?.name?.trim() || null;
+  const undoneAt = receipt?.undone_at ?? undoneNow?.at;
+  const undoneBy = receipt?.undone_at ? receipt.undone_by_name : undoneNow?.mine ? user?.name?.trim() || null : undoneNow?.by;
   const undoLabel = Object.hasOwn(UNDO_LABELS, action.action) ? UNDO_LABELS[action.action] : null;
   const link = undoneAt && (action.action === 'create_task' || action.action === 'post_message') ? null : linkOf(action);
 
+  const canUndo = Boolean(receipt?.can_undo && undoLabel && !undoneAt && inTime && !refusedForGood);
+  // Undo goes with the press, or with its time: the line keeps the place.
+  useEffect(() => {
+    if (canUndo || !hadFocus.current) return;
+    hadFocus.current = false;
+    if (focusIsLost()) lineRef.current?.focus({ preventScroll: true });
+  }, [canUndo]);
+
   const undo = async () => {
     if (busy) return;
+    hadFocus.current = true;
     setBusy(true);
     setRefusal(null);
     const answer = await undoAgentAction(action.id);
@@ -98,27 +146,28 @@ export function ActionReceipt({ action, label, said, children, className }: {
   };
 
   return (
-    <ActionLine tone={undoneAt ? 'quiet' : 'done'} className={className}
+    <ActionLine tone={undoneAt ? 'quiet' : 'done'} className={className} focusFor={action.id} lineRef={lineRef}
       icon={undoneAt ? <Undo2 size={16} strokeWidth={1.8} /> : <CheckCircle2 size={16} strokeWidth={1.8} />}>
       <div className="min-w-40 flex-1 break-words [overflow-wrap:anywhere]" data-action-receipt="">
         <p>
           <span className="font-medium">{receipt || !(said ?? label) ? `${said ?? agentActionDone(action, chat)}.` : said ?? label}</span>
-          {receipt?.ran_without_approval ? ' Ran without approval, as this workspace allows.'
+          {receipt?.ran_without_approval ? <> Ran without approval, as this workspace allows{receipt.executed_at && <>, <ApprovalTime at={receipt.executed_at} /></>}.</>
             : receipt?.executed_at && <> {receipt.approved_by_name ? `${receipt.approved_by_name} approved` : 'Approved'}, <ApprovalTime at={receipt.executed_at} />.</>}
           {receipt?.handed_to_name && ` Handed to ${receipt.handed_to_name}.`}
           {undoneAt && <> Undone{undoneBy ? ` by ${undoneBy}` : ''}, <ApprovalTime at={undoneAt} />.</>}
+          {note && ` ${note}`}
         </p>
-        {refusal && !undoneAt && <p role="alert" className="mt-0.5" style={{ color: 'var(--error)' }}>{refusal}</p>}
+        {refusal && <p role="alert" className="mt-0.5" style={{ color: 'var(--error)' }}>{refusal}</p>}
       </div>
       {link && (
-        <a href={link.href} className={LINE_LINK}>
+        <Link href={link.href} className={LINE_LINK}>
           <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
           {link.label}
-        </a>
+        </Link>
       )}
       {children}
-      {receipt?.can_undo && undoLabel && !undoneAt && inTime && (
-        <button type="button" onClick={() => { void undo(); }} disabled={busy} aria-busy={busy || undefined} className="deft-btn deft-btn-secondary">
+      {canUndo && (
+        <button type="button" ref={undoRef} onClick={() => { void undo(); }} disabled={busy} aria-busy={busy || undefined} className="deft-btn deft-btn-secondary">
           {undoLabel}
         </button>
       )}

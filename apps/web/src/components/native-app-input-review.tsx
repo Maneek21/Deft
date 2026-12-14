@@ -65,7 +65,7 @@ export function NativeAppInputReview({ runId, bindingId, operation, ownerId, sco
     {review ? <>
       <p className="mt-1">{review.action_label}</p>
       <p className="mt-1 text-xs" style={{ color: 'var(--muted)' }}>Your Calendar · approval required for this invocation</p>
-      <dl className="mt-2 max-h-72 space-y-2 overflow-y-auto break-words [overflow-wrap:anywhere]">
+      <dl className="mt-2 space-y-2 break-words [overflow-wrap:anywhere]">
         {review.operation_name === 'calendar.events.create.v1' ? <>
           {(['title', 'start', 'end', 'description', 'location'] as const).map(key => fields?.[key] === undefined ? null :
             <div key={key}><dt className="text-xs font-medium">{({ title: 'Title', start: 'Start (with UTC offset)', end: 'End (with UTC offset)', description: 'Description', location: 'Location' })[key]}</dt>

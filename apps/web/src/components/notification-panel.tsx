@@ -9,7 +9,6 @@ import { AttentionRow } from '@/components/attention-row';
 import { useAttention } from '@/hooks/use-attention';
 import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
-import { api } from '@/lib/api';
 
 /**
  * Opens over the page, beside the side menu (which clips what is inside it, so the panel hangs on the body). On a phone
@@ -45,13 +44,18 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
   } = useAttention({ lane: 'needs_you', state: 'open', limit: 12 });
 
   useEffect(() => {
+    // A box that a card opens lies over the panel and answers for itself: a press in it, or Escape, is not for the
+    // panel. The box may be gone before the panel hears of it, so this is asked first, while the event comes down.
+    let forBox = false;
+    const noteBox = () => { forBox = document.querySelector('[aria-modal="true"]') !== null; };
     const handlePointer = (event: MouseEvent) => {
+      if (forBox) return;
       const target = event.target as Node;
       // The bell closes it itself.
       if (ref.current && !ref.current.contains(target) && !anchorRef.current?.contains(target)) onClose();
     };
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !forBox) {
         if (ref.current?.contains(document.activeElement)) anchorRef.current?.focus();
         onClose();
       }
@@ -62,29 +66,23 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
       if (event.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     };
+    document.addEventListener('pointerdown', noteBox, true);
+    document.addEventListener('keydown', noteBox, true);
     document.addEventListener('mousedown', handlePointer);
     document.addEventListener('keydown', handleKey);
     return () => {
+      document.removeEventListener('pointerdown', noteBox, true);
+      document.removeEventListener('keydown', noteBox, true);
       document.removeEventListener('mousedown', handlePointer);
       document.removeEventListener('keydown', handleKey);
     };
   }, [onClose, anchorRef]);
 
-  const { retain, retainedFor } = useRetainedApprovalFailures();
+  const { decide, retainedFor } = useRetainedApprovalFailures();
   const failedApprovals = retainedFor('needs_you', items.flatMap((item) => (item.approval ? [item.approval] : [])));
 
-  const mutateApproval = async (card: AgentAction, action: 'approve' | 'reject') => {
-    const response = await api.post(`/api/agent/actions/${card.id}/${action}`, {});
-    if (!response.ok) {
-      const body = await response.json().catch(() => null) as { error?: string } | null;
-      throw new Error(body?.error ?? `${action} failed`);
-    }
-    const result = await response.json().catch(() => ({ status: action === 'approve' ? 'approved' : 'rejected' }));
-    // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
-    if (action === 'approve') retain('needs_you', card, result);
-    await refresh();
-    return result;
-  };
+  // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
+  const mutateApproval = (card: AgentAction, action: 'approve' | 'reject') => decide('needs_you', card, action, refresh);
 
   return createPortal(
     <div
@@ -92,7 +90,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
       role="dialog"
       tabIndex={-1}
       aria-label="Needs your attention"
-      className="fixed bottom-0 left-0 right-0 z-[9999] flex max-h-[70vh] flex-col overflow-hidden rounded-t-2xl outline-none md:bottom-auto md:left-[var(--panel-left)] md:right-auto md:top-[var(--panel-top)] md:max-h-[min(540px,calc(100dvh-var(--panel-top)-12px))] md:w-[min(380px,calc(100vw-var(--panel-left)-12px))] md:rounded-xl"
+      className="fixed bottom-0 left-0 right-0 z-[90] flex max-h-[70vh] flex-col overflow-hidden rounded-t-2xl outline-none md:bottom-auto md:left-[var(--panel-left)] md:right-auto md:top-[var(--panel-top)] md:max-h-[min(540px,calc(100dvh-var(--panel-top)-12px))] md:w-[min(380px,calc(100vw-var(--panel-left)-12px))] md:rounded-xl"
       style={{ '--panel-left': `${place.left}px`, '--panel-top': `${place.top}px`, background: 'var(--surface-container-highest)', boxShadow: 'var(--glass-shadow)', paddingBottom: 'env(safe-area-inset-bottom)' } as CSSProperties}
     >
       <div className="flex shrink-0 items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--border)' }}>
@@ -119,6 +117,8 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
           </div>
         ))}{items.map((item) => {
           if (item.kind === 'approval' && item.approval) {
+            // What was decided here stands above; this row is an older read of it.
+            if (failedApprovals.some((kept) => kept.id === item.approval!.id)) return null;
             const action: AgentAction = actionFromApproval(item);
             return (
               <div key={item.id} className="py-2">
