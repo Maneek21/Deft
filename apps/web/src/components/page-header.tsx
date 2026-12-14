@@ -1,37 +1,36 @@
 import { ReactNode } from 'react';
 
 type Props = {
-  /** Page title. Hidden on mobile if `compact` (the AppHeader pageContext slot will carry it). */
+  /** The page's name. A long one wraps. */
   title: string;
-  /** Optional 1-line description. Hidden on mobile to save vertical space. */
-  description?: string;
-  /** Primary action(s) — render in the right of the title row. ≤2 buttons recommended on mobile. */
-  primary?: ReactNode;
-  /** Secondary row — typically a TabStrip or filter set. Renders below the title. */
-  secondary?: ReactNode;
-  /** When true, hides title+description on mobile. Use when the page wires AppHeader pageContext slot. */
+  /** One quiet line under the title: what the page is for, a channel's topic, a task count. */
+  note?: ReactNode;
+  /** On the right of the title; under it where there is no room. One main button at most. */
+  actions?: ReactNode;
+  /** Below the title: SegmentedTabs for views, or a row of filters. */
+  tabs?: ReactNode;
+  /** Hides the title and the note on a phone, for a page whose name is already in the bar above it. */
   compact?: boolean;
+  /** @deprecated Older names of `note`, `actions` and `tabs`. */
+  description?: string;
+  /** @deprecated Use `actions`. */
+  primary?: ReactNode;
+  /** @deprecated Use `tabs`. */
+  secondary?: ReactNode;
 };
 
-/**
- * Standard page header. Use for every top-level route under (app).
- * On mobile, pair with AppHeader.pageContext to avoid duplicating the title.
- */
-export function PageHeader({ title, description, primary, secondary, compact }: Props) {
+/** The one header pattern: the title, one quiet line, actions on the right, tabs below. */
+export function PageHeader({ title, description, primary, secondary, compact, note = description, actions = primary, tabs = secondary }: Props) {
   return (
-    <div className="flex flex-col gap-2 px-4 pt-2 pb-3">
-      <div className={compact ? 'hidden md:flex items-center gap-3' : 'flex items-center gap-3'}>
-        <h1 className="text-[1.5rem] font-semibold flex-1 truncate" style={{ color: 'var(--on-surface)' }}>
-          {title}
-        </h1>
-        {primary && <div className="flex items-center gap-2">{primary}</div>}
+    <div className="flex flex-col gap-3 px-4 pb-3 pt-2">
+      <div className={`${compact ? 'hidden md:flex' : 'flex'} flex-wrap items-start justify-between gap-x-4 gap-y-2`}>
+        <div className="min-w-0 max-w-full flex-1 basis-60">
+          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">{title}</h1>
+          {note && <p className="mt-1 text-[13px] leading-[18px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">{note}</p>}
+        </div>
+        {actions && <div className="flex min-h-9 max-w-full flex-wrap items-center gap-2">{actions}</div>}
       </div>
-      {description && (
-        <p className="hidden md:block text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>
-          {description}
-        </p>
-      )}
-      {secondary && <div className="-mx-1">{secondary}</div>}
+      {tabs && <div className="min-w-0">{tabs}</div>}
     </div>
   );
 }
