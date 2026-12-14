@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation';
 import { DEFAULT_HIGHLIGHT, type Highlight, type ThemeMode } from '@deft/shared';
 import { saveAppearance } from '@/lib/appearance-sync';
 import { DEFAULT_MODE, type Theme } from '@/lib/theme-first-paint';
-import { enterPage, followBrowser, shownHighlight, shownMode, shownTheme, subscribe } from '@/lib/theme-store';
+import { enterPage, followBrowser, holdDefaultHighlight, shownHighlight, shownMode, shownTheme, subscribe } from '@/lib/theme-store';
 
 type ThemeContextValue = {
   /** What the person chose: light, dark, or match the device. */
@@ -42,6 +42,12 @@ const setHighlight = (accent: Highlight) => saveAppearance({ accent });
 /** The opposite of what is on screen; used on match system, it leaves match system. */
 function toggleTheme() {
   setMode(shownTheme() === 'light' ? 'dark' : 'light');
+}
+
+/** For a public page at an address the list of public paths cannot name: it shows the default highlight. */
+export function DefaultHighlight() {
+  useLayoutEffect(() => holdDefaultHighlight(), []);
+  return null;
 }
 
 // The look is what is on <html> (lib/theme-store.ts). The provider reads it instead of keeping its own copy that

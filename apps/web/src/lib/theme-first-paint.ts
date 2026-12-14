@@ -30,11 +30,11 @@ export const DEVICE_DARK = '(prefers-color-scheme: dark)';
 
 /** Pages anyone can open: always the default highlight, also for a person who is signed in. */
 export const PUBLIC_PATHS = [
-  '/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/setup', '/two-step-setup', '/welcome',
-  '/license', '/oauth',
+  '/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/setup', '/setup-ai', '/two-step-setup',
+  '/welcome', '/license', '/oauth',
 ] as const;
 
-/** Matched on the whole first part of the address, so `/setup-ai` is not `/setup`. */
+/** Matched on the whole first part of the address, so `/settings` is not `/setup` and `/logins` is not `/login`. */
 export function isPublicPath(pathname: string): boolean {
   return (PUBLIC_PATHS as readonly string[]).includes(`/${pathname.split('/')[1] ?? ''}`);
 }
@@ -56,7 +56,7 @@ export const THEME_FIRST_PAINT_SCRIPT = `(function(){var m='${DEFAULT_MODE}',a=n
   + `r.setAttribute('data-mode',m);if(a)r.setAttribute('data-accent',a)})()`;
 
 /** base64 of the SHA-256 of THEME_FIRST_PAINT_SCRIPT, as a Content-Security-Policy hash wants it. */
-export const THEME_FIRST_PAINT_SCRIPT_SHA256 = 'mqDSdEXL0LiQL0hzena28nswtG77EhjsrzM52ea5Ahc=';
+export const THEME_FIRST_PAINT_SCRIPT_SHA256 = 'PhCed7TYqUbCZLIJLaVYuuMmkWv71KFT41KJrFjTkbs=';
 
 /**
  * The script-src source for the script. The page policy allows inline scripts with 'unsafe-inline' today

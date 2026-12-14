@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { Logo } from '@/components/brand/logo';
+import { DefaultHighlight } from '@/components/theme-provider';
 
 export default function NotFound() {
   return (
@@ -7,6 +8,8 @@ export default function NotFound() {
       className="min-h-screen flex flex-col items-center justify-center gap-8 p-4 relative overflow-hidden"
       style={{ background: 'var(--surface-lowest)' }}
     >
+      <DefaultHighlight />
+
       {/* Decorative backdrop */}
       <div className="fixed top-1/3 left-1/3 w-[400px] h-[400px] rounded-full pointer-events-none -z-10"
         style={{ background: 'var(--accent-muted)', filter: 'blur(100px)', opacity: 0.2 }} />
