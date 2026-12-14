@@ -1,21 +1,26 @@
 {
-  "asked_at": "2026-12-14T13:17:27.994Z",
+  "asked_at": "2026-12-14T13:20:31.108Z",
   "jobs": [
     {
-      "name": "try-states",
+      "name": "look-3",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "86521ce70",
+      "after": "2971ff8dbd6c991aea7495a58647562c51d87d13",
       "pages": [
-        "controls",
-        "all-tasks",
-        "all-drive",
-        "all-knowledge",
-        "all-calendar",
-        "members-invite",
-        "agents-row-menu"
+        "chat",
+        "thread",
+        "notifications",
+        "tasks",
+        "task-detail",
+        "home",
+        "calendar",
+        "doc",
+        "knowledge-page",
+        "settings",
+        "sign-in"
       ],
       "modes": [
-        "light"
+        "light",
+        "dark"
       ],
       "devices": [
         "laptop",
