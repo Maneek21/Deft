@@ -7,6 +7,7 @@
 
 import { useSyncExternalStore } from 'react';
 import type { useAuth as realUseAuth } from '../../src/lib/auth-context';
+import { setActiveSessionCacheScope } from '../../src/lib/session-cache';
 
 export * from '../../src/lib/auth-context';
 
@@ -36,6 +37,8 @@ const LIVE = typeof window !== 'undefined' && (window as { __deftLiveUser?: bool
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const replaceUser = (next: unknown) => { if (!LIVE) return; user = next as typeof user; listeners.forEach((listener) => listener()); };
+// As signing out does: the session ends first, then nobody is on the screen.
+if (LIVE) (window as { __deftSignOut?: () => void }).__deftSignOut = () => { setActiveSessionCacheScope(null); replaceUser(null); };
 
 const useLivePerson = () => useSyncExternalStore(subscribe, () => user, () => user);
 const usePerson = LIVE ? useLivePerson : () => user;
