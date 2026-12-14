@@ -10,10 +10,11 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import NotFound from '@/app/not-found';
 import ForgotPasswordPage from '@/app/forgot-password/page';
-import { AuthAlert, AuthCard, AuthScreen, RevealButton } from '@/components/auth-screen';
+import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET, RevealButton } from '@/components/auth-screen';
 import { TwoStepEnrolment } from '@/components/two-step-enrolment';
 import { AuthContext } from '@/lib/auth-context';
-import { accessPreset, readOnlyScopes } from '@/lib/oauth-access-preset';
+import { accessPreset, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { serverScopes } from './server-scopes';
 
 const source = (relative: string) => readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8');
 
@@ -121,4 +122,61 @@ test('L-122: setup offers Cancel only where it was given a way back', () => {
   );
   assert.match(draw({ onCancel() {} }), />Cancel</);
   assert.doesNotMatch(draw({}), />Cancel</);
+});
+
+test('every permission the server offers has its own box, a name added later included', () => {
+  const server = serverScopes('REMOTE_MCP_AUTHORIZATION_SCOPES');
+  assert.equal(server.length, 16);
+  const offered = [...server, 'admin:later'];
+  const groups = scopeGroups(offered);
+  assert.deepEqual([...groups.read, ...groups.actions, ...groups.session].sort(), [...offered].sort(), 'each in one group');
+  for (const scope of ['invoke:apps', 'admin:later']) assert.ok(groups.actions.includes(scope), `${scope} is an action`);
+  assert.deepEqual(groups.session, ['offline_access']);
+  // And the page says in words what each of them allows.
+  const page = source('app/oauth/authorize/page.tsx');
+  for (const scope of server) assert.ok(page.includes(`'${scope}': '`) || page.includes(`  ${scope}: '`), scope);
+});
+
+test('the access page: a long app name wraps in the notice, and "Cannot" is said in words', () => {
+  const page = source('app/oauth/authorize/page.tsx');
+  assert.match(page, /\[overflow-wrap:anywhere\][^"]*">\s*<strong[^>]*>\{preview\.client\.client_name\}/);
+  assert.match(page, /function Cannot\b[^]*?aria-hidden="true"[^]*?<span className="sr-only">Cannot: <\/span>/);
+  assert.match(page, /function Can\b[^\n]*\n[^\n]*aria-hidden="true"/);
+});
+
+test('a new message is announced, and words that are always there are not', () => {
+  for (const file of FILES) {
+    for (const [, attributes, body] of source(file).matchAll(/<AuthAlert\b([^>]*)>([^]*?)<\/AuthAlert>/g)) {
+      const where = `${file}: ${body!.trim()}`;
+      if (/\{(?:error|err|postError|passwordError)\}/.test(body!)) assert.match(attributes!, /role="alert"/, where);
+      else if (/tone="done"/.test(attributes!)) assert.match(attributes!, /role="status"/, where);
+      else assert.doesNotMatch(attributes!, /role=/, where);
+    }
+  }
+});
+
+test('the card is as wide as the invite card, so the sign-in title is one line on a laptop', () => {
+  assert.match(renderToStaticMarkup(createElement(AuthScreen, null, 'x')), /max-w-\[440px\]/);
+});
+
+test('titles and text start on the same side on every one of these cards', () => {
+  for (const file of FILES) assert.doesNotMatch(source(file), /<(?:AuthCard|h1|h2|div)\b[^>]*className="[^"]*\btext-center\b/, file);
+});
+
+test('no password box is filled with dots before anything is typed', () => {
+  for (const file of FILES) assert.doesNotMatch(source(file), /placeholder=["{'`][^"'`}]*•/, file);
+});
+
+test('a link that stands alone is a 44px target on touch', () => {
+  for (const need of ['pointer-coarse:min-h-11', 'pointer-coarse:min-w-11', 'max-[720px]:min-h-11', 'max-[720px]:min-w-11']) assert.ok(LINK_TARGET.split(' ').includes(need), need);
+  for (const file of FILES) {
+    for (const [tag] of source(file).matchAll(/<(?:Link|a)\b[^>]*>/g)) assert.match(tag, /LINK_TARGET|deft-btn|min-h-11|\bp-4\b|className=\{well\}/, `${file}: ${tag}`);
+  }
+});
+
+test('the licence links are flat wells, and the first message box is named by its heading', () => {
+  assert.doesNotMatch(source('app/license/page.tsx'), /deft-soft-card/);
+  const welcome = source('app/welcome/page.tsx');
+  assert.match(welcome, /<h2 id="welcome-first-message"/);
+  assert.match(welcome, /<textarea[^]{0,120}aria-labelledby="welcome-first-message"/);
 });

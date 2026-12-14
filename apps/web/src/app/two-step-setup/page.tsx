@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { AuthCard, AuthScreen } from '@/components/auth-screen';
+import { AuthCard, AuthScreen, LINK_TARGET } from '@/components/auth-screen';
 import { TwoStepEnrolment } from '@/components/two-step-enrolment';
 import { safePostLoginDestination } from '@/lib/auth-context';
 import { takeEnrolReason, takeEnrolToken } from '@/lib/two-step';
@@ -35,7 +35,7 @@ export default function TwoStepSetupPage() {
   return (
     <AuthScreen width="md">
       <AuthCard>
-        <div className="flex flex-col gap-2 text-center">
+        <div className="flex flex-col gap-2">
           <h1 className="deft-page-title text-[var(--on-surface)]">
             {afterRecoveryCode ? 'Set up a new authenticator' : 'Set up two-step verification'}
           </h1>
@@ -50,7 +50,7 @@ export default function TwoStepSetupPage() {
         ) : (
           <p className="text-[14px] text-[var(--on-surface-variant)]">
             This page opens after you sign in.{' '}
-            <Link href="/login" className="text-[var(--primary)] underline underline-offset-4">Sign in</Link>
+            <Link href="/login" className={`text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>Sign in</Link>
           </p>
         )}
       </AuthCard>

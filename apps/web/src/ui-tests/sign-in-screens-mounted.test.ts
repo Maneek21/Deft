@@ -3,6 +3,7 @@ import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { serverScopes } from './server-scopes';
 
 // Two things a person does on the sign-in family of pages (170), in Chromium with the API answered by page.route:
 // - L-121, the access page: the ready choice that is marked is always the one the ticked boxes are, and what
@@ -90,37 +91,108 @@ async function open(url: string, script: string, answer: (path: string, method: 
   return { tab, seen, close: () => context.close() };
 }
 
-test('L-121: the marked access option follows the boxes, and what is sent is what is ticked', async () => {
+const SERVER = serverScopes('REMOTE_MCP_AUTHORIZATION_SCOPES');
+const DEFAULT_READ = serverScopes('REMOTE_MCP_DEFAULT_READ_SCOPES');
+
+/** The access page, with the server's answer to "what does this app ask for". */
+async function openAccess(answer: { scopes: string[]; available_scopes: string[]; mode?: 'deft-choice' | 'client-requested' } | null) {
   const page = path.join(web, 'src/app/oauth/authorize/page.tsx');
-  const available = ['read:tasks', 'read:wiki', 'write:tasks', 'offline_access'];
   const f = await open('http://127.0.0.1/oauth/authorize?client_id=c1', await bundle(`import Page from ${JSON.stringify(page)}`, 'Page'), (route, method) => {
     if (route === '/api/oauth/authorize/preview') {
-      return { body: { issuer: 'http://127.0.0.1', client: { client_id: 'c1', client_name: 'Helper', client_uri: null, logo_uri: null }, resource: 'http://127.0.0.1/mcp', scopes: ['read:tasks', 'read:wiki', 'offline_access'], available_scopes: available, scope_selection_mode: 'deft-choice', profile: 'default' } };
+      if (!answer) return { status: 400, body: { error_description: 'Unknown client' } };
+      return { body: { issuer: 'http://127.0.0.1', client: { client_id: 'c1', client_name: 'Helper', client_uri: null, logo_uri: null }, resource: 'http://127.0.0.1/mcp', scopes: answer.scopes, available_scopes: answer.available_scopes, scope_selection_mode: answer.mode ?? 'deft-choice', profile: 'default' } };
     }
     // Stops the test here: an answer with a redirect would leave the page.
     if (route === '/api/oauth/authorize' && method === 'POST') return { status: 400, body: { error_description: 'stopped by the test' } };
     return null;
   });
+  const readOnly = f.tab.getByRole('button', { name: 'Read only' });
+  const full = f.tab.getByRole('button', { name: /^(Full workspace|Requested access)$/ });
+  return {
+    ...f,
+    readOnly,
+    full,
+    marked: async () => [await readOnly.getAttribute('aria-pressed'), await full.getAttribute('aria-pressed')],
+    box: (scope: string) => f.tab.getByRole('checkbox', { name: new RegExp(scope) }),
+    ticked: () => f.tab.getByRole('checkbox').evaluateAll((boxes: Element[]) => boxes.filter((box) => (box as HTMLInputElement).checked).length),
+  };
+}
+
+test('L-121: every permission has its own box, the marked choice follows them, and what is ticked is what is sent', async () => {
+  const f = await openAccess({ scopes: DEFAULT_READ, available_scopes: SERVER });
   try {
-    const readOnly = f.tab.getByRole('button', { name: 'Read only' });
-    const full = f.tab.getByRole('button', { name: 'Full workspace' });
-    const marked = async () => [await readOnly.getAttribute('aria-pressed'), await full.getAttribute('aria-pressed')];
-    await readOnly.waitFor();
-    assert.deepEqual(await marked(), ['true', 'false'], 'starts read only, as the boxes do');
+    await f.readOnly.waitFor();
+    assert.equal(await f.tab.getByRole('checkbox').count(), SERVER.length, 'as many boxes as permissions');
+    // The server's first answer is not all the reads, so neither ready choice is the one.
+    assert.deepEqual(await f.marked(), ['false', 'false']);
+    await f.tab.getByText(`Your own choice: ${DEFAULT_READ.length} of ${SERVER.length}`).waitFor();
 
-    await full.click();
-    assert.deepEqual(await marked(), ['false', 'true']);
+    await f.full.click();
+    assert.deepEqual(await f.marked(), ['false', 'true']);
+    assert.equal(await f.tab.getByText('Your own choice', { exact: false }).count(), 0);
+    await f.tab.getByText('Run reviewed App actions as you').waitFor();
 
-    await f.tab.getByRole('checkbox', { name: /read:wiki/ }).uncheck();
-    assert.deepEqual(await marked(), ['false', 'false'], 'a mix is neither');
+    const actions = SERVER.filter((scope) => !scope.startsWith('read:') && scope !== 'offline_access');
+    assert.ok(actions.includes('invoke:apps'));
+    for (const scope of actions) await f.box(scope).uncheck();
+    assert.deepEqual(await f.marked(), ['true', 'false'], 'every action off is read only');
+    await f.tab.getByText('Knowledge access').waitFor();
 
     await f.tab.getByRole('button', { name: 'Allow access' }).click();
-    await f.tab.getByText('stopped by the test').waitFor();
+    await f.tab.getByRole('alert').filter({ hasText: 'stopped by the test' }).waitFor();
     const sent = f.seen.find((call) => call.method === 'POST' && call.path === '/api/oauth/authorize');
-    assert.deepEqual(sent?.body, { client_id: 'c1', scope: 'read:tasks write:tasks offline_access' });
+    assert.deepEqual(sent?.body, { client_id: 'c1', scope: SERVER.filter((scope) => !actions.includes(scope)).join(' ') });
+  } finally {
+    await f.close();
+  }
+});
 
-    await readOnly.click();
-    assert.deepEqual(await marked(), ['true', 'false']);
+test('L-121: running App actions is an action, with its own box, apart from reading Apps', async () => {
+  const both = ['read:apps', 'invoke:apps'];
+  const f = await openAccess({ scopes: both, available_scopes: both, mode: 'client-requested' });
+  try {
+    await f.readOnly.waitFor();
+    assert.equal(await f.tab.getByRole('checkbox').count(), 2);
+    assert.deepEqual(await f.marked(), ['false', 'true']);
+    await f.tab.getByText('Workspace helper access').waitFor();
+
+    await f.readOnly.click();
+    assert.deepEqual(await f.marked(), ['true', 'false']);
+    assert.equal(await f.box('invoke:apps').isChecked(), false);
+    assert.equal(await f.ticked(), 1);
+    await f.tab.getByText('Knowledge access').waitFor();
+    await f.tab.getByRole('listitem').filter({ hasText: 'Cannot: Run App actions' }).waitFor();
+
+    // A partial choice of its own.
+    await f.box('read:apps').uncheck();
+    await f.box('invoke:apps').check();
+    assert.deepEqual(await f.marked(), ['false', 'false']);
+    await f.tab.getByText('Your own choice: 1 of 2').waitFor();
+    await f.tab.getByText('Workspace helper access').waitFor();
+  } finally {
+    await f.close();
+  }
+});
+
+test('a permission the page has no words for still has a box, and counts as an action', async () => {
+  const f = await openAccess({ scopes: ['read:tasks'], available_scopes: ['read:tasks', 'admin:later'], mode: 'client-requested' });
+  try {
+    await f.readOnly.waitFor();
+    await f.box('admin:later').check();
+    await f.tab.getByText('Workspace helper access').waitFor();
+    await f.tab.getByRole('listitem').filter({ hasText: 'admin:later' }).waitFor();
+  } finally {
+    await f.close();
+  }
+});
+
+test('a refused request shows the title, the reason and a way back, and nothing about access', async () => {
+  const f = await openAccess(null);
+  try {
+    await f.tab.getByRole('alert').filter({ hasText: 'Unknown client' }).waitFor();
+    assert.equal(await f.tab.getByRole('heading', { name: 'Connect Deft to this AI app?' }).count(), 1);
+    assert.equal(await f.tab.getByRole('button', { name: 'Back to Deft' }).count(), 1);
+    assert.equal(await f.tab.getByText(/Knowledge access|read-only|connector acts/).count(), 0);
   } finally {
     await f.close();
   }

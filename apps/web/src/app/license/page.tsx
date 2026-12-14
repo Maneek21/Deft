@@ -19,6 +19,9 @@ function resolveSourceUrl(value: string | undefined) {
   }
 }
 
+// Flat on the card: a well, not a card inside a card.
+const well = 'flex items-center justify-between gap-3 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4 text-[13px] font-semibold';
+
 export default function LicensePage() {
   const sourceUrl = resolveSourceUrl(
     process.env.DEFT_SOURCE_CODE_URL || process.env.DEFT_BUILD_SOURCE_URL,
@@ -43,7 +46,7 @@ export default function LicensePage() {
             href={sourceUrl}
             target="_blank"
             rel="noreferrer"
-            className="deft-soft-card flex items-center justify-between gap-3 p-4 text-[13px] font-semibold"
+            className={well}
           >
             Corresponding source <ExternalLink size={15} aria-hidden="true" />
           </a>
@@ -51,7 +54,7 @@ export default function LicensePage() {
             href="https://www.gnu.org/licenses/agpl-3.0.html"
             target="_blank"
             rel="noreferrer"
-            className="deft-soft-card flex items-center justify-between gap-3 p-4 text-[13px] font-semibold"
+            className={well}
           >
             GNU AGPL v3 terms <ExternalLink size={15} aria-hidden="true" />
           </a>

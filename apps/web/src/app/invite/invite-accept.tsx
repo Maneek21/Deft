@@ -190,7 +190,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
               </p>
             </div>
 
-            {error && <AuthAlert>{error}</AuthAlert>}
+            {error && <AuthAlert role="alert">{error}</AuthAlert>}
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="invite-name" className="deft-label">Your name</label>

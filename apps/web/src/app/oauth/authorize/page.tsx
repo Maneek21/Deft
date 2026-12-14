@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { accessPreset, readOnlyScopes } from '@/lib/oauth-access-preset';
+import { accessPreset, isActionScope, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -153,39 +153,51 @@ function OAuthAuthorizeContent() {
   }
 
   const availableScopes = preview?.available_scopes ?? preview?.scopes ?? [];
-  const availableReadScopes = availableScopes.filter((scope) => scope.startsWith('read:'));
-  const availableWriteScopes = availableScopes.filter((scope) => scope.startsWith('write:'));
-  const availableSessionScopes = availableScopes.filter((scope) => scope === 'offline_access');
+  const groups = scopeGroups(availableScopes);
   const canWriteTasks = selectedScopes.includes('write:tasks');
   const canWriteMessages = selectedScopes.includes('write:messages');
   const canWriteWiki = selectedScopes.includes('write:wiki');
   const canWriteCalendar = selectedScopes.includes('write:calendar');
   const canWriteModules = selectedScopes.includes('write:modules');
   const canWriteWorkspace = selectedScopes.includes('write:workspace');
+  const canInvokeApps = selectedScopes.includes('invoke:apps');
+  // A permission the page has no words for is listed by its name.
+  const otherActions = selectedScopes.filter((scope) => isActionScope(scope) && !(scope in SCOPE_LABELS));
   const hasResourceScope = selectedScopes.some((scope) => scope !== 'offline_access');
-  const hasWriteAccess = canWriteTasks || canWriteMessages || canWriteWiki || canWriteCalendar || canWriteModules || canWriteWorkspace;
+  const hasWriteAccess = selectedScopes.some(isActionScope);
   const accessLabel = hasWriteAccess ? 'Workspace helper access' : 'Knowledge access';
   const preset = accessPreset(selectedScopes, availableScopes);
 
   return (
     <AuthScreen width="xl">
       <AuthCard>
-        <span className="deft-chip self-start">
-          <ShieldCheck size={14} /> {accessLabel}
-        </span>
+        {/* First, so it stays where it is while the request is checked. */}
+        <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
+          Connect Deft to {preview?.client.client_name ?? 'this AI app'}?
+        </h1>
 
-        <div>
-          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
-            Connect Deft to {preview?.client.client_name ?? 'this AI app'}?
-          </h1>
-          <p className="mt-2 text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-            {hasWriteAccess
-              ? `This connector acts as ${user?.email ?? 'your Deft user'} and can read your accessible workspace context plus perform the approved write actions shown below.`
-              : `This read-only connector acts as ${user?.email ?? 'your Deft user'} and can only see Deft data your account can access.`}
-          </p>
-        </div>
+        {/* Nothing is said about access until the request is known. */}
+        {preview && (
+          <div className="flex flex-col gap-2">
+            <span className="deft-chip self-start">
+              <ShieldCheck size={14} /> {accessLabel}
+            </span>
+            <p className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
+              {hasWriteAccess
+                ? `This connector acts as ${user?.email ?? 'your Deft user'} and can read your accessible workspace context plus perform the approved write actions shown below.`
+                : `This read-only connector acts as ${user?.email ?? 'your Deft user'} and can only see Deft data your account can access.`}
+            </p>
+          </div>
+        )}
 
-        {error && <AuthAlert>{error}</AuthAlert>}
+        {error && <AuthAlert role="alert">{error}</AuthAlert>}
+
+        {!preview && error && (
+          // A full load, like Cancel: this page may be an outside app's pop-up, and Deft must not continue in it.
+          <button type="button" onClick={() => window.location.replace('/settings/mcp-access')} className="deft-btn deft-btn-primary w-full">
+            Back to Deft
+          </button>
+        )}
 
         {!preview && !error && (
           <div className="flex items-center gap-2 text-[13px] text-[var(--on-surface-variant)]">
@@ -201,7 +213,10 @@ function OAuthAuthorizeContent() {
                   <h2 className="deft-section-title text-[var(--on-surface)]">Choose access</h2>
                   <p className="mt-1 text-[12px] leading-4 text-[var(--on-surface-variant)]">Turn off anything this connection does not need. You can revoke it later from Settings → Personal AI connections.</p>
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {!preset.readOnly && !preset.all && (
+                    <span className="text-[12px] text-[var(--on-surface-variant)]">Your own choice: {selectedScopes.length} of {availableScopes.length}</span>
+                  )}
                   <button type="button" onClick={() => setSelectedScopes(readOnlyScopes(availableScopes))} className="deft-pill" data-active={preset.readOnly} aria-pressed={preset.readOnly}>Read only</button>
                   <button type="button" onClick={() => setSelectedScopes(availableScopes)} className="deft-pill" data-active={preset.all} aria-pressed={preset.all}>
                     {preview.scope_selection_mode === 'deft-choice' ? 'Full workspace' : 'Requested access'}
@@ -209,7 +224,7 @@ function OAuthAuthorizeContent() {
                 </div>
               </div>
               {preview.scope_selection_mode === 'deft-choice' && (
-                <div className="mt-4 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] leading-relaxed text-[var(--on-surface-variant)]">
+                <div className="mt-4 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
                   <strong className="text-[var(--on-surface)]">{preview.client.client_name} did not specify OAuth permissions.</strong>{' '}
                   Deft started this connection in read-only mode. You can explicitly add write access below, but the AI app may still limit write actions based on its plan, workspace controls, or connection mode.
                 </div>
@@ -218,16 +233,16 @@ function OAuthAuthorizeContent() {
                 <div>
                   <div className="deft-label">Read</div>
                   <div className="mt-2 space-y-2">
-                    {availableReadScopes.map((scope) => (
+                    {groups.read.map((scope) => (
                       <ScopeBox key={scope} title={scope} body={SCOPE_LABELS[scope] ?? scope} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                     ))}
                   </div>
                 </div>
                 <div>
                   <div className="deft-label">Write</div>
-                  {availableWriteScopes.length > 0 ? (
+                  {groups.actions.length > 0 ? (
                     <div className="mt-2 space-y-2">
-                      {availableWriteScopes.map((scope) => (
+                      {groups.actions.map((scope) => (
                         <ScopeBox key={scope} title={scope} body={SCOPE_LABELS[scope] ?? scope} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                       ))}
                     </div>
@@ -236,7 +251,7 @@ function OAuthAuthorizeContent() {
                   )}
                 </div>
               </div>
-              {availableSessionScopes.map((scope) => (
+              {groups.session.map((scope) => (
                 <div key={scope} className="mt-4">
                   <ScopeBox title="Stay connected" body={SCOPE_LABELS[scope]!} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
                 </div>
@@ -280,6 +295,12 @@ function OAuthAuthorizeContent() {
                     {canWriteWorkspace && (
                       <Can>Manage notes, inbox, approvals, projects, and agent operations</Can>
                     )}
+                    {canInvokeApps ? (
+                      <Can>Run reviewed App actions as you</Can>
+                    ) : (
+                      <Cannot>Run App actions</Cannot>
+                    )}
+                    {otherActions.map((scope) => <Can key={scope}>{scope}</Can>)}
                   </>
                 ) : (
                   <>
@@ -287,6 +308,7 @@ function OAuthAuthorizeContent() {
                     <Cannot>Post messages</Cannot>
                     <Cannot>Edit wiki pages</Cannot>
                     <Cannot>Edit app records</Cannot>
+                    <Cannot>Run App actions</Cannot>
                     <Cannot>Access private spaces you are not part of</Cannot>
                   </>
                 )}
@@ -327,9 +349,10 @@ function ScopeBox({ title, body, checked, onChange }: { title: string; body: str
 }
 
 function Can({ children }: { children: React.ReactNode }) {
-  return <li className="flex gap-2"><Check size={16} className="mt-0.5 flex-shrink-0 text-[var(--status-done-fg)]" /> {children}</li>;
+  return <li className="flex gap-2"><Check size={16} aria-hidden="true" className="mt-0.5 flex-shrink-0 text-[var(--status-done-fg)]" /> {children}</li>;
 }
 
 function Cannot({ children }: { children: React.ReactNode }) {
-  return <li className="flex gap-2"><X size={16} className="mt-0.5 flex-shrink-0 text-[var(--danger)]" /> {children}</li>;
+  // The mark is for the eye; the word is for a screen reader, which would otherwise read a denied action as allowed.
+  return <li className="flex gap-2"><X size={16} aria-hidden="true" className="mt-0.5 flex-shrink-0 text-[var(--danger)]" /> <span><span className="sr-only">Cannot: </span>{children}</span></li>;
 }

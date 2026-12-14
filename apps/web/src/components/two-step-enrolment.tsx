@@ -5,7 +5,7 @@ import { useAuth } from '@/lib/auth-context';
 import { clearEnrolToken, takeEnrolToken, TwoStepError, twoStepApi } from '@/lib/two-step';
 import { oauthMarkerQuery } from '@/lib/oauth-popup-marker';
 import { QrCode } from '@/components/qr-code';
-import { AuthAlert } from '@/components/auth-screen';
+import { AuthAlert, LINK_TARGET } from '@/components/auth-screen';
 
 const mutedText = 'text-[var(--on-surface-variant)]';
 /** A value to copy, on a well. */
@@ -144,7 +144,7 @@ export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinis
       {error && (
         <AuthAlert role="alert">
           {error}
-          {signInAgain && <> <a href={`/login${oauthMarkerQuery()}`} className="underline underline-offset-4">Sign in</a></>}
+          {signInAgain && <> <a href={`/login${oauthMarkerQuery()}`} className={`underline underline-offset-4 ${LINK_TARGET}`}>Sign in</a></>}
         </AuthAlert>
       )}
       {step === 'intro' && (
@@ -184,7 +184,7 @@ export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinis
             <span className={`text-[13px] ${mutedText}`}>Can&apos;t scan it? Enter this key instead:</span>
             <span className="deft-label">Setup key</span>
             <code className={`${well} break-all p-3 text-[14px]`} data-testid="two-step-secret">{secret.replace(/(.{4})/g, '$1 ').trim()}</code>
-            <a href={otpauthUrl} className="break-all text-[13px] text-[var(--primary)] underline underline-offset-4">
+            <a href={otpauthUrl} className={`self-start break-all text-[13px] text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>
               Open in an authenticator app on this device
             </a>
           </div>

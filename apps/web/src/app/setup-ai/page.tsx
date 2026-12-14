@@ -169,7 +169,7 @@ export default function SetupAIPage() {
             </div>
 
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-              <Link href="/dashboard" className="deft-btn deft-btn-ghost">
+              <Link href="/dashboard" className="deft-btn deft-btn-ghost -ml-4">
                 Skip for now
               </Link>
               <button type="submit" disabled={saving} aria-busy={saving} className="deft-btn deft-btn-primary ml-auto">

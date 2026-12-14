@@ -6,9 +6,9 @@ import { Logo } from '@/components/brand/logo';
 // access page): the logo over one card on the window ground. Those pages are always in the default highlight
 // (lib/theme-first-paint.ts).
 
-const WIDTHS = { sm: 'max-w-[400px]', md: 'max-w-[440px]', lg: 'max-w-[520px]', xl: 'max-w-[560px]', '2xl': 'max-w-2xl' } as const;
+const WIDTHS = { md: 'max-w-[440px]', lg: 'max-w-[520px]', xl: 'max-w-[560px]', '2xl': 'max-w-2xl' } as const;
 
-export function AuthScreen({ children, width = 'sm' }: { children: ReactNode; width?: keyof typeof WIDTHS }) {
+export function AuthScreen({ children, width = 'md' }: { children: ReactNode; width?: keyof typeof WIDTHS }) {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--surface-lowest)] px-4 py-10">
       <main className={`flex w-full flex-col items-center gap-6 ${WIDTHS[width]}`}>
@@ -18,6 +18,9 @@ export function AuthScreen({ children, width = 'sm' }: { children: ReactNode; wi
     </div>
   );
 }
+
+/** For a link that stands alone: a 44px target on touch and on a narrow screen, as the shared controls are. */
+export const LINK_TARGET = 'max-[720px]:inline-flex max-[720px]:min-h-11 max-[720px]:min-w-11 max-[720px]:items-center max-[720px]:justify-center pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center';
 
 /** The one floating card. */
 export function AuthCard({ children, className = '' }: { children: ReactNode; className?: string }) {

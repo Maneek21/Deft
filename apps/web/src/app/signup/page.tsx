@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { useLinkToken } from '@/lib/use-link-token';
 import Link from 'next/link';
-import { AuthAlert, AuthCard, AuthScreen, RevealButton } from '@/components/auth-screen';
+import { AuthAlert, AuthCard, AuthScreen, RevealButton, LINK_TARGET } from '@/components/auth-screen';
 
 export default function SignupPage() {
   const { signup } = useAuth();
@@ -67,16 +67,16 @@ export default function SignupPage() {
   };
 
   return (
-    <AuthScreen>
+    <AuthScreen width="md">
       <AuthCard>
-        <h1 className="deft-page-title text-center text-[var(--on-surface)]">Create your workspace</h1>
+        <h1 className="deft-page-title text-[var(--on-surface)]">Create your workspace</h1>
 
         {/* Workspace-exists banner */}
         {/* Opened from a hosted setup link: the self-hosted wording below would be wrong. */}
         {workspaceCheck === 'exists' && setupToken && (
           <AuthAlert tone="info">
             <strong className="text-[var(--on-surface)]">This workspace has already been set up.</strong>
-            {' '}If you set it up, <Link href="/login" className="underline underline-offset-4">sign in</Link>.
+            {' '}If you set it up, <Link href="/login" className={`underline underline-offset-4 ${LINK_TARGET}`}>sign in</Link>.
             {' '}Otherwise, ask the workspace owner for an invite.
           </AuthAlert>
         )}
@@ -88,7 +88,7 @@ export default function SignupPage() {
         )}
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          {error && <AuthAlert>{error}</AuthAlert>}
+          {error && <AuthAlert role="alert">{error}</AuthAlert>}
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="signup-name" className="deft-label">
@@ -122,7 +122,6 @@ export default function SignupPage() {
             </label>
             <div className="relative">
               <input id="signup-password" type={showPw ? 'text' : 'password'} value={password} onChange={e => { setPassword(e.target.value); setPasswordError(''); }}
-                placeholder="••••••••"
                 autoComplete="new-password"
                 className="deft-input pr-12"
                 aria-invalid={passwordError ? true : undefined}
@@ -132,7 +131,7 @@ export default function SignupPage() {
               <RevealButton shown={showPw} onToggle={() => setShowPw(s => !s)} />
             </div>
             {passwordError && (
-              <AuthAlert>{passwordError}</AuthAlert>
+              <AuthAlert role="alert">{passwordError}</AuthAlert>
             )}
           </div>
 
@@ -172,11 +171,11 @@ export default function SignupPage() {
       <div className="flex flex-col items-center gap-2 text-[14px] text-[var(--outline)]">
         <p>
           Already have an account?{' '}
-          <Link href="/login" className="text-[var(--primary)] underline underline-offset-4">
+          <Link href="/login" className={`text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>
             Sign in
           </Link>
         </p>
-        <Link href="/license" className="text-[12px] underline underline-offset-4">License &amp; source</Link>
+        <Link href="/license" className={`text-[12px] underline underline-offset-4 ${LINK_TARGET}`}>License &amp; source</Link>
       </div>
     </AuthScreen>
   );

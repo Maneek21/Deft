@@ -235,12 +235,13 @@ export default function WelcomePage() {
         {step === 'first_message' && (
           <>
             <div className="flex flex-col gap-1.5">
-              <h2 className="deft-page-title text-[var(--on-surface)]">Say hello in #general</h2>
+              <h2 id="welcome-first-message" className="deft-page-title text-[var(--on-surface)]">Say hello in #general</h2>
               <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
                 Post a quick intro so your team knows you're here. You can always edit or delete it later.
               </p>
             </div>
             <textarea
+              aria-labelledby="welcome-first-message"
               value={firstMessage}
               onChange={(e) => setFirstMessage(e.target.value)}
               rows={3}
@@ -264,7 +265,7 @@ export default function WelcomePage() {
 function StepActions({ skip, skipLabel = 'Skip onboarding', children }: { skip: () => void; skipLabel?: string; children: React.ReactNode }) {
   return (
     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-      <button onClick={skip} className="deft-btn deft-btn-ghost">{skipLabel}</button>
+      <button onClick={skip} className="deft-btn deft-btn-ghost -ml-4">{skipLabel}</button>
       {children}
     </div>
   );

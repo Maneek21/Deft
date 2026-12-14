@@ -4,7 +4,7 @@ import { useEffect, useState, Suspense } from 'react';
 import { dropUnbackedOAuthMarker } from '@/lib/oauth-popup-marker';
 import { useAuth } from '@/lib/auth-context';
 import Link from 'next/link';
-import { AuthAlert, AuthCard, AuthScreen, RevealButton } from '@/components/auth-screen';
+import { AuthAlert, AuthCard, AuthScreen, RevealButton, LINK_TARGET } from '@/components/auth-screen';
 import { TwoStepError, type TwoStepPending } from '@/lib/two-step';
 
 export default function LoginPage() {
@@ -68,9 +68,9 @@ function LoginContent() {
   };
 
   return (
-    <AuthScreen>
+    <AuthScreen width="md">
       <AuthCard>
-        <h1 className="deft-page-title text-center text-[var(--on-surface)]">Sign in to your workspace</h1>
+        <h1 className="deft-page-title text-[var(--on-surface)]">Sign in to your workspace</h1>
 
         {pending && (
           <form onSubmit={handleCode} className="flex flex-col gap-4">
@@ -108,7 +108,7 @@ function LoginContent() {
           </form>
         )}
         <form onSubmit={handleSubmit} className="flex flex-col gap-4" hidden={pending !== null}>
-          {error && <AuthAlert>{error}</AuthAlert>}
+          {error && !pending && <AuthAlert role="alert">{error}</AuthAlert>}
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="login-email" className="deft-label">
@@ -124,23 +124,20 @@ function LoginContent() {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between">
-              <label htmlFor="login-password" className="deft-label">
-                Password
-              </label>
-              <Link href="/forgot-password"
-                className="-mx-2 inline-flex min-h-[44px] items-center px-2 text-[12px] text-[var(--primary)]">
-                Forgot?
-              </Link>
-            </div>
+            <label htmlFor="login-password" className="deft-label">
+              Password
+            </label>
             <div className="relative">
               <input id="login-password" type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)}
-                placeholder="••••••••"
                 autoComplete="current-password"
                 className="deft-input pr-12"
                 required />
               <RevealButton shown={showPw} onToggle={() => setShowPw(s => !s)} />
             </div>
+            {/* Under its field, so both labels sit evenly and the link has room of its own. */}
+            <Link href="/forgot-password" className={`self-end text-[12px] text-[var(--primary)] ${LINK_TARGET}`}>
+              Forgot?
+            </Link>
           </div>
 
           <button type="submit" disabled={loading} aria-busy={loading} className="deft-btn deft-btn-primary mt-2 w-full">
@@ -152,11 +149,11 @@ function LoginContent() {
       <div className="flex flex-col items-center gap-2 text-[14px] text-[var(--outline)]">
         <p>
           Don&apos;t have an account?{' '}
-          <Link href="/signup" className="text-[var(--primary)] underline underline-offset-4">
+          <Link href="/signup" className={`text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>
             Sign up
           </Link>
         </p>
-        <Link href="/license" className="text-[12px] underline underline-offset-4">License &amp; source</Link>
+        <Link href="/license" className={`text-[12px] underline underline-offset-4 ${LINK_TARGET}`}>License &amp; source</Link>
       </div>
     </AuthScreen>
   );
