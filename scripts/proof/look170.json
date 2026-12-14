@@ -1,12 +1,12 @@
 {
-  "asked_at": "2026-12-14T21:56:42.665Z",
+  "asked_at": "2026-12-14T22:08:34.459Z",
   "jobs": [
     {
-      "name": "t5-graph",
+      "name": "sweep-t6-hard",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "8a9e5f108ed6ced83776b81c7bbdca4a1eb4271a",
+      "after": "8e3dab68bd502452c86120ccf44f70216b7baba2",
       "pages": [
-        "knowledge-graph"
+        "layouts"
       ],
       "modes": [
         "light",
@@ -22,7 +22,8 @@
       "as": [
         "owner"
       ],
-      "kind": "pictures"
+      "kind": "sweep",
+      "content": "hard"
     }
   ]
 }
