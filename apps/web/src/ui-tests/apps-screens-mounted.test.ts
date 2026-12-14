@@ -393,8 +393,9 @@ test('a short bar in the timeline is 44 px to touch and drawn no longer', async 
   const drawn = await bar.evaluate((el: HTMLElement) => {
     const box = el.getBoundingClientRect();
     const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
-    const hit = (dx: number, dy: number) => document.elementFromPoint(x + dx, y + dy)?.closest('a') === el;
-    return { height: box.height, width: box.width, track: el.parentElement!.clientWidth, touched: [hit(0, -21), hit(0, 21), hit(-21, 0), hit(21, 0)] };
+    // Above, below, left and right of the middle: a named helper here would not survive the test's compiler.
+    const touched = [[0, -21], [0, 21], [-21, 0], [21, 0]].map(([dx, dy]) => document.elementFromPoint(x + dx!, y + dy!)?.closest('a') === el);
+    return { height: box.height, width: box.width, track: el.parentElement!.clientWidth, touched };
   });
   assert.equal(drawn.height, 24);
   assert.ok(drawn.width < 44 && drawn.width <= Math.max(28, drawn.track * 0.03), JSON.stringify(drawn));
