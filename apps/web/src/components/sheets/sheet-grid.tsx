@@ -40,6 +40,7 @@ import {
   serializeSelectionForClipboard,
   type InternalClipboardPayload,
 } from '@/lib/sheet-clipboard';
+import { SheetCellActions } from './sheet-cell-actions';
 import { SheetColumnMenu } from './sheet-column-menu';
 import { SheetFormulaBar } from './sheet-formula-bar';
 import { SheetToolbar } from './sheet-toolbar';
@@ -99,6 +100,8 @@ export function SheetGrid({
   const [rowMenuIdx, setRowMenuIdx] = useState<number | null>(null);
   const [draggingSelection, setDraggingSelection] = useState(false);
   const [formulaPicking, setFormulaPicking] = useState(false);
+  // Touch has no Shift key: while this is on, the next cell tapped extends the selection.
+  const [rangeMode, setRangeMode] = useState(false);
   const [internalClipFallback, setInternalClipFallback] = useState<{ tsv: string; internal: InternalClipboardPayload } | null>(null);
 
   draftRef.current = draft;
@@ -361,23 +364,9 @@ export function SheetGrid({
     [editing, canEdit, effectiveSelection, handleCopy, model],
   );
 
-  const handlePaste = useCallback(
-    (e: ClipboardEvent<HTMLDivElement>) => {
-      if (editing || !canEdit || !normSel) return;
-      e.preventDefault();
-      const text = e.clipboardData.getData('text/plain');
-      let internal: InternalClipboardPayload | null = null;
-      try {
-        const rawInternal = e.clipboardData.getData(DEFT_SHEET_CLIPBOARD_MIME);
-        if (rawInternal) {
-          internal = JSON.parse(rawInternal) as InternalClipboardPayload;
-        } else if (internalClipFallback && text === internalClipFallback.tsv) {
-          internal = internalClipFallback.internal;
-        }
-      } catch {
-        internal = null;
-      }
-
+  const pasteText = useCallback(
+    (text: string, internal: InternalClipboardPayload | null) => {
+      if (!normSel) return;
       const plan = buildPastePlan({
         snapshot,
         visibleRowIndices,
@@ -398,8 +387,70 @@ export function SheetGrid({
         focusCol: plan.endCol,
       });
     },
-    [editing, canEdit, internalClipFallback, snapshot, visibleRowIndices, normSel, model, setSelection],
+    [snapshot, visibleRowIndices, normSel, model, setSelection],
   );
+
+  const handlePaste = useCallback(
+    (e: ClipboardEvent<HTMLDivElement>) => {
+      if (editing || !canEdit || !normSel) return;
+      e.preventDefault();
+      const text = e.clipboardData.getData('text/plain');
+      let internal: InternalClipboardPayload | null = null;
+      try {
+        const rawInternal = e.clipboardData.getData(DEFT_SHEET_CLIPBOARD_MIME);
+        if (rawInternal) {
+          internal = JSON.parse(rawInternal) as InternalClipboardPayload;
+        } else if (internalClipFallback && text === internalClipFallback.tsv) {
+          internal = internalClipFallback.internal;
+        }
+      } catch {
+        internal = null;
+      }
+      pasteText(text, internal);
+    },
+    [editing, canEdit, internalClipFallback, normSel, pasteText],
+  );
+
+  // The toolbar buttons have no clipboard event, so they ask the browser. It may refuse.
+  const copyFromToolbar = useCallback(async () => {
+    if (!effectiveSelection) return false;
+    const copied = serializeSelectionForClipboard(snapshot, computed, effectiveSelection, visibleRowIndices);
+    try {
+      await navigator.clipboard.writeText(copied.tsv);
+    } catch {
+      model.showNotice('Could not copy: the browser did not allow clipboard access.');
+      return false;
+    }
+    setInternalClipFallback(copied);
+    return true;
+  }, [effectiveSelection, snapshot, computed, visibleRowIndices, model]);
+
+  const cutFromToolbar = useCallback(async () => {
+    // Nothing is removed unless it reached the clipboard first.
+    if (canEdit && await copyFromToolbar()) model.clearSelectionCells();
+  }, [canEdit, copyFromToolbar, model]);
+
+  const pasteFromToolbar = useCallback(async () => {
+    if (!canEdit) return;
+    let text: string;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      model.showNotice('Could not read the clipboard: the browser did not allow access.');
+      return;
+    }
+    if (!text) return;
+    const own = internalClipFallback && text.replace(/\r\n/g, '\n') === internalClipFallback.tsv;
+    pasteText(text, own ? internalClipFallback.internal : null);
+  }, [canEdit, internalClipFallback, model, pasteText]);
+
+  const editFromToolbar = () => {
+    // Dates and pick-lists have their own control in the cell; everything else is typed in the formula bar.
+    const picks = activeColMeta?.type === 'date'
+      || (activeColMeta?.type === 'select' && (activeColMeta.options?.length ?? 0) > 0);
+    if (picks) beginEdit(undefined, 'inline');
+    else formulaBarInputRef.current?.focus();
+  };
 
   const onGridKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
@@ -534,6 +585,8 @@ export function SheetGrid({
     return map;
   }, [model.remoteSelections, model.rowIndexMap, model.colIndexMap, names]);
 
+  const activeThreadId = activeRowId && activeColId ? commentBadgeByCell.get(cellKey(activeRowId, activeColId)) : undefined;
+
   const totalWidth = colVirtualizer.getTotalSize();
   const totalHeight = rowVirtualizer.getTotalSize();
 
@@ -632,7 +685,7 @@ export function SheetGrid({
           }
           if (editing && !isAnchor) commitEdit(false, false);
           focusPendingRef.current = true;
-          if (e.shiftKey) {
+          if (e.shiftKey || rangeMode) {
             setSelection((prev) => ({ ...prev, focusRow: vRowIndex, focusCol: col.index }));
           } else {
             setSelection({ anchorRow: vRowIndex, anchorCol: col.index, focusRow: vRowIndex, focusCol: col.index });
@@ -657,7 +710,7 @@ export function SheetGrid({
           width: col.size,
           height: ROW_HEIGHT,
           background: inSel && !isAnchor
-            ? 'color-mix(in srgb, var(--primary) 12%, var(--surface))'
+            ? 'var(--bg-active)'
             : inActiveComment
               ? 'color-mix(in srgb, var(--warning) 18%, var(--surface))'
               : isFrozenTop || col.frozen
@@ -666,7 +719,7 @@ export function SheetGrid({
           borderColor: 'var(--outline-variant)',
           color: isError ? 'var(--danger)' : 'var(--on-surface)',
           boxShadow: isAnchor
-            ? 'inset 0 0 0 2px var(--primary)'
+            ? 'inset 0 0 0 2px var(--primary-container)'
             : remote
               ? `inset 0 0 0 2px ${remote.color}`
               : undefined,
@@ -734,14 +787,11 @@ export function SheetGrid({
             disabled={!canEdit}
             onChange={(e) => model.setCellRaw(rowId, colId, e.target.checked)}
             onMouseDown={(e) => e.stopPropagation()}
-            className="mx-auto h-4 w-4 accent-[var(--primary)]"
+            className="mx-auto h-4 w-4 accent-[var(--accent-fill)]"
           />
         ) : meta?.type === 'select' && val && val.t !== 'empty' ? (
-          <span
-            className="truncate rounded-full px-2 py-0.5 text-[11px] font-medium"
-            style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
-          >
-            {val.d}
+          <span className="deft-chip min-w-0">
+            <span className="truncate">{val.d}</span>
           </span>
         ) : (
           <span className="truncate">{val ? val.d : ''}</span>
@@ -867,6 +917,27 @@ export function SheetGrid({
         onCancel={cancelEdit}
       />
 
+      <SheetCellActions
+        canEdit={canEdit}
+        editing={editing}
+        rangeMode={rangeMode}
+        onEdit={editFromToolbar}
+        onCopy={() => { void copyFromToolbar(); }}
+        onCut={() => { void cutFromToolbar(); }}
+        onPaste={() => { void pasteFromToolbar(); }}
+        onClear={model.clearSelectionCells}
+        onToggleRange={() => setRangeMode((on) => !on)}
+        onOpenComment={activeThreadId && onOpenComment ? () => onOpenComment(activeThreadId) : undefined}
+        onColumnOptions={() => {
+          setRowMenuIdx(null);
+          setOpenColMenuId((cur) => (cur === activeColId ? null : activeColId));
+        }}
+        onRowOptions={() => {
+          setOpenColMenuId(null);
+          setRowMenuIdx((cur) => (cur === activeSrcRowIdx ? null : activeSrcRowIdx ?? null));
+        }}
+      />
+
       {model.notice && (
         <div
           role="alert"
@@ -874,7 +945,7 @@ export function SheetGrid({
           style={{ background: 'var(--surface-container-high)', borderColor: 'var(--outline-variant)', color: 'var(--danger)' }}
         >
           <span>{model.notice}</span>
-          <button type="button" onClick={model.clearNotice} className="underline">Dismiss</button>
+          <button type="button" onClick={model.clearNotice} className="deft-btn deft-btn-ghost deft-btn-sm shrink-0">Dismiss</button>
         </div>
       )}
 
@@ -951,7 +1022,7 @@ export function SheetGrid({
                         color: 'var(--on-surface)',
                       }}
                     >
-                      <span className="truncate">
+                      <span className="min-w-0 flex-1 truncate">
                         {columnHeaderLabel(col.index, meta.name)}
                         {isSorted ? (model.sort?.direction === 'asc' ? ' ↑' : ' ↓') : ''}
                       </span>
@@ -965,7 +1036,7 @@ export function SheetGrid({
                             e.stopPropagation();
                             setOpenColMenuId((cur) => (cur === colId ? null : colId));
                           }}
-                          className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
+                          className="flex h-6 w-5 shrink-0 items-center justify-center rounded-sm hover:bg-[var(--bg-hover)]"
                         >
                           <ChevronDown size={13} />
                         </button>
@@ -974,7 +1045,7 @@ export function SheetGrid({
                         <div
                           aria-hidden="true"
                           onMouseDown={(e) => startColResize(colId, col.size, e)}
-                          className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-[var(--primary)]"
+                          className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-[var(--primary-container)]"
                         />
                       )}
                     </div>
@@ -1008,7 +1079,7 @@ export function SheetGrid({
                       color: 'var(--on-surface)',
                     }}
                   >
-                    <span className="truncate">
+                    <span className="min-w-0 flex-1 truncate">
                       {columnHeaderLabel(col.index, meta.name)}
                       {isSorted ? (model.sort?.direction === 'asc' ? ' ↑' : ' ↓') : ''}
                     </span>
@@ -1022,7 +1093,7 @@ export function SheetGrid({
                           e.stopPropagation();
                           setOpenColMenuId((cur) => (cur === colId ? null : colId));
                         }}
-                        className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
+                        className="flex h-6 w-5 shrink-0 items-center justify-center rounded-sm hover:bg-[var(--bg-hover)]"
                       >
                         <ChevronDown size={13} />
                       </button>
@@ -1031,7 +1102,7 @@ export function SheetGrid({
                       <div
                         aria-hidden="true"
                         onMouseDown={(e) => startColResize(colId, col.size, e)}
-                        className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-[var(--primary)]"
+                        className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-[var(--primary-container)]"
                       />
                     )}
                   </div>
@@ -1082,27 +1153,29 @@ export function SheetGrid({
         {rowMenuIdx !== null && canEdit && snapshot.rows[rowMenuIdx] && (
           <div
             role="menu"
-            className="fixed left-16 top-44 z-40 flex flex-col rounded-lg border py-1 text-[12px] shadow-lg"
-            style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+            className="deft-menu-surface fixed left-16 top-44 z-40 flex min-w-44 flex-col p-1 text-[13px]"
           >
             <button
               type="button"
+              role="menuitem"
               onClick={() => { model.insertRow(rowMenuIdx); setRowMenuIdx(null); }}
-              className="px-3 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+              className="deft-menu-item px-3 text-left"
             >
               Insert row above
             </button>
             <button
               type="button"
+              role="menuitem"
               onClick={() => { model.insertRow(rowMenuIdx + 1); setRowMenuIdx(null); }}
-              className="px-3 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+              className="deft-menu-item px-3 text-left"
             >
               Insert row below
             </button>
             <button
               type="button"
+              role="menuitem"
               onClick={() => { model.deleteRows([snapshot.rows[rowMenuIdx]!]); setRowMenuIdx(null); }}
-              className="px-3 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+              className="deft-menu-item px-3 text-left"
               style={{ color: 'var(--danger)' }}
             >
               Delete row {rowMenuIdx + 1}

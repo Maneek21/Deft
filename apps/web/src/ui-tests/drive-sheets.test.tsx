@@ -92,6 +92,11 @@ async function mounted(t: TestContext, element: ReactElement, clipboard: Clipboa
   const docSchema = createRequire(new URL('../../../../packages/doc-schema/package.json', import.meta.url));
   const { Window } = docSchema('happy-dom') as { Window: new () => Window & typeof globalThis };
   const win = new Window();
+  // A headless DOM has no layout; without a size the grid would mount no scrolling rows.
+  Object.defineProperty(win.HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 });
+  Object.defineProperty(win.HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1024 });
+  // Its ResizeObserver would report the missing layout as a size of nothing.
+  Object.assign(win, { ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
   const navigator = {
     clipboard: {
       async writeText(text: string) { if (clipboard.fail) throw new Error('refused'); clipboard.text = text; },
