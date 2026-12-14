@@ -2396,12 +2396,12 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       disabled={!!subtaskSaving || !(resolvedConfig?.allowed_transitions?.[subtask.status] ?? []).includes(subtask.status === 'done' ? 'in_progress' : 'done')}
                       className="w-4 h-4 rounded flex items-center justify-center flex-shrink-0"
                       style={{
-                        border: subtask.status === 'done' ? 'none' : '1.5px solid var(--border)',
-                        background: subtask.status === 'done' ? 'var(--success)' : 'transparent',
+                        border: `1.5px solid var(${subtask.status === 'done' ? '--status-done-fg' : '--input-border'})`,
+                        background: subtask.status === 'done' ? 'var(--status-done-bg)' : 'transparent',
                         transition: 'all 150ms',
                       }}
                     >
-                      {subtask.status === 'done' && <Check size={10} strokeWidth={3} style={{ color: 'white' }} />}
+                      {subtask.status === 'done' && <Check size={10} strokeWidth={3} style={{ color: 'var(--status-done-fg)' }} />}
                     </button>
 
                     {/* Title - clickable to navigate */}
@@ -2962,7 +2962,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 )}
                 {activity.map((a) => {
                   const dotColor = a.field === 'status' ? '#3B82F6'
-                    : a.field === 'assignee_id' ? 'var(--primary)'
+                    : a.field === 'assignee_id' ? 'var(--muted)'
                     : a.field === 'priority' ? '#F97316'
                     : a.field === 'comment' ? '#22C55E'
                     : 'var(--muted)';

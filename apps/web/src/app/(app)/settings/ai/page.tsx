@@ -450,7 +450,7 @@ function ProviderCard({
             <div
               role="alert"
               className="mb-2 px-3 py-2 text-sm rounded"
-              style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}
+              style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}
             >
               {err}
             </div>
@@ -643,7 +643,7 @@ function ModelRouteCard({
           {err && (
             <div
               className="mb-2 px-3 py-2 text-sm rounded"
-              style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}
+              style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}
             >
               {err}
             </div>
@@ -796,7 +796,7 @@ function EmbedSection({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => Promise<
 
       <div className="mt-4 space-y-3">
         {err && (
-          <div className="px-3 py-2 text-sm rounded" style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}>
+          <div className="px-3 py-2 text-sm rounded" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
             {err}
           </div>
         )}
@@ -970,7 +970,7 @@ function TranscriptionSection({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => 
 
       <div className="mt-4 space-y-2">
         {err && (
-          <div className="px-3 py-2 text-sm rounded" style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}>
+          <div className="px-3 py-2 text-sm rounded" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
             {err}
           </div>
         )}
