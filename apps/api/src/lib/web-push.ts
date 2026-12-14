@@ -191,7 +191,8 @@ export const PUSH_PAYLOAD_MAX_BYTES = 3000;
 
 /** Plain text of a chat message for a lock screen: no HTML, mention tokens or common Markdown marks. */
 export function pushPreviewText(content: string): string {
-  return withoutMarkdown(toPlainText(content).replace(/\[\[deft:[a-z_]+:[^\]]*\]\]/g, ' '));
+  // Bounded (an id is at most 256 characters), so a long run of openings is read in linear time.
+  return withoutMarkdown(toPlainText(content).replace(/\[\[deft:[a-z_]{1,20}:[^\]]{0,300}\]\]/g, ' '));
 }
 
 /** `text` without common Markdown marks, on one line. */

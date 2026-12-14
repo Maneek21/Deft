@@ -28,6 +28,8 @@ let client: pg.Client | undefined;
 let app: Hono;
 let taskUpdate: typeof import('../src/lib/mcp-tools/writes.js').taskUpdate;
 let executeTaskUpdate: typeof import('../src/lib/mcp-tools/writes.js').executeTaskUpdate;
+let wikiCreate: typeof import('../src/lib/mcp-tools/wiki-create.js').wikiCreate;
+let wikiUpdate: typeof import('../src/lib/mcp-tools/wiki-create.js').wikiUpdate;
 let memoryWrite: typeof import('../src/lib/mcp-tools/memory.js').memoryWrite;
 let memoryUpdate: typeof import('../src/lib/mcp-tools/memory-update.js').memoryUpdate;
 let executeMemoryUpdate: typeof import('../src/lib/mcp-tools/memory-update.js').executeMemoryUpdate;
@@ -73,12 +75,15 @@ before(async () => {
   await q(`INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_active,is_byoa,runtime_kind,created_by)
     VALUES($1,$2,$3,'Scout',$4,'custom','Made-up agent.','autonomous',true,true,'custom_mcp',$5)`, [employeeId, orgId, employeeUserId, employeeSlug, personId]);
   await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), spaceId, employeeUserId]);
-  const [{ taskRoutes }, { wikiRoutes }, { knowledgeRoutes }, writesMod, memoryMod, memoryUpdateMod] = await Promise.all([
+  const [{ taskRoutes }, { wikiRoutes }, { knowledgeRoutes }, writesMod, memoryMod, memoryUpdateMod, wikiCreateMod] = await Promise.all([
     import('../src/routes/tasks.js'), import('../src/routes/wiki.js'), import('../src/routes/knowledge.js'),
     import('../src/lib/mcp-tools/writes.js'), import('../src/lib/mcp-tools/memory.js'), import('../src/lib/mcp-tools/memory-update.js'),
+    import('../src/lib/mcp-tools/wiki-create.js'),
   ]);
   taskUpdate = writesMod.taskUpdate;
   executeTaskUpdate = writesMod.executeTaskUpdate;
+  wikiCreate = wikiCreateMod.wikiCreate;
+  wikiUpdate = wikiCreateMod.wikiUpdate;
   memoryWrite = memoryMod.memoryWrite;
   memoryUpdate = memoryUpdateMod.memoryUpdate;
   executeMemoryUpdate = memoryUpdateMod.executeMemoryUpdate;
@@ -226,6 +231,30 @@ test('a save that waited for another one is measured against the page as it is t
   const memoryId = JSON.parse(await remember('A short start.')).page_id as string;
   await q('UPDATE wiki_pages SET content=$2 WHERE id=$1', [memoryId, words(PAGE + 100)]);
   await raced('Raced memory', memoryId, remember);
+});
+
+test('nobody is asked to approve a page that is too long to be saved', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const asking: ToolContext = { ...agentCtx, trust_level: 'conservative' };
+  const queued = async () => (await q('SELECT action FROM agent_actions WHERE org_id=$1 ORDER BY created_at', [orgId])).map((row) => row.action);
+  const before = await queued();
+  const pageId = randomUUID();
+  await q("INSERT INTO wiki_pages(id,org_id,scope,space_id,user_id,type,title,slug,content,created_via) VALUES($1,$2,'space',$3,$4,'fact','Asked page',$5,$6,'manual')",
+    [pageId, orgId, spaceId, personId, `asked-${pageId}`, words(PAGE + 100)]);
+  const create = (content: string) => wikiCreate({
+    caller_employee_slug: employeeSlug, title: 'Asked new page', content, type: 'fact', scope: 'space', space_id: spaceId,
+  } as Parameters<typeof wikiCreate>[0], asking);
+  const update = (content: string) => wikiUpdate({ caller_employee_slug: employeeSlug, page_id: pageId, patch: { content } }, asking);
+
+  for (const result of [await create(words(PAGE + 1)), await update(words(PAGE + 101))]) {
+    assert.equal(result.isError, true);
+    assert.equal(toolText(result), PAGE_REFUSED);
+  }
+  assert.deepEqual(await queued(), before);
+
+  // At the limit, or an older long page made no longer: the person is asked as before.
+  for (const result of [await create(words(PAGE)), await update(words(PAGE + 99))]) assert.notEqual(result.isError, true, toolText(result));
+  assert.deepEqual(await queued(), [...before, 'wiki_create', 'wiki_update']);
 });
 
 test('MCP task_update refuses an over-limit comment before saving any task field and accepts 50,000 characters', async (t) => {

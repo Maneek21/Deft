@@ -558,6 +558,8 @@ async function queueAction(
 export async function wikiCreate(args: WikiCreateArgs, ctx: ToolContext): Promise<ToolResult> {
   if (!args.title?.trim()) return errorResult('wiki_create requires title');
   if (!args.content?.trim()) return errorResult('wiki_create requires content');
+  // Before anything is queued, so nobody is asked to approve a page that cannot be saved.
+  if (isKnowledgePageTooLong(args.content.trim())) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
   if ('refusal' in cited) return errorResult(`wiki_create: ${cited.refusal}`);
 
@@ -1091,6 +1093,9 @@ export async function wikiUpdate(args: WikiUpdateArgs, ctx: ToolContext): Promis
   if (!shouldAutoExecute('wiki_update', ctx.trust_level, args)) {
     const frozen = await wikiUpdateProposalTarget(args, ctx.org_id, ctx.employee_id);
     if (!frozen) return wikiTargetUnavailableResult();
+    if (typeof args.patch.content === 'string' && isKnowledgePageTooLong(args.patch.content.trim(), frozen.page.content)) {
+      return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+    }
     const roomRefusal = await citedWikiSourceRefusal('wiki_update', args, frozen.page, ctx);
     if (roomRefusal) return roomRefusal;
     return queueAction('wiki_update', args as unknown as Record<string, unknown>, ctx, frozen, cited.messageId);
