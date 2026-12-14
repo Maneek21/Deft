@@ -2567,7 +2567,7 @@ export async function executeAction(
       }
 
       case 'add_knowledge': {
-        if (isKnowledgePageTooLong(params.content)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
+        if (isKnowledgePageTooLong(params.content || params.title)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
         const [space] = await db
           .select()
           .from(spaces)

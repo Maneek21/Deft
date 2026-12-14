@@ -531,7 +531,24 @@ export async function memoryWrite(
 ): Promise<ToolResult> {
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
-  if (isKnowledgePageTooLong(args.body)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+  if (isKnowledgePageTooLong(args.body)) {
+    // The same key saves the same page again: one already over the limit can be
+    // sent unchanged or shorter, as everywhere else.
+    const stored = args.idempotency_key?.trim()
+      ? queryRows(await db.execute(sql`
+          SELECT p.content
+          FROM wiki_memory_syncs s
+          JOIN wiki_pages p ON p.id = s.page_id AND p.org_id = s.org_id
+          WHERE s.org_id = ${ctx.org_id}
+            AND s.agent_employee_id = ${ctx.employee_id}
+            AND s.idempotency_key = ${args.idempotency_key.trim()}
+          LIMIT 1
+        `))[0]
+      : undefined;
+    if (isKnowledgePageTooLong(args.body, stored ? String(stored.content ?? '') : null)) {
+      return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
+    }
+  }
   if (!args.type || !VALID_TYPES.has(args.type)) {
     return errorResult(
       `memory_write requires type in: ${[...VALID_TYPES].join(', ')}`,

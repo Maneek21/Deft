@@ -1913,7 +1913,7 @@ async function executeToolCallFor(
     }
 
     case 'add_knowledge': {
-      if (isKnowledgePageTooLong(params.content)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
+      if (isKnowledgePageTooLong(params.content || params.title)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
       const spaceName = params.space_name as string;
       const [space] = await db.select({ id: spaces.id })
         .from(spaces)

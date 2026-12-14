@@ -215,6 +215,32 @@ test('MCP memory_write refuses an over-limit body before content scans and accep
   assert.deepEqual(await q("SELECT char_length(content) AS n FROM wiki_pages WHERE org_id=$1 AND title='Exact memory'", [orgId]), [{ n: PAGE }]);
 });
 
+test('MCP memory_write lets an employee save its own over-limit page again unchanged or shorter, never longer', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const key = randomUUID();
+  const write = (length: number) => memoryWrite({
+    caller_employee_slug: employeeSlug, title: 'Old long memory', body: words(length), type: 'fact', idempotency_key: key,
+  }, agentCtx);
+  const first = await write(1_000);
+  assert.notEqual(first.isError, true, toolText(first));
+  const length = async () => (await q("SELECT char_length(content) AS n FROM wiki_pages WHERE org_id=$1 AND title='Old long memory'", [orgId])).map((row) => row.n);
+  // As if it had been saved before there was a limit.
+  await q("UPDATE wiki_pages SET content=$2 WHERE org_id=$1 AND title='Old long memory'", [orgId, words(PAGE + 100)]);
+
+  const longer = await write(PAGE + 101);
+  assert.equal(longer.isError, true);
+  assert.equal(toolText(longer), PAGE_REFUSED);
+  assert.deepEqual(await length(), [PAGE + 100]);
+
+  const shorter = await write(PAGE + 99);
+  assert.notEqual(shorter.isError, true, toolText(shorter));
+  assert.deepEqual(await length(), [PAGE + 99]);
+  const again = await write(PAGE + 99);
+  assert.notEqual(again.isError, true, toolText(again));
+  assert.equal(JSON.parse(toolText(again)).replayed, true);
+  assert.deepEqual(await length(), [PAGE + 99]);
+});
+
 test('MCP memory_update enforces the 500,000 limit and lets an over-limit page be saved unchanged or shorter', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const normalId = randomUUID(), normalSlug = `agent-normal-${normalId}`;
