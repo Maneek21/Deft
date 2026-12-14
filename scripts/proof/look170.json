@@ -1,14 +1,16 @@
 {
-  "asked_at": "2026-12-14T16:12:55.355Z",
+  "asked_at": "2026-12-14T16:16:13.649Z",
   "jobs": [
     {
-      "name": "appearance-3",
+      "name": "apps-3",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "ef31992d9ca026fe1e20ef44d3465e0234e14833",
+      "after": "7e7601a59235b86b6ba543ccac6efebe4613efbd",
       "pages": [
-        "appearance",
-        "chat",
-        "keep-dark"
+        "apps",
+        "app-record-list",
+        "app-record",
+        "apps-installed",
+        "private-shared"
       ],
       "modes": [
         "light",
@@ -19,12 +21,7 @@
         "phone"
       ],
       "accents": [
-        "violet",
-        "moss",
-        "blue",
-        "plum",
-        "teal",
-        "graphite"
+        "violet"
       ],
       "as": [
         "owner"
