@@ -196,11 +196,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   if (action.content_redacted) return { blocks: [], unnamed, withheld: true, part: null };
   const params: Params = isRecord(action.params) ? action.params : {};
   if (action.content_withheld) return { blocks: withheldBlocks(params), unnamed, withheld: true, part: null };
-  if (action.connected_tool === true || action.action.startsWith('mcp__')) {
-    // A list that adds the message it was asked in says so beside the parameters as well, and the tool is not sent that.
-    const { source_message_content: _words, source_message_space_id: _room, ...own } = params;
-    return { blocks: connectedBlocks('source_message_space_id' in action ? own : params), unnamed, withheld: false, part: null };
-  }
+  if (action.connected_tool === true || action.action.startsWith('mcp__')) return { blocks: connectedBlocks(params), unnamed, withheld: false, part: null };
 
   const route = new Set(MESSAGE_ACTIONS.has(action.action) || (target && !unnamed) ? ROUTE_KEYS[action.action] : []);
   const hidden = (key: string) => HOST_KEYS.has(key) || route.has(key) || HOST_PREFIXES.some((prefix) => key.startsWith(prefix));

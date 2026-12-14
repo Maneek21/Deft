@@ -90,7 +90,8 @@ export type AgentAction = {
   receipt?: AgentActionReceipt | null;
   /** Said beside how it ended when the press here did not decide it: somebody else was first. */
   decision_note?: string;
-  /** The room of the message it was asked in, from a list that adds it here and to `params`. */
+  /** The message it was asked in and its room, from a list that adds them; to the `params` of Deft's own actions too. */
+  source_message_content?: string | null;
   source_message_space_id?: string | null;
   /** What this card looked up by id, for the words of its receipt. Not from the server. */
   names?: Record<string, string>;
@@ -455,10 +456,14 @@ export function AgentActionCard({
     ? INTENT_STATUS_LABELS[action.params.work_intent_status] ?? null
     : null;
   const sourceMessageId = typeof action.params.source_message_id === 'string' ? action.params.source_message_id : null;
+  const connected = action.connected_tool === true || action.action.startsWith('mcp__');
+  // A connected tool's fields are its own, whatever they are called.
+  const source: Record<string, any> = connected
+    ? { ...action.params, source_message_content: action.source_message_content, source_message_space_id: action.source_message_space_id } : action.params;
   const sourceSpaceId = typeof action.params.source_space_id === 'string'
     ? action.params.source_space_id
-    : typeof action.params.source_message_space_id === 'string'
-    ? action.params.source_message_space_id
+    : typeof source.source_message_space_id === 'string'
+    ? source.source_message_space_id
     : typeof action.params.space_id === 'string'
       ? action.params.space_id
       : null;
@@ -493,7 +498,7 @@ export function AgentActionCard({
     'waiting_external',
   ].includes(appRunReference?.runState ?? '');
   const appRunOutcomeUnavailable = isAppRunAction && appRunReference?.runState == null;
-  const sourceQuote = getDisplaySourceQuote(action.params);
+  const sourceQuote = getDisplaySourceQuote(source);
   const confidence = formatConfidence(getNumberParam(action.params, ['confidence', 'capture_confidence', 'classification_confidence']));
   const extraction = getExtractionLabel(action.params);
   const tierLabel = getTierLabel(action.approval_tier ?? (typeof action.params.approval_tier === 'string' ? action.params.approval_tier : null));
@@ -886,7 +891,6 @@ export function AgentActionCard({
     : contentState !== 'withheld' ? null
     : action.content_withheld ? `Only ${reader} can read this draft.`
     : 'Deft cannot show all of this here.';
-  const connected = action.connected_tool === true || action.action.startsWith('mcp__');
   const noPlace = action.target?.kind === 'thread' && action.target.name ? NO_THREAD : NO_PLACE;
   const thing = connected ? '' : disclosed && presentation.title ? truncate(presentation.title, 160) : namedIn(content.blocks);
   const asked = taskIds.length > 0 ? approvalRequest({ ...action, names }, chat, true).headline : presentation.headline;
