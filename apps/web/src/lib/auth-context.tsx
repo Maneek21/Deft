@@ -10,7 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
-import { adoptAppearanceFor, onSaveRefused } from './appearance-sync';
+import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared';
 import { signupRequestBody } from './setup-link';
 import { readSignInResponse } from './sign-in-response';
@@ -281,13 +281,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let superseded = false;
     const replaced = () => {
       const now = storedSessionIdentity();
-      superseded = now !== null && now !== asked;
+      // A missing session counts as gone too.
+      superseded = now !== asked;
       return superseded;
     };
     try {
       // Each request times out on its own: a refresh that waits out a 429 must not use up /me's time.
       const res = await api.fetch('/api/auth/me', { requestTimeoutMs: 10_000 });
-      if (!authGeneration.current.isCurrent(generation) || replaced()) return;
+      // Expired: the refused refresh cleared the tokens. That reply still ends the session, like any 401.
+      const expired = res.status === 401 && storedSessionIdentity() === null;
+      if (!authGeneration.current.isCurrent(generation) || (!expired && replaced())) return;
       if (res.ok) {
         const data = await res.json();
         if (!authGeneration.current.isCurrent(generation) || replaced()) return;
@@ -366,7 +369,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [clearSessionCacheScope, fetchMe]);
 
   useEffect(() => subscribeRefreshWaiting(setRefreshWaiting), []);
-  useEffect(() => onSaveRefused(() => { void fetchMe(); }), [fetchMe]);
 
   useEffect(() => {
     if (quietRetryMs === null) return;

@@ -20,7 +20,7 @@ export type Page = {
   /** Storage is full: it can be read and emptied, and nothing more can be written. */
   fillStorage(): void;
   /** Makes this page's `window`, `document` and storage the current ones again (for tests with two tabs). */
-  use(): void;
+  activate(): void;
   /** Gives this page the `storage` events for what other tabs have written since it last looked. */
   deliver(): void;
   close(): void;
@@ -71,12 +71,12 @@ export function openPage({ dark = false, path = '/chat', shared }: {
     IS_REACT_ACT_ENVIRONMENT: true,
   };
   const previous = new Map(Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
-  const use = () => {
+  const activate = () => {
     for (const [key, value] of Object.entries(globals)) {
       Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
     }
   };
-  use();
+  activate();
   const storageEvent = ({ key, oldValue, newValue }: Written) => {
     const event = new window.Event('storage');
     Object.defineProperties(event, {
@@ -98,7 +98,7 @@ export function openPage({ dark = false, path = '/chat', shared }: {
       else real.setItem(key, value);
       storageEvent({ key, oldValue, newValue: value });
     },
-    use,
+    activate,
     deliver() {
       for (const written of unseen.splice(0)) storageEvent(written);
     },

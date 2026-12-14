@@ -8,6 +8,7 @@ import jwt from 'jsonwebtoken';
 import { eq, and, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { db } from '../lib/db.js';
+import { logRouteFailure } from '../lib/log-metadata.js';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   users,
@@ -443,9 +444,9 @@ authRoutes.get('/me', async (c) => {
       .where(and(eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent'))).limit(1);
 
     // A look that cannot be read is no reason to fail the sign-in check.
-    const appearance = await loadAppearance(user.id).catch((error: { code?: string; name?: string }) => {
-      // Without this line a missing table would look like "nobody chose anything". No personal data.
-      console.error('[auth] the look-up of a saved look failed:', error?.code ?? error?.name ?? 'unknown');
+    const appearance = await loadAppearance(user.id).catch((error: unknown) => {
+      // Without this line a missing table would look like "nobody chose anything". The database code is on the cause.
+      console.error('[auth] the look-up of a saved look failed:', logRouteFailure('GET', '/api/auth/me', error));
       return null;
     });
 

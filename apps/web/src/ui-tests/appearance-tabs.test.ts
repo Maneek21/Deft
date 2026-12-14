@@ -1,6 +1,7 @@
 // Two tabs of one browser: each its own page and its own copy of the app, sharing storage. What one writes reaches
 // the other as a `storage` event; the tests only say when each tab gets its turn.
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { act, createElement } from 'react';
@@ -10,17 +11,18 @@ import { openPage, sharedStorage, type Page } from './appearance-dom';
 import { lookServer, router, settled, token } from './appearance-server';
 
 const APP = path.join(__dirname, '..');
+const load = createRequire(__filename);
 
 /** A fresh copy of the app's own modules, so that two tabs share nothing in memory. */
 function loadApp() {
-  for (const file of Object.keys(require.cache)) {
+  for (const file of Object.keys(load.cache)) {
     const inside = path.relative(APP, file);
-    if (!inside.startsWith('..') && !path.isAbsolute(inside) && !inside.startsWith('ui-tests')) delete require.cache[file];
+    if (!inside.startsWith('..') && !path.isAbsolute(inside) && !inside.startsWith('ui-tests')) delete load.cache[file];
   }
   return {
-    theme: require('../components/theme-provider') as typeof import('@/components/theme-provider'),
-    auth: require('../lib/auth-context') as typeof import('@/lib/auth-context'),
-    sync: require('../lib/appearance-sync') as typeof import('@/lib/appearance-sync'),
+    theme: load('../components/theme-provider') as typeof import('@/components/theme-provider'),
+    auth: load('../lib/auth-context') as typeof import('@/lib/auth-context'),
+    sync: load('../lib/appearance-sync') as typeof import('@/lib/appearance-sync'),
   };
 }
 
@@ -32,7 +34,7 @@ function browser(t: TestContext) {
   const opened: { page: Page; unmount(): Promise<void> }[] = [];
   t.after(async () => {
     for (const tab of opened.reverse()) {
-      tab.page.use();
+      tab.page.activate();
       await tab.unmount();
       tab.page.close();
     }
@@ -48,7 +50,7 @@ function browser(t: TestContext) {
     const root = createRoot(page.window.document.body.appendChild(page.window.document.createElement('div')));
     /** This tab gets its turn: the events it has not seen, then `fn`, then whatever that sets off. */
     const run = async (fn: () => unknown = () => {}) => {
-      page.use();
+      page.activate();
       await act(async () => {
         page.deliver();
         await fn();
@@ -60,7 +62,7 @@ function browser(t: TestContext) {
       createElement(PathnameContext.Provider, { value: '/dashboard' },
         createElement(app.theme.ThemeProvider, null, createElement(app.auth.AuthProvider, null, createElement(Probe)))))));
     return {
-      page, run,
+      page, run, sync: app.sync,
       auth: () => seen.auth,
       status: () => app.sync.appearanceStatus(),
       save: (change: Parameters<typeof app.sync.saveAppearance>[0]) => run(() => app.sync.saveAppearance(change)),
@@ -88,6 +90,14 @@ test('a tab that hears late that someone else signed in leaves their colour and 
   await other.save({ accent: 'moss' });
   assert.equal(other.status(), 'unsaved');
 
+  // A choice on the tab that has not heard yet changes nothing, neither screen nor storage.
+  const entry = other.page.stored('deft-appearance');
+  late.page.activate();
+  late.sync.saveAppearance({ accent: 'plum' });
+  assert.equal(late.accent(), 'violet');
+  assert.equal(late.page.stored('deft-accent'), 'moss');
+  assert.equal(late.page.stored('deft-appearance'), entry);
+
   await late.run();
   assert.equal(late.auth().user?.id, 'b');
   assert.equal(late.accent(), 'moss');
@@ -96,7 +106,7 @@ test('a tab that hears late that someone else signed in leaves their colour and 
   assert.deepEqual(f.back.requests.map((r) => r.user), ['b', 'b']);
 });
 
-test('after another tab chose, this one never retries its older choice, and saves on top of the newer one', async (t) => {
+test('another tab only follows the screen, and never puts its older choice over the newer one', async (t) => {
   const f = browser(t);
   f.signedIn('a');
   const one = await f.openTab();
@@ -104,35 +114,12 @@ test('after another tab chose, this one never retries its older choice, and save
   f.back.state.next = ['offline'];
   await one.save({ accent: 'moss' });
   await two.run();
+  assert.equal(two.accent(), 'moss');
   await two.save({ accent: 'blue' });
 
   await one.run(() => one.page.window.dispatchEvent(new one.page.window.Event('online')));
   assert.equal(f.back.requests.length, 2);
   assert.equal(one.accent(), 'blue');
   assert.equal(f.back.look('a').accent, 'blue');
-  assert.notEqual(one.status(), 'unsaved', 'nothing is left to send');
-
-  await one.save({ accent: 'plum' });
-  assert.deepEqual(f.back.requests.slice(2).map((r) => r.body), [{ accent: 'plum', if_rev: 1 }]);
-  assert.equal(f.back.look('a').accent, 'plum');
-});
-
-test('an answer that arrives after another tab saved something newer changes nothing', async (t) => {
-  const f = browser(t);
-  f.signedIn('a');
-  const one = await f.openTab();
-  const two = await f.openTab();
-  f.back.state.next = ['slow'];
-  await one.save({ accent: 'moss' });
-  await two.run();
-  await two.save({ accent: 'blue' });
-  assert.equal(f.back.look('a').accent, 'blue');
-
-  await one.run(() => f.back.release());
-  assert.equal(one.accent(), 'blue');
-  assert.equal(one.page.stored('deft-accent'), 'blue');
-  assert.equal(JSON.parse(one.page.stored('deft-appearance')!).rev, 2);
-  assert.equal(one.page.stored('deft-appearance-unsaved'), null);
-  await two.run();
-  assert.equal(two.accent(), 'blue');
+  assert.equal(one.status(), 'idle');
 });

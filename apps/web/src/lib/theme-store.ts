@@ -22,6 +22,8 @@ function changed() {
 /** The highlight last chosen in this tab, which holds when storage is blocked. Undefined: storage says. */
 let chosen: Highlight | null | undefined;
 let publicPage = false;
+/** Held by a public frame at an address no list can name: the not-found page. */
+let publicFrame = false;
 let entered = false;
 
 export function shownMode(): ThemeMode {
@@ -66,7 +68,7 @@ function paintHighlight() {
   // A sign-out can run where there is no page (a test of the API client).
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  const highlight = publicPage ? null : chosen === undefined ? signedInHighlight() : chosen;
+  const highlight = publicPage || publicFrame ? null : chosen === undefined ? signedInHighlight() : chosen;
   if (highlight) root.setAttribute('data-accent', highlight);
   else root.removeAttribute('data-accent');
   changed();
@@ -97,6 +99,16 @@ export function setHighlight(highlight: Highlight | null): void {
 export function followStoredHighlight(): void {
   chosen = undefined;
   paintHighlight();
+}
+
+/** Shows the default highlight until released. The saved choice is left as it is. */
+export function holdDefaultHighlight(): () => void {
+  publicFrame = true;
+  paintHighlight();
+  return () => {
+    publicFrame = false;
+    paintHighlight();
+  };
 }
 
 /**

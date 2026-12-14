@@ -9,16 +9,15 @@ export const NONE: Appearance = { mode: null, accent: null, rev: 0 };
 
 /**
  * What the next save does. `hang`: nothing happens until released. `slow`: saved at once, answered when released.
- * `removed`: the person is no longer a member (403), for saves and for /me.
  */
-export type Behaviour = 'offline' | 'hang' | 'slow' | 'missing' | 'paused' | 'removed';
+export type Behaviour = 'offline' | 'hang' | 'slow' | 'missing' | 'paused';
 
 export function lookServer() {
   const rows = new Map<string, Appearance>();
   const requests: { user: string; body: Record<string, unknown> }[] = [];
   const held: (() => void)[] = [];
   const hold = () => new Promise<void>((resolve) => held.push(resolve));
-  const state = { next: [] as Behaviour[], refused: false, holdMe: false };
+  const state = { next: [] as Behaviour[], holdMe: false, expired: false };
   const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), {
     status, headers: { 'Content-Type': 'application/json' },
   });
@@ -34,10 +33,13 @@ export function lookServer() {
     // The email address, or the challenge, names the person.
     if (url.pathname === '/api/auth/login') return reply(200, session(sent.email));
     if (url.pathname === '/api/auth/two-step/verify') return reply(200, session(sent.challenge_token));
+    // An expired session: `/me` is refused, and so is the refresh that follows.
+    if (state.expired && (url.pathname === '/api/auth/me' || url.pathname === '/api/auth/refresh')) {
+      return reply(401, { error: 'Expired', code: 'UNAUTHORIZED' });
+    }
     if (url.pathname === '/api/auth/me') {
-      if (state.refused) return reply(403, { error: 'Removed', code: 'FORBIDDEN' });
       const id = whoIsAsking();
-      const appearance = rows.get(id) ?? NONE;
+      const appearance = rows.get(id) ?? null;
       if (state.holdMe) {
         state.holdMe = false;
         await hold();
@@ -52,10 +54,6 @@ export function lookServer() {
     if (behaviour === 'offline') throw new TypeError('offline');
     if (behaviour === 'missing') return reply(404, { error: 'Not found', code: 'NOT_FOUND' });
     if (behaviour === 'paused') return reply(503, { error: 'paused', code: 'PAUSED' });
-    if (behaviour === 'removed') {
-      state.refused = true;
-      return reply(403, { error: 'Removed', code: 'FORBIDDEN' });
-    }
     if (behaviour === 'hang') await hold();
     const row = rows.get(user) ?? NONE;
     if (body.if_rev !== undefined && body.if_rev !== row.rev) return reply(409, { error: 'changed', code: 'STALE', appearance: row });

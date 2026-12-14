@@ -87,13 +87,18 @@ test('public pages and signed-out browsers are always violet', () => {
 });
 
 test('a public page is matched on the whole first part of the address', () => {
-  for (const path of ['/setup-ai', '/logins', '/licenses', '/welcome-back', '/', '/chat/login', '/settings/setup']) {
+  for (const path of ['/setup-guide', '/logins', '/licenses', '/welcome-back', '/', '/chat/login', '/settings/setup']) {
     assert.equal(isPublicPath(path), false, path);
     assert.equal(paint({ mode: 'light', accent: 'moss', signedIn: true, path }).attributes['data-accent'], 'moss', path);
   }
   for (const path of ['/login', '/login/', '/oauth/authorize', '/reset-password']) assert.equal(isPublicPath(path), true, path);
   assert.deepEqual([...PUBLIC_PATHS], ['/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/setup',
-    '/two-step-setup', '/welcome', '/license', '/oauth']);
+    '/setup-ai', '/two-step-setup', '/welcome', '/license', '/oauth']);
+});
+
+test('the AI set-up step is painted violet, also for a signed-in person with another highlight', () => {
+  assert.deepEqual(paint({ mode: 'light', accent: 'teal', signedIn: true, path: '/setup-ai' }),
+    { classes: ['light'], attributes: { 'data-mode': 'light' } });
 });
 
 test('match system resolves to what the device prefers', () => {

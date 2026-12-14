@@ -2,9 +2,10 @@
 // device on match system and other tabs, and shows the person's highlight only on pages that are not public.
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { act, createElement } from 'react';
+import { act, createElement, type ReactElement } from 'react';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import { openPage, type Page } from './appearance-dom';
+import NotFound from '@/app/not-found';
 import { ThemeProvider, useTheme } from '@/components/theme-provider';
 
 type Seen = ReturnType<typeof useTheme>;
@@ -30,9 +31,9 @@ async function mount(t: TestContext, setup: Setup = {}) {
   const Probe = () => { seen.now = useTheme(); return null; };
   const { createRoot } = await import('react-dom/client');
   const root = createRoot(page.window.document.body.appendChild(page.window.document.createElement('div')));
-  const open = (path: string) => act(async () => root.render(
+  const open = (path: string, shows?: ReactElement) => act(async () => root.render(
     createElement(PathnameContext.Provider, { value: path },
-      createElement(ThemeProvider, null, createElement(Probe))),
+      createElement(ThemeProvider, null, createElement(Probe), shows)),
   ));
   await open(setup.path ?? '/chat');
   t.after(async () => {
@@ -173,4 +174,21 @@ test('a device that cannot be asked for light or dark does not stop the page', a
     createElement(ThemeProvider, null, createElement('p', null, 'here')))));
   assert.equal(page.window.document.body.textContent, 'here');
   assert.equal(page.classes(), 'dark');
+});
+
+test('an unknown address shows the default highlight, keeps the saved one, and gives it back', async (t) => {
+  const f = await mount(t, {
+    storage: { ...signedIn, 'deft-accent': 'moss' },
+    painted: { class: 'dark', mode: 'system', accent: 'moss' },
+    dark: true,
+  });
+  await f.open('/nothing-here', createElement(NotFound));
+  assert.equal(f.page.attribute('data-accent'), null);
+  assert.equal(f.theme().highlight, 'violet');
+  assert.equal(f.page.stored('deft-accent'), 'moss');
+  // Another tab changing the highlight does not colour this page.
+  await f.run(() => f.page.otherTab('deft-accent', 'plum'));
+  assert.equal(f.page.attribute('data-accent'), null);
+  await f.open('/chat');
+  assert.equal(f.page.attribute('data-accent'), 'plum');
 });
