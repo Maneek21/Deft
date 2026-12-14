@@ -32,6 +32,7 @@ import useSWR, { useSWRConfig } from 'swr';
 import { List, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { HttpError } from '@/lib/drive-actions';
+import { UNKNOWN_AGENT } from '@/lib/collab-people';
 import { formatRelative } from '@/lib/time';
 import { AppBottomSheet } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
@@ -67,7 +68,7 @@ export type SuggestionReviewProps = {
   documentId: string;
   suggestionId: string;
   scope: SessionScope;
-  /** The agent that made it, named through the viewer's members list; null when unknown (then omitted). */
+  /** The agent that made it, named through the viewer's members list; null when unknown ("An agent"). */
   agentName?: string | null;
   /** The changes the person unticked (the page holds the selection; every change starts ticked). */
   unticked: ReadonlySet<string>;
@@ -89,6 +90,16 @@ export type SuggestionReviewProps = {
   /** The suggestion was accepted or rejected: what to tell the person. */
   onSettled: (message: string) => void;
 };
+
+/** Who made the suggestion and when, the same line on a desktop, in the phone's bar and in its list. */
+function Byline({ agentName, suggestion, className }: { agentName?: string | null; suggestion: SuggestionReview | undefined; className: string }) {
+  if (!suggestion) return null;
+  return (
+    <p data-suggestion-byline="" className={`break-words text-[12px] leading-4 text-[var(--on-surface-variant)] ${className}`}>
+      From {agentName ?? UNKNOWN_AGENT} · {formatRelative(suggestion.created_at)}
+    </p>
+  );
+}
 
 type Busy = 'accept' | 'reject' | 'reload' | null;
 
@@ -259,9 +270,7 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
         {suggestion && (
           <div className="min-w-0 px-4 pb-2">
             {suggestion.summary && <p className="break-words text-[13px]" style={{ color: 'var(--on-surface)' }}>{suggestion.summary}</p>}
-            <p className="mt-0.5 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-              {agentName ? `From ${agentName} · ${formatRelative(suggestion.created_at)}` : formatRelative(suggestion.created_at)}
-            </p>
+            <Byline agentName={agentName} suggestion={suggestion} className="mt-0.5" />
           </div>
         )}
         {notice && <div className="px-4 pb-2"><Callout tone="warn" urgent>{notice}</Callout></div>}
@@ -290,8 +299,8 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
 
 /** The phone review: a bar fixed to the bottom, and "List" for the changes in a bottom sheet. */
 export function SuggestionReviewBar(props: SuggestionReviewProps) {
-  const { onToggle, activeIndex, onActivate, readOnly, onClose, displayOrder } = props;
-  const { blocks, selected, pending, busy, notice, state, primary, rejectButton } = useSuggestionReview(props);
+  const { agentName, onToggle, activeIndex, onActivate, readOnly, onClose, displayOrder } = props;
+  const { suggestion, blocks, selected, pending, busy, notice, state, primary, rejectButton } = useSuggestionReview(props);
   const [listOpen, setListOpen] = useState(false);
   const close = (
     <button type="button" onClick={onClose} aria-label="Close review"
@@ -304,6 +313,7 @@ export function SuggestionReviewBar(props: SuggestionReviewProps) {
       <div role="region" aria-label={SUGGESTED_CHANGES} className="fixed inset-x-0 bottom-0 z-40 min-w-0 px-4 pt-2.5"
         style={{ background: 'var(--surface-container)', borderTop: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)', paddingBottom: 'max(env(safe-area-inset-bottom), 10px)' }}>
         {notice && <div className="mb-2"><Callout tone="warn" urgent>{notice}</Callout></div>}
+        <Byline agentName={agentName} suggestion={suggestion} className="mb-1.5" />
         {pending && !state ? (
           // Fix round 1 (U6 review): the count is never cut short. When it and the buttons don't fit on one line (the
           // longer "Choose a change to accept"), the buttons wrap below it, right-aligned.
@@ -332,6 +342,7 @@ export function SuggestionReviewBar(props: SuggestionReviewProps) {
       <AppBottomSheet open={listOpen && pending && !state} onClose={() => setListOpen(false)} title={SUGGESTED_CHANGES}
         footer={<div className="flex flex-wrap items-center gap-2">{primary}{rejectButton}</div>}>
         <div className="min-w-0">
+          <Byline agentName={agentName} suggestion={suggestion} className="px-4 pb-1" />
           {readOnly && <ReadOnlyLine />}
           <OrderedChangeList blocks={blocks} displayOrder={displayOrder} selected={selected} busy={busy !== null}
             onToggle={onToggle}

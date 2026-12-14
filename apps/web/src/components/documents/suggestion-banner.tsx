@@ -6,12 +6,12 @@
 // agent's edit with the agent's square (170) and the button "Review changes": M6's list gives each viewer their own pending
 // suggestions in `mine`, and everyone else's only as a count and a name
 // (`others`), so another person sees just that the edit is pending. The agent
-// is named by id through the viewer's own members list, "A collaborator" when
-// it is hidden from them.
+// is named by id through the viewer's own members list, "An agent" when it is
+// hidden from them.
 
 import { PersonAvatar } from '@/components/person-avatar';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
-import { collaboratorName } from '@/lib/collab-people';
+import { UNKNOWN_AGENT } from '@/lib/collab-people';
 import { REVIEW_CHANGES } from '@/lib/document-copy';
 import { suggestionBannerText, type SuggestionList } from '@/lib/suggestion-review';
 
@@ -28,7 +28,7 @@ export function SuggestionBanner({ suggestions, names, onReview }: {
   if (mine.length > 0) {
     const agents = new Set(mine.map((s) => s.agent_user_id ?? ''));
     const agentId = agents.size === 1 ? [...agents][0] || null : null;
-    const agent = agents.size === 1 ? collaboratorName(names, agentId) : null;
+    const agent = agents.size === 1 ? (agentId && names.get(agentId)) || UNKNOWN_AGENT : null;
     const count = mine.reduce((sum, s) => sum + (Number.isFinite(s.block_count) && s.block_count > 0 ? s.block_count : 1), 0);
     return (
       <div role="status" className="mb-4 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 rounded-r-xl rounded-l-sm border-l-[3px] border-[var(--agent-edit-bar)] bg-[var(--agent-edit-bg)] px-3.5 py-3 text-[13px] leading-[18px] text-[var(--on-surface)]">
