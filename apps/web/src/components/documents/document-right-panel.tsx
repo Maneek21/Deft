@@ -7,10 +7,11 @@
 // History's "Show changes". On a desktop the panel is a column beside the
 // document; at phone width (below 768 px) it is a bottom sheet.
 
-import { useId, useSyncExternalStore } from 'react';
+import { useId } from 'react';
 import { X } from 'lucide-react';
 import { AppBottomSheet } from '@/components/overlay-primitives';
 import { SegmentedTabs } from '@/components/segmented-tabs';
+import { useIsPhone } from '@/hooks/use-is-phone';
 import { DocumentHistoryPanel } from './document-history-panel';
 import { CommentsPanel } from './comments-panel';
 import { MentionsPanel } from './mentions-panel';
@@ -20,21 +21,6 @@ import type { LiveContent } from '@/lib/document-live-content';
 import type { CommentDraft } from '@/lib/document-comments';
 
 export type PanelTab = 'comments' | 'changes' | 'mentions';
-
-const PHONE = '(max-width: 767px)';
-
-/** True below 768 px. False when rendered on the server. */
-export function useIsPhone(): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      const query = window.matchMedia(PHONE);
-      query.addEventListener('change', onChange);
-      return () => query.removeEventListener('change', onChange);
-    },
-    () => window.matchMedia(PHONE).matches,
-    () => false,
-  );
-}
 
 // The `changes` tab reads "History" (DOCS-UI U13, design 3.6, ruling R2); its value stays `changes` for links and tests.
 const TAB_LABEL: Record<PanelTab, string> = { comments: 'Comments', changes: 'History', mentions: 'Mentions' };

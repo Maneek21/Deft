@@ -63,6 +63,7 @@ import type { Editor, JSONContent } from '@tiptap/core';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useIsPhone } from '@/hooks/use-is-phone';
 import { getSocket } from '@/lib/socket';
 import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
 import { createDocumentProvider, READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
@@ -76,9 +77,9 @@ import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { EmptyState } from '@/components/empty-state';
 import { NoAccessState } from './no-access-state';
-import { canEditRole, canSeeHistory, DocumentHeader, templateSavedMessage, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
+import { canEditRole, canSeeHistory, DocumentHeader, templateSavedMessage, EditedLine, Presence, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
 import { LazyDocumentEditor, LazyDocumentReadOnly, LazySheetEditor, LazySheetReadOnly } from './document-lazy';
-import { DocumentRightPanel, useIsPhone, type PanelTab } from './document-right-panel';
+import { DocumentRightPanel, type PanelTab } from './document-right-panel';
 import { DocumentShareDialog } from './document-share-dialog';
 import { DocumentMoveDialog } from './document-move-dialog';
 import { SuggestionBanner } from './suggestion-banner';
@@ -225,13 +226,18 @@ const NO_PRESENT: Present[] = [];
 /** A title is one line: pasted line breaks become spaces. */
 const oneLine = (value: string) => value.replace(/\s*[\r\n]+\s*/g, ' ');
 
+/** On paper a title keeps the bold face of the text, at the sizes paper has had. */
+const PAPER_TITLE = 'print:text-[1.75rem]! print:leading-tight! print:font-bold! print:[font-family:inherit]! md:print:text-[2rem]!';
+/** On paper the whole document is set in Inter, as before the app's own face changed. */
+const PAPER_FACE = "print:[--font-sans:'Inter',-apple-system,BlinkMacSystemFont,sans-serif] print:[font-family:var(--font-sans)] print:[&_table]:[font-variant-numeric:normal]!";
+
 /**
  * The document's title. Polish2 P2: a long unbroken title wraps (overflow-wrap: anywhere) rather than being clipped
  * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
  * Its size and face are `deft-doc-title`'s, on a phone too, where globals.css sets every field to 16 px (iOS zoom).
  */
 function TitleField({ title, editable, onSave }: { title: string; editable: boolean; onSave: (next: string) => void }) {
-  const className = 'deft-doc-title block w-full min-w-0 bg-transparent outline-none [overflow-wrap:anywhere]';
+  const className = `deft-doc-title block w-full min-w-0 bg-transparent outline-none [overflow-wrap:anywhere] ${PAPER_TITLE}`;
   const field = useRef<HTMLTextAreaElement>(null);
   /** The field's height follows its wrapped text. */
   const fit = useCallback(() => {
@@ -241,12 +247,22 @@ function TitleField({ title, editable, onSave }: { title: string; editable: bool
     element.style.height = `${element.scrollHeight}px`;
   }, []);
   useEffect(() => {
-    if (!editable) return;
+    const element = field.current;
+    if (!editable || !element) return;
     fit();
+    // The column's width, which a side panel changes as well as the window. The height is ours, so it is not read here.
+    let width = element.clientWidth;
+    const column = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (element.clientWidth === width) return;
+      width = element.clientWidth;
+      fit();
+    });
+    column?.observe(element);
     window.addEventListener('resize', fit);
     // The title's own face can arrive after the first measure, and its lines then break elsewhere.
     document.fonts?.addEventListener('loadingdone', fit);
     return () => {
+      column?.disconnect();
       window.removeEventListener('resize', fit);
       document.fonts?.removeEventListener('loadingdone', fit);
     };
@@ -811,14 +827,14 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     body = <BodySkeleton />;
   }
 
-  // The agent that made the suggestion under review, named through the viewer's members list (unknown: omitted).
+  // The agent that made the suggestion under review, named through the viewer's members list (unknown: "An agent").
   const reviewAgent = reviewing && suggestions.data && Array.isArray(suggestions.data.mine)
     ? suggestions.data.mine.find((s) => s.id === reviewing)?.agent_user_id ?? null : null;
   const review: SuggestionReviewProps | null = reviewing ? {
     documentId,
     suggestionId: reviewing,
     scope,
-    agentName: reviewAgent ? collaboratorName(names, reviewAgent) : null,
+    agentName: reviewAgent ? names.get(reviewAgent) ?? null : null,
     unticked,
     onToggle: toggleChange,
     activeIndex,
@@ -889,12 +905,13 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
                 {editedLine}
+                {phone && <Presence people={presence} />}
               </div>
             </div>
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">{body}</div>
           </main>
         ) : (
-          <main data-print-main="" className={`min-w-0 flex-1 overflow-y-auto ${review && phone ? 'pb-24' : ''}`}>
+          <main data-print-main="" className={`min-w-0 flex-1 overflow-y-auto ${PAPER_FACE} ${review && phone ? 'pb-24' : ''}`}>
             <div className={DOCUMENT_COLUMN_CLASS}>
               <div data-print-hide="" className="print:hidden">
                 {tooLarge && <Banner tone="warn" text="This document is too large. Split it into sub-pages." onClose={dismissTooLarge} />}
@@ -907,6 +924,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               </div>
               <div className="mb-5 mt-3 flex flex-wrap items-center gap-2.5 print:mb-6 print:mt-1">
                 {editedLine}
+                {phone && <Presence people={presence} />}
                 <MentionedInPill
                   count={mentionedInCount}
                   active={!review && panel === 'mentions'}
