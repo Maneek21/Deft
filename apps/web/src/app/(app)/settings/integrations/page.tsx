@@ -54,16 +54,16 @@ const TRUST_TIER_OPTIONS = [
 
 function getStatusInfo(conn: McpConnection): { color: string; label: string } {
   if (conn.connection_error) {
-    return { color: '#ef4444', label: 'Error' };
+    return { color: 'var(--danger)', label: 'Error' };
   }
   if (conn.last_connected_at) {
     const ago = Date.now() - new Date(conn.last_connected_at).getTime();
     if (ago < 24 * 60 * 60 * 1000) {
-      return { color: '#22c55e', label: 'Connected' };
+      return { color: 'var(--status-done-fg)', label: 'Connected' };
     }
-    return { color: '#6b7280', label: 'Stale' };
+    return { color: 'var(--on-surface-variant)', label: 'Stale' };
   }
-  return { color: '#6b7280', label: 'Never connected' };
+  return { color: 'var(--on-surface-variant)', label: 'Never connected' };
 }
 
 function transportLabel(t: string): string {
@@ -175,7 +175,7 @@ export default function IntegrationsPage() {
   return (
     <div className="h-full overflow-y-auto">
     <div className="p-6 max-w-[640px]">
-      <h1 className="text-[1.5rem] font-semibold mb-1" style={{ color: 'var(--on-surface)' }}>
+      <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mb-1">
         Tool connections
       </h1>
       <p className="text-[0.8125rem] mb-6" style={{ color: 'var(--outline)' }}>
@@ -189,8 +189,7 @@ export default function IntegrationsPage() {
       </div>
 
       {/* Calendar feeds */}
-      <div className="mb-6 p-4 rounded-lg"
-        style={{ background: 'var(--surface-container)', border: '1px solid var(--border)' }}>
+      <div className="deft-soft-card mb-6 p-4">
         <div className="flex items-start gap-4">
           <div className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0"
             style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
@@ -202,7 +201,7 @@ export default function IntegrationsPage() {
                 Calendar feeds
               </span>
               <span className="text-[0.6875rem] px-1.5 py-0.5 rounded"
-                style={{ background: 'rgba(34,197,94,0.12)', color: 'var(--status-green)' }}>
+                style={{ background: 'var(--status-done-bg)', color: 'var(--status-green)' }}>
                 Recommended
               </span>
             </div>
@@ -212,8 +211,7 @@ export default function IntegrationsPage() {
           </div>
           <Link
             href="/settings/calendar"
-            className="px-3 py-1.5 text-[0.75rem] font-medium rounded-md flex-shrink-0"
-            style={{ background: 'var(--accent-fill)', color: '#fff' }}>
+            className="deft-btn deft-btn-primary flex-shrink-0">
             Manage
           </Link>
         </div>
@@ -226,8 +224,7 @@ export default function IntegrationsPage() {
           </h2>
           <button
             onClick={() => { setEditingMcp(null); setMcpPrefill(null); setShowMcpForm(true); }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium"
-            style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
+            className="deft-btn deft-btn-primary"
           >
             <Plug size={13} />
             Add tool server
@@ -245,8 +242,7 @@ export default function IntegrationsPage() {
               setMcpPrefill({ name: 'Zapier MCP', server_url: 'https://actions.zapier.com/mcp/sse', transport: 'sse' });
               setShowMcpForm(true);
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium"
-            style={{ background: 'var(--surface-container)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
+            className="deft-btn deft-btn-secondary"
           >
             <Zap size={13} />
             Connect Zapier
@@ -257,8 +253,7 @@ export default function IntegrationsPage() {
               setMcpPrefill({ name: 'n8n MCP', server_url: 'http://localhost:5678/mcp/sse', transport: 'sse' });
               setShowMcpForm(true);
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium"
-            style={{ background: 'var(--surface-container)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
+            className="deft-btn deft-btn-secondary"
           >
             <Plug size={13} />
             Connect n8n
@@ -276,8 +271,7 @@ export default function IntegrationsPage() {
               });
               setShowMcpForm(true);
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium"
-            style={{ background: 'var(--surface-container)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
+            className="deft-btn deft-btn-secondary"
           >
             <Globe size={13} />
             Connect Playwright
@@ -289,8 +283,7 @@ export default function IntegrationsPage() {
           <p className="text-[13px] py-4" style={{ color: 'var(--muted)' }}>Loading...</p>
         ) : mcpConnections.length === 0 ? (
           <div
-            className="rounded-lg p-6 text-center"
-            style={{ background: 'var(--surface-container)', border: '1px solid var(--border)' }}
+            className="deft-soft-card p-6 text-center"
           >
             <p className="text-[13px]" style={{ color: 'var(--muted)' }}>
               No MCP connections yet. Add a server to extend agent tools.
@@ -307,8 +300,7 @@ export default function IntegrationsPage() {
               return (
                 <div
                   key={conn.id}
-                  className="rounded-lg overflow-hidden"
-                  style={{ background: 'var(--surface-container)', border: '1px solid var(--border)' }}
+                  className="deft-soft-card overflow-hidden"
                 >
                   {/* Card Header */}
                   <div
@@ -346,8 +338,7 @@ export default function IntegrationsPage() {
                       <button
                         onClick={() => handleTestMcp(conn.id)}
                         disabled={!!loadingAction}
-                        className="px-2 py-1 text-[11px] font-medium rounded disabled:opacity-50"
-                        style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
+                        className="deft-btn deft-btn-secondary deft-btn-sm"
                         title="Test connection"
                       >
                         {loadingAction === 'testing' ? '...' : 'Test'}
@@ -355,8 +346,7 @@ export default function IntegrationsPage() {
                       <button
                         onClick={() => handleRefreshTools(conn.id)}
                         disabled={!!loadingAction}
-                        className="p-1 rounded disabled:opacity-50"
-                        style={{ color: 'var(--muted)' }}
+                        className="deft-icon-button"
                         title="Refresh tools"
                       >
                         <RefreshCw size={13} className={loadingAction === 'refreshing' ? 'animate-spin' : ''} />
@@ -365,20 +355,18 @@ export default function IntegrationsPage() {
                         <div className="flex items-center gap-1">
                           <button
                             onClick={() => handleDeleteMcp(conn.id)}
-                            className="px-2 py-0.5 text-[11px] rounded"
-                            style={{ background: '#ef4444', color: 'white' }}
+                            className="deft-btn deft-btn-danger deft-btn-sm"
                           >
                             Confirm
                           </button>
-                          <button onClick={() => setConfirmDelete(null)} className="p-0.5">
+                          <button onClick={() => setConfirmDelete(null)} className="deft-icon-button">
                             <span className="text-[11px]" style={{ color: 'var(--muted)' }}>Cancel</span>
                           </button>
                         </div>
                       ) : (
                         <button
                           onClick={() => setConfirmDelete(conn.id)}
-                          className="p-1 rounded"
-                          style={{ color: 'var(--muted)' }}
+                          className="deft-icon-button"
                           title="Delete connection"
                         >
                           <Trash2 size={13} />
@@ -391,7 +379,7 @@ export default function IntegrationsPage() {
                   {conn.connection_error && (
                     <div
                       className="mx-4 mb-2 px-3 py-2 text-[12px] rounded"
-                      style={{ background: 'rgba(239,68,68,0.1)', color: '#ef4444' }}
+                      style={{ background: 'var(--danger-subtle)', color: 'var(--danger)' }}
                     >
                       {conn.connection_error}
                     </div>
@@ -401,13 +389,12 @@ export default function IntegrationsPage() {
                   {isExpanded && (
                     <div className="px-4 pb-3 pt-1" style={{ borderTop: '1px solid var(--border)' }}>
                       <div className="flex items-center justify-between mb-2">
-                        <span className="text-[11px] font-medium uppercase tracking-wide" style={{ color: 'var(--muted)' }}>
+                        <span className="text-[11px] font-medium" style={{ color: 'var(--muted)' }}>
                           Tools
                         </span>
                         <button
                           onClick={() => { setEditingMcp(conn); setMcpPrefill(null); setShowMcpForm(true); }}
-                          className="text-[11px] font-medium"
-                          style={{ color: 'var(--accent)' }}
+                          className="deft-btn deft-btn-ghost deft-btn-sm"
                         >
                           Edit Connection
                         </button>
@@ -435,11 +422,11 @@ export default function IntegrationsPage() {
                                 {/* Enable/disable toggle */}
                                 <button
                                   onClick={() => handleToolOverride(conn.id, tool.originalName ?? tool.name, { is_disabled: !isDisabled })}
-                                  className="flex-shrink-0 rounded-full relative"
+                                  className="flex-shrink-0 rounded-full relative before:absolute before:-inset-x-1 before:-inset-y-3 before:content-['']"
                                   style={{
                                     width: 32,
                                     height: 18,
-                                    background: isDisabled ? 'var(--border)' : '#22c55e',
+                                    background: isDisabled ? 'var(--outline)' : 'var(--accent-fill)',
                                     transition: 'background 0.2s',
                                   }}
                                   title={isDisabled ? 'Enable tool' : 'Disable tool'}
@@ -478,12 +465,8 @@ export default function IntegrationsPage() {
                                       trust_tier_override: val === conn.default_trust_tier ? null : val,
                                     });
                                   }}
-                                  className="text-[11px] px-1.5 py-0.5 rounded outline-none"
-                                  style={{
-                                    background: 'var(--surface-container)',
-                                    border: '1px solid var(--border)',
-                                    color: 'var(--foreground-secondary)',
-                                  }}
+                                  aria-label={`Approval for ${tool.name}`}
+                                  className="deft-input w-auto"
                                 >
                                   {TRUST_TIER_OPTIONS.map(t => (
                                     <option key={t.value} value={t.value}>{t.label}</option>

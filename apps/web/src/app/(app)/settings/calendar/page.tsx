@@ -91,8 +91,7 @@ export default function CalendarSettingsPage() {
       <div className="mx-auto w-full min-w-0 max-w-4xl px-4 py-7 md:px-6">
         <div className="mb-6 border-b pb-6" style={{ borderColor: 'var(--border)' }}>
           <h1
-            className="text-2xl font-semibold tracking-tight"
-            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
+            className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]"
           >
             Calendar connections
           </h1>
@@ -174,8 +173,7 @@ function OutboundSection() {
       </p>
 
       <div
-        className="p-4 rounded-lg"
-        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+        className="deft-soft-card p-4"
       >
         <div className="flex items-start gap-3">
           <div
@@ -198,7 +196,7 @@ function OutboundSection() {
           {error && (
             <div
               className="mb-2 px-3 py-2 text-sm rounded"
-              style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}
+              style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}
             >
               {error}
             </div>
@@ -215,18 +213,12 @@ function OutboundSection() {
                 readOnly
                 value={feedUrl}
                 onFocus={(e) => e.currentTarget.select()}
-                className="flex-1 h-9 px-3 text-sm rounded-md outline-none font-mono"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                className="deft-input flex-1 font-mono"
               />
               <button
                 type="button"
                 onClick={copy}
-                className="h-9 px-3 flex items-center gap-1.5 text-sm font-medium rounded-md"
-                style={{
-                  background: copied ? 'var(--accent-fill)' : 'var(--surface)',
-                  color: copied ? 'white' : 'var(--foreground)',
-                  border: '1px solid var(--border)',
-                }}
+                className={`deft-btn ${copied ? 'deft-btn-primary' : 'deft-btn-secondary'}`}
               >
                 {copied ? <Check size={12} /> : <Copy size={12} />}
                 {copied ? 'Copied' : 'Copy'}
@@ -239,8 +231,7 @@ function OutboundSection() {
         <button
           type="button"
           onClick={() => setHowToOpen((v) => !v)}
-          className="mt-3 inline-flex items-center gap-1 text-sm"
-          style={{ color: 'var(--muted)' }}
+          className="deft-btn deft-btn-ghost deft-btn-sm mt-3"
         >
           {howToOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
           How to subscribe
@@ -279,8 +270,7 @@ function OutboundSection() {
                   type="button"
                   onClick={() => setConfirmRegen(false)}
                   disabled={regenerating}
-                  className="h-8 px-3 text-sm font-medium rounded-md"
-                  style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
+                  className="deft-btn deft-btn-secondary deft-btn-sm"
                 >
                   Cancel
                 </button>
@@ -288,8 +278,7 @@ function OutboundSection() {
                   type="button"
                   onClick={regenerate}
                   disabled={regenerating}
-                  className="h-8 px-3 flex items-center gap-1.5 text-sm font-medium rounded-md disabled:opacity-50"
-                  style={{ background: 'var(--error)', color: 'white' }}
+                  className="deft-btn deft-btn-danger deft-btn-sm"
                 >
                   <RefreshCw size={12} className={regenerating ? 'animate-spin' : ''} />
                   {regenerating ? 'Rotating…' : 'Confirm regenerate'}
@@ -301,8 +290,7 @@ function OutboundSection() {
               type="button"
               onClick={() => setConfirmRegen(true)}
               disabled={!feedUrl}
-              className="inline-flex items-center gap-1.5 text-sm disabled:opacity-50"
-              style={{ color: 'var(--muted)' }}
+              className="deft-btn deft-btn-ghost deft-btn-sm"
             >
               <KeyRound size={12} />
               Regenerate URL
@@ -344,8 +332,7 @@ function InboundSection() {
         {!showAdd && (
           <button
             onClick={() => setShowAdd(true)}
-            className="flex items-center gap-1 px-3 py-1 rounded-md text-sm font-medium"
-            style={{ background: 'var(--settings-action)', color: 'white' }}
+            className="deft-btn deft-btn-primary deft-btn-sm"
           >
             <Plus size={12} />
             Add
@@ -369,15 +356,15 @@ function InboundSection() {
       <div className="space-y-2 mb-3">
         {loading ? (
           <div
-            className="p-4 rounded-lg flex items-center gap-2 text-sm"
-            style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', color: 'var(--muted)' }}
+            className="deft-soft-card p-4 flex items-center gap-2 text-sm"
+            style={{ color: 'var(--muted)' }}
           >
             <Loader2 size={13} className="animate-spin" /> Loading subscriptions…
           </div>
         ) : subs.length === 0 ? (
           <div
-            className="p-4 rounded-lg text-sm leading-relaxed"
-            style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', color: 'var(--muted)' }}
+            className="deft-soft-card p-4 text-sm leading-relaxed"
+            style={{ color: 'var(--muted)' }}
           >
             No inbound calendar subscriptions yet. Add one above to start ingesting events.
           </div>
@@ -396,8 +383,7 @@ function InboundSection() {
       <button
         type="button"
         onClick={() => setWhereOpen((v) => !v)}
-        className="inline-flex items-center gap-1 text-sm"
-        style={{ color: 'var(--muted)' }}
+        className="deft-btn deft-btn-ghost deft-btn-sm"
       >
         {whereOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         How to find your secret ICS URL
@@ -487,11 +473,10 @@ function AddSubscriptionForm({
   return (
     <form
       onSubmit={submit}
-      className="mb-3 p-4 rounded-lg space-y-3"
-      style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+      className="deft-soft-card mb-3 p-4 space-y-3"
     >
       {err && (
-        <div className="px-3 py-2 text-sm rounded" style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}>
+        <div className="px-3 py-2 text-sm rounded" style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}>
           {err}
         </div>
       )}
@@ -505,12 +490,9 @@ function AddSubscriptionForm({
               key={item.id}
               type="button"
               onClick={() => setProvider(item.id)}
-              className="h-8 px-2 text-[11px] font-medium rounded-md"
-              style={{
-                background: provider === item.id ? 'var(--accent-fill)' : 'var(--surface)',
-                color: provider === item.id ? 'white' : 'var(--foreground)',
-                border: '1px solid var(--border)',
-              }}
+              className="deft-pill"
+              data-active={provider === item.id}
+              aria-pressed={provider === item.id}
             >
               {item.label}
             </button>
@@ -531,8 +513,7 @@ function AddSubscriptionForm({
           placeholder="https://calendar.google.com/… or webcal://…"
           autoFocus
           required
-          className="w-full h-9 px-3 text-sm rounded-md outline-none font-mono"
-          style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+          className="deft-input w-full font-mono"
         />
       </div>
       {preview && (
@@ -546,7 +527,7 @@ function AddSubscriptionForm({
                 Found {preview.event_count} event{preview.event_count === 1 ? '' : 's'}.
               </p>
             </div>
-            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" style={{ background: 'rgba(34,197,94,0.15)', color: 'var(--success, #22c55e)' }}>
+            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-full" style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}>
               <Check size={11} /> Preview ok
             </span>
           </div>
@@ -573,8 +554,7 @@ function AddSubscriptionForm({
             onChange={(e) => setLabel(e.target.value)}
             placeholder="Personal calendar"
             maxLength={120}
-            className="w-full h-9 px-3 text-sm rounded-md outline-none"
-            style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+            className="deft-input w-full"
           />
         </div>
         <div>
@@ -584,8 +564,7 @@ function AddSubscriptionForm({
           <select
             value={interval}
             onChange={(e) => setInterval(Number(e.target.value))}
-            className="h-9 px-2 text-sm rounded-md outline-none"
-            style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+            className="deft-input"
           >
             {INTERVAL_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>
@@ -600,8 +579,7 @@ function AddSubscriptionForm({
           type="button"
           onClick={onCancel}
           disabled={submitting}
-          className="h-9 px-3 text-sm font-medium rounded-md"
-          style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
+          className="deft-btn deft-btn-secondary"
         >
           Cancel
         </button>
@@ -609,8 +587,7 @@ function AddSubscriptionForm({
           type="button"
           onClick={previewFeed}
           disabled={previewing || submitting || !url.trim()}
-          className="h-9 px-3 inline-flex items-center gap-1.5 text-sm font-medium rounded-md disabled:opacity-50"
-          style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
+          className="deft-btn deft-btn-secondary"
         >
           <Eye size={12} />
           {previewing ? 'Previewing...' : 'Preview'}
@@ -618,8 +595,7 @@ function AddSubscriptionForm({
         <button
           type="submit"
           disabled={submitting || previewing || !url.trim()}
-          className="h-9 px-4 text-sm font-medium rounded-md disabled:opacity-50"
-          style={{ background: 'var(--settings-action)', color: 'white' }}
+          className="deft-btn deft-btn-primary"
         >
           {submitting ? 'Adding…' : 'Add subscription'}
         </button>
@@ -687,8 +663,7 @@ function SubscriptionRow({
 
   return (
     <div
-      className="p-4 rounded-lg"
-      style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+      className="deft-soft-card p-4"
     >
       <div className="flex items-start gap-3">
         <div
@@ -710,8 +685,8 @@ function SubscriptionRow({
             <span
               className="text-[11px] px-1.5 py-0.5 rounded"
               style={{
-                background: sub.is_active ? 'rgba(34,197,94,0.12)' : 'var(--surface)',
-                color: sub.is_active ? 'var(--success, #22c55e)' : 'var(--muted)',
+                background: sub.is_active ? 'var(--status-done-bg)' : 'var(--surface)',
+                color: sub.is_active ? 'var(--status-done-fg)' : 'var(--muted)',
               }}
             >
               {sub.is_active ? 'active' : 'paused'}
@@ -721,15 +696,15 @@ function SubscriptionRow({
               style={{
                 background:
                   status.tone === 'error'
-                    ? 'rgba(147,0,10,0.15)'
+                    ? 'var(--danger-subtle)'
                     : status.tone === 'ok'
-                      ? 'rgba(34,197,94,0.15)'
+                      ? 'var(--status-done-bg)'
                       : 'var(--surface)',
                 color:
                   status.tone === 'error'
                     ? 'var(--error)'
                     : status.tone === 'ok'
-                      ? 'var(--success, #22c55e)'
+                      ? 'var(--status-done-fg)'
                       : 'var(--muted)',
               }}
             >
@@ -754,8 +729,7 @@ function SubscriptionRow({
             type="button"
             onClick={toggleActive}
             title={sub.is_active ? 'Pause subscription' : 'Resume subscription'}
-            className="h-8 w-8 inline-flex items-center justify-center rounded-md"
-            style={{ background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}
+            className="deft-icon-button"
           >
             {sub.is_active ? <PauseCircle size={12} /> : <PlayCircle size={12} />}
           </button>
@@ -764,8 +738,7 @@ function SubscriptionRow({
             onClick={sync}
             disabled={syncing}
             title="Sync now"
-            className="h-8 px-2 inline-flex items-center gap-1 text-sm font-medium rounded-md disabled:opacity-50"
-            style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}
+            className="deft-btn deft-btn-secondary deft-btn-sm"
           >
             <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} />
             Sync now
@@ -774,8 +747,7 @@ function SubscriptionRow({
             type="button"
             onClick={remove}
             title="Remove subscription"
-            className="h-8 w-8 inline-flex items-center justify-center rounded-md"
-            style={{ background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}
+            className="deft-icon-button"
           >
             <Trash2 size={12} />
           </button>

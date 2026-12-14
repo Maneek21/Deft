@@ -123,8 +123,7 @@ export default function ApiAccessPage() {
       {/* Key list */}
       {keys.length === 0 ? (
         <div
-          className="rounded-xl p-8 text-center"
-          style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+          className="deft-soft-card p-8 text-center"
         >
           <Key size={32} style={{ color: 'var(--muted)', margin: '0 auto 12px' }} />
           <p className="text-[14px] font-medium mb-1" style={{ color: 'var(--foreground)' }}>
@@ -139,8 +138,8 @@ export default function ApiAccessPage() {
           {keys.map(k => (
             <div
               key={k.id}
-              className="flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-4 py-3 rounded-lg"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', opacity: k.is_active ? 1 : 0.6 }}
+              className="deft-soft-card flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-4 py-3"
+              style={{ opacity: k.is_active ? 1 : 0.6 }}
             >
               {/* Title row */}
               <div className="flex-1 min-w-0">
@@ -196,9 +195,9 @@ export default function ApiAccessPage() {
                 {/* Active toggle */}
                 <button
                   onClick={() => handleToggleActive(k)}
-                  className="relative w-8 h-[18px] rounded-full transition-colors"
+                  className="relative before:absolute before:-inset-x-1 before:-inset-y-3 before:content-[''] w-8 h-[18px] shrink-0 rounded-full transition-colors"
                   style={{
-                    background: k.is_active ? 'var(--accent-fill)' : 'var(--border)',
+                    background: k.is_active ? 'var(--accent-fill)' : 'var(--outline)',
                   }}
                   title={k.is_active ? 'Deactivate' : 'Activate'}
                 >
@@ -216,20 +215,18 @@ export default function ApiAccessPage() {
                   <div className="flex items-center gap-1">
                     <button
                       onClick={() => handleDelete(k.id)}
-                      className="text-[11px] px-2 py-0.5 rounded"
-                      style={{ background: 'var(--error)', color: 'white' }}
+                      className="deft-btn deft-btn-danger deft-btn-sm"
                     >
                       Confirm
                     </button>
-                    <button onClick={() => setConfirmDelete(null)}>
-                      <X size={12} style={{ color: 'var(--muted)' }} />
+                    <button className="deft-icon-button" onClick={() => setConfirmDelete(null)} aria-label="Keep this key">
+                      <X size={12} />
                     </button>
                   </div>
                 ) : (
                   <button
                     onClick={() => setConfirmDelete(k.id)}
-                    className="p-1 rounded"
-                    style={{ color: 'var(--muted)' }}
+                    className="deft-icon-button"
                     title="Delete key"
                   >
                     <Trash2 size={13} />
@@ -261,7 +258,7 @@ function AccessNote({
 }) {
   const content = (
     <>
-      <Icon size={16} strokeWidth={1.75} style={{ color: 'var(--accent)' }} />
+      <Icon size={16} strokeWidth={1.75} className="text-[var(--primary)]" />
       <p className="text-[13px] font-semibold mt-3" style={{ color: 'var(--foreground)' }}>{title}</p>
       <p className="text-[12px] leading-relaxed mt-1" style={{ color: 'var(--muted)' }}>{body}</p>
       {cta && (
@@ -269,10 +266,9 @@ function AccessNote({
       )}
     </>
   );
-  const className = "rounded-xl p-4 text-left";
-  const style = { background: 'var(--surface-container-low)', border: '1px solid var(--border-default, var(--outline-variant))' };
+  const className = "deft-soft-card p-4 text-left";
   if (href) {
-    return <Link href={href} className={className} style={style}>{content}</Link>;
+    return <Link href={href} className={className}>{content}</Link>;
   }
-  return <div className={className} style={style}>{content}</div>;
+  return <div className={className}>{content}</div>;
 }
