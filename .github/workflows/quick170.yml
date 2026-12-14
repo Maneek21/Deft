@@ -1,0 +1,66 @@
+name: Quick check
+# All the faults of one commit at once, in a few minutes: the type checks and every
+# web step of the normal CI run side by side and do not stop at the first failure.
+# It decides nothing: the normal CI is what a pull request needs.
+on:
+  push:
+    branches: [quick/170]
+    paths: [quick.json]
+permissions:
+  contents: read
+concurrency:
+  group: quick-${{ github.sha }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      sha: ${{ steps.p.outputs.sha }}
+      base: ${{ steps.p.outputs.base }}
+      parts: ${{ steps.p.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - id: p
+        run: |
+          node -e '
+            const q = JSON.parse(require("fs").readFileSync("quick.json", "utf8")), hex = /^[0-9a-f]{40}$/;
+            if (!hex.test(q.sha) || !hex.test(q.base)) throw new Error("bad sha");
+            const parts = ["first", "apps", "chat"]; if (q.api) parts.push("api");
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, `sha=${q.sha}\nbase=${q.base}\nparts=${JSON.stringify(parts)}\n`);'
+  part:
+    name: quick ${{ matrix.part }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .quick170
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with: { version: 11.10.0 }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - name: Run this part
+        env:
+          PART: ${{ matrix.part }}
+          BASE: ${{ needs.plan.outputs.base }}
+        run: python3 .quick170/quick.py
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quick-${{ matrix.part }}
+          path: quick-out/
+          if-no-files-found: warn
