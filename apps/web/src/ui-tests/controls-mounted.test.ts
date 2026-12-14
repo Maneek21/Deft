@@ -64,7 +64,7 @@ function States() {
   {['field', 'flat', 'filter'].map(variant => <MenuSelect key={variant} variant={variant} ariaLabel={variant} value="a" options={[{ value: 'a', label: LONG, description: 'One line about it.' }, { value: 'b', label: 'Short', description: 'Another.' }]} onChange={() => {}}/>)}
  </section>
  <section aria-label="Crowded" style={{ display: 'flex', gap: 8 }}><span style={{ minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' }}>{LONG}</span><div style={{ display: 'flex', gap: 8 }}><button className="deft-btn deft-btn-primary">New drive</button></div></section>
- <input className="deft-input" type="date" aria-label="Day"/>
+ <input className="deft-input" type="date" aria-label="Day"/><button className="deft-chip" aria-label="Add reaction">{icon}</button>
  <section aria-label="States">
   <div role="tablist" className="deft-tabs"><button role="tab" className="deft-tab" aria-selected={true}>On tab</button><button role="tab" className="deft-tab" aria-disabled="true">Off tab</button></div>
   <button className="deft-pill" data-active={true}>On pill</button><button className="deft-pill" disabled>Off pill</button>
@@ -99,14 +99,18 @@ function Focus() {
  </main>;
 }
 function Narrow() {
- const [full, setFull] = useState(false);
- const items = [{ id: 'one', label: 'Everything waiting', count: full ? 101 : undefined }, { id: 'two', label: 'Finished by others', count: full ? 2048 : undefined }, { id: 'three', label: 'Open' }];
+ const [step, setStep] = useState(0), [menu, setMenu] = useState(false), row = useRef(null);
+ window.__setStep = setStep;
+ const items = [{ id: 'one', label: 'Everything waiting', count: step ? 101 : undefined }, { id: 'two', label: 'Finished by others', count: step ? 2048 : undefined }, { id: 'three', label: 'Open' }];
  const [place, setPlace] = useState('one');
- return <main data-ready style={{ padding: 12 }}><button onClick={() => setFull(true)}>Counts arrive</button>
- <SegmentedTabs label="Places" activation="manual" items={[{ id: 'one', label: 'Shared with me lately' }, { id: 'two', label: 'Recent and starred' }, { id: 'three', label: 'Everything in the bin' }]} value={place} onChange={setPlace}/><button>After</button>
- <SegmentedTabs label="Lists" items={full ? [items[1], items[0], items[2], { id: 'four', label: 'Archived conversations' }] : items} value="three" onChange={() => {}}/>
+ return <main data-ready style={{ padding: 12 }}><button onClick={() => setStep(now => now + 1)}>Next step</button>
+ <SegmentedTabs label="Places" activation="manual" items={[{ id: 'one', label: 'Shared with me lately', count: step ? 4096 : undefined }, { id: 'two', label: 'Recent and starred' }, { id: 'three', label: 'Everything in the bin' }]} value={place} onChange={setPlace}/><button>After</button>
+ <SegmentedTabs label="Lists" items={step === 2 ? [items[2], items[0], items[1]] : items} value="three" onChange={() => {}}/>
  <TabStrip data-strip>{['Everything waiting', 'Finished by others', 'Archived conversations', 'Last'].map(name => <button key={name} className="deft-pill">{name}</button>)}</TabStrip>
- <TabStrip data-short><button className="deft-pill">Alone</button></TabStrip></main>;
+ <TabStrip data-short><button className="deft-pill">Alone</button></TabStrip>
+ <TabStrip data-plain fade={false}><button className="deft-control deft-control-md">Documents</button><button className="deft-control deft-control-md">Members</button></TabStrip>
+ <button ref={row} onClick={() => setMenu(true)}>Row menu</button>
+ <AppMenu open={menu} onClose={() => setMenu(false)} anchorRef={row} ariaLabel={'Actions for ' + 'x'.repeat(200)} items={['Open', 'Rename', 'Move', 'Copy link', 'Share', 'Export', 'History', 'Delete'].map(label => ({ label, onSelect() {} }))}/></main>;
 }
 const Part = { states: States, focus: Focus, narrow: Narrow }[window.__part] || Harness;
 createRoot(document.getElementById('root')).render(<Part/>);`;
@@ -140,11 +144,11 @@ async function open(t: any, { width = 1280, height = 800, touch = false, theme =
   return { page, errors };
 }
 const style = (locator: any, ...names: string[]) => locator.evaluate((el: Element, keys: string[]) => { const s = getComputedStyle(el); return Object.fromEntries(keys.map((k) => [k, s.getPropertyValue(k)])); }, names);
-const inView = (page: any) => page.waitForFunction(() => {
-  const track = document.querySelector('[role="tablist"][aria-label="Lists"]')!;
-  const [a, b] = [track.querySelector('[aria-selected="true"]')!.getBoundingClientRect(), track.getBoundingClientRect()];
+const inView = (page: any, list = 'Lists', tab = '[aria-selected="true"]') => page.waitForFunction(([name, which]: [string, string]) => {
+  const track = document.querySelector(`[role="tablist"][aria-label="${name}"]`)!;
+  const [a, b] = [track.querySelector(which)!.getBoundingClientRect(), track.getBoundingClientRect()];
   return a.left >= b.left - 0.5 && a.right <= b.right + 0.5;
-});
+}, [list, tab]);
 
 for (const width of [320, 360]) test(`${width} px: long tabs scroll inside their own track, the open one is in view and the page never moves sideways`, async (t) => {
   const { page, errors } = await open(t, { width, touch: true });
@@ -439,15 +443,20 @@ test('360 px: a long name in a dialog wraps', async (t) => {
 test('360 px: counts that arrive and a new order leave the open tab in view; a strip fades only while there is more and nobody is in it', async (t) => {
   const { page } = await open(t, { part: 'narrow', width: 360, touch: true });
   await inView(page);
-  await page.getByRole('button', { name: 'Counts arrive' }).click();
+  // The counts alone: the same tabs in the same order, only wider.
+  await page.getByRole('button', { name: 'Next step' }).click();
   await page.getByText('2048').waitFor();
+  await inView(page);
+  // Then the order alone.
+  await page.getByRole('button', { name: 'Next step' }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Lists"] [role="tab"]')!.textContent === 'Open');
   await inView(page);
   const mask = (which: string) => style(page.locator(which), 'mask-image').then((s: any) => s['mask-image']);
   assert.match(await mask('[data-strip]'), /linear-gradient/);
   await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-short]')!).maskImage === 'none');
   await page.getByRole('button', { name: 'Everything waiting', exact: true }).focus();
   assert.equal(await mask('[data-strip]'), 'none', 'while the focus is inside');
-  await page.getByRole('button', { name: 'Counts arrive' }).focus();
+  await page.getByRole('button', { name: 'Next step' }).focus();
   assert.match(await mask('[data-strip]'), /linear-gradient/);
   await page.locator('[data-strip]').evaluate((el: HTMLElement) => { el.scrollLeft = el.scrollWidth; });
   await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-strip]')!).maskImage === 'none');
@@ -486,6 +495,60 @@ test('360 px: manual tabs: the arrows move the focus alone, in view, and Enter, 
   assert.deepEqual(await state(), { open: 1, focus: -1, stop: '-1,0,-1' }, 'the way back in is the open tab');
   await list.getByRole('tab').first().click();
   assert.equal((await state()).open, 0);
+});
+
+test('360 px: manual tabs: the focused tab stays in view when a count arrives, and leaving brings the open one back', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360, touch: true });
+  const list = page.getByRole('tablist', { name: 'Places' });
+  await list.getByRole('tab').first().focus();
+  await page.keyboard.press('End');
+  await inView(page, 'Places', ':focus');
+  await page.evaluate(() => { (window as any).__setStep(1); });
+  await list.getByText('4096').waitFor();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await inView(page, 'Places', ':focus');
+  await page.keyboard.press('Tab');
+  await active(page, 'After');
+  assert.equal(await list.getByRole('tab').first().getAttribute('aria-selected'), 'true');
+  await inView(page, 'Places');
+});
+
+for (const theme of ['light', 'dark'] as const) test(`${theme}: the focus ring is whole in a strip, with the fade and without`, async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360, theme });
+  for (const [strip, name] of [['[data-short]', 'Alone'], ['[data-plain]', 'Documents']] as const) {
+    await page.locator(`${strip} button`).first().focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await active(page, name);
+    const ring = await page.evaluate((which: string) => {
+      const s = getComputedStyle(document.activeElement!), a = document.activeElement!.getBoundingClientRect(), b = document.querySelector(which)!.getBoundingClientRect();
+      const out = parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth);
+      return { line: `${s.outlineStyle} ${s.outlineWidth}`, inside: a.left - out >= b.left - 0.5 && a.top - out >= b.top - 0.5 && a.right + out <= b.right + 0.5 && a.bottom + out <= b.bottom + 0.5 };
+    }, strip);
+    assert.deepEqual(ring, { line: 'solid 2px', inside: true }, strip);
+  }
+});
+
+test('568 x 320: a sheet titled with a 200-letter name shows its last action', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 568, height: 320, touch: true });
+  await page.getByRole('button', { name: 'Row menu' }).click();
+  const sheet = page.getByRole('dialog');
+  await sheet.waitFor();
+  await active(page, 'Open');
+  const last = page.getByRole('menuitem', { name: 'Delete' });
+  // As a finger would: the list scrolls, nothing else does.
+  await last.evaluate((el: Element) => { const list = el.closest('.overflow-y-auto')!; list.scrollTop = list.scrollHeight; });
+  const [a, b] = [(await last.boundingBox())!, (await sheet.boundingBox())!];
+  assert.ok(a.y >= b.y && a.y + a.height <= b.y + b.height && b.y + b.height <= 320.5, JSON.stringify([a, b]));
+  assert.ok((await sheet.getAttribute('aria-labelledby')) !== null);
+  assert.ok((await sheet.evaluate((el: Element) => document.getElementById(el.getAttribute('aria-labelledby')!)!.textContent!.length)) > 200, 'the name is whole');
+});
+
+test('touch: a chip with only an icon has it in the middle', async (t) => {
+  const { page } = await open(t, { part: 'states', width: 360, touch: true });
+  const chip = page.getByRole('button', { name: 'Add reaction' });
+  const [box, mark] = [(await chip.boundingBox())!, (await chip.locator('svg').boundingBox())!];
+  assert.ok(box.width >= 44 && Math.abs(box.x + box.width / 2 - mark.x - mark.width / 2) < 1 && Math.abs(box.y + box.height / 2 - mark.y - mark.height / 2) < 1, JSON.stringify([box, mark]));
 });
 
 for (const reducedMotion of ['no-preference', 'reduce'] as const) test(`busy, motion ${reducedMotion}: a ring beside the label`, async (t) => {
