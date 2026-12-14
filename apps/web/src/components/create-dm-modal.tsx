@@ -69,7 +69,7 @@ function MemberRow({
       {selected && (
         <div
           className="w-5 h-5 rounded-full flex items-center justify-center"
-          style={{ background: 'var(--primary)', color: '#fff' }}
+          style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }}
         >
           <Check size={12} strokeWidth={2.5} />
         </div>
@@ -324,8 +324,8 @@ export function CreateDmModal({ onClose, initialSelected = [] }: Props) {
             disabled={selected.length === 0 || submitting}
             className="w-full py-2 text-[13px] font-medium rounded-lg transition-opacity"
             style={{
-              background: selected.length === 0 ? 'var(--surface-variant)' : 'var(--primary)',
-              color: selected.length === 0 ? 'var(--muted)' : '#fff',
+              background: selected.length === 0 ? 'var(--surface-variant)' : 'var(--accent-fill)',
+              color: selected.length === 0 ? 'var(--muted)' : 'var(--on-primary-container)',
               opacity: submitting ? 0.6 : 1,
               cursor: selected.length === 0 ? 'not-allowed' : 'pointer',
             }}

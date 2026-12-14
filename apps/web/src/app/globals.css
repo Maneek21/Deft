@@ -29,29 +29,30 @@
   --outline-variant: #48443D;           /* decoration: button line */
   --input-border: #857E72;              /* 3:1 on every surface: inputs, checkboxes, toggles */
 
-  /* ── Highlight ─────────────────────────────────────────────── */
-  --primary: #C8BFFF;
-  /* As on master (164). White text does not sit on this: a fill under white text is --accent-fill. */
-  --primary-container: #9080FA;
-  --primary-fixed: #E5DEFF;
-  --primary-fixed-dim: #C8BFFF;
-  --on-primary: #2D0E94;
+  /* ── Highlight: the one colour a person can change ─────────────
+     Violet here and in `.light`; the others are in the [data-accent] blocks below. Only these five values change. */
+  --hl-fill: #6F60DC;
+  --hl-fill-hover: #6456C6;
+  --hl-soft: #26223D;
+  --hl-text: #C3BBFA;
+  --hl-ring: #C3BBFA;
+  /* Fill under white text. In dark the fill is close to the palest surface, so it also carries a line inside its edge. */
+  --accent-fill: var(--hl-fill);
+  --accent-hover: var(--hl-fill-hover);
+  --accent-fill-line: rgba(255,255,255,.2);
   --on-primary-container: #FFFFFF;
-  /* As on master (164): the accent is --primary-container in both themes. A fill under white text uses
-     --accent-fill (164 P11), never this. */
-  --accent: var(--primary-container);
-  --accent-light: var(--accent-subtle);
-  --accent-hover: #9D8FF7;
-  --accent-fill: #6756E0;
-  --accent-muted: rgba(144, 128, 250, 0.15);
-  --accent-subtle: rgba(144, 128, 250, 0.10);
-  --input-focus: rgba(144, 128, 250, 0.3);
-  --bg-active: rgba(144, 128, 250, 0.12);
-  --hl-fill: var(--accent-fill);
-  --hl-fill-hover: var(--accent-hover);
-  --hl-soft: var(--accent-subtle);
-  --hl-text: var(--primary);
-  --hl-ring: #9080FA;
+  /* Text, links and icons that are links. Never a fill: it is pale in dark. */
+  --primary: var(--hl-text);
+  --accent: var(--hl-text);
+  --on-primary: var(--surface-lowest);
+  /* A chosen filter, option, or row on a white list. */
+  --bg-active: var(--hl-soft);
+  --accent-subtle: var(--hl-soft);
+  --accent-muted: var(--hl-soft);
+  --accent-light: var(--hl-soft);
+  /* The focus ring, and the edge of a selected or checked control. */
+  --primary-container: var(--hl-ring);
+  --input-focus: var(--hl-ring);
 
   /* ── Status ─────────────────────────────────────────────────
      Text and soft fill. These never follow the highlight. A status always shows its icon and its word too. */
@@ -205,18 +206,12 @@
   --outline-variant: #D2CABC;
   --input-border: #857E71;
 
-  /* V21: --primary was #6A59E0 (selected nav 4.16:1). --primary-container is as on master (164); a fill under
-     white text is --accent-fill. */
-  --primary: #5F4EDB;
-  --primary-container: #7C6BF0;
-  --hl-ring: #7C6BF0;
-  --on-primary-container: #FFFFFF;
-  --accent: var(--primary-container);
-  --accent-hover: #6F5EEA;
-  --accent-fill: #6A59E0; /* 5.1:1 against white */
-  --accent-muted: rgba(124, 107, 240, 0.12);
-  --accent-subtle: rgba(124, 107, 240, 0.12);
-  --bg-active: rgba(124, 107, 240, 0.12);
+  --hl-fill: #5F4FD1;
+  --hl-fill-hover: #5647BC;
+  --hl-soft: #E8E5F8;
+  --hl-text: #4A3BB0;
+  --hl-ring: #5F4FD1;
+  --accent-fill-line: transparent;
 
   --status-neutral-fg: #57524A;
   --status-neutral-bg: #EEEAE3;
@@ -257,6 +252,79 @@
   --shadow-card: 0 1px 2px rgba(60,45,20,.06), 0 4px 14px rgba(60,45,20,.06);
   --shadow-pop: 0 10px 30px rgba(60,45,20,.12);
   --shadow-dialog: 0 24px 60px rgba(60,45,20,.22);
+}
+
+/* ── The other five highlights: dark, then light ─────────────────
+   `data-accent` is on <html>, beside `light` or `dark`. The light block comes second, so it wins in light. */
+:root[data-accent="moss"] {
+  --hl-fill: #45785B;
+  --hl-fill-hover: #3E6C52;
+  --hl-soft: #1F2C24;
+  --hl-text: #A3CCB2;
+  --hl-ring: #A3CCB2;
+}
+.light[data-accent="moss"] {
+  --hl-fill: #3D6B52;
+  --hl-fill-hover: #37604A;
+  --hl-soft: #E2ECE4;
+  --hl-text: #2E5840;
+  --hl-ring: #3D6B52;
+}
+:root[data-accent="blue"] {
+  --hl-fill: #3F72BE;
+  --hl-fill-hover: #3967AB;
+  --hl-soft: #1B2638;
+  --hl-text: #A9C5F0;
+  --hl-ring: #A9C5F0;
+}
+.light[data-accent="blue"] {
+  --hl-fill: #2F63B0;
+  --hl-fill-hover: #2A599E;
+  --hl-soft: #E1E9F5;
+  --hl-text: #244E8C;
+  --hl-ring: #2F63B0;
+}
+:root[data-accent="plum"] {
+  --hl-fill: #A0527F;
+  --hl-fill-hover: #904A72;
+  --hl-soft: #33202B;
+  --hl-text: #E9B3D0;
+  --hl-ring: #E9B3D0;
+}
+.light[data-accent="plum"] {
+  --hl-fill: #8A3F6B;
+  --hl-fill-hover: #7C3960;
+  --hl-soft: #F4E3EC;
+  --hl-text: #70305A;
+  --hl-ring: #8A3F6B;
+}
+:root[data-accent="teal"] {
+  --hl-fill: #2C7883;
+  --hl-fill-hover: #286C76;
+  --hl-soft: #14292C;
+  --hl-text: #93D0D8;
+  --hl-ring: #93D0D8;
+}
+.light[data-accent="teal"] {
+  --hl-fill: #1C6A73;
+  --hl-fill-hover: #195F68;
+  --hl-soft: #DAEBED;
+  --hl-text: #14525A;
+  --hl-ring: #1C6A73;
+}
+:root[data-accent="graphite"] {
+  --hl-fill: #756F65;
+  --hl-fill-hover: #69645B;
+  --hl-soft: #3A3630;
+  --hl-text: #DAD4C9;
+  --hl-ring: #DAD4C9;
+}
+.light[data-accent="graphite"] {
+  --hl-fill: #45413B;
+  --hl-fill-hover: #3E3A35;
+  --hl-soft: #E6E0D6;
+  --hl-text: #2F2C28;
+  --hl-ring: #45413B;
 }
 
 /* ── Base Styles ─────────────────────────────────────────────── */
@@ -411,7 +479,7 @@ input:focus, textarea:focus {
 .deft-pill-active {
   color: #fff;
   background: var(--accent-fill);
-  border-color: transparent;
+  border-color: var(--accent-fill-line);
 }
 
 /* V21 re-review: the hover fade (opacity .88) would composite the white text and the fill against the page and drop
@@ -457,7 +525,8 @@ input:focus, textarea:focus {
   transition: color var(--transition-snappy), background-color var(--transition-snappy), border-color var(--transition-snappy), filter var(--transition-snappy);
 }
 .deft-btn-sm { min-height: 30px; }
-.deft-btn-primary { background: var(--accent-fill); color: var(--on-primary-container); font-weight: 600; }
+.deft-btn-primary { background: var(--accent-fill); color: var(--on-primary-container); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-fill-line); }
+.deft-btn-primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--accent-hover); }
 .deft-btn-secondary { background: var(--surface-container-high); border-color: var(--outline-variant); color: var(--on-surface); }
 .deft-btn-ghost { background: transparent; color: var(--on-surface-variant); }
 .deft-btn-danger { color: var(--danger); }
@@ -1049,6 +1118,7 @@ input:focus, textarea:focus {
 
 @media print {
   :root,
+  :root[data-accent],
   .light,
   .dark {
     --background: #ffffff;
@@ -1068,7 +1138,12 @@ input:focus, textarea:focus {
     --primary: #1d4ed8;
     --primary-container: #dbeafe;
     --on-primary-container: #1e3a8a;
-    /* Status, edits and people: the light set, whatever is on screen. */
+    /* Highlight, status, edits and people: the light set, whatever is on screen. */
+    --hl-fill: #5F4FD1;
+    --hl-fill-hover: #5647BC;
+    --hl-soft: #E8E5F8;
+    --hl-text: #4A3BB0;
+    --hl-ring: #5F4FD1;
     --status-neutral-fg: #57524A;
     --status-neutral-bg: #EEEAE3;
     --status-progress-fg: #2C5E8F;

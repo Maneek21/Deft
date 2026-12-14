@@ -3,62 +3,16 @@ import test from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { below as belowIn, block, cross, css, over, ratio, resolve, SURFACES, tokensFor, type Rgba, type Theme } from '../ui-tests/theme-tokens';
 
 // DOCS-UI verify V21: WCAG AA contrast of the key token pairs in globals.css,
 // in both themes (`:root` is dark; `.light` overrides it). Normal text needs
 // 4.5:1. Each pair names where it shows. Pure: no browser.
+// The colour maths and the token blocks are in ui-tests/theme-tokens.ts, shared with the highlight test. These pairs are
+// measured in the default highlight; highlight.test.ts holds all six.
 const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
-const css = read('../app/globals.css');
-
-/** The custom properties declared in the first `selector {…}` block of globals.css. */
-function block(selector: string): Record<string, string> {
-  const start = css.indexOf(`\n${selector} {`);
-  assert.ok(start >= 0, `${selector} block`);
-  const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('\n}', start));
-  const tokens: Record<string, string> = {};
-  for (const match of body.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) tokens[match[1]!] = match[2]!.trim();
-  return tokens;
-}
-
-const ROOT = block(':root');
-const THEMES = { dark: ROOT, light: { ...ROOT, ...block('.light') } } as const;
-type Theme = keyof typeof THEMES;
-type Rgba = [number, number, number, number];
-
-/** A token's colour in a theme, through var() aliases. */
-function color(theme: Theme, value: string): Rgba {
-  const v = value.trim();
-  const ref = /^var\((--[\w-]+)(?:\s*,\s*(.+))?\)$/.exec(v);
-  if (ref) {
-    const next = THEMES[theme][ref[1]!] ?? ref[2];
-    assert.ok(next, `${ref[1]} in ${theme}`);
-    return color(theme, next);
-  }
-  if (v.startsWith('--')) return color(theme, `var(${v})`);
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(v);
-  if (hex) {
-    const h = hex[1]!.length === 3 ? [...hex[1]!].map((c) => c + c).join('') : hex[1]!;
-    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
-  }
-  const rgba = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(v);
-  if (rgba) return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), rgba[4] === undefined ? 1 : Number(rgba[4])];
-  throw new Error(`unparsed colour ${v} (${theme})`);
-}
-
-/** `top` (with its alpha, or `share` of it as in color-mix) over an opaque `bottom`. */
-function over(top: Rgba, bottom: Rgba, share = top[3]): Rgba {
-  return [0, 1, 2].map((i) => top[i]! * share + bottom[i]! * (1 - share)).concat(1) as Rgba;
-}
-
-function luminance([r, g, b]: Rgba): number {
-  const lin = (c: number) => { const s = c / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-}
-
-function ratio(a: Rgba, b: Rgba): number {
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
-  return (hi + 0.05) / (lo + 0.05);
-}
+const THEMES = { dark: tokensFor('dark'), light: tokensFor('light') } as const;
+const color = (theme: Theme, value: string) => resolve(THEMES[theme], value);
 
 const WHITE: Rgba = [255, 255, 255, 1];
 const BLACK_08: Rgba = [0, 0, 0, 0.08];
@@ -67,16 +21,11 @@ const BLACK_08: Rgba = [0, 0, 0, 0.08];
 function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
   const c = (token: string) => color(t, `var(${token})`);
   const chosen = over(c('--primary-container'), c('--surface-container-low'), 0.09);
-  // The violet as text. The dark theme is held to 4.5:1. The light theme is NOT, since the 164 merge-up: with
-  // --primary-container back at 164's #7C6BF0, light --accent text measures 4.02:1 on --surface (links, labels),
-  // 3.76:1 on --surface-container-low and 3.29:1 on --accent-subtle over the sidebar (the agent "AI" badge). That
-  // is what 164 ships. Follow-up (its own PR, after the 165 pack): darken light --accent or add a text-only
-  // accent token, then hold both themes to these three pairs again.
-  const accentAsText: Array<[string, Rgba, Rgba]> = t === 'dark' ? [
-    ['--accent on --accent-subtle over the sidebar (the agent "AI" badge)', c('--accent'), over(c('--accent-subtle'), c('--surface-container-low'))],
+  const accentAsText: Array<[string, Rgba, Rgba]> = [
+    ['--accent on --accent-subtle (the agent "AI" badge)', c('--accent'), over(c('--accent-subtle'), c('--surface-container-low'))],
     ['--accent as text on --surface (links, labels)', c('--accent'), c('--surface')],
     ['--accent as text on --surface-container-low', c('--accent'), c('--surface-container-low')],
-  ] : [];
+  ];
   return [
     ['.deft-btn-primary text (Done, Accept all, Share, New document) and the jump pill', c('--on-primary-container'), c('--accent-fill')],
     ['--outline on --surface (timestamps)', c('--outline'), c('--surface')],
@@ -130,8 +79,9 @@ function nonTextPairs(t: Theme): Array<[string, Rgba, Rgba]> {
     ['ChoiceList chosen border and radio (--primary-container) on the chosen card', ring, chosen],
     ['ChoiceList chosen border against the page (--surface-container-low)', ring, c('--surface-container-low')],
     ['trust level selected border (--primary-container) on --bg-active over --surface', ring, over(c('--bg-active'), c('--surface'))],
-    // Since the 164 merge-up these three fills are --accent-fill (white sits on them), so that is what is measured.
-    ['checked Checkbox fill (--accent-fill) on --surface-container-low', fill, c('--surface-container-low')],
+    // Since 170 a checked box carries the ring colour as its edge: the dark fills are too close to the palest surfaces.
+    ['checked Checkbox edge (--primary-container) on --surface-container-low', ring, c('--surface-container-low')],
+    // Since the 164 merge-up this fill is --accent-fill (white sits on it), so that is what is measured.
     ['active pill fill (--accent-fill) on --surface', fill, c('--surface')],
     // Verify wave 2: the text input focus ring (the Share dialog's "Add people or chats" sits on --surface-container),
     // and the selected Chat / Docs tab (the active pill fill) on the chat header (--surface).
@@ -290,20 +240,11 @@ test('V21: the components use the pairs measured here', () => {
 
 // ── The 170 look: the fixed colours, on every surface, in both modes ────────────────────────────────────────────────
 
-/** The six surfaces anything can sit on: ground, main panel, well, card, neutral chip, strong neutral. */
-const SURFACES = ['--surface-lowest', '--surface', '--surface-container-low', '--surface-container', '--surface-container-high', '--surface-container-highest'] as const;
 const STATUSES = ['neutral', 'progress', 'review', 'done', 'blocked'] as const;
 const STATUS_FILLS = STATUSES.map((s) => `--status-${s}-bg`);
 const TEXT_ROLES = ['--on-surface', '--on-surface-variant', '--outline', '--muted', '--text-primary', '--text-secondary', '--text-tertiary'] as const;
 
-/** Each [ink, ground] pair below `floor`, named. */
-function below(theme: Theme, floor: number, list: Array<[string, string]>): string[] {
-  return list.flatMap(([ink, ground]) => {
-    const value = ratio(color(theme, ink), color(theme, ground));
-    return value < floor ? [`${ink} on ${ground}: ${value.toFixed(2)}`] : [];
-  });
-}
-const cross = (inks: readonly string[], grounds: readonly string[]) => inks.flatMap((ink) => grounds.map((ground): [string, string] => [ink, ground]));
+const below = (theme: Theme, floor: number, pairs: Array<[string, string]>) => belowIn(THEMES[theme], floor, pairs);
 
 for (const theme of ['dark', 'light'] as const) {
   test(`170 (${theme}): every text role reads on every surface, every status fill and the agent-edit fill`, () => {

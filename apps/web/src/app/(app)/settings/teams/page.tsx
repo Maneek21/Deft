@@ -842,7 +842,7 @@ export default function TeamsSettingsPage() {
                     style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
                   >
                     <div className="flex flex-wrap items-start gap-3">
-                      <div className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md" style={{ background: 'rgba(139, 92, 246, 0.16)', color: 'var(--accent)' }}>
+                      <div className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md" style={{ background: 'var(--accent-subtle)', color: 'var(--accent)' }}>
                         <Shield size={15} />
                       </div>
                       <div className="min-w-0 flex-1">

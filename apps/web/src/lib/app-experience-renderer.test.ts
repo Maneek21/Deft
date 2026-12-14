@@ -345,17 +345,21 @@ test('primary action tokens keep small button text at 4.5:1 in both themes',()=>
   const first=luminance(foreground),second=luminance(background);
   return (Math.max(first,second)+0.05)/(Math.min(first,second)+0.05);
  };
- const declarations=(name:string)=>[...EXPERIENCE_RENDERER_CSS.matchAll(new RegExp(`--${name}:(#[0-9a-fA-F]{6})`,'gu'))].map(match=>match[1]);
- for(const name of ['ex-primary-fill','ex-primary-text','ex-primary-hover']){
-  assert.equal(declarations(name).length,2,`${name} declares a dark and a light value`);
- }
+ // Fill, hover and white text come from the page together (ui-tests/highlight.test.ts measures them in all six
+ // highlights); with no tokens on the page the fixed fallbacks are used together.
+ const fallback=(name:string,token:string)=>{
+  const found=[...EXPERIENCE_RENDERER_CSS.matchAll(new RegExp(`--${name}:var\\(--${token},(#[0-9a-fA-F]{6})\\)`,'gu'))].map(match=>match[1]);
+  assert.equal(found.length,1,`${name} is one declaration, of --${token} with a fallback`);
+  assert.equal(EXPERIENCE_RENDERER_CSS.split(`--${name}:`).length,2,`nothing sets ${name} again`);
+  return found[0];
+ };
+ const fill=fallback('ex-primary-fill','accent-fill'),hover=fallback('ex-primary-hover','accent-hover');
+ assert.equal(EXPERIENCE_RENDERER_CSS.split('--ex-primary-text:#FFFFFF').length,2,'white text, once');
+ assert.equal(EXPERIENCE_RENDERER_CSS.split('--ex-primary-text:').length,2);
  assert.match(EXPERIENCE_RENDERER_CSS,/\.ex-button-primary:hover:not\(:disabled\),\.deft-experience button\[data-record-primary\]:hover:not\(:disabled\)\s*\{[^}]*background-color:var\(--ex-primary-hover\)/);
  assert.match(EXPERIENCE_RENDERER_CSS,/\.deft-experience button\s*\{[^}]*background:var\(--ex-primary-fill\)[^}]*color:var\(--ex-primary-text\)/);
- for(let index=0;index<2;index++){
-  const fill=declarations('ex-primary-fill')[index],text=declarations('ex-primary-text')[index],hover=declarations('ex-primary-hover')[index];
-  assert.ok(contrast(text,fill)>=4.5,`${text} on ${fill}`);
-  assert.ok(contrast(text,hover)>=4.5,`${text} on hover ${hover}`);
- }
+ assert.ok(contrast('#FFFFFF',fill)>=4.5,`white on ${fill}`);
+ assert.ok(contrast('#FFFFFF',hover)>=4.5,`white on hover ${hover}`);
 });
 
 test('phone document toolbars without a menu put the heading on its own row before wrapping actions',()=>{
