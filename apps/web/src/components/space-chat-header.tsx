@@ -77,8 +77,9 @@ export function SpaceChatHeader({
   const about = isDm ? [] : [topic, spaceDescription].filter((line, index, lines): line is string => Boolean(line) && lines.indexOf(line) === index);
   return (
       /* The name with the quiet line under it, the tabs (desktop) and the actions. On a phone the views are in More. Where a
-         panel leaves a tablet less room than one row needs, the actions go to a second one. */
-      <div data-chat-header="" className="@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:flex-nowrap md:gap-x-4 md:py-1.5 md:@max-[480px]:flex-wrap">
+         panel leaves a tablet less room than one row needs, the actions go to a second one. A tablet held upright has just
+         enough for one row: there the gaps close up and the name is smaller, so that it can still be read. */
+      <div data-chat-header="" className="@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:flex-nowrap md:gap-x-4 md:py-1.5 md:@min-[480px]:@max-[560px]:gap-x-2 md:@max-[480px]:flex-wrap">
         {/* The name takes what is left of the first row on a phone, and its own width on a desktop. */}
         <div className="flex min-w-0 flex-1 basis-0 flex-col md:flex-initial md:basis-auto">
           <div className="flex min-w-0 items-center">
@@ -87,7 +88,7 @@ export function SpaceChatHeader({
               // Polish2 r1 (review M3): a name too long for the row is cut short, so its tooltip carries the whole name,
               // then the rename hint.
               <h2
-                className={`deft-place-title min-w-0 truncate${onStartRename ? ' cursor-pointer' : ''}`}
+                className={`deft-place-title md:@min-[480px]:@max-[560px]:text-[1.0625rem]! min-w-0 truncate${onStartRename ? ' cursor-pointer' : ''}`}
                 style={{ color: 'var(--on-surface)' }}
                 onDoubleClick={onStartRename}
                 title={onStartRename ? `${name}\nDouble-click to rename` : name}
@@ -127,10 +128,10 @@ export function SpaceChatHeader({
         </div>
 
         {/* Spacer (desktop: the name keeps its own width) */}
-        <div className="hidden flex-1 md:block" />
+        <div className="hidden flex-1 md:block md:@min-[480px]:@max-[560px]:hidden" />
 
         {/* Pins, members and the notification level: desktop only; on a phone they are in "More". */}
-        <div data-desktop-actions="" className="hidden flex-shrink-0 items-center gap-1.5 md:flex">
+        <div data-desktop-actions="" className="hidden flex-shrink-0 items-center gap-1.5 md:flex md:@min-[480px]:@max-[560px]:ml-auto">
           {pinCount > 0 && (
             <button ref={pinsRef} type="button" className="deft-pill tabular-nums"
               onClick={onTogglePins}

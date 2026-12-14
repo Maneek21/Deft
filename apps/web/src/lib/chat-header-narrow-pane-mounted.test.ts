@@ -34,9 +34,9 @@ import { SpaceChatHeader } from './src/components/space-chat-header';
 function Harness() {
   const c = window.__config;
   const [level, setLevel] = useState(c.level);
-  return <div className="px-3 md:px-5" style={{ width: c.width || '100%' }}>
+  return <div className={c.pane ? '@container' : 'px-3 md:px-5'} style={c.pane ? { width: c.pane, padding: '0 20px' } : { width: c.width || '100%' }}>
     <SpaceChatHeader isDm={c.dm} name={c.name} topic="A very long fictional observatory topic repeated until the available space is exhausted"
-      activeTab="chat" onTab={() => {}} pinCount={123} memberCount={4567}
+      activeTab="chat" onTab={() => {}} pinCount={c.pane ? 0 : 123} memberCount={c.pane ? 6 : 4567}
       onMembers={() => { window.__members = (window.__members || 0) + 1; }}
       notifyLevel={level} onNotifyLevel={next => { setLevel(next); window.__chosen = next; }}
       huddle={c.huddle ? <button className="deft-pill" aria-label="Fictional active huddle"><Mic size={13} /><span className="hidden md:inline">In Huddle</span></button> : null}
@@ -44,6 +44,26 @@ function Harness() {
   </div>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
+
+test('on a tablet held upright, beside the menu, the name of a channel can be read and the controls stay on one row', async () => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundle(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true });
+    await page.setContent(appHtml({ theme: 'light', css }));
+    await page.evaluate(() => { (window as any).__config = { name: 'beacon-2-launch', pane: '528px', level: 'all', huddle: true }; });
+    await page.addScriptTag({ content: js });
+    const row = page.locator('[data-chat-header]');
+    await row.waitFor();
+    const at = await row.evaluate((el: HTMLElement) => ({
+      name: el.querySelector('h2')!.getBoundingClientRect().width, height: el.getBoundingClientRect().height, over: el.scrollWidth - el.clientWidth,
+    }));
+    assert.ok(at.name >= 40, `the name has ${at.name} px`);
+    assert.ok(at.height <= 68, `one row, ${at.height} px high`); // the controls are 44 px high under a finger
+    assert.ok(at.over <= 1, `nothing runs off the side: ${at.over} px`);
+  } finally { await browser.close(); }
+});
 
 test('a 560px desktop pane keeps every control inside one 48px row with long names, counts and a huddle', async (t) => {
   const css = await appStyles(['src/components/space-chat-header.tsx']);
