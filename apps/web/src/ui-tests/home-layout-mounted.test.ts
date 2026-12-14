@@ -249,16 +249,29 @@ test('a height given to a card in one column is its greatest height there', asyn
   near((await box(card(page, 'My work'))).height, 480, 'without one, a long list stops at 480');
   await page.getByRole('button', { name: 'Customize dashboard' }).click();
   const handle = page.locator('.react-grid-item').filter({ has: page.getByRole('heading', { name: 'My work' }) }).locator('.react-resizable-handle-se');
-  await handle.scrollIntoViewIfNeeded();
+  // Away from the screen's edges, and after the grid's own 200 ms transitions.
+  await handle.evaluate((el: Element) => el.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(300);
   const grip = await box(handle);
+  const under = await handle.evaluate((el: Element) => {
+    const at = el.getBoundingClientRect();
+    const top = document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2);
+    return top === el ? 'the handle' : `${top?.tagName} ${top?.className}`;
+  });
+  assert.equal(under, 'the handle', 'nothing covers the handle');
   await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
   await page.mouse.down();
   await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 - 72, { steps: 12 });
   await page.mouse.up();
   await page.getByRole('button', { name: 'Done customizing' }).click();
   await page.waitForTimeout(200);
+  // The narrow height first, so that a failure says whether it was never saved or saved and not read.
+  const kept = JSON.parse(await saved(page)).responsiveLayouts ?? {};
+  const narrowHeights = Object.fromEntries(['sm', 'xs', 'xxs'].map((name) => [name, kept[name]?.find((entry: { i: string }) => entry.i === 'my-work')?.h]));
+  const gridWidth = (await box(page.locator('.dashboard4-grid'))).width;
+  assert.ok(Object.values(narrowHeights).includes(4), `a narrow height of 4 was saved: ${JSON.stringify(narrowHeights)} at a grid ${gridWidth} wide`);
   // One row less than it was: four rows is also the smallest this card goes.
-  near((await box(card(page, 'My work'))).height, 4 * 72 - 12, 'the height the person gave');
+  near((await box(card(page, 'My work'))).height, 4 * 72 - 12, `the height the person gave (saved ${JSON.stringify(narrowHeights)}, grid ${gridWidth} wide)`);
   assert.ok(await hidden(page, 'My work') > 100, 'and it scrolls inside');
   assert.equal(JSON.parse(await saved(page)).placements[0].h, 5, 'the two-column height stays');
   assert.deepEqual(errors, []);
@@ -322,7 +335,7 @@ for (const width of [360, 390]) test(`${width} px: no link in the sentence cover
   const { page } = await open(t, width, 780, { answers: BUSY });
   const links = page.locator('p.lede a');
   await links.nth(2).waitFor();
-  const boxes = [];
+  const boxes: Awaited<ReturnType<typeof box>>[] = [];
   for (let i = 0; i < await links.count(); i++) boxes.push(await box(links.nth(i)));
   for (const [i, a] of boxes.entries()) {
     assert.ok(a.height >= 43.5, `a touch target: ${a.height}`);
@@ -346,6 +359,8 @@ test('a request decided elsewhere stops being offered on the Agent card', async 
     answers: { '/api/agent/actions/pending': [{ id: 'p1' }], '/api/dashboard/agent-activity': [request] },
   });
   await card(page, 'Agent').getByRole('link', { name: 'Review in Notifications' }).waitFor();
+  // A return to the window reads again only after the first 5 seconds (SWR's focusThrottleInterval).
+  await page.waitForTimeout(5100);
   await page.evaluate((done: unknown) => {
     const home = (window as any).__deftHome;
     home['/api/agent/actions/pending'] = [];
