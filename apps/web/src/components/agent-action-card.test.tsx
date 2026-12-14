@@ -27,7 +27,7 @@ test('message approvals show the destination and full draft without raw routing 
     const html = renderCard({ action: 'send_message', params: {
       target: { space_id: 'space-42' }, resolved_space_id: 'space-42', content: 'Ready to review',
     } }, variant);
-    assert.match(html, /Post to #design/);
+    assert.match(html, /wants to post in #design/);
     assert.match(html, /Ready to review/);
     assert.doesNotMatch(html, /space-42|space_id|selected space/);
   }
@@ -37,16 +37,16 @@ test('message approvals name a direct recipient even with a resolved chat ID', (
   const html = renderCard({ action: 'send_message', params: {
     target: { user_id: 'member-42' }, resolved_space_id: 'dm-42', content: 'Hello',
   } });
-  assert.match(html, /Post to Ari/);
+  assert.match(html, /wants to send a message to Ari/);
   assert.doesNotMatch(html, /member-42|dm-42|selected space/);
 });
 
 test('message approvals keep supplied names and handle unavailable or absent targets', () => {
   const message = (params: AgentAction['params']) => renderCard({ action: 'message_post', params: { content: 'Hello', ...params } });
-  assert.match(message({ space_name: 'news' }), /Post to #news/);
-  assert.match(message({ target: { user_name: 'Sam' }, resolved_space_id: 'dm-123' }), /Post to Sam/);
+  assert.match(message({ space_name: 'news' }), /wants to post in #news/);
+  assert.match(message({ target: { user_name: 'Sam' }, resolved_space_id: 'dm-123' }), /wants to send a message to Sam/);
   assert.doesNotMatch(message({ space_id: 'unknown-42' }), /unknown-42|selected space|#design/);
-  assert.match(message({}), /Post to chat/);
+  assert.match(message({}), /An agent wants to post</);
 });
 
 test('a failed capture names the failure and links to capture history without promising a retry', () => {

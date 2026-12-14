@@ -69,13 +69,13 @@ const buttonTag = (markup: string, label: string) => {
   return match[0].slice(0, match[0].indexOf('>') + 1);
 };
 
-test('U7: the requester\'s card says "Suggested edit", the summary, where and from whom, and each change before and after, with the review link', () => {
+test('U7: the requester\'s card says who suggests it and who asked, the summary, where, and each change before and after, with the review link', () => {
   for (const variant of ['review', 'compact'] as const) {
     const markup = render(action(), variant);
     const text = readable(markup);
-    assert.match(text, /Suggested edit/, `${variant}: the eyebrow`);
+    assert.match(text, /Hermes suggests a change\. You asked, /, `${variant}: who, and who asked`);
     assert.match(text, /Tighten the retry section/, `${variant}: the summary`);
-    assert.match(text, /In Retry policy · Hermes for you/, `${variant}: the subtitle`);
+    assert.match(text, /In Retry policy/, `${variant}: where`);
     assert.match(text, /Retries stop after five attempts or two minutes/, `${variant}: the changed block before`);
     assert.match(text, /Retries stop after three attempts/, `${variant}: and after`);
     assert.match(text, /Every failed attempt is logged/, `${variant}: an added block`);
@@ -91,12 +91,11 @@ test('U7: the requester\'s card says "Suggested edit", the summary, where and fr
     for (const gone of [/Action\s+draft/i, /Source:/, /Dismiss/, /Details/, /Needs approval/]) {
       assert.doesNotMatch(text, gone, `${variant}: no ${gone}`);
     }
-    assert.equal((text.match(/just now/g) ?? []).length, 1, `${variant}: the age is said once, in the time`);
     assert.equal((text.match(/Tighten the retry section/g) ?? []).length, 1, `${variant}: the summary is said once`);
   }
 });
 
-test('fix round 1 (I3), U7: the card shows the first three changes, then "Show 4 more", inside a list that scrolls', () => {
+test('fix round 1 (I3), U7: the card shows the first three changes, then "Show 4 more", and its main button opens them before it accepts anything', () => {
   const many: SuggestionReview = {
     ...REVIEW,
     blocks: Array.from({ length: 7 }, (_, i) => ({
@@ -111,7 +110,9 @@ test('fix round 1 (I3), U7: the card shows the first three changes, then "Show 4
     }
     assert.ok(!markup.includes('Old line 4'), `${variant}: the fourth waits behind "Show more"`);
     assert.match(readable(markup), /Show 4 more/, `${variant}: says how many more`);
-    assert.match(markup, /class="[^"]*max-h-80[^"]*overflow-y-auto/, `${variant}: the list scrolls rather than growing the card`);
+    buttonTag(markup, 'Review');
+    assert.doesNotMatch(readable(markup), /Accept all/, `${variant}: nothing to accept before all seven were shown`);
+    assert.doesNotMatch(markup, /overflow-y-auto/, `${variant}: no small box to scroll inside (170)`);
   }
 });
 

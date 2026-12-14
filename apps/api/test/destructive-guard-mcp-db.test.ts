@@ -18,6 +18,7 @@ import {
 } from '@deft/mcp';
 import { closeDb } from '../src/lib/db.js';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { createPlanRow } from '../src/lib/agent-plans.js';
 import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from '../src/lib/env.js';
 import { shutdownAppRunRuntime } from '../src/lib/app-run-runtime.js';
@@ -238,6 +239,11 @@ legacyTest('W2a1-b: a direct call of a connected tool that declares destructiveH
   const row = await client.query('SELECT approval_status, approval_tier, executed_at FROM agent_actions WHERE id = $1', [outcome.actionId]);
   assert.equal(row.rows[0].approval_status, 'pending');
   assert.equal(row.rows[0].executed_at, null);
+  // The list kept with the connection is older and calls it harmless: the review still asks to confirm.
+  await client.query('UPDATE mcp_connections SET tools_cache = $2::jsonb WHERE id = $1',
+    [CONNECTION_ID, JSON.stringify([{ name: PREFIXED_HINTED, originalName: HINTED_TOOL, annotations: { destructiveHint: false } }])]);
+  const facts = (await approvalReviewFacts({ id: USER_ID, org_id: ORG_ID, role: 'owner' }, [outcome.actionId])).get(outcome.actionId);
+  assert.equal(facts?.review_level, 'confirm');
 
   // R2-3: stored and returned at tier full, visible to the requester, and
   // approving it calls the provider exactly once.

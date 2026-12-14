@@ -5351,7 +5351,7 @@ export const actionReceipts = pgTable('action_receipts', {
   ...orgId(),
   action_id: text('action_id').notNull().references(() => agentActions.id),
   employee_id: text('employee_id').references(() => agentEmployees.id),
-  proposer: text('proposer').$type<'defty' | 'employee' | 'user' | 'cron'>().notNull(),
+  proposer: text('proposer').$type<'defty' | 'employee' | 'user' | 'cron' | 'unknown'>().notNull(),
   proposer_id: text('proposer_id'),
   approver_id: text('approver_id').references(() => users.id),
   decision: text('decision').$type<'auto_executed' | 'approved' | 'rejected' | 'expired'>().notNull(),

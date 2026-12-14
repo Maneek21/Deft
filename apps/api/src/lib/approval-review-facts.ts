@@ -1,0 +1,609 @@
+// What an approval says about itself on every list, card and notification: how
+// carefully it must be read before it is approved, whether it runs in a
+// connected tool, where it will land, and who proposed it.
+//
+// These are facts for the screen. They decide no permission: who may approve,
+// and what may run without asking, stay with the approve and reject routes
+// and lib/agent-approval.ts.
+//
+// Every route reads them here, from the stored action by its id
+// (`approvalReviewFacts`), so the same action says the same thing everywhere,
+// whichever columns a route selects and whatever it hides from its reader.
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { agentActions, agentEmployees, mcpConnections, projects, tasks, users } from '@deft/db/schema';
+import { documents, drives } from '@deft/db/documents';
+import { db } from './db.js';
+import { authorizeNativeActionTarget, memberSpaces } from './agent-action-visibility.js';
+import { parseProjectTaskIdentifier } from './agent-actions.js';
+import { TOOL_APPROVAL_TIERS, isDestructiveAction, wasHeldAsDestructive, type ToolAnnotations } from './agent-approval.js';
+import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
+import { visibleDocumentCondition, visibleDriveCondition } from './document-access-sql.js';
+import { documentTextHiddenFrom, noteToWikiParamsWithoutTitle } from './document-draft-params.js';
+import { actionContentVisibleSql } from './module-action-visibility.js';
+import { hasHumanMcpBulkProvenance } from './module-record-bulk-create.js';
+import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
+import { visibleProjectSql } from './project-visibility.js';
+import { readableSpaceSql } from './space-visibility.js';
+import { visibleTaskCondition } from './task-visibility.js';
+
+/** `card`: decided on the card. `open`: read in full first. `confirm`: read in full, then confirmed. */
+export type ApprovalReviewLevel = 'card' | 'open' | 'confirm';
+export type ApprovalProposer = 'user' | 'employee' | 'defty' | 'unknown';
+
+/**
+ * Where the action posts, sends or creates. `id` is empty and `name` null
+ * when the place could not be found, or this reader may not open it. A room
+ * has `direct` when it is a conversation between people, not a channel, so it
+ * is written without `#`. `place` is anywhere else something is made: a drive, a document, an app, Knowledge, a repository.
+ */
+export type ApprovalTarget =
+  | { kind: 'space'; id: string; name: string | null; direct?: true }
+  | { kind: 'thread'; id: string; name: string | null; room_name: string | null; direct?: true }
+  | { kind: 'person' | 'project' | 'place'; id: string; name: string | null };
+
+export type ApprovalReviewFacts = {
+  review_level: ApprovalReviewLevel;
+  connected_tool: boolean;
+  /** This reader is not shown all the action holds: a draft kept for the person who asked, or a comment on a document they cannot open. */
+  content_withheld: boolean;
+  /** Null when the action posts, sends and creates nothing, or when its content is hidden from this reader. */
+  target: ApprovalTarget | null;
+  proposer: ApprovalProposer;
+  /** Who asked for it, for the line "Only Nadia can read this draft." Null when this reader may not see that person. */
+  requested_by_name: string | null;
+};
+
+type Params = Record<string, unknown>;
+const record = (value: unknown): Params =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Params : {};
+const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
+
+// ── How carefully it must be read ──
+
+/**
+ * A tool of a connection, which acts outside Deft. The tools a connected
+ * agent uses inside Deft (`task_create`, `message_post`) are not.
+ */
+export function isConnectedToolAction(row: { action: string; mcp_connection_id?: string | null }): boolean {
+  return Boolean(row.mcp_connection_id) || row.action.startsWith('mcp__');
+}
+
+/**
+ * What a connection's kept tool list says about the tool: its hints, null when
+ * it is listed without any, and undefined when it is not listed.
+ */
+export function cachedToolAnnotations(toolsCache: unknown, action: string): ToolAnnotations {
+  if (!Array.isArray(toolsCache)) return undefined;
+  const tool = toolsCache.map(record).find((entry) => entry.name === action || entry.originalName === action);
+  if (!tool) return undefined;
+  return tool.annotations !== null && typeof tool.annotations === 'object' ? tool.annotations as ToolAnnotations : null;
+}
+
+/**
+ * How carefully a person must read the action before approving it. Worked out
+ * from the stored params, never from the ones a reader is shown.
+ * `toolAnnotations` is `cachedToolAnnotations` for a connected tool; undefined
+ * means nobody can say what the tool does.
+ */
+export function approvalReviewLevel(
+  row: { action: string; params?: unknown; approval_tier: string; mcp_connection_id?: string | null; before_state?: unknown },
+  toolAnnotations: ToolAnnotations,
+): ApprovalReviewLevel {
+  if (isDestructiveAction(row.action, row.params, toolAnnotations)) return 'confirm';
+  if (isConnectedToolAction(row)) {
+    return toolAnnotations === undefined || wasHeldAsDestructive(row.before_state) ? 'confirm' : 'open';
+  }
+  // The table itself: getApprovalTier answers `full` for a tool it has no entry for.
+  const ownTier = Object.hasOwn(TOOL_APPROVAL_TIERS, row.action) ? TOOL_APPROVAL_TIERS[row.action] : undefined;
+  if (row.approval_tier === 'full') return ownTier === 'full' ? 'card' : 'open';
+  return ownTier === undefined ? 'confirm' : 'card';
+}
+
+// ── Who proposed it ──
+
+/**
+ * The sources only Defty writes an action with, when no agent employee is on
+ * the row. A source that is not here is never called Defty. Every `source`
+ * written in this package has a pinned answer in
+ * test/approval-review-facts.test.ts.
+ */
+export const DEFTY_ACTION_SOURCES: readonly string[] = Object.freeze([
+  'native', 'plan', 'mention', 'defty_capture', 'action_compiler', 'document_edit_exception', 'memory_capture',
+  'deterministic_guardrail', 'deterministic_create_task_fallback', 'deterministic_status_update_fallback',
+  'deterministic_referential_status_update_fallback', 'deterministic_post_message_fallback',
+  // Defty's reading of a file attached to a message to it.
+  'deterministic_csv_import', 'deterministic_workspace_plan_import',
+  // Defty trying a failed step of an approved plan again (agent-plans.ts, its only caller).
+  'background',
+]);
+
+type EmployeeIdentity = { slug?: string | null; runtime_kind?: string | null; is_byoa?: boolean | null };
+
+/** Who proposed the action, as far as the row proves it. */
+export function approvalProposer(row: {
+  action: string; source: string | null; agent_employee_id: string | null; params: unknown; employee?: EmployeeIdentity | null;
+}): ApprovalProposer {
+  if (hasHumanMcpBulkProvenance(row)) return 'user';
+  if (row.agent_employee_id) return isCanonicalDeftyEmployee(row.employee) ? 'defty' : 'employee';
+  return row.source !== null && DEFTY_ACTION_SOURCES.includes(row.source) ? 'defty' : 'unknown';
+}
+
+/**
+ * True when the action's text was written for the person who asked and
+ * `viewerId` is someone else. A comment on a document the reader cannot open
+ * is withheld too (`approvalReviewFacts`).
+ */
+export function approvalContentWithheld(row: { action: string; params?: unknown; user_id?: string | null }, viewerId: string): boolean {
+  return documentTextHiddenFrom(row, viewerId)
+    || (row.user_id !== viewerId && (row.action === 'edit_document' || noteToWikiParamsWithoutTitle(row.action, row.params) !== row.params));
+}
+
+// ── Where it will land ──
+
+/** The place an action names, before anything is looked up. `unknown`: it makes something, and does not say where. */
+export type ApprovalTargetRef =
+  /** `person`: whom the agent meant, true only when the room is a conversation with them. */
+  | { kind: 'space'; id: string; person?: string }
+  /** Named, not identified: the executor's own lookup finds it. */
+  | { kind: 'space_name'; name: string }
+  | { kind: 'thread'; message_id: string; space_id: string | null }
+  | { kind: 'person'; id: string }
+  | { kind: 'project'; id: string }
+  /** The project of a task. */
+  | { kind: 'task'; identifier: string }
+  /** A drive, the drive of a page, or (neither) the drive of the person who asked. */
+  | { kind: 'drive'; id: string | null; parent_document_id: string | null }
+  | { kind: 'document'; id: string }
+  | { kind: 'app'; id: string; name: string | null }
+  | { kind: 'place'; id: string; name: string }
+  | { kind: 'unknown'; of: ApprovalTarget['kind'] };
+
+type TargetRow = {
+  action: string; params: unknown; user_id?: string | null; mcp_connection_id?: string | null;
+  result?: unknown; after_state?: unknown; executed_at?: Date | null;
+};
+
+/** The room a finished action wrote in, which a name, looked up again today, may no longer mean. */
+const wroteIn = (row: TargetRow): string | null =>
+  row.executed_at ? text(record(row.after_state).space_id) ?? text(record(row.result).space_id) : null;
+
+const KNOWLEDGE: ApprovalTargetRef = { kind: 'place', id: 'knowledge', name: 'Knowledge' };
+const unknown = (of: ApprovalTarget['kind']): ApprovalTargetRef => ({ kind: 'unknown', of });
+
+/**
+ * Where the action lands, read from its params the way its executor reads
+ * them, so the place on the card is the place that gets the post. Null only
+ * for an action that posts, sends and creates nothing in Deft.
+ */
+export function approvalTargetRef(row: TargetRow): ApprovalTargetRef | null {
+  if (isConnectedToolAction(row)) return null;
+  const params = record(row.params);
+  const result = record(row.result);
+  const written = wroteIn(row);
+  const space = (id: unknown): ApprovalTargetRef => {
+    const found = text(id);
+    return found ? { kind: 'space', id: found } : unknown('space');
+  };
+  const named = (name: unknown): ApprovalTargetRef => {
+    const found = text(name);
+    return found ? { kind: 'space_name', name: found } : unknown('space');
+  };
+  switch (row.action) {
+    case 'post_message':
+      if (written) return space(written);
+      // agent-action-visibility.ts and the executor: space_id, then resolved_space_id, then the name.
+      return params.space_id ?? params.resolved_space_id ? space(params.space_id ?? params.resolved_space_id) : named(params.space_name);
+    case 'message_post':
+      return inThread(params.parent_id, written ?? params.space_id) ?? space(written ?? params.space_id);
+    case 'send_message': {
+      // The executor's order (agent-approval-resolver.ts): the room, and the thread in `parent_id`.
+      // Whom or what else the agent named sends it nowhere.
+      const target = record(params.target);
+      const room = text(written ?? params.resolved_space_id ?? target.space_id);
+      if (!room) return unknown('space');
+      const person = text(target.user_id);
+      return inThread(params.parent_id, room) ?? { kind: 'space', id: room, ...(person ? { person } : {}) };
+    }
+    case 'post_thread_reply':
+      // Only the message it answers says where a reply goes.
+      return inThread(params.parent_message_id, null) ?? unknown('thread');
+    case 'document_send': {
+      const person = text(params.target_user_id) ?? text(params.user_id);
+      if (person) return { kind: 'person', id: person };
+      const room = params.resolved_space_id ?? params.space_id;
+      // `parent_id` is where it is posted: also the thread it was asked for in, which names no `thread_id`.
+      return inThread(params.parent_id ?? params.thread_id, room) ?? space(room);
+    }
+    case 'add_knowledge':
+      return written ? space(written) : named(params.space_name);
+    case 'write_canvas':
+      return named(params.space_name);
+    case 'create_task': {
+      const project = text(params.resolved_project_id) ?? text(result.project_id);
+      return project ? { kind: 'project', id: project } : taskOf(result.task_id) ?? unknown('project');
+    }
+    case 'task_create': {
+      const project = text(params.project_id) ?? text(result.project_id);
+      return project ? { kind: 'project', id: project } : unknown('project');
+    }
+    case 'comment_on_task':
+      return taskOf(params.task_identifier) ?? unknown('project');
+    case 'add_task_comment':
+      // The older name of a task_update with a comment (mcp-approval-actions.ts).
+      return taskOf(params.task_id) ?? unknown('project');
+    case 'task_update':
+      // A comment is posted; every other change adds nothing.
+      return text(record(params.patch).comment) ? taskOf(params.task_id) ?? unknown('project') : null;
+    case 'workspace_plan_import': {
+      const plan = Array.isArray(params.projects) ? params.projects.map(record) : [];
+      const only = plan.length === 1 ? plan[0]! : null;
+      if (only && text(only.id) && only.create_project !== true) return { kind: 'project', id: text(only.id)! };
+      if (only && text(only.name)) return { kind: 'place', id: text(only.id) ?? 'projects', name: text(only.name)! };
+      return plan.length > 1 ? { kind: 'place', id: 'projects', name: `${plan.length} projects` } : unknown('project');
+    }
+    case 'wiki_create':
+      return params.scope === 'space' ? space(params.source_space_id ?? params.space_id) : KNOWLEDGE;
+    case 'wiki_write':
+    case 'note_to_wiki':
+      return KNOWLEDGE;
+    case 'create_reminder':
+      return row.user_id ? { kind: 'person', id: row.user_id } : unknown('person');
+    case 'create_note':
+      if (params.visibility === 'space') return space(params.visibility_space_id);
+      if (params.visibility === 'org') return { kind: 'place', id: 'shared-notes', name: 'Shared notes' };
+      return { kind: 'drive', id: null, parent_document_id: null };
+    case 'create_document':
+      return { kind: 'drive', id: text(params.drive_id), parent_document_id: text(params.parent_document_id) };
+    case 'comment_on_document': {
+      const document = text(params.document_id);
+      return document ? { kind: 'document', id: document } : unknown('place');
+    }
+    case 'module_record_create':
+    case 'module_record_bulk_create': {
+      const app = text(params.module_id);
+      return app ? { kind: 'app', id: app, name: text(params.module_name) } : unknown('place');
+    }
+    case 'create_github_issue': {
+      const repository = text(params.repo) ?? text(params.repository);
+      return repository ? { kind: 'place', id: repository, name: repository } : unknown('place');
+    }
+    case 'create_plan':
+      return { kind: 'place', id: 'plan', name: 'A plan in this conversation' };
+    case 'manage_agent_employee':
+    case 'manage_mcp_connection':
+    case 'manage_triggers':
+      return params.action === 'create' || params.action === 'add'
+        ? { kind: 'place', id: 'settings', name: 'Workspace settings' }
+        : null;
+    default:
+      return null;
+  }
+}
+
+function inThread(message: unknown, room: unknown): ApprovalTargetRef | null {
+  const id = text(message);
+  return id ? { kind: 'thread', message_id: id, space_id: text(room) } : null;
+}
+
+function taskOf(identifier: unknown): ApprovalTargetRef | null {
+  const found = text(identifier);
+  return found ? { kind: 'task', identifier: found } : null;
+}
+
+// ── Reading them ──
+
+type Viewer = { id: string; org_id: string; role?: string };
+
+const rowsOf = <T>(result: unknown): T[] =>
+  ((result as { rows?: T[] }).rows ?? (Array.isArray(result) ? result as T[] : []));
+const unique = (ids: Iterable<string | null | undefined>): string[] => [...new Set([...ids].filter((id): id is string => Boolean(id)))];
+const idList = (ids: readonly string[]) => sql.join(ids.map((id) => sql`${id}`), sql`, `);
+
+/**
+ * The facts of each of these actions, for this reader. Read from the stored
+ * action, so a caller that selects fewer columns or has already hidden some
+ * gets the same answer. The caller decides which actions the reader may see;
+ * an action outside the reader's workspace is absent.
+ */
+export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly string[]): Promise<Map<string, ApprovalReviewFacts>> {
+  const ids = unique(actionIds);
+  if (ids.length === 0) return new Map();
+  const rows = await db.select({
+    id: agentActions.id,
+    user_id: agentActions.user_id,
+    action: agentActions.action,
+    params: agentActions.params,
+    result: agentActions.result,
+    before_state: agentActions.before_state,
+    after_state: agentActions.after_state,
+    executed_at: agentActions.executed_at,
+    approval_status: agentActions.approval_status,
+    source: agentActions.source,
+    approval_tier: agentActions.approval_tier,
+    mcp_connection_id: agentActions.mcp_connection_id,
+    agent_employee_id: agentActions.agent_employee_id,
+    employee: { slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa },
+    employee_user_id: agentEmployees.user_id,
+    content_visible: actionContentVisibleSql(viewer.role, { userId: viewer.id, orgId: viewer.org_id }),
+  })
+    .from(agentActions)
+    .leftJoin(agentEmployees, and(eq(agentEmployees.id, agentActions.agent_employee_id), eq(agentEmployees.org_id, agentActions.org_id)))
+    .where(and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id)));
+
+  const annotations = await connectedToolAnnotations(viewer.org_id, rows);
+  const commentedOn = (row: { action: string; params: unknown }) =>
+    row.action === 'comment_on_document' ? text(record(row.params).document_id) : null;
+  const openDocuments = await documentsFor(viewer, unique(rows.map(commentedOn)));
+  const targets = await approvalTargets(viewer, rows.filter((row) => row.content_visible !== false), openDocuments);
+  const askers = await peopleFor(viewer, rows.map((row) => row.user_id));
+  return new Map(rows.map((row) => [row.id, {
+    review_level: approvalReviewLevel(row, annotations(row)),
+    connected_tool: isConnectedToolAction(row),
+    content_withheld: approvalContentWithheld(row, viewer.id)
+      || (row.action === 'comment_on_document' && !openDocuments.has(commentedOn(row) ?? '')),
+    target: targets.get(row.id) ?? null,
+    proposer: approvalProposer(row),
+    requested_by_name: askers.get(row.user_id) ?? null,
+  }]));
+}
+
+/** Each row with its facts, for a route about to answer. */
+export async function withApprovalReviewFacts<T extends { id: string }>(
+  viewer: Viewer, rows: readonly T[],
+): Promise<Array<T & Partial<ApprovalReviewFacts>>> {
+  const facts = await approvalReviewFacts(viewer, rows.map((row) => row.id));
+  return rows.map((row) => ({ ...row, ...facts.get(row.id) }));
+}
+
+/** Each connection's kept tool list, read once for the whole list of actions. */
+async function connectedToolAnnotations(
+  orgId: string, rows: ReadonlyArray<{ action: string; mcp_connection_id: string | null }>,
+): Promise<(row: { action: string; mcp_connection_id: string | null }) => ToolAnnotations> {
+  const ids = unique(rows.map((row) => row.mcp_connection_id));
+  const caches = ids.length === 0 ? [] : await db
+    .select({ id: mcpConnections.id, tools_cache: mcpConnections.tools_cache })
+    .from(mcpConnections)
+    .where(and(inArray(mcpConnections.id, ids), eq(mcpConnections.org_id, orgId)));
+  const byId = new Map(caches.map((connection) => [connection.id, connection.tools_cache]));
+  return (row) => row.mcp_connection_id ? cachedToolAnnotations(byId.get(row.mcp_connection_id), row.action) : undefined;
+}
+
+type LoadedRow = TargetRow & { id: string; user_id: string; employee_user_id: string | null; approval_status: string };
+
+async function approvalTargets(
+  viewer: Viewer, rows: readonly LoadedRow[], documentTitles: ReadonlyMap<string, string>,
+): Promise<Map<string, ApprovalTarget>> {
+  const refs = new Map<string, { row: LoadedRow; ref: ApprovalTargetRef }>();
+  const roomsOf = onceEach(memberSpaces);
+  for (const row of rows) {
+    let ref = approvalTargetRef(row);
+    if (!ref) continue;
+    // A name is looked up while the action waits. Afterwards it may mean another room.
+    if (ref.kind === 'space_name') ref = row.approval_status === 'pending' ? await namedRoom(viewer.org_id, row, roomsOf) : unknown('space');
+    refs.set(row.id, { row, ref });
+  }
+  if (refs.size === 0) return new Map();
+  const all = [...refs.values()].map(({ ref }) => ref);
+  const of = <K extends ApprovalTargetRef['kind']>(kind: K) =>
+    all.filter((ref): ref is Extract<ApprovalTargetRef, { kind: K }> => ref.kind === kind);
+
+  const threads = await threadPlaces(viewer.org_id, of('thread').map((ref) => ref.message_id));
+  const rooms = await roomsFor(viewer, [
+    ...of('space').map((ref) => ref.id),
+    ...of('thread').flatMap((ref) => [ref.space_id, threads.get(ref.message_id)?.space_id ?? null]),
+  ]);
+  const withOnly = await conversationsWithOnly(viewer.org_id, of('space').flatMap((ref) => ref.person ? [ref.id] : []));
+  const taskProjects = await projectsOfTasks(viewer, of('task').map((ref) => ref.identifier));
+  const projectNames = await projectsFor(viewer, [...of('project').map((ref) => ref.id), ...taskProjects.values()]);
+  const driveRefs = [...refs.values()].flatMap(({ row, ref }) => ref.kind === 'drive' ? [{ ...ref, asker: row.user_id }] : []);
+  const driveNames = await drivesFor(viewer, driveRefs);
+  const appNames = await appsFor(viewer.org_id, of('app').map((ref) => ref.id));
+  const people = await peopleFor(viewer, [
+    ...of('person').map((ref) => ref.id), ...of('space').map((ref) => ref.person), ...driveRefs.map((ref) => ref.asker),
+  ]);
+  // What this reader cannot open or see is told by neither its name nor its id.
+  const told = (id: string, name: string | null | undefined) => name ? { id, name } : { id: '', name: null };
+
+  const answer = ({ row, ref }: { row: LoadedRow; ref: ApprovalTargetRef }): ApprovalTarget => {
+    switch (ref.kind) {
+      case 'space': {
+        // A message to a person is told by the person, also when the conversation is not this reader's to open.
+        if (ref.person && withOnly(ref.id, row) === ref.person) return { kind: 'person', ...told(ref.person, people.get(ref.person)) };
+        const room = rooms.get(ref.id);
+        const person = room?.person(row) ?? null;
+        if (person) return { kind: 'person', ...person };
+        return { kind: 'space', id: room ? ref.id : '', name: room?.name ?? null, ...(room?.direct ? { direct: true as const } : {}) };
+      }
+      case 'thread': {
+        // send_message and document_send post in their own room, under the thread they name.
+        const place = threads.get(ref.message_id);
+        const room = rooms.get(ref.space_id ?? place?.space_id ?? '');
+        const name = room ? room.person(row)?.name ?? room.name : null;
+        // The message may be in another room than the one that gets the post.
+        return { kind: 'thread', id: place && rooms.has(place.space_id) ? place.root_id : '', name, room_name: name, ...(room?.direct ? { direct: true as const } : {}) };
+      }
+      case 'person':
+        return { kind: 'person', ...told(ref.id, people.get(ref.id)) };
+      case 'project':
+        return { kind: 'project', ...told(ref.id, projectNames.get(ref.id)) };
+      case 'task': {
+        const project = taskProjects.get(ref.identifier) ?? '';
+        return { kind: 'project', ...told(project, projectNames.get(project)) };
+      }
+      case 'drive': {
+        const own = !ref.id && !ref.parent_document_id;
+        if (!own) return { kind: 'place', ...driveNames(ref) };
+        const asker = people.get(row.user_id);
+        return { kind: 'place', id: 'my-drive', name: row.user_id === viewer.id ? 'My drive' : asker ? `${asker}’s drive` : null };
+      }
+      case 'document':
+        // To everyone who can open it, as the comment's own preview does (pendingCommentPreview).
+        return { kind: 'place', ...told(ref.id, documentTitles.get(ref.id)) };
+      case 'app':
+        return { kind: 'place', id: ref.id, name: appNames.get(ref.id) ?? ref.name };
+      case 'place':
+        return { kind: 'place', id: ref.id, name: ref.name };
+      case 'unknown':
+        return ref.of === 'thread' ? { kind: 'thread', id: '', name: null, room_name: null } : { kind: ref.of, id: '', name: null };
+      case 'space_name':
+        return { kind: 'space', id: '', name: null };
+    }
+  };
+  return new Map([...refs].map(([id, entry]) => [id, answer(entry)]));
+}
+
+/** The same read once for the same arguments. */
+function onceEach<A extends unknown[], T>(read: (...args: A) => Promise<T>): (...args: A) => Promise<T> {
+  const answers = new Map<string, Promise<T>>();
+  return (...args) => {
+    const key = JSON.stringify(args);
+    const known = answers.get(key) ?? read(...args);
+    answers.set(key, known);
+    return known;
+  };
+}
+
+/** The room a name means to the executor: the one lookup it uses, for the person it acts for. */
+async function namedRoom(orgId: string, row: LoadedRow, roomsOf: typeof memberSpaces): Promise<ApprovalTargetRef> {
+  const found = await authorizeNativeActionTarget(row.action, record(row.params), orgId, row.user_id, roomsOf);
+  const id = 'params' in found ? text(found.params.resolved_space_id) : null;
+  return id ? { kind: 'space', id } : unknown('space');
+}
+
+/** Each message's room, and the first message of the thread it is in (lib/thread-root.ts, for many). */
+async function threadPlaces(orgId: string, messageIds: readonly string[]): Promise<Map<string, { root_id: string; space_id: string }>> {
+  const ids = unique(messageIds);
+  if (ids.length === 0) return new Map();
+  const found = rowsOf<{ start_id: string; id: string; space_id: string }>(await db.execute(sql`
+    WITH RECURSIVE up AS (
+      SELECT id AS start_id, id, parent_id, space_id, 0 AS depth FROM messages
+      WHERE id IN (${idList(ids)}) AND org_id = ${orgId} AND is_deleted = false
+      UNION ALL
+      SELECT up.start_id, m.id, m.parent_id, m.space_id, up.depth + 1 FROM up JOIN messages m ON m.id = up.parent_id
+      WHERE m.org_id = ${orgId} AND m.space_id = up.space_id AND up.depth < 50
+    )
+    SELECT DISTINCT ON (start_id) start_id, id, space_id FROM up ORDER BY start_id, depth DESC`));
+  return new Map(found.map((place) => [place.start_id, { root_id: place.id, space_id: place.space_id }]));
+}
+
+type NamedRoom = { name: string | null; direct: boolean; person: (row: LoadedRow) => { id: string; name: string | null } | null };
+const CONVERSATION_TYPES: ReadonlySet<string> = new Set(['dm', 'group_dm', 'agent_conversation']);
+
+/**
+ * The rooms this reader can read now. A conversation between people is named
+ * after the people in it, and one person left beside the agent that posts is
+ * that person.
+ */
+async function roomsFor(viewer: Viewer, spaceIds: ReadonlyArray<string | null>): Promise<Map<string, NamedRoom>> {
+  const ids = unique(spaceIds);
+  if (ids.length === 0) return new Map();
+  // Aliased: readableSpaceSql reads `spaces` itself, so an unaliased id would compare with its own.
+  const found = rowsOf<{ id: string; name: string; type: string }>(await db.execute(sql`
+    SELECT room.id, room.name, room.type FROM spaces room
+    WHERE room.id IN (${idList(ids)}) AND room.org_id = ${viewer.org_id}
+      AND ${readableSpaceSql(viewer.id, sql.raw('room.id'), sql.raw('room.org_id'))}`));
+  const conversations = found.filter((room) => CONVERSATION_TYPES.has(room.type)).map((room) => room.id);
+  const members = conversations.length === 0 ? [] : rowsOf<{ space_id: string; id: string; name: string | null; email: string | null }>(
+    await db.execute(sql`SELECT sm.space_id, u.id, u.name, u.email FROM space_members sm JOIN users u ON u.id = sm.user_id
+      WHERE sm.space_id IN (${idList(conversations)}) ORDER BY u.name, u.id`));
+  return new Map(found.map((room): [string, NamedRoom] => {
+    if (!CONVERSATION_TYPES.has(room.type)) return [room.id, { name: room.name, direct: false, person: () => null }];
+    const inRoom = members.filter((member) => member.space_id === room.id);
+    const others = (row: LoadedRow) => inRoom.filter((member) =>
+      member.id !== row.employee_user_id && member.email !== DEFTY_EMAIL);
+    const everyone = inRoom.filter((member) => member.email !== DEFTY_EMAIL);
+    return [room.id, {
+      name: everyone.map((member) => member.name?.trim()).filter(Boolean).join(', ') || null,
+      direct: true,
+      person: (row: LoadedRow) => {
+        const left = others(row);
+        return left.length === 1 ? { id: left[0]!.id, name: left[0]!.name?.trim() || null } : null;
+      },
+    }];
+  }));
+}
+
+/** The one person an agent's conversation is with, whoever reads this: null for a channel and for a group. */
+async function conversationsWithOnly(orgId: string, spaceIds: readonly string[]): Promise<(spaceId: string, row: LoadedRow) => string | null> {
+  const ids = unique(spaceIds);
+  const members = ids.length === 0 ? [] : rowsOf<{ space_id: string; user_id: string }>(await db.execute(sql`
+    SELECT sm.space_id, sm.user_id FROM space_members sm JOIN spaces room ON room.id = sm.space_id
+    WHERE sm.space_id IN (${idList(ids)}) AND room.org_id = ${orgId} AND room.type IN ('dm', 'agent_conversation')`));
+  return (spaceId, row) => {
+    const others = members.filter((member) => member.space_id === spaceId && member.user_id !== row.employee_user_id);
+    return others.length === 1 ? others[0]!.user_id : null;
+  };
+}
+
+async function projectsFor(viewer: Viewer, projectIds: readonly string[]): Promise<Map<string, string>> {
+  const ids = unique(projectIds);
+  if (ids.length === 0) return new Map();
+  const found = await db.select({ id: projects.id, name: projects.name }).from(projects)
+    .where(and(inArray(projects.id, ids), eq(projects.org_id, viewer.org_id), visibleProjectSql(viewer.id)));
+  return new Map(found.map((project) => [project.id, project.name]));
+}
+
+/** The project of each task this reader can open, by the task's id or its name (`WEB-12`). */
+async function projectsOfTasks(viewer: Viewer, identifiers: readonly string[]): Promise<Map<string, string>> {
+  const wanted = unique(identifiers);
+  if (wanted.length === 0) return new Map();
+  const parsed = wanted.map((identifier) => ({ identifier, named: parseProjectTaskIdentifier(identifier) }));
+  const found = await db.select({ id: tasks.id, number: tasks.number, project_id: projects.id, prefix: projects.prefix })
+    .from(tasks)
+    .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
+    .where(and(eq(tasks.org_id, viewer.org_id), visibleTaskCondition(viewer.id), or(...parsed.map(({ identifier, named }) => named
+      ? and(eq(projects.prefix, named.prefix), eq(tasks.number, named.number))
+      : eq(tasks.id, identifier)))));
+  return new Map(parsed.flatMap(({ identifier, named }) => {
+    const task = found.find((row) => named ? row.prefix === named.prefix && row.number === named.number : row.id === identifier);
+    return task ? [[identifier, task.project_id] as const] : [];
+  }));
+}
+
+/** Drives by their own id, or by a page in them, where this reader can open the drive. */
+async function drivesFor(viewer: Viewer, refs: ReadonlyArray<{ id: string | null; parent_document_id: string | null }>) {
+  const parents = unique(refs.filter((ref) => !ref.id).map((ref) => ref.parent_document_id));
+  const pages = parents.length === 0 ? [] : await db.select({ id: documents.id, drive_id: documents.drive_id }).from(documents)
+    .where(and(inArray(documents.id, parents), eq(documents.org_id, viewer.org_id), visibleDocumentCondition(viewer.id, viewer.org_id)));
+  const driveOf = new Map(pages.map((page) => [page.id, page.drive_id]));
+  const ids = unique([...refs.map((ref) => ref.id), ...driveOf.values()]);
+  const found = ids.length === 0 ? [] : await db
+    .select({ id: drives.id, name: drives.name, kind: drives.kind, owner_user_id: drives.owner_user_id }).from(drives)
+    .where(and(inArray(drives.id, ids), eq(drives.org_id, viewer.org_id), visibleDriveCondition(viewer.id, viewer.org_id)));
+  const names = new Map(found.map((drive) => [drive.id, drive.owner_user_id === viewer.id ? 'My drive' : drive.name]));
+  return (ref: { id: string | null; parent_document_id: string | null }): { id: string; name: string | null } => {
+    const id = ref.id ?? (ref.parent_document_id ? driveOf.get(ref.parent_document_id) : undefined) ?? '';
+    const name = names.get(id);
+    return name ? { id, name } : { id: '', name: null };
+  };
+}
+
+async function documentsFor(viewer: Viewer, documentIds: readonly string[]): Promise<Map<string, string>> {
+  const ids = unique(documentIds);
+  if (ids.length === 0) return new Map();
+  const found = await db.select({ id: documents.id, title: documents.title }).from(documents)
+    .where(and(inArray(documents.id, ids), eq(documents.org_id, viewer.org_id), visibleDocumentCondition(viewer.id, viewer.org_id)));
+  return new Map(found.map((document) => [document.id, document.title.trim() || 'Untitled']));
+}
+
+/** An app's name, from the version in use. */
+async function appsFor(orgId: string, moduleIds: readonly string[]): Promise<Map<string, string>> {
+  const ids = unique(moduleIds);
+  if (ids.length === 0) return new Map();
+  const found = rowsOf<{ module_id: string; name: string | null }>(await db.execute(sql`
+    SELECT mi.module_id, mv.manifest->>'name' AS name FROM module_installations mi
+    JOIN module_versions mv ON mv.installation_id = mi.id AND mv.org_id = mi.org_id AND mv.is_active = true
+    WHERE mi.org_id = ${orgId} AND mi.module_id IN (${idList(ids)})`));
+  return new Map(found.flatMap((app) => app.name ? [[app.module_id, app.name] as const] : []));
+}
+
+/** People this reader may see in the workspace. */
+async function peopleFor(viewer: Viewer, userIds: readonly string[]): Promise<Map<string, string>> {
+  const ids = unique(userIds);
+  if (ids.length === 0) return new Map();
+  const visible = await visiblePersonIds(await peopleViewer(viewer.org_id, viewer.id));
+  const found = await db.select({ id: users.id, name: users.name }).from(users)
+    .where(and(inArray(users.id, ids), sql`EXISTS (SELECT 1 FROM org_members om
+      WHERE om.user_id = ${users.id} AND om.org_id = ${viewer.org_id})`));
+  return new Map(found.flatMap((person) => canSeePerson(visible, person.id) && person.name?.trim() ? [[person.id, person.name.trim()] as const] : []));
+}

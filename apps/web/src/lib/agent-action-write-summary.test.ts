@@ -4,24 +4,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
-import ts from 'typescript';
-import { stripHtml } from './strip-html';
+import { contentText as draftDetails } from '../ui-tests/approval-content-text';
 import {
   formatApprovalDateTime,
   getAgentActionPresentation,
   getTaskChangeList,
 } from './agent-action-presentation';
-
-const cardText = readFileSync(new URL('../components/agent-action-card.tsx', import.meta.url), 'utf8');
-const card = ts.createSourceFile('card.tsx', cardText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const cardFunctions = ['getStringParam', 'getSubtaskDraftText', 'getDraftDetailText']
-  .map((name) => card.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name)!.getText(card))
-  .join('\n');
-const draftDetails = vm.runInNewContext(
-  ts.transpileModule(`${cardFunctions};getDraftDetailText`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
-  { getTaskReviewAssignment: () => [], stripHtml },
-) as (action: string, params: Record<string, unknown>) => string;
 
 test('E06: a task update lists every patched field, including a cleared due date', () => {
   const params = { task_id: 'ENG-7', patch: { status: 'in_review', due_date: null, assignee_id: null } };
@@ -45,7 +33,7 @@ test('E06: a single simple change keeps the short phrasing', () => {
 test('E06: legacy set_due_date to null reads as a clear', () => {
   const title = getAgentActionPresentation({ action: 'set_due_date', params: { task_identifier: 'ENG-2', due_date: null } }).title;
   assert.match(title, /clear due date/);
-  assert.match(draftDetails('set_due_date', { task_identifier: 'ENG-2', due_date: null }), /Due: cleared/);
+  assert.match(draftDetails('set_due_date', { task_identifier: 'ENG-2', due_date: null }), /Due date: cleared/);
 });
 
 test('E06: reminder times keep the time of day and zone', () => {
@@ -63,8 +51,8 @@ test('E06: date-only due dates stay calendar dates with the year', () => {
 
 test('E06: task update details show every patched field with clears', () => {
   const details = draftDetails('task_update', { task_id: 'ENG-7', patch: { status: 'in_review', due_date: null, comment: 'Ready' } });
-  assert.match(details, /status: in_review/);
-  assert.match(details, /due date: cleared/);
+  assert.match(details, /Status: in review/);
+  assert.match(details, /Due date: cleared/);
   assert.match(details, /Ready/);
 });
 
