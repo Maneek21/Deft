@@ -1,12 +1,13 @@
 {
-  "asked_at": "2026-12-14T17:29:25.531Z",
+  "asked_at": "2026-12-14T17:30:56.313Z",
   "jobs": [
     {
-      "name": "appearance-4",
+      "name": "tasks-5",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "4f224381624239c2b08aca3c5f725d21171d857d",
+      "after": "c9f93c8113c78cf9c9dce0b11e95efc1d494648f",
       "pages": [
-        "appearance"
+        "all-tasks",
+        "tasks-folded"
       ],
       "modes": [
         "light",
@@ -17,12 +18,7 @@
         "phone"
       ],
       "accents": [
-        "violet",
-        "moss",
-        "blue",
-        "plum",
-        "teal",
-        "graphite"
+        "violet"
       ],
       "as": [
         "owner"
