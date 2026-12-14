@@ -1,13 +1,5 @@
 .page {
-  /* Local contrast: the workspace ghost border is too faint for form controls. */
-  --border-default: color-mix(in srgb, var(--text-primary) 17%, transparent);
-  --connection-action: var(--accent-fill);
   color: var(--text-primary);
-}
-
-.page :is(button, a, input, select, summary, pre):focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 3px;
 }
 
 .page :is(button, a, summary) {
@@ -17,18 +9,12 @@
     box-shadow 140ms ease;
 }
 
-.page button:not(:disabled):hover {
+.page button:not(:disabled):not([class*='deft-']):hover {
   box-shadow: inset 0 0 0 100px color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 
 .page button:disabled {
   cursor: not-allowed;
-}
-
-.page :is(input:not([type='checkbox']), select) {
-  background-color: var(--surface-container-low);
-  color: var(--text-primary);
-  border-color: color-mix(in srgb, var(--text-primary) 30%, transparent);
 }
 
 .page input::placeholder {
@@ -39,7 +25,7 @@
 .page input[type='checkbox'] {
   width: 1rem;
   height: 1rem;
-  accent-color: var(--accent);
+  accent-color: var(--accent-fill);
 }
 
 .page :is(summary, p, code, strong) {
@@ -55,12 +41,11 @@
 }
 
 .connectionList {
-  background: var(--surface-container-low);
   overflow: clip;
 }
 
 .connectionList > details + details {
-  border-color: var(--border-default);
+  border-color: var(--ghost-border);
 }
 
 .connectionList > details[open] {
@@ -78,13 +63,13 @@
 
 .setup nav {
   padding: 1rem;
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--ghost-border);
   border-radius: 0.75rem;
   background: var(--surface-container-low);
 }
 
 .setup nav [aria-current='step'] > span:first-child {
-  background: var(--accent-muted);
+  background: var(--primary-container);
 }
 
 .clientChoice {

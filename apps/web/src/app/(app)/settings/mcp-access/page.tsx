@@ -436,8 +436,7 @@ function CopyControl({
       type="button"
       aria-label={`Copy ${label}`}
       onClick={() => void onCopy(label, value)}
-      className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg border px-3 text-xs focus-visible:outline-2"
-      style={{ borderColor: 'var(--border-default)' }}
+      className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
     >
       {copied === label ? <Check size={14} /> : <Copy size={14} />}
       <span role="status">{copied === label ? 'Copied' : 'Copy'}</span>
@@ -745,15 +744,8 @@ export default function McpAccessPage() {
       : promptScopes.includes('read:wiki')
         ? READ_TEST_PROMPTS[2]
         : READ_TEST_PROMPTS[3];
-  const border = { borderColor: 'var(--border-default)' };
+  const border = { borderColor: 'var(--ghost-border)' };
   const muted = { color: 'var(--text-secondary)' };
-  const buttonClass =
-    'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-40';
-  const primaryStyle = {
-    background: 'var(--connection-action)',
-    borderColor: 'var(--connection-action)',
-    color: 'white',
-  };
 
   function openSetup() {
     focusStep.current = true;
@@ -781,7 +773,7 @@ export default function McpAccessPage() {
     <div className={`${styles.page} flex h-full min-w-0 flex-col overflow-x-hidden overflow-y-auto`}>
       <div className="mx-auto w-full min-w-0 max-w-4xl space-y-6 px-4 pb-12 md:px-6">
         <header className="border-b pb-6 pt-7" style={border}>
-          <h1 className="text-2xl font-semibold tracking-tight">Personal AI connections</h1>
+          <h1 className="deft-page-title">Personal AI connections</h1>
           <p className="mt-2 text-sm leading-6" style={muted}>
             Connect your AI apps to Deft. You control their access.
           </p>
@@ -789,8 +781,8 @@ export default function McpAccessPage() {
         {error && !setupOpen && !confirmRevoke && (
           <div
             role="alert"
-            className="flex items-start justify-between gap-3 rounded-lg border p-4 text-sm"
-            style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }}
+            className="flex items-start justify-between gap-3 rounded-lg bg-[var(--danger-subtle)] p-4 text-sm"
+            style={{ color: 'var(--on-surface)' }}
           >
             <p>{error}</p>
             <button type="button" onClick={() => setError(null)} className="shrink-0 underline">
@@ -804,7 +796,7 @@ export default function McpAccessPage() {
             <section aria-labelledby="connections-heading">
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 id="connections-heading" className="text-lg font-semibold">
+                  <h2 id="connections-heading" className="deft-section-title">
                     Your connections
                   </h2>
                   <p className="mt-1 text-sm" style={muted}>
@@ -815,8 +807,7 @@ export default function McpAccessPage() {
                   ref={connectionsAction}
                   type="button"
                   onClick={openSetup}
-                  className={buttonClass}
-                  style={primaryStyle}
+                  className="deft-btn deft-btn-primary"
                 >
                   <Plug size={16} />
                   {setupStarted ? 'Resume setup' : 'Add connection'}
@@ -835,16 +826,14 @@ export default function McpAccessPage() {
                     value={connectionQuery}
                     onChange={(event) => setConnectionQuery(event.target.value)}
                     placeholder="Search connections"
-                    className="h-10 w-full rounded-lg border bg-transparent px-3 text-sm focus-visible:outline-2"
-                    style={border}
+                    className="deft-input"
                   />
                 </label>
                 <button
                   type="button"
                   disabled={loading}
                   onClick={() => void load()}
-                  className={buttonClass}
-                  style={border}
+                  className="deft-btn deft-btn-secondary"
                 >
                   {loading ? 'Refreshing…' : 'Refresh'}
                 </button>
@@ -882,13 +871,13 @@ export default function McpAccessPage() {
                   )}
                 </div>
               ) : (
-                <div className={`${styles.connectionList} divide-y rounded-xl border`} style={border}>
+                <div className={`${styles.connectionList} deft-soft-card divide-y`}>
                   {filteredConnections.map((connection) => (
                     <details key={connection.key} className="group px-4 py-1" style={border}>
                       <summary className="flex cursor-pointer list-none items-center gap-3 py-4 focus-visible:outline-2">
                         <span
                           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg"
-                          style={{ background: 'var(--accent-muted)', color: 'var(--accent)' }}
+                          style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
                         >
                           {connection.kind === 'token' ? <KeyRound size={18} /> : <Globe2 size={18} />}
                         </span>
@@ -944,8 +933,7 @@ export default function McpAccessPage() {
                                     ? revoke(connection.id)
                                     : revokeGrant(connection.id))
                                 }
-                                className={buttonClass}
-                                style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                                className="deft-btn deft-btn-danger"
                                 ref={revokeAction}
                               >
                                 {busy ? 'Revoking…' : 'Confirm revoke'}
@@ -954,8 +942,7 @@ export default function McpAccessPage() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => setConfirmRevoke(null)}
-                                className={buttonClass}
-                                style={border}
+                                className="deft-btn deft-btn-secondary"
                               >
                                 Keep connection
                               </button>
@@ -1054,7 +1041,7 @@ export default function McpAccessPage() {
               type="button"
               onClick={closeSetup}
               className="mb-6 text-sm font-medium"
-              style={{ color: 'var(--accent)' }}
+              style={{ color: 'var(--primary)' }}
             >
               ← Your connections
             </button>
@@ -1110,13 +1097,11 @@ export default function McpAccessPage() {
                     disabled={busy || !!newToken}
                     aria-pressed={selectedClient === client.id}
                     onClick={() => chooseClient(client.id)}
-                    className={`${styles.clientChoice} flex w-full items-center gap-3 rounded-lg border p-4 text-left focus-visible:outline-2 disabled:opacity-60`}
-                    style={{
-                      borderColor: selectedClient === client.id ? 'var(--accent)' : 'var(--border-default)',
-                      background: selectedClient === client.id ? 'var(--accent-muted)' : 'transparent',
-                    }}
+                    data-selected={selectedClient === client.id}
+                    className={`${styles.clientChoice} deft-list-row flex w-full items-center gap-3 border p-4 text-left disabled:opacity-60`}
+                    style={border}
                   >
-                    <span style={{ color: 'var(--accent)' }}>{clientIcon(client.id)}</span>
+                    <span style={{ color: 'var(--primary)' }}>{clientIcon(client.id)}</span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm font-semibold">{client.name}</span>
                       <span className="mt-1 block text-xs leading-5" style={muted}>
@@ -1130,7 +1115,7 @@ export default function McpAccessPage() {
                       </span>
                     </span>
                     {selectedClient === client.id && (
-                      <Check size={16} className="shrink-0" style={{ color: 'var(--accent)' }} />
+                      <Check size={16} className="shrink-0" style={{ color: 'var(--primary)' }} />
                     )}
                   </button>
                 ))}
@@ -1145,8 +1130,7 @@ export default function McpAccessPage() {
                     <select
                       value={accessPreset}
                       onChange={(event) => setAccessPreset(event.target.value as AccessPreset)}
-                      className="mt-2 h-11 w-full rounded-lg border px-3 text-sm"
-                      style={{ ...border, background: 'var(--surface-container)', color: 'var(--text-primary)' }}
+                      className="deft-input mt-2"
                     >
                       {PRESETS.map((preset) => (
                         <option key={preset.id} value={preset.id}>
@@ -1218,8 +1202,7 @@ export default function McpAccessPage() {
                       value={tokenName}
                       disabled={busy || !!newToken}
                       onChange={(event) => setTokenName(event.target.value)}
-                      className="mt-2 h-11 w-full rounded-lg border bg-transparent px-3 text-sm"
-                      style={border}
+                      className="deft-input mt-2"
                     />
                   </label>
                   <p className="text-xs" style={muted}>
@@ -1229,8 +1212,7 @@ export default function McpAccessPage() {
                     <button
                       type="submit"
                       disabled={busy || !selectedScopes.length}
-                      className={buttonClass}
-                      style={primaryStyle}
+                      className="deft-btn deft-btn-primary"
                     >
                       {busy ? 'Generating…' : 'Generate token'}
                     </button>
@@ -1314,8 +1296,7 @@ export default function McpAccessPage() {
                       type="button"
                       disabled={loading}
                       onClick={() => void load()}
-                      className={`${buttonClass} mt-3`}
-                      style={border}
+                      className="deft-btn deft-btn-secondary mt-3"
                     >
                       Retry connector settings
                     </button>
@@ -1393,8 +1374,7 @@ export default function McpAccessPage() {
                     <select
                       value={selectedGrantId}
                       onChange={(event) => setSelectedGrantId(event.target.value)}
-                      className="mt-2 h-11 w-full rounded-lg border px-3 text-sm"
-                      style={{ ...border, background: 'var(--surface-container)' }}
+                      className="deft-input mt-2"
                     >
                       <option value="">Choose an authorized app</option>
                       {grants.map((grant) => (
@@ -1429,8 +1409,7 @@ export default function McpAccessPage() {
                     type="button"
                     disabled={loading}
                     onClick={() => void load()}
-                    className={`${buttonClass} mt-4`}
-                    style={border}
+                    className="deft-btn deft-btn-secondary mt-4"
                   >
                     Check again
                   </button>
@@ -1467,13 +1446,12 @@ export default function McpAccessPage() {
                 type="button"
                 disabled={busy}
                 onClick={() => (setupStep === 0 ? closeSetup() : moveStep(setupStep - 1))}
-                className={buttonClass}
-                style={border}
+                className="deft-btn deft-btn-secondary"
               >
                 {setupStep === 0 ? 'Cancel' : 'Back'}
               </button>
               {setupStep === 2 && selectedClientOption.setupKind === 'agent' ? (
-                <Link href="/settings/agent-employees" className={buttonClass} style={primaryStyle}>
+                <Link href="/settings/agent-employees" className="deft-btn deft-btn-primary">
                   Open Agent Employees
                 </Link>
               ) : setupStep < 3 ? (
@@ -1486,8 +1464,7 @@ export default function McpAccessPage() {
                     (setupStep === 2 && selectedClientOption.setupKind === 'oauth' && (!remote || !remote.https_ready))
                   }
                   onClick={() => moveStep(setupStep + 1)}
-                  className={buttonClass}
-                  style={primaryStyle}
+                  className="deft-btn deft-btn-primary"
                 >
                   {setupStep === 0 ? 'Review access' : setupStep === 1 ? 'Continue to connect' : 'Check connection'}
                 </button>
@@ -1502,12 +1479,11 @@ export default function McpAccessPage() {
                       setSelectedGrantId('');
                       moveStep(0);
                     }}
-                    className={buttonClass}
-                    style={border}
+                    className="deft-btn deft-btn-secondary"
                   >
                     Connect another app
                   </button>
-                  <button type="button" onClick={finishSetup} className={buttonClass} style={primaryStyle}>
+                  <button type="button" onClick={finishSetup} className="deft-btn deft-btn-primary">
                     Your connections
                   </button>
                 </div>
