@@ -6,6 +6,10 @@ import { BOTTOM_EDGE_ID, COLUMN_BOTTOM, useNoticeColumn } from '@/lib/bottom-doc
 
 const BOTTOM_NOTICES_ID = 'deft-bottom-notices';
 const COLUMN = 'fixed left-4 right-4 sm:left-auto sm:w-[360px]';
+/** How far the notices' shadow (--shadow-pop) reaches around them; on the right the screen ends first. */
+const ROOM = { top: 20, right: 16, bottom: 40, left: 30 };
+/** The gap below the column: nothing but shadow goes past it. */
+const GAP = 8;
 
 /**
  * One fixed column at the bottom of the app shell for everything that pops up:
@@ -28,13 +32,17 @@ export function BottomNotices({ children }: { children?: ReactNode }) {
       <div
         ref={column}
         id={BOTTOM_NOTICES_ID}
-        // The padding leaves room for the notices' shadows; the margin takes it back.
-        className={`${COLUMN} -m-2 box-content p-2`}
+        className={`${COLUMN} box-content`}
+        // Scrolled, a notice would show in the room below, over the message box or the call: that is cut off then.
+        onScroll={({ currentTarget }) => { currentTarget.style.clipPath = currentTarget.scrollTop < 0 ? `inset(0 0 ${ROOM.bottom - GAP}px 0)` : ''; }}
         style={{
+          // The padding leaves room for the notices' shadows; the margin takes it back.
+          padding: `${ROOM.top}px ${ROOM.right}px ${ROOM.bottom}px ${ROOM.left}px`,
+          margin: `-${ROOM.top}px -${ROOM.right}px -${ROOM.bottom}px -${ROOM.left}px`,
           position: 'fixed',
           zIndex: 70,
           bottom: COLUMN_BOTTOM,
-          maxHeight: `calc(100dvh - ${COLUMN_BOTTOM} - var(--dock-ceiling, 0px) - 16px)`,
+          maxHeight: `calc(100dvh - ${COLUMN_BOTTOM} - var(--dock-ceiling, 0px) - ${ROOM.top}px)`,
           overflowX: 'hidden',
           overflowY: 'auto',
           overscrollBehavior: 'contain',
@@ -75,8 +83,7 @@ function useArrivals(column: RefObject<HTMLDivElement | null>) {
       const next = element.querySelector('[data-notice-first]') ?? waiting;
       const card = next.getBoundingClientRect();
       const view = element.getBoundingClientRect();
-      const edge = 8;
-      element.scrollTop += Math.max(Math.min(0, card.top - view.top - edge), card.bottom - view.bottom + edge);
+      element.scrollTop += Math.max(Math.min(0, card.top - view.top - ROOM.top), card.bottom - view.bottom + ROOM.bottom);
       // What an invitation went before is shown after it.
       if (next === waiting) waiting = null;
     };
