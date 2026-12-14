@@ -1,11 +1,13 @@
 'use client';
 
 import type { CSSProperties } from 'react';
-import { Bot } from 'lucide-react';
+import { Plug } from 'lucide-react';
+import { BrandSlash } from './brand/brand-slash';
 
 type PersonAvatarProps = {
   name?: string | null;
   avatarUrl?: string | null;
+  /** The sender's kind from the server: `agent` is a square, `system` a channel webhook, anything else a person. */
   kind?: string | null;
   size?: number;
   fontSize?: number;
@@ -14,17 +16,41 @@ type PersonAvatarProps = {
   title?: string;
   /** The letters shown (at most two); the name's first letter when not given. */
   initials?: string;
-  /** Names the avatar for assistive technology (`role="img"`). */
+  /** Names the avatar for assistive technology (`role="img"`). An agent or a webhook is always named. */
   ariaLabel?: string;
+  /** Defty itself: compare the id with `org.defty_user_id`, never the name. */
+  isDefty?: boolean;
 };
 
-function avatarColor(name: string) {
-  const colors = ['#7C6B4F', '#5B7A6B', '#6B5D7A', '#7A5B5B', '#5B6B7A', '#7A6B5B'];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
-  return colors[Math.abs(hash) % colors.length];
+const MIN_LETTER_PX = 11;
+/** Below this size a square shows the slash alone. */
+const SLASH_ALONE_BELOW_PX = 24;
+const TINTS = [1, 2, 3, 4, 5, 6] as const;
+
+const graphemes = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+/** The first `count` whole characters as a reader sees them, in capitals where the script has them. */
+function firstCharacters(text: string, count: number): string {
+  const characters = graphemes ? Array.from(graphemes.segment(text), (part) => part.segment) : Array.from(text);
+  return characters.slice(0, count).map((character) => {
+    const capital = character.toUpperCase();
+    // Some capitals are two letters (ß becomes SS): keep the one that was written.
+    return Array.from(capital).length > Array.from(character).length ? character : capital;
+  }).join('');
 }
 
+/** The same tint for the same name, everywhere. */
+function tintOf(name: string) {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
+  return TINTS[Math.abs(hash) % TINTS.length]!;
+}
+
+/**
+ * Who this is, at a glance: a person is a circle, an agent a rounded square
+ * with Deft's slash and its initial, Defty that square reversed, and a channel
+ * webhook a plug. An agent's own picture is cropped to the square.
+ */
 export function PersonAvatar({
   name,
   avatarUrl,
@@ -36,40 +62,60 @@ export function PersonAvatar({
   title,
   initials,
   ariaLabel,
+  isDefty = false,
 }: PersonAvatarProps) {
   const label = name?.trim() || 'User';
-  const isAgent = kind === 'agent' || kind === 'system';
-  const mergedStyle: CSSProperties = {
-    width: size,
-    height: size,
-    fontSize: fontSize ?? Math.max(9, Math.round(size * 0.38)),
-    ...style,
-  };
+  const isAgent = isDefty || kind === 'agent';
+  const isWebhook = !isAgent && kind === 'system';
+  const shape = !isAgent ? 'rounded-full' : size < 32 ? 'rounded-[6px]' : 'rounded-[10px]';
+  const letterSize = Math.max(MIN_LETTER_PX, fontSize ?? Math.round(size * 0.38));
 
   if (avatarUrl) {
     return (
       <img
         src={avatarUrl}
-        alt={label}
+        alt={ariaLabel ?? label}
         title={title ?? label}
-        className={`rounded-full object-cover flex-shrink-0 ${className}`}
-        style={mergedStyle}
+        className={`${shape} object-cover flex-shrink-0 ${className}`}
+        style={{ width: size, height: size, fontSize: letterSize, ...style }}
       />
     );
   }
 
+  const named = isAgent || isWebhook ? ariaLabel ?? label : ariaLabel;
+  const slashAlone = isAgent && size < SLASH_ALONE_BELOW_PX;
+  const tint = tintOf(label);
+  const colours: CSSProperties = isDefty ? { background: 'var(--defty-square-bg)', color: 'var(--defty-square-fg)' }
+    : isAgent ? { background: 'var(--agent-square-bg)', color: 'var(--agent-square-fg)' }
+      : isWebhook ? { background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }
+        : { background: `var(--person-tint-${tint}-bg)`, color: `var(--person-tint-${tint}-fg)` };
+
   return (
     <div
       title={title ?? label}
-      role={ariaLabel ? 'img' : undefined}
-      aria-label={ariaLabel}
-      className={`rounded-full flex items-center justify-center font-medium text-white flex-shrink-0 ${className}`}
+      role={named ? 'img' : undefined}
+      aria-label={named}
+      className={`${shape} flex items-center justify-center font-medium flex-shrink-0 ${className}`}
       style={{
-        background: isAgent ? '#6366f1' : avatarColor(label),
-        ...mergedStyle,
+        width: size,
+        height: size,
+        // The slash is as tall as the text size, so alone it fills the square.
+        fontSize: slashAlone ? Math.round(size * 0.6) : letterSize,
+        ...(isAgent ? { fontFamily: 'var(--font-mono)', lineHeight: 1 } : {}),
+        ...colours,
+        ...style,
       }}
     >
-      {isAgent ? <Bot size={Math.max(12, Math.round(size * 0.5))} strokeWidth={1.7} /> : (initials?.trim().slice(0, 2) || label.charAt(0)).toUpperCase()}
+      {isAgent ? (
+        <>
+          <BrandSlash className="flex-shrink-0" />
+          {!slashAlone && <span>{firstCharacters(label, 1)}</span>}
+        </>
+      ) : isWebhook ? (
+        <Plug size={Math.max(12, Math.round(size * 0.5))} strokeWidth={1.7} aria-hidden="true" />
+      ) : (
+        firstCharacters(initials?.trim() || label, initials?.trim() ? 2 : 1)
+      )}
     </div>
   );
 }
