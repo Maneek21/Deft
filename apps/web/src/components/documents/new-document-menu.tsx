@@ -125,7 +125,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
             disabled={disabled || busy}
             onClick={() => setImportOpen(true)}
             aria-label="Import documents"
-            className="deft-btn deft-btn-secondary deft-control-md"
+            className="deft-btn deft-btn-secondary deft-control-md px-3"
           >
             <Upload size={14} strokeWidth={1.5} aria-hidden="true" /><span className="hidden md:inline">Import</span>
           </button>
@@ -136,7 +136,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
             disabled={disabled || busy}
             onClick={() => { void createSheet(); }}
             aria-label="New spreadsheet"
-            className="deft-btn deft-btn-secondary deft-control-md"
+            className="deft-btn deft-btn-secondary deft-control-md px-3"
           >
             <FileSpreadsheet size={14} strokeWidth={1.5} /><span className="hidden md:inline">New spreadsheet</span><span className="md:hidden">Sheet</span>
           </button>
@@ -147,7 +147,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
           disabled={disabled || busy}
           onClick={() => { void create(null, false); }}
           aria-label="New document"
-          className="deft-btn deft-btn-primary deft-control deft-control-md rounded-r-none pr-3"
+          className="deft-btn deft-btn-primary deft-control deft-control-md rounded-r-none pl-3 pr-2.5"
         >
           {/* At 390 px the split button shows "New" (design 3.1); its name stays "New document". */}
           <Plus size={14} strokeWidth={1.5} /><span className="md:hidden">New</span><span className="hidden md:inline">New document</span>
@@ -159,7 +159,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => { setRefusal(null); setOpen(true); }}
-          className="deft-btn deft-btn-primary deft-control deft-control-md gap-1 rounded-l-none pl-2.5 pr-3"
+          className="deft-btn deft-btn-primary deft-control deft-control-md gap-1 rounded-l-none pl-2 pr-2.5"
           style={{ borderLeftColor: 'color-mix(in srgb, var(--on-primary-container) 35%, transparent)' }}
         >
           <LayoutTemplate size={14} strokeWidth={1.5} aria-hidden="true" />
