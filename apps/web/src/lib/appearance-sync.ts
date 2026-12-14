@@ -6,7 +6,7 @@
 import { useSyncExternalStore } from 'react';
 import { isHighlight, isThemeMode, type Appearance } from '@deft/shared';
 import { api, isSameWebSession } from './api';
-import { onSessionEnd, readLook, sessionHeldBy, writeLook } from './session-local-data';
+import { lookRefused, onSessionEnd, readLook, sessionHeldBy, writeLook } from './session-local-data';
 import { storedHighlight, storedMode } from './theme-first-paint';
 import { followStoredHighlight, setHighlight, setMode } from './theme-store';
 
@@ -18,6 +18,8 @@ let status: SaveStatus = 'idle';
 /** What the server said the account has, for the one-time question. Null until it has said. */
 export type SignedInLook = { userId: string; account: Appearance };
 let seen: SignedInLook | null = null;
+/** Counts this page's choices, to notice one made while a request was out. */
+let choices = 0;
 const listeners = new Set<() => void>();
 
 function setStatus(next: SaveStatus) {
@@ -45,8 +47,8 @@ function take(userId: string, { mode, accent, rev }: Appearance, ownColour: bool
   writeLook({ userId, rev, mode, accent, unsaved: false });
 }
 
-/** Sends what is unsaved, one request at a time. A later try stands only while the account has not moved. */
-async function send(later: boolean): Promise<void> {
+/** Sends what is unsaved, one request at a time. One that failed before stands only while the account has not moved. */
+async function send(): Promise<void> {
   const s = session;
   if (!s || s.busy) return;
   s.busy = true;
@@ -57,13 +59,14 @@ async function send(later: boolean): Promise<void> {
         if (status === 'unsaved' || status === 'paused') setStatus('idle');
         return;
       }
-      const { mode, accent, rev } = entry;
+      const { mode, accent, rev, unsaved } = entry;
+      const sent = choices;
       setStatus('saving');
       let code = 0;
       let answer: any = null;
       try {
         const response = await api.patch('/api/auth/me/appearance',
-          { ...(mode && { mode }), ...(accent && { accent }), ...(later && { if_rev: rev }) },
+          { ...(mode && { mode }), ...(accent && { accent }), ...(unsaved === 'retry' && { if_rev: rev }) },
           { signal: AbortSignal.timeout(15_000) });
         code = response.status;
         answer = await response.json();
@@ -74,27 +77,27 @@ async function send(later: boolean): Promise<void> {
       if (!isCurrent(s)) return;
       const now = readLook();
       const mine = now?.userId === s.userId ? now : null;
-      // Chosen while the request was on its way: it goes next.
-      const newer = !!mine && (mine.mode !== mode || mine.accent !== accent);
+      // Chosen while the request was out, here or in another tab: the reply is not about that choice, which goes next.
+      const newer = !!mine && (choices !== sent || mine.mode !== mode || mine.accent !== accent);
       if (code === 200 && answer) {
         // A success never changes the screen.
-        if (mine) writeLook({ ...mine, rev: answer.rev, unsaved: newer });
+        if (mine) writeLook({ ...mine, rev: answer.rev, unsaved: newer && mine.unsaved });
         setStatus('saved');
-      } else if (code === 409 && later && !newer && answer?.appearance) {
+      } else if (code === 409 && !newer && mine?.unsaved === 'retry' && answer?.appearance) {
         take(s.userId, answer.appearance, false);
         setStatus('idle');
       } else {
+        if (mine?.unsaved && !newer) writeLook({ ...mine, unsaved: 'retry' });
         setStatus(answer?.code === 'PAUSED' ? 'paused' : 'unsaved');
       }
       if (!newer) return;
-      later = false;
     }
   } finally {
     s.busy = false;
   }
 }
 
-const backOnline = () => { void send(true); };
+const backOnline = () => { void send(); };
 
 /** Call each time the server says who is signed in, with their saved look: null for none, undefined for unknown. */
 export function adoptAppearanceFor(userId: string, account: Appearance | null | undefined): void {
@@ -114,7 +117,7 @@ export function adoptAppearanceFor(userId: string, account: Appearance | null | 
   setStatus(status);
   // With no entry at all, a colour in the browser has no owner: it counts as this person's.
   if (entry?.userId !== userId) take(userId, look, !entry);
-  else if (entry.unsaved) void send(true);
+  else if (entry.unsaved) void send();
   else if (!session.busy && look.rev >= entry.rev) take(userId, look, true);
 }
 
@@ -128,19 +131,23 @@ export function saveAppearance(change: { mode?: Appearance['mode']; accent?: App
   if (!s) return;
   const entry = readLook();
   const mine = entry?.userId === s.userId ? entry : null;
-  // The account gets what the screen shows; a field never chosen is left out.
+  // What the screen shows: what is stored, or the copy here when the browser would not take the last write.
+  const shown = <T,>(stored: T | null, kept: T | null | undefined) =>
+    (lookRefused() ? kept ?? stored : stored ?? kept) ?? null;
+  choices += 1;
   writeLook({
     userId: s.userId,
     rev: mine?.rev ?? 0,
-    mode: change.mode ?? storedMode() ?? mine?.mode ?? null,
-    accent: change.accent ?? storedHighlight() ?? mine?.accent ?? null,
-    unsaved: true,
+    // A mode only once this person has chosen one: never the one the last person left in the browser.
+    mode: change.mode ?? (mine?.mode ? shown(storedMode(), mine.mode) : null),
+    accent: change.accent ?? shown(storedHighlight(), mine?.accent),
+    unsaved: 'new',
   });
-  void send(false);
+  void send();
 }
 
 export function retryAppearance(): void {
-  void send(true);
+  void send();
 }
 
 export const appearanceStatus = (): SaveStatus => status;

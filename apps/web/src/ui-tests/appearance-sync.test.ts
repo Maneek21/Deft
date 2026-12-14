@@ -120,7 +120,7 @@ test('a save that fails for any reason stays unsaved, and nothing tries again by
     await f.save({ accent: 'moss' });
     assert.equal(appearanceStatus(), status, behaviour);
     assert.equal(f.back.requests.length, before + 1, behaviour);
-    assert.equal(f.entry().unsaved, true, behaviour);
+    assert.equal(f.entry().unsaved, 'retry', behaviour);
     assert.equal(f.accent(), 'moss');
   }
 });
@@ -159,6 +159,73 @@ test('a later try that finds a newer choice on the account takes the account\'s 
   assert.deepEqual(f.entry(), { userId: 'a', rev: 1, mode: 'light', accent: null, unsaved: false });
   await f.online();
   assert.equal(f.back.requests.length, 3, 'nothing is left to send');
+});
+
+test('a reload while the first of two choices is out still ends on the second', async (t) => {
+  const f = setup(t);
+  await f.signIn('a');
+  f.back.state.next = ['slow'];
+  saveAppearance({ accent: 'moss' });
+  saveAppearance({ accent: 'blue' });
+  await settled();
+  await f.reload('a');
+  f.back.release();
+  await settled();
+  assert.deepEqual(f.bodies(), [{ accent: 'moss' }, { accent: 'blue' }]);
+  assert.equal(f.back.look('a').accent, 'blue');
+  assert.equal(f.accent(), 'blue');
+});
+
+test('two choices made while a later try waits to be refused are not thrown away with it', async (t) => {
+  const f = setup(t);
+  await f.signIn('a');
+  f.back.state.next = ['offline', 'hang'];
+  await f.save({ accent: 'moss' });
+  f.back.elsewhere('a', { accent: 'plum' });
+  retryAppearance();
+  saveAppearance({ accent: 'blue' });
+  saveAppearance({ accent: 'moss' });
+  await settled();
+  f.back.release();
+  await settled();
+  assert.deepEqual(f.bodies().slice(1), [{ accent: 'moss', if_rev: 0 }, { accent: 'moss' }]);
+  assert.equal(f.back.look('a').accent, 'moss');
+  assert.equal(f.accent(), 'moss');
+});
+
+test('picking a colour does not fix the mode the last person left in the browser', async (t) => {
+  const f = setup(t);
+  f.page.window.localStorage.setItem('deft-theme', 'dark');
+  await f.signIn('b');
+  await f.save({ accent: 'teal' });
+  assert.deepEqual(f.bodies(), [{ accent: 'teal' }]);
+  await f.save({ mode: 'light' });
+  await f.save({ accent: 'plum' });
+  assert.deepEqual(f.bodies()[2], { mode: 'light', accent: 'plum' }, 'their own mode goes along');
+});
+
+for (const when of ['on first load', 'while signed in'] as const) {
+  test(`an expired session ${when} ends with no user and no loading`, async (t) => {
+    const f = setup(t);
+    f.back.state.expired = when === 'on first load';
+    const auth = await f.signedInApp('a');
+    if (when === 'while signed in') {
+      f.back.state.expired = true;
+      await f.run(() => auth().refreshUser());
+    }
+    assert.equal(auth().user, null);
+    assert.equal(auth().loading, false);
+  });
+}
+
+test('a late profile answer of the person before is ignored', async (t) => {
+  const f = setup(t);
+  f.back.rows.set('b', { mode: null, accent: 'blue', rev: 1 });
+  const auth = await f.signedInApp('b');
+  const profile = { id: 'a', appearance: { mode: 'light', accent: 'moss', rev: 9 } };
+  await f.run(() => auth().replaceUser(profile as unknown as Parameters<ReturnType<typeof useAuth>['replaceUser']>[0]));
+  assert.equal(auth().user?.id, 'b');
+  assert.equal(f.accent(), 'blue');
 });
 
 test('/me for someone new here: their look or the standard one, and only a colour nobody owns stays', async (t) => {
@@ -218,7 +285,7 @@ test('the end of a session clears that person\'s entry and colour, and keeps the
 
 test('a tab never clears another person\'s look, and one with nobody signed in clears nothing shared', async (t) => {
   const f = setup(t);
-  const theirs = JSON.stringify({ userId: 'b', rev: 1, mode: null, accent: 'moss', unsaved: true });
+  const theirs = JSON.stringify({ userId: 'b', rev: 1, mode: null, accent: 'moss', unsaved: 'retry' });
   const other = () => {
     f.page.window.localStorage.setItem('deft-appearance', theirs);
     f.page.window.localStorage.setItem('deft-accent', 'moss');
@@ -307,7 +374,18 @@ test('every way a session ends goes through clearSessionLocalData', () => {
   assert.deepEqual(callers, ['lib/chat-drafts.ts', 'lib/session-local-data.ts']);
 });
 
-// These two leave storage refusing, so they run last.
+// These leave storage refusing, so they run last.
+test('with storage full, a later choice does not bring back the colour still stored', async (t) => {
+  const f = setup(t);
+  await f.signIn('a');
+  await f.save({ accent: 'blue' });
+  f.page.fillStorage();
+  await f.save({ accent: 'graphite' });
+  await f.save({ mode: 'dark' });
+  assert.deepEqual(f.bodies()[2], { mode: 'dark', accent: 'graphite' });
+  assert.equal(f.back.look('a').accent, 'graphite');
+});
+
 test('with storage full, the choice is kept in memory and can still be sent', async (t) => {
   const f = setup(t);
   await f.signIn('a');
