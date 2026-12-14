@@ -61,7 +61,7 @@ function Page() {
           onToggleMute={() => setShow((now) => ({ ...now, muted: !now.muted }))} onToggleExpanded={() => setShow((now) => ({ ...now, expanded: !now.expanded }))} />}
         <BottomNotices>
           {show.hint && <IosInstallHint />}
-          {show.ring && <HuddleRingToast rings={[{ id: 'r1', huddle_id: 'h2', space_id: 's1', space_name: 'launch', created_by_name: 'Rahul Mehta', participants: [{}] }]} busy={false} onJoin={noop} onDismiss={endRing} />}
+          {show.ring && <HuddleRingToast rings={[{ id: 'r1', huddle_id: 'h2', space_id: 's1', space_name: 'launch', created_by_name: 'Rahul Mehta', participants: [{}] }]} spaces={[{ id: 's1', type: 'public' }]} busy={false} onJoin={noop} onDismiss={endRing} />}
           <Toasts />
           <NotificationToasts stack={{ cards, more: 0 }} onOpen={noop} onDismiss={noop} onMore={noop} />
         </BottomNotices>
@@ -156,6 +156,8 @@ const look = (page: any) => page.evaluate(() => {
   const rect = (element: Element) => { const { left, right, top, bottom } = element.getBoundingClientRect(); return { left, right, top, bottom }; };
   const visible = (element: Element) => { const r = element.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const column = rect(document.getElementById('deft-bottom-notices')!);
+  // Scrolled, the column is cut off above the message box.
+  column.bottom -= Number(/inset\(0px 0px (\d+)px/.exec(getComputedStyle(document.getElementById('deft-bottom-notices')!).clipPath)?.[1] ?? 0);
   const leaves = [...document.querySelectorAll('#deft-bottom-notices [data-notification-toast], #deft-bottom-notices [data-toast], #deft-bottom-notices [role="status"]')]
     .filter(visible).map((element) => {
       const r = rect(element);
@@ -398,6 +400,36 @@ test('1440×900: "is typing" is kept clear after a look at the Docs tab, where t
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
+
+for (const shape of SHAPES.slice(0, 2)) {
+  test(`${shape.width}×${shape.height}: no card's shadow is cut into a box`, async () => {
+    const f = await open(shape, { home: true });
+    try {
+      await f.page.evaluate(() => { (window as any).__show({ ring: true, alerts: 2, hint: true }); (window as any).__toast({ message: 'The document could not be made.', tone: 'error' }); });
+      await f.page.getByText('started a huddle').waitFor();
+      await frames(f.page);
+      const cards = await f.page.evaluate(() => {
+        const column = document.getElementById('deft-bottom-notices')!.getBoundingClientRect();
+        return [...document.querySelectorAll('#deft-bottom-notices [data-notice-first], #deft-bottom-notices [data-toast], #deft-bottom-notices [data-notification-toast], #deft-bottom-notices [role="status"]')]
+          .filter((card) => card.getBoundingClientRect().height > 0).map((card) => {
+            const r = card.getBoundingClientRect();
+            const [, , y, blur] = /(-?\d+)px (-?\d+)px (\d+)px/.exec(getComputedStyle(card).boxShadow)!.map(Number);
+            return {
+              name: card.textContent!.slice(0, 30), shadow: getComputedStyle(card).boxShadow,
+              // What is missing on each side; past the screen's edge there is nothing to see.
+              missing: [blur! - y! - (r.top - column.top), blur! + y! - (column.bottom - r.bottom), Math.min(blur!, r.left) - (r.left - column.left), Math.min(blur!, innerWidth - r.right) - (column.right - r.right)].filter((less) => less > 0.5),
+            };
+          });
+      });
+      assert.ok(cards.length >= 4);
+      for (const card of cards) {
+        assert.match(card.shadow, /0px 10px 30px/, `${card.name}: the shared shadow`);
+        assert.deepEqual(card.missing, [], `${card.name}: room for it`);
+      }
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
 
 for (const touch of [false, true]) {
   test(`1024×768${touch ? ' by touch' : ''}: the open call stands on the strip, and the strip says the time and how many`, async () => {

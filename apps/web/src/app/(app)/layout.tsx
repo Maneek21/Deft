@@ -817,6 +817,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             {HUDDLES_ENABLED && huddleState.pendingRings.length > 0 && (
               <HuddleRingToast
                 rings={huddleState.pendingRings}
+                spaces={spaces}
                 busy={huddleState.busy}
                 onJoin={huddleState.joinHuddleBySpace}
                 onDismiss={huddleState.dismissRing}
