@@ -174,6 +174,59 @@ test('a page already over the limit can still be opened and edited without makin
   assert.equal(await length(), PAGE + 98);
 });
 
+test('a save that waited for another one is measured against the page as it is then', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const waiting = async () => {
+    await q('SELECT pg_stat_clear_snapshot()');
+    return (await q("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"))[0].n as number;
+  };
+  // The page is over the limit when the save reads it. While the save waits for
+  // the row, another save makes the page short; the waiting one must not make it long again.
+  const raced = async (title: string, id: string, save: (content: string) => Promise<string>) => {
+    let answer = Promise.resolve('');
+    await q('BEGIN');
+    try {
+      await q("UPDATE wiki_pages SET content='Made short.' WHERE id=$1", [id]);
+      answer = save(words(PAGE + 50));
+      const until = Date.now() + 20_000;
+      while (await waiting() === 0) {
+        assert.ok(Date.now() < until, `${title}: the save never waited for the row`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    } finally { await q('COMMIT'); }
+    const said = await answer;
+    assert.ok(said.includes(PAGE_REFUSED), `${title}: ${said.slice(0, 200)}`);
+    assert.deepEqual(await q('SELECT content FROM wiki_pages WHERE id=$1', [id]), [{ content: 'Made short.' }], title);
+  };
+  const longPage = async (title: string) => {
+    const id = randomUUID(), slug = `raced-${id}`;
+    await q("INSERT INTO wiki_pages(id,org_id,scope,space_id,user_id,type,title,slug,content,created_via) VALUES($1,$2,'space',$3,$4,'fact',$5,$6,$7,'manual')",
+      [id, orgId, spaceId, personId, title, slug, words(PAGE + 100)]);
+    return { id, slug };
+  };
+  const patched = async (path: string, content: string) => {
+    const result = await call('PATCH', path, { content });
+    return result.status === 400 ? String(result.body.error) : JSON.stringify(result);
+  };
+
+  const page = await longPage('Raced page');
+  await raced('Raced page', page.id, (content) => patched(`/wiki/${page.slug}`, content));
+  const entry = await longPage('Raced entry');
+  await raced('Raced entry', entry.id, (content) => patched(`/spaces/${spaceId}/knowledge/${entry.id}`, content));
+  const upserted = await longPage('Raced upsert');
+  await raced('Raced upsert', upserted.id, async (content) => toolText(await humanWikiUpsert({
+    slug: upserted.slug, scope: 'space', space_id: spaceId, title: 'Raced upsert', content, idempotency_key: randomUUID(),
+  }, ctx)));
+
+  const key = randomUUID();
+  const remember = async (body: string) => toolText(await memoryWrite({
+    caller_employee_slug: employeeSlug, title: 'Raced memory', body, type: 'fact', idempotency_key: key,
+  }, agentCtx));
+  const memoryId = JSON.parse(await remember('A short start.')).page_id as string;
+  await q('UPDATE wiki_pages SET content=$2 WHERE id=$1', [memoryId, words(PAGE + 100)]);
+  await raced('Raced memory', memoryId, remember);
+});
+
 test('MCP task_update refuses an over-limit comment before saving any task field and accepts 50,000 characters', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const over = await taskUpdate({ caller_employee_slug: employeeSlug, task_id: agentTaskId, patch: { title: 'Half done', comment: words(COMMENT + 1) } }, agentCtx);

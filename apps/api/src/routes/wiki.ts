@@ -1215,6 +1215,7 @@ wikiRoutes.patch('/:slug', async (c) => {
     }
 
     const relatedSlugs = parsed.data.related_slugs;
+    let tooLong = false;
     await db.transaction(async (tx) => {
       // The page row lock covers the field update and the link replacement.
       let previousContent = existing.content;
@@ -1225,6 +1226,9 @@ wikiRoutes.patch('/:slug', async (c) => {
           .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, user.org_id)))
           .limit(1).for('no key update');
         if (!current) return;
+        // Another save may have made an over-limit page shorter in the meantime.
+        tooLong = isKnowledgePageTooLong(updates.content, current.content);
+        if (tooLong) return;
         previousContent = current.content;
       } else if (relatedSlugs) {
         await lockWikiPageForLinkWrite(tx, user.org_id, existing.id);
@@ -1263,6 +1267,7 @@ wikiRoutes.patch('/:slug', async (c) => {
         }
       }
     });
+    if (tooLong) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
 
     // Log operation
     await db.insert(wikiOpsLog).values({

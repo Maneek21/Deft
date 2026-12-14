@@ -614,6 +614,8 @@ export async function memoryWrite(
           if (existing.content_digest === digest) {
             return { id: existing.page_id, slug: existing.slug, version: existing.version, replayed: true, updated: false };
           }
+          // Another save may have made an over-limit page shorter in the meantime.
+          if (isKnowledgePageTooLong(args.body, String(existing.content ?? ''))) throw new Error(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
           if (Number(existing.version) !== Number(existing.page_version)) {
             throw new Error('memory_write: canonical page changed since the last sync; human review is required');
           }

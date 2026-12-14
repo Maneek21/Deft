@@ -1888,28 +1888,38 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         edited_by: ctx.user_id,
       }).onConflictDoNothing();
 
-      const [page] = await db.update(wikiPages)
-        .set({
-          title,
-          content,
-          summary,
-          type,
-          confidence,
-          scope: scope as any,
-          space_id: scope === 'space' ? spaceId : null,
-          user_id: scope === 'user' ? ctx.user_id : null,
-          origin_space_id: sourceMessage?.space_id ?? existing.origin_space_id ?? null,
-          origin_message_id: sourceMessage?.id ?? existing.origin_message_id ?? null,
-          origin_user_id: sourceMessage?.user_id ?? existing.origin_user_id ?? null,
-          created_via: existing.created_via ?? 'human_mcp_upsert',
-          previous_content: String(existing.content ?? ''),
-          metadata: { ...(existing.metadata ?? {}), ...nowMetadata } as any,
-          tags,
-          version: sql`${wikiPages.version} + 1` as any,
-          updated_at: new Date(),
-        })
-        .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id)))
-        .returning();
+      const page = await db.transaction(async (tx) => {
+        if (isKnowledgePageTooLong(content)) {
+          // Another save may have made an over-limit page shorter in the meantime.
+          const [current] = await tx.select({ content: wikiPages.content }).from(wikiPages)
+            .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id))).for('no key update');
+          if (isKnowledgePageTooLong(content, current?.content)) return null;
+        }
+        const [row] = await tx.update(wikiPages)
+          .set({
+            title,
+            content,
+            summary,
+            type,
+            confidence,
+            scope: scope as any,
+            space_id: scope === 'space' ? spaceId : null,
+            user_id: scope === 'user' ? ctx.user_id : null,
+            origin_space_id: sourceMessage?.space_id ?? existing.origin_space_id ?? null,
+            origin_message_id: sourceMessage?.id ?? existing.origin_message_id ?? null,
+            origin_user_id: sourceMessage?.user_id ?? existing.origin_user_id ?? null,
+            created_via: existing.created_via ?? 'human_mcp_upsert',
+            previous_content: String(existing.content ?? ''),
+            metadata: { ...(existing.metadata ?? {}), ...nowMetadata } as any,
+            tags,
+            version: sql`${wikiPages.version} + 1` as any,
+            updated_at: new Date(),
+          })
+          .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id)))
+          .returning();
+        return row;
+      });
+      if (page === null) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
 
       if (sourceMessage?.id && page?.id) {
         await db.insert(wikiCitations).values({

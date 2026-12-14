@@ -444,9 +444,13 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
     }
     updates.updated_at = new Date();
 
+    let tooLong = false;
     const updated = await db.transaction(async (tx) => {
       const [before] = body.content === undefined ? [] : await tx.select({ content: wikiPages.content }).from(wikiPages)
         .where(and(eq(wikiPages.id, entryId), eq(wikiPages.org_id, user.org_id))).for('update');
+      // Another save may have made an over-limit page shorter in the meantime.
+      tooLong = isKnowledgePageTooLong(body.content, before?.content);
+      if (tooLong) return undefined;
       const [row] = await tx.update(wikiPages)
         .set(updates)
         .where(and(
@@ -467,6 +471,7 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
       return row;
     });
 
+    if (tooLong) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
     if (!updated) {
       return c.json({ error: 'Entry not found', code: 'NOT_FOUND' }, 404);
     }

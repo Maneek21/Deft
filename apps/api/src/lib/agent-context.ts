@@ -2444,6 +2444,12 @@ async function executeToolCallFor(
         const outcome = await db.transaction(async (tx) => {
           const linked = await resolveVisibleWikiSlugs(tx, orgId, writable, relatedSlugs);
           if ('notFoundSlug' in linked) return linked;
+          if (isKnowledgePageTooLong(updates.content)) {
+            // Another save may have made an over-limit page shorter in the meantime.
+            const [current] = await tx.select({ content: wikiPages.content }).from(wikiPages)
+              .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, orgId))).for('no key update');
+            if (isKnowledgePageTooLong(updates.content, current?.content)) return { tooLong: true as const };
+          }
           if (Object.keys(updates).length > 0) await tx.update(wikiPages).set(updates).where(eq(wikiPages.id, existing.id));
           if (relatedSlugs.length > 0) {
             await tx.delete(wikiLinks).where(eq(wikiLinks.source_page_id, existing.id));
@@ -2455,6 +2461,7 @@ async function executeToolCallFor(
             details: { updated_fields: Object.keys(updates), by_agent: true }, performed_by: reader.subjectUserId });
           return linked;
         });
+        if ('tooLong' in outcome) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations: [] };
         if ('notFoundSlug' in outcome) return notFound(outcome.notFoundSlug);
         return { result: { success: true, slug: existingSlug, action: 'updated' }, citations: [] };
       } else {
