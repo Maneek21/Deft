@@ -97,29 +97,31 @@ test('print uses the light violet set, whatever is on screen', () => {
   for (const name of ['--shadow-card', '--shadow-pop', '--shadow-dialog']) assert.equal(printed[name], light[name], name);
 });
 
-test('a chosen row differs from its ground: the slash menu, the document link list, the Share picker and the side menu', () => {
-  const source = (file: string) => readFileSync(fileURLToPath(new URL(`../components/${file}`, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
-  const lists: Array<[string, RegExp, RegExp]> = [
-    ['editor/slash-menu-popup.tsx', /max-h-\[320px\]"\s*style=\{\{\s*background: '([^']+)'/, /isSelected \? '([^']+)' : 'transparent'/g],
-    ['editor/wiki-link-popup.tsx', /role="listbox"[\s\S]*?background: '([^']+)'/, /isSelected \? '([^']+)' : 'transparent'/g],
-    ['documents/principal-picker.tsx', /role="listbox"[\s\S]*?background: '([^']+)'/, /index === current \? \{ background: '([^']+)' \}/g],
-  ];
-  const rows = lists.map(([file, ground, chosen]) => {
-    const text = source(file);
-    const found = [...text.matchAll(chosen)].map((m) => m[1]!);
-    assert.ok(found.length > 0 && found.every((value) => value === 'var(--bg-active)'), `${file}: ${found}`);
+test('a chosen row of a floating list is told by heavier text, a bar on its leading edge and, in forced colours, an outline', () => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = (selector: string, from = plain) => from.split(`\n${selector} {`)[1]?.split('}')[0] ?? '';
+  const row = rule('.deft-option-chosen');
+  assert.match(row, /font-weight: 600;/);
+  assert.match(row, /background: var\(--bg-active\);/);
+  const bar = rule('.deft-option-chosen::before');
+  for (const part of [/content: "";/, /position: absolute;/, /inset-inline-start: 0;/, /width: 2px;/, /background: var\(--primary-container\);/]) assert.match(bar, part);
+  const forced = plain.split('@media (forced-colors: active) {').slice(1).find((part) => part.trimStart().startsWith('.deft-option-chosen'));
+  assert.match(forced?.split('}')[0] ?? '', /outline: 2px solid Highlight;/);
+
+  for (const [file, ground, rows] of [
+    ['editor/slash-menu-popup.tsx', /max-h-\[320px\]"\s*style=\{\{\s*background: '([^']+)'/, 1],
+    ['editor/wiki-link-popup.tsx', /role="listbox"[\s\S]*?background: '([^']+)'/, 2],
+    ['documents/principal-picker.tsx', /role="listbox"[\s\S]*?background: '([^']+)'/, 1],
+  ] as const) {
+    const text = files.find((entry) => entry.file === `components/${file}`)!.text.replace(/\r\n/g, '\n');
     assert.equal(ground.exec(text)?.[1], 'var(--surface-container)', `${file} is a card`);
-    return [file, 'var(--surface-container)', 'var(--bg-active)'] as const;
-  });
-  // A place in the side menu is raised from the window ground, not tinted.
-  assert.match(source('sidebar.tsx'), /className="deft-nav-row"/);
-  assert.match(css, /\.deft-nav-row\[aria-current\]:not\(\[aria-current="false"\]\) \{\s*background: var\(--raised-bg\);/);
+    const chosen = [...text.matchAll(/className=\{`([^`]*)\$\{(?:isSelected|index === current) \? 'deft-option-chosen' : ''\}`\}/g)];
+    assert.equal(chosen.length, rows, `${file}: every kind of row`);
+    // A label with a weight of its own would not get heavier with its row.
+    assert.doesNotMatch(text, /<(?:div|span) [^>]*className="[^"]*\bfont-medium\b/, `${file}: the label takes the row's weight`);
+  }
   for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
-    const tokens = tokensFor(theme, highlight);
-    for (const [name, ground, chosen] of [...rows, ['side menu', 'var(--sidebar-bg)', 'var(--raised-bg)'] as const]) {
-      const [a, b] = [resolve(tokens, ground), resolve(tokens, chosen)];
-      assert.ok(Math.max(...[0, 1, 2].map((i) => Math.abs(a[i]! - b[i]!))) >= 8, `${name}, ${highlight} ${theme}`);
-    }
+    assert.deepEqual(below(tokensFor(theme, highlight), 3, [['--primary-container', '--surface-container'], ['--primary-container', '--bg-active']]), [], `the bar, ${highlight} ${theme}`);
   }
 });
 

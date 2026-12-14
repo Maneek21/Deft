@@ -18,7 +18,7 @@ export const PRI_COLOR: Record<string, string> = Object.fromEntries(
 export const PRI_LABEL: Record<string, string> = { p0: 'P0', p1: 'P1', p2: 'P2', p3: 'P3' };
 
 /** The written priority on its fixed pair. P2 and P3 share a colour, so the word is what tells them apart. */
-export function PriorityTag({ priority }: { priority: string }) {
+export function PriorityTag({ priority }: { priority: string | null | undefined }) {
   const visual = priorityVisual(priority);
   if (!visual.label) return null;
   return (
