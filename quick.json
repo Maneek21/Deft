@@ -1,7 +1,7 @@
 {
-  "lane": "controls",
-  "sha": "91148b0a06c466e68fa3862087ebecbd1ea4ceaa",
+  "lane": "home",
+  "sha": "9d6d801e01167683be401006508706daacc9895c",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
   "api": false,
-  "at": "2026-12-14T17:34:39.937Z"
+  "at": "2026-12-14T17:35:05.306Z"
 }
