@@ -1404,7 +1404,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   const handleAddComment = async () => {
     if (!commentEditor?.getText().trim() || submittingComment) return;
     const html = commentEditor.getHTML();
-    const sent = new SentText(commentEditor.state.doc);
+    const sent = new SentText(commentEditor.state);
     const follow = ({ transaction, appendedTransactions }: EditorEvents['transaction']) => sent.see(transaction, ...appendedTransactions);
     commentEditor.on('transaction', follow);
     const submittedIdentity = commentIdentity;

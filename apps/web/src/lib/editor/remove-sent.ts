@@ -1,21 +1,32 @@
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
-import { Selection, type Transaction } from '@tiptap/pm/state';
+import { Selection, type EditorState, type Transaction } from '@tiptap/pm/state';
 
 /**
  * What was sent from a box that stays open for typing meanwhile. Make it when sending, and let it `see` every change of
  * the box from then on: the text alone cannot tell words added after "No" from "Nothing" typed over it.
  */
 export class SentText {
+  private readonly sent: ProseMirrorNode;
   private readonly end: number;
+  private cursor: number;
   private touched = false;
 
-  constructor(private readonly sent: ProseMirrorNode) {
-    this.end = Selection.atEnd(sent).to;
+  constructor(state: EditorState) {
+    this.sent = state.doc;
+    this.end = Selection.atEnd(state.doc).to;
+    this.cursor = state.selection.from;
   }
 
-  /** A change that starts before the end of what was sent touches it. The others come after it, so its end never moves. */
+  /**
+   * A change that starts before the end of what was sent touches it. The others come after it, so its end never moves.
+   * The cursor counts too: an "o" typed before the last letter of "No" is reported as one added at the end.
+   */
   see(...changes: readonly Transaction[]) {
-    for (const change of changes) for (const map of change.mapping.maps) map.forEach((start) => { if (start < this.end) this.touched = true; });
+    for (const change of changes) {
+      if (change.docChanged && this.cursor < this.end) this.touched = true;
+      for (const map of change.mapping.maps) map.forEach((start) => { if (start < this.end) this.touched = true; });
+      this.cursor = change.selection.from;
+    }
   }
 
   /**

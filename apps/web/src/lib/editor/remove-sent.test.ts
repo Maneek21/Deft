@@ -13,12 +13,13 @@ const list = (...items: string[]) => schema.node('list', null, items.map((text) 
 const ends = (doc: Node) => TextSelection.atEnd(doc).from;
 /** Sends `blocks`, makes each change in turn while they are on their way, and says what the box holds once they arrived. */
 const left = (blocks: Node[], ...changes: Array<(tr: Transaction) => Transaction>) => {
-  let state = EditorState.create({ doc: schema.node('doc', null, blocks) });
-  const sent = new SentText(state.doc);
+  const doc = schema.node('doc', null, blocks);
+  let state = EditorState.create({ doc, selection: TextSelection.atEnd(doc) });
+  const sent = new SentText(state);
   for (const change of changes) { const tr = change(state.tr); sent.see(tr); state = state.apply(tr); }
-  const { doc } = sent.remove(state.tr);
-  doc.check();
-  return doc.textBetween(0, doc.content.size, '|');
+  const { doc: after } = sent.remove(state.tr);
+  after.check();
+  return after.textBetween(0, after.content.size, '|');
 };
 const typeOver = (text: string) => (tr: Transaction) => tr.insertText(text, 1, ends(tr.doc));
 const typeOn = (text: string) => (tr: Transaction) => tr.insertText(text, ends(tr.doc));
@@ -40,6 +41,9 @@ test('once the sent words were touched, all of the box stays', () => {
   // Typed over letter by letter, and as a browser may report it: only the letters that differ.
   assert.equal(left([line('No')], typeOver('N'), typeOn('othing')), 'Nothing');
   assert.equal(left([line('No')], (tr) => tr.delete(2, 3), typeOn('othing')), 'Nothing');
+  const before = (tr: Transaction) => tr.setSelection(TextSelection.create(tr.doc, 2));
+  assert.equal(left([line('No')], before, typeOn('o')), 'Noo', 'an o typed before the last one, reported at the end');
+  assert.equal(left([line('No')], before, (tr) => tr.setSelection(TextSelection.atEnd(tr.doc)), typeOn('!')), '!', 'only looked at');
   assert.equal(left([line('one two')], (tr) => tr.insertText('big ', 5)), 'one big two');
   assert.equal(left([line('one')], (tr) => tr.insertText('so ', 1)), 'so one');
   assert.equal(left([line('one')], (tr) => tr.delete(1, 4)), '');
