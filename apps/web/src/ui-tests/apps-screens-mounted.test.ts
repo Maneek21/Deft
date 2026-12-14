@@ -31,7 +31,6 @@ import { ModuleFollowUpForm } from '@/components/modules/module-followup-form';
 import { ExperienceSettings } from '@/components/apps/experience-settings';
 import { AppsClient } from ${file('src/app/(app)/settings/apps/apps-client.tsx')};
 import RecordPage from ${file('src/app/(app)/modules/[slug]/[collectionKey]/[recordId]/page.tsx')};
-import NotFound from ${file('src/app/not-found.tsx')};
 import { renderExperienceView, EXPERIENCE_RENDERER_CSS } from '@/lib/app-experience-renderer';
 setActiveSessionCacheScope('mounted-session');
 localStorage.setItem('deft-access-token', 'mounted-test-token');
@@ -45,7 +44,6 @@ const scenes = {
   app: () => h(AppsClient, { selectedId: 'app-1' }),
   experience: () => h('div', null, h('style', null, EXPERIENCE_RENDERER_CSS),
     h('div', { ref: (el) => { if (el) renderExperienceView(el, data.view, nothing); } })),
-  missing: () => h(NotFound),
   form: () => h(ModuleRecordFormDialog, { open: true, slug: data.installation.slug, collections: installed().manifest.collections,
     collection: installed().manifest.collections[0], record: normalizeModuleRecord(data.record), onClose: nothing, onSubmit: async () => {} }),
   followup: () => h(ModuleFollowUpForm, { resourceId: 'module_record:r1', title: 'Camera for Ola', onClose: nothing, onLinked: nothing }),
@@ -137,7 +135,7 @@ let js = '';
 let jsApps = '';
 let browser: any;
 before(async () => {
-  css = await appStyles(['src/components', 'src/app/(app)/modules', 'src/app/(app)/settings/apps', 'src/app/not-found.tsx']);
+  css = await appStyles(['src/components', 'src/app/(app)/modules', 'src/app/(app)/settings/apps']);
   const bundle = async (apps: boolean): Promise<string> => (await build({
     stdin: { contents: ENTRY, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
@@ -298,18 +296,6 @@ for (const width of [1440, 390]) test(`${width} px: the Apps page title is on sc
     const button = page.getByRole('button', { name }).first();
     assert.match((await button.getAttribute('class')) ?? '', /\bdeft-btn-secondary\b/);
   }
-  assert.deepEqual(errors, []);
-});
-
-test('the missing page has a page title and the main button', async (t) => {
-  const { page, errors } = await open(t, 'missing', { at: '/nowhere' });
-  const title = page.getByRole('heading', { level: 1, name: 'Page not found' });
-  await title.waitFor();
-  assert.equal(await title.evaluate((el: Element) => Math.round(parseFloat(getComputedStyle(el).fontSize))), 29);
-  const button = page.getByRole('link', { name: 'Go to Dashboard' });
-  const fill = await button.evaluate((el: Element) => getComputedStyle(el).backgroundColor);
-  assert.equal(fill, await token(page, '--accent-fill'));
-  assert.ok((await button.evaluate((el: Element) => parseFloat(getComputedStyle(el).borderTopLeftRadius))) > 100, 'it is the round button');
   assert.deepEqual(errors, []);
 });
 

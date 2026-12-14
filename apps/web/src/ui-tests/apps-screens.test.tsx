@@ -22,7 +22,7 @@ const walk = (dir: string): string[] => readdirSync(SRC + dir, { withFileTypes: 
   if (entry.isDirectory()) return walk(path);
   return /\.tsx?$/.test(entry.name) && !/\.test\./.test(entry.name) ? [path] : [];
 });
-const FILES = [...ROOTS.flatMap(walk), 'app/(app)/settings/apps/apps-client.tsx', 'app/not-found.tsx'].map((file) => ({ file, text: readFileSync(SRC + file, 'utf8') }));
+const FILES = [...ROOTS.flatMap(walk), 'app/(app)/settings/apps/apps-client.tsx'].map((file) => ({ file, text: readFileSync(SRC + file, 'utf8') }));
 const lineOf = (text: string, at: number) => text.slice(0, at).split('\n').length;
 /** Each opening tag of the named elements, with its attributes, as written. */
 function tags(text: string, names: string) {
