@@ -7,6 +7,7 @@ import { SegmentedTabs } from '@/components/segmented-tabs';
 import { RecordKey, RecordPath } from '@/components/record-key';
 import { PageHeader } from '@/components/page-header';
 import { EmptyState } from '@/components/empty-state';
+import { MenuSelect } from '@/components/controls/menu-select';
 import { css, over, ratio, resolve, SURFACES, tokensFor } from './theme-tokens';
 
 // One set of controls (170). The classes are in globals.css; here: every class has every state, the chosen one never
@@ -130,6 +131,9 @@ test('SegmentedTabs: a named tab list with one tab in the tab order', () => {
   assert.match(html, />3<\/span>/);
   assert.doesNotMatch(html, />0<\/span>/);
   assert.doesNotMatch(html, /aria-controls/, 'no pointer to a panel nobody named');
+  // Where an empty list is worth saying: "Marketplace 0".
+  const zero = render(<SegmentedTabs label="Sources" items={VIEWS} value="docs" onChange={() => {}} showZero />);
+  assert.deepEqual([...zero.matchAll(/class="deft-count">([^<]+)</g)].map((m) => m[1]), ['3', '0'], 'a count nobody passed is still not shown');
 });
 
 test('SegmentedTabs: with no chosen view the first tab can still be reached, and a named panel is linked both ways', () => {
@@ -162,7 +166,30 @@ test('PageHeader: title, one quiet line, actions, tabs; the older names still wo
   assert.ok(at.every((n) => n > 0) && at.join() === [...at].sort((a, b) => a - b).join(), at.join());
   // A long name wraps. It is never cut.
   assert.doesNotMatch(now, /truncate/);
-  assert.match(render(<PageHeader title="Skills" note="x" compact />), /hidden md:/);
+  // On a phone a compact header drops the title and the note, whose place is the bar above. Never the actions.
+  const compact = render(<PageHeader title="Skills" note="x" actions={<button>Add</button>} compact />);
+  const holding = (text: string) => [...compact.slice(0, compact.indexOf(text)).matchAll(/<(\/?)(div|h1|p|button)\b([^>]*)>/g)]
+    .reduce<string[]>((open, [, close, , attrs]) => (close ? open.slice(0, -1) : [...open, attrs!]), []).join(' ');
+  assert.match(holding('Skills'), /\bhidden\b/);
+  assert.match(holding('x</p>'), /\bhidden\b/);
+  assert.doesNotMatch(holding('Add</button>'), /\bhidden\b/);
+});
+
+test('MenuSelect as a filter: the pill of a filter row with its arrow, soft when it narrows the list', () => {
+  const options = [{ value: 'any', label: 'Anyone' }, { value: 'me', label: 'Me' }];
+  const filter = (active?: boolean) => render(<MenuSelect variant="filter" active={active} ariaLabel="Owner" value="me" options={options} onChange={() => {}} />);
+  assert.match(filter(true), /<button[^>]*class="deft-pill[^"]*"[^>]*data-active="true"|<button[^>]*data-active="true"[^>]*class="deft-pill/);
+  assert.doesNotMatch(filter(), /data-active|style=/);
+  assert.match(filter(), /aria-label="Owner: Me"/);
+  assert.match(filter(), /<svg[^>]*width="12"/);
+  assert.doesNotMatch(filter(), /border-\[|bg-\[/, 'its look is the class alone');
+});
+
+test('a toggle that is busy keeps its icon: only other icon buttons swap it for the ring', () => {
+  const swaps = RULES.filter((r) => /display: none/.test(r.body)).flatMap((r) => r.selectors).filter((s) => s.startsWith('.deft-icon-button'));
+  assert.ok(swaps.length > 0);
+  for (const s of swaps) assert.match(s, /:not\(\[aria-pressed\]\)/, s);
+  for (const s of RULES.flatMap((r) => r.selectors).filter((x) => /^\.deft-icon-button.*::before/.test(x))) assert.match(s, /:not\(\[aria-pressed\]\)/, s);
 });
 
 test('EmptyState: its one next step is the main button', () => {
