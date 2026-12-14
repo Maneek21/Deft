@@ -339,6 +339,22 @@ test('a place this reader cannot open has no id either', skip, async () => {
   }
 });
 
+test('the message an action was asked in stands in the fields of a Deft action, and beside those of a connected tool', skip, async () => {
+  const asked = randomUUID();
+  await q(`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Please send it')`, [asked, orgId, room.conversation, asker]);
+  const own = { to: 'ap@example.test', source_message_id: asked, source_message_content: 'Its own words', source_message_space_id: 'S-1' };
+  const tool = await action('mcp__books__send_invoice', own, { connection: connection.described, conversation: room.conversation, message: asked });
+  const native = await action('create_task', { title: 'Send it', source_message_id: asked }, { conversation: room.conversation, message: asked });
+  for (const path of ['/api/agent/actions/pending', `/api/agent/actions/pending-by-space?space_id=${room.conversation}`]) {
+    const { json } = await request(path);
+    const [toolRow, nativeRow] = [find(json, tool)!, find(json, native)!];
+    assert.deepEqual(toolRow.params, own, `${path}: what the tool is sent`);
+    assert.deepEqual([toolRow.source_message_content, toolRow.source_message_space_id], ['Please send it', room.conversation], path);
+    const params = nativeRow.params as Record<string, unknown>;
+    assert.deepEqual([params.source_message_content, params.source_message_space_id], ['Please send it', room.conversation], path);
+  }
+});
+
 test('a comment is withheld from a reviewer who cannot open its document, and named to one who can', skip, async () => {
   const [drive, document] = [randomUUID(), randomUUID()];
   await q(`INSERT INTO drives(id,org_id,name,kind,created_by) VALUES($1,$2,'Plans','private',$3)`, [drive, orgId, asker]);

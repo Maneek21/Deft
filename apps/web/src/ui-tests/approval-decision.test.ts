@@ -336,10 +336,35 @@ test('the rest of an action is taken only from an answer about that action, with
   const file = { ...bulk({ filename: 'a.md', content_preview: 'Start' }), action: 'document_send' };
   assert.equal(await read(file, { ...file, params: { filename: 'a.md' } }), null, 'neither the text nor its start');
   assert.deepEqual(await read(file, { ...file, params: { filename: 'a.md', content: 'Start and end' } }), { filename: 'a.md', content: 'Start and end' });
+  // What was shown is in the answer too: a known start, and every known field of a known row or task.
+  assert.equal(await read(file, { ...file, params: { filename: 'a.md', content: '' } }), null, 'an empty text after a known start');
+  assert.equal(await read(file, { ...file, params: { filename: 'a.md', content: 'Another text' } }), null);
+  assert.equal(await read(file, { ...file, params: { filename: 'a.md', content_preview: 'Other' } }), null);
+  const lines = { ...file, params: { filename: 'a.md', content_preview: 'One Two' } };
+  assert.ok(await read(lines, { ...file, params: { filename: 'a.md', content: '  One\n\tTwo three' } }), 'the start as the server writes it, on one line');
+  assert.equal(await read(sent, bulk({ rows: [{}, {}, {}, {}, {}] })), null, 'empty rows in the place of the known ones');
+  assert.equal(await read(sent, bulk({ rows: [...rows(2), { data: { name: 'Other' } }, ...rows(2)] })), null);
+  assert.equal(await read(first, plan([{}, { title: 'Two' }])), null);
+  assert.ok(await read(first, plan([{ title: 'One', priority: 'p1' }, { title: 'Two' }])), 'more than was known');
   // Once decided, the server keeps a summary of the rows: how it stands is what counts.
   assert.deepEqual(await read(sent, { ...bulk({ module_id: 'contacts', row_count: 5 }), approval_status: 'approved' }), { module_id: 'contacts', row_count: 5 });
+  for (const word of ['cancelled', 'Approved', '']) assert.equal(await read(sent, { ...bulk({ rows: rows(5) }), approval_status: word }), null, `"${word}" is no state of an action`);
+  // A kind that is not text is no answer, and does not break the read.
+  for (const action of [7, null, { name: 'x' }]) assert.equal(await read(sent, { ...bulk({ rows: rows(5) }), action }), null);
   // What may not be read is not measured.
   assert.deepEqual(await read(sent, { ...bulk({ redacted: true }), content_redacted: true }), { redacted: true });
+});
+
+test('a read of an action that does not answer ends after ten seconds', async () => {
+  const real = AbortSignal.timeout, limits: number[] = [];
+  AbortSignal.timeout = (ms) => { limits.push(ms); return real.call(AbortSignal, 1); };
+  const own = globalThis.fetch;
+  globalThis.fetch = (_input, init) => new Promise((_, refuse) => { init?.signal?.addEventListener('abort', () => refuse(init.signal!.reason)); });
+  const alive = setTimeout(() => undefined, 5_000);
+  try {
+    assert.equal(await Promise.race([readRestOf(waiting()), new Promise((answer) => { setTimeout(answer, 500, 'still waiting'); })]), null);
+    assert.deepEqual(limits, [10_000]);
+  } finally { AbortSignal.timeout = real; globalThis.fetch = own; clearTimeout(alive); }
 });
 
 test('what was decided here is marked, so its line can still name the task', async () => {
