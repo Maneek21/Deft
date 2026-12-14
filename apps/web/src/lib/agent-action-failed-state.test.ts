@@ -61,7 +61,7 @@ test('Fix 5: a retryable approve failure gives a plain message and is not shown 
 test('E04: the card derives its server status from the shared display status', () => {
   const card = readFileSync(new URL('../components/agent-action-card.tsx', import.meta.url), 'utf8');
   assert.match(card, /const serverStatus = getAgentActionDisplayStatus\(action\);/);
-  assert.match(card, /getApprovalMutationStatus\(result, 'approved'\)/);
+  assert.match(card, /getApprovalMutationStatus\(result, asked\);[\s\S]*settle\(result, 'approved'\)/);
 });
 
 test('E04: inbox and Needs-you hydration pass the execution outcome to the card', () => {

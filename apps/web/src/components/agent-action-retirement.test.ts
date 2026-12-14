@@ -17,5 +17,5 @@ test('actual approval handler denies retired native/sandbox Email but retains cu
   [{action:'app_run_invoke',params:{capability_label:'send_email',safe_preview:{fields:{provider_kind:'app_runtime'}}}},false,0],
   [{action:'app_run_invoke',params:{capability_label:'send_email',safe_preview:{fields:{provider_kind:'app_runtime'}}}},true,1],
   [{action:'app_run_invoke',params:{capability_label:'deliver_record',safe_preview:{fields:{provider_kind:'app_runtime'}}}},true,1],
- ] as const){let calls=0;await vm.runInNewContext(code,{action,isBusy:false,needsTaskLinkReview:false,needsRuntimeReview:true,runtimeReviewReady:reviewed,needsNativeReview:false,onApprove:async()=>{calls++;return{status:'approved'};},setLocalStatus(){},setLocalError(){},setLocalResult(){},normalizeReturnedStatus:(_:unknown,status:string)=>status,Date,Error})();assert.equal(calls,expected);}
+ ] as const){let calls=0;await vm.runInNewContext(code,{action,deciding:{current:false},pressedAction(){},settle(){},isBusy:false,needsTaskLinkReview:false,needsRuntimeReview:true,runtimeReviewReady:reviewed,needsNativeReview:false,onApprove:async()=>{calls++;return{status:'approved'};},setLocalStatus(){},setLocalError(){},setLocalResult(){},normalizeReturnedStatus:(_:unknown,status:string)=>status,Date,Error})();assert.equal(calls,expected);}
 });

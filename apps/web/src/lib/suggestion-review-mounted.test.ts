@@ -25,7 +25,9 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 // - T2: another person's card, in both variants, holds no document text and
 //   no private summary; the review route answers them 403 or 404.
 // - I3 (U7 f): the requester's card lists the first three changes, then
-//   "Show {k} more", at 390 px, with its buttons 44 px and side by side.
+//   "Show {k} more", at 390 px, with its buttons 44 px and side by side. Its
+//   main button shows the rest before it accepts anything, and waits with a
+//   Retry when the changes could not be read (170).
 // - U7 (a)–(e): the approval card for a suggested edit (DocumentSuggestionCard
 //   inside AgentActionCard, with real onApprove/onReject that call the
 //   mocked approval and rejection routes): its words, partial accept through
@@ -187,6 +189,8 @@ async function mount(browser: any, server: Server, config: Record<string, unknow
       calls.rejects += 1;
       return send(server.reject ? await server.reject() : { status: 200, body: { status: 'rejected' } });
     }
+    // The action itself, as this viewer is sent it: the card reads it when the list had only a part of it (170).
+    if (url.pathname === '/api/agent/actions/a1' && method === 'GET' && config.action) return send({ status: 200, body: config.action });
     return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Not found', code: 'NOT_FOUND' }) });
   });
   await tab.goto(`${ORIGIN}/page`);
@@ -432,7 +436,7 @@ test('mounted U7 review M1: the document read refused (403, 404) after the card 
         }, { kind: 'card', userId: 'u-sam', variant, action: { id: 'a1', action: 'edit_document', status: 'pending', approval_status: 'pending', approval_tier: 'quick',
           created_at: new Date().toISOString(), params: { document_id: 'doc1', suggestion_id: 'sug1', summary: SUMMARY } } });
         await tab.getByText(TEXTS[1]!).waitFor();
-        await tab.getByText(`In ${DOC_TITLE} · `, { exact: false }).waitFor();
+        await tab.getByText(`In ${DOC_TITLE}`).waitFor();
         // Before the refusal the requester reads the summary, the title and the changes, and both are cached.
         const before = await tab.evaluate(() => JSON.stringify([...(((window as any).__swrCache as Map<string, unknown> | undefined)?.entries() ?? [])]));
         assert.ok(before.includes(DOC_TITLE), `${label}: the document is cached before the refusal`);
@@ -512,7 +516,7 @@ test('mounted T2: another person\'s card, in both variants, holds no document te
 
 /** An edit_document action for the card (U7): the requester's, unless `extra` says otherwise. */
 const editAction = (extra: Record<string, unknown> = {}) => ({
-  id: 'a1', action: 'edit_document', status: 'pending', approval_status: 'pending', approval_tier: 'quick', created_at: new Date().toISOString(),
+  id: 'a1', action: 'edit_document', status: 'pending', approval_status: 'pending', approval_tier: 'quick', created_at: new Date().toISOString(), proposer: 'defty',
   params: { document_id: 'doc1', suggestion_id: 'sug1', summary: SUMMARY }, ...extra,
 });
 const VARIANTS = ['compact', 'review'] as const;
@@ -522,15 +526,18 @@ const box = async (locator: any) => {
   return b as { x: number; y: number; width: number; height: number };
 };
 
-test('mounted I3 (U7 f): at 390 px the requester\'s card shows three changes then "Show 3 more", its two buttons 44 px and side by side, and nothing past the viewport', async () => {
+test('mounted I3 (U7 f): at 390 px the requester\'s card shows three changes then "Show 3 more", "Review" shows them without accepting, its two buttons 44 px and side by side, and nothing past the viewport', async () => {
   const browser = await launch();
   try {
     for (const variant of VARIANTS) {
-      const { tab, errors } = await mount(browser, { get: () => ({ status: 200, body: review(4, 6) }) }, { kind: 'card', userId: 'u-sam', variant, action: editAction() });
+      const { tab, errors, calls } = await mount(browser, { get: () => ({ status: 200, body: review(4, 6) }) }, { kind: 'card', userId: 'u-sam', variant, action: editAction() });
       await tab.getByText(TEXTS[1]!).waitFor();
       assert.equal(await tab.getByRole('checkbox').count(), 3, `${variant}: three rows`);
       assert.equal(await tab.locator('del', { hasText: 'Old extra 1' }).count(), 0, `${variant}: the fourth waits`);
-      await tab.getByRole('button', { name: 'Show 3 more' }).click();
+      assert.equal(await tab.getByRole('button', { name: 'Accept all' }).count(), 0, `${variant}: nothing to accept before all was shown`);
+      assert.equal(await tab.getByRole('button', { name: 'Show 3 more' }).count(), 1, `${variant}: says how many more`);
+      // A double press opens the rest and accepts nothing.
+      await tab.getByRole('button', { name: 'Review', exact: true }).dblclick();
       for (let i = 1; i <= 3; i += 1) {
         assert.equal(await tab.locator('del', { hasText: `Old extra ${i}` }).count(), 1, `${variant}: extra block ${i} before`);
         assert.equal(await tab.locator('ins', { hasText: `New extra ${i}` }).count(), 1, `${variant}: extra block ${i} after`);
@@ -546,25 +553,38 @@ test('mounted I3 (U7 f): at 390 px the requester\'s card shows three changes the
       assert.ok(linkBox.y >= accept.y + accept.height - 1, `${variant}: the link sits on its own line`);
       const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 0, `${variant}: nothing past the viewport (overflow ${overflow}px)`);
+      assert.equal(calls.approves, 0, `${variant}: a double press on Review accepts nothing`);
       assert.deepEqual(errors, []);
       await tab.close();
+
+      // The changes could not be read: nothing to accept until they are.
+      let broken = true;
+      const failed = await mount(browser, { get: () => (broken ? { status: 500, body: { error: 'Down', code: 'INTERNAL_ERROR' } } : { status: 200, body: review(4) }) },
+        { kind: 'card', userId: 'u-sam', variant, action: editAction() });
+      await failed.tab.getByText('Could not load the changes.', { exact: false }).waitFor();
+      assert.equal(await failed.tab.getByRole('button', { name: 'Accept all' }).isDisabled(), true, `${variant}: unread changes are not accepted`);
+      broken = false;
+      await failed.tab.getByRole('button', { name: 'Retry' }).click();
+      await failed.tab.getByText(TEXTS[1]!).waitFor();
+      assert.equal(await failed.tab.getByRole('button', { name: 'Accept all' }).isDisabled(), false, `${variant}: read, so it can be accepted`);
+      await failed.tab.close();
     }
   } finally {
     await browser.close();
   }
 });
 
-test('mounted U7 (a): the requester\'s card says "Suggested edit", the summary, "In {title} · …", one checkbox per change and one time, and no "Action draft", "Source:" or "Dismiss"', async () => {
+test('mounted U7 (a): the requester\'s card says who suggests it and that you asked, the summary, "In {title}", one checkbox per change and one time, and no "Action draft", "Source:" or "Dismiss"', async () => {
   const browser = await launch();
   try {
     for (const variant of VARIANTS) {
       const { tab, errors } = await mount(browser, { get: () => ({ status: 200, body: review(4) }) }, { kind: 'card', userId: 'u-sam', variant, action: editAction() });
       await tab.getByText(TEXTS[1]!).waitFor();
-      await tab.getByText(`In ${DOC_TITLE} · `, { exact: false }).waitFor();
+      await tab.getByText(`In ${DOC_TITLE}`).waitFor();
       const text = await bodyText(tab);
-      assert.match(text, /Suggested edit/i, `${variant}: the eyebrow`);
+      assert.match(text, /Defty suggests a change\. You asked, /, `${variant}: who, and who asked`);
       assert.ok(text.includes(SUMMARY), `${variant}: the summary`);
-      assert.match(text, new RegExp(`In ${DOC_TITLE} · Defty for you`), `${variant}: where and from whom`);
+      assert.match(text, new RegExp(`In ${DOC_TITLE}`), `${variant}: where`);
       assert.equal(await tab.getByRole('checkbox').count(), 3, `${variant}: three checkboxes`);
       assert.equal(await tab.locator('time').count(), 1, `${variant}: exactly one time`);
       // Polish2 fix round 1 (review I2): no change numbers on the card (they could disagree with the document's); each
@@ -736,7 +756,7 @@ test('mounted U7 (g, h, i, j; P5): a failed Accept all, a failed Reject and a re
 /** The server's sentence for a note_to_wiki it will not run (apps/api lib/legacy-notes.ts, NOTE_TO_WIKI_REFUSAL). */
 const NOTE_TO_WIKI_REFUSAL = 'That document cannot be published to Knowledge. You can publish a document you created, or one in a drive open to the whole workspace.';
 
-test('mounted SECFIX: a reviewer whose Publish is refused reads the whole reason on the card, in both variants, and keeps both buttons', async () => {
+test('mounted SECFIX: a reviewer whose Publish is refused reads the whole reason on the card, in both variants, and keeps its buttons', async () => {
   const browser = await launch();
   try {
     for (const variant of VARIANTS) {
@@ -749,10 +769,22 @@ test('mounted SECFIX: a reviewer whose Publish is refused reads the whole reason
         action: {
           id: 'a1', action: 'note_to_wiki', status: 'pending', approval_status: 'pending', approval_tier: 'full', created_at: new Date().toISOString(),
           proposer: 'employee', employee_name: 'Scout', source: 'mcp', params: { note_id: 'doc-hidden', type: 'decision' },
+          review_level: 'confirm', connected_tool: false, content_withheld: false, content_redacted: false, requested_by_name: 'Ines',
+          target: { kind: 'place', id: 'knowledge', name: 'Knowledge' },
         },
       });
+      // 170: the compact card opens whole first, and a document they were not shown takes a box that asks.
+      if (variant === 'compact') {
+        await tab.getByRole('button', { name: 'Review', exact: true }).click();
+        await tab.waitForTimeout(700);
+      }
       const publish = tab.getByRole('button', { name: 'Publish to workspace' });
       await publish.click();
+      const ask = tab.getByRole('dialog');
+      await ask.waitFor();
+      assert.match(await ask.innerText(), /You are not shown which document this is/, `${variant}: the box says what was not shown`);
+      await ask.getByRole('button', { name: 'Publish to workspace' }).click();
+      await ask.waitFor({ state: 'detached' });
       const whole = `${RETRYABLE_TEXT} Reason: ${NOTE_TO_WIKI_REFUSAL}`;
       const shown = tab.getByText(RETRYABLE_TEXT, { exact: false });
       await shown.waitFor();
@@ -760,7 +792,7 @@ test('mounted SECFIX: a reviewer whose Publish is refused reads the whole reason
       // Nothing of it is clipped by the card either.
       const clipped = await shown.evaluate((p: HTMLElement) => p.scrollHeight > p.clientHeight + 1 || p.scrollWidth > p.clientWidth + 1);
       assert.equal(clipped, false, `${variant}: the reason is not clipped`);
-      // Still pending: both buttons are there to use, and Dismiss works.
+      // Still pending: the buttons are there to use, and Dismiss works.
       assert.equal(await publish.isDisabled(), false, `${variant}: Publish to workspace enabled`);
       const dismiss = tab.getByRole('button', { name: 'Dismiss' });
       assert.equal(await dismiss.isDisabled(), false, `${variant}: Dismiss enabled`);
