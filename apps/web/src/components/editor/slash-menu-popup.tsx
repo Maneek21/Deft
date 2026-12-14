@@ -99,8 +99,7 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
                 ref={el => { itemRefs.current[myIndex] = el; }}
                 onClick={() => selectItem(myIndex)}
                 onMouseEnter={() => setSelectedIndex(myIndex)}
-                className="deft-menu-item flex w-full items-center gap-3 px-2.5 py-1.5 text-left"
-                style={{ background: isSelected ? 'var(--bg-active)' : 'transparent' }}
+                className={`deft-menu-item flex w-full items-center gap-3 px-2.5 py-1.5 text-left font-medium ${isSelected ? 'deft-option-chosen' : ''}`}
               >
                 <Icon
                   size={16}
@@ -108,10 +107,10 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
                   style={{ color: 'var(--outline)', flexShrink: 0 }}
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>
+                  <div className="text-[13px]" style={{ color: 'var(--on-surface)' }}>
                     {cmd.getLabel?.() || cmd.label}
                   </div>
-                  <div className="text-[12px]" style={{ color: 'var(--outline)' }}>
+                  <div className="text-[12px] font-normal" style={{ color: 'var(--outline)' }}>
                     {cmd.description}
                   </div>
                 </div>

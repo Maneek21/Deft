@@ -108,11 +108,8 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => setIndex(i)}
                   onClick={() => command(item)}
-                  className="deft-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[13px]"
-                  style={{
-                    background: isSelected ? 'var(--bg-active)' : 'transparent',
-                    color: 'var(--on-surface)',
-                  }}
+                  className={`deft-menu-item flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[13px] ${isSelected ? 'deft-option-chosen' : ''}`}
+                  style={{ color: 'var(--on-surface)' }}
                 >
                   {item.icon ? (
                     <span aria-hidden className="flex-shrink-0 text-[14px] leading-none">{item.icon}</span>
@@ -143,11 +140,8 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => setIndex(createIdx)}
                   onClick={() => command(createItem)}
-                  className="deft-menu-item flex w-full items-center gap-2 px-2.5 py-2 text-left text-[13px] font-medium"
-                  style={{
-                    background: isSelected ? 'var(--bg-active)' : 'transparent',
-                    color: 'var(--on-surface)',
-                  }}
+                  className={`deft-menu-item flex w-full items-center gap-2 px-2.5 py-2 text-left text-[13px] font-medium ${isSelected ? 'deft-option-chosen' : ''}`}
+                  style={{ color: 'var(--on-surface)' }}
                 >
                   <FilePlus2 size={14} strokeWidth={1.75} aria-hidden className="flex-shrink-0" style={{ color: 'var(--primary)' }} />
                   <span className="min-w-0 flex-1 truncate">

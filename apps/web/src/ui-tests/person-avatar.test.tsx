@@ -13,7 +13,7 @@ import { AIBadge } from '@/components/ai-badge';
 import { BrandSlash } from '@/components/brand/brand-slash';
 import { DeftyWorkingIndicator } from '@/components/defty-working-indicator';
 import { PersonAvatar } from '@/components/person-avatar';
-import { agentStateLabel, agentStatesByUser } from '@/lib/agent-state';
+import { agentStateLabel, agentStatesByUser, currentAgentState } from '@/lib/agent-state';
 import { messageSender } from '@/lib/message-sender';
 
 type Props = Parameters<typeof PersonAvatar>[0];
@@ -174,7 +174,18 @@ test('a paused, a stopped and an over-budget agent each say so; a working one sa
   assert.equal(agentStateLabel({ daily_cost_cents: 5 }), null);
   assert.deepEqual([...agentStatesByUser([
     { user_id: 'a1', ...working }, { user_id: 'a2', ...working, is_active: false }, { user_id: 'a3', ...working, unhealthy: true },
-  ])], [['a2', 'Paused'], ['a3', 'Stopped']]);
+  ])], [['a1', null], ['a2', 'Paused'], ['a3', 'Stopped']]);
+});
+
+test('a resumed or recovered agent is not called Paused or Stopped from an older list', () => {
+  const working = { is_active: true, unhealthy: false, daily_cost_cents: 0, daily_budget_cents: 10_000 };
+  const now = agentStatesByUser([{ user_id: 'resumed', ...working }, { user_id: 'over', ...working, daily_cost_cents: 10_000 }, { user_id: 'unsaid' }]);
+  assert.equal(currentAgentState(now, 'resumed', { is_active: false }), null);
+  assert.equal(currentAgentState(now, 'resumed', { is_active: true, unhealthy: true }), null);
+  assert.equal(currentAgentState(now, 'over', { is_active: true }), 'Over budget');
+  // Not in the newer list, or nothing said of it there: the older facts are all there is.
+  assert.equal(currentAgentState(now, 'unsaid', { is_active: false }), 'Paused');
+  assert.equal(currentAgentState(new Map(), 'resumed', { is_active: true, unhealthy: true }), 'Stopped');
 });
 
 test("Defty's working line shows Defty's square and not the highlight colour", () => {
