@@ -1,3 +1,7 @@
+/** A person's saved look. `null` means "not chosen". `rev` counts the saves, so
+ * a save that names an old one can be refused. */
+export type Appearance = { mode: ThemeMode | null; accent: Highlight | null; rev: number };
+
 /** The highlight colours a person can pick. The values live in apps/web/src/app/globals.css. */
 export const HIGHLIGHTS = ['violet', 'moss', 'blue', 'plum', 'teal', 'graphite'] as const;
 export type Highlight = (typeof HIGHLIGHTS)[number];

@@ -1,65 +1,73 @@
 'use client';
 
-import { createContext, useContext, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
-import {
-  applyThemeClass, currentTheme, DEFAULT_THEME, THEME_STORAGE_KEY, type Theme,
-} from '@/lib/theme-first-paint';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
+import { usePathname } from 'next/navigation';
+import { DEFAULT_HIGHLIGHT, type Highlight, type ThemeMode } from '@deft/shared';
+import { saveAppearance } from '@/lib/appearance-sync';
+import { DEFAULT_MODE, type Theme } from '@/lib/theme-first-paint';
+import { enterPage, followBrowser, holdDefaultHighlight, shownHighlight, shownMode, shownTheme, subscribe } from '@/lib/theme-store';
 
 type ThemeContextValue = {
+  /** What the person chose: light, dark, or match the device. */
+  mode: ThemeMode;
+  /** What is on screen. */
   theme: Theme;
+  highlight: Highlight;
+  setMode: (mode: ThemeMode) => void;
+  setHighlight: (highlight: Highlight) => void;
   toggleTheme: () => void;
 };
 
 const noop = () => {};
 
-const ThemeContext = createContext<ThemeContextValue>({ theme: DEFAULT_THEME, toggleTheme: noop });
+const ThemeContext = createContext<ThemeContextValue>({
+  mode: DEFAULT_MODE, theme: 'dark', highlight: DEFAULT_HIGHLIGHT,
+  setMode: noop, setHighlight: noop, toggleTheme: noop,
+});
 
 export function useTheme() {
   return useContext(ThemeContext);
 }
 
-// The theme is the class on <html>. The first-paint script puts it there before anything is painted
-// (lib/theme-first-paint.ts), so the provider reads it instead of keeping its own copy that starts at a default and
-// flips after mount. One set of listeners, so a toggle reaches every reader.
-const listeners = new Set<() => void>();
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-};
-const readTheme = (): Theme => currentTheme(document.documentElement);
-// The server has no document and no stored choice: its HTML is the default, and the script corrects the page.
-const readServerTheme = (): Theme => DEFAULT_THEME;
+// The server has no document and no stored choice: its HTML is the stylesheet's own dark page with the default
+// highlight, and the first-paint script corrects it.
+const serverMode = (): ThemeMode => DEFAULT_MODE;
+const serverTheme = (): Theme => 'dark';
+const serverHighlight = (): Highlight => DEFAULT_HIGHLIGHT;
 
-function showTheme(theme: Theme) {
-  applyThemeClass(document.documentElement, theme);
-  for (const listener of listeners) listener();
-}
+// Each shows at once, and is saved to the account of whoever is signed in (lib/appearance-sync.ts).
+const setMode = (mode: ThemeMode) => saveAppearance({ mode });
+const setHighlight = (accent: Highlight) => saveAppearance({ accent });
 
+/** The opposite of what is on screen; used on match system, it leaves match system. */
 function toggleTheme() {
-  const next: Theme = readTheme() === 'light' ? 'dark' : 'light';
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, next);
-  } catch {
-    // Storage is blocked: the choice still holds for this page.
-  }
-  showTheme(next);
+  setMode(shownTheme() === 'light' ? 'dark' : 'light');
 }
 
-// The provider is rendered from the first paint, so the tree under it (AuthProvider and every page) mounts once,
-// not a second time after mount (164 SPEED-002).
+/** For a public page at an address the list of public paths cannot name: it shows the default highlight. */
+export function DefaultHighlight() {
+  useLayoutEffect(() => holdDefaultHighlight(), []);
+  return null;
+}
+
+// The look is what is on <html> (lib/theme-store.ts). The provider reads it instead of keeping its own copy that
+// starts at a default and flips after mount. It is rendered from the first paint, so the tree under it (AuthProvider
+// and every page) mounts once, not a second time after mount (164 SPEED-002).
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const theme = useSyncExternalStore(subscribe, readTheme, readServerTheme);
+  const mode = useSyncExternalStore(subscribe, shownMode, serverMode);
+  const theme = useSyncExternalStore(subscribe, shownTheme, serverTheme);
+  const highlight = useSyncExternalStore(subscribe, shownHighlight, serverHighlight);
+  const pathname = usePathname();
 
-  // Before paint, make sure the class is there. In production the script has already set it and this changes
-  // nothing. In development React's Strict Mode remount resets <html> to the attributes in JSX, which clears the
-  // class; and a page that never ran the script (a test harness) has none: readTheme then falls back to the stored
-  // choice. The class comes first, never the store: what is on screen stays, even if another tab stored the other
-  // theme while this page was loading.
   useLayoutEffect(() => {
-    showTheme(readTheme());
-  }, []);
+    enterPage(pathname);
+  }, [pathname]);
+  useEffect(() => followBrowser(), []);
 
-  const value = useMemo<ThemeContextValue>(() => ({ theme, toggleTheme }), [theme]);
+  const value = useMemo<ThemeContextValue>(
+    () => ({ mode, theme, highlight, setMode, setHighlight, toggleTheme }),
+    [mode, theme, highlight],
+  );
 
   return (
     <ThemeContext.Provider value={value}>

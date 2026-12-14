@@ -5,9 +5,10 @@ import { z } from 'zod';
 import { KEYWORD_TAG_ERROR, notificationKeywordsSchema } from '../lib/keyword-text.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { db } from '../lib/db.js';
+import { logRouteFailure } from '../lib/log-metadata.js';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   users,
@@ -18,6 +19,8 @@ import {
   onboardingState,
   type UserNotificationPreferences,
 } from '@deft/db/schema';
+import { userAppearance } from '@deft/db/user-appearance';
+import { HIGHLIGHTS, THEME_MODES, isHighlight, isThemeMode, type Appearance } from '@deft/shared';
 import { env } from '../lib/env.js';
 import { countOrgs, lockFirstWorkspaceCreation, SINGLE_ORG_ERROR } from '../lib/single-org-guard.js';
 import { isHostedMode } from '../lib/hosted-mode.js';
@@ -357,6 +360,44 @@ authRoutes.post('/logout', async (c) => {
   }
 });
 
+const appearanceColumns = { mode: userAppearance.mode, accent: userAppearance.accent, rev: userAppearance.rev };
+
+/** A stored value this release does not know reads as "not chosen". */
+function toAppearance(row: { mode: string | null; accent: string | null; rev: number }): Appearance {
+  return { mode: isThemeMode(row.mode) ? row.mode : null, accent: isHighlight(row.accent) ? row.accent : null, rev: row.rev };
+}
+
+/** The account's saved mode and highlight, or null when nothing was ever saved. */
+async function loadAppearance(userId: string): Promise<Appearance | null> {
+  const [row] = await db.select(appearanceColumns).from(userAppearance).where(eq(userAppearance.user_id, userId)).limit(1);
+  return row ? toAppearance(row) : null;
+}
+
+const appearanceUpdateSchema = z.strictObject({
+  mode: z.enum(THEME_MODES).optional(),
+  accent: z.enum(HIGHLIGHTS).optional(),
+  if_rev: z.number().int().nonnegative().optional(),
+}).refine((value) => value.mode !== undefined || value.accent !== undefined);
+
+/**
+ * Saves the choices named and leaves the other as it was; every save adds one
+ * to `rev`. With `if_rev` (0 = nothing saved yet) the save happens only while
+ * that is still the current rev, and returns null otherwise. Each case is one
+ * statement, so two saves at once cannot both pass the same check.
+ */
+async function saveAppearance(userId: string, change: z.infer<typeof appearanceUpdateSchema>): Promise<Appearance | null> {
+  const { if_rev: expected, ...choice } = change;
+  const insert = () => db.insert(userAppearance).values({ user_id: userId, ...choice });
+  const next = { ...choice, rev: sql`${userAppearance.rev} + 1`, updated_at: new Date() };
+  const [row] = expected === undefined
+    ? await insert().onConflictDoUpdate({ target: userAppearance.user_id, set: next }).returning(appearanceColumns)
+    : expected === 0
+      ? await insert().onConflictDoNothing({ target: userAppearance.user_id }).returning(appearanceColumns)
+      : await db.update(userAppearance).set(next)
+        .where(and(eq(userAppearance.user_id, userId), eq(userAppearance.rev, expected))).returning(appearanceColumns);
+  return row ? toAppearance(row) : null;
+}
+
 // GET /api/auth/me
 authRoutes.get('/me', async (c) => {
   const authHeader = c.req.header('Authorization');
@@ -402,10 +443,17 @@ authRoutes.get('/me', async (c) => {
     const [defty] = await db.select({ id: users.id }).from(users)
       .where(and(eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent'))).limit(1);
 
+    // A look that cannot be read is no reason to fail the sign-in check.
+    const appearance = await loadAppearance(user.id).catch((error: unknown) => {
+      // Without this line a missing table would look like "nobody chose anything". The database code is on the cause.
+      console.error('[auth] the look-up of a saved look failed:', logRouteFailure('GET', '/api/auth/me', error));
+      return null;
+    });
+
     // A paused install tells its signed-in people why, so the app can say so.
     const paused = pausedNotice();
     return c.json({
-      user: { ...user, role: membership.role },
+      user: { ...user, role: membership.role, appearance },
       org: org ? { ...org, defty_user_id: defty?.id ?? null } : org,
       ...(paused ? { paused } : {}),
     });
@@ -415,6 +463,43 @@ authRoutes.get('/me', async (c) => {
       return c.json({ error: err.message, code: err.code }, err.status as 403);
     }
     return c.json({ error: 'Invalid token', code: 'INVALID_TOKEN' }, 401);
+  }
+});
+
+// PATCH /api/auth/me/appearance — the caller's mode and highlight. It belongs
+// to their account, so anyone signed in may save it, guests included.
+authRoutes.patch('/me/appearance', async (c) => {
+  const authHeader = c.req.header('Authorization');
+  if (!authHeader?.startsWith('Bearer ')) {
+    return c.json({ error: 'Unauthorized', code: 'NO_TOKEN' }, 401);
+  }
+
+  let userId: string;
+  try {
+    // verifyWebAccess checks the session, the membership and two-step verification.
+    userId = (await verifyWebAccess(authHeader.slice(7))).id;
+  } catch (err) {
+    if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
+    if (err instanceof OrgMembershipError) {
+      return c.json({ error: err.message, code: err.code }, err.status as 403);
+    }
+    return c.json({ error: 'Invalid token', code: 'INVALID_TOKEN' }, 401);
+  }
+
+  const parsed = appearanceUpdateSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+  }
+
+  // Outside the check above: a failed save must not read as a bad session.
+  try {
+    const saved = await saveAppearance(userId, parsed.data);
+    if (saved) return c.json(saved);
+    const current = await loadAppearance(userId) ?? { mode: null, accent: null, rev: 0 };
+    return c.json({ error: 'Your look was changed somewhere else', code: 'STALE', appearance: current }, 409);
+  } catch (err) {
+    if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
+    throw err;
   }
 });
 
