@@ -8,11 +8,15 @@ import { followStoredHighlight, setHighlight } from './theme-store';
 
 /** The one entry: whose it is, what the account had, and whether a choice still has to reach it. */
 export const LOOK_KEY = 'deft-appearance';
-export type KeptLook = Appearance & { userId: string; unsaved: boolean };
+/** `unsaved`: `new`, chosen and not yet refused or lost; `retry`, a try failed. */
+export type KeptLook = Appearance & { userId: string; unsaved: false | 'new' | 'retry' };
 
 /** For when storage is refused or full: then this is all there is. */
 let copy: KeptLook | null = null;
 let refused = false;
+
+/** The browser would not take the last write: what it still stores is older than what is here. */
+export const lookRefused = () => refused;
 
 export function readLook(): KeptLook | null {
   if (!refused) {

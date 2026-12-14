@@ -288,7 +288,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       // Each request times out on its own: a refresh that waits out a 429 must not use up /me's time.
       const res = await api.fetch('/api/auth/me', { requestTimeoutMs: 10_000 });
-      if (!authGeneration.current.isCurrent(generation) || replaced()) return;
+      // Expired: the refused refresh cleared the tokens. That reply still ends the session, like any 401.
+      const expired = res.status === 401 && storedSessionIdentity() === null;
+      if (!authGeneration.current.isCurrent(generation) || (!expired && replaced())) return;
       if (res.ok) {
         const data = await res.json();
         if (!authGeneration.current.isCurrent(generation) || replaced()) return;
