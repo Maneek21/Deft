@@ -339,7 +339,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
                     <button
                       type="button"
                       onClick={() => removeMember(member.id)}
-                      aria-label={`Remove ${member.name}`}
+                      aria-label="Remove member"
                       title="Remove member"
                       className="deft-icon-button flex-shrink-0"
                     >

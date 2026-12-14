@@ -18,6 +18,6 @@ test('DOCS-UI verify2 V21: the chat day divider uses the pair measured for it', 
   assert.doesNotMatch(chat, /color: 'var\(--outline-variant\)'/, 'no text in the border colour');
 });
 
-test('V21: the jump-to-latest pill uses the pair measured for it', () => {
-  assert.match(read('../components/jump-to-latest-pill.tsx'), /background: 'var\(--accent-fill\)', color: 'var\(--on-primary-container\)'/);
+test('the jump-to-latest pill is highlight text on a white card, the pair measured for links: Send is the one solid button', () => {
+  assert.match(read('../components/jump-to-latest-pill.tsx'), /background: 'var\(--surface-container\)', color: 'var\(--primary\)'/);
 });
