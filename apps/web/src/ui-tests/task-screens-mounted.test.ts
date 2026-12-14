@@ -666,6 +666,81 @@ test('an open task that the person may no longer see closes and says so; a half-
   }
 });
 
+const refuseTask = (page: any) => page.evaluate(() => {
+  const gone = { status: 404, body: { error: 'Task not found' } };
+  (window as any).__deftTestData.refused = { 'GET /api/tasks/t4': gone, 'PATCH /api/tasks/t4': gone };
+  (window as any).__deftDeliver('task:updated', { id: 't4' });
+});
+
+test('a task that went away is not brought back by an answer that was slower, only by opening it again', async (t) => {
+  for (const slow of ['a read', 'a change']) {
+    const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4' });
+    const panel = panelOf(page);
+    await panel.getByRole('tab', { name: /^Comments/ }).click();
+    await panel.getByRole('textbox', { name: 'Add a comment' }).click();
+    await page.keyboard.type('Half a thought');
+    await hold(page, slow === 'a read' ? 'GET /api/tasks/t4' : 'PATCH /api/tasks/t4');
+    if (slow === 'a read') await page.evaluate(() => { (window as any).__deftDeliver('task:updated', { id: 't4' }); });
+    else {
+      await panel.getByRole('group', { name: 'Status', exact: true }).getByRole('button').click();
+      await page.getByRole('dialog', { name: 'Status' }).getByRole('button', { name: 'In Progress' }).click();
+      await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'in_progress');
+    }
+    // The first one waits. What is asked from here on is answered at once.
+    await page.evaluate(() => { (window as any).__deftHold = undefined; });
+    await refuseTask(page);
+    await panel.getByText('This task is no longer available').waitFor();
+    // The older one arrives, with the task in it; and a newer event asks for nothing more.
+    await works(page);
+    await letGo(page);
+    const reads = await sent(page, 'GET', '/api/tasks/t4');
+    await page.evaluate(() => { (window as any).__deftDeliver('task:updated', { id: 't4' }); });
+    await page.waitForTimeout(400);
+    assert.equal(await sent(page, 'GET', '/api/tasks/t4'), reads, slow);
+    assert.equal(await heading(page, 'Saddle stitch and trim').count(), 0, slow);
+    assert.equal(await panel.getByText('This task is no longer available').count(), 1, slow);
+    await panel.getByRole('button', { name: 'Retry' }).click();
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    assert.equal((await panel.getByRole('textbox', { name: 'Add a comment' }).textContent()).trim(), 'Half a thought', slow);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a description that is being written when the task goes away stays to be copied, and nothing else of the task', async (t) => {
+  const assigned = { ...task(4, 'Saddle stitch and trim', 'todo'), assignee_id: 'u-mei', assignee_name: 'Mei Lin Zhang', assignee: { id: 'u-mei', name: 'Mei Lin Zhang', avatar_url: null } };
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', tasks: [assigned, TASKS[1]], answers: {
+    'GET /api/tasks/t4/comments': [{ id: 'c1', content: '<p>The proof is in the post</p>', user_id: 'u-mei', user_name: 'Mei Lin Zhang', user_avatar: null, user_kind: 'human', created_at: '2026-12-01T10:00:00.000Z' }],
+  } });
+  const panel = panelOf(page);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await panel.getByText('Mei Lin Zhang').first().waitFor();
+  const writing = panel.getByRole('textbox', { name: 'Task description' });
+  await writing.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(' Bring two samples.');
+  await refuseTask(page);
+  const words = panel.getByRole('group', { name: 'Your description, not saved' });
+  const only = async (title: string) => {
+    await panel.getByText(title).waitFor();
+    assert.match(await words.textContent(), /Bring two samples\./);
+    for (const part of ['Saddle stitch and trim', 'FEST-4', 'Mei Lin Zhang', 'The proof is in the post']) assert.equal(await panel.getByText(part).count(), 0, part);
+  };
+  await only('This task is no longer available');
+  // Its save is refused too. The words are still there.
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.description?.includes('Bring two samples.'));
+  await page.waitForTimeout(100);
+  await only('This task is no longer available');
+  // Without a connection nobody knows whether the task is there.
+  await page.evaluate(() => { (window as any).__deftTestData.refused = { 'GET /api/tasks/t4': 'network-error' }; });
+  await panel.getByRole('button', { name: 'Retry' }).click();
+  await only('This task could not load');
+  await works(page);
+  await panel.getByRole('button', { name: 'Retry' }).click();
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await page.waitForFunction(() => document.querySelector('[aria-label="Task description"]')?.textContent?.includes('Bring two samples.'));
+  assert.deepEqual(errors, []);
+});
+
 test('the first project of a workspace, made in the side menu, opens', async (t) => {
   const { page } = await open(t, { at: '/tasks', projects: [], projectsLater: [PROJECT] });
   const none = page.getByText('Create a project to start tracking work');
