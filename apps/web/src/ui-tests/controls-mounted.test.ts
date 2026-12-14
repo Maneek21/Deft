@@ -101,7 +101,9 @@ function Focus() {
 function Narrow() {
  const [full, setFull] = useState(false);
  const items = [{ id: 'one', label: 'Everything waiting', count: full ? 101 : undefined }, { id: 'two', label: 'Finished by others', count: full ? 2048 : undefined }, { id: 'three', label: 'Open' }];
+ const [place, setPlace] = useState('one');
  return <main data-ready style={{ padding: 12 }}><button onClick={() => setFull(true)}>Counts arrive</button>
+ <SegmentedTabs label="Places" activation="manual" items={[{ id: 'one', label: 'Shared with me lately' }, { id: 'two', label: 'Recent and starred' }, { id: 'three', label: 'Everything in the bin' }]} value={place} onChange={setPlace}/><button>After</button>
  <SegmentedTabs label="Lists" items={full ? [items[1], items[0], items[2], { id: 'four', label: 'Archived conversations' }] : items} value="three" onChange={() => {}}/>
  <TabStrip data-strip>{['Everything waiting', 'Finished by others', 'Archived conversations', 'Last'].map(name => <button key={name} className="deft-pill">{name}</button>)}</TabStrip>
  <TabStrip data-short><button className="deft-pill">Alone</button></TabStrip></main>;
@@ -461,6 +463,29 @@ test('high contrast: an outline for what is chosen, a thicker one for focus', as
   await page.waitForFunction(() => document.activeElement?.textContent === 'Docs' && document.activeElement.getAttribute('aria-selected') === 'true');
   assert.equal(await outline(page.getByRole('tab', { name: 'Docs' })), 'solid 3px');
   assert.match((await style(page.getByRole('tab', { name: 'Docs' }), 'text-decoration-line'))['text-decoration-line'], /underline/, 'and it still says it is chosen');
+});
+
+test('360 px: manual tabs: the arrows move the focus alone, in view, and Enter, Space or a press opens', async (t) => {
+  const { page } = await open(t, { part: 'narrow', width: 360, touch: true });
+  const list = page.getByRole('tablist', { name: 'Places' });
+  const state = () => list.getByRole('tab').evaluateAll((tabs: Element[]) => ({ open: tabs.findIndex((el) => el.getAttribute('aria-selected') === 'true'), focus: tabs.indexOf(document.activeElement!), stop: tabs.map((el) => (el as HTMLElement).tabIndex).join() }));
+  await list.getByRole('tab').first().focus();
+  await page.keyboard.press('End');
+  assert.deepEqual(await state(), { open: 0, focus: 2, stop: '-1,-1,0' });
+  const seen = await list.evaluate((track: Element) => { const [a, b] = [document.activeElement!.getBoundingClientRect(), track.getBoundingClientRect()]; return a.left >= b.left - 0.5 && a.right <= b.right + 0.5; });
+  assert.equal(seen, true, 'the focused tab is in view');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await state(), { open: 2, focus: 2, stop: '-1,-1,0' });
+  await page.keyboard.press('ArrowLeft');
+  assert.deepEqual(await state(), { open: 2, focus: 1, stop: '-1,0,-1' });
+  await page.keyboard.press('Space');
+  assert.deepEqual(await state(), { open: 1, focus: 1, stop: '-1,0,-1' });
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Tab');
+  await active(page, 'After');
+  assert.deepEqual(await state(), { open: 1, focus: -1, stop: '-1,0,-1' }, 'the way back in is the open tab');
+  await list.getByRole('tab').first().click();
+  assert.equal((await state()).open, 0);
 });
 
 for (const reducedMotion of ['no-preference', 'reduce'] as const) test(`busy, motion ${reducedMotion}: a ring beside the label`, async (t) => {
