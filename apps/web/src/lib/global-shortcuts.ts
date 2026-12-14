@@ -6,6 +6,9 @@ import type { KeyEventLike } from '@/lib/editor/document-shortcuts';
 /** Custom DOM event dispatched by Cmd/Ctrl+\ to toggle the app sidebar. */
 export const TOGGLE_SIDEBAR_EVENT = 'deft:toggle-sidebar';
 
+/** Dispatched on the document when search opens, however it was opened: what floats over the page makes room for it. */
+export const SEARCH_OPENED_EVENT = 'deft:search-opened';
+
 /**
  * Quick Find / Command Palette: Cmd/Ctrl+K or Cmd/Ctrl+P (no Shift/Alt).
  * Note: inside an editable document with non-empty text selected, Cmd/Ctrl+K
