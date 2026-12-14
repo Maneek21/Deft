@@ -1,7 +1,7 @@
 // Walks one commit and lists what is wrong, in two passes:
 //   controls  every page, as the owner, on a laptop and a phone: which controls are there (both commits)
 //   sweep     the "layouts" group at five widths, light and dark, as owner, member and guest
-// A finding is: sideways scroll, text under 11px, a touch target under 44px or covered by something, a serious
+// A finding is: sideways scroll, a large area that runs off the side, text under 11px, a touch target under 44px or covered by something, a serious
 // or critical accessibility finding (axe), a console error, a page that could not be opened.
 // Usage: node look170/sweep.mjs --pass controls --side before|after | --pass sweep | --pass report
 //        --base <url> --private <dir> --out <dir>
@@ -51,6 +51,15 @@ function audit(byTouch) {
   const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
   const sideways = document.documentElement.scrollWidth - innerWidth;
   if (sideways > 0) out.push(['sideways scroll', `the page is ${sideways}px too wide`]);
+  // The page itself can be as wide as the screen while its large area is not: then that area moves sideways, or cuts off.
+  for (const el of document.body.querySelectorAll('*')) {
+    const extra = el.scrollWidth - el.clientWidth;
+    if (extra < 2 || el.clientWidth < innerWidth * 0.5 || el.clientHeight < innerHeight * 0.5) continue;
+    if (!/(auto|scroll|hidden|clip)/.test(getComputedStyle(el).overflowX) || !shown(el)) continue;
+    const edge = el.getBoundingClientRect().left + el.clientLeft + el.clientWidth + 1;
+    const first = [...el.querySelectorAll('*')].find((c) => shown(c) && c.getBoundingClientRect().right > edge);
+    out.push(['an area runs off the side', `${extra}px too wide, from "${first ? name(first) : name(el)}"`]);
+  }
   const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n = texts.nextNode(); n; n = texts.nextNode()) {
     const el = n.parentElement;
