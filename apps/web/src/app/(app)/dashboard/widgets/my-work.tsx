@@ -57,8 +57,8 @@ function MyWorkWidget(_props: WidgetProps) {
                     </span>
                     <span style={{ flex: 1 }} />
                     <span style={{
-                      fontSize: 9, fontWeight: 700, letterSpacing: '0.04em',
-                      color: PRI_COLOR[t.priority], opacity: 0.8,
+                      fontSize: 11, fontWeight: 700, letterSpacing: '0.04em',
+                      color: PRI_COLOR[t.priority],
                     }}>{PRI_LABEL[t.priority]}</span>
                   </div>
                   <div style={{
