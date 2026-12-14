@@ -260,3 +260,81 @@ for (const panel of ['Thread', 'Knowledge'] as const) {
     }
   });
 }
+
+/** Opens Knowledge from the header, or the thread that the address names. */
+async function panelOpen(page: any, panel: 'Thread' | 'Knowledge') {
+  if (panel === 'Knowledge') await page.getByRole('button', { name: 'Open knowledge panel' }).click();
+  await page.getByText(panel, { exact: true }).last().waitFor();
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(null)))));
+}
+
+for (const panel of ['Thread', 'Knowledge'] as const) {
+  test(`${panel} over the conversation: every button of the channel's message box can be pressed, and the centred notice is whole`, async () => {
+    // 774px is what a page of 1024px leaves beside the sidebar.
+    for (const [width, room] of [[1280, 1030], [1024, 774]] as const) {
+      const { page, errors, close } = await open({ width, room, thread: panel === 'Thread' });
+      try {
+        await page.evaluate(() => (window as any).__deftDeliver('message:new', {
+          id: 'm5', space_id: 's1', content: 'Scout is paused and will answer when somebody starts it again', user_id: 'u-lee', user_name: 'Lee Moreau', user_avatar: null, is_deleted: false,
+          edited_at: null, created_at: '2026-10-22T10:00:05.000Z', reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [], metadata: { kind: 'system_note' },
+        }));
+        await page.locator('.deft-editor').first().click();
+        await page.keyboard.type('See you Friday');
+        await panelOpen(page, panel);
+        const seen = await page.evaluate(() => {
+          const box = document.querySelector('.deft-editor')!.closest('.flex-shrink-0.relative')!;
+          const left = document.querySelector('[data-side-panel="over"]')!.getBoundingClientRect().left;
+          const shown = [...box.querySelectorAll('button')].filter((button) => button.getBoundingClientRect().width > 0);
+          const hidden = shown.filter((button) => { const r = button.getBoundingClientRect(); return r.right > left || !button.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)); });
+          const centred = [...document.querySelectorAll('[data-message-id] > .justify-center')].map((line) => line.firstElementChild!.getBoundingClientRect().right);
+          return { left, names: shown.map((button) => button.title || button.getAttribute('aria-label')), hidden: hidden.map((button) => button.title || button.getAttribute('aria-label')), centred, behind: !!box.closest('[inert]') };
+        });
+        assert.deepEqual([seen.hidden, seen.behind], [[], false], `${width}px: ${JSON.stringify(seen)}`);
+        assert.ok(seen.names.includes('Schedule send') && seen.names.some((name: string) => /^Send message/.test(name)), JSON.stringify(seen.names));
+        assert.ok(seen.centred.length === 2 && seen.centred.every((right: number) => right <= seen.left), `${width}px: ${JSON.stringify(seen)}`);
+        assert.deepEqual(errors, []);
+      } finally { await close(); }
+    }
+  });
+
+  test(`${panel} with no room left beside it: the message box behind it cannot be reached, and works again when it closes`, async () => {
+    const { page, errors, close } = await open({ width: 820, room: 570, thread: panel === 'Thread' });
+    try {
+      await panelOpen(page, panel);
+      assert.equal(await page.locator('.deft-editor').first().evaluate((editor: HTMLElement) => !!editor.closest('[inert]')), true);
+      if (panel === 'Thread') await page.keyboard.press('Escape');
+      else await page.getByRole('button', { name: 'Close', exact: true }).click();
+      await page.getByText(panel, { exact: true }).last().waitFor({ state: 'detached' });
+      await page.locator('.deft-editor').first().click();
+      await page.keyboard.type('Back');
+      await page.locator('.deft-editor').getByText('Back').waitFor();
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+}
+
+test('by touch: a name with its picture is one target of 44px, "(edited)" has its own, and neither lies over the words', async () => {
+  const { page, errors, close } = await open({ width: 390, phone: true });
+  try {
+    const seen = await page.evaluate(() => {
+      const name = [...document.querySelectorAll('[data-message-id="m4"] button')].find((button) => button.textContent === 'Rahul Mehta')!;
+      const edited = [...document.querySelectorAll('[data-message-id="m4"] button')].find((button) => /edited/.test(button.textContent!))!;
+      edited.scrollIntoView({ block: 'center' });
+      const hit = (x: number, y: number) => document.elementFromPoint(x, y);
+      const at = name.getBoundingClientRect();
+      // The square over the picture: its corners and the middle.
+      const square = [[-43, -5], [-1, -5], [-22, 16], [-43, 37], [-1, 37]].map(([x, y]) => hit(at.left + x!, at.top + y!) === name);
+      const said = document.querySelector('[data-message-id="m4"]')!;
+      const walker = document.createTreeWalker(said, NodeFilter.SHOW_TEXT);
+      let thanks: DOMRect | null = null;
+      while (walker.nextNode()) if (walker.currentNode.textContent!.trim() === 'Thanks') { const range = document.createRange(); range.selectNodeContents(walker.currentNode); thanks = range.getBoundingClientRect(); }
+      const e = edited.getBoundingClientRect();
+      const over = hit((thanks!.left + thanks!.right) / 2, (thanks!.top + thanks!.bottom) / 2);
+      return { square, edited: [e.width, e.height], apart: e.left >= thanks!.right || e.top >= thanks!.bottom, words: over !== name && over !== edited };
+    });
+    assert.deepEqual(seen.square, [true, true, true, true, true], JSON.stringify(seen));
+    assert.ok(seen.edited[0] >= 44 && seen.edited[1] >= 44, JSON.stringify(seen));
+    assert.deepEqual([seen.apart, seen.words], [true, true], JSON.stringify(seen));
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});

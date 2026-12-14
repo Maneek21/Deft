@@ -63,7 +63,7 @@ import { SpaceMembersPanel } from './space-members-panel';
 import { TaskQuickCreate } from './task-quick-create';
 import { PinnedBar } from './pinned-messages';
 import { MenuKeys, moveInToolbar } from './message-tools';
-import { SidePanelPlace } from './side-panel-place';
+import { SidePanelPlace, besidePanel, type PanelLies } from './side-panel-place';
 import { usePins } from '@/hooks/use-pins';
 import { ScheduledPanel } from './scheduled-panel';
 import { KnowledgePanel } from './knowledge-panel';
@@ -570,6 +570,7 @@ export function SpaceChat({
   spaceTopic,
   spaceDescription,
   highlightMessageId,
+  threadLies = 'beside',
 }: {
   spaceId: string;
   spaceName: string;
@@ -577,6 +578,8 @@ export function SpaceChat({
   spaceTopic?: string | null;
   spaceDescription?: string | null;
   highlightMessageId?: string;
+  /** How the thread's panel stands with this conversation. */
+  threadLies?: PanelLies;
 }) {
   const { user, org, sessionCacheScope } = useAuth();
   const router = useRouter();
@@ -630,6 +633,7 @@ export function SpaceChat({
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const [showMembers, setShowMembers] = useState(false);
   const [showKnowledge, setShowKnowledge] = useState(false);
+  const [knowledgeLies, setKnowledgeLies] = useState<PanelLies>('beside');
   const [mobileActionMsg, setMobileActionMsg] = useState<Message | null>(null);
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
@@ -1286,6 +1290,7 @@ export function SpaceChat({
       const ticket = reads.begin();
       const releaseCatchUp = trackReplacingRead(reads);
       void swrMutate(`/api/agent/actions/pending-by-space?space_id=${spaceId}`).catch(() => undefined);
+      void reloadPins();
       try {
         // Page back until the read reaches the oldest shown message (bounded by
         // CATCH_UP_MAX_PAGES), so a long outage leaves no hole and older shown
@@ -1479,7 +1484,7 @@ export function SpaceChat({
     setMoreMenuId(null);
     // 404: the message is already gone.
     const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
-    if (done || deletedLive.current.has(id)) return;
+    if (done || deletedLive.current.has(id)) { dropPin(id); return; }
     setMessages((prev) => prev.map((message) => (
       message.id === id ? { ...message, is_deleted: false } : message
     )));
@@ -1537,6 +1542,9 @@ export function SpaceChat({
         return others.length ? others.join(', ') : spaceName;
       })()
     : spaceName;
+  // The panel, the thread's or Knowledge, that lies over this conversation.
+  const lies = threadLies === 'beside' ? knowledgeLies : threadLies;
+  const clearOfPanel = besidePanel(lies);
   // In a sentence: "#" is for a channel only.
   const here = isDm ? displayName : `#${spaceName}`;
 
@@ -1711,7 +1719,7 @@ export function SpaceChat({
             <ChatLoadError message="Could not load new messages." onRetry={retryCatchUp} retrying={catchUpRetrying} />
           )}
           {hasEarlierHistory && (
-            <div className="flex justify-center py-2">
+            <div className={`flex justify-center py-2 ${clearOfPanel}`}>
               <button
                 type="button"
                 onClick={() => { void loadEarlierHistory(); }}
@@ -1773,7 +1781,7 @@ export function SpaceChat({
               <div key={msg.id} data-message-id={msg.id}>
                 {/* Day separator */}
                 {showDaySeparator && (
-                  <div className="my-5 flex items-center justify-center">
+                  <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>
                     <span className="text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
                       {formatDayLabel(msg.created_at)}
                     </span>
@@ -1793,7 +1801,7 @@ export function SpaceChat({
 
                 {/* System message */}
                 {isSystemMessage && (
-                  <div className="flex justify-center py-1.5">
+                  <div className={`flex justify-center py-1.5 ${clearOfPanel}`}>
                     <span
                       className="inline-block max-w-[75ch] rounded-[var(--radius-md)] px-3 py-1 text-center text-[12px] leading-4 [&_.message-content]:!text-[12px] [&_.message-content]:!leading-4"
                       style={{
@@ -1950,6 +1958,7 @@ export function SpaceChat({
                               setMoreMenuId(null);
                             } else {
                               moreButtonRef.current = event.currentTarget;
+                              setReminderMenuId(null);
                               setMoreMenuId(msg.id);
                             }
                           }}
@@ -2224,7 +2233,8 @@ export function SpaceChat({
                         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                           <button
                             type="button"
-                            className="min-w-0 break-words text-left text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline"
+                            // By touch the name and the picture are one target, 44px high at the picture; the message's words lie over its end.
+                            className="relative min-w-0 break-words text-left text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline pointer-coarse:before:absolute pointer-coarse:before:-left-11 pointer-coarse:before:-top-1.5 pointer-coarse:before:right-0 pointer-coarse:before:h-11 pointer-coarse:before:content-['']"
                             style={{ color: 'var(--on-surface)' }}
                             onClick={(e) => {
                               const rect = e.currentTarget.getBoundingClientRect();
@@ -2244,6 +2254,8 @@ export function SpaceChat({
                             <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
                           )}
                         </div>
+                        {/* Over the end of the name's touch target, so a link in the first line is pressed as itself. */}
+                        <div className="relative">
                         {msg.is_deleted ? (
                           <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
@@ -2361,6 +2373,7 @@ export function SpaceChat({
                             />
                           </>
                         )}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -2373,6 +2386,9 @@ export function SpaceChat({
           </div>
         </div>
 
+        {/* The message box and what stands on it keep clear of a panel over the conversation; with no room left beside the
+            panel they are behind it, and nothing there can be reached. */}
+        <div className={`flex flex-col ${clearOfPanel}`} inert={lies === 'covers'}>
         {visibleDeftyWork(deftyWork, spaceId, null, messages.filter(message => !message.is_deleted).map(message => message.id)).length > 0 && <DeftyWorkingIndicator />}
 
         {/* Typing indicator */}
@@ -2546,6 +2562,7 @@ export function SpaceChat({
         />
         )}
         </div>
+        </div>
 
         {documentPickerOpen && (
           <DocumentPicker
@@ -2577,7 +2594,7 @@ export function SpaceChat({
         )}
       </div>
       {showKnowledge && (
-        <SidePanelPlace>
+        <SidePanelPlace onLies={setKnowledgeLies}>
           <KnowledgePanel spaceId={spaceId} onClose={() => setShowKnowledge(false)} />
         </SidePanelPlace>
       )}
@@ -2845,7 +2862,7 @@ function EditedIndicator({ messageId }: { messageId: string }) {
   return (
     <span className="inline-block">
       <button ref={buttonRef} type="button" onClick={handleClick} aria-expanded={open}
-        className="text-[12px] ml-1.5 hover:underline cursor-pointer"
+        className="ml-1.5 cursor-pointer text-[12px] hover:underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
         style={{ color: 'var(--outline)' }}>
         (edited)
       </button>

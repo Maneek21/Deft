@@ -3,7 +3,7 @@
 import { useEffect,useRef,useState } from 'react';
 import { useRouter,useSearchParams } from 'next/navigation';
 import { SpaceChat } from '@/components/space-chat';
-import { SidePanelPlace } from '@/components/side-panel-place';
+import { SidePanelPlace, type PanelLies } from '@/components/side-panel-place';
 import { ThreadPanel } from '@/components/thread-panel';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 import { PublicSpacePreview } from '@/components/public-space-preview';
@@ -19,6 +19,8 @@ export default function ChatPage() {
   const router=useRouter();
   const currentSearch=useRef(searchParams.toString());currentSearch.current=searchParams.toString();
   const { activeSpaceId, syncActiveSpaceIdFromUrl, spaces, threadMessage, setThreadMessage, accessLostSpaceId = null, clearAccessLost } = useChatContext();
+
+  const [threadLies, setThreadLies] = useState<PanelLies>('beside');
 
   const urlSpaceId = searchParams.get('space');
   const urlMessageId = searchParams.get('message');
@@ -190,6 +192,7 @@ export default function ChatPage() {
             spaceTopic={activeSpace.topic}
             spaceDescription={activeSpace.description}
             highlightMessageId={urlMessageId || undefined}
+            threadLies={threadLies}
           />
         ) : view === 'preview' && urlSpaceId ? (
           <PublicSpacePreview key={urlSpaceId} spaceId={urlSpaceId} ready={spaces.length > 0 || spacesSettled}
@@ -205,7 +208,7 @@ export default function ChatPage() {
       </div>
       {/* The thread panel has a reply box, so it is only for a space the viewer has joined. */}
       {threadMessage && effectiveSpaceId && activeSpace && view === 'chat' && showThread && (
-        <SidePanelPlace>
+        <SidePanelPlace onLies={setThreadLies}>
           <ThreadPanel
             parentMessage={threadMessage}
             spaceId={effectiveSpaceId}

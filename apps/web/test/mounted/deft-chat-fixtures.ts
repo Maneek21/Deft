@@ -80,4 +80,5 @@ export const SPACES = [{
   is_default: true,
   // A test that needs the channel's creator says so before the page starts.
   can_rename: typeof window !== 'undefined' && (window as { __createdSpace?: boolean }).__createdSpace === true,
+  can_remove_members: typeof window !== 'undefined' && (window as { __createdSpace?: boolean }).__createdSpace === true,
 }];

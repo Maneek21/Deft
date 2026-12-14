@@ -403,9 +403,9 @@ for (const shape of SHAPES.slice(0, 2)) {
   });
 }
 
-// Wide enough for the thread to stand beside the channel (components/side-panel-place.tsx).
-test('1100×768 by touch: the call strip, wider than the thread, keeps off a tall draft in the channel beside it', async () => {
-  const f = await open({ width: 1100, height: 768 }, { thread: true, touch: true });
+// The thread stands beside the channel at 1100px and over it at 1024px: the channel's message box keeps clear of it either way (components/side-panel-place.tsx).
+for (const width of [1100, 1024]) test(`${width}×768 by touch: the call strip, wider than the thread, keeps off a tall draft in the channel beside it`, async () => {
+  const f = await open({ width, height: 768 }, { thread: true, touch: true });
   try {
     await f.page.locator('.deft-editor').first().click();
     for (let line = 1; line <= 6; line++) {
@@ -418,6 +418,7 @@ test('1100×768 by touch: the call strip, wider than the thread, keeps off a tal
     const seen = await look(f.page);
     assert.equal(seen.boxes.length, 2, 'the channel and the thread side by side');
     const [channel, thread] = seen.boxes;
+    assert.ok(channel.right <= thread.left + 0.5, `beside each other: ${JSON.stringify(seen.boxes)}`);
     assert.ok(channel.top < thread.top - 40, `the channel's draft is the taller one: ${JSON.stringify(seen.boxes)}`);
     assert.ok(seen.call.length === 1 && seen.call[0].left < channel.right, `the strip reaches into the channel: ${JSON.stringify(seen.call)}`);
     nothingCovered(seen, 'unequal drafts');

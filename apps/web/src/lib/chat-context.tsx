@@ -11,6 +11,8 @@ type Space = {
   name: string;
   type: string;
   can_rename?: boolean;
+  /** The reader made this channel or group message, and can take people out of it. */
+  can_remove_members?: boolean;
   description: string | null;
   topic: string | null;
   is_default: boolean;

@@ -160,7 +160,7 @@ export function formatRelativeCompact(iso: string): string {
   return `${days}d`;
 }
 
-// "TODAY" / "YESTERDAY" / "FRIDAY, MAR 28"
+// "Today" / "Yesterday" / "Friday, Mar 28"
 export function formatDayLabel(iso: string): string {
   const date = parseDate(iso);
   const now = new Date();

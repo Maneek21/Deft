@@ -71,8 +71,7 @@ type CallView = {
 export function HuddleOverlay(props: OverlayProps) {
   const { spaces, orgMembers } = useChatContext();
   const space = spaces.find(s => s.id === props.spaceId);
-  const me = orgMembers.find(member => member.id === props.selfUserId);
-  const chat = space && chatPlace(space, me, orgMembers);
+  const chat = space && chatPlace(space, props.selfUserId ? { id: props.selfUserId } : null, orgMembers);
   // The invitation's own words; it leaves a direct message unnamed, where who it is with says it.
   const place = space && chat ? huddlePlace({ space_id: space.id, space_name: chat.label }, spaces) ?? chat.said : 'Huddle';
   return <HuddleOverlayView {...props} place={place} orgMembers={orgMembers} />;

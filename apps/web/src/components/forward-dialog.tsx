@@ -101,7 +101,7 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
                   : <Hash size={16} strokeWidth={1.5} aria-hidden="true" />}
               </span>
             )}
-            <span className="min-w-0 flex-1 truncate">{label}</span>
+            <span className="min-w-0 flex-1 break-words">{label}</span>
           </button>
           );
         })}

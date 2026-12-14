@@ -137,8 +137,8 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
   const mountedRef = useRef(true);
   const router = useRouter();
   const { refreshSpaces, spaces } = useChatContext();
-  // Only the channel's creator can remove someone, the same person who can rename it; the server refuses everybody else.
-  const canRemove = (spaces ?? []).some((space) => space.id === spaceId && space.can_rename);
+  // Only who made the channel or group message can remove someone; the server refuses everybody else.
+  const canRemove = (spaces ?? []).some((space) => space.id === spaceId && space.can_remove_members);
   const [removing, setRemoving] = useState<Member | null>(null);
 
   const isDmLike = spaceType === 'dm' || spaceType === 'group_dm';
@@ -439,7 +439,9 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
     {removing && (
       <ConfirmDialog
         title={`Remove ${removing.name}`}
-        message={`${removing.name} will no longer be a member of #${spaceName}. You can add them again later.`}
+        message={isDmLike
+          ? `${removing.name} will no longer be in this group message or see what is written in it.`
+          : `${removing.name} will no longer be a member of #${spaceName}. You can add them again later.`}
         confirmLabel="Remove"
         danger
         onConfirm={() => { void removeMember(removing.id); setRemoving(null); }}

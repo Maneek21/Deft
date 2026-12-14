@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useLayoutEffect, useMemo } from 'react';
 import { EMOJI_DATA, EMOJI_KEYWORDS } from '@/lib/emoji-data';
+import { useOverlayDismiss } from './overlay-primitives';
 
 // ═══ Expanded emoji set (~500 emoji) ═══
 
@@ -100,6 +101,8 @@ type Props = {
 
 export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  // The button that opened it, or the place that holds both.
+  const placeRef = useRef<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const [activeCategory, setActiveCategory] = useState(CATEGORY_NAMES[0]);
@@ -133,6 +136,7 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
   // Position
   useLayoutEffect(() => {
     const anchor = anchorRef?.current || ref.current?.parentElement;
+    placeRef.current = anchor ?? null;
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     let top = rect.top - PICKER_HEIGHT - 8;
@@ -154,16 +158,14 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
   // Auto-focus search
   useEffect(() => { setTimeout(() => searchRef.current?.focus(), 50); }, []);
 
-  // Close handlers
-  useEffect(() => {
-    const handleClick = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
-    };
-    const handleEscape = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    const rafId = requestAnimationFrame(() => document.addEventListener('mousedown', handleClick));
-    document.addEventListener('keydown', handleEscape);
-    return () => { cancelAnimationFrame(rafId); document.removeEventListener('mousedown', handleClick); document.removeEventListener('keydown', handleEscape); };
-  }, [onClose]);
+  // Escape, or a press outside, closes the picker and nothing under it.
+  const close = () => {
+    const place = placeRef.current;
+    // Back to the button that opened it.
+    if (ref.current?.contains(document.activeElement)) (place?.matches('button') ? place : place?.querySelector('button'))?.focus();
+    onClose();
+  };
+  useOverlayDismiss({ open: true, onClose: close, refs: [ref, placeRef] });
 
   const handleSelect = (emoji: string) => {
     recordEmojiUse(emoji);

@@ -571,7 +571,9 @@ export function RichComposer({
       settleSend(html, sent, true);
       setCustomScheduleTime('');
       setScheduleOpen(false);
-      editor.commands.focus();
+      // Back to the text, unless the person has gone on to something else meanwhile.
+      const at = document.activeElement;
+      if (at && (scheduleMenuRef.current?.contains(at) || scheduleBtnRef.current === at)) editor.commands.focus();
     } catch (error) {
       settleSend(html, sent, false);
       setSendError(error instanceof Error ? error.message : 'Failed to schedule message');
@@ -1215,7 +1217,7 @@ export function RichComposer({
           <div className="flex shrink-0 items-center gap-1.5">
             {onScheduleSend && hasContent && (
               <div className="relative hidden md:block">
-                <button ref={scheduleBtnRef} type="button" onClick={() => setScheduleOpen(!scheduleOpen)} disabled={sending || disabled || pendingDocumentCount > 0}
+                <button ref={scheduleBtnRef} type="button" onClick={() => { if (!sending) setScheduleOpen(!scheduleOpen); }} aria-disabled={sending || undefined} disabled={disabled || pendingDocumentCount > 0}
                   aria-expanded={scheduleOpen} className="deft-icon-button"
                   title={pendingDocumentCount > 0 ? SCHEDULE_WITH_DOCUMENTS : 'Schedule send'}>
                   <Clock size={16} strokeWidth={1.7} />
@@ -1262,7 +1264,9 @@ export function RichComposer({
                               })();
                           void handleScheduleSend(time.toISOString());
                         }}
-                        disabled={sending || disabled}
+                        // Not `disabled` while it is being saved: the focus would be lost.
+                        aria-disabled={sending || undefined}
+                        disabled={disabled}
                         type="button"
                         className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center px-3 py-1.5 text-left text-[13px]"
                       >
@@ -1282,7 +1286,8 @@ export function RichComposer({
                           className="deft-input min-w-0 flex-1 !px-2 !text-[12px]"
                         />
                         <button
-                          disabled={!customScheduleTime || sending || disabled}
+                          aria-disabled={sending || undefined}
+                          disabled={!customScheduleTime || disabled}
                           onClick={() => {
                             const time = new Date(customScheduleTime);
                             if (isNaN(time.getTime()) || time.getTime() <= Date.now()) return;

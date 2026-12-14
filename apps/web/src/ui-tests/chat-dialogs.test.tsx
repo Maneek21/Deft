@@ -29,13 +29,13 @@ before(async () => {
       import { SpaceMembersPanel } from './src/components/space-members-panel';
       import { ForwardDialog } from './src/components/forward-dialog';
       const Forward = (props) => <ForwardDialog messageId="m9" spaces={window.__spaces ?? [{ id: 'a', name: 'orchard' }, { id: 'b', name: 'garden' }]} {...props} />;
-      const Members = (props) => <SpaceMembersPanel spaceId="s1" spaceName="launch" spaceType="public" {...props} />;
+      const Members = (props) => <SpaceMembersPanel spaceId="s1" spaceName="launch" spaceType={window.__type ?? 'public'} {...props} />;
       const all = { Forward, Members, CreateSpaceModal, BrowseSpacesModal, CreateDmModal, SavedMessages, ScheduledPanel };
       const none = () => {};
       function Page({ name }) {
         const [open, setOpen] = useState(true);
         const Shown = all[name];
-        return <ChatContext.Provider value={{ refreshSpaces: none, orgMembers: window.__people ?? [], spaces: [{ id: 's1', name: 'launch', can_rename: window.__creator !== false }], setActiveSpaceId: (id) => { window.went = id; } }}>
+        return <ChatContext.Provider value={{ refreshSpaces: none, orgMembers: window.__people ?? [], spaces: [{ id: 's1', name: 'launch', can_remove_members: window.__creator !== false }], setActiveSpaceId: (id) => { window.went = id; } }}>
           {open && <Shown onClose={() => setOpen(false)} onOpenSpace={(id) => { window.went = id; }} />}
         </ChatContext.Provider>;
       }
@@ -210,21 +210,23 @@ test('170: Forward writes "#" or a lock for a channel, and a direct message by t
       { id: 'a', name: 'orchard', type: 'public' }, { id: 'b', name: 'pricing', type: 'private' },
       { id: 'c', name: 'Priya Shah, Rahul Mehta', type: 'dm', member_ids: ['u-priya', 'u-rahul'] },
       { id: 'd', name: 'Priya Shah, Rahul Mehta, Forge', type: 'group_dm', member_ids: ['u-priya', 'u-rahul', 'u-forge'] },
-      // Someone this screen does not know: the stored name, without the reader's own.
+      // Someone this screen does not know: the stored name, whole, and a group message still reads as one.
       { id: 'e', name: 'Priya Shah, Mei Tan', type: 'dm', member_ids: ['u-priya', 'u-mei'] },
+      { id: 'f', name: 'Priya Shah, Priya Shah, Lee Moreau', type: 'group_dm', member_ids: ['u-priya', 'u-other', 'u-lee'] },
     ],
   });
   const rows = f.buttons().filter((button) => button.hasAttribute('aria-pressed'));
-  assert.deepEqual(rows.map((row) => row.querySelector('.truncate').textContent), ['orchard', 'pricing', 'Rahul Mehta', 'Rahul Mehta, Forge', 'Mei Tan']);
-  assert.equal(f.text().includes('#') || f.text().includes('Priya'), false);
-  assert.deepEqual(rows.map((row) => row.querySelectorAll('[aria-label="Private channel"]').length), [0, 1, 0, 0, 0]);
-  assert.deepEqual(rows.map((row) => row.querySelectorAll('[data-avatar]').length), [0, 0, 1, 2, 1]);
+  assert.deepEqual(rows.map((row) => row.lastElementChild.textContent), ['orchard', 'pricing', 'Rahul Mehta', 'Rahul Mehta, Forge', 'Priya Shah, Mei Tan', 'Priya Shah, Priya Shah, Lee Moreau']);
+  assert.equal(f.text().includes('#'), false);
+  assert.deepEqual(rows.map((row) => row.querySelectorAll('[aria-label="Private channel"]').length), [0, 1, 0, 0, 0, 0]);
+  assert.deepEqual(rows.map((row) => row.querySelectorAll('[data-avatar]').length), [0, 0, 1, 2, 1, 1]);
+  assert.match(rows[5].textContent, /\+2/);
   rows[2].click();
   await f.until(() => f.dialog().querySelector('[role="alert"]'), 'says it failed');
   assert.equal(f.dialog().querySelector('[role="alert"] span').textContent, 'The message was not forwarded to Rahul Mehta.');
 });
 
-test('170: only the channel\'s creator is offered to remove someone, and it asks first', async (t) => {
+test('170: only who made the channel or the group message is offered to remove someone, and it asks first', async (t) => {
   const members = { 'GET /api/spaces/s1/members': { body: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human' }, { id: 'u-rahul', name: 'Rahul Mehta', kind: 'human' }] } };
   const gone = 'DELETE /api/spaces/s1/members/u-rahul';
   const f = await open(t, 'Members', { ...members, [gone]: { body: { success: true } } });
@@ -241,6 +243,11 @@ test('170: only the channel\'s creator is offered to remove someone, and it asks
   await f.until(() => dialogs().length === 2, 'it asks again');
   press('Remove');
   await f.until(() => f.asked.includes(gone), 'and removes');
+
+  const group = await open(t, 'Members', members, { __type: 'group_dm' });
+  await group.until(() => group.button('Remove Rahul Mehta'), 'the people in a group message');
+  group.button('Remove Rahul Mehta').click();
+  await group.until(() => /Rahul Mehta will no longer be in this group message/.test(group.window.document.body.textContent), 'it asks in its own words');
 
   const other = await open(t, 'Members', members, { __creator: false });
   await other.until(() => /Rahul Mehta/.test(other.text()), 'the members');
