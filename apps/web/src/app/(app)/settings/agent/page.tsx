@@ -1,7 +1,10 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
-import { MoreHorizontal, Terminal, Webhook, Copy, FileText, ShieldCheck } from 'lucide-react';
+import { MoreHorizontal, Terminal, Webhook, Copy, FileText, ShieldCheck, X } from 'lucide-react';
+import { AppDialog } from '@/components/overlay-primitives';
+import { PersonAvatar } from '@/components/person-avatar';
+import { useToast } from '@/components/toast';
 import { api } from '@/lib/api';
 import { ReceiptViewer } from '@/components/receipt-viewer';
 import { ConfirmDangerous } from '@/components/confirm-dangerous';
@@ -76,7 +79,6 @@ type Employee = {
 
 type Turn = SessionTurn;
 
-type Toast = { id: string; kind: 'success' | 'error' | 'info'; text: string };
 
 // Visual treatment for proposer badges. Defty (built-in) vs BYOA employees.
 const PROPOSER_STYLE = {
@@ -181,16 +183,14 @@ export default function AgentSettingsPage() {
   const [employeeTrustBusy, setEmployeeTrustBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const [toasts, setToasts] = useState<Toast[]>([]);
+  const toast = useToast();
 
   // Phase 7 — signed receipt viewer modal state.
   const [receiptActionId, setReceiptActionId] = useState<string | null>(null);
 
-  const flash = useCallback((kind: Toast['kind'], text: string) => {
-    const id = Math.random().toString(36).slice(2);
-    setToasts((prev) => [...prev, { id, kind, text }]);
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3500);
-  }, []);
+  const flash = useCallback((kind: 'success' | 'error' | 'info', message: string) => {
+    toast({ message, tone: kind === 'error' ? 'error' : 'info' });
+  }, [toast]);
 
   const fetchActions = useCallback(async () => {
     const res = await api.get('/api/agent/actions');
@@ -349,10 +349,10 @@ export default function AgentSettingsPage() {
     memory_update: 'Update memory (MCP)',
   };
   const statusColors: Record<string, string> = {
-    pending: 'var(--accent)',
-    approved: 'var(--success)',
-    rejected: 'var(--danger)',
-    expired: 'var(--muted)',
+    pending: 'var(--status-review-fg)',
+    approved: 'var(--status-done-fg)',
+    rejected: 'var(--status-blocked-fg)',
+    expired: 'var(--outline)',
   };
 
   const employeeById = new Map(employees.map((e) => [e.id, e]));
@@ -361,10 +361,7 @@ export default function AgentSettingsPage() {
     <div className="h-full overflow-y-auto">
     <div className="mx-auto w-full max-w-[900px] p-4 sm:p-6">
       <div className="mb-6">
-        <h1
-          className="text-[18px] font-semibold"
-          style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-        >
+        <h1 className="deft-page-title">
           Agent governance
         </h1>
         <p className="text-[12px] mt-1 max-w-[640px]" style={{ color: 'var(--muted)' }}>
@@ -372,15 +369,15 @@ export default function AgentSettingsPage() {
         </p>
       </div>
 
-      <nav className="mb-4 flex gap-1 overflow-x-auto" aria-label="Agent employee settings">
-        <Link href="/settings/agent-employees" className="deft-pill" style={{ color: 'var(--muted)' }}>Employees</Link>
-        <Link href="/settings/agent" className="deft-pill" data-active={true}>Governance & audit</Link>
+      <nav className="deft-tabs no-scrollbar mb-4" aria-label="Agent employee settings">
+        <Link href="/settings/agent-employees" className="deft-tab">Employees</Link>
+        <Link href="/settings/agent" className="deft-tab" aria-current="page">Governance & audit</Link>
       </nav>
 
       {/* Approvals moved banner */}
       <div
-        className="mb-4 px-4 py-3 rounded-lg text-[13px]"
-        style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+        className="deft-soft-card mb-4 px-4 py-3 text-[13px]"
+        style={{ color: 'var(--on-surface)' }}
       >
         Pending approvals moved to{' '}
         <Link href="/inbox?tab=approvals" className="underline" style={{ color: 'var(--accent)' }}>Inbox &gt; Approvals</Link>.
@@ -388,10 +385,7 @@ export default function AgentSettingsPage() {
 
       {/* Workspace (Defty) trust level — owner/admin only; value shown only once the server confirms it */}
       <div className="mb-8">
-        <h3
-          className="text-[14px] font-semibold mb-1"
-          style={{ color: 'var(--on-surface)', fontFamily: 'var(--font-heading)' }}
-        >
+        <h3 className="deft-section-title mb-1">
           {TRUST_LEGEND}
         </h3>
         <TrustLevelControl
@@ -407,17 +401,13 @@ export default function AgentSettingsPage() {
       {/* Employees — Phase 6.5 */}
       <div className="mb-8">
         <div className="flex items-center justify-between mb-3">
-          <h3
-            className="text-[14px] font-semibold"
-            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-          >
+          <h3 className="deft-section-title">
             Employees
           </h3>
           <a
             href="/settings/agent-employees/create"
             data-testid="connect-agent"
-            className="px-3 py-1.5 rounded-lg text-[12px] font-medium"
-            style={{ background: 'var(--accent-fill)', color: 'white' }}
+            className="deft-btn deft-btn-primary deft-btn-sm"
           >
             Connect agent
           </a>
@@ -448,24 +438,17 @@ export default function AgentSettingsPage() {
                 <div
                   key={emp.id}
                   data-testid={`employee-row-${emp.slug}`}
-                  className="w-full flex items-center gap-3 px-4 py-3 rounded-lg relative"
-                  style={{
-                    background: 'var(--card-bg)',
-                    border: '1px solid var(--border)',
-                  }}
+                  className="deft-soft-card w-full flex items-center gap-3 px-4 py-3 relative"
                 >
                   <button
                     type="button"
                     onClick={() => openDrawer(emp)}
-                    className="absolute inset-0 rounded-lg hover:opacity-90"
+                    className="absolute inset-0 rounded-[var(--radius-xl)] hover:bg-[var(--bg-hover)]"
                     style={{ zIndex: 0 }}
                     aria-label={`Open drawer for ${emp.name}`}
                   />
-                  <div
-                    className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-medium text-white flex-shrink-0 relative z-10 pointer-events-none"
-                    style={{ background: 'var(--accent-fill)' }}
-                  >
-                    {emp.name.charAt(0).toUpperCase()}
+                  <div className="relative z-10 flex-shrink-0 pointer-events-none">
+                    <PersonAvatar name={emp.name} avatarUrl={emp.avatar_url} kind="agent" size={36} />
                   </div>
                   <div className="flex-1 min-w-0 relative z-10 pointer-events-none">
                     <div className="flex items-center gap-2">
@@ -491,13 +474,8 @@ export default function AgentSettingsPage() {
                         triggers.map((t) => (
                           <span
                             key={t}
-                            className="text-[10px] px-1.5 py-0.5 rounded"
-                            style={{
-                              background: 'var(--surface-container)',
-                              color: 'var(--foreground-secondary)',
-                              border: '1px solid var(--border)',
-                              fontFamily: 'var(--font-mono, monospace)',
-                            }}
+                            className="text-[11px] px-1.5 py-0.5 rounded-md font-mono bg-[var(--surface-container-high)]"
+                            style={{ color: 'var(--on-surface-variant)' }}
                           >
                             {t}
                           </span>
@@ -538,19 +516,14 @@ export default function AgentSettingsPage() {
                         e.stopPropagation();
                         setRowMenuOpen(rowMenuOpen === emp.id ? null : emp.id);
                       }}
-                      className="p-1.5 rounded hover:bg-[var(--surface-container-high)]"
-                      style={{ color: 'var(--muted)' }}
+                      className="deft-icon-button"
                     >
                       <MoreHorizontal className="size-4" />
                     </button>
                     {rowMenuOpen === emp.id && (
                       <div
-                        className="absolute right-0 top-full mt-1 w-56 rounded-md border py-1 shadow-lg"
-                        style={{
-                          background: 'var(--card-bg)',
-                          borderColor: 'var(--border)',
-                          zIndex: 30,
-                        }}
+                        className="deft-menu-surface absolute right-0 top-full mt-1 w-56 p-1"
+                        style={{ zIndex: 30 }}
                         onClick={(e) => e.stopPropagation()}
                       >
                         {/* Personality page was retired in PR 1 of the
@@ -561,24 +534,21 @@ export default function AgentSettingsPage() {
                             codebase. */}
                         <Link
                           href={`/settings/agent-employees/${emp.id}/developer`}
-                          className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-[var(--surface-container-high)]"
-                          style={{ color: 'var(--foreground)' }}
+                          className="deft-menu-item flex items-center gap-2 px-3 text-[13px]"
                           onClick={() => setRowMenuOpen(null)}
                         >
                           <Terminal className="size-3.5" /> Developer
                         </Link>
                         <Link
                           href={`/settings/agent-employees/${emp.id}/webhooks`}
-                          className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-[var(--surface-container-high)]"
-                          style={{ color: 'var(--foreground)' }}
+                          className="deft-menu-item flex items-center gap-2 px-3 text-[13px]"
                           onClick={() => setRowMenuOpen(null)}
                         >
                           <Webhook className="size-3.5" /> Webhooks
                         </Link>
                         <Link
                           href={`/settings/agent-employees/${emp.id}/access`}
-                          className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-[var(--surface-container-high)]"
-                          style={{ color: 'var(--foreground)' }}
+                          className="deft-menu-item flex items-center gap-2 px-3 text-[13px]"
                           onClick={() => setRowMenuOpen(null)}
                         >
                           <ShieldCheck className="size-3.5" /> What it can do
@@ -589,8 +559,7 @@ export default function AgentSettingsPage() {
                           onClick={() => handleCloneEmployee(emp)}
                           disabled={rowActionBusy === emp.id || !canManageAgent(emp.management)}
                           title={canManageAgent(emp.management) ? undefined : OWNER_ONLY_AGENT_NOTE}
-                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] hover:bg-[var(--surface-container-high)] disabled:opacity-50"
-                          style={{ color: 'var(--foreground)' }}
+                          className="deft-menu-item flex w-full items-center gap-2 px-3 text-left text-[13px] disabled:opacity-50"
                         >
                           <Copy className="size-3.5" />
                           {rowActionBusy === emp.id ? 'Cloning…' : 'Clone agent'}
@@ -601,8 +570,7 @@ export default function AgentSettingsPage() {
                             setSaveTemplateFor(emp);
                             setRowMenuOpen(null);
                           }}
-                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] hover:bg-[var(--surface-container-high)]"
-                          style={{ color: 'var(--foreground)' }}
+                          className="deft-menu-item flex w-full items-center gap-2 px-3 text-left text-[13px]"
                         >
                           <FileText className="size-3.5" /> Save as template
                         </button>
@@ -673,12 +641,7 @@ export default function AgentSettingsPage() {
                   <button
                     onClick={() => setReceiptActionId(a.id)}
                     data-testid={`view-receipt-${a.id}`}
-                    className="min-h-9 shrink-0 whitespace-nowrap text-[10px] px-2 py-0.5 rounded sm:min-h-0"
-                    style={{
-                      background: 'var(--surface-container)',
-                      color: 'var(--foreground-secondary)',
-                      border: '1px solid var(--border)',
-                    }}
+                    className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
                   >
                     View receipt
                   </button>
@@ -764,21 +727,16 @@ export default function AgentSettingsPage() {
           onClick={() => setDrawerEmp(null)}
         >
           <div
-            className="w-[480px] h-full overflow-y-auto"
-            style={{ background: 'var(--surface)', borderLeft: '1px solid var(--border)' }}
+            className="w-[480px] max-w-full h-full overflow-y-auto"
+            style={{ background: 'var(--surface-container)', borderLeft: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-dialog)' }}
             onClick={(e) => e.stopPropagation()}
             data-testid="employee-drawer"
           >
             <div
               className="p-5 flex items-center gap-3 sticky top-0 z-10"
-              style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
+              style={{ background: 'var(--surface-container)', borderBottom: '1px solid var(--ghost-border)' }}
             >
-              <div
-                className="w-10 h-10 rounded-full flex items-center justify-center text-[13px] font-medium text-white"
-                style={{ background: 'var(--accent-fill)' }}
-              >
-                {drawerEmp.name.charAt(0).toUpperCase()}
-              </div>
+              <PersonAvatar name={drawerEmp.name} avatarUrl={drawerEmp.avatar_url} kind="agent" size={40} />
               <div className="flex-1 min-w-0">
                 <p
                   className="text-[15px] font-semibold truncate"
@@ -803,12 +761,11 @@ export default function AgentSettingsPage() {
               </div>
               <button
                 onClick={() => setDrawerEmp(null)}
-                className="text-[18px]"
-                style={{ color: 'var(--muted)' }}
+                className="deft-icon-button"
                 aria-label="Close drawer"
                 data-testid="drawer-close"
               >
-                ×
+                <X size={16} />
               </button>
             </div>
 
@@ -826,12 +783,7 @@ export default function AgentSettingsPage() {
                   onClick={() => setConfirmDelete(true)}
                   disabled={!canManageAgent(drawerEmp.management)}
                   title={canManageAgent(drawerEmp.management) ? undefined : OWNER_ONLY_AGENT_NOTE}
-                  className="text-[12px] px-3 py-2 rounded font-medium disabled:opacity-50"
-                  style={{
-                    background: 'transparent',
-                    color: 'var(--danger)',
-                    border: '1px solid var(--danger)',
-                  }}
+                  className="deft-btn deft-btn-danger deft-btn-sm"
                   data-testid="delete-employee-btn"
                 >
                   Delete
@@ -853,13 +805,9 @@ export default function AgentSettingsPage() {
                       setTurnsLimit(20);
                       setTurnFilterTrigger(e.target.value);
                     }}
-                    className="text-[10px] px-1.5 py-0.5 rounded"
-                    style={{
-                      background: 'var(--surface-container-low, var(--surface))',
-                      color: 'var(--foreground-secondary)',
-                      border: '1px solid var(--border)',
-                    }}
+                    className="deft-input w-auto text-[12px]"
                     data-testid="turn-filter-trigger"
+                    aria-label="Filter turns by trigger"
                   >
                     <option value="">all triggers</option>
                     <option value="chat_mention">chat_mention</option>
@@ -873,13 +821,9 @@ export default function AgentSettingsPage() {
                       setTurnsLimit(20);
                       setTurnFilterResult(e.target.value);
                     }}
-                    className="text-[10px] px-1.5 py-0.5 rounded"
-                    style={{
-                      background: 'var(--surface-container-low, var(--surface))',
-                      color: 'var(--foreground-secondary)',
-                      border: '1px solid var(--border)',
-                    }}
+                    className="deft-input w-auto text-[12px]"
                     data-testid="turn-filter-result"
+                    aria-label="Filter turns by result"
                   >
                     <option value="">all results</option>
                     <option value="success">success</option>
@@ -933,12 +877,7 @@ export default function AgentSettingsPage() {
                   {drawerTurns.length >= turnsLimit && turnsLimit < 100 && (
                     <button
                       onClick={() => setTurnsLimit(Math.min(turnsLimit + 20, 100))}
-                      className="w-full mt-2 text-[11px] py-1.5 rounded"
-                      style={{
-                        background: 'var(--surface-container)',
-                        color: 'var(--foreground-secondary)',
-                        border: '1px solid var(--border)',
-                      }}
+                      className="deft-btn deft-btn-secondary deft-btn-sm w-full mt-2"
                       data-testid="turns-load-more"
                     >
                       Load more
@@ -952,27 +891,6 @@ export default function AgentSettingsPage() {
         </div>
       )}
 
-      {/* Toasts */}
-      <div className="fixed bottom-6 right-6 z-[120] flex flex-col gap-2">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className="text-[12px] px-4 py-2 rounded-lg font-medium"
-            style={{
-              background:
-                t.kind === 'success'
-                  ? 'var(--success)'
-                  : t.kind === 'error'
-                  ? 'var(--danger-fill)'
-                  : 'var(--accent-fill)',
-              color: 'white',
-              boxShadow: 'var(--glass-shadow)',
-            }}
-          >
-            {t.text}
-          </div>
-        ))}
-      </div>
     </div>
     {/* UX sweep — save-as-template modal */}
     {saveTemplateFor && (
@@ -1028,76 +946,65 @@ function SaveAsTemplateModal({
   };
 
   return (
-    <div
-      className="deft-scrim fixed inset-0 flex items-center justify-center p-4"
-      style={{ zIndex: 60 }}
-      onClick={onClose}
-    >
-      <div
-        className="deft-soft-card w-full max-w-md p-5"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 className="mb-3 text-[15px] font-semibold" style={{ color: 'var(--foreground)' }}>
-          Save {employee.name} as template
-        </h3>
-        <p className="mb-3 text-[12px]" style={{ color: 'var(--muted)' }}>
-          Templates appear in the Connect agent wizard step 1 for everyone in your org.
-        </p>
-        <div className="space-y-3">
-          <div>
-            <label className="text-[11px]" style={{ color: 'var(--muted)' }}>Slug</label>
-            <input
-              type="text"
-              value={slug}
-              onChange={(e) => setSlug(e.target.value)}
-              pattern="[a-z0-9-]+"
-              className="mt-1 w-full rounded border px-2 py-1.5 text-[13px] font-mono"
-              style={{ background: 'var(--background)', borderColor: 'var(--border)', color: 'var(--foreground)' }}
-            />
-          </div>
-          <div>
-            <label className="text-[11px]" style={{ color: 'var(--muted)' }}>Name</label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="mt-1 w-full rounded border px-2 py-1.5 text-[13px]"
-              style={{ background: 'var(--background)', borderColor: 'var(--border)', color: 'var(--foreground)' }}
-            />
-          </div>
-          <div>
-            <label className="text-[11px]" style={{ color: 'var(--muted)' }}>Description</label>
-            <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              rows={2}
-              placeholder="Short description shown in the wizard"
-              className="mt-1 w-full rounded border px-2 py-1.5 text-[13px]"
-              style={{ background: 'var(--background)', borderColor: 'var(--border)', color: 'var(--foreground)' }}
-            />
-          </div>
-        </div>
-        {error && <div className="mt-2 text-[12px]" style={{ color: 'var(--danger)' }}>{error}</div>}
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded border px-3 py-1.5 text-[12px]"
-            style={{ borderColor: 'var(--border)', color: 'var(--foreground)' }}
-          >
+    <AppDialog
+      onClose={onClose}
+      title={`Save ${employee.name} as template`}
+      width={448}
+      footer={
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary deft-btn-sm">
             Cancel
           </button>
           <button
             type="button"
             onClick={submit}
             disabled={saving || !slug || !name}
-            className="rounded px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-50"
-            style={{ background: 'var(--accent-fill)' }}
+            className="deft-btn deft-btn-primary deft-btn-sm"
           >
             {saving ? 'Saving…' : 'Save template'}
           </button>
         </div>
+      }
+    >
+      <p className="mb-3 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+        Templates appear in the Connect agent wizard step 1 for everyone in your org.
+      </p>
+      <div className="space-y-3">
+        <label className="block">
+          <span className="deft-label">Slug</span>
+          <input
+            type="text"
+            value={slug}
+            onChange={(e) => setSlug(e.target.value)}
+            pattern="[a-z0-9-]+"
+            className="deft-input mt-1 font-mono"
+          />
+        </label>
+        <label className="block">
+          <span className="deft-label">Name</span>
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="deft-input mt-1"
+          />
+        </label>
+        <label className="block">
+          <span className="deft-label">Description</span>
+          <textarea
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            rows={2}
+            placeholder="Short description shown in the wizard"
+            className="deft-input mt-1"
+          />
+        </label>
       </div>
-    </div>
+      {error && (
+        <div className="mt-2 rounded-lg bg-[var(--danger-subtle)] px-3 py-2 text-[12px]" role="alert" style={{ color: 'var(--on-surface)' }}>
+          {error}
+        </div>
+      )}
+    </AppDialog>
   );
 }
