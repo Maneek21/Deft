@@ -634,7 +634,10 @@ test('on a tablet, beside the menu, a drive keeps its name on its own row and it
   const table = read('components/drive/drive-table.tsx');
   assert.match(table, /lg:grid-cols-\[minmax\(0,1fr\)_150px_190px_40px\]/);
   for (const file of [table, read('components/drive/drive-home-list.tsx')]) assert.doesNotMatch(file, /(?<![\w-])(?:max-)?md:/);
-  assert.match(page, /<div className="lg:hidden">\s*<MenuSelect ariaLabel="Sort"/);
+  assert.match(page, /<div className="lg:hidden">\s*<MenuSelect ariaLabel="Sort" value=\{sort\}/);
+  assert.match(page, /value: 'name-desc', label: 'Name, Z to A'/, 'the menu offers every order the headings offer');
+  // A file's name shares its row with the buttons from the same width.
+  assert.match(read('components/drive/drive-file-page.tsx'), /<header className="[^"]*\bflex-col\b[^"]* lg:flex-row /);
 });
 
 /* ── Two people in one sheet ───────────────────────────────────── */

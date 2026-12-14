@@ -753,6 +753,32 @@ test('Drive page (g): at 1280×800 the header and the table share one right edge
   }
 });
 
+test('Drive page (g2): at 768 the name has its own row, the buttons stay inside the window and rows show line 2', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('full'), { width: 768, height: 1024 });
+    const at = await tab.evaluate(() => {
+      const name = document.querySelector('header h1')!.getBoundingClientRect();
+      const buttons = Array.from(document.querySelectorAll('header button')).map((el) => el.getBoundingClientRect());
+      return {
+        nameWidth: name.width, nameBottom: name.bottom, count: buttons.length,
+        top: Math.min(...buttons.map((box) => box.top)), right: Math.max(...buttons.map((box) => box.right)),
+      };
+    });
+    assert.ok(at.count >= 3, `${at.count} buttons`);
+    assert.ok(at.nameWidth >= 300, `the name has ${at.nameWidth} px`);
+    assert.ok(at.top >= at.nameBottom, `the buttons start at ${at.top}, the name ends at ${at.nameBottom}`);
+    assert.ok(at.right <= 768, `the last button ends at ${at.right}`);
+    const lineTwo = tab.locator('[data-row]', { has: tab.getByRole('link', { name: 'Launch spec' }) }).locator('[data-l2]');
+    assert.equal(await lineTwo.isVisible(), true, 'line 2 shows');
+    assert.match((await lineTwo.getAttribute('title')) ?? '', /\d.* · Ana Rao$/, 'the exact time is still there on hover');
+    assert.equal(await tab.locator('[role="columnheader"]').first().isVisible(), false, 'the column headers hide');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show line 2 and every target is 44×44', async () => {
   const browser = await launch();
   try {

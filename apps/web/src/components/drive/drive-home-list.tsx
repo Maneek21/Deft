@@ -74,7 +74,7 @@ export function HomeItemTable({ label, items, drives, favorites }: {
                         </Link>
                         <span className="shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>{item.typeLabel}</span>
                       </div>
-                      <div data-l2="" className="truncate text-[12px] lg:hidden" style={{ color: 'var(--on-surface-variant)' }}>{`${location} · ${edited}`}</div>
+                      <div data-l2="" className="truncate text-[12px] lg:hidden" title={`${location} · ${formatDateTime(item.editedAt)}`} style={{ color: 'var(--on-surface-variant)' }}>{`${location} · ${edited}`}</div>
                     </div>
                   </div>
                 </td>

@@ -52,6 +52,7 @@ const TAB_LABEL: Record<DriveTab, string> = { documents: 'Documents', trash: 'Tr
 const SORT_OPTIONS = [
   { value: 'drive', label: 'Drive order' },
   { value: 'name-asc', label: 'Name' },
+  { value: 'name-desc', label: 'Name, Z to A' },
   { value: 'edited-desc', label: 'Last edited' },
 ] as const;
 
@@ -411,7 +412,7 @@ export default function DriveDetailPage() {
                       )}
                     </div>
                     <div className="lg:hidden">
-                      <MenuSelect ariaLabel="Sort" value={sort === 'name-desc' ? 'name-asc' : sort} options={SORT_OPTIONS} onChange={(value) => setSort(value)} />
+                      <MenuSelect ariaLabel="Sort" value={sort} options={SORT_OPTIONS} onChange={(value) => setSort(value)} />
                     </div>
                   </div>
                   {hits && hits.length === 0 ? (

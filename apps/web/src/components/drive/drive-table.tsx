@@ -241,7 +241,7 @@ export function DriveTable({
                 ) : !searching && depth > 0 ? (
                   // Polish2 P4, fix round 1 (review M2): only a nested row keeps the chevron's width, as part of its tree indent,
                   // so it lines up under its parent's children. A root leaf has no empty slot, beside a folder or not.
-                  <span aria-hidden="true" className="w-8 shrink-0 max-lg:w-11" />
+                  <span aria-hidden="true" className="w-8 shrink-0 max-[720px]:w-11 pointer-coarse:w-11" />
                 ) : null}
                 <span aria-hidden="true" data-row-icon="" className="flex w-5 shrink-0 items-center justify-center text-[14px]" style={{ color: 'var(--on-surface-variant)' }}>
                   {node.type === 'folder' ? <Folder size={15} strokeWidth={1.5} />
@@ -270,7 +270,7 @@ export function DriveTable({
                   {row.path && row.path.length > 0 && (
                     <div className="truncate text-[12px]" style={{ color: 'var(--outline)' }}>{row.path.join(' / ')}</div>
                   )}
-                  {lineTwo && <div data-l2="" className="truncate text-[12px] lg:hidden" style={{ color: 'var(--on-surface-variant)' }}>{lineTwo}</div>}
+                  {lineTwo && <div data-l2="" className="truncate text-[12px] lg:hidden" title={[node.lastEditedAt && formatDateTime(node.lastEditedAt), editor].filter(Boolean).join(' · ')} style={{ color: 'var(--on-surface-variant)' }}>{lineTwo}</div>}
                 </div>
               </div>
               {/* Polish3 P17: a folder fills both columns like a document (its newest edit and editor, from the tree),

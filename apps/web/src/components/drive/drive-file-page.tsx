@@ -256,13 +256,13 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
             </span>
           ))}
         </nav>
-        <header className="flex min-w-0 flex-col gap-3 md:flex-row md:items-start md:justify-between">
+        <header className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div className="flex min-w-0 items-center gap-3">
             <div aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
               <DriveFileIcon name={file.name} mimeType={file.mime_type} size={20} />
             </div>
             <div className="min-w-0">
-              <h1 title={file.name} className="deft-page-title -mb-1 line-clamp-2 pb-1 pr-0.5 [overflow-wrap:anywhere] md:truncate" style={{ color: 'var(--on-surface)' }}>{file.name}</h1>
+              <h1 title={file.name} className="deft-page-title -mb-1 line-clamp-2 pb-1 pr-0.5 [overflow-wrap:anywhere] lg:truncate" style={{ color: 'var(--on-surface)' }}>{file.name}</h1>
               <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{CATEGORY_LABEL[category]} · {formatBytes(file.size_bytes)}</p>
             </div>
           </div>
