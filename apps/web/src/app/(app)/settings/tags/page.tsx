@@ -151,7 +151,7 @@ export default function TagsPage() {
 
         {/* Create tag */}
         {creating && (
-          <div className="mb-6 p-4 rounded-xl" style={{ background: 'var(--surface-container)', border: '1px solid var(--border)' }}>
+          <div className="deft-soft-card mb-6 p-4">
             <div className="mb-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 sm:flex">
               <div className="hidden w-5 h-5 rounded-full flex-shrink-0 sm:block" style={{ background: newColor }} />
               <input autoFocus value={newName}
@@ -273,7 +273,7 @@ export default function TagsPage() {
                               <span className="text-[11px]" style={{ color: 'var(--muted)' }}>{entity.author}</span>
                             )}
                           </div>
-                          <span className="text-[10px] uppercase tracking-wider flex-shrink-0 px-1.5 py-0.5 rounded"
+                          <span className="text-[10px] flex-shrink-0 px-1.5 py-0.5 rounded"
                             style={{ color: 'var(--muted)', background: 'var(--surface-container)' }}>
                             {entity.entity_type.replace('_', ' ')}
                           </span>

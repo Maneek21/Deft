@@ -273,7 +273,7 @@ export default function ProfileSettingsPage() {
         <div hidden={section === 'security'}>
         <form onSubmit={handleSave} className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_240px]">
           <section className="min-w-0 space-y-5">
-            <div hidden={section !== 'identity'} className="min-w-0 rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
+            <div hidden={section !== 'identity'} className="deft-soft-card min-w-0 p-5">
               <h2 className="mb-4 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
                 Work identity
               </h2>
@@ -349,7 +349,7 @@ export default function ProfileSettingsPage() {
               </div>
             </div>
 
-            <div hidden={section !== 'preferences'} className="rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
+            <div hidden={section !== 'preferences'} className="deft-soft-card p-5">
               <h2 className="mb-4 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
                 Availability and preferences
               </h2>
@@ -434,7 +434,7 @@ export default function ProfileSettingsPage() {
           </section>
 
           <aside className="space-y-5">
-            <div className="rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
+            <div className="deft-soft-card p-5">
               <h2 className="mb-3 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
                 Preview
               </h2>
@@ -470,7 +470,7 @@ export default function ProfileSettingsPage() {
         </form>
         </div>
         <section hidden={section !== 'security'} aria-label="Account security">
-            <div className="rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
+            <div className="deft-soft-card p-5">
               <h2 className="mb-3 flex items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
                 <KeyRound size={16} />
                 Password

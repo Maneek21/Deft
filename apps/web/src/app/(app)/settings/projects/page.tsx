@@ -67,7 +67,7 @@ export default function ProjectsRecoveryPage() {
     <div className="max-w-4xl mx-auto px-6 py-8">
       <div className="mb-5">
         <span
-          className="text-[10px] font-semibold uppercase tracking-[0.16em]"
+          className="text-[10px] font-semibold"
           style={{ color: 'var(--muted)' }}
         >
           Recovery

@@ -28,7 +28,7 @@ export default function SettingsDocumentsPage() {
             How agents edit documents you ask about.
           </p>
         </div>
-        <div className="rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
+        <div className="deft-soft-card p-5">
           <AgentEditSetting scope={sessionCacheScope} />
         </div>
       </div>

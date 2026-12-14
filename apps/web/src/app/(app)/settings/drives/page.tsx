@@ -31,7 +31,7 @@ export default function SettingsDrivesPage() {
             Private drives that need a manager.
           </p>
         </div>
-        <div className="rounded-xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
+        <div className="deft-soft-card p-5">
           {!user ? (
             <div aria-busy="true" aria-label="Loading" className="flex flex-col gap-2" data-settings-drives-loading="">
               {[0, 1, 2].map((i) => <div key={i} className="skeleton h-16 rounded-xl" />)}

@@ -80,8 +80,8 @@ type Toast = { id: string; kind: 'success' | 'error' | 'info'; text: string };
 
 // Visual treatment for proposer badges. Defty (built-in) vs BYOA employees.
 const PROPOSER_STYLE = {
-  defty: { label: 'Defty', bg: 'rgba(168, 85, 247, 0.15)', fg: '#a855f7' },
-  employee: { label: 'BYOA', bg: 'rgba(245, 158, 11, 0.15)', fg: '#f59e0b' },
+  defty: { label: 'Defty', bg: 'var(--person-tint-1-bg)', fg: 'var(--person-tint-1-fg)' },
+  employee: { label: 'BYOA', bg: 'var(--person-tint-3-bg)', fg: 'var(--person-tint-3-fg)' },
 } as const;
 
 function formatRelative(iso: string | null | undefined): string {
@@ -435,7 +435,7 @@ export default function AgentSettingsPage() {
           {rowActionError && (
             <div
               className="mb-2 rounded px-3 py-2 text-[12px]"
-              style={{ background: 'rgba(239,68,68,0.1)', color: '#EF4444' }}
+              style={{ background: 'var(--danger-subtle)', color: 'var(--danger)' }}
             >
               {rowActionError}
             </div>
@@ -538,7 +538,7 @@ export default function AgentSettingsPage() {
                         e.stopPropagation();
                         setRowMenuOpen(rowMenuOpen === emp.id ? null : emp.id);
                       }}
-                      className="p-1.5 rounded hover:bg-accent/60"
+                      className="p-1.5 rounded hover:bg-[var(--surface-container-high)]"
                       style={{ color: 'var(--muted)' }}
                     >
                       <MoreHorizontal className="size-4" />
@@ -561,7 +561,7 @@ export default function AgentSettingsPage() {
                             codebase. */}
                         <Link
                           href={`/settings/agent-employees/${emp.id}/developer`}
-                          className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-accent/40"
+                          className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-[var(--surface-container-high)]"
                           style={{ color: 'var(--foreground)' }}
                           onClick={() => setRowMenuOpen(null)}
                         >
@@ -569,7 +569,7 @@ export default function AgentSettingsPage() {
                         </Link>
                         <Link
                           href={`/settings/agent-employees/${emp.id}/webhooks`}
-                          className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-accent/40"
+                          className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-[var(--surface-container-high)]"
                           style={{ color: 'var(--foreground)' }}
                           onClick={() => setRowMenuOpen(null)}
                         >
@@ -577,7 +577,7 @@ export default function AgentSettingsPage() {
                         </Link>
                         <Link
                           href={`/settings/agent-employees/${emp.id}/access`}
-                          className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-accent/40"
+                          className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-[var(--surface-container-high)]"
                           style={{ color: 'var(--foreground)' }}
                           onClick={() => setRowMenuOpen(null)}
                         >
@@ -589,7 +589,7 @@ export default function AgentSettingsPage() {
                           onClick={() => handleCloneEmployee(emp)}
                           disabled={rowActionBusy === emp.id || !canManageAgent(emp.management)}
                           title={canManageAgent(emp.management) ? undefined : OWNER_ONLY_AGENT_NOTE}
-                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] hover:bg-accent/40 disabled:opacity-50"
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] hover:bg-[var(--surface-container-high)] disabled:opacity-50"
                           style={{ color: 'var(--foreground)' }}
                         >
                           <Copy className="size-3.5" />
@@ -601,7 +601,7 @@ export default function AgentSettingsPage() {
                             setSaveTemplateFor(emp);
                             setRowMenuOpen(null);
                           }}
-                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] hover:bg-accent/40"
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] hover:bg-[var(--surface-container-high)]"
                           style={{ color: 'var(--foreground)' }}
                         >
                           <FileText className="size-3.5" /> Save as template
@@ -636,8 +636,7 @@ export default function AgentSettingsPage() {
             return (
               <div
                 key={a.id}
-                className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 rounded-lg text-[12px] sm:flex-nowrap sm:py-2"
-                style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+                className="deft-soft-card flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 text-[12px] sm:flex-nowrap sm:py-2"
               >
                 <span
                   className="text-[10px] px-1.5 py-0.5 rounded flex-shrink-0 font-medium"
@@ -761,8 +760,7 @@ export default function AgentSettingsPage() {
       {/* Drawer */}
       {drawerEmp && (
         <div
-          className="fixed inset-0 z-50 flex justify-end"
-          style={{ background: 'rgba(0,0,0,0.4)' }}
+          className="deft-scrim fixed inset-0 z-50 flex justify-end"
           onClick={() => setDrawerEmp(null)}
         >
           <div
@@ -831,8 +829,8 @@ export default function AgentSettingsPage() {
                   className="text-[12px] px-3 py-2 rounded font-medium disabled:opacity-50"
                   style={{
                     background: 'transparent',
-                    color: 'var(--danger, #ef4444)',
-                    border: '1px solid var(--danger, #ef4444)',
+                    color: 'var(--danger)',
+                    border: '1px solid var(--danger)',
                   }}
                   data-testid="delete-employee-btn"
                 >
@@ -1031,13 +1029,12 @@ function SaveAsTemplateModal({
 
   return (
     <div
-      className="fixed inset-0 flex items-center justify-center p-4"
-      style={{ background: 'rgba(0,0,0,0.5)', zIndex: 60 }}
+      className="deft-scrim fixed inset-0 flex items-center justify-center p-4"
+      style={{ zIndex: 60 }}
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-lg p-5"
-        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+        className="deft-soft-card w-full max-w-md p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <h3 className="mb-3 text-[15px] font-semibold" style={{ color: 'var(--foreground)' }}>
@@ -1048,7 +1045,7 @@ function SaveAsTemplateModal({
         </p>
         <div className="space-y-3">
           <div>
-            <label className="text-[11px] uppercase tracking-wide" style={{ color: 'var(--muted)' }}>Slug</label>
+            <label className="text-[11px]" style={{ color: 'var(--muted)' }}>Slug</label>
             <input
               type="text"
               value={slug}
@@ -1059,7 +1056,7 @@ function SaveAsTemplateModal({
             />
           </div>
           <div>
-            <label className="text-[11px] uppercase tracking-wide" style={{ color: 'var(--muted)' }}>Name</label>
+            <label className="text-[11px]" style={{ color: 'var(--muted)' }}>Name</label>
             <input
               type="text"
               value={name}
@@ -1069,7 +1066,7 @@ function SaveAsTemplateModal({
             />
           </div>
           <div>
-            <label className="text-[11px] uppercase tracking-wide" style={{ color: 'var(--muted)' }}>Description</label>
+            <label className="text-[11px]" style={{ color: 'var(--muted)' }}>Description</label>
             <textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -1080,7 +1077,7 @@ function SaveAsTemplateModal({
             />
           </div>
         </div>
-        {error && <div className="mt-2 text-[12px]" style={{ color: '#EF4444' }}>{error}</div>}
+        {error && <div className="mt-2 text-[12px]" style={{ color: 'var(--danger)' }}>{error}</div>}
         <div className="mt-4 flex justify-end gap-2">
           <button
             type="button"

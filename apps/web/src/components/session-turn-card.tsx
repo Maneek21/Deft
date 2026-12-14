@@ -54,12 +54,12 @@ const RESULT_STYLES: Record<
   string,
   { bg: string; fg: string; label: string }
 > = {
-  success: { bg: 'rgba(16,185,129,0.15)', fg: '#10b981', label: 'success' },
-  timeout: { bg: 'rgba(234,179,8,0.15)', fg: '#eab308', label: 'timeout' },
-  error: { bg: 'rgba(239,68,68,0.15)', fg: '#ef4444', label: 'error' },
+  success: { bg: 'var(--status-done-bg)', fg: 'var(--status-done-fg)', label: 'success' },
+  timeout: { bg: 'var(--status-review-bg)', fg: 'var(--status-review-fg)', label: 'timeout' },
+  error: { bg: 'var(--danger-subtle)', fg: 'var(--danger)', label: 'error' },
   rejected_approval: {
-    bg: 'rgba(148,163,184,0.18)',
-    fg: '#94a3b8',
+    bg: 'var(--status-neutral-bg)',
+    fg: 'var(--status-neutral-fg)',
     label: 'rejected',
   },
 };
@@ -145,8 +145,8 @@ export function SessionTurnCard({
 
   const resultStyle =
     RESULT_STYLES[turn.result] ?? {
-      bg: 'rgba(148,163,184,0.18)',
-      fg: 'var(--muted)',
+      bg: 'var(--status-neutral-bg)',
+      fg: 'var(--status-neutral-fg)',
       label: turn.result,
     };
 
@@ -256,7 +256,7 @@ export function SessionTurnCard({
                       }}
                     >
                       <span
-                        className="text-[9px] font-medium uppercase tracking-wide"
+                        className="text-[9px] font-medium"
                         style={{ color: 'var(--muted)' }}
                       >
                         {role}
@@ -327,7 +327,7 @@ export function SessionTurnCard({
                   valueColor={resultStyle.fg}
                 />
                 {turn.error && (
-                  <MetricRow label="error" value={turn.error} valueColor="#ef4444" />
+                  <MetricRow label="error" value={turn.error} valueColor="var(--danger)" />
                 )}
               </tbody>
             </table>
@@ -366,7 +366,7 @@ function MetricRow({
   return (
     <tr>
       <td
-        className="py-0.5 pr-3 uppercase tracking-wide"
+        className="py-0.5 pr-3"
         style={{ color: 'var(--muted)', width: 80 }}
       >
         {label}
@@ -386,13 +386,13 @@ function ToolCallBlock({ call }: { call: ToolCallShape }) {
   const [showOutput, setShowOutput] = useState(false);
   const name = call.name ?? call.tool_name ?? 'tool';
   const hasError = Boolean(call.error);
-  const fg = hasError ? '#ef4444' : '#10b981';
+  const fg = hasError ? 'var(--danger)' : 'var(--status-done-fg)';
   return (
     <div
       className="rounded p-2"
       style={{
         background: 'var(--surface-container)',
-        border: `1px solid ${hasError ? 'rgba(239,68,68,0.35)' : 'var(--border)'}`,
+        border: `1px solid ${hasError ? 'var(--danger-subtle)' : 'var(--border)'}`,
       }}
     >
       <div className="flex items-center gap-2">
@@ -405,15 +405,13 @@ function ToolCallBlock({ call }: { call: ToolCallShape }) {
         <span className="flex-1" />
         <button
           onClick={() => setShowInput((v) => !v)}
-          className="text-[9px]"
-          style={{ color: 'var(--muted)' }}
+          className="deft-btn deft-btn-ghost deft-btn-sm"
         >
           {showInput ? 'hide input' : 'input'}
         </button>
         <button
           onClick={() => setShowOutput((v) => !v)}
-          className="text-[9px]"
-          style={{ color: 'var(--muted)' }}
+          className="deft-btn deft-btn-ghost deft-btn-sm"
         >
           {showOutput ? 'hide output' : 'output'}
         </button>

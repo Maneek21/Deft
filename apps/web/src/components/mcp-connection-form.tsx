@@ -180,8 +180,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
         aria-hidden="true"
       />
       <div
-        className="relative z-10 w-full max-w-lg rounded-xl p-6"
-        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+        className="deft-soft-card relative z-10 w-full max-w-lg p-6"
       >
         <button
           onClick={onClose}
@@ -201,7 +200,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
         {error && (
           <div
             className="mb-4 px-3 py-2 text-[12px] rounded"
-            style={{ background: 'rgba(239,68,68,0.15)', color: '#ef4444' }}
+            style={{ background: 'var(--danger-subtle)', color: 'var(--danger)' }}
           >
             {error}
           </div>
@@ -413,8 +412,8 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
             <div
               className="px-3 py-2 text-[12px] rounded"
               style={{
-                background: testResult.success ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)',
-                color: testResult.success ? '#22c55e' : '#ef4444',
+                background: testResult.success ? 'var(--status-done-bg)' : 'var(--danger-subtle)',
+                color: testResult.success ? 'var(--status-done-fg)' : 'var(--danger)',
               }}
             >
               {testResult.message}

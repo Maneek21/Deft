@@ -124,8 +124,8 @@ export default function AISettingsPage() {
             AI configuration
           </h2>
           <div
-            className="p-4 rounded-lg text-sm leading-relaxed"
-            style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', color: 'var(--foreground-secondary)' }}
+            className="deft-soft-card p-4 text-sm leading-relaxed"
+            style={{ color: 'var(--foreground-secondary)' }}
           >
             Only owners and admins can configure AI providers for this workspace.
           </div>
@@ -947,7 +947,7 @@ function TranscriptionSection({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => 
                   checked={active}
                   onChange={() => setProvider(opt.id)}
                   className="mt-0.5"
-                  style={{ accentColor: 'var(--accent)' }}
+                  style={{ accentColor: 'var(--accent-fill)' }}
                 />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium" style={{ color: 'var(--foreground)' }}>{opt.label}</p>
