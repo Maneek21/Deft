@@ -1746,7 +1746,9 @@ test('Drive Home (g): at 390×844 with touch each Recent row takes its own tap, 
           nameTap: document.elementFromPoint(box.x + 12, midY)?.closest('a[data-home-open]') === link,
           blankTap: document.elementFromPoint(starBox.x - 8, midY)?.closest('a[data-home-open]') === link,
           topEdge: document.elementFromPoint(box.x + box.width / 2, box.y + 2)?.closest('tr') === row,
-          bottomEdge: document.elementFromPoint(box.x + 12, box.bottom - 0.5)?.closest('a[data-home-open]') === link,
+          // The row's last pixel is its own link's: the hairline there takes no taps.
+          bottomEdge: document.elementFromPoint(box.x + 12, box.bottom - 1)?.closest('a[data-home-open]') === link,
+          bottomHit: String(document.elementFromPoint(box.x + 12, box.bottom - 1)?.outerHTML).slice(0, 160),
           starTap: document.elementFromPoint(starBox.x + starBox.width / 2, starBox.y + starBox.height / 2)?.closest('[data-star]') === star,
         };
       });
@@ -1761,7 +1763,7 @@ test('Drive Home (g): at 390×844 with touch each Recent row takes its own tap, 
       assert.ok(row.height >= 44, `${row.name}: the row is at least 44 px tall (${row.height})`);
       assert.ok(row.nameTap, `${row.name}: a tap on the name reaches its own link`);
       assert.ok(row.blankTap, `${row.name}: a tap in the row's empty space reaches its own link`);
-      assert.ok(row.topEdge && row.bottomEdge, `${row.name}: the row's edges belong to the row`);
+      assert.ok(row.topEdge && row.bottomEdge, `${row.name}: the row's edges belong to the row (last pixel: ${row.bottomHit})`);
       assert.ok(row.starTap, `${row.name}: the star takes its own tap`);
     }
     assert.ok(report.above, 'nothing above the table is covered by a row link');
