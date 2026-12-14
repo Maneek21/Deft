@@ -1,22 +1,14 @@
 {
-  "asked_at": "2026-12-14T13:08:03.854Z",
+  "asked_at": "2026-12-14T13:08:25.783Z",
   "jobs": [
     {
-      "name": "frame-2",
+      "name": "appearance-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "fd761c57685c08427624fdbc1bd02d92b380cf04",
+      "after": "58e07437bbb501c00d29a6ee53319ec46c6a1ea3",
       "pages": [
-        "chat",
-        "thread",
-        "tasks",
-        "home",
-        "doc",
+        "appearance",
         "settings",
-        "drive",
-        "knowledge",
-        "calendar",
-        "notifications",
-        "app-records"
+        "home"
       ],
       "modes": [
         "light",
@@ -27,7 +19,8 @@
         "phone"
       ],
       "accents": [
-        "violet"
+        "violet",
+        "teal"
       ]
     }
   ]
