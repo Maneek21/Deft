@@ -78,8 +78,9 @@ export function SpaceChatHeader({
   return (
       /* The name with the quiet line under it, the tabs (desktop) and the actions. On a phone the views are in More. Where a
          panel leaves a tablet less room than one row needs, the actions go to a second one. A tablet held upright has just
-         enough for one row: there the gaps close up and the name is smaller, so that it can still be read. */
-      <div data-chat-header="" className="@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:flex-nowrap md:gap-x-4 md:py-1.5 md:@min-[480px]:@max-[560px]:gap-x-2 md:@max-[480px]:flex-wrap">
+         enough for one row: there the gaps close up and the name is smaller, so that it can still be read.
+         With pins, under a finger, there is not: the actions go to the second row. */
+      <div data-chat-header="" className={`@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:flex-nowrap md:gap-x-4 md:py-1.5 md:@min-[480px]:@max-[560px]:gap-x-2 md:@max-[480px]:flex-wrap ${pinCount > 0 ? 'md:pointer-coarse:@min-[480px]:@max-[560px]:flex-wrap' : ''}`}>
         {/* The name takes what is left of the first row on a phone, and its own width on a desktop. */}
         <div className="flex min-w-0 flex-1 basis-0 flex-col md:flex-initial md:basis-auto">
           <div className="flex min-w-0 items-center">
@@ -127,8 +128,8 @@ export function SpaceChatHeader({
           <SegmentedTabs label="Chat and documents" items={TABS} value={activeTab} onChange={onTab} />
         </div>
 
-        {/* Spacer (desktop: the name keeps its own width) */}
-        <div className="hidden flex-1 md:block md:@min-[480px]:@max-[560px]:hidden" />
+        {/* Spacer (desktop: the name keeps its own width); where the pins need a second row, the break before it. */}
+        <div className={`hidden flex-1 md:block ${pinCount > 0 ? 'md:pointer-fine:@min-[480px]:@max-[560px]:hidden md:pointer-coarse:@min-[480px]:@max-[560px]:basis-full' : 'md:@min-[480px]:@max-[560px]:hidden'}`} />
 
         {/* Pins, members and the notification level: desktop only; on a phone they are in "More". */}
         <div data-desktop-actions="" className="hidden flex-shrink-0 items-center gap-1.5 md:flex md:@min-[480px]:@max-[560px]:ml-auto">
