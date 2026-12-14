@@ -86,4 +86,8 @@ test('a task is named by its key and title through its own endpoint; refused, fa
   for (const value of [{ ...row, id: other }, { ...row, is_deleted: true }, { ...row, number: null }, { ...row, project_prefix: '' }, null]) assert.deepEqual(await load(async () => response(value)), {});
   assert.deepEqual(await load(async () => response({ error: 'Task not found', code: 'NOT_FOUND' }, false)), {});
   assert.deepEqual(await load(async () => { throw new TypeError('network'); }), {});
+  // A bulk change holds up to 50 tasks.
+  const many = Array.from({ length: 60 }, (_, i) => ({ kind: 'tasks' as const, id: `${String(i).padStart(8, '0')}-3333-4333-8333-333333333333` })), asked: string[] = [];
+  await loadTaskReviewLabels({ key: 'k', targets: many, current: () => true, request: async (path) => { asked.push(path); return response(null, false); }, publish: () => undefined }).finished;
+  assert.equal(asked.length, 50);
 });

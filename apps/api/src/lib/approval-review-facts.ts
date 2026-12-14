@@ -59,6 +59,8 @@ export type ApprovalReviewFacts = {
    * nobody asked the agent, or this reader may not see that person.
    */
   requested_by_name: string | null;
+  /** True when this reader is the person who asked, by the same rule. */
+  requested_by_viewer: boolean;
 };
 
 type Params = Record<string, unknown>;
@@ -365,6 +367,7 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
     target: targets.get(row.id) ?? null,
     proposer: approvalProposer(row),
     requested_by_name: askers.get(asker(row) ?? '') ?? null,
+    requested_by_viewer: asker(row) === viewer.id,
   }]));
 }
 

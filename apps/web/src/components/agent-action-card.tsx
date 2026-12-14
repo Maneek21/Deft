@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import {
@@ -32,7 +32,7 @@ import { useAuth } from '@/lib/auth-context';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
 import type { ApprovalFacts } from '@/lib/approval-action';
 import { approvalContent, compactBlocks, namedIn } from '@/lib/approval-content';
-import { checkApproval, isCheckingApproval, keepAcceptedInPart, readActionNow, watchApprovals, type ActionNow } from '@/lib/approval-decision';
+import { checkApproval, decidedMeanwhile, isCheckingApproval, keepAcceptedInPart, readRestOf, watchApprovals, type ActionNow } from '@/lib/approval-decision';
 import { approvalPress, type ApprovalContentState } from '@/lib/approval-press';
 import { useChatContext } from '@/lib/chat-context';
 import { loadTaskReviewLabels, namesDeftTasks, taskIdFields, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
@@ -49,10 +49,12 @@ import {
   getAppRunApprovalCompletionLabel,
   getAppRunInspectorLabel,
   getAppRunReference,
+  approvalRequest,
   retryableApprovalMessage,
   newPageScope,
   normalizeTaskLinkReview,
   retriesImport,
+  stricterLevel,
 } from '@/lib/agent-action-presentation';
 
 const NO_PLACE = 'Deft cannot tell where this will go.';
@@ -88,8 +90,12 @@ export type AgentAction = {
   receipt?: AgentActionReceipt | null;
   /** Said beside how it ended when the press here did not decide it: somebody else was first. */
   decision_note?: string;
+  /** The room of the message it was asked in, from a list that adds it here and to `params`. */
+  source_message_space_id?: string | null;
   /** What this card looked up by id, for the words of its receipt. Not from the server. */
   names?: Record<string, string>;
+  /** Kept from a press on this screen (lib/approval-decision.ts), so its line may still look up the task it names. Not from the server. */
+  decided_here?: boolean;
 } & Partial<ApprovalFacts>;
 
 /**
@@ -408,7 +414,7 @@ export function AgentActionCard({
   const isTaskReview = ['create_task', 'task_create', 'task_update'].includes(action.action);
   // Tasks are looked up for a decision that is still to be made, and their names are kept for its receipt. A list of
   // what was decided long ago asks for none.
-  const [waitedFor, setWaitedFor] = useState(serverStatus === 'pending' ? action.id : null);
+  const [waitedFor, setWaitedFor] = useState(serverStatus === 'pending' || action.decided_here ? action.id : null);
   if (serverStatus === 'pending' && waitedFor !== action.id) setWaitedFor(action.id);
   const taskIds = taskIdFields(action);
   const taskTargets = [...(isTaskReview ? taskReviewTargets(action.params) : []),
@@ -424,15 +430,19 @@ export function AgentActionCard({
       key: taskLabelKey,
       targets: JSON.parse(taskTargetsJson),
       current: () => getActiveSessionCacheScope() === sessionCacheScope,
-      request: (path, options) => api.fetch(path, options),
+      // The main button waits for this, so one that never answers counts as one without a name.
+      request: (path, options) => api.fetch(path, { ...options, requestTimeoutMs: 10_000 }),
       publish: setTaskReviewLabels,
     });
     return lookup.dispose;
   }, [taskLabelKey, taskTargetsJson, sessionCacheScope]);
+  // Nobody presses before the look-up has said which task it is, or that its id is all there is to say.
+  const tasksUnread = taskIds.length > 0 && !currentTaskLabels;
+  const names = waitedFor === action.id ? currentTaskLabels?.names : undefined;
 
   const humanized = humanizeToolName(action.action);
   const displayParams = isTaskReview ? taskReviewDisplayParams(action.params, currentTaskLabels) : action.params;
-  const presentation = getAgentActionPresentation({ ...action, params: displayParams, names: currentTaskLabels?.names }, chat);
+  const presentation = getAgentActionPresentation({ ...action, params: displayParams, names }, chat);
   const displayLabel = ACTION_LABELS[action.action] ?? humanized.full;
   const captureLabel = typeof action.params.capture_kind === 'string'
     ? CAPTURE_LABELS[action.params.capture_kind] ?? null
@@ -447,11 +457,17 @@ export function AgentActionCard({
   const sourceMessageId = typeof action.params.source_message_id === 'string' ? action.params.source_message_id : null;
   const sourceSpaceId = typeof action.params.source_space_id === 'string'
     ? action.params.source_space_id
+    : typeof action.params.source_message_space_id === 'string'
+    ? action.params.source_message_space_id
     : typeof action.params.space_id === 'string'
       ? action.params.space_id
       : null;
   const resolvedStatus = localStatus ?? serverStatus;
-  const reviewControls = getViewerReviewControls(action);
+  // The read of the rest is newer than the list, so what it says of this viewer and of the care it needs holds too.
+  const rest = whole?.id === action.id ? whole : null;
+  const fresh = rest?.now && rest.now !== 'gone' ? rest.now : null;
+  const reviewControls = getViewerReviewControls(fresh?.viewer_can_approve === false
+    ? { viewer_can_approve: false, viewer_can_reject: fresh.viewer_can_reject === true } : action);
   const waitingForReview = reviewControls.waiting ? (
     <p role="status" className="text-[12px]" style={{ color: 'var(--muted)' }}>Waiting for review</p>
   ) : null;
@@ -490,7 +506,6 @@ export function AgentActionCard({
   // not been shown: the compact card approves only when all of it is on screen, else the whole card opens in place.
   const view = variant === 'compact' && openedFor !== action.id ? 'compact' : 'full';
   const sent = useMemo(() => approvalContent(action, currentTaskLabels), [action, currentTaskLabels]);
-  const rest = whole?.id === action.id ? whole : null;
   // Only a read that worked stands in the place of what was sent, also when it still has less than all of it. One that
   // failed can be tried again. One that was refused, or says that this person may not read the rest, ends it.
   const [content, restRefused] = useMemo((): [typeof sent, 'failed' | 'gone' | 'unseen' | 'withheld' | null] => {
@@ -503,12 +518,19 @@ export function AgentActionCard({
     return all.withheld ? [sent, 'withheld'] : [all, null];
   }, [sent, rest, action, currentTaskLabels]);
   const restWanted = view === 'full' && sent.part !== null && !sent.withheld && rest === null && resolvedStatus === 'pending';
+  const onRest = useEffectEvent((now: ActionNow | 'gone' | null) => {
+    setWhole({ id: action.id, now });
+    if (!now || now === 'gone' || now.approval_status === 'pending') return;
+    if (cardRef.current?.contains(document.activeElement)) pressedAction(action.id);
+    settle(decidedMeanwhile(sessionCacheScope, keepIn, action, now) as AgentActionMutationResult, 'approved');
+  });
+  const readRest = useEffectEvent(() => readRestOf(action));
   useEffect(() => {
     if (!restWanted) return;
     let here = true;
     const scope = getActiveSessionCacheScope();
-    void readActionNow(action.id).then((now) => {
-      if (here && scope === getActiveSessionCacheScope()) setWhole({ id: action.id, now });
+    void readRest().then((now) => {
+      if (here && scope === getActiveSessionCacheScope()) onRest(now);
     });
     return () => { here = false; };
   }, [restWanted, action.id]);
@@ -521,7 +543,7 @@ export function AgentActionCard({
   const isComment = action.action === 'comment_on_document';
   const commentRefused = isComment && refusedComment === action.id;
   // The comment is withheld from the very person who asked for it only when they can no longer open the document.
-  const lostDocument = isComment && action.content_withheld === true && reviewControls.approve && Boolean(user?.name) && action.requested_by_name === user?.name;
+  const lostDocument = isComment && action.content_withheld === true && reviewControls.approve && action.requested_by_viewer === true;
   const readsComment = isComment && reviewControls.approve && !action.content_withheld && !action.content_redacted && !commentRefused;
   const compactCut = view === 'compact' && (compactContent.cut || (fits !== true && (content.blocks.length > 0 || isComment)));
   const contentState: ApprovalContentState = action.content_redacted || restRefused === 'unseen' ? 'unseen'
@@ -532,12 +554,12 @@ export function AgentActionCard({
     : isComment && !readsComment ? 'refused'
     : isComment && commentState !== 'shown' ? (commentState === 'failed' ? 'failed' : 'loading')
     : content.withheld ? 'withheld'
-    : restWanted ? 'loading'
+    : restWanted || tasksUnread ? 'loading'
     : restRefused === 'failed' && view === 'full' ? 'failed'
     : content.part ? 'part'
     : compactCut ? 'cut' : 'complete';
   const restUnread = restRefused === 'failed' && view === 'full';
-  const press = restUnread ? 'none' : approvalPress({ view, content: contentState, level: approvalLevel(action), unnamed: content.unnamed });
+  const press = restUnread ? 'none' : approvalPress({ view, content: contentState, level: fresh ? stricterLevel(approvalLevel(action), approvalLevel(fresh)) : approvalLevel(action), unnamed: content.unnamed });
   // An agent's suggested document edit (M9; DOCS-UI U7): DocumentSuggestionCard while it is pending, the review's words once settled.
   const isDocumentEdit = action.action === 'edit_document';
   const documentEditIds = isDocumentEdit && typeof action.params.document_id === 'string' && typeof action.params.suggestion_id === 'string'
@@ -746,7 +768,7 @@ export function AgentActionCard({
     );
   }
 
-  const finished: AgentAction = { ...action, names: currentTaskLabels?.names, result: localResult ?? action.result, receipt: action.receipt ?? localReceipt };
+  const finished: AgentAction = { ...action, names, result: localResult ?? action.result, receipt: action.receipt ?? localReceipt };
   const signedReceiptLink = !isAppRunAction && hasReceipt && (
     <button type="button" onClick={() => setShowReceipt(true)} className={LINE_LINK}>
       <ReceiptText size={12} strokeWidth={1.7} aria-hidden="true" />
@@ -867,8 +889,9 @@ export function AgentActionCard({
   const connected = action.connected_tool === true || action.action.startsWith('mcp__');
   const noPlace = action.target?.kind === 'thread' && action.target.name ? NO_THREAD : NO_PLACE;
   const thing = connected ? '' : disclosed && presentation.title ? truncate(presentation.title, 160) : namedIn(content.blocks);
+  const asked = taskIds.length > 0 ? approvalRequest({ ...action, names }, chat, true).headline : presentation.headline;
   const confirmText = [
-    `${presentation.headline}${thing ? `: ${thing}` : ''}.`,
+    `${asked}${thing ? `: ${thing}` : ''}.`,
     !notShown ? '' : content.part === notShown ? notShown : `You have not been shown all of it. ${notShown}`,
     content.unnamed ? noPlace : '',
     action.action === 'wiki_create' && newPageScope(action.params) === 'unknown' ? 'Everyone in the workspace will see it.' : '',

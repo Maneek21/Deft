@@ -49,7 +49,7 @@ const HOST_KEYS = new Set([
   'content_sha256', 'source_content_sha256', 'source_message_id', 'source_space_id', 'source_user_id', 'source_file_id',
   'origin_space_id', 'requested_by_user_id', 'org_id', 'approval_tier', 'proposed_by', 'work_intent_id', 'work_intent_status',
   'capture_kind', 'capture_reason', 'policy_reason', 'confidence', 'capture_confidence', 'classification_confidence', 'extraction',
-  'source_message_content', 'source_message_preview', 'source_content', 'origin_message_content', 'resolved_note_title',
+  'source_message_content', 'source_message_space_id', 'source_message_preview', 'source_content', 'origin_message_content', 'resolved_note_title',
   'resolved_task_id', 'changed_fields', 'requested_by_agent', 'requester_visible_task_ids',
 ]);
 const HOST_PREFIXES = ['__deft_', 'proposal_', 'debug_'];
@@ -196,14 +196,18 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   if (action.content_redacted) return { blocks: [], unnamed, withheld: true, part: null };
   const params: Params = isRecord(action.params) ? action.params : {};
   if (action.content_withheld) return { blocks: withheldBlocks(params), unnamed, withheld: true, part: null };
-  if (action.connected_tool === true || action.action.startsWith('mcp__')) return { blocks: connectedBlocks(params), unnamed, withheld: false, part: null };
+  if (action.connected_tool === true || action.action.startsWith('mcp__')) {
+    // A list that adds the message it was asked in says so beside the parameters as well, and the tool is not sent that.
+    const { source_message_content: _words, source_message_space_id: _room, ...own } = params;
+    return { blocks: connectedBlocks('source_message_space_id' in action ? own : params), unnamed, withheld: false, part: null };
+  }
 
   const route = new Set(MESSAGE_ACTIONS.has(action.action) || (target && !unnamed) ? ROUTE_KEYS[action.action] : []);
   const hidden = (key: string) => HOST_KEYS.has(key) || route.has(key) || HOST_PREFIXES.some((prefix) => key.startsWith(prefix));
   const before = isRecord(action.before_state) ? action.before_state : {};
-  // A raw id tells nobody which task it is, so it is said by name, or as "a task", and stands under Details.
+  // A raw id tells nobody which task it is, so it is said by name. It stands here only when the look-up found none.
   const deftTasks = namesDeftTasks(action);
-  const taskName = (value: unknown) => isRawId(value) ? labels?.names[`tasks:${value.trim()}`] ?? 'a task' : valueText('', value);
+  const taskName = (value: unknown) => isRawId(value) ? labels?.names[`tasks:${value.trim()}`] ?? (labels ? value.trim() : 'a task') : valueText('', value);
   const taskNamed = (key: string, value: unknown): string | null => {
     if (!deftTasks || !isTaskField(key)) return null;
     // A title can hold a comma, so named tasks in a list are parted by more than one.
@@ -318,8 +322,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   // A status change acts on this id, not on the name beside it.
   const namedTask = params.task_identifier ?? params.task_id;
   if (filled(params.resolved_task_id) && params.resolved_task_id !== namedTask && !(filled(namedTask) && /^[A-Z][A-Z0-9]*-\d+$/i.test(namedTask))) {
-    facts.push({ kind: 'field', name: 'resolved_task_id', label: 'Changes the task',
-      value: isRawId(params.resolved_task_id) ? labels?.names[`tasks:${params.resolved_task_id.trim()}`] ?? 'with the ID under Details' : params.resolved_task_id });
+    facts.push({ kind: 'field', name: 'resolved_task_id', label: 'Changes the task', value: taskName(params.resolved_task_id) });
   }
   // The server keeps the document's title for the person who asked; anyone else is not told which one it is.
   if (action.action === 'note_to_wiki' && !filled(params.resolved_note_title)) part = 'You are not shown which document this is.';
@@ -335,12 +338,13 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
  * What a box that asks once more names: the thing being made, or every end of
  * it ("Task BCN-3, Other task BCN-9"). For a connected tool that box shows
  * every field whole instead, because Deft cannot tell which of them matter.
+ * Tasks are never cut short: each of them is changed.
  */
 export function namedIn(blocks: ReviewBlock[]): string {
   const short = (value: string) => { const line = value.replace(/\s+/g, ' ').trim(); return line.length > 120 ? `${line.slice(0, 119).trimEnd()}…` : line; };
   const lead = blocks.find((block) => block.kind === 'text' && block.lead);
   if (lead?.kind === 'text') return short(lead.text);
-  const fields = blocks.flatMap((block) => block.kind === 'field' ? [`${block.label} ${short(block.value)}`] : block.kind === 'text' && block.label ? [`${block.label} ${short(block.text)}`] : []);
+  const fields = blocks.flatMap((block) => block.kind === 'field' ? [`${block.label} ${isTaskField(block.name) ? block.value : short(block.value)}`] : block.kind === 'text' && block.label ? [`${block.label} ${short(block.text)}`] : []);
   return fields.length > NAMED_FIELDS ? `${fields.slice(0, NAMED_FIELDS).join(', ')} and ${fields.length - NAMED_FIELDS} more` : fields.join(', ');
 }
 const NAMED_FIELDS = 6;

@@ -72,7 +72,7 @@ const answerTask = (route: any, answer: { status: number; body: unknown } | 'bro
 const NOT_FOUND = () => ({ status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } });
 const FOUND = (body: unknown) => () => ({ status: 200, body });
 
-async function open(t: any, action: Record<string, unknown>, variant: 'compact' | 'review', width: number, whole: () => { status: number; body: unknown } = NOT_FOUND, task: () => { status: number; body: unknown } | 'broken' = NOT_FOUND) {
+async function open(t: any, action: Record<string, unknown>, variant: 'compact' | 'review' | 'line', width: number, whole: () => { status: number; body: unknown } = NOT_FOUND, task: () => { status: number; body: unknown } | 'broken' = NOT_FOUND, holdTasks = false) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width === 390 });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -87,10 +87,18 @@ async function open(t: any, action: Record<string, unknown>, variant: 'compact' 
     : new URL(route.request().url()).pathname === `/api/tasks/${TASK}` ? answerTask(route, task())
     : route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Not found","code":"NOT_FOUND"}' }));
   await page.goto('http://127.0.0.1/page');
+  // Answers about tasks that wait until the test gives them.
+  if (holdTasks) await page.evaluate(() => {
+    const own = window.fetch;
+    (window as any).__held = [];
+    window.fetch = (input: any, init: any) => String(input).includes('/api/tasks/')
+      ? new Promise((answer) => { (window as any).__held.push({ path: new URL(String(input), location.href).pathname, answer }); }) : own(input, init);
+  });
   await page.addScriptTag({ content: js });
   await page.evaluate(([a, v]: any) => (window as any).__mount(a, v), [action, variant]);
   const card = page.locator('[data-approval-view]');
-  await card.waitFor();
+  // A line has no card.
+  if (variant !== 'line') await card.waitFor();
   return { page, card, errors };
 }
 const press = (page: any, name: string) => page.getByRole('button', { name, exact: true });
@@ -219,6 +227,68 @@ test('the rest could not be read: no approve button, and Try again reads it', as
   assert.deepEqual(errors, []);
 });
 
+for (const [name, body] of [
+  ['says only how it stands', { approval_status: 'pending' }],
+  ['is of another action', bulk(5, { id: 'a2' })],
+  ['is of another kind', bulk(5, { action: 'module_record_create' })],
+  ['has no parameters', bulk(5, { params: undefined })],
+  ['has fewer rows than the card', bulk(2)],
+] as const) {
+  test(`an answer that ${name} is not the rest: it can be tried again, and not approved`, async (t) => {
+    const { page, card, errors } = await open(t, bulk(3), 'compact', 1440, FOUND(body));
+    await press(page, 'Review').click();
+    await card.getByText('You see 3 of 5 rows. The rest could not be loaded.').waitFor();
+    assert.deepEqual(await verbs(card), ['Try again', 'Dismiss', 'Details', 'Show less']);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('an answer with more rows and no count does not pass for all of them', async (t) => {
+  const { page, card, errors } = await open(t, bulk(3), 'compact', 1440, FOUND(bulk(4, { params: { module_id: 'contacts', rows: RECORDS(4) } })));
+  await press(page, 'Review').click();
+  await card.getByText('You see 4 of 5 rows.').waitFor();
+  await settle(page);
+  await press(page, 'Import records').click();
+  assert.match(await page.getByRole('dialog').innerText(), /You see 4 of 5 rows\./);
+  assert.equal(await approved(page), 0);
+  assert.deepEqual(errors, []);
+});
+
+for (const [name, extra, line] of [
+  ['rejected', { approval_status: 'rejected', status: 'rejected', decided_by_viewer: false }, /rejected[\s\S]*Someone else already decided this\./],
+  ['approved', { approval_status: 'approved', status: undefined, executed_at: '2026-12-14T10:00:00.000Z', result: { created: 5 }, decided_by_viewer: false, params: { module_id: 'contacts', row_count: 5 } }, /Someone else already decided this\./],
+  ['expired', { approval_status: 'expired', status: 'expired' }, /This expired before anyone decided\./],
+] as const) {
+  test(`the read of the rest finds it ${name}: the card settles, and nothing can be pressed`, async (t) => {
+    const { page, errors } = await open(t, bulk(3), 'compact', 1440, FOUND(bulk(5, extra)));
+    await press(page, 'Review').click();
+    await page.locator('[data-approval-view]').waitFor({ state: 'detached' });
+    assert.match(await page.locator('main').innerText(), line);
+    assert.equal(await page.getByRole('button', { name: /Import|Dismiss|Review/ }).count(), 0);
+    assert.equal(await approved(page), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('the read of the rest says this person may not approve: the buttons go', async (t) => {
+  const { page, card, errors } = await open(t, bulk(3), 'compact', 1440, FOUND(bulk(5, { viewer_can_approve: false })));
+  await press(page, 'Review').click();
+  await card.getByText('Waiting for review').waitFor();
+  assert.deepEqual(await verbs(card), ['Details', 'Show less']);
+  assert.deepEqual(errors, []);
+});
+
+test('the read of the rest asks for more care than the list did, and gets it', async (t) => {
+  const { page, card, errors } = await open(t, bulk(3), 'compact', 1440, FOUND(bulk(5, { review_level: 'confirm' })));
+  await press(page, 'Review').click();
+  await card.getByText('Record 5').waitFor();
+  await settle(page);
+  await press(page, 'Import records').click();
+  await page.getByRole('dialog').waitFor();
+  assert.equal(await approved(page), 0);
+  assert.deepEqual(errors, []);
+});
+
 for (const [name, answer, sentence] of [
   ['is not there for this person any more', NOT_FOUND, 'This is no longer here.'],
   ['was refused', () => ({ status: 403, body: { error: 'No', code: 'FORBIDDEN' } }), 'This is no longer here.'],
@@ -286,17 +356,17 @@ test('a page for readers the server does not know goes to the whole workspace, s
 
 for (const [name, answer, words] of [
   ['named', FOUND({ id: TASK, number: 11, project_prefix: 'BCN', title: 'Press embargo list', is_deleted: false }), 'Scout wants to comment on BCN-11, Press embargo list, in Beacon'],
-  ['not found', NOT_FOUND, 'Scout wants to comment on a task in Beacon'],
-  ['refused', () => ({ status: 403, body: { error: 'No', code: 'FORBIDDEN' } }), 'Scout wants to comment on a task in Beacon'],
-  ['failed', () => ({ status: 500, body: { error: 'No', code: 'INTERNAL_ERROR' } }), 'Scout wants to comment on a task in Beacon'],
-  ['not reached', () => 'broken' as const, 'Scout wants to comment on a task in Beacon'],
+  ['not found', NOT_FOUND, `Scout wants to comment on task ${TASK.slice(0, 8)}… in Beacon`],
+  ['refused', () => ({ status: 403, body: { error: 'No', code: 'FORBIDDEN' } }), `Scout wants to comment on task ${TASK.slice(0, 8)}… in Beacon`],
+  ['failed', () => ({ status: 500, body: { error: 'No', code: 'INTERNAL_ERROR' } }), `Scout wants to comment on task ${TASK.slice(0, 8)}… in Beacon`],
+  ['not reached', () => 'broken' as const, `Scout wants to comment on task ${TASK.slice(0, 8)}… in Beacon`],
 ] as const) {
-  test(`a comment on a task known by its raw id, ${name}: the id is only under Details, and is what is sent`, async (t) => {
+  test(`a comment on a task known by its raw id, ${name}: the whole id is only under Details, and is what is sent`, async (t) => {
     const params = { task_id: TASK, patch: { comment: 'Pricing answers are still missing.' }, summary: 'Add the missing answers', requested_by_agent: 'scout' };
     const { page, card, errors } = await open(t, post('', { action: 'task_update', params, proposer: 'employee', employee_name: 'Scout', target: { kind: 'project', id: 'p', name: 'Beacon' } }), 'compact', 390, NOT_FOUND, answer);
     await card.getByText(words, { exact: true }).waitFor();
     await page.waitForTimeout(300);
-    assert.doesNotMatch(await card.innerText(), /986c32e8|Requested by/);
+    assert.doesNotMatch(await card.innerText(), /986c32e8-6818|Requested by/);
     assert.ok((await card.innerText()).includes(words));
     await press(page, 'Details').click();
     await card.getByText(`Task ID: ${TASK}`).waitFor();
@@ -304,6 +374,48 @@ for (const [name, answer, words] of [
     await press(page, 'Post comment').click();
     await page.waitForFunction(() => (window as any).__approved === 1);
     assert.equal(await page.evaluate(() => (window as any).__sent), JSON.stringify(params));
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('a task proposed from a chat message: no id on the card, and Details opens the message in its room', async (t) => {
+  const room = '52a8ee6a-98da-4fb3-8229-b9ce27f3f7c9';
+  const { page, card, errors } = await open(t, post('', { action: 'task_create', source: 'mcp', proposer: 'employee', employee_name: 'Scout', target: { kind: 'project', id: 'p', name: 'Beacon' }, source_message_space_id: room,
+    params: { title: 'Collect the answers', priority: 'p1', project_id: 'p', source_message_id: 'm1', summary: 'Create a task', requested_by_agent: 'scout', source_message_content: 'Please make a task', source_message_space_id: room } }), 'compact', 390);
+  assert.doesNotMatch(await card.innerText(), /52a8ee6a|Source message/);
+  await press(page, 'Details').click();
+  assert.equal(await card.getByRole('link', { name: 'Open source message' }).getAttribute('href'), `/chat?space=${room}&message=m1`);
+  assert.deepEqual(errors, []);
+});
+
+test('what was decided here keeps the name of its task in its line', async (t) => {
+  const { page, errors } = await open(t, post('', { action: 'comment_on_task', approval_status: 'approved', status: 'approved', decided_here: true, params: { task_identifier: TASK, content: 'Ten.' },
+    target: { kind: 'project', id: 'p', name: 'Beacon' }, executed_at: new Date().toISOString(),
+    receipt: { approved_by_name: 'Nadia', ran_without_approval: false, executed_at: new Date().toISOString(), undone_at: null, undone_by_name: null, can_undo: false, undo_until: null, handed_to_name: null } }),
+  'line', 390, NOT_FOUND, FOUND({ id: TASK, number: 11, project_prefix: 'BCN', title: 'Press embargo list', is_deleted: false }));
+  await page.getByText('Defty commented on BCN-11, Press embargo list, in Beacon.').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+const OTHER = '33333333-3333-4333-8333-333333333333';
+const unlink = () => post('', { action: 'remove_dependency', review_level: 'confirm', target: null, params: { source_task_identifier: TASK, target_task_identifier: OTHER } });
+for (const found of [true, false]) {
+  test(`unlink waits for the names of both tasks, and then says ${found ? 'them' : 'their whole ids in the box'}`, async (t) => {
+    const { page, card, errors } = await open(t, unlink(), 'review', 390, NOT_FOUND, NOT_FOUND, true);
+    await card.getByText('Defty wants to unlink one task and another task', { exact: true }).waitFor();
+    assert.equal(await press(page, 'Remove dependency').isDisabled(), true, 'nobody can press before the tasks are known');
+    await page.evaluate(([yes, one, two]: any) => {
+      for (const { path, answer } of (window as any).__held) {
+        const row = path.endsWith(one) ? { id: one, number: 11, project_prefix: 'BCN', title: 'Press list' } : { id: two, number: 3, project_prefix: 'BCN', title: 'Call the venue' };
+        answer(new Response(JSON.stringify(yes ? row : { error: 'Task not found', code: 'NOT_FOUND' }), { status: yes ? 200 : 404 }));
+      }
+    }, [found, TASK, OTHER]);
+    await card.getByText(found ? 'Defty wants to unlink BCN-11, Press list, and BCN-3, Call the venue' : 'Defty wants to unlink task 986c32e8… and task 33333333…', { exact: true }).waitFor();
+    await press(page, 'Remove dependency').click();
+    const box = page.getByRole('dialog');
+    await box.waitFor();
+    assert.ok((await box.innerText()).includes(found ? 'unlink BCN-11, Press list, and BCN-3, Call the venue.' : `unlink task ${TASK} and task ${OTHER}.`));
+    assert.equal(await approved(page), 0);
     assert.deepEqual(errors, []);
   });
 }
