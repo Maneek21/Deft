@@ -97,6 +97,7 @@ function fixture({ long = false, recordOf = 'loans' as 'loans' | 'items', kit = 
     loans.fields.push({ key: 'lent_on', label: 'Lent on', type: 'date', required: false });
     loans.fields.find((field: any) => field.key === 'status').options.push({ value: 'lost', label: 'Lost' });
     loans.search.subtitle_fields = ['status'];
+    loans.search.fields.push('status');
     loans.views.unshift({ key: 'timeline', name: 'Timeline', type: 'timeline', start_field: 'lent_on', end_field: 'due_on', fields: ['title'] });
   }
   const record = recordOf === 'loans'
@@ -132,14 +133,16 @@ const SERVER = `(() => { const data = window.__deftTestData; const at = '/api/mo
 
 let css = '';
 let js = '';
+/** The same pages with App Kit packages switched on, which only the package tests ask for. */
+let jsApps = '';
 let browser: any;
 before(async () => {
   css = await appStyles(['src/components', 'src/app/(app)/modules', 'src/app/(app)/settings/apps', 'src/app/not-found.tsx']);
-  const result = await build({
+  const bundle = async (apps: boolean): Promise<string> => (await build({
     stdin: { contents: ENTRY, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
-    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_FEATURE_APPS': '"true"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
+    define: { 'process.env.NODE_ENV': '"test"', ...(apps ? { 'process.env.NEXT_PUBLIC_FEATURE_APPS': '"true"' } : {}), 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
     alias: {
       'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'),
       '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'),
@@ -151,14 +154,15 @@ before(async () => {
       b.onResolve({ filter: /^next\/(link|image)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
       b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: STUBS[args.path], loader: 'js', resolveDir: web }));
     } }],
-  });
-  js = result.outputFiles[0].text;
+  })).outputFiles[0].text;
+  js = await bundle(false);
+  jsApps = await bundle(true);
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(async () => { await browser?.close(); });
 
-type Options = { width?: number; height?: number; touch?: boolean; theme?: 'light' | 'dark'; at?: string; long?: boolean; recordOf?: 'loans' | 'items'; role?: string; status?: string; kit?: boolean; timeline?: boolean };
-async function open(t: any, scene: string, { width = 1440, height = 900, touch = false, theme = 'light', at, long, recordOf, role = 'member', status, kit, timeline }: Options = {}) {
+type Options = { width?: number; height?: number; touch?: boolean; theme?: 'light' | 'dark'; at?: string; long?: boolean; recordOf?: 'loans' | 'items'; role?: string; status?: string; kit?: boolean; timeline?: boolean; packages?: boolean };
+async function open(t: any, scene: string, { width = 1440, height = 900, touch = false, theme = 'light', at, long, recordOf, role = 'member', status, kit, timeline, packages = kit }: Options = {}) {
   const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -179,7 +183,7 @@ async function open(t: any, scene: string, { width = 1440, height = 900, touch =
     w.__deftTestParams = given.params;
   }, { data, scene, role, params: { slug: SLUG, collectionKey, ...(scene === 'record' ? { recordId: 'r1' } : {}) } });
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
-  await page.addScriptTag({ content: js });
+  await page.addScriptTag({ content: packages ? jsApps : js });
   return { page, errors };
 }
 
@@ -335,7 +339,7 @@ test('the package page panels are the floating card of its tile', async (t) => {
 });
 
 test('390 px: a package waiting for review never scrolls sideways', async (t) => {
-  const { page, errors } = await open(t, 'apps', { width: 390, height: 844, touch: true, role: 'owner', at: '/settings/apps' });
+  const { page, errors } = await open(t, 'apps', { width: 390, height: 844, touch: true, role: 'owner', at: '/settings/apps', packages: true });
   await page.getByRole('button', { name: /^Download the file of/ }).waitFor();
   await page.locator('input[aria-label="Choose an app file"]').setInputFiles({ name: 'kit.json', mimeType: 'application/json', buffer: Buffer.from('{"package_format":"deft.app.package.v0"}') });
   await page.getByRole('heading', { name: /^Review / }).waitFor();
@@ -402,7 +406,7 @@ test('on a phone the quick actions of a record share the width', async (t) => {
   const { page, errors } = await open(t, 'record', { width: 390, height: 844, touch: true, timeline: true, recordOf: 'items' });
   const row = page.locator('[aria-label="Quick add loan"]').first();
   await row.waitFor();
-  const boxes = await row.locator('button').evaluateAll((buttons: Element[]) => buttons.map((button) => { const box = button.getBoundingClientRect(); return { y: Math.round(box.y), width: Math.round(box.width) }; }));
+  const boxes: Array<{ y: number; width: number }> = await row.locator('button').evaluateAll((buttons: Element[]) => buttons.map((button) => { const box = button.getBoundingClientRect(); return { y: Math.round(box.y), width: Math.round(box.width) }; }));
   assert.equal(boxes.length, 4);
   assert.equal(new Set(boxes.map((box) => box.width)).size, 1, JSON.stringify(boxes));
   assert.equal(new Set(boxes.map((box) => box.y)).size, 2, JSON.stringify(boxes));
