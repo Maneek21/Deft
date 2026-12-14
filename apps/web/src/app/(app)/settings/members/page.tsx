@@ -251,8 +251,8 @@ function Avatar({ member, deftyUserId, size = 'md' }: { member: Pick<DirectoryMe
 
 function StatCard({ icon: Icon, label, value }: { icon: any; label: string; value: number | string }) {
   return (
-    <div className="deft-soft-card p-2.5">
-      <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
+    <div className="deft-soft-card min-w-0 p-2.5">
+      <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
         <Icon size={12} />
         {label}
       </div>
@@ -1122,10 +1122,11 @@ export default function MembersPage() {
                       {detail.member.role !== 'owner' && (user?.role === 'owner' || !ownerOnly(detail.member)) && detail.member.id !== user?.id && detail.member.is_active && (
                         confirmRemove === detail.member.id ? (
                           <div
-                            className="w-full rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-3 sm:w-[420px]"
+                            data-testid="remove-question"
+                          className="w-full min-w-0 rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-3 [overflow-wrap:anywhere] sm:w-[420px]"
                           >
                             <div className="flex items-start justify-between gap-3">
-                              <div>
+                              <div className="min-w-0">
                                 <p className="text-[12px] font-semibold" style={{ color: 'var(--on-surface)' }}>Remove {detail.member.name}?</p>
                                 <p className="mt-1 text-[11px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
                                   Deft will revoke workspace access, tokens, app grants, team memberships, group mentions, and secondary task assignments.
@@ -1142,7 +1143,7 @@ export default function MembersPage() {
                               <>
                               {/* A refused removal keeps the loaded choices, so another can be picked. */}
                               {offboardingError && (
-                              <div className="mt-3 grid gap-2">
+                              <div className="mt-3 grid grid-cols-[minmax(0,1fr)] gap-2">
                                 <p role="alert" className="rounded-[10px] bg-[var(--danger-subtle)] px-2 py-1.5 text-[12px] text-[var(--on-surface)]">{offboardingError}</p>
                                 {!offboardingPreview && (
                                   <button
@@ -1157,7 +1158,7 @@ export default function MembersPage() {
                               </div>
                               )}
                               {offboardingPreview && (
-                              <div className="mt-3 grid gap-2">
+                              <div className="mt-3 grid grid-cols-[minmax(0,1fr)] gap-2">
                                 <div className="grid grid-cols-3 gap-2">
                                   <StatCard icon={Users} label="Spaces" value={offboardingPreview.counts.spaces} />
                                   <StatCard icon={Briefcase} label="Teams" value={offboardingPreview.counts.teams} />
@@ -1172,7 +1173,7 @@ export default function MembersPage() {
                                   Also revokes {offboardingPreview.counts.active_mcp_tokens} MCP token(s), {offboardingPreview.counts.active_api_keys} API key(s), {offboardingPreview.counts.active_oauth_grants} app grant(s), and {offboardingPreview.counts.secondary_task_assignments} secondary task assignment(s).
                                 </div>
                                 {(offboardingHandoffCount > 0 || offboardingHasDrive || offboardingChannelOnly) && (
-                                  <div className="grid gap-2 rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
+                                  <div className="grid grid-cols-[minmax(0,1fr)] gap-2 rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
                                     {offboardingHandoffCount > 0 && (
                                       <p>
                                         Transfer ownership for {offboardingPreview.counts.primary_open_tasks} open primary task(s), {offboardingPreview.counts.led_projects} led project(s), and {offboardingPreview.counts.led_teams} team lead role(s).
@@ -1189,7 +1190,7 @@ export default function MembersPage() {
                                       aria-label={offboardingChannelOnly ? 'Channel manager' : 'Replacement'}
                                       value={offboardingSelected?.id ?? ''}
                                       onChange={(e) => setOffboardingReplacementId(e.target.value)}
-                                      className="deft-input"
+                                      className="deft-input w-full min-w-0"
                                       disabled={offboardingPickerOptions.length === 0}
                                     >
                                       {offboardingChannelOnly && offboardingPickerOptions.length > 0 && <option value="">No channel handoff</option>}
@@ -1202,7 +1203,7 @@ export default function MembersPage() {
                                       ))}
                                     </select>
                                     {offboardingHasDrive && (
-                                      <div role="radiogroup" aria-label="Their personal drive" className="grid gap-1">
+                                      <div role="radiogroup" aria-label="Their personal drive" className="grid grid-cols-[minmax(0,1fr)] gap-1">
                                         <label className="flex items-center gap-2">
                                           <input
                                             type="radio"
@@ -1242,11 +1243,11 @@ export default function MembersPage() {
                               </>
                             )}
 
-                            <div className="mt-3 grid grid-cols-2 gap-2">
+                            <div className="mt-3 flex flex-wrap gap-2">
                               <button
                                 type="button"
                                 onClick={closeRemovePreview}
-                                className="deft-btn deft-btn-secondary deft-btn-sm"
+                                className="deft-btn deft-btn-secondary deft-btn-sm flex-1"
                               >
                                 Cancel
                               </button>
@@ -1258,7 +1259,7 @@ export default function MembersPage() {
                                   || (offboardingHasDrive && !offboardingDriveChoice)
                                   || (offboardingHasDrive && offboardingDriveChoice === 'hand_over' && !offboardingSelected)
                                 }
-                                className="deft-btn deft-btn-danger deft-btn-sm"
+                                className="deft-btn deft-btn-danger deft-btn-sm flex-1"
                               >
                                 {removingId === detail.member.id ? 'Removing...' : offboardingHandoffCount > 0 ? 'Transfer and remove' : 'Confirm remove'}
                               </button>

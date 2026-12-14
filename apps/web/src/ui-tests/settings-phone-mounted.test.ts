@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
-// Settings on a phone (170), in a browser, with long names: Tool connections, an agent's Developer page and Governance.
+// Settings on a phone (170), in a browser, with long names: Tool connections, an agent's Developer page, Governance and
+// the question before a person is removed.
 // What is looked at is where things end up: nothing runs off the side or is squeezed, and buttons take 44 px.
 // settings-screens.test.ts holds what the pages say and do.
 const web = fileURLToPath(new URL('../..', import.meta.url));
@@ -42,6 +43,20 @@ const GOVERNANCE = {
     max_daily_actions: 50, daily_action_count: 0, avatar_url: null, pending_action_count: 3, recent_turn_count_24h: 12, last_heartbeat_at: null,
     trigger_subscriptions: ['cron:standup', 'task.status_changed'], unhealthy: true, daily_cost_cents: 0, daily_budget_cents: 10000 }],
 };
+const person = (id, name, extra) => ({ id, name, email: id + '@example.test', kind: 'human', avatar_url: null, title: null, profile_summary: null, expertise_tags: [], timezone: 'UTC',
+  status_emoji: null, status_text: null, last_seen_at: null, email_verified: true, role: 'member', is_active: true, joined_at: '2026-12-01T00:00:00Z', lifecycle_status: 'active',
+  pending_invite_id: null, pending_invite_expires_at: null, stats: { assigned_tasks_open: 4, spaces: 13, wiki_pages: 0, active_mcp_tokens: 0, active_oauth_grants: 0 }, agent: null, ...extra });
+const JONAH = person('u-j', 'Jonah Becker');
+const PEOPLE = {
+  '/api/members/directory': { members: [JONAH, person('u-k', 'Katharina ' + LONG, { title: 'Head of ' + LONG })], invites: [], summary: { active: 2, pending: 0, inactive: 0, agents: 0 } },
+  '/api/members/u-j/detail': { member: JONAH, spaces: [], open_tasks: [], led_projects: [], pending_invites: [], mcp_tokens: [], oauth_grants: [] },
+  '/api/members/u-j/offboarding-preview': {
+    personal_drive_with_documents: true,
+    revoke_now: { spaces: [], teams: [], groups: [], secondary_task_assignments: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0 },
+    needs_reassignment: { primary_open_tasks: [], led_projects: [], led_teams: [] },
+    counts: { spaces: 13, hidden_spaces: 2, teams: 1, groups: 0, primary_open_tasks: 4, secondary_task_assignments: 0, led_projects: 0, led_teams: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0 },
+  },
+};
 // end fixtures
 
 const ENTRY = `import { createElement } from 'react';
@@ -49,7 +64,8 @@ import { createRoot } from 'react-dom/client';
 import Connections from './src/app/(app)/settings/integrations/page';
 import Developer from './src/app/(app)/settings/agent-employees/[id]/developer/page';
 import Governance from './src/app/(app)/settings/agent/page';
-const PAGES = { connections: Connections, developer: Developer, governance: Governance };
+import People from './src/app/(app)/settings/members/page';
+const PAGES = { connections: Connections, developer: Developer, governance: Governance, people: People };
 createRoot(document.getElementById('root')).render(createElement(PAGES[window.__page]));`;
 
 let css = '';
@@ -168,6 +184,23 @@ for (const width of [320, 360, 390]) {
     assert.ok(figures.y >= name.y + name.height - 0.5 && link.y >= name.y + name.height - 0.5, 'figures and link are under the name');
     assert.ok(link.height >= 44, `the pending link is ${link.height} px tall`);
     assert.ok(menu.x + menu.width <= width + 0.5 && link.x + link.width <= width + 0.5, 'nothing runs off');
+    assert.deepEqual(errors, []);
+  });
+
+  test(`${width} px, People: the question before someone is removed wraps inside its card`, async (t) => {
+    const { page, errors } = await open(t, 'people', PEOPLE, width);
+    await page.getByRole('button', { name: 'Remove', exact: true }).click();
+    const question = page.getByTestId('remove-question');
+    await page.getByTestId('offboarding-replacement-select').waitFor();
+    const outside = await question.evaluate((box: HTMLElement) => {
+      const card = box.closest('aside')!.getBoundingClientRect();
+      const own = box.getBoundingClientRect();
+      const out = [...box.querySelectorAll('*')].filter((el) => !(el instanceof SVGElement) && el.tagName !== 'OPTION')
+        .filter((el) => { const rect = el.getBoundingClientRect(); return rect.width > 0 && (rect.right > own.right + 0.5 || rect.left < own.left - 0.5); })
+        .map((el) => (el.textContent || el.tagName).trim().slice(0, 40));
+      return own.right > card.right + 0.5 ? ['the question itself', ...out] : out;
+    });
+    assert.deepEqual(outside, []);
     assert.deepEqual(errors, []);
   });
 }
