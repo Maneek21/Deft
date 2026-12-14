@@ -135,7 +135,7 @@ export function WeekView({
             <div key={colIdx} className="flex-1 relative border-l"
               style={{ borderColor: 'var(--border-default)', height: 24 * ROW_HEIGHT }}>
               {HOURS.map((h) => (
-                <div key={h} className="absolute w-full cursor-pointer hover:bg-[rgba(99,102,241,0.03)]"
+                <div key={h} className="absolute w-full cursor-pointer hover:bg-[var(--bg-hover)]"
                   style={{ top: h * ROW_HEIGHT, height: ROW_HEIGHT, borderTop: '1px solid var(--border-default)' }}
                   onClick={(e) => { if (e.target === e.currentTarget && onSlotClick) onSlotClick(col.key, h); }}
                 />

@@ -289,7 +289,7 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
         <button onClick={onCancel} className="text-[11px] px-2 py-1 rounded-md" style={{ color: 'var(--muted)' }}>Cancel</button>
         <button onClick={handleSave} disabled={!title.trim() || saving}
           className="text-[11px] px-3 py-1 rounded-md font-medium"
-          style={{ background: 'var(--accent)', color: 'var(--accent-foreground)', opacity: !title.trim() || saving ? 0.5 : 1 }}>
+          style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)', opacity: !title.trim() || saving ? 0.5 : 1 }}>
           {saving ? 'Saving...' : 'Add'}
         </button>
       </div>
@@ -332,11 +332,11 @@ function EntryCard({
             </span>
             {entry.type === 'procedure' && entry.metadata?.status === 'done' && (
               <span className="text-[9px] px-1.5 py-0.5 rounded-full font-medium"
-                style={{ background: 'var(--status-green)', color: '#000', opacity: 0.8 }}>Done</span>
+                style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}>Done</span>
             )}
             {entry.type === 'decision' && entry.metadata?.status === 'revisited' && (
               <span className="text-[9px] px-1.5 py-0.5 rounded-full font-medium"
-                style={{ background: 'var(--status-orange)', color: '#000', opacity: 0.8 }}>Revisited</span>
+                style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>Revisited</span>
             )}
           </div>
           <div className="flex items-center gap-2 mt-0.5">
@@ -460,7 +460,7 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
         <button onClick={onCancel} className="text-[11px] px-2 py-1 rounded-md" style={{ color: 'var(--muted)' }}>Cancel</button>
         <button onClick={handleSave} disabled={!title.trim() || saving}
           className="text-[11px] px-3 py-1 rounded-md font-medium"
-          style={{ background: 'var(--accent)', color: 'var(--accent-foreground)', opacity: !title.trim() || saving ? 0.5 : 1 }}>
+          style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)', opacity: !title.trim() || saving ? 0.5 : 1 }}>
           {saving ? 'Saving...' : 'Save'}
         </button>
       </div>

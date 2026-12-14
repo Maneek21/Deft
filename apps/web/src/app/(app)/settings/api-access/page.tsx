@@ -198,7 +198,7 @@ export default function ApiAccessPage() {
                   onClick={() => handleToggleActive(k)}
                   className="relative w-8 h-[18px] rounded-full transition-colors"
                   style={{
-                    background: k.is_active ? 'var(--accent)' : 'var(--border)',
+                    background: k.is_active ? 'var(--accent-fill)' : 'var(--border)',
                   }}
                   title={k.is_active ? 'Deactivate' : 'Activate'}
                 >

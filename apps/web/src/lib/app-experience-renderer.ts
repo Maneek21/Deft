@@ -49,8 +49,7 @@ type RendererContext = ExperienceRendererOptions & Readonly<{
 type ExperienceEventDelivery = (event: ExperienceUiEvent) => unknown;
 
 export const EXPERIENCE_RENDERER_CSS = `
-.deft-experience { font:inherit; line-height:1.5; container-type:inline-size; color:var(--on-surface); background:var(--surface); min-height:100%; padding:24px; box-sizing:border-box; --ex-primary-fill:#9A8CFB; --ex-primary-text:#2D0E94; --ex-primary-hover:#A99EFC }
-.light .deft-experience { --ex-primary-fill:#6A59E0; --ex-primary-text:#FFFFFF; --ex-primary-hover:#5B4ACF }
+.deft-experience { font:inherit; line-height:1.5; container-type:inline-size; color:var(--on-surface); background:var(--surface); min-height:100%; padding:24px; box-sizing:border-box; --ex-primary-fill:var(--accent-fill,#5F4FD1); --ex-primary-text:#FFFFFF; --ex-primary-hover:var(--accent-hover,#5647BC) }
 .deft-experience * { box-sizing:border-box }
 .deft-experience .ex-mirror-fields > button { justify-self:start }
 .deft-experience .ex-mirror-fields > label { display:grid; gap:6px; max-width:360px; width:100% }
