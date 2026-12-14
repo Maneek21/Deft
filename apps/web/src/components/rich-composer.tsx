@@ -12,6 +12,7 @@ import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerChatCommands } from '@/lib/editor/chat-commands';
 import { forwardMenuCommand, interceptsBare, interceptsWithArgs, offersCommand } from '@/lib/slash-command-gate';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
+import { useBottomDock } from '@/lib/bottom-dock';
 
 registerChatCommands();
 registerBuiltInCommands();
@@ -242,6 +243,7 @@ export function RichComposer({
   const mentionRangeRef = useRef<{ from: number; to: number } | null>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
+  useBottomDock(composerRef);
   const onEditLastMessageRef = useRef(onEditLastMessage);
   onEditLastMessageRef.current = onEditLastMessage;
   // Keep slash-command callback in a ref so the slash menu extension (baked
@@ -1086,6 +1088,7 @@ export function RichComposer({
               {desktopActionsOpen && (
                 <div
                   ref={desktopActionMenuRef}
+                  data-dock-popup=""
                   className="absolute bottom-full left-0 z-50 mb-2 w-72 rounded-2xl p-2"
                   style={{
                     background: 'var(--surface-container-high)',
@@ -1258,6 +1261,7 @@ export function RichComposer({
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setScheduleOpen(false)} />
                   <div
+                    data-dock-popup=""
                     className="fixed w-60 py-2 rounded-lg z-50"
                     style={{
                       top: schedulePos.top,
