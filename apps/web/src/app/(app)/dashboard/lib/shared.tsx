@@ -9,13 +9,11 @@ import type { Activity, AgentActivity } from './facade';
 import { CheckCircle2, MessageSquare, FileText, CalendarDays, Zap } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { agentActivityCopy } from '@/lib/agent-activity-copy';
+import { PRIORITY_VISUALS } from '@/lib/task-visuals';
 
-export const PRI_COLOR: Record<string, string> = {
-  p0: 'var(--status-red)',
-  p1: 'var(--status-amber)',
-  p2: 'var(--status-blue)',
-  p3: 'var(--text-tertiary)',
-};
+export const PRI_COLOR: Record<string, string> = Object.fromEntries(
+  Object.entries(PRIORITY_VISUALS).map(([priority, visual]) => [priority, visual.fg]),
+);
 
 export const PRI_LABEL: Record<string, string> = { p0: 'P0', p1: 'P1', p2: 'P2', p3: 'P3' };
 

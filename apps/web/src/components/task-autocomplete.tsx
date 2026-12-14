@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
 import { statusLabel } from '@/lib/task-status-labels';
+import { priorityVisual } from '@/lib/task-visuals';
 
 type TaskResult = {
   id: string;
@@ -16,10 +17,6 @@ type TaskResult = {
 function formatStatus(status: string): string {
   return statusLabel(status);
 }
-
-const PRIORITY_COLORS: Record<string, string> = {
-  p0: '#DC2626', p1: '#D4A853', p2: '#3B82F6', p3: '#6B7280',
-};
 
 type Props = {
   query: string;
@@ -99,7 +96,7 @@ export function TaskAutocomplete({ query, onSelect, onClose, anchorRef, onResult
           <span className="text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>
             {formatStatus(task.status)}
           </span>
-          <span className="w-2 h-2 rounded-full" style={{ background: PRIORITY_COLORS[task.priority] || '#6B7280' }} />
+          <span className="text-[11px] font-semibold" style={{ color: priorityVisual(task.priority).fg }}>{priorityVisual(task.priority).label}</span>
         </button>
       ))}
     </div>
