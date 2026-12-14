@@ -1,7 +1,7 @@
 {
-  "lane": "approvals",
-  "sha": "794bc3e60e5120b2fb52b425397049d6d8fba321",
+  "lane": "count",
+  "sha": "e3a0a797f06fa70687b1e2ec3a9f54e7f1b6bafb",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-  "api": true,
-  "at": "2026-12-14T16:04:49.358Z"
+  "api": false,
+  "at": "2026-12-14T16:09:10.567Z"
 }
