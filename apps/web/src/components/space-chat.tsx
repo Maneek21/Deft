@@ -2198,6 +2198,7 @@ export function SpaceChat({
                                 variant="compact"
                                 onApprove={() => decide(msg.id, action, 'approve', refreshApprovals)}
                                 onReject={() => decide(msg.id, action, 'reject', refreshApprovals)}
+                                keepIn={msg.id}
                               />
                             ))}
                             <MessageReactions
@@ -2347,6 +2348,7 @@ export function SpaceChat({
                                 variant="compact"
                                 onApprove={() => decide(msg.id, action, 'approve', refreshApprovals)}
                                 onReject={() => decide(msg.id, action, 'reject', refreshApprovals)}
+                                keepIn={msg.id}
                               />
                             ))}
                             <MessageReactions

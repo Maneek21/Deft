@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { AgentAction } from '../components/agent-action-card';
 import { roomActions } from '../hooks/use-room-receipts';
-import { checkApproval, decideApproval, isCheckingApproval, keptActions, RUNNING_ACTION_READ_MS, watchApprovals } from '../lib/approval-decision';
+import { checkApproval, decideApproval, isCheckingApproval, keepAcceptedInPart, keptActions, RUNNING_ACTION_READ_MS, watchApprovals } from '../lib/approval-decision';
+import { getAgentActionDisplayStatus } from '../lib/agent-action-presentation';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS } from '../hooks/use-room-pending-approvals-refresh';
 import { cannotUndo, undoAgentAction, undoneHere } from '../lib/agent-action-undo';
 import { setActiveSessionCacheScope } from '../lib/session-cache';
@@ -109,6 +110,31 @@ test('somebody else was first: what is true is shown, with a line that says so',
   }
   posts = { body: { status: 'approved', message: 'already approved' } }; reads = { body: row({}) };
   assert.equal((await decideApproval('m1', waiting(), 'approve')).decision_note, 'You already decided this.');
+  // Their approval failed, or they dismissed it at the same moment: the answer does not begin with "already", so the action is asked.
+  for (const [decision, reply, now, status] of [
+    ['approve', { body: { status: 'failed', message: 'approved, but it did not complete', error: 'No.' } }, { error: 'No.', result: null }, 'failed'],
+    ['reject', { body: { status: 'rejected' } }, { approval_status: 'rejected', executed_at: null, result: null }, 'rejected'],
+  ] as const) {
+    posts = { ...reply }; reads = { body: row({ ...others, ...now }) };
+    const seen: boolean[] = [];
+    const stop = watchApprovals(() => seen.push(isCheckingApproval('a5')));
+    const answer = await decideApproval('m1', waiting('a5'), decision);
+    stop();
+    assert.deepEqual([answer.status, answer.decision_note], [status, 'Someone else already decided this.'], decision);
+    assert.equal(seen.includes(true), false, 'it has its answer, so it does not say that it is checking');
+    reads = { body: row({ ...now }) };
+    assert.equal((await decideApproval('m1', waiting('a6'), decision)).decision_note, undefined, `${decision}: my own`);
+    reads = { status: 503, body: {} };
+    assert.deepEqual([(await decideApproval('m1', waiting('a7'), decision)).status], [status], `${decision}: what was answered stands`);
+  }
+  // Nobody decided one that expired.
+  for (const decision of ['approve', 'reject'] as const) {
+    posts = { status: 404, body: { error: 'x', code: 'NOT_FOUND' } };
+    reads = { body: row({ ...others, approval_status: 'expired', executed_at: null, result: null, receipt: null }) };
+    const answer = await decideApproval('m1', waiting('a8'), decision);
+    assert.deepEqual([answer.status, answer.decision_note], ['expired', undefined], decision);
+    assert.equal(keptIn('m1').find((action) => action.id === 'a8')?.approval_status, 'expired');
+  }
   // Any other refusal is said as the server said it, and the card stays.
   posts = { status: 403, body: { error: 'Only the person who asked can approve this.', code: 'NOT_REQUESTER' } };
   await assert.rejects(decideApproval('m1', waiting('a3'), 'approve'), /Only the person who asked/);
@@ -172,15 +198,100 @@ test('a running action stays, and settles by a read that is no more frequent tha
   assert.deepEqual(asked, []);
 });
 
+const turns = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
+
+test('however it ended, a later read ends "Running…" and "Checking…", with or without a note', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stop = watchApprovals(() => undefined);
+  const open: [string, Reply, 'approve' | 'reject'][] = [
+    ['running', { status: 202, body: { status: 'executing', message: 'execution is already in progress' } }, 'approve'],
+    ['unread', 'broken', 'approve'], ['unread-dismissal', 'broken', 'reject'],
+  ];
+  const ended: [string, object][] = [
+    ['rejected', { approval_status: 'rejected', executed_at: null, result: null, receipt: null }],
+    ['expired', { approval_status: 'expired', executed_at: null, result: null, receipt: null, decided_by_viewer: false }],
+    ['failed', { error: 'The channel is archived.', result: null, receipt: null }],
+    ['undone', { undone_at: '2026-12-14T10:02:00.000Z', receipt: { ...RECEIPT, can_undo: false, undone_at: '2026-12-14T10:02:00.000Z', undone_by_name: 'Ines' } }],
+  ];
+  for (const [how, answer, decision] of open) {
+    for (const [status, now] of ended) {
+      const id = `${how}-${status}`;
+      posts = answer; reads = { status: 503, body: {} };
+      await decideApproval('m1', waiting(id), decision);
+      assert.equal(keptIn('m1').find((action) => action.id === id)?.status, how === 'running' ? 'executing' : 'unknown', id);
+      reads = { body: row({ ...now, id }) };
+      t.mock.timers.tick(RUNNING_ACTION_READ_MS);
+      await turns();
+      assert.equal(getAgentActionDisplayStatus(keptIn('m1').find((action) => action.id === id)!), status, id);
+      asked = [];
+      t.mock.timers.tick(RUNNING_ACTION_READ_MS * 2);
+      await turns();
+      assert.deepEqual(asked, [], `${id}: it is settled`);
+    }
+  }
+  stop();
+});
+
+test('an approved App action is read again until its run says how it ended', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stop = watchApprovals(() => undefined);
+  const run = { action: 'app_run_invoke', source: 'app_run', params: { run_id: 'r1', safe_preview: { title: 'Book a slot' } } };
+  // What the App Run adapter answers when it lets the run go (apps/api lib/app-run-approval-adapter.ts).
+  const released = (run_state: string) => ({ schema_version: 1, run_id: 'r1', run_state, execution_released: true });
+  for (const ending of ['succeeded', 'failed']) {
+    const id = `run-${ending}`;
+    const stateOf = () => (keptIn('m1').find((action) => action.id === id)?.result as { run_state?: string } | undefined)?.run_state;
+    posts = { body: { status: 'approved', result: released('pending_approval') } };
+    await decideApproval('m1', { ...waiting(id), ...run }, 'approve');
+    assert.equal(stateOf(), 'pending_approval');
+    for (const state of ['pending_approval', 'running', ending]) {
+      reads = { body: row({ ...run, id, result: released(state), receipt: null }) };
+      t.mock.timers.tick(RUNNING_ACTION_READ_MS);
+      await turns();
+      assert.equal(stateOf(), state, `${ending}: ${state}`);
+    }
+    asked = [];
+    t.mock.timers.tick(RUNNING_ACTION_READ_MS * 2);
+    await turns();
+    assert.deepEqual(asked, [], `${ending}: nothing is read once it is done`);
+  }
+  stop();
+});
+
+test('an edit accepted in part stays where it was accepted, with its receipt when that can be read', async () => {
+  const edit = { ...waiting('e1'), action: 'edit_document', params: { document_id: 'd', suggestion_id: 's' } };
+  const scope = `org:u${person}:s:0`;
+  reads = { body: row({ id: 'e1', action: 'edit_document', params: edit.params, result: { status: 'partially_accepted', applied_block_ids: ['b1'] } }) };
+  keepAcceptedInPart(scope, 'needs_you', edit);
+  assert.deepEqual(keptIn('needs_you').map((action) => [action.status, action.result]), [['approved', { status: 'partially_accepted' }]], 'at once');
+  await turns();
+  assert.deepEqual(keptIn('needs_you').map((action) => [action.receipt, action.result]), [[RECEIPT, { status: 'partially_accepted', applied_block_ids: ['b1'] }]]);
+  // Nothing for the next person in the tab.
+  keepAcceptedInPart('org:someone-else:s:0', 'needs_you', { ...edit, id: 'e2' });
+  assert.equal(keptIn('needs_you').length, 1);
+});
+
 test('an undo somebody was first with says so; one that can no longer be done stays gone', async () => {
-  posts = { status: 409, body: { error: 'Already undone', code: 'UNDO_REFUSED' } };
+  // As apps/api lib/agent-action-receipts.ts answers: 400, not 409. Undo goes at once, before the action is read.
+  posts = { status: 400, body: { error: 'Already undone', code: 'ALREADY_UNDONE' } };
+  const order: string[] = [];
+  const answers = globalThis.fetch;
+  globalThis.fetch = async (input, init) => { if (init?.method !== 'POST') order.push(`read, Undo gone: ${cannotUndo('a1')}`); return answers(input, init); };
   reads = { body: row({ receipt: { ...RECEIPT, can_undo: false, undone_at: '2026-12-14T10:02:00.000Z', undone_by_name: 'Ines' } }) };
   assert.deepEqual(await undoAgentAction('a1'), { ok: false, message: 'Already undone.' });
   assert.deepEqual(undoneHere('a1'), { at: '2026-12-14T10:02:00.000Z', mine: false, by: 'Ines' });
-  posts = { status: 409, body: { error: 'Someone has replied to this post.', code: 'UNDO_REFUSED' } };
+  assert.deepEqual(order, ['read, Undo gone: true']);
+  globalThis.fetch = answers;
+  reads = { status: 503, body: {} };
+  assert.deepEqual(await undoAgentAction('a9'), { ok: false, message: 'Already undone.' });
+  assert.equal(cannotUndo('a9'), true, 'who and when could not be read, and Undo stays away');
+  posts = { status: 409, body: { error: 'Someone has replied to this post.', code: 'UNDO_CONFLICT' } };
   reads = { body: row({ receipt: { ...RECEIPT, can_undo: false, undo_until: null } }) };
   assert.deepEqual(await undoAgentAction('a2'), { ok: false, message: 'Someone has replied to this post.' });
   assert.equal(cannotUndo('a2'), true);
+  posts = { status: 400, body: { error: 'This action cannot be undone.', code: 'UNDO_UNSUPPORTED' } };
+  assert.deepEqual(await undoAgentAction('a10'), { ok: false, message: 'This action cannot be undone.' });
+  assert.equal(cannotUndo('a10'), true);
   // Nobody knows what came of it: it can be pressed again.
   posts = 'broken'; reads = 'broken';
   assert.match((await undoAgentAction('a3') as { message: string }).message, /Could not reach the server/);

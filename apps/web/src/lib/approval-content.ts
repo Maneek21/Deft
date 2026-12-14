@@ -9,15 +9,16 @@
 
 import type { AgentAction } from '@/components/agent-action-card';
 import { taskReviewTargetLabel, type TaskReviewLabels } from './agent-task-review-labels';
-import { formatApprovalDateTime } from './agent-action-presentation';
+import { formatApprovalDateTime, newPageScope, pageKeeper } from './agent-action-presentation';
 import { formatDueDate } from './due-date';
 import { htmlToText } from './strip-html';
 
 export type ReviewRow = { title?: string; cells: { label: string; value: string }[] };
 export type ReviewBlock =
   /** `lead`: the name of the thing being made. Line breaks and code are the author's own. */
-  | { kind: 'text'; name: string; label?: string; text: string; lead?: true }
-  | { kind: 'field'; name: string; label: string; value: string; before?: string }
+  | { kind: 'text'; name: string; code?: string; label?: string; text: string; lead?: true }
+  /** `code`: the field's own name in a connected tool, exactly. `label` is then only words beside it, and may be empty. */
+  | { kind: 'field'; name: string; code?: string; label: string; value: string; before?: string }
   | { kind: 'rows'; name: string; label: string; rows: ReviewRow[] };
 
 export type ApprovalContent = {
@@ -276,6 +277,11 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     }
     if (key === 'projects' && Array.isArray(value)) { for (const project of value) addPlanProject(project); continue; }
     if (key === 'assignee_id' && isEmpty(value) && 'assignee_name' in params) continue;
+    if (key === 'scope' && action.action === 'wiki_create') {
+      const scope = newPageScope(params);
+      facts.push({ kind: 'field', name: key, label: labelOf(key), value: scope === 'user' ? `Only ${pageKeeper(action)}` : scope === 'unknown' ? 'Everyone in the workspace' : SCOPE_WORDS[scope]! });
+      continue;
+    }
     // Which page or task is changed is not something the change empties.
     add(key, value, { cleared: SETS_DIRECTLY.has(action.action) && !/(?:^|_)(?:slug|identifier|name|id)$/.test(key.replace(/^assignee_(?:id|name)$/, 'assignee')) });
   }
@@ -308,7 +314,11 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   return { blocks: changes ? [...lead, ...facts, ...texts, ...lists] : [...lead, ...texts, ...facts, ...lists], unnamed, withheld, part };
 }
 
-/** What a box that asks once more names: the thing being made, or every end of it ("Task BCN-3, Other task BCN-9"). */
+/**
+ * What a box that asks once more names: the thing being made, or every end of
+ * it ("Task BCN-3, Other task BCN-9"). For a connected tool that box shows
+ * every field whole instead, because Deft cannot tell which of them matter.
+ */
 export function namedIn(blocks: ReviewBlock[]): string {
   const short = (value: string) => { const line = value.replace(/\s+/g, ' ').trim(); return line.length > 120 ? `${line.slice(0, 119).trimEnd()}…` : line; };
   const lead = blocks.find((block) => block.kind === 'text' && block.lead);
@@ -320,12 +330,22 @@ const NAMED_FIELDS = 6;
 
 const sees = (shown: number, all: number, what: string) => `You see ${shown.toLocaleString('en-US')} of ${all.toLocaleString('en-US')} ${what}.`;
 
-/** Every field a connected tool gets, by its own name, with the value as it is sent. Deft does not know what any of it means. */
+/**
+ * Every field a connected tool gets, by its own name, with the value as it is
+ * sent. Deft does not know what any of it means, and takes nothing out of it
+ * on the way (apps/api lib/agent-actions.ts), so nothing is left out here. The
+ * words of a name stand beside it when they help and no other field has them.
+ */
 function connectedBlocks(params: Params): ReviewBlock[] {
-  return Object.entries(params).flatMap(([name, value]): ReviewBlock[] => {
-    if (value === undefined || name.startsWith('__deft_')) return [];
-    const [label, text] = [wordsOf(name), literal(value)];
-    return [text.length > LONG_TEXT || text.includes('\n') ? { kind: 'text', name, label, text } : { kind: 'field', name, label, value: text }];
+  const fields = Object.entries(params).filter(([, value]) => value !== undefined);
+  const words = fields.map(([name]) => wordsOf(name));
+  return fields.map(([name, value], index): ReviewBlock => {
+    const own = words[index]!;
+    const label = own.toLowerCase() === name.trim().toLowerCase() || words.indexOf(own) !== words.lastIndexOf(own) ? '' : own;
+    // A name that is empty or holds spaces is told apart from one that does not.
+    const code = /^\S+$/.test(name) ? name : JSON.stringify(name);
+    const text = literal(value);
+    return text.length > LONG_TEXT || text.includes('\n') ? { kind: 'text', name, code, label, text } : { kind: 'field', name, code, label, value: text };
   });
 }
 

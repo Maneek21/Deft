@@ -64,7 +64,10 @@ const invoice = (extra: Record<string, unknown> = {}) => post('', { action: 'mcp
   params: { to: 'ap@example.test', amount: 1200 }, ...extra });
 const LINES = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of the plan`).join('\n');
 
-async function open(t: any, action: Record<string, unknown>, variant: 'compact' | 'review', width: number, whole: unknown = null) {
+const NOT_FOUND = () => ({ status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } });
+const FOUND = (body: unknown) => () => ({ status: 200, body });
+
+async function open(t: any, action: Record<string, unknown>, variant: 'compact' | 'review', width: number, whole: () => { status: number; body: unknown } = NOT_FOUND) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width === 390 });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -74,8 +77,8 @@ async function open(t: any, action: Record<string, unknown>, variant: 'compact' 
   // A page with an address of its own: the app reads its storage as it loads, which a blank page refuses.
   await page.route('**/*', (route: any) => new URL(route.request().url()).pathname === '/page'
     ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) })
-    : whole && new URL(route.request().url()).pathname === '/api/agent/actions/a1'
-      ? route.fulfill({ contentType: 'application/json', body: JSON.stringify(whole) })
+    : new URL(route.request().url()).pathname === '/api/agent/actions/a1'
+      ? route.fulfill({ status: whole().status, contentType: 'application/json', body: JSON.stringify(whole().body) })
     : route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Not found","code":"NOT_FOUND"}' }));
   await page.goto('http://127.0.0.1/page');
   await page.addScriptTag({ content: js });
@@ -170,28 +173,109 @@ for (const width of [1440, 390]) {
   });
 }
 
+const RECORDS = (count: number) => Array.from({ length: count }, (_, i) => ({ data: { name: `Record ${i + 1}` } }));
+const bulk = (shown: number, extra: Record<string, unknown> = {}) => post('', { action: 'module_record_bulk_create', review_level: 'open', target: { kind: 'place', id: 'contacts', name: 'Contacts' },
+  params: { module_id: 'contacts', rows: RECORDS(shown), row_count: 5 }, ...extra });
+
 test('only a first part was sent: the rest is read, and when there is no more the card and the box say how much is shown', async (t) => {
-  const rows = (count: number) => Array.from({ length: count }, (_, i) => ({ data: { name: `Record ${i + 1}` } }));
-  const bulk = (shown: number) => post('', { action: 'module_record_bulk_create', review_level: 'open', target: { kind: 'place', id: 'contacts', name: 'Contacts' },
-    params: { module_id: 'contacts', rows: rows(shown), row_count: 5 } });
   for (const all of [true, false]) {
-    const { page, card, errors } = await open(t, bulk(3), 'compact', 1440, all ? bulk(5) : null);
+    const { page, card, errors } = await open(t, bulk(3), 'compact', 1440, FOUND(bulk(all ? 5 : 4)));
     await card.getByText('You see 3 of 5 rows.').waitFor();
     await press(page, 'Review').click();
     if (all) {
       await card.getByText('Record 5').waitFor();
       assert.equal(await card.getByText(/You see/).count(), 0);
     } else {
-      await card.getByText('You see 3 of 5 rows.').waitFor();
+      await card.getByText('You see 4 of 5 rows.').waitFor();
       await settle(page);
       await press(page, 'Import records').click();
       const box = page.getByRole('dialog');
       await box.waitFor();
-      assert.match(await box.innerText(), /You see 3 of 5 rows\./);
+      assert.match(await box.innerText(), /You see 4 of 5 rows\./, 'the count of what is on the card now');
       assert.equal(await approved(page), 0);
     }
     assert.deepEqual(errors, []);
   }
+});
+
+test('the rest could not be read: no approve button, and Try again reads it', async (t) => {
+  let answer: () => { status: number; body: unknown } = () => ({ status: 503, body: { error: 'Busy', code: 'BUSY' } });
+  const { page, card, errors } = await open(t, bulk(3), 'compact', 1440, () => answer());
+  await press(page, 'Review').click();
+  await card.getByText('You see 3 of 5 rows. The rest could not be loaded.').waitFor();
+  assert.deepEqual(await verbs(card), ['Try again', 'Dismiss', 'Details', 'Show less']);
+  answer = FOUND(bulk(5));
+  await press(page, 'Try again').click();
+  await card.getByText('Record 5').waitFor();
+  assert.equal(await card.evaluate((el: HTMLElement) => document.activeElement === el), true, 'the keyboard is on the card');
+  assert.deepEqual(await verbs(card), ['Import records', 'Dismiss', 'Details', 'Show less']);
+  assert.equal(await approved(page), 0);
+  assert.deepEqual(errors, []);
+});
+
+for (const [name, answer, sentence] of [
+  ['is not there for this person any more', NOT_FOUND, 'This is no longer here.'],
+  ['was refused', () => ({ status: 403, body: { error: 'No', code: 'FORBIDDEN' } }), 'This is no longer here.'],
+  ['came redacted', FOUND(bulk(3, { params: { redacted: true }, content_redacted: true })), 'Someone who can open this has to approve it.'],
+  ['came withheld', FOUND(bulk(3, { params: { rows: { content_omitted: true, content_bytes: 40 } }, content_withheld: true })), 'Only Ines can read the rest of this.'],
+] as const) {
+  test(`the rest ${name}: no approve button, and the card says why`, async (t) => {
+    const { page, card, errors } = await open(t, bulk(3), 'compact', 1440, answer);
+    await press(page, 'Review').click();
+    await card.getByText(sentence).waitFor();
+    assert.deepEqual(await verbs(card), ['Dismiss', 'Details', 'Show less']);
+    assert.doesNotMatch(await card.innerText(), /Redacted|Yes/);
+    // Nothing of what came withheld stands in the place of the part that was sent.
+    assert.equal(await card.getByText('Record 3').count(), name === 'came withheld' ? 1 : 0);
+    await press(page, 'Show less').click();
+    assert.equal(await press(page, 'Import records').count(), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+for (const width of [1440, 390]) {
+  test(`${width} px: before a connected tool deletes, the box shows every field whole, and its buttons stay in view`, async (t) => {
+    const long = `The whole of it ${'harbor '.repeat(120)}ends here.`;
+    const params = { file_id: 'F-1', fileId: 'F-2', __deft_note: 'shown too', ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`field_${i + 1}`, `Value ${i + 1}`])), reason: long };
+    const { page, errors } = await open(t, invoice({ action: 'mcp__Store__delete_file', review_level: 'confirm', params }), 'review', width);
+    await press(page, 'Delete file').click();
+    const box = page.getByRole('dialog');
+    await box.waitFor();
+    const said = (await box.innerText()).replace(/\s+/g, ' ');
+    for (const words of ['file_id F-1', 'fileId F-2', '__deft_note', 'shown too', 'Value 30', long, 'This runs in a connected tool. Deft cannot undo it.']) assert.ok(said.includes(words), words);
+    assert.doesNotMatch(said, /more\b|…/);
+    const inView = () => box.locator('button').evaluateAll((all: HTMLElement[]) => all.map((el) => {
+      const { left, top, width: w, height: h } = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(left + w / 2, top + h / 2));
+    }));
+    assert.deepEqual(await inView(), [true, true]);
+    await page.waitForFunction(() => (document.activeElement as HTMLElement).innerText === 'Cancel');
+    // The keyboard reaches the end of it.
+    await page.getByRole('region', { name: 'Everything that is sent' }).focus();
+    await page.keyboard.press('End');
+    await page.waitForFunction(() => {
+      const end = document.querySelector('[role="dialog"] [data-approval-block="reason"]')!.getBoundingClientRect();
+      return end.bottom <= window.innerHeight;
+    });
+    assert.deepEqual(await inView(), [true, true], 'also at the end of the list');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    assert.equal(await approved(page), 0);
+    await box.getByRole('button', { name: 'Delete file' }).click();
+    await page.waitForFunction(() => (window as any).__approved === 1);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('a page for readers the server does not know goes to the whole workspace, so it is asked once more', async (t) => {
+  const { page, card } = await open(t, post('', { action: 'wiki_create', params: { title: 'Gate times', content: 'Ten.', scope: 'private' }, target: { kind: 'place', id: 'knowledge', name: 'Knowledge' } }), 'compact', 1440);
+  await press(page, 'Review').click();
+  assert.match(await card.innerText(), /Everyone in the workspace/);
+  await settle(page);
+  await press(page, 'Save page').click();
+  const box = page.getByRole('dialog');
+  await box.waitFor();
+  assert.match(await box.innerText(), /Everyone in the workspace will see it\./);
+  assert.equal(await approved(page), 0);
 });
 
 test('touch: every button of the card is at least 44 px, compact and full', async (t) => {

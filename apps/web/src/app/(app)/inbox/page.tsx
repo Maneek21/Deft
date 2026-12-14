@@ -247,6 +247,7 @@ export default function InboxPage() {
                       action={action}
                       onApprove={() => handleApprove(action)}
                       onReject={() => handleReject(action)}
+                      keepIn={tab}
                     />
                   </div>
                 );

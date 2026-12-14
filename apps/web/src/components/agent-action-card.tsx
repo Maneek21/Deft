@@ -22,7 +22,7 @@ import { neutralDocumentEditParams } from './documents/document-edit-preview';
 import { DocumentSuggestionCard } from './documents/document-suggestion-card';
 import { PendingCommentPreview, type CommentPreviewState } from './documents/pending-comment-preview';
 import { ActionLine, ActionReceipt, LINE_LINK, pressedAction, usePassFocusOn } from './action-receipt';
-import { ApprovalContentView, ApprovalTime, OPENED_GUARD_MS } from './approval-content-view';
+import { ApprovalContentView, ApprovalTime, ConnectedToolConfirm, OPENED_GUARD_MS } from './approval-content-view';
 import { Callout } from './controls/callout';
 import ConfirmDialog from './confirm-dialog';
 import { suggestionReviewHref } from '@/lib/suggestion-review';
@@ -32,7 +32,7 @@ import { useAuth } from '@/lib/auth-context';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
 import type { ApprovalFacts } from '@/lib/approval-action';
 import { approvalContent, compactBlocks, namedIn } from '@/lib/approval-content';
-import { checkApproval, isCheckingApproval, readActionNow, watchApprovals } from '@/lib/approval-decision';
+import { checkApproval, isCheckingApproval, keepAcceptedInPart, readActionNow, watchApprovals, type ActionNow } from '@/lib/approval-decision';
 import { approvalPress, type ApprovalContentState } from '@/lib/approval-press';
 import { useChatContext } from '@/lib/chat-context';
 import { loadTaskReviewLabels, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
@@ -41,6 +41,7 @@ import { stripHtml } from '@/lib/strip-html';
 import {
   approvalAudience,
   approvalErrorText,
+  approvalLevel,
   getAgentActionDisplayStatus,
   getAgentActionPresentation,
   getAgentActionProposerName,
@@ -49,13 +50,16 @@ import {
   getAppRunInspectorLabel,
   getAppRunReference,
   retryableApprovalMessage,
+  newPageScope,
   normalizeTaskLinkReview,
+  retriesImport,
 } from '@/lib/agent-action-presentation';
 
 const NO_PLACE = 'Deft cannot tell where this will go.';
 const NO_THREAD = 'Deft cannot tell which thread this answers.';
 const ONLY_REQUESTER = 'Only the person who asked can review this.';
 const GONE = 'This is no longer here.';
+const LOST_DOCUMENT = 'This document can no longer be opened.';
 const RUNS_OUTSIDE = 'This runs in a connected tool. Deft cannot undo it.';
 /** Verbs that take something away, so the box that asks has a red button. */
 const TAKES_AWAY = /^(?:remove|delete|archive|cancel|unlink|revoke|clear|void|refund)\b/i;
@@ -306,11 +310,14 @@ export function AgentActionCard({
   onApprove,
   onReject,
   variant = 'review',
+  keepIn,
 }: {
   action: AgentAction;
   onApprove: () => AgentActionMutationResult | Promise<AgentActionMutationResult>;
   onReject: () => AgentActionMutationResult | Promise<AgentActionMutationResult>;
   variant?: AgentActionCardVariant;
+  /** Where this card is shown (an Inbox lane, a message id), when what is decided on it stays there after its list is read again. */
+  keepIn?: string;
 }) {
   // M9 fix round 2 (I1): once the review route refuses this viewer an edit's review (403, 404), the card shows the
   // neutral "Document edit" in place of the private summary, in both variants, as the server shows anyone but the asker.
@@ -324,10 +331,6 @@ export function AgentActionCard({
   const [localError, setLocalError] = useState<string | null>(null);
   // DOCS-UI U7: "Accept {n} of {m}" from the suggestion card settles the card as accepted in part.
   const [partialAccept, setPartialAccept] = useState<{ actionId: string; applied: number; total: number } | null>(null);
-  const onPartiallyAccepted = useCallback((applied: number, total: number) => {
-    setPartialAccept({ actionId: givenAction.id, applied, total });
-    setLocalStatus('approved');
-  }, [givenAction.id, setLocalStatus]);
   const [localResult, setLocalResult] = useState<unknown>(null);
   // What the answer to this card's own approval said, until the list it is in is read again.
   const [localReceipt, setLocalReceipt] = useState<AgentActionReceipt | null>(null);
@@ -336,6 +339,11 @@ export function AgentActionCard({
   const [taskLinkReview, setTaskLinkReview] = useState<{ actionId: string; record: { label: string; href: string }; task: { identifier: string; title: string; project_name: string; href: string } } | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const { user, org, sessionCacheScope } = useAuth();
+  const onPartiallyAccepted = useCallback((applied: number, total: number) => {
+    setPartialAccept({ actionId: givenAction.id, applied, total });
+    setLocalStatus('approved');
+    if (keepIn !== undefined && applied < total) keepAcceptedInPart(sessionCacheScope, keepIn, givenAction);
+  }, [givenAction, keepIn, sessionCacheScope, setLocalStatus]);
   const chat = useChatContext();
   // Retired historical effects stay visible, but cannot be approved as a new action.
   const retiredEmailAction=action.action==='email_send'||(action.action==='app_run_invoke'&&action.params.capability_label==='send_email'&&action.params.safe_preview?.fields?.provider_kind!=='app_runtime');
@@ -377,8 +385,9 @@ export function AgentActionCard({
     setCommentState(state);
     if (state === 'refused') setRefusedComment(givenAction.id);
   }, [givenAction.id]);
-  // The whole action, read once when the list sent only a part of it; `null` until then.
-  const [whole, setWhole] = useState<{ id: string; action: AgentAction | null } | null>(null);
+  // What the read of the whole action answered, when the list sent only a part of it: the action, `gone`, or null
+  // when it could not be read. Nothing until then.
+  const [whole, setWhole] = useState<{ id: string; now: ActionNow | 'gone' | null } | null>(null);
   const cardRef = useRef<HTMLElement>(null);
   const approveRef = useRef<HTMLButtonElement>(null);
   const openedAt = useRef(0);
@@ -473,10 +482,16 @@ export function AgentActionCard({
   const view = variant === 'compact' && openedFor !== action.id ? 'compact' : 'full';
   const sent = useMemo(() => approvalContent(action, currentTaskLabels), [action, currentTaskLabels]);
   const rest = whole?.id === action.id ? whole : null;
-  const content = useMemo(() => {
-    if (!sent.part || !rest?.action) return sent;
-    const all = approvalContent({ ...action, params: rest.action.params }, currentTaskLabels);
-    return all.part || all.withheld ? sent : all;
+  // Only a read that worked stands in the place of what was sent, also when it still has less than all of it. One that
+  // failed can be tried again. One that was refused, or says that this person may not read the rest, ends it.
+  const [content, restRefused] = useMemo((): [typeof sent, 'failed' | 'gone' | 'unseen' | 'withheld' | null] => {
+    if (!sent.part || !rest) return [sent, null];
+    if (rest.now === null) return [sent, 'failed'];
+    if (rest.now === 'gone') return [{ ...sent, blocks: [] }, 'gone'];
+    const { params, content_redacted, content_withheld } = rest.now;
+    if (content_redacted) return [sent, 'unseen'];
+    const all = approvalContent({ ...action, params, content_withheld }, currentTaskLabels);
+    return all.withheld ? [sent, 'withheld'] : [all, null];
   }, [sent, rest, action, currentTaskLabels]);
   const restWanted = view === 'full' && sent.part !== null && !sent.withheld && rest === null && resolvedStatus === 'pending';
   useEffect(() => {
@@ -484,7 +499,7 @@ export function AgentActionCard({
     let here = true;
     const scope = getActiveSessionCacheScope();
     void readActionNow(action.id).then((now) => {
-      if (here && scope === getActiveSessionCacheScope()) setWhole({ id: action.id, action: now === null || now === 'gone' ? null : now });
+      if (here && scope === getActiveSessionCacheScope()) setWhole({ id: action.id, now });
     });
     return () => { here = false; };
   }, [restWanted, action.id]);
@@ -493,22 +508,26 @@ export function AgentActionCard({
   const special = retiredEmailAction || needsTaskLinkReview || needsRuntimeReview || needsNativeReview;
   const specialReady = needsTaskLinkReview ? reviewedTaskLink !== null : needsRuntimeReview ? runtimeReviewReady : nativeReviewReady;
   // What these are goes beyond their parameters, so it is said on both cards.
-  const disclosed = isAppRunAction || needsTaskLinkReview || presentation.fullSummary === true || typeof action.params.__deft_bulk_retry_of_action_id === 'string';
+  const disclosed = isAppRunAction || needsTaskLinkReview || presentation.fullSummary === true || retriesImport(action);
   const isComment = action.action === 'comment_on_document';
   const commentRefused = isComment && refusedComment === action.id;
+  // The comment is withheld from the very person who asked for it only when they can no longer open the document.
+  const lostDocument = isComment && action.content_withheld === true && reviewControls.approve && Boolean(user?.name) && action.requested_by_name === user?.name;
   const readsComment = isComment && reviewControls.approve && !action.content_withheld && !action.content_redacted && !commentRefused;
   const compactCut = view === 'compact' && (compactContent.cut || (fits !== true && (content.blocks.length > 0 || isComment)));
-  const contentState: ApprovalContentState = action.content_redacted ? 'unseen'
+  const contentState: ApprovalContentState = action.content_redacted || restRefused === 'unseen' ? 'unseen'
     : retiredEmailAction ? 'loading'
     : special ? (view === 'compact' ? 'cut' : specialReady ? 'complete' : 'loading')
+    : lostDocument || restRefused === 'gone' || restRefused === 'withheld' ? 'refused'
     : isComment && action.content_withheld ? 'withheld'
     : isComment && !readsComment ? 'refused'
     : isComment && commentState !== 'shown' ? (commentState === 'failed' ? 'failed' : 'loading')
     : content.withheld ? 'withheld'
     : restWanted ? 'loading'
+    : restRefused === 'failed' && view === 'full' ? 'failed'
     : content.part ? 'part'
     : compactCut ? 'cut' : 'complete';
-  const press = approvalPress({ view, content: contentState, level: action.review_level ?? 'confirm', unnamed: content.unnamed });
+  const press = approvalPress({ view, content: contentState, level: approvalLevel(action), unnamed: content.unnamed });
   // An agent's suggested document edit (M9; DOCS-UI U7): DocumentSuggestionCard while it is pending, the review's words once settled.
   const isDocumentEdit = action.action === 'edit_document';
   const documentEditIds = isDocumentEdit && typeof action.params.document_id === 'string' && typeof action.params.suggestion_id === 'string'
@@ -634,7 +653,15 @@ export function AgentActionCard({
 
   function openFull() {
     openedAt.current = Date.now();
+    if (restRefused === 'failed') setWhole(null);
     setOpenedFor(action.id);
+  }
+
+  /** Reads the rest again. The button goes with the press, so the card keeps the place. */
+  function tryRestAgain() {
+    openedAt.current = Date.now();
+    setWhole(null);
+    cardRef.current?.focus({ preventScroll: true });
   }
 
   function pressMain() {
@@ -787,7 +814,7 @@ export function AgentActionCard({
       <>
         <ActionLine tone="quiet" icon={<Clock3 size={16} strokeWidth={1.7} />} focusFor={action.id}>
           <span className="min-w-0 flex-1 break-words">{isAppRunAction ? 'App action expired before review.' : isDocumentEdit ? SUGGESTION_EXPIRED
-            : `${presentation.headline}. It expired before review. Check the source before recreating it.`}</span>
+            : `${presentation.headline}. This expired before anyone decided. Check the source before recreating it.`}</span>
           {noted}
           {appRunInspectorButton}
         </ActionLine>
@@ -820,18 +847,21 @@ export function AgentActionCard({
   const agent = getAgentActionProposerName(action);
   const reader = action.requested_by_name?.trim() || 'the person who asked';
   const notShown = contentState === 'unseen' ? 'Someone who can open this has to approve it.'
-    : contentState === 'refused' ? (commentRefused ? GONE : ONLY_REQUESTER)
+    : contentState === 'refused' ? (commentRefused || restRefused === 'gone' ? GONE : lostDocument ? LOST_DOCUMENT
+      : restRefused === 'withheld' ? `Only ${reader} can read the rest of this.` : ONLY_REQUESTER)
+    : contentState === 'failed' && restRefused === 'failed' ? `${content.part} The rest could not be loaded.`
     : !special && content.part ? content.part
     : contentState !== 'withheld' ? null
     : action.content_withheld ? `Only ${reader} can read this draft.`
     : 'Deft cannot show all of this here.';
   const connected = action.connected_tool === true || action.action.startsWith('mcp__');
   const noPlace = action.target?.kind === 'thread' && action.target.name ? NO_THREAD : NO_PLACE;
-  const thing = disclosed && presentation.title ? truncate(presentation.title, 160) : namedIn(content.blocks);
+  const thing = connected ? '' : disclosed && presentation.title ? truncate(presentation.title, 160) : namedIn(content.blocks);
   const confirmText = [
     `${presentation.headline}${thing ? `: ${thing}` : ''}.`,
     !notShown ? '' : content.part === notShown ? notShown : `You have not been shown all of it. ${notShown}`,
     content.unnamed ? noPlace : '',
+    action.action === 'wiki_create' && newPageScope(action.params) === 'unknown' ? 'Everyone in the workspace will see it.' : '',
     connected ? RUNS_OUTSIDE : '',
   ].filter(Boolean).join(' ');
   const time = action.created_at ? <ApprovalTime at={action.created_at} /> : null;
@@ -902,7 +932,9 @@ export function AgentActionCard({
       {localError && <Callout tone="error" urgent><span className="break-words [overflow-wrap:anywhere]">{approvalErrorText(localError)}</span></Callout>}
 
       <div className="flex flex-wrap items-center gap-2">
-        {reviewControls.approve && press !== 'none' && (
+        {reviewControls.approve && restRefused === 'failed' && view === 'full' ? (
+          <button type="button" onClick={tryRestAgain} disabled={isBusy} className="deft-btn deft-btn-secondary">Try again</button>
+        ) : reviewControls.approve && press !== 'none' && (
           <button type="button" ref={approveRef} onClick={pressMain} disabled={isBusy || press === 'wait'} className="deft-btn deft-btn-primary">
             {press === 'review' ? 'Review' : presentation.approveLabel}
           </button>
@@ -923,7 +955,13 @@ export function AgentActionCard({
         )}
       </div>
       {appRunInspector}
-      {confirming && press === 'confirm' && (
+      {confirming && press === 'confirm' && connected && (
+        <ConnectedToolConfirm title={`${presentation.approveLabel}?`} message={confirmText} blocks={content.blocks} confirmLabel={presentation.approveLabel}
+          danger={TAKES_AWAY.test(presentation.approveLabel)} returnFocusRef={approveRef}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => { setConfirming(false); void handleApprove(); }} />
+      )}
+      {confirming && press === 'confirm' && !connected && (
         <ConfirmDialog title={`${presentation.approveLabel}?`} message={confirmText} confirmLabel={presentation.approveLabel}
           danger={TAKES_AWAY.test(presentation.approveLabel)} returnFocusRef={approveRef}
           onCancel={() => setConfirming(false)}

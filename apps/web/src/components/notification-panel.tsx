@@ -129,6 +129,7 @@ export function NotificationPanel({ onClose, anchorRef }: { onClose: () => void;
                   variant="compact"
                   onApprove={() => mutateApproval(action, 'approve')}
                   onReject={() => mutateApproval(action, 'reject')}
+                  keepIn="needs_you"
                 />
               </div>
             );

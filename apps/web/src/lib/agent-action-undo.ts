@@ -54,7 +54,7 @@ async function request(id: string): Promise<UndoResult> {
   let response: Response | null = null;
   // A request that broke off may have arrived all the same.
   try { response = await api.post(`/api/agent/actions/${encodeURIComponent(id)}/undo`, {}); } catch { /* read again below */ }
-  const body = response && !response.ok ? await response.json().catch(() => null) as { error?: unknown } | null : null;
+  const body = response && !response.ok ? await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null : null;
   if (left()) return LEFT;
   if (response?.ok) {
     here().undone.set(id, { at: new Date().toISOString(), mine: true, by: null });
@@ -63,7 +63,9 @@ async function request(id: string): Promise<UndoResult> {
   }
   if (response?.status === 404) return refuse('You can no longer undo this.');
   const said = typeof body?.error === 'string' && body.error.trim() ? body.error : null;
-  if (response && response.status !== 409 && said) return { ok: false, message: said };
+  // Nothing is left to undo, so Undo goes at once; when somebody was first, the action says who it was and when.
+  const over = body?.code === 'ALREADY_UNDONE' ? refuse('Already undone.') : body?.code === 'UNDO_UNSUPPORTED' ? refuse(said ?? 'This action cannot be undone.') : null;
+  if (!over && response && response.status !== 409 && said) return { ok: false, message: said };
 
   // Refused as things stand, or nobody knows what came of it: the action itself says.
   const now = await readActionNow(id);
@@ -75,6 +77,7 @@ async function request(id: string): Promise<UndoResult> {
     tell();
     return response ? { ok: false, message: 'Already undone.' } : { ok: true };
   }
+  if (over) return over;
   const message = said ?? (response ? 'Could not undo this. Try again.' : 'Could not reach the server. Check your connection and try again.');
   return now?.receipt && !now.receipt.can_undo ? refuse(message) : { ok: false, message };
 }

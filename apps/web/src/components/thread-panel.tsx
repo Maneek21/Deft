@@ -715,6 +715,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             variant="compact"
             onApprove={() => decide(msgId, action, 'approve', refreshApprovals)}
             onReject={() => decide(msgId, action, 'reject', refreshApprovals)}
+            keepIn={msgId}
           />
         ))}
       </div>
