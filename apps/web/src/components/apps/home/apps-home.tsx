@@ -57,7 +57,7 @@ export function BuildYourOwnPanel({
           </a>
         </div>
         {canManage ? (
-          <div className="flex flex-col gap-2 sm:flex-row md:flex-col md:items-stretch lg:flex-row">
+          <div className="flex flex-col gap-2 sm:flex-row md:shrink-0 md:flex-col md:items-stretch lg:flex-row">
             <button
               id="apps-upload-button"
               type="button"
