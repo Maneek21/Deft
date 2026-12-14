@@ -690,6 +690,28 @@ test('Cut compares and clears against the sheet as it is, not as it was last dra
   ydoc.destroy();
 });
 
+test("the keyboard's Cut does as the button does: a cell that changed meanwhile stays, and it says so", async (t) => {
+  const { snapshot, ydoc, at } = sheet();
+  await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+    const grid = () => reactProps(page.doc.querySelector('[role="grid"]')!) as unknown as { onCut: (e: unknown) => void };
+    const copied: Record<string, string> = {};
+    const event = { preventDefault() {}, clipboardData: { setData: (type: string, value: string) => { copied[type] = value; } } };
+    // The change arrives and Ctrl+X is pressed before anything is drawn again.
+    await act(async () => {
+      applyCellBatchToYDoc(ydoc, { [cellKey(snapshot.rows[0]!, snapshot.cols[0]!)]: 'Theirs' }, 'remote');
+      grid().onCut(event);
+    });
+    assert.equal(copied['text/plain'], 'Tea');
+    assert.equal(at(0, 0), 'Theirs');
+    assert.match(page.doc.body.textContent ?? '', /changed while/);
+    // With nothing changed it takes what it copied.
+    await act(async () => grid().onCut(event));
+    assert.equal(copied['text/plain'], 'Theirs');
+    assert.equal(at(0, 0), null);
+  });
+  ydoc.destroy();
+});
+
 test('the row menu stays with its row when another row is inserted above, and closes when its row goes', async (t) => {
   const { snapshot, ydoc } = sheet();
   const teaRow = () => yDocToSnapshot(ydoc).rows.includes(snapshot.rows[0]!);

@@ -68,6 +68,16 @@ function isOwnCopy(text: string, copied: Copied): boolean {
   return text !== '' && text.replace(/\r\n/g, '\n') === clipboardTextFor(copied);
 }
 
+/** Copied cells by their own ids, each with the value that was copied. */
+type HeldCells = Array<[string, CellRawValue | null]>;
+/** The end of a Cut, from the button or the keyboard: the copied cells go only while they all hold what was copied. */
+function removeCopied(model: SheetModel, held: HeldCells) {
+  const empty = Object.fromEntries(held.map(([key]) => [key, null]));
+  if (!model.applyCellBatchIfUnchanged(empty, Object.fromEntries(held))) {
+    model.showNotice('Those cells changed while they were being copied, so nothing was removed.');
+  }
+}
+
 type FormulaPickDrag = {
   startRow: number;
   startCol: number;
@@ -382,6 +392,19 @@ export function SheetGrid({
     });
   }, []);
 
+  const selectedCells = useCallback((): HeldCells => {
+    const held: HeldCells = [];
+    if (!normSel) return held;
+    for (let vr = normSel.minRow; vr <= normSel.maxRow; vr += 1) {
+      const rowId = snapshot.rows[visibleRowIndices[vr] ?? -1];
+      for (let c = normSel.minCol; c <= normSel.maxCol; c += 1) {
+        const colId = snapshot.cols[c];
+        if (rowId && colId) held.push([cellKey(rowId, colId), snapshot.cells[cellKey(rowId, colId)] ?? null]);
+      }
+    }
+    return held;
+  }, [normSel, snapshot, visibleRowIndices]);
+
   const handleCopy = useCallback(
     (e: ClipboardEvent<HTMLDivElement>) => {
       if (editing || !effectiveSelection) return;
@@ -402,10 +425,11 @@ export function SheetGrid({
   const handleCut = useCallback(
     (e: ClipboardEvent<HTMLDivElement>) => {
       if (editing || !canEdit || !effectiveSelection) return;
+      const held = selectedCells();
       handleCopy(e);
-      model.clearSelectionCells();
+      removeCopied(model, held);
     },
-    [editing, canEdit, effectiveSelection, handleCopy, model],
+    [editing, canEdit, effectiveSelection, selectedCells, handleCopy, model],
   );
 
   const pasteText = useCallback(
@@ -480,23 +504,12 @@ export function SheetGrid({
   const cutFromToolbar = useCallback(async () => {
     setRangeMode(false);
     if (!canEdit || !normSel) return;
-    // The cells as they are now, by their own ids: the choice and the sheet may both move while the clipboard answers.
-    const held: Array<[string, CellRawValue | null]> = [];
-    for (let vr = normSel.minRow; vr <= normSel.maxRow; vr += 1) {
-      const rowId = snapshot.rows[visibleRowIndices[vr] ?? -1];
-      for (let c = normSel.minCol; c <= normSel.maxCol; c += 1) {
-        const colId = snapshot.cols[c];
-        if (rowId && colId) held.push([cellKey(rowId, colId), snapshot.cells[cellKey(rowId, colId)] ?? null]);
-      }
-    }
-    // Nothing is removed unless it reached the clipboard first, and nothing that is no longer what was copied.
+    // The cells as they are now: the choice and the sheet may both move while the clipboard answers.
+    const held = selectedCells();
+    // Nothing is removed unless it reached the clipboard first.
     if (!await writeSelection()) return;
-    const now = latestRef.current;
-    const empty = Object.fromEntries(held.map(([key]) => [key, null]));
-    if (!now.applyCellBatchIfUnchanged(empty, Object.fromEntries(held))) {
-      now.showNotice('Those cells changed while they were being copied, so nothing was removed.');
-    }
-  }, [canEdit, normSel, snapshot, visibleRowIndices, writeSelection]);
+    removeCopied(latestRef.current, held);
+  }, [canEdit, normSel, selectedCells, writeSelection]);
 
   const pasteFromToolbar = useCallback(async () => {
     setRangeMode(false);
