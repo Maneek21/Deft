@@ -158,7 +158,7 @@ test('people are circles and agents squares in both boxes: the kind, Defty by id
   for (const file of ['event-detail-modal.tsx', 'create-event-modal.tsx']) {
     const source = read(`../components/calendar/${file}`);
     assert.match(source, /<PersonAvatar\b[^>]*kind=\{[^}]*kind\}[^>]*isDefty=\{/, `${file}: kind and isDefty`);
-    assert.match(source, /defty_user_id/, `${file}: Defty by id`);
+    assert.match(source, /useDeftyUserId\(\)/, `${file}: Defty by id`);
     assert.match(source, /<AIBadge\b/, `${file}: the word Agent`);
   }
 });

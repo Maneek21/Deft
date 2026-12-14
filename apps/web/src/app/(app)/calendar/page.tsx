@@ -291,7 +291,7 @@ export default function CalendarPage() {
   return (
     <div className="flex flex-1 h-full min-h-0 overflow-hidden">
       {/* Main calendar area */}
-      <div className="flex flex-col flex-1 min-w-0 p-4 md:px-6">
+      <div className="flex flex-col flex-1 min-w-0">
         <CalendarHeader
           view={view}
           anchor={anchor}
@@ -304,7 +304,7 @@ export default function CalendarPage() {
         />
 
         {loadFailed && !loading && (
-          <div className="mx-1 mb-3">
+          <div className="mx-4 mb-3">
             <Callout tone="error" urgent action={
               <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm flex-shrink-0" onClick={() => { setLoading(true); void refetchCalData().finally(() => setLoading(false)); }}>
                 Try again
@@ -317,7 +317,7 @@ export default function CalendarPage() {
 
         {/* The open view, on one floating card. */}
         <div id={VIEW_PANEL} role="tabpanel" aria-labelledby={segmentedTabId(VIEW_PANEL, view)} data-testid="calendar-card"
-          className="deft-soft-card flex flex-col flex-1 min-h-0 overflow-hidden">
+          className="deft-soft-card mx-4 mb-4 flex flex-col flex-1 min-h-0 overflow-hidden">
           {loading ? (
             <div role="status" aria-label="Loading calendar" className="flex items-center justify-center flex-1">
               <Loader2 size={20} aria-hidden="true" className="animate-spin" style={{ color: 'var(--outline)' }} />
