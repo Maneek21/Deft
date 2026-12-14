@@ -76,6 +76,9 @@ test('one filter row holds the search, every kind and every scope', () => {
   assert.match(html, /aria-label="Type: All types"/);
   assert.match(html, /aria-label="Scope: Personal"/);
   assert.equal((html.match(/aria-haspopup="menu"/g) ?? []).length, 2);
+  // Both are the shared filter pill, and only the one that narrows the list is marked.
+  assert.equal((html.match(/class="deft-pill"/g) ?? []).length, 2);
+  assert.equal((html.match(/data-active="true"/g) ?? []).length, 1);
   // The two menus share a box of their own, so on a narrow screen they move under the search together.
   const menus = /<div data-wiki-menus="true"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
   assert.equal((menus.match(/aria-haspopup="menu"/g) ?? []).length, 2);
@@ -90,7 +93,8 @@ test('the list has one row of views and keeps New on a phone', () => {
   assert.equal((page.match(/VIEWS\.map\(|<SegmentedTabs\b/g) ?? []).length, 1);
   assert.doesNotMatch(page, /mobileViewFilters|scopeFilters\.map|typeFilters\.map/);
   const header = /( *)<PageHeader\n[\s\S]*?\n\1\/>/.exec(page)![0];
-  assert.doesNotMatch(header, /\bcompact\b|hidden md:|md:hidden/, 'the title and New are there at every width');
+  // Only the quiet line may step aside on a phone; knowledge-mounted.test.ts looks for the title and New there.
+  assert.doesNotMatch(header, /\bcompact\b|hidden md:|(?<!max-)md:hidden/, 'the title and New are there at every width');
   assert.match(header, /<Plus[^>]*\/> New/);
   assert.match(header, /Export/);
 });
@@ -128,6 +132,8 @@ test('a list or a count that could not load says so, and is not shown as empty o
     [PICKER, [/Templates could not be loaded\./]],
   ];
   for (const [file, messages] of expect) for (const message of messages) assert.match(source(file), message, `${file} ${message}`);
+  // A count of nothing that is known is shown as nothing, not left out.
+  assert.match(source(SKILLS), /<SegmentedTabs[\s\S]{0,80}?showZero/);
   assert.doesNotMatch(source(SKILLS), /installed_on_agents: 0/);
   assert.doesNotMatch(source(SKILL), /installed_on_agents \?\? 0\} agents/);
 });

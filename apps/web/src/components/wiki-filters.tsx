@@ -30,8 +30,8 @@ export function WikiFilters({ search, onSearch, type, onType, scope, onScope }: 
         className="deft-input !w-auto flex-1 basis-40 md:max-w-72"
       />
       <div data-wiki-menus className="flex items-center gap-2">
-        <MenuSelect ariaLabel="Type" value={type} options={WIKI_TYPE_FILTERS} onChange={onType} menuWidth={200} />
-        <MenuSelect ariaLabel="Scope" value={scope} options={WIKI_SCOPE_FILTERS} onChange={onScope} menuWidth={180} />
+        <MenuSelect variant="filter" active={type !== 'all'} ariaLabel="Type" value={type} options={WIKI_TYPE_FILTERS} onChange={onType} menuWidth={200} />
+        <MenuSelect variant="filter" active={scope !== 'all'} ariaLabel="Scope" value={scope} options={WIKI_SCOPE_FILTERS} onChange={onScope} menuWidth={180} />
       </div>
     </div>
   );

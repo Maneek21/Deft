@@ -1132,7 +1132,7 @@ export default function KnowledgePage() {
     <div className="flex flex-col h-full overflow-y-auto md:overflow-hidden">
       <PageHeader
         title="Knowledge Wiki"
-        note="What your workspace knows: decisions, facts and how things are done."
+        note={<span className="max-md:hidden">What your workspace knows: decisions, facts and how things are done.</span>}
         actions={
           <>
             <button type="button" onClick={() => setShowCreate(true)} className="deft-btn deft-btn-primary">
@@ -1651,20 +1651,20 @@ export default function KnowledgePage() {
               const isBeingReversed = reversingId === entry.id;
               const facts = getMemoryProvenanceLabels(entry);
               return (
-                <div key={entry.id} data-wiki-row className="flex items-stretch">
-                  <button type="button" className="min-w-0 flex-1 p-3 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] md:p-4" onClick={() => setSelectedSlug(entry.slug)}>
+                <div key={entry.id} data-wiki-row className="relative">
+                  <button type="button" className="block w-full px-3 py-2.5 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] md:p-4" onClick={() => setSelectedSlug(entry.slug)}>
                     <span className="flex items-start gap-3">
                       <WikiTypeTile type={entry.type} />
                       <span className="block min-w-0 flex-1">
-                        <span className="block text-[14px] font-medium leading-5 [overflow-wrap:anywhere]" style={{ color: reversed ? 'var(--outline)' : 'var(--on-surface)', textDecoration: reversed ? 'line-through' : 'none' }}>
+                        <span className={`block text-[14px] font-medium leading-5 [overflow-wrap:anywhere] ${isDecision ? 'pr-12 md:pr-32' : ''}`} style={{ color: reversed ? 'var(--outline)' : 'var(--on-surface)', textDecoration: reversed ? 'line-through' : 'none' }}>
                           {entry.title}
                         </span>
                         {entry.summary && (
-                          <span className="line-clamp-1 text-[13px] leading-[18px] [overflow-wrap:anywhere] md:line-clamp-2" style={{ color: 'var(--on-surface-variant)' }}>
+                          <span className={`line-clamp-1 text-[13px] leading-[18px] [overflow-wrap:anywhere] md:line-clamp-2 ${isDecision ? 'pr-12 md:pr-32' : ''}`} style={{ color: 'var(--on-surface-variant)' }}>
                             {entry.summary}
                           </span>
                         )}
-                        <span className="deft-label deft-num mt-1 block truncate md:whitespace-normal [&>*]:mr-3">
+                        <span className="deft-label deft-num mt-1 block truncate md:whitespace-normal [&>*]:mr-3 [&>.deft-chip]:!py-0">
                           <span>{wikiTypeVisual(entry.type).label}</span>
                           {isDecision && <DecisionState reversed={reversed} />}
                           <ConfidenceMark value={entry.confidence} />
@@ -1682,7 +1682,7 @@ export default function KnowledgePage() {
                   </button>
                   {/* Decision reverse / re-activate actions */}
                   {isDecision && (
-                    <div className="flex shrink-0 items-center pr-3 md:pr-4">
+                    <div className="absolute right-2 top-1 md:right-4 md:top-3">
                       <button type="button"
                         onClick={() => setReversing({ entry, title: entry.title, to: !reversed })}
                         disabled={isBeingReversed}

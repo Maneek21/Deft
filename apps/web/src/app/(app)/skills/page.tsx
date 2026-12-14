@@ -156,6 +156,7 @@ export default function SkillsPage() {
         note="Browse agent skills and fork them for your organization."
         tabs={
           <SegmentedTabs
+            showZero
             label="Where skills come from"
             items={(Object.keys(SOURCE_LABEL) as SourceTab[]).map((t) => {
               const Icon = SOURCE_ICON[t];

@@ -75,6 +75,7 @@ type Answers = (method: string, url: URL) => Answer | undefined;
 
 const usual: Answers = (method, url) => {
   const at = url.pathname;
+  if (at === '/api/native-mentions/backlinks') return { body: { backlinks: [], limited: false } };
   if (method !== 'GET') return undefined;
   if (at === '/api/wiki') return { body: url.searchParams.get('type') === 'resource' ? { pages: [], total: 0 } : { pages: PAGES, total: PAGES.length } };
   if (at === '/api/wiki/graph') return { body: GRAPH };
@@ -113,6 +114,9 @@ const box = async (locator: any) => (await locator.boundingBox())!;
 for (const width of [390, 360]) test(`${width} px: search has its own line, the two filters share the next, and about five rows show`, async (t) => {
   const { page, errors } = await open(t, '/knowledge', { width, height: 844, touch: true });
   await page.getByText('Support hours').waitFor();
+  const heading = await box(page.getByRole('heading', { name: 'Knowledge Wiki' }));
+  const add = await box(page.getByRole('button', { name: 'New', exact: true }));
+  assert.ok(add.y < heading.y + heading.height && add.y + add.height > heading.y, 'New shares the title line');
   const search = await box(page.getByRole('textbox', { name: 'Search wiki' }));
   const type = await box(page.getByRole('button', { name: /^Type:/ }));
   const scope = await box(page.getByRole('button', { name: /^Scope:/ }));
@@ -128,7 +132,10 @@ for (const width of [390, 360]) test(`${width} px: search has its own line, the 
   assert.equal(await page.locator('[data-confidence-bar]:visible').count(), 0, 'no bar on a phone');
   // 116 px of the screen belong to the app's top bar and tab bar, which are not mounted here.
   const shown = rows.filter((row: { top: number; height: number }) => row.top + row.height <= 844 - 116).length;
-  assert.ok(shown >= 4, `rows in view: ${shown}`);
+  assert.ok(shown >= 4 && rows[4]!.top < 844 - 116, `about five rows in view: ${shown} whole, the fifth at ${rows[4]!.top}px`);
+  // A decision's row keeps its state and its confidence in sight beside Reverse.
+  const sure = await box(page.locator('[data-wiki-row]').first().getByText('92% confidence'));
+  assert.ok(sure.x + sure.width <= width - 16, 'the confidence is not cut off');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no sideways scroll');
   // What stands above the list goes with it.
   const before = await box(page.getByRole('heading', { name: 'Knowledge Wiki' }));
@@ -173,6 +180,12 @@ test('the graph by keyboard: each page has a name and a ring, and Enter opens it
   await page.keyboard.press('Enter');
   await page.getByRole('heading', { level: 1, name: 'Beacon architecture' }).waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('Skills: a tab with nothing in it says 0', async (t) => {
+  const { page } = await open(t, '/skills');
+  await page.getByText('Release notes').waitFor();
+  assert.equal(await page.getByRole('tab', { name: /Marketplace/ }).innerText().then((words: string) => words.replace(/\s+/g, ' ')), 'Marketplace 0');
 });
 
 test('a filter with no match says so and clears; "Create First Page" is only for an empty wiki', async (t) => {
