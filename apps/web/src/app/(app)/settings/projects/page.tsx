@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { read } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
 import { Archive, RotateCcw, Loader2, FolderX, Clock3, ShieldCheck } from 'lucide-react';
 import { formatRelative } from '@/lib/time';
 
@@ -18,23 +20,15 @@ export default function ProjectsRecoveryPage() {
   const [loading, setLoading] = useState(true);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const res = await api.get('/api/projects/recently-deleted');
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
-        setError(j?.error || `Failed to load (HTTP ${res.status})`);
-        return;
-      }
-      setProjects(await res.json());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load');
-    } finally {
-      setLoading(false);
-    }
+    const answer = await read<typeof projects>(api.get('/api/projects/recently-deleted'));
+    setLoadFailed(answer.ok ? null : { refused: answer.refused });
+    if (answer.ok) setProjects(answer.data);
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -96,6 +90,8 @@ export default function ProjectsRecoveryPage() {
         <div className="flex items-center gap-2 text-[13px]" style={{ color: 'var(--muted)' }}>
           <Loader2 size={14} className="animate-spin" /> Loading…
         </div>
+      ) : loadFailed && projects.length === 0 ? (
+        <LoadFailed what="deleted projects" refused={loadFailed.refused} onRetry={() => void load()} />
       ) : projects.length === 0 ? (
         <div
           className="flex flex-col items-center justify-center py-16 px-6 rounded-lg text-center border border-dashed border-[var(--outline-variant)]"
@@ -118,7 +114,7 @@ export default function ProjectsRecoveryPage() {
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-[13px] font-medium truncate" style={{ color: 'var(--foreground)' }}>{p.name}</span>
+                  <span title={p.name} className="text-[13px] font-medium truncate" style={{ color: 'var(--foreground)' }}>{p.name}</span>
                   <span className="text-[11px] px-1.5 py-0.5 rounded-full" style={{ background: 'var(--surface-container)', color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>
                     {p.prefix}
                   </span>

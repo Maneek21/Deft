@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { api } from '@/lib/api';
 import { PersonAvatar } from '@/components/person-avatar';
 import { useAuth } from '@/lib/auth-context';
-import { Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
+import { CheckCircle2, Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
 import { TwoStepSettings } from '@/components/two-step-settings';
@@ -455,7 +455,12 @@ export default function ProfileSettingsPage() {
 
           <div className="border-t pt-5 xl:col-span-2" style={{ borderColor: 'var(--border)' }}>
             {error && <div className="mb-3 text-[13px]" style={{ color: 'var(--status-red)' }}>{error}</div>}
-            {saveMessage && <div className="mb-3 text-[13px]" style={{ color: 'var(--status-green)' }}>{saveMessage}</div>}
+            {saveMessage && (
+              <div role="status" className="mb-3 flex items-center gap-1.5 text-[13px]" style={{ color: 'var(--status-done-fg)' }}>
+                <CheckCircle2 size={14} className="shrink-0" aria-hidden="true" />
+                {saveMessage}
+              </div>
+            )}
             <button type="submit" disabled={saving || !name.trim()} className="deft-btn deft-btn-primary">
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
               Save profile & preferences

@@ -86,8 +86,20 @@ const TRUST_LABELS: Record<string, string> = {
 
 const isSelfHosted = process.env.NEXT_PUBLIC_DEFT_SELF_HOSTED === 'true';
 
+// Product names, spelled as their makers spell them.
+const RUNTIME_NAMES: Record<string, string> = {
+  codex: 'Codex',
+  claude_code: 'Claude Code',
+  claude_desktop: 'Claude Desktop',
+  chatgpt: 'ChatGPT',
+  cursor: 'Cursor',
+  openclaw: 'OpenClaw',
+  hermes: 'Hermes',
+  custom_mcp: 'custom MCP',
+};
+
 function runtimeLabel(value: string | null | undefined): string {
-  return value ? value.replace(/_/g, ' ') : 'custom MCP';
+  return value ? RUNTIME_NAMES[value] ?? value.replace(/_/g, ' ') : 'custom MCP';
 }
 
 /** Each state's colours: the same pairs the task statuses use. */
@@ -267,7 +279,7 @@ export default function AgentEmployeesPage() {
                 className="deft-input pl-9"
               />
             </label>
-            <div className="mt-3 flex gap-1.5 overflow-x-auto whitespace-nowrap" aria-label="Filter agent employees">
+            <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Filter agent employees">
               {AGENT_EMPLOYEE_FLEET_FILTERS.map((filter) => {
                 const count = filter.id === 'all' ? employees.length : fleetCounts[filter.id];
                 return (
@@ -327,6 +339,7 @@ export default function AgentEmployeesPage() {
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <p
+                      title={emp.name}
                       className="max-w-full truncate text-[14px] font-medium"
                       style={{ color: 'var(--on-surface)' }}
                     >
@@ -395,26 +408,27 @@ export default function AgentEmployeesPage() {
                 )}
                 {/* Toggle switch */}
                 <button
+                  type="button"
+                  role="switch"
+                  aria-checked={emp.is_active}
                   onClick={(e) => { e.stopPropagation(); handleToggleActive(emp); }}
                   disabled={togglingId === emp.id}
-                  className="relative before:absolute before:-inset-x-1 before:-inset-y-3 before:content-['']"
-                  style={{ width: 36, height: 20 }}
+                  className="deft-control deft-control-sm flex shrink-0 items-center justify-center"
                   title={emp.is_active ? 'Pause agent' : 'Resume agent'}
                   aria-label={emp.is_active ? `Pause ${emp.name}` : `Resume ${emp.name}`}
                 >
-                  <div
-                    className="absolute inset-0 rounded-full transition-colors"
+                  <span
+                    className="relative block h-5 w-9 rounded-full border transition-colors"
                     style={{
                       background: emp.is_active ? 'var(--accent-fill)' : 'var(--outline)',
+                      borderColor: emp.is_active ? 'var(--primary-container)' : 'var(--input-border)',
                     }}
-                  />
-                  <div
-                    className="absolute top-0.5 w-4 h-4 rounded-full transition-transform bg-white"
-                    style={{
-                      left: 2,
-                      transform: emp.is_active ? 'translateX(16px)' : 'translateX(0)',
-                    }}
-                  />
+                  >
+                    <span
+                      className="absolute h-4 w-4 rounded-full bg-white transition-transform"
+                      style={{ top: 1, left: 1, transform: emp.is_active ? 'translateX(16px)' : 'translateX(0)' }}
+                    />
+                  </span>
                 </button>
 
                 {/* Delete */}

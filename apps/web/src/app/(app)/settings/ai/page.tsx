@@ -6,8 +6,7 @@ import { api } from '@/lib/api';
 import { loadAiConfig } from '@/lib/ai-config-load';
 import { useAuth } from '@/lib/auth-context';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
-import { SegmentedTabs } from '@/components/segmented-tabs';
-import { Database, Eye, EyeOff, KeyRound, Loader2, Mic, RotateCcw, Save, Server, Sparkles, Trash2 } from 'lucide-react';
+import { Database, Eye, EyeOff, KeyRound, Loader2, Mic, RotateCcw, Save, Server, SlidersHorizontal, Trash2 } from 'lucide-react';
 
 type Provider = 'anthropic' | 'openai' | 'openrouter' | 'ollama';
 type Task = 'classify' | 'summarize' | 'reason' | 'extract';
@@ -440,9 +439,10 @@ function ProviderCard({
               {err}
             </div>
           )}
-          <div className="flex gap-2">
-            <div className="relative flex-1">
+          <div className="flex flex-wrap gap-2">
+            <div className="relative min-w-[200px] flex-1">
               <input
+                aria-label={placeholder}
                 type={reveal || isOllama ? 'text' : 'password'}
                 value={value}
                 onChange={(e) => setValue(e.target.value)}
@@ -480,7 +480,7 @@ function ProviderCard({
                 onClick={clear}
                 disabled={saving}
                 title="Clear stored value"
-                className="deft-btn deft-btn-ghost text-[var(--danger)]"
+                className="deft-btn deft-btn-ghost text-[var(--danger)] hover:!text-[var(--danger)]"
               >
                 <Trash2 size={12} />
                 Clear
@@ -573,7 +573,7 @@ function ModelRouteCard({
           className="w-8 h-8 rounded-[10px] flex items-center justify-center flex-shrink-0"
           style={{ background: 'var(--surface)', color: 'var(--foreground-secondary)' }}
         >
-          <Sparkles size={14} />
+          <SlidersHorizontal size={14} />
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium" style={{ color: 'var(--foreground)' }}>{label}</p>
@@ -632,10 +632,10 @@ function ModelRouteCard({
               onChange={(e) => setProvider(e.target.value as Provider)}
               className="deft-input w-auto"
             >
-              <option value="anthropic">anthropic</option>
-              <option value="openai">openai</option>
-              <option value="openrouter">openrouter</option>
-              {!cfg.hosted && <option value="ollama">ollama</option>}
+              <option value="anthropic">{PROVIDER_LABELS.anthropic}</option>
+              <option value="openai">{PROVIDER_LABELS.openai}</option>
+              <option value="openrouter">{PROVIDER_LABELS.openrouter}</option>
+              {!cfg.hosted && <option value="ollama">{PROVIDER_LABELS.ollama}</option>}
             </select>
             <input
               type="text"
@@ -772,15 +772,16 @@ function EmbedSection({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => Promise<
         )}
 
         <div>
-          <label className="text-sm font-semibold block mb-1.5" style={{ color: 'var(--muted)' }}>
+          <span className="text-sm font-semibold block mb-1.5" style={{ color: 'var(--muted)' }}>
             Provider
-          </label>
-          <SegmentedTabs
-            label="Embeddings provider"
-            items={[{ id: 'openai', label: 'OpenAI-compatible' }, { id: 'off', label: 'Off' }]}
-            value={provider}
-            onChange={setProvider}
-          />
+          </span>
+          <div role="group" aria-label="Embeddings provider" className="flex flex-wrap gap-1">
+            {([['openai', 'OpenAI-compatible'], ['off', 'Off']] as const).map(([id, name]) => (
+              <button key={id} type="button" onClick={() => setProvider(id)} className="deft-pill" data-active={provider === id} aria-pressed={provider === id}>
+                {name}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div>
@@ -790,6 +791,7 @@ function EmbedSection({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => Promise<
           <input
             type="text"
             value={model}
+            aria-label="Embeddings model"
             onChange={(e) => setModel(e.target.value)}
             placeholder={DEFAULT_EMBED_MODEL}
             disabled={off}
@@ -805,6 +807,7 @@ function EmbedSection({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => Promise<
           <input
             type="text"
             value={baseUrl}
+            aria-label="Embeddings base URL"
             onChange={(e) => setBaseUrl(e.target.value)}
             placeholder={DEFAULT_EMBED_BASE_URL}
             disabled={off}

@@ -5,6 +5,9 @@
 // and action checkboxes (add_comment / assign_to / add_label / notify).
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { read, send } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
+import { useToast } from '@/components/toast';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { EmptyState } from '@/components/empty-state';
 import { useAuth } from '@/lib/auth-context';
@@ -45,7 +48,8 @@ export default function TaskRulesPage() {
   const [rules, setRules] = useState<WorkflowRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
+  const toast = useToast();
   const [ruleToDelete, setRuleToDelete] = useState<WorkflowRule | null>(null);
 
   const [name, setName] = useState('');
@@ -61,26 +65,16 @@ export default function TaskRulesPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    try {
-      const [rulesRes, labelsRes, membersRes] = await Promise.all([
-        api.get('/api/workflows'),
-        api.get('/api/tasks/labels'),
-        api.get('/api/members'),
-      ]);
-      setLoadFailed(!rulesRes.ok);
-      if (rulesRes.ok) setRules(await rulesRes.json());
-      if (labelsRes.ok) {
-        const labelsData = await labelsRes.json();
-        setLabels(Array.isArray(labelsData) ? labelsData : (labelsData.labels || []));
-      }
-      if (membersRes.ok) {
-        const m = await membersRes.json();
-        const list: Member[] = Array.isArray(m) ? m : (m.members || []);
-        setMembers(list);
-      }
-    } finally {
-      setLoading(false);
-    }
+    const [list, labelsData, m] = await Promise.all([
+      read<WorkflowRule[]>(api.get('/api/workflows')),
+      read<Label[] | { labels?: Label[] }>(api.get('/api/tasks/labels')),
+      read<Member[] | { members?: Member[] }>(api.get('/api/members')),
+    ]);
+    setLoadFailed(list.ok ? null : { refused: list.refused });
+    if (list.ok) setRules(list.data);
+    if (labelsData.ok) setLabels(Array.isArray(labelsData.data) ? labelsData.data : (labelsData.data.labels || []));
+    if (m.ok) setMembers(Array.isArray(m.data) ? m.data : (m.data.members || []));
+    setLoading(false);
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -124,15 +118,16 @@ export default function TaskRulesPage() {
     }
     if (actions.length === 0) return;
 
-    const res = await api.post('/api/workflows', {
+    const saved = await send(api.post('/api/workflows', {
       name: name.trim(),
       trigger_type: 'task.status_changed',
       trigger_config: { to_status: toStatus },
       action_type: actions.length === 1 ? actions[0].kind : 'composite',
       action_config: actions.length === 1 ? actions[0] : { actions },
       is_active: true,
-    });
-    if (res.ok) {
+    }));
+    if (!saved.ok) toast({ message: `Could not create the task rule. ${saved.reason}`, tone: 'error' });
+    else {
       resetForm();
       setCreating(false);
       await load();
@@ -140,14 +135,16 @@ export default function TaskRulesPage() {
   };
 
   const handleToggleActive = async (rule: WorkflowRule) => {
-    const res = await api.patch(`/api/workflows/${rule.id}`, { is_active: !rule.is_active });
-    if (res.ok) await load();
+    const changed = await send(api.patch(`/api/workflows/${rule.id}`, { is_active: !rule.is_active }));
+    if (changed.ok) await load();
+    else toast({ message: `Could not change ${rule.name}. ${changed.reason}`, tone: 'error' });
   };
 
   const handleDelete = async (rule: WorkflowRule) => {
     setRuleToDelete(null);
-    const res = await api.delete(`/api/workflows/${rule.id}`);
-    if (res.ok) setRules((prev) => prev.filter((r) => r.id !== rule.id));
+    const deleted = await send(api.delete(`/api/workflows/${rule.id}`));
+    if (deleted.ok) setRules((prev) => prev.filter((r) => r.id !== rule.id));
+    else toast({ message: `Could not delete ${rule.name}. ${deleted.reason}`, tone: 'error' });
   };
 
   return (
@@ -272,10 +269,7 @@ export default function TaskRulesPage() {
             <Loader2 size={22} className="animate-spin text-[var(--on-surface-variant)]" />
           </div>
         ) : loadFailed ? (
-          <div role="alert" className="deft-soft-card flex flex-wrap items-center justify-between gap-3 p-4 text-[13px] text-[var(--on-surface)]">
-            Could not load task rules.
-            <button type="button" onClick={() => void load()} className="deft-btn deft-btn-secondary">Try again</button>
-          </div>
+          <LoadFailed what="task rules" refused={loadFailed.refused} onRetry={() => void load()} />
         ) : rules.length === 0 ? (
           <div className="deft-soft-card">
             <EmptyState
@@ -305,7 +299,7 @@ export default function TaskRulesPage() {
                   </div>
                   {canWrite && (
                   <div className="flex items-center gap-2">
-                    <button onClick={() => handleToggleActive(rule)} aria-pressed={rule.is_active} className="deft-chip">
+                    <button onClick={() => handleToggleActive(rule)} data-selected={rule.is_active} className="deft-chip">
                       {rule.is_active ? 'Active' : 'Paused'}
                     </button>
                     <button onClick={() => setRuleToDelete(rule)}

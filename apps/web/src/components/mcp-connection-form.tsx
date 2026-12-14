@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
 import { api } from '@/lib/api';
-import { X } from 'lucide-react';
+import { CheckCircle2 } from 'lucide-react';
+import { AppDialog } from '@/components/overlay-primitives';
 
 type McpConnection = {
   id: string;
@@ -50,6 +51,7 @@ const TRANSPORT_OPTIONS = isSelfHosted
 
 export default function McpConnectionForm({ connection, onClose, onSaved, prefill }: Props) {
   const isEdit = !!connection;
+  const fieldId = useId();
 
   const [name, setName] = useState(connection?.name || prefill?.name || '');
   const [transport, setTransport] = useState<'sse' | 'streamable-http' | 'stdio'>(
@@ -172,44 +174,62 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      {/* Backdrop — sits behind the card; clicking it closes the modal */}
-      <div
-        className="absolute inset-0 bg-black/50"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <div
-        className="deft-soft-card relative z-10 w-full max-w-lg p-6"
-      >
-        <button
-          onClick={onClose}
-          className="deft-icon-button absolute top-4 right-4"
-          aria-label="Close"
-        >
-          <X size={16} />
-        </button>
-
-        <h3 className="deft-section-title mb-5">
-          {isEdit ? 'Edit MCP Connection' : 'Add MCP Server'}
-        </h3>
-
+    <AppDialog
+      onClose={onClose}
+      title={isEdit ? 'Edit MCP Connection' : 'Add MCP Server'}
+      width={512}
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            {isEdit && (
+              <button
+                type="button"
+                onClick={handleTest}
+                disabled={testing}
+                className="deft-btn deft-btn-secondary deft-btn-sm"
+              >
+                {testing ? 'Testing...' : 'Test Connection'}
+              </button>
+            )}
+          </div>
+          <div className="ml-auto flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="deft-btn deft-btn-secondary deft-btn-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form={`${fieldId}-form`}
+              disabled={saving || !name.trim()}
+              className="deft-btn deft-btn-primary deft-btn-sm"
+            >
+              {saving ? 'Saving...' : isEdit ? 'Update' : 'Add Server'}
+            </button>
+          </div>
+        </div>
+      }
+    >
         {error && (
           <div
-            className="mb-4 px-3 py-2 text-[12px] rounded"
-            style={{ background: 'var(--danger-subtle)', color: 'var(--danger)' }}
+            role="alert"
+            className="mb-4 px-3 py-2 text-[12px] rounded [overflow-wrap:anywhere]"
+            style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}
           >
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSave} className="space-y-4">
+        <form id={`${fieldId}-form`} onSubmit={handleSave} className="space-y-4">
           {/* Name */}
           <div>
-            <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+            <label htmlFor={`${fieldId}-name`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
               Name
             </label>
             <input
+ id={`${fieldId}-name`}
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -221,10 +241,10 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
 
           {/* Transport Type */}
           <div>
-            <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+            <span id={`${fieldId}-transport`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
               Transport Type
-            </label>
-            <div className="flex gap-2">
+            </span>
+            <div role="group" aria-labelledby={`${fieldId}-transport`} className="flex flex-wrap gap-2">
               {TRANSPORT_OPTIONS.map((t) => (
                 <button
                   key={t}
@@ -242,10 +262,11 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
           {/* Server URL (for SSE and Streamable HTTP) */}
           {transport !== 'stdio' && (
             <div>
-              <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+              <label htmlFor={`${fieldId}-url`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                 Server URL
               </label>
               <input
+ id={`${fieldId}-url`}
                 type="url"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
@@ -260,10 +281,11 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
           {transport === 'stdio' && (
             <>
               <div>
-                <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+                <label htmlFor={`${fieldId}-command`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                   Command
                 </label>
                 <input
+ id={`${fieldId}-command`}
                   type="text"
                   value={stdioCommand}
                   onChange={(e) => setStdioCommand(e.target.value)}
@@ -273,10 +295,11 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+                <label htmlFor={`${fieldId}-args`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                   Arguments (space-separated)
                 </label>
                 <input
+ id={`${fieldId}-args`}
                   type="text"
                   value={stdioArgs}
                   onChange={(e) => setStdioArgs(e.target.value)}
@@ -289,10 +312,10 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
 
           {/* Auth Type */}
           <div>
-            <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+            <span id={`${fieldId}-auth`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
               Authentication
-            </label>
-            <div className="flex gap-2">
+            </span>
+            <div role="group" aria-labelledby={`${fieldId}-auth`} className="flex flex-wrap gap-2">
               {(['none', 'api_key'] as const).map((a) => (
                 <button
                   key={a}
@@ -310,10 +333,11 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
           {/* API Key input */}
           {authType === 'api_key' && (
             <div>
-              <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+              <label htmlFor={`${fieldId}-key`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                 API Key
               </label>
               <input
+ id={`${fieldId}-key`}
                 type="password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
@@ -327,10 +351,11 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
 
               {transport === 'stdio' ? (
                 <div className="mt-3">
-                  <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+                  <label htmlFor={`${fieldId}-env`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                     Environment variable
                   </label>
                   <input
+ id={`${fieldId}-env`}
                     type="text"
                     value={envVar}
                     onChange={(e) => setEnvVar(e.target.value)}
@@ -340,12 +365,13 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                   />
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-3 mt-3">
+                <div className="grid gap-3 mt-3 sm:grid-cols-2">
                   <div>
-                    <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+                    <label htmlFor={`${fieldId}-header`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                       Header name
                     </label>
                     <input
+ id={`${fieldId}-header`}
                       type="text"
                       value={headerName}
                       onChange={(e) => setHeaderName(e.target.value)}
@@ -355,10 +381,11 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                     />
                   </div>
                   <div>
-                    <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+                    <label htmlFor={`${fieldId}-scheme`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
                       Scheme (optional)
                     </label>
                     <input
+ id={`${fieldId}-scheme`}
                       type="text"
                       value={authScheme}
                       onChange={(e) => setAuthScheme(e.target.value)}
@@ -373,10 +400,11 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
 
           {/* Default Trust Tier */}
           <div>
-            <label className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
+            <label htmlFor={`${fieldId}-tier`} className="block text-[12px] font-medium mb-1.5" style={{ color: 'var(--foreground-secondary)' }}>
               Default Trust Tier
             </label>
             <select
+ id={`${fieldId}-tier`}
               value={defaultTrustTier}
               onChange={(e) => setDefaultTrustTier(e.target.value as 'auto' | 'quick' | 'full')}
               className="deft-input w-auto"
@@ -390,49 +418,18 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
           {/* Test Result */}
           {testResult && (
             <div
-              className="px-3 py-2 text-[12px] rounded"
+              role="status"
+              className="flex items-start gap-2 px-3 py-2 text-[12px] rounded [overflow-wrap:anywhere]"
               style={{
                 background: testResult.success ? 'var(--status-done-bg)' : 'var(--danger-subtle)',
-                color: testResult.success ? 'var(--status-done-fg)' : 'var(--danger)',
+                color: testResult.success ? 'var(--status-done-fg)' : 'var(--on-surface)',
               }}
             >
-              {testResult.message}
+              {testResult.success && <CheckCircle2 size={14} className="mt-0.5 shrink-0" aria-hidden="true" />}
+              <span className="min-w-0">{testResult.message}</span>
             </div>
           )}
-
-          {/* Actions */}
-          <div className="flex items-center justify-between pt-2">
-            <div>
-              {isEdit && (
-                <button
-                  type="button"
-                  onClick={handleTest}
-                  disabled={testing}
-                  className="deft-btn deft-btn-secondary deft-btn-sm"
-                >
-                  {testing ? 'Testing...' : 'Test Connection'}
-                </button>
-              )}
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="deft-btn deft-btn-secondary deft-btn-sm"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving || !name.trim()}
-                className="deft-btn deft-btn-primary deft-btn-sm"
-              >
-                {saving ? 'Saving...' : isEdit ? 'Update' : 'Add Server'}
-              </button>
-            </div>
-          </div>
         </form>
-      </div>
-    </div>
+    </AppDialog>
   );
 }

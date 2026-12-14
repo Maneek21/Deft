@@ -2,8 +2,10 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import useSWR from 'swr';
-import { Loader2, Layers, FileStack, X, ChevronRight, Sparkles } from 'lucide-react';
+import { Loader2, Layers, FileStack, X, ChevronRight } from 'lucide-react';
 import { api } from '@/lib/api';
+import { read } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
 import { PageHeader } from '@/components/page-header';
 import { AppDialog } from '@/components/overlay-primitives';
 import { useToast } from '@/components/toast';
@@ -242,21 +244,18 @@ function TemplateDetailModal({
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
+  const [projectsFailed, setProjectsFailed] = useState<{ refused: boolean } | null>(null);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
 
   const loadProjects = useCallback(async () => {
     if (projects.length > 0) return;
     setProjectsLoading(true);
-    try {
-      const res = await api.get('/api/projects');
-      if (res.ok) {
-        const data = await res.json();
-        setProjects(Array.isArray(data) ? data : []);
-      }
-    } finally {
-      setProjectsLoading(false);
-    }
+    setProjectsFailed(null);
+    const answer = await read<typeof projects>(api.get('/api/projects'));
+    if (answer.ok) setProjects(Array.isArray(answer.data) ? answer.data : []);
+    else setProjectsFailed({ refused: answer.refused });
+    setProjectsLoading(false);
   }, [projects.length]);
 
   async function applyToProject(projectId: string, projectName: string) {
@@ -306,9 +305,9 @@ function TemplateDetailModal({
               </button>
               <button
                 type="button"
-                onClick={async () => {
-                  await loadProjects();
+                onClick={() => {
                   setShowPicker(true);
+                  void loadProjects();
                 }}
                 className="deft-btn deft-btn-primary deft-btn-sm"
               >
@@ -330,6 +329,8 @@ function TemplateDetailModal({
                     Loading projects…
                   </span>
                 </div>
+              ) : projectsFailed ? (
+                <LoadFailed what="projects" refused={projectsFailed.refused} onRetry={() => void loadProjects()} />
               ) : projects.length === 0 ? (
                 <p className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
                   No projects found.
@@ -562,7 +563,7 @@ export default function LibraryPage() {
             className="deft-soft-card p-4 mb-3"
           >
             <div className="flex items-start gap-3">
-              <Sparkles size={16} strokeWidth={1.75} className="mt-0.5" style={{ color: 'var(--accent)' }} />
+              <Layers size={16} strokeWidth={1.75} className="mt-0.5" style={{ color: 'var(--accent)' }} />
               <div>
                 <p className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>
                   Templates create normal tasks

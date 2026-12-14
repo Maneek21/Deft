@@ -32,6 +32,8 @@ import { PersonAvatar } from '@/components/person-avatar';
 import { AIBadge } from '@/components/ai-badge';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { agentStateLabel } from '@/lib/agent-state';
+import { read } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
 const FILTERS = ['all', 'humans', 'agents', 'pending', 'inactive'] as const;
@@ -278,13 +280,15 @@ function SummaryCard({ icon: Icon, label, value }: { icon: any; label: string; v
 function Pill({ children, tone, className = '' }: { children: React.ReactNode; tone?: { color: string; bg: string }; className?: string }) {
   return (
     <span
-      className={`deft-chip ${className}`}
+      className={`deft-chip min-w-0 whitespace-normal [overflow-wrap:anywhere] ${className}`}
       style={tone ? { color: tone.color, background: tone.bg } : undefined}
     >
       {children}
     </span>
   );
 }
+
+const stateTone = (state: string | null) => state === 'Stopped' ? { color: 'var(--status-blocked-fg)', bg: 'var(--status-blocked-bg)' } : undefined;
 
 type SeatStatus = {
   hosted: boolean;
@@ -337,6 +341,7 @@ export default function MembersPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MemberDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailFailed, setDetailFailed] = useState<{ refused: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('all');
@@ -462,21 +467,21 @@ export default function MembersPage() {
     // A late action must not start a newer request for the previous member.
     if (id !== detailMemberId.current) return;
     const request = ++detailRequest.current;
+    setDetailFailed(null);
     if (!id) {
       setDetail(null);
       setDetailLoading(false);
       return;
     }
     setDetailLoading(true);
-    const res = await api.get(`/api/members/${id}/detail`);
+    const answer = await read<MemberDetail>(api.get(`/api/members/${id}/detail`));
     if (request !== detailRequest.current) return;
-    const next = res.ok ? await res.json() as MemberDetail : null;
-    if (request !== detailRequest.current) return;
-    setDetail(next);
+    setDetail(answer.ok ? answer.data : null);
+    setDetailFailed(answer.ok ? null : { refused: answer.refused });
     setDetailLoading(false);
   };
 
-  useEffect(() => { fetchDirectory(); }, [isAdmin]);
+  useEffect(() => { fetchDirectory().catch(() => {}); }, [isAdmin]);
   useEffect(() => {
     detailMemberId.current = selectedId;
     fetchDetail(selectedId);
@@ -847,7 +852,7 @@ export default function MembersPage() {
         )}
 
         {shareLink && (
-          <div className="deft-soft-card border-[var(--primary-container)] p-4">
+          <div className="deft-soft-card p-4" style={{ borderColor: 'var(--primary)' }}>
             <div className="mb-2 flex items-start justify-between gap-3">
               <div>
                 <p className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{shareLink.context}</p>
@@ -890,7 +895,7 @@ export default function MembersPage() {
                     className="deft-input w-full min-w-0 pl-9"
                   />
                 </div>
-                <div className="no-scrollbar flex gap-1 overflow-x-auto p-0.5">
+                <div className="flex flex-wrap gap-1 p-0.5">
                   {FILTERS.map((f) => (
                     <button
                       key={f}
@@ -930,7 +935,7 @@ export default function MembersPage() {
                     <Avatar member={m} deftyUserId={deftyUserId} />
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <p className="truncate text-[14px] font-semibold" style={{ color: 'var(--on-surface)' }}>
+                        <p title={m.name} className="truncate text-[14px] font-semibold" style={{ color: 'var(--on-surface)' }}>
                           {m.name}
                           {m.id === user?.id && <span className="ml-1 text-[11px] font-normal" style={{ color: 'var(--on-surface-variant)' }}>(you)</span>}
                         </p>
@@ -942,9 +947,9 @@ export default function MembersPage() {
                       </p>
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
                         <Pill>{roleLabel(m.role)}</Pill>
-                        <Pill>{m.stats.assigned_tasks_open} open tasks</Pill>
+                        <Pill>{m.stats.assigned_tasks_open} open {m.stats.assigned_tasks_open === 1 ? 'task' : 'tasks'}</Pill>
                         <Pill className="hidden sm:inline-flex">{m.stats.spaces} {m.stats.spaces === 1 ? 'space' : 'spaces'}</Pill>
-                        {agentStateOf(m) && <Pill tone={agentStateOf(m) === 'Stopped' ? { color: 'var(--status-blocked-fg)', bg: 'var(--status-blocked-bg)' } : undefined}>{agentStateOf(m)}</Pill>}
+                        {agentStateOf(m) && <Pill tone={stateTone(agentStateOf(m))}>{agentStateOf(m)}</Pill>}
                       </div>
                     </div>
                     <ChevronDown size={14} className="-rotate-90 opacity-40" />
@@ -980,7 +985,7 @@ export default function MembersPage() {
                         <button
                           onClick={() => handleRevokeInvite(invite)}
                           disabled={workingInviteId === invite.id}
-                          className="deft-btn deft-btn-ghost text-[var(--danger)] deft-btn-sm"
+                          className="deft-btn deft-btn-ghost text-[var(--danger)] hover:!text-[var(--danger)] deft-btn-sm"
                         >
                           <Trash2 size={12} />
                           Revoke
@@ -996,6 +1001,8 @@ export default function MembersPage() {
           <aside className="deft-soft-card min-w-0 p-4 xl:sticky xl:top-4 xl:self-start">
             {detailLoading ? (
               <div className="py-8 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Loading member detail...</div>
+            ) : detailFailed ? (
+              <LoadFailed what="this person" refused={detailFailed.refused} onRetry={() => void fetchDetail(selectedId)} />
             ) : !detail ? (
               <div className="py-8 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Select a person to inspect access and work context.</div>
             ) : (
@@ -1004,14 +1011,14 @@ export default function MembersPage() {
                   <Avatar member={detail.member} deftyUserId={deftyUserId} size="lg" />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="deft-section-title truncate text-[var(--on-surface)]">
+                      <h3 title={detail.member.name} className="deft-section-title min-w-0 max-w-full truncate text-[var(--on-surface)]">
                         {detail.member.name}
                       </h3>
                       <Pill tone={lifecycleTone(detail.member.lifecycle_status)}>{lifecycleTone(detail.member.lifecycle_status).label}</Pill>
                       {detail.member.kind === 'agent' && <AIBadge />}
-                      {agentStateOf(detail.member) && <Pill>{agentStateOf(detail.member)}</Pill>}
+                      {agentStateOf(detail.member) && <Pill tone={stateTone(agentStateOf(detail.member))}>{agentStateOf(detail.member)}</Pill>}
                     </div>
-                    <p className="mt-1 truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{detail.member.email || 'Agent employee'}</p>
+                    <p title={detail.member.email ?? undefined} className="mt-1 truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{detail.member.email || 'Agent employee'}</p>
                     <p className="mt-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{detail.member.title || 'No title set'}</p>
                   </div>
                 </div>
@@ -1055,7 +1062,7 @@ export default function MembersPage() {
                     </div>
                     <div className="space-y-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
                       <p>{detail.member.agent.runtime_kind || 'custom'} - {detail.member.agent.trust_level || 'standard'} trust</p>
-                      <p>{detail.member.agent.unhealthy ? 'Unhealthy' : 'Healthy'} - {detail.member.agent.certification_status || 'uncertified'}</p>
+                      <p>{agentStateOf(detail.member) ?? 'Healthy'} - {detail.member.agent.certification_status || 'uncertified'}</p>
                       <p>Last MCP call {relativeTime(detail.member.agent.last_mcp_call_at)}</p>
                       <p>Last heartbeat {relativeTime(detail.member.agent.last_heartbeat_at)}</p>
                     </div>
@@ -1260,7 +1267,7 @@ export default function MembersPage() {
                         ) : (
                           <button
                             onClick={() => openRemovePreview(detail.member.id)}
-                            className="deft-btn deft-btn-ghost text-[var(--danger)] deft-btn-sm"
+                            className="deft-btn deft-btn-ghost text-[var(--danger)] hover:!text-[var(--danger)] deft-btn-sm"
                           >
                             <Trash2 size={12} />
                             Remove

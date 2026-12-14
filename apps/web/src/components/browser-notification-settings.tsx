@@ -229,7 +229,7 @@ export function BrowserNotificationSettings() {
           </div>
           {messageText.shown && (
             <div className="rounded-lg p-2 sm:p-3" style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)' }}>
-              <label className="flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--on-surface)' }}>
+              <label className="deft-control deft-control-sm flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--on-surface)' }}>
                 <input type="checkbox" className="h-4 w-4 shrink-0" checked={messageText.checked} disabled={busy} onChange={(event) => void update({ ...preferences, message_previews: event.target.checked })} /> {MESSAGE_TEXT_LABEL}
               </label>
               <p className="mt-1 text-[11px] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
@@ -240,7 +240,7 @@ export function BrowserNotificationSettings() {
           {/* At phone width the times take their own row under the label. They never split: one row, one width each,
               and they shrink together before anything wraps. */}
           <div className="flex flex-col gap-2 rounded-lg p-2 sm:flex-row sm:items-center sm:gap-3 sm:p-3" style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)' }}>
-            <label className="flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--on-surface)' }}>
+            <label className="deft-control deft-control-sm flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--on-surface)' }}>
               <input type="checkbox" className="h-4 w-4 shrink-0" checked={preferences.quiet_hours.enabled} onChange={(event) => void update({ ...preferences, quiet_hours: { ...preferences.quiet_hours, enabled: event.target.checked } })} /> Quiet hours
             </label>
             <div className="flex w-full min-w-0 flex-nowrap items-center gap-2 sm:w-auto">

@@ -1235,7 +1235,7 @@ export default function McpAccessPage() {
                     >
                       {newToken}
                     </pre>
-                    <label className="flex items-start gap-3 text-sm">
+                    <label className="deft-control deft-control-sm flex items-start gap-3 text-sm">
                       <input
                         type="checkbox"
                         checked={tokenSaved}

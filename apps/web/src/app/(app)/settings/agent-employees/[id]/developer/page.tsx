@@ -590,7 +590,7 @@ export default function DeveloperPage() {
             <fieldset className="rounded-xl border border-[var(--ghost-border)] px-3 py-2">
               <legend className="px-1 text-xs font-medium">Workspace documents</legend>
               {(['read', 'write'] as const).map((box) => (
-                <label key={box} className="flex items-center gap-2 py-1 text-sm">
+                <label key={box} className="deft-control deft-control-sm flex items-center gap-2 py-1 text-sm">
                   <input
                     type="checkbox"
                     checked={shown[box]}
@@ -600,12 +600,12 @@ export default function DeveloperPage() {
                   {DOCUMENT_ACCESS_LABELS[box]}
                 </label>
               ))}
-              <div className="mt-1 flex items-center gap-2">
+              <div className="mt-1 flex flex-col items-start gap-2 sm:flex-row sm:items-center">
                 <button
                   type="button"
                   onClick={() => { void saveDocumentAccess(); }}
                   disabled={disabled || !changed}
-                  className="deft-btn deft-btn-secondary deft-btn-sm"
+                  className="deft-btn deft-btn-secondary deft-btn-sm shrink-0"
                 >
                   {documentBusy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
                   Save access
@@ -1007,7 +1007,7 @@ function LogPanel({
 
 function CodeBlock({ value, onCopy }: { value: string; onCopy?: () => void }) {
   return (
-    <div className="relative rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3 font-mono text-[11px] overflow-x-auto">
+    <div className={`relative min-h-[60px] rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3 font-mono text-[11px] overflow-x-auto ${onCopy ? 'pr-14' : ''}`}>
       <pre className="whitespace-pre-wrap break-all">{value}</pre>
       {onCopy && (
         <button

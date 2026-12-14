@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { api } from '@/lib/api';
+import { read, send } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
 import { formatRelative } from '@/lib/time';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import {
@@ -126,13 +128,9 @@ function OutboundSection() {
 
   useEffect(() => {
     (async () => {
-      const r = await api.get('/api/ics/my-feed-url');
-      if (r.ok) {
-        const j = await r.json();
-        setFeedUrl(j.feed_url);
-      } else {
-        setError('Failed to load feed URL.');
-      }
+      const answer = await read<{ feed_url: string }>(api.get('/api/ics/my-feed-url'));
+      if (answer.ok) setFeedUrl(answer.data.feed_url);
+      else setError('Failed to load feed URL.');
       setLoading(false);
     })();
   }, []);
@@ -209,6 +207,7 @@ function OutboundSection() {
                 type="text"
                 readOnly
                 value={feedUrl}
+                aria-label="Your personal Deft feed URL"
                 onFocus={(e) => e.currentTarget.select()}
                 className="deft-input flex-1 font-mono"
               />
@@ -307,9 +306,13 @@ function InboundSection() {
   const [showAdd, setShowAdd] = useState(false);
   const [whereOpen, setWhereOpen] = useState(false);
 
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
+
   const refresh = async () => {
-    const r = await api.get('/api/ics/subscriptions');
-    if (r.ok) setSubs(await r.json());
+    setLoading(true);
+    const answer = await read<Subscription[]>(api.get('/api/ics/subscriptions'));
+    setLoadFailed(answer.ok ? null : { refused: answer.refused });
+    if (answer.ok) setSubs(answer.data);
     setLoading(false);
   };
 
@@ -355,6 +358,8 @@ function InboundSection() {
           >
             <Loader2 size={13} className="animate-spin" /> Loading subscriptions…
           </div>
+        ) : loadFailed && subs.length === 0 ? (
+          <LoadFailed what="calendar connections" refused={loadFailed.refused} onRetry={() => void refresh()} />
         ) : subs.length === 0 ? (
           <div
             className="deft-soft-card p-4 text-sm leading-relaxed"
@@ -410,6 +415,7 @@ function AddSubscriptionForm({
   onCreated: (sub: Subscription) => void;
   onCancel: () => void;
 }) {
+  const fieldId = useId();
   const [url, setUrl] = useState('');
   const [label, setLabel] = useState('');
   const [interval, setInterval] = useState<number>(15);
@@ -497,10 +503,11 @@ function AddSubscriptionForm({
         </p>
       </div>
       <div>
-        <label className="text-sm font-semibold block mb-1.5" style={{ color: 'var(--muted)' }}>
+        <label htmlFor={`${fieldId}-url`} className="text-sm font-semibold block mb-1.5" style={{ color: 'var(--muted)' }}>
           ICS URL
         </label>
         <input
+          id={`${fieldId}-url`}
           type="text"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
@@ -539,10 +546,11 @@ function AddSubscriptionForm({
       )}
       <div className="flex gap-3">
         <div className="flex-1">
-          <label className="text-sm font-semibold block mb-1.5" style={{ color: 'var(--muted)' }}>
+          <label htmlFor={`${fieldId}-label`} className="text-sm font-semibold block mb-1.5" style={{ color: 'var(--muted)' }}>
             Label <span className="font-normal normal-case" style={{ color: 'var(--muted)' }}>(optional)</span>
           </label>
           <input
+            id={`${fieldId}-label`}
             type="text"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
@@ -552,10 +560,11 @@ function AddSubscriptionForm({
           />
         </div>
         <div>
-          <label className="text-sm font-semibold block mb-1.5" style={{ color: 'var(--muted)' }}>
+          <label htmlFor={`${fieldId}-sync`} className="text-sm font-semibold block mb-1.5" style={{ color: 'var(--muted)' }}>
             Sync every
           </label>
           <select
+            id={`${fieldId}-sync`}
             value={interval}
             onChange={(e) => setInterval(Number(e.target.value))}
             className="deft-input"
@@ -629,15 +638,18 @@ function SubscriptionRow({
   };
 
   const remove = async () => {
-    // Optimistic remove — the API is idempotent, and a 404 just means the row
-    // was already gone, which is the same outcome.
-    onRemove(sub.id);
-    await api.delete(`/api/ics/subscriptions/${sub.id}`);
+    setErr('');
+    // A 404 means the row was already gone, which is the same outcome.
+    const status = await api.delete(`/api/ics/subscriptions/${sub.id}`).then((r) => r.status, () => 0);
+    if ((status >= 200 && status < 300) || status === 404) onRemove(sub.id);
+    else setErr(status === 403 ? 'You don’t have access to remove this calendar.' : 'Could not remove this calendar. Try again.');
   };
 
   const toggleActive = async () => {
-    const r = await api.patch(`/api/ics/subscriptions/${sub.id}`, { is_active: !sub.is_active });
-    if (r.ok) onChange(await r.json());
+    setErr('');
+    const answer = await read<Subscription>(api.patch(`/api/ics/subscriptions/${sub.id}`, { is_active: !sub.is_active }));
+    if (answer.ok) onChange(answer.data);
+    else setErr(answer.reason);
   };
 
   const displayLabel = sub.label || truncate(sub.ics_url, 40);

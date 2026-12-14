@@ -1,8 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AtSign, Check, Plus, Trash2, Users, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { read, send } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
+import { useToast } from '@/components/toast';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { EmptyState } from '@/components/empty-state';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -12,6 +15,7 @@ type GroupMember = {
   name: string;
   email?: string | null;
   avatar_url?: string | null;
+  kind?: string | null;
 };
 
 type Group = {
@@ -29,6 +33,7 @@ type Member = {
   name: string;
   email: string;
   avatar_url?: string | null;
+  kind?: string | null;
 };
 
 function normalizeMembers(value: any): Member[] {
@@ -40,6 +45,7 @@ function normalizeMembers(value: any): Member[] {
       name: row.name ?? row.user_name ?? row.email ?? 'Unknown',
       email: row.email ?? '',
       avatar_url: row.avatar_url ?? null,
+      kind: row.kind ?? row.user_kind,
     }))
     .filter((row: Member) => !!row.id);
 }
@@ -55,34 +61,31 @@ export default function GroupsPage() {
   const [description, setDescription] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
+  const toast = useToast();
+  const failed = (what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error' });
   const [groupToDelete, setGroupToDelete] = useState<Group | null>(null);
 
   async function loadGroups() {
-    const res = await api.get('/api/groups');
-    if (!res.ok) return;
-    const body = await res.json();
-    setGroups(Array.isArray(body) ? body : body.groups ?? body.data ?? []);
+    const answer = await read<any>(api.get('/api/groups'));
+    setLoadFailed(answer.ok ? null : { refused: answer.refused });
+    if (answer.ok) setGroups(Array.isArray(answer.data) ? answer.data : answer.data.groups ?? answer.data.data ?? []);
   }
 
   async function loadGroupDetails(groupId: string) {
-    const res = await api.get(`/api/groups/${groupId}`);
-    if (!res.ok) return;
-    const body = await res.json();
-    setGroups((prev) => prev.map((group) => group.id === groupId ? body : group));
+    const answer = await read<Group>(api.get(`/api/groups/${groupId}`));
+    if (answer.ok) setGroups((prev) => prev.map((group) => group.id === groupId ? answer.data : group));
+    else failed('Could not load the members.', answer.reason);
   }
 
-  useEffect(() => {
-    Promise.all([
-      api.get('/api/groups').then(async (r) => r.ok ? r.json() : null),
-      api.get('/api/members').then(async (r) => r.ok ? r.json() : []),
-    ]).then(([groupRows, memberRows]) => {
-      setLoadFailed(groupRows === null);
-      setGroups(Array.isArray(groupRows) ? groupRows : groupRows?.groups ?? groupRows?.data ?? []);
-      setMembers(normalizeMembers(memberRows));
-      setLoading(false);
-    });
+  const load = useCallback(async () => {
+    setLoading(true);
+    const [, people] = await Promise.all([loadGroups(), read<unknown>(api.get('/api/members'))]);
+    setMembers(normalizeMembers(people.ok ? people.data : []));
+    setLoading(false);
   }, []);
+
+  useEffect(() => { void load(); }, [load]);
 
   const expandedGroup = useMemo(
     () => groups.find((group) => group.id === expandedGroupId) ?? null,
@@ -115,7 +118,11 @@ export default function GroupsPage() {
         setCreating(false);
         setExpandedGroupId(group.id);
         await loadGroupDetails(group.id);
+      } else {
+        failed('Could not create the group.', (await res.json().catch(() => null))?.error ?? 'Try again.');
       }
+    } catch {
+      failed('Could not create the group.', 'Check your connection and try again.');
     } finally {
       setSaving(false);
     }
@@ -123,10 +130,12 @@ export default function GroupsPage() {
 
   const handleDelete = async (id: string) => {
     setGroupToDelete(null);
-    const res = await api.delete(`/api/groups/${id}`);
-    if (res.ok) {
+    const deleted = await send(api.delete(`/api/groups/${id}`));
+    if (deleted.ok) {
       setGroups((prev) => prev.filter((group) => group.id !== id));
       if (expandedGroupId === id) setExpandedGroupId(null);
+    } else {
+      failed('Could not delete the group.', deleted.reason);
     }
   };
 
@@ -139,8 +148,9 @@ export default function GroupsPage() {
   const handleAddMember = async (groupId: string) => {
     const userId = memberPicker[groupId];
     if (!userId) return;
-    const res = await api.post(`/api/groups/${groupId}/members`, { user_ids: [userId] });
-    if (res.ok) {
+    const added = await send(api.post(`/api/groups/${groupId}/members`, { user_ids: [userId] }));
+    if (!added.ok) failed('Could not add the member.', added.reason);
+    else {
       setMemberPicker((prev) => ({ ...prev, [groupId]: '' }));
       await loadGroupDetails(groupId);
       await loadGroups();
@@ -148,8 +158,9 @@ export default function GroupsPage() {
   };
 
   const handleRemoveMember = async (groupId: string, userId: string) => {
-    const res = await api.delete(`/api/groups/${groupId}/members/${userId}`);
-    if (res.ok) {
+    const removed = await send(api.delete(`/api/groups/${groupId}/members/${userId}`));
+    if (!removed.ok) failed('Could not remove the member.', removed.reason);
+    else {
       await loadGroupDetails(groupId);
       await loadGroups();
     }
@@ -167,7 +178,7 @@ export default function GroupsPage() {
           </div>
           <button
             onClick={() => setCreating(true)}
-            className="deft-btn deft-btn-primary"
+            className="deft-btn deft-btn-primary self-start sm:self-auto"
           >
             <Plus size={14} strokeWidth={2} /> Create
           </button>
@@ -222,7 +233,7 @@ export default function GroupsPage() {
         )}
 
         {loadFailed && (
-          <p role="alert" className="mb-3 text-[13px] text-[var(--danger)]">Could not load mention groups. Reload the page to try again.</p>
+          <LoadFailed what="mention groups" refused={loadFailed.refused} onRetry={() => void load()} className="mb-3" />
         )}
 
         <div className="space-y-3">
@@ -237,7 +248,7 @@ export default function GroupsPage() {
                   <button onClick={() => handleExpand(group.id)} className="min-w-0 flex-1 text-left">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="text-[0.8125rem] font-medium text-[var(--on-surface)] [overflow-wrap:anywhere]">{group.name}</span>
-                      <span className="text-[0.6875rem] font-mono text-[var(--on-surface-variant)]">@{group.handle}</span>
+                      <span className="min-w-0 text-[0.6875rem] font-mono text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">@{group.handle}</span>
                     </div>
                     <div className="mt-0.5 truncate text-[0.6875rem] text-[var(--on-surface-variant)]">
                       {group.member_count ?? group.members?.length ?? 0} members{group.description ? ` - ${group.description}` : ''}
@@ -273,8 +284,8 @@ export default function GroupsPage() {
                     <div className="flex flex-wrap gap-2">
                       {(group.members ?? []).map((member) => (
                         <div key={member.user_id} className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--outline-variant)] px-2 py-1 text-[var(--on-surface)]">
-                          <PersonAvatar name={member.name} avatarUrl={member.avatar_url} size={24} />
-                          <span className="max-w-[180px] truncate text-[0.75rem]">{member.name}</span>
+                          <PersonAvatar name={member.name} avatarUrl={member.avatar_url} kind={member.kind ?? members.find((person) => person.id === member.user_id)?.kind} size={24} />
+                          <span className="max-w-[180px] truncate text-[0.75rem]" title={member.name}>{member.name}</span>
                           <button onClick={() => handleRemoveMember(group.id, member.user_id)} className="deft-icon-button" aria-label={`Remove ${member.name}`}>
                             <X size={12} strokeWidth={2} />
                           </button>

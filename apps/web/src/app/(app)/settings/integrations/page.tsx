@@ -2,6 +2,9 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { read, send } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
+import { useToast } from '@/components/toast';
 import Link from 'next/link';
 import { Bot, CalendarDays, ChevronDown, ChevronRight, Globe, RefreshCw, Trash2, Zap, Plug, Users } from 'lucide-react';
 import McpConnectionForm from '@/components/mcp-connection-form';
@@ -78,6 +81,9 @@ export default function IntegrationsPage() {
   // MCP state
   const [mcpConnections, setMcpConnections] = useState<McpConnection[]>([]);
   const [mcpLoading, setMcpLoading] = useState(true);
+  const [mcpFailed, setMcpFailed] = useState<{ refused: boolean } | null>(null);
+  const toast = useToast();
+  const failed = (what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error' });
   const [showMcpForm, setShowMcpForm] = useState(false);
   const [editingMcp, setEditingMcp] = useState<McpConnection | null>(null);
   const [expandedMcp, setExpandedMcp] = useState<string | null>(null);
@@ -99,25 +105,16 @@ export default function IntegrationsPage() {
 
 
   const loadMcpConnections = useCallback(async () => {
-    try {
-      const res = await api.get('/api/mcp-connections');
-      if (res.ok) {
-        const list: McpConnection[] = await res.json();
-        // Load overrides for expanded connection
-        setMcpConnections(list);
-      }
-    } catch { /* ignore */ }
+    const answer = await read<McpConnection[]>(api.get('/api/mcp-connections'));
+    setMcpFailed(answer.ok ? null : { refused: answer.refused });
+    if (answer.ok) setMcpConnections(answer.data);
     setMcpLoading(false);
   }, []);
 
   const loadMcpDetail = async (id: string) => {
-    try {
-      const res = await api.get(`/api/mcp-connections/${id}`);
-      if (res.ok) {
-        const detail: McpConnection = await res.json();
-        setMcpConnections(prev => prev.map(c => c.id === id ? detail : c));
-      }
-    } catch { /* ignore */ }
+    const answer = await read<McpConnection>(api.get(`/api/mcp-connections/${id}`));
+    if (answer.ok) setMcpConnections(prev => prev.map(c => c.id === id ? answer.data : c));
+    else failed('Could not load this server’s tools.', answer.reason);
   };
 
   const handleExpandMcp = (id: string) => {
@@ -129,47 +126,51 @@ export default function IntegrationsPage() {
     }
   };
 
+  const busy = (id: string, what: string | null) => setActionLoading(prev => {
+    const next = { ...prev };
+    if (what) next[id] = what;
+    else delete next[id];
+    return next;
+  });
+
   const handleTestMcp = async (id: string) => {
-    setActionLoading(prev => ({ ...prev, [id]: 'testing' }));
-    try {
-      const res = await api.post(`/api/mcp-connections/${id}/test`);
-      const data = await res.json();
-      if (!data.success) {
-        // Error will appear in connection_error on reload
-      }
+    busy(id, 'testing');
+    // A test that ran and found a fault is shown on the server's card after the reload.
+    const tested = await read<unknown>(api.post(`/api/mcp-connections/${id}/test`));
+    if (!tested.ok) failed('Could not test the connection.', tested.reason);
+    else {
       await loadMcpConnections();
       if (expandedMcp === id) loadMcpDetail(id);
-    } catch { /* ignore */ }
-    setActionLoading(prev => { const n = { ...prev }; delete n[id]; return n; });
+    }
+    busy(id, null);
   };
 
   const handleRefreshTools = async (id: string) => {
-    setActionLoading(prev => ({ ...prev, [id]: 'refreshing' }));
-    try {
-      await api.post(`/api/mcp-connections/${id}/refresh-tools`);
+    busy(id, 'refreshing');
+    const refreshed = await send(api.post(`/api/mcp-connections/${id}/refresh-tools`));
+    if (!refreshed.ok) failed('Could not refresh the tools.', refreshed.reason);
+    else {
       await loadMcpConnections();
       if (expandedMcp === id) loadMcpDetail(id);
-    } catch { /* ignore */ }
-    setActionLoading(prev => { const n = { ...prev }; delete n[id]; return n; });
+    }
+    busy(id, null);
   };
 
   const handleDeleteMcp = async (id: string) => {
-    try {
-      await api.delete(`/api/mcp-connections/${id}`);
-      setMcpConnections(prev => prev.filter(c => c.id !== id));
-      setConfirmDelete(null);
-      if (expandedMcp === id) setExpandedMcp(null);
-    } catch { /* ignore */ }
+    const deleted = await send(api.delete(`/api/mcp-connections/${id}`));
+    setConfirmDelete(null);
+    if (!deleted.ok) return failed('Could not delete the connection.', deleted.reason);
+    setMcpConnections(prev => prev.filter(c => c.id !== id));
+    if (expandedMcp === id) setExpandedMcp(null);
   };
 
   const handleToolOverride = async (connectionId: string, toolName: string, update: { trust_tier_override?: string | null; is_disabled?: boolean }) => {
-    try {
-      await api.fetch(`/api/mcp-connections/${connectionId}/tools/${encodeURIComponent(toolName)}`, {
-        method: 'PUT',
-        body: JSON.stringify(update),
-      });
-      loadMcpDetail(connectionId);
-    } catch { /* ignore */ }
+    const saved = await send(api.fetch(`/api/mcp-connections/${connectionId}/tools/${encodeURIComponent(toolName)}`, {
+      method: 'PUT',
+      body: JSON.stringify(update),
+    }));
+    if (!saved.ok) return failed('Could not change the tool.', saved.reason);
+    loadMcpDetail(connectionId);
   };
 
   return (
@@ -190,18 +191,18 @@ export default function IntegrationsPage() {
 
       {/* Calendar feeds */}
       <div className="deft-soft-card mb-6 p-4">
-        <div className="flex items-start gap-4">
+        <div className="flex flex-wrap items-start gap-4 sm:flex-nowrap">
           <div className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0"
             style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
             <CalendarDays size={18} />
           </div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2">
+          <div className="min-w-[200px] flex-1">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-[0.875rem] font-medium" style={{ color: 'var(--on-surface)' }}>
                 Calendar feeds
               </span>
-              <span className="text-[0.6875rem] px-1.5 py-0.5 rounded"
-                style={{ background: 'var(--status-done-bg)', color: 'var(--status-green)' }}>
+              <span className="text-[0.6875rem] px-2 py-0.5 rounded-full"
+                style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}>
                 Recommended
               </span>
             </div>
@@ -211,14 +212,14 @@ export default function IntegrationsPage() {
           </div>
           <Link
             href="/settings/calendar"
-            className="deft-btn deft-btn-primary flex-shrink-0">
+            className="deft-btn deft-btn-secondary flex-shrink-0">
             Manage
           </Link>
         </div>
       </div>
 
       <div className="mt-10">
-        <div className="flex items-center justify-between mb-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
           <h2 className="deft-section-title">
             Connected tool servers
           </h2>
@@ -235,14 +236,14 @@ export default function IntegrationsPage() {
         </p>
 
         {/* Quick-connect buttons */}
-        <div className="flex gap-2 mb-4">
+        <div className="flex flex-wrap gap-2 mb-4">
           <button
             onClick={() => {
               setEditingMcp(null);
               setMcpPrefill({ name: 'Zapier MCP', server_url: 'https://actions.zapier.com/mcp/sse', transport: 'sse' });
               setShowMcpForm(true);
             }}
-            className="deft-btn deft-btn-secondary"
+            className="deft-btn deft-btn-secondary shrink-0"
           >
             <Zap size={13} />
             Connect Zapier
@@ -253,7 +254,7 @@ export default function IntegrationsPage() {
               setMcpPrefill({ name: 'n8n MCP', server_url: 'http://localhost:5678/mcp/sse', transport: 'sse' });
               setShowMcpForm(true);
             }}
-            className="deft-btn deft-btn-secondary"
+            className="deft-btn deft-btn-secondary shrink-0"
           >
             <Plug size={13} />
             Connect n8n
@@ -271,7 +272,7 @@ export default function IntegrationsPage() {
               });
               setShowMcpForm(true);
             }}
-            className="deft-btn deft-btn-secondary"
+            className="deft-btn deft-btn-secondary shrink-0"
           >
             <Globe size={13} />
             Connect Playwright
@@ -281,6 +282,8 @@ export default function IntegrationsPage() {
         {/* MCP Connection List */}
         {mcpLoading ? (
           <p className="text-[13px] py-4" style={{ color: 'var(--muted)' }}>Loading...</p>
+        ) : mcpFailed && mcpConnections.length === 0 ? (
+          <LoadFailed what="tool servers" refused={mcpFailed.refused} onRetry={() => { setMcpLoading(true); void loadMcpConnections(); }} />
         ) : mcpConnections.length === 0 ? (
           <div
             className="deft-soft-card p-6 text-center"
@@ -303,10 +306,13 @@ export default function IntegrationsPage() {
                   className="deft-soft-card overflow-hidden"
                 >
                   {/* Card Header */}
-                  <div
-                    className="flex items-center gap-3 px-4 py-3 cursor-pointer"
-                    onClick={() => handleExpandMcp(conn.id)}
-                  >
+                  <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-3">
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() => handleExpandMcp(conn.id)}
+                      className="deft-control deft-control-sm flex min-w-0 flex-1 items-center gap-3 text-left"
+                    >
                     {isExpanded ? <ChevronDown size={14} style={{ color: 'var(--muted)' }} /> : <ChevronRight size={14} style={{ color: 'var(--muted)' }} />}
 
                     {/* Status dot */}
@@ -316,7 +322,7 @@ export default function IntegrationsPage() {
                     />
 
                     {/* Name */}
-                    <span className="text-[14px] font-medium flex-1 min-w-0 truncate" style={{ color: 'var(--foreground)' }}>
+                    <span title={conn.name} className="text-[14px] font-medium flex-1 min-w-0 truncate" style={{ color: 'var(--foreground)' }}>
                       {conn.name}
                     </span>
 
@@ -333,8 +339,9 @@ export default function IntegrationsPage() {
                       {tools.length} tool{tools.length !== 1 ? 's' : ''}
                     </span>
 
-                    {/* Action buttons (stop propagation) */}
-                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                    </button>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2">
                       <button
                         onClick={() => handleTestMcp(conn.id)}
                         disabled={!!loadingAction}
@@ -348,6 +355,7 @@ export default function IntegrationsPage() {
                         disabled={!!loadingAction}
                         className="deft-icon-button"
                         title="Refresh tools"
+                        aria-label="Refresh tools"
                       >
                         <RefreshCw size={13} className={loadingAction === 'refreshing' ? 'animate-spin' : ''} />
                       </button>
@@ -359,8 +367,8 @@ export default function IntegrationsPage() {
                           >
                             Confirm
                           </button>
-                          <button onClick={() => setConfirmDelete(null)} className="deft-icon-button">
-                            <span className="text-[11px]" style={{ color: 'var(--muted)' }}>Cancel</span>
+                          <button onClick={() => setConfirmDelete(null)} className="deft-btn deft-btn-ghost deft-btn-sm">
+                            Cancel
                           </button>
                         </div>
                       ) : (
@@ -368,6 +376,7 @@ export default function IntegrationsPage() {
                           onClick={() => setConfirmDelete(conn.id)}
                           className="deft-icon-button"
                           title="Delete connection"
+                          aria-label={`Delete ${conn.name}`}
                         >
                           <Trash2 size={13} />
                         </button>
@@ -416,37 +425,37 @@ export default function IntegrationsPage() {
                             return (
                               <div
                                 key={tool.name}
-                                className="flex items-center gap-3 px-3 py-2 rounded"
-                                style={{ background: 'var(--surface)', opacity: isDisabled ? 0.5 : 1 }}
+                                className="flex flex-wrap items-center gap-3 px-3 py-2 rounded"
+                                style={{ background: 'var(--surface)' }}
                               >
                                 {/* Enable/disable toggle */}
                                 <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={!isDisabled}
+                                  aria-label={tool.name}
                                   onClick={() => handleToolOverride(conn.id, tool.originalName ?? tool.name, { is_disabled: !isDisabled })}
-                                  className="flex-shrink-0 rounded-full relative before:absolute before:-inset-x-1 before:-inset-y-3 before:content-['']"
-                                  style={{
-                                    width: 32,
-                                    height: 18,
-                                    background: isDisabled ? 'var(--outline)' : 'var(--accent-fill)',
-                                    transition: 'background 0.2s',
-                                  }}
+                                  className="deft-control deft-control-sm flex flex-shrink-0 items-center justify-center"
                                   title={isDisabled ? 'Enable tool' : 'Disable tool'}
                                 >
                                   <span
-                                    className="absolute rounded-full"
+                                    className="relative block h-[18px] w-8 rounded-full border"
                                     style={{
-                                      width: 14,
-                                      height: 14,
-                                      top: 2,
-                                      left: isDisabled ? 2 : 16,
-                                      background: 'white',
-                                      transition: 'left 0.2s',
+                                      background: isDisabled ? 'var(--outline)' : 'var(--accent-fill)',
+                                      borderColor: isDisabled ? 'var(--input-border)' : 'var(--primary-container)',
+                                      transition: 'background 0.2s',
                                     }}
-                                  />
+                                  >
+                                    <span
+                                      className="absolute h-3.5 w-3.5 rounded-full"
+                                      style={{ top: 1, left: isDisabled ? 1 : 15, background: 'white', transition: 'left 0.2s' }}
+                                    />
+                                  </span>
                                 </button>
 
                                 {/* Tool name and description */}
                                 <div className="flex-1 min-w-0">
-                                  <span className="text-[12px] font-medium block truncate" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-mono)' }}>
+                                  <span title={tool.name} className="text-[12px] font-medium block truncate" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-mono)' }}>
                                     {tool.name}
                                   </span>
                                   {tool.description && (

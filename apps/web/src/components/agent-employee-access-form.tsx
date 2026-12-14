@@ -41,7 +41,7 @@ export function PostingChannelList({ channels, selected, hiddenListedCount = 0, 
         <ul className="max-h-64 space-y-1 overflow-y-auto">
           {channels.map((channel) => (
             <li key={channel.id}>
-              <label className="flex cursor-pointer items-center gap-2">
+              <label className="deft-control deft-control-sm flex cursor-pointer items-center gap-2">
                 <input
                   type="checkbox"
                   checked={selected.has(channel.id)}

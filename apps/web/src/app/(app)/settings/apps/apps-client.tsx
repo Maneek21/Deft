@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import Link from 'next/link';
-import { AppWindow, Check, Copy, Download, FileUp, Loader2, Pencil, Power, ShieldCheck, X } from 'lucide-react';
+import { AppWindow, Check, CheckCircle2, Copy, Download, FileUp, Loader2, Pencil, Power, ShieldCheck, X } from 'lucide-react';
 import { EmptyState } from '@/components/empty-state';
 import { AttachmentAppUpgrade } from '@/components/apps/attachment-app-upgrade';
 import { InstallationUpgradeTrust } from '@/components/apps/installation-upgrade-trust';
@@ -306,6 +306,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
       <div className="mx-auto max-w-5xl space-y-5">
         <header className="sr-only md:not-sr-only md:pt-2"><h1 className="deft-page-title" style={{ color: 'var(--on-surface)' }}>Apps</h1><p className="mt-1 text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>Add apps that come with Deft, or build your own.</p></header>
         <div role="status" aria-live="polite" aria-atomic="true" className={message ? undefined : 'sr-only'}>{message && <div ref={messageRef} tabIndex={-1} className="flex items-start gap-3 rounded-lg px-3 py-2.5 text-[0.8125rem]" style={{ outline: 'none', background: message.tone === 'error' ? 'var(--danger-subtle)' : 'var(--status-done-bg)', color: message.tone === 'error' ? 'var(--on-surface)' : 'var(--status-done-fg)' }}>
+          {message.tone === 'success' && <CheckCircle2 size={16} className="mt-0.5 shrink-0" aria-hidden />}
           <p className="min-w-0 flex-1 whitespace-pre-line break-words leading-relaxed">{message.text}{message.href && <> <Link href={message.href} className="font-semibold underline underline-offset-2">{message.hrefLabel}</Link></>}</p>
           <button type="button" onClick={() => setMessage(null)} aria-label="Dismiss message" className="deft-icon-button -my-2 -mr-1 shrink-0"><X size={14} aria-hidden /></button>
         </div>}</div>

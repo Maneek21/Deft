@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
@@ -9,18 +9,9 @@ import {
 } from '@/lib/agent-document-access';
 import { accessCreateFields, fetchChannelChoices, type ChannelChoice } from '@/lib/agent-posting-only';
 import { PostingChannelList } from '@/components/agent-employee-access-form';
+import { AppDialog } from '@/components/overlay-primitives';
+import { PersonAvatar } from '@/components/person-avatar';
 import { ArrowLeft, ArrowRight, Check, X, Copy, Bot } from 'lucide-react';
-
-const AVATAR_COLORS = [
-  '#6366f1',
-  '#ec4899',
-  '#f59e0b',
-  '#10b981',
-  '#3b82f6',
-  '#ef4444',
-  '#8b5cf6',
-  '#14b8a6',
-];
 
 const ROLES = [
   { value: 'project_manager', label: 'Project Manager' },
@@ -79,7 +70,7 @@ export default function CreateAgentEmployeePage() {
   const [role, setRole] = useState('');
   const [jobTitle, setJobTitle] = useState('');
   const [wakeMode, setWakeMode] = useState<'manual' | 'polling' | 'webhook' | 'external_chat'>('manual');
-  const [avatarColor, setAvatarColor] = useState(AVATAR_COLORS[0]);
+  const fieldId = useId();
   const [expertiseDescription, setExpertiseDescription] = useState('');
   const [connectionNotes, setConnectionNotes] = useState('');
 
@@ -196,6 +187,12 @@ export default function CreateAgentEmployeePage() {
     }
   };
 
+  const closeConnected = () => {
+    if (!mcpModal) return;
+    setMcpModal(null);
+    router.push(`/settings/agent-employees/${mcpModal.employeeId}/developer`);
+  };
+
   const handleCopyMcpKey = () => {
     if (mcpModal) {
       navigator.clipboard.writeText(mcpModal.apiKey);
@@ -264,7 +261,6 @@ export default function CreateAgentEmployeePage() {
     setTimeout(() => setCopiedConfig(false), 2000);
   };
 
-  const avatarLetter = name.trim().charAt(0).toUpperCase() || '?';
 
   return (
     <div className="h-full overflow-y-auto">
@@ -368,11 +364,13 @@ export default function CreateAgentEmployeePage() {
 
         {/* Name */}
         <label
+          htmlFor={`${fieldId}-name`}
           className="deft-label block mb-1"
         >
           Name
         </label>
         <input
+          id={`${fieldId}-name`}
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -382,11 +380,13 @@ export default function CreateAgentEmployeePage() {
 
         {/* Role */}
         <label
+          htmlFor={`${fieldId}-role`}
           className="deft-label block mb-1"
         >
           Role
         </label>
         <select
+          id={`${fieldId}-role`}
           value={role}
           onChange={(e) => handleRoleChange(e.target.value)}
           className="deft-input w-full mb-4"
@@ -402,11 +402,13 @@ export default function CreateAgentEmployeePage() {
         </select>
 
         <label
+          htmlFor={`${fieldId}-job`}
           className="deft-label block mb-1"
         >
           Job title
         </label>
         <input
+          id={`${fieldId}-job`}
           type="text"
           value={jobTitle}
           onChange={(e) => setJobTitle(e.target.value)}
@@ -415,11 +417,13 @@ export default function CreateAgentEmployeePage() {
         />
 
         <label
+          htmlFor={`${fieldId}-wake`}
           className="deft-label block mb-1"
         >
           Wake mode
         </label>
         <select
+          id={`${fieldId}-wake`}
           value={wakeMode}
           onChange={(e) => setWakeMode(e.target.value as typeof wakeMode)}
           className="deft-input w-full mb-4"
@@ -430,45 +434,20 @@ export default function CreateAgentEmployeePage() {
           <option value="external_chat">External chat surface</option>
         </select>
 
-        {/* Avatar color */}
-        <label
-          className="deft-label block mb-2"
-        >
-          Avatar
-        </label>
-        <div className="flex items-center gap-3 mb-4">
-          <div
-            className="w-10 h-10 rounded-full flex items-center justify-center text-[16px] font-medium text-white flex-shrink-0"
-            style={{ background: avatarColor }}
-          >
-            {avatarLetter}
-          </div>
-          <div className="flex gap-2 flex-wrap">
-            {AVATAR_COLORS.map((color) => (
-              <button
-                key={color}
-                type="button"
-                aria-label={`Avatar colour ${color}`}
-                aria-pressed={avatarColor === color}
-                onClick={() => setAvatarColor(color)}
-                className="w-7 h-7 rounded-full transition-transform"
-                style={{
-                  background: color,
-                  border: avatarColor === color ? '2px solid var(--on-surface)' : '2px solid transparent',
-                  transform: avatarColor === color ? 'scale(1.1)' : 'scale(1)',
-                }}
-              />
-            ))}
-          </div>
+        <p className="deft-label block mb-2">Avatar</p>
+        <div className="mb-4">
+          <PersonAvatar name={name.trim() || '?'} kind="agent" size={40} />
         </div>
 
         {/* Expertise */}
         <label
+          htmlFor={`${fieldId}-expertise`}
           className="deft-label block mb-1"
         >
           Expertise (optional)
         </label>
         <input
+          id={`${fieldId}-expertise`}
           type="text"
           value={expertiseDescription}
           onChange={(e) => setExpertiseDescription(e.target.value)}
@@ -477,11 +456,13 @@ export default function CreateAgentEmployeePage() {
         />
 
         <label
+          htmlFor={`${fieldId}-notes`}
           className="deft-label block mb-1"
         >
           Connection notes (optional)
         </label>
         <textarea
+          id={`${fieldId}-notes`}
           value={connectionNotes}
           onChange={(e) => setConnectionNotes(e.target.value)}
           placeholder="Runtime already running, config path, operator notes, or restart requirement"
@@ -495,12 +476,13 @@ export default function CreateAgentEmployeePage() {
           Trust &amp; Limits
         </h3>
 
-        <label
+        <p
+          id={`${fieldId}-trust`}
           className="deft-label block mb-2"
         >
           Trust Level
-        </label>
-        <div className="space-y-2 mb-5">
+        </p>
+        <div role="radiogroup" aria-labelledby={`${fieldId}-trust`} className="space-y-2 mb-5">
           {TRUST_LEVELS.map((tl) => (
             <label
               key={tl.value}
@@ -536,11 +518,13 @@ export default function CreateAgentEmployeePage() {
         </div>
 
         <label
+          htmlFor={`${fieldId}-limit`}
           className="deft-label block mb-1"
         >
           Max Daily Actions
         </label>
         <input
+          id={`${fieldId}-limit`}
           type="number"
           value={maxDailyActions}
           onChange={(e) => setMaxDailyActions(Math.max(1, parseInt(e.target.value) || 1))}
@@ -555,7 +539,7 @@ export default function CreateAgentEmployeePage() {
             Workspace documents
           </legend>
           {(['read', 'write'] as const).map((box) => (
-            <label key={box} className="flex items-center gap-2 py-1 text-[13px] cursor-pointer" style={{ color: 'var(--on-surface)' }}>
+            <label key={box} className="deft-control deft-control-sm flex items-center gap-2 py-1 text-[13px] cursor-pointer" style={{ color: 'var(--on-surface)' }}>
               <input
                 type="checkbox"
                 checked={documentAccess[box]}
@@ -576,7 +560,7 @@ export default function CreateAgentEmployeePage() {
           >
             What it can do
           </legend>
-          <label className="flex items-start gap-2 py-1 text-[13px] cursor-pointer" style={{ color: 'var(--on-surface)' }}>
+          <label className="deft-control deft-control-sm flex items-start gap-2 py-1 text-[13px] cursor-pointer" style={{ color: 'var(--on-surface)' }}>
             <input
               type="checkbox"
               checked={postOnly}
@@ -623,42 +607,33 @@ export default function CreateAgentEmployeePage() {
 
       {/* MCP Success Modal */}
       {mcpModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center">
-          <div aria-hidden className="deft-scrim absolute inset-0" />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="agent-connected-title"
-            className="deft-soft-card relative w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 p-6 shadow-[var(--shadow-dialog)]"
-          >
-            <div className="flex items-center justify-between mb-4">
-              <h3 id="agent-connected-title" className="deft-section-title text-[var(--on-surface)]">
-                Agent Connected
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setMcpModal(null);
-                  router.push(mcpModal ? `/settings/agent-employees/${mcpModal.employeeId}/developer` : '/settings/agent-employees');
-                }}
-                className="deft-icon-button"
-                aria-label="Close"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
+        <AppDialog
+          title="Agent Connected"
+          width={448}
+          // The token is shown once: a stray click outside or Escape never takes it away.
+          onClose={() => {}}
+          headerActions={
+            <button type="button" onClick={closeConnected} className="deft-icon-button" aria-label="Close">
+              <X size={16} />
+            </button>
+          }
+          footer={
+            <button type="button" onClick={closeConnected} className="deft-btn deft-btn-primary w-full">
+              Done
+            </button>
+          }
+        >
             <p className="text-[12px] mb-4" style={{ color: 'var(--on-surface-variant)' }}>
               Paste these credentials into your MCP client config. The bearer token is shown
               once — copy it now.
             </p>
 
             {/* MCP Endpoint URL */}
-            <label
+            <p
               className="deft-label block mb-1"
             >
               MCP Endpoint URL
-            </label>
+            </p>
             <div
               className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-4"
             >
@@ -676,11 +651,11 @@ export default function CreateAgentEmployeePage() {
             </div>
 
             {/* Agent Channel Endpoint URL */}
-            <label
+            <p
               className="deft-label block mb-1"
             >
               Agent Channel Endpoint URL
-            </label>
+            </p>
             <div
               className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-4"
             >
@@ -698,11 +673,11 @@ export default function CreateAgentEmployeePage() {
             </div>
 
             {/* Bearer Token */}
-            <label
+            <p
               className="deft-label block mb-1"
             >
               Bearer Token
-            </label>
+            </p>
             <div
               className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-5"
             >
@@ -720,11 +695,11 @@ export default function CreateAgentEmployeePage() {
             </div>
 
             {/* Channel Token */}
-            <label
+            <p
               className="deft-label block mb-1"
             >
               Agent Channel Token
-            </label>
+            </p>
             <div
               className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-5"
             >
@@ -743,11 +718,11 @@ export default function CreateAgentEmployeePage() {
               )}
             </div>
 
-            <label
+            <p
               className="deft-label block mb-1"
             >
               MCP Client Config
-            </label>
+            </p>
             <div
               className="relative px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-5"
             >
@@ -764,11 +739,11 @@ export default function CreateAgentEmployeePage() {
               </button>
             </div>
 
-            <label
+            <p
               className="deft-label block mb-1"
             >
               MCP + Agent Channel Environment
-            </label>
+            </p>
             <div
               className="relative px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-5"
             >
@@ -785,26 +760,14 @@ export default function CreateAgentEmployeePage() {
               </button>
             </div>
 
-            <p className="text-[11px] mb-4" style={{ color: 'var(--on-surface-variant)' }}>
+            <p className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
               In your MCP client config set{' '}
               <code style={{ fontFamily: 'monospace' }}>url</code> to the endpoint above
               and add an{' '}
               <code style={{ fontFamily: 'monospace' }}>Authorization: Bearer &lt;token&gt;</code>{' '}
               header. See the Deft docs for Claude Desktop and Claude Code examples.
             </p>
-
-            <button
-              type="button"
-              onClick={() => {
-                setMcpModal(null);
-                router.push(`/settings/agent-employees/${mcpModal.employeeId}/developer`);
-              }}
-              className="deft-btn deft-btn-primary w-full"
-            >
-              Done
-            </button>
-          </div>
-        </div>
+        </AppDialog>
       )}
     </div>
     </div>

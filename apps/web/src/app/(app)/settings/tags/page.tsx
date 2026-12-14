@@ -1,8 +1,11 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
+import { read, send } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
+import { useToast } from '@/components/toast';
 import { legacyNotesHref } from '@/lib/legacy-notes-redirect';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -59,12 +62,20 @@ export default function TagsPage() {
   const [selectedTag, setSelectedTag] = useState<Tag | null>(null);
   const [entities, setEntities] = useState<ResolvedEntity[]>([]);
   const [loadingEntities, setLoadingEntities] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
+  const [entitiesFailed, setEntitiesFailed] = useState<{ refused: boolean } | null>(null);
+  // Only the tag chosen last writes its items, whichever answer comes first.
+  const entitiesRequest = useRef(0);
+  const toast = useToast();
+  const failed = (what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error' });
+  const countsUnknown = tags.length === 0 && (loading || !!loadFailed);
   const totalTaggedItems = tags.reduce((sum, tag) => sum + tag.count, 0);
   const activeTags = tags.filter((tag) => tag.count > 0).length;
 
   const loadTags = useCallback(async () => {
-    const res = await api.get('/api/tags');
-    if (res.ok) setTags(await res.json());
+    const answer = await read<Tag[]>(api.get('/api/tags'));
+    setLoadFailed(answer.ok ? null : { refused: answer.refused });
+    if (answer.ok) setTags(answer.data);
     setLoading(false);
   }, []);
 
@@ -81,29 +92,37 @@ export default function TagsPage() {
 
   const handleCreate = async () => {
     if (!newName.trim()) return;
-    const res = await api.post('/api/tags', { name: newName.trim(), color: newColor });
-    if (res.ok) {
-      await loadTags();
-      setNewName('');
-      setCreating(false);
-    }
+    const created = await send(api.post('/api/tags', { name: newName.trim(), color: newColor }));
+    if (!created.ok) return failed('Could not create the tag.', created.reason);
+    await loadTags();
+    setNewName('');
+    setCreating(false);
   };
 
-  const handleDelete = async (tagId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const res = await api.delete(`/api/tags/${tagId}`);
-    if (!res.ok) return;
+  const handleDelete = async (tagId: string) => {
+    const deleted = await send(api.delete(`/api/tags/${tagId}`));
+    if (!deleted.ok) return failed('Could not delete the tag.', deleted.reason);
     setTags(prev => prev.filter(t => t.id !== tagId));
     if (selectedTag?.id === tagId) { setSelectedTag(null); setEntities([]); }
+  };
+
+  const loadEntities = async (tag: Tag) => {
+    const request = ++entitiesRequest.current;
+    // What the last tag listed is never shown under this one's name.
+    setEntities([]);
+    setEntitiesFailed(null);
+    setLoadingEntities(true);
+    const answer = await read<ResolvedEntity[]>(api.get(`/api/tags/${tag.id}/entities`));
+    if (request !== entitiesRequest.current) return;
+    if (answer.ok) setEntities(answer.data);
+    else setEntitiesFailed({ refused: answer.refused });
+    setLoadingEntities(false);
   };
 
   const handleSelectTag = async (tag: Tag) => {
     if (selectedTag?.id === tag.id) { setSelectedTag(null); setEntities([]); return; }
     setSelectedTag(tag);
-    setLoadingEntities(true);
-    const res = await api.get(`/api/tags/${tag.id}/entities`);
-    if (res.ok) setEntities(await res.json());
-    setLoadingEntities(false);
+    await loadEntities(tag);
   };
 
   const navigateToEntity = (entity: ResolvedEntity) => {
@@ -144,9 +163,9 @@ export default function TagsPage() {
         </div>
 
         <div className="grid grid-cols-3 gap-2 mb-6">
-          <TagStat label="Tags" value={tags.length} />
-          <TagStat label="Tagged items" value={totalTaggedItems} />
-          <TagStat label="In use" value={activeTags} />
+          <TagStat label="Tags" value={countsUnknown ? '—' : tags.length} />
+          <TagStat label="Tagged items" value={countsUnknown ? '—' : totalTaggedItems} />
+          <TagStat label="In use" value={countsUnknown ? '—' : activeTags} />
         </div>
 
         {/* Create tag */}
@@ -167,8 +186,10 @@ export default function TagsPage() {
             <div className="flex gap-1.5 flex-wrap">
               {TAG_COLORS.map(c => (
                 <button key={c} aria-label={`Choose tag color ${c}`} aria-pressed={newColor === c} onClick={() => setNewColor(c)}
-                  className="w-6 h-6 rounded-full transition-all"
-                  style={{ background: c, boxShadow: newColor === c ? `0 0 0 2px var(--background), 0 0 0 4px ${c}` : 'none' }} />
+                  className="deft-control deft-control-sm flex items-center justify-center rounded-full">
+                  <span aria-hidden="true" className="block h-6 w-6 rounded-full transition-all"
+                    style={{ background: c, boxShadow: newColor === c ? `0 0 0 2px var(--background), 0 0 0 4px ${c}` : 'none' }} />
+                </button>
               ))}
             </div>
           </div>
@@ -178,11 +199,13 @@ export default function TagsPage() {
           <div className="flex items-center justify-center py-20">
             <Loader2 size={24} className="animate-spin" style={{ color: 'var(--muted)' }} />
           </div>
+        ) : loadFailed && tags.length === 0 ? (
+          <LoadFailed what="tags" refused={loadFailed.refused} onRetry={() => { setLoading(true); void loadTags(); }} />
         ) : tags.length === 0 ? (
           <div className="text-center py-20">
             <TagIcon size={36} style={{ color: 'var(--muted)', opacity: 0.3 }} className="mx-auto mb-3" />
             <p className="text-[14px] mb-1" style={{ color: 'var(--muted)' }}>No tags yet</p>
-            <p className="text-[12px]" style={{ color: 'var(--muted)', opacity: 0.7 }}>
+            <p className="text-[12px]" style={{ color: 'var(--muted)' }}>
               Start with a few durable labels like launch, customer, blocked, or urgent.
             </p>
           </div>
@@ -193,24 +216,25 @@ export default function TagsPage() {
               {tags.map(tag => {
                 const active = selectedTag?.id === tag.id;
                 return (
-                  <div key={tag.id} onClick={() => handleSelectTag(tag)}
-                    className="flex items-center gap-3 px-4 py-3 rounded-xl transition-all group cursor-pointer"
+                  <div key={tag.id}
+                    className="flex items-center gap-1 rounded-xl pr-2 transition-all"
                     style={{
                       background: active ? 'var(--bg-active)' : 'var(--surface-container)',
                       border: `1.5px solid ${active ? (tag.color || 'var(--accent)') : 'transparent'}`,
                     }}>
-                    <div className="w-3.5 h-3.5 rounded-full flex-shrink-0"
-                      style={{ background: tag.color || 'var(--muted)' }} />
-                    <div className="flex-1 min-w-0">
-                      <span className="text-[13px] font-medium block truncate"
+                    <button type="button" onClick={() => handleSelectTag(tag)} aria-pressed={active}
+                      className="deft-control deft-control-md flex min-w-0 flex-1 items-center gap-3 rounded-xl py-3 pl-4 pr-2 text-left">
+                      <span aria-hidden="true" className="w-3.5 h-3.5 rounded-full flex-shrink-0"
+                        style={{ background: tag.color || 'var(--muted)' }} />
+                      <span title={tag.name} className="min-w-0 flex-1 text-[13px] font-medium block truncate"
                         style={{ color: 'var(--foreground)' }}>#{tag.name}</span>
-                    </div>
-                    <span className="text-[11px] tabular-nums flex-shrink-0"
-                      style={{ color: 'var(--muted)' }}>{tag.count}</span>
+                      <span className="text-[11px] tabular-nums flex-shrink-0"
+                        style={{ color: 'var(--muted)' }}>{tag.count}</span>
+                    </button>
                     {canDeleteTags && (
-                      <button onClick={(e) => handleDelete(tag.id, e)}
+                      <button type="button" onClick={() => void handleDelete(tag.id)}
                         aria-label={`Delete tag ${tag.name}`}
-                        className="deft-icon-button flex-shrink-0 -my-1.5"
+                        className="deft-icon-button flex-shrink-0"
                         style={{ color: 'var(--muted)' }}>
                         <X size={13} />
                       </button>
@@ -238,12 +262,15 @@ export default function TagsPage() {
                   <div className="flex items-center justify-center py-10">
                     <Loader2 size={20} className="animate-spin" style={{ color: 'var(--muted)' }} />
                   </div>
+                ) : entitiesFailed ? (
+                  <LoadFailed what={`the items tagged #${selectedTag.name}`} refused={entitiesFailed.refused}
+                    onRetry={() => void loadEntities(selectedTag)} className="m-3" />
                 ) : entities.length === 0 ? (
                   <div className="px-4 py-8 text-center">
                     <p className="text-[13px]" style={{ color: 'var(--muted)' }}>
                       No items tagged with #{selectedTag.name} yet.
                     </p>
-                    <p className="text-[12px] mt-1" style={{ color: 'var(--muted)', opacity: 0.6 }}>
+                    <p className="text-[12px] mt-1" style={{ color: 'var(--muted)' }}>
                       Open a task and use the tag picker to apply this tag.
                     </p>
                   </div>
@@ -252,30 +279,29 @@ export default function TagsPage() {
                     {entities.map(entity => {
                       const Icon = ENTITY_ICONS[entity.entity_type] || TagIcon;
                       return (
-                        <div key={entity.id}
+                        <button type="button" key={entity.id}
                           onClick={() => navigateToEntity(entity)}
-                          className="flex items-center gap-3 px-4 py-2.5 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
+                          className="deft-control deft-control-md flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors"
                           style={{ borderBottom: '1px solid var(--border)' }}>
                           {entity.entity_type === 'task' && entity.status ? (
                             <StatusMark status={entity.status} size={15} />
                           ) : (
                             <Icon size={15} style={{ color: 'var(--muted)' }} />
                           )}
-                          <div className="flex-1 min-w-0">
-                            <span className="text-[13px] block truncate" style={{
+                          <span className="flex-1 min-w-0">
+                            <span title={entity.title} className="text-[13px] block truncate" style={{
                               color: 'var(--foreground)',
                               textDecoration: entity.status === 'done' ? 'line-through' : 'none',
-                              opacity: entity.status === 'done' ? 0.6 : 1,
                             }}>{entity.title}</span>
                             {entity.author && (
                               <span className="text-[11px]" style={{ color: 'var(--muted)' }}>{entity.author}</span>
                             )}
-                          </div>
-                          <span className="text-[11px] flex-shrink-0 px-1.5 py-0.5 rounded"
+                          </span>
+                          <span className="text-[11px] flex-shrink-0 px-2 py-0.5 rounded-full"
                             style={{ color: 'var(--muted)', background: 'var(--surface-container)' }}>
                             {entity.entity_type.replace('_', ' ')}
                           </span>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -289,7 +315,7 @@ export default function TagsPage() {
   );
 }
 
-function TagStat({ label, value }: { label: string; value: number }) {
+function TagStat({ label, value }: { label: string; value: number | string }) {
   return (
     <div
       className="deft-soft-card px-3 py-3"

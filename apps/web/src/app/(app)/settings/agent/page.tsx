@@ -1,8 +1,12 @@
 'use client';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import Link from 'next/link';
 import { MoreHorizontal, Terminal, Webhook, Copy, FileText, ShieldCheck, X } from 'lucide-react';
-import { AppDialog } from '@/components/overlay-primitives';
+import { AppDialog, useOverlayDismiss } from '@/components/overlay-primitives';
+import { AgentStateNote } from '@/components/agent-state-note';
+import { LoadFailed } from '@/components/load-failed';
+import { agentStateLabel } from '@/lib/agent-state';
+import { read } from '@/lib/settings-request';
 import { PersonAvatar } from '@/components/person-avatar';
 import { useToast } from '@/components/toast';
 import { api } from '@/lib/api';
@@ -66,6 +70,10 @@ type Employee = {
   role: string;
   trust_level: string;
   is_active: boolean;
+  /** With the daily figures, what says an agent is stopped, paused or over budget. */
+  unhealthy?: boolean | null;
+  daily_budget_cents?: number | null;
+  daily_cost_cents?: number | null;
   avatar_url?: string | null;
   trigger_subscriptions?: string[] | null;
   last_heartbeat_at?: string | null;
@@ -122,6 +130,12 @@ export default function AgentSettingsPage() {
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [employeesLoading, setEmployeesLoading] = useState(true);
+  const [employeesFailed, setEmployeesFailed] = useState<{ refused: boolean } | null>(null);
+  const [actionsLoading, setActionsLoading] = useState(true);
+  const [actionsFailed, setActionsFailed] = useState<{ refused: boolean } | null>(null);
+  const [turnsFailed, setTurnsFailed] = useState<{ refused: boolean } | null>(null);
+  // Only the latest request for turns writes, whichever answer comes first.
+  const turnsRequest = useRef(0);
   // Block UX-sweep — per-employee kebab menu state. Stores the id of the
   // open menu, or null.
   const [rowMenuOpen, setRowMenuOpen] = useState<string | null>(null);
@@ -193,18 +207,19 @@ export default function AgentSettingsPage() {
   }, [toast]);
 
   const fetchActions = useCallback(async () => {
-    const res = await api.get('/api/agent/actions');
-    if (res.ok) setActions(await res.json());
+    setActionsLoading(true);
+    const answer = await read<Action[]>(api.get('/api/agent/actions'));
+    setActionsFailed(answer.ok ? null : { refused: answer.refused });
+    if (answer.ok) setActions(answer.data);
+    setActionsLoading(false);
   }, []);
 
   const fetchEmployees = useCallback(async () => {
     setEmployeesLoading(true);
-    try {
-      const res = await api.get('/api/agent-employees?expand=stats');
-      if (res.ok) setEmployees(await res.json());
-    } finally {
-      setEmployeesLoading(false);
-    }
+    const answer = await read<Employee[]>(api.get('/api/agent-employees?expand=stats'));
+    setEmployeesFailed(answer.ok ? null : { refused: answer.refused });
+    if (answer.ok) setEmployees(answer.data);
+    setEmployeesLoading(false);
   }, []);
 
   useEffect(() => {
@@ -240,19 +255,16 @@ export default function AgentSettingsPage() {
 
   const fetchTurns = useCallback(
     async (empId: string, limit: number, trigger: string, result: string) => {
+      const request = ++turnsRequest.current;
       setDrawerTurnsLoading(true);
-      try {
-        const params = new URLSearchParams({ limit: String(limit) });
-        if (trigger) params.set('trigger_kind', trigger);
-        if (result) params.set('result', result);
-        const res = await api.get(`/api/agent-employees/${empId}/turns?${params}`);
-        if (res.ok) {
-          const data = await res.json();
-          setDrawerTurns(data.turns || []);
-        }
-      } finally {
-        setDrawerTurnsLoading(false);
-      }
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (trigger) params.set('trigger_kind', trigger);
+      if (result) params.set('result', result);
+      const answer = await read<{ turns?: Turn[] }>(api.get(`/api/agent-employees/${empId}/turns?${params}`));
+      if (request !== turnsRequest.current) return;
+      setTurnsFailed(answer.ok ? null : { refused: answer.refused });
+      setDrawerTurns(answer.ok ? answer.data.turns || [] : []);
+      setDrawerTurnsLoading(false);
     },
     [],
   );
@@ -283,15 +295,10 @@ export default function AgentSettingsPage() {
     async (turnId: string) => {
       if (!drawerEmp) return;
       if (turnReceiptIds[turnId]) return; // already resolved
-      const res = await api.get(
-        `/api/agent-employees/${drawerEmp.id}/turns/${turnId}/receipt`,
-      );
-      if (res.ok) {
-        const data = await res.json();
-        if (data.action_id) {
-          setTurnReceiptIds((prev) => ({ ...prev, [turnId]: data.action_id }));
-        }
-      }
+      // No receipt button is the answer when this one cannot be asked.
+      const answer = await read<{ action_id?: string }>(api.get(`/api/agent-employees/${drawerEmp.id}/turns/${turnId}/receipt`));
+      const actionId = answer.ok ? answer.data.action_id : undefined;
+      if (actionId) setTurnReceiptIds((prev) => ({ ...prev, [turnId]: actionId }));
     },
     [drawerEmp, turnReceiptIds],
   );
@@ -355,6 +362,35 @@ export default function AgentSettingsPage() {
     expired: 'var(--outline)',
   };
 
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const drawerId = drawerEmp?.id;
+  // A receipt over the drawer takes Escape first.
+  useOverlayDismiss({ open: !!drawerId, onClose: () => setDrawerEmp(null), refs: [drawerRef], closeOnOutside: false, closeOnEscape: !turnReceiptActionId });
+  useEffect(() => {
+    if (!drawerId) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const drawer = drawerRef.current;
+    drawer?.focus();
+    return () => {
+      if (opener?.isConnected && (document.activeElement === document.body || drawer?.contains(document.activeElement))) opener.focus();
+    };
+  }, [drawerId]);
+  const keepFocusInDrawer = (event: ReactKeyboardEvent) => {
+    if (event.key !== 'Tab') return;
+    const stops = Array.from(drawerRef.current?.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])') ?? []);
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    if (!first || !last) return;
+    const at = document.activeElement;
+    if (event.shiftKey && (at === first || at === drawerRef.current)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && at === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   const employeeById = new Map(employees.map((e) => [e.id, e]));
 
   return (
@@ -416,6 +452,8 @@ export default function AgentSettingsPage() {
           <p className="text-[12px]" style={{ color: 'var(--muted)' }}>
             Loading...
           </p>
+        ) : employeesFailed && employees.length === 0 ? (
+          <LoadFailed what="agent employees" refused={employeesFailed.refused} onRetry={() => void fetchEmployees()} />
         ) : employees.length === 0 ? (
           <p className="text-[13px]" style={{ color: 'var(--muted)' }}>
             No agent employees yet.
@@ -438,7 +476,8 @@ export default function AgentSettingsPage() {
                 <div
                   key={emp.id}
                   data-testid={`employee-row-${emp.slug}`}
-                  className="deft-soft-card w-full flex items-center gap-3 px-4 py-3 relative"
+                  className="deft-soft-card w-full flex flex-wrap items-center gap-3 px-4 py-3 relative sm:flex-nowrap"
+                  style={rowMenuOpen === emp.id ? { zIndex: 20 } : undefined}
                 >
                   <button
                     type="button"
@@ -453,17 +492,19 @@ export default function AgentSettingsPage() {
                   <div className="flex-1 min-w-0 relative z-10 pointer-events-none">
                     <div className="flex items-center gap-2">
                       <p
+                        title={emp.name}
                         className="text-[14px] font-medium truncate"
                         style={{ color: 'var(--foreground)' }}
                       >
                         {emp.name}
                       </p>
                       <span
-                        className="text-[11px] px-1.5 py-0.5 rounded font-medium"
+                        className="text-[11px] px-2 py-0.5 rounded-full font-medium"
                         style={{ background: PROPOSER_STYLE.employee.bg, color: PROPOSER_STYLE.employee.fg }}
                       >
                         {PROPOSER_STYLE.employee.label}
                       </span>
+                      <AgentStateNote state={agentStateLabel(emp)} />
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
                       {triggers.length === 0 ? (
@@ -474,7 +515,7 @@ export default function AgentSettingsPage() {
                         triggers.map((t) => (
                           <span
                             key={t}
-                            className="text-[11px] px-1.5 py-0.5 rounded-md font-mono bg-[var(--surface-container-high)]"
+                            className="min-w-0 text-[11px] px-1.5 py-0.5 rounded-md font-mono bg-[var(--surface-container-high)] [overflow-wrap:anywhere]"
                             style={{ color: 'var(--on-surface-variant)' }}
                           >
                             {t}
@@ -483,8 +524,9 @@ export default function AgentSettingsPage() {
                       )}
                     </div>
                   </div>
+                  <div className="order-last flex w-full items-center justify-between gap-3 relative z-10 pointer-events-none sm:order-none sm:w-auto sm:flex-shrink-0">
                   <div
-                    className="text-right flex flex-col gap-0.5 flex-shrink-0 text-[11px] relative z-10 pointer-events-none"
+                    className="flex flex-col gap-0.5 text-[11px] sm:text-right"
                     style={{ color: 'var(--muted)' }}
                   >
                     <span>{emp.recent_turn_count_24h ?? 0} turns / 24h</span>
@@ -494,20 +536,21 @@ export default function AgentSettingsPage() {
                     <Link
                       href="/approvals"
                       onClick={(e) => e.stopPropagation()}
-                      className="text-[11px] px-2 py-0.5 rounded-full font-medium flex-shrink-0 relative z-10"
+                      className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-full px-3 text-[11px] font-medium pointer-events-auto"
                       style={{
-                        background: 'var(--accent-fill)',
-                        color: 'white',
+                        background: 'var(--status-review-bg)',
+                        color: 'var(--status-review-fg)',
                       }}
                       data-testid={`employee-pending-${emp.slug}`}
                     >
                       {pendingCount} pending
                     </Link>
                   )}
+                  </div>
                   {/* UX sweep — per-employee kebab menu. Keeps the big-click
                       drawer affordance AND surfaces the deep links that
                       were previously URL-only. */}
-                  <div className="relative z-10 flex-shrink-0">
+                  <div className={`relative flex-shrink-0 ${rowMenuOpen === emp.id ? 'z-30' : 'z-10'}`}>
                     <button
                       type="button"
                       aria-label={`More actions for ${emp.name}`}
@@ -592,7 +635,11 @@ export default function AgentSettingsPage() {
       >
         Action Log
       </h3>
-      {actions.length === 0 ? (
+      {actionsFailed ? (
+        <LoadFailed what="the action log" refused={actionsFailed.refused} onRetry={() => void fetchActions()} />
+      ) : actionsLoading && actions.length === 0 ? (
+        <p role="status" className="text-[13px]" style={{ color: 'var(--muted)' }}>Loading...</p>
+      ) : actions.length === 0 ? (
         <p className="text-[13px]" style={{ color: 'var(--muted)' }}>
           No agent actions yet.
         </p>
@@ -607,7 +654,7 @@ export default function AgentSettingsPage() {
                 className="deft-soft-card flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 text-[12px] sm:flex-nowrap sm:py-2"
               >
                 <span
-                  className="text-[11px] px-1.5 py-0.5 rounded flex-shrink-0 font-medium"
+                  className="min-w-0 text-[11px] px-2 py-0.5 rounded-full font-medium [overflow-wrap:anywhere]"
                   style={{
                     background: a.agent_employee_id
                       ? PROPOSER_STYLE.employee.bg
@@ -730,6 +777,12 @@ export default function AgentSettingsPage() {
             className="w-[480px] max-w-full h-full overflow-y-auto"
             style={{ background: 'var(--surface-container)', borderLeft: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-dialog)' }}
             onClick={(e) => e.stopPropagation()}
+            ref={drawerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={drawerEmp.name}
+            tabIndex={-1}
+            onKeyDown={keepFocusInDrawer}
             data-testid="employee-drawer"
           >
             <div
@@ -746,7 +799,7 @@ export default function AgentSettingsPage() {
                 </p>
                 <div className="flex items-center gap-2 mt-0.5">
                   <span
-                    className="text-[11px] px-1.5 py-0.5 rounded font-medium"
+                    className="text-[11px] px-2 py-0.5 rounded-full font-medium"
                     style={{
                       background: PROPOSER_STYLE.employee.bg,
                       color: PROPOSER_STYLE.employee.fg,
@@ -754,6 +807,7 @@ export default function AgentSettingsPage() {
                   >
                     {PROPOSER_STYLE.employee.label}
                   </span>
+                  <AgentStateNote state={agentStateLabel(drawerEmp)} />
                   <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                     trust: {drawerEmp.trust_level}
                   </span>
@@ -838,6 +892,12 @@ export default function AgentSettingsPage() {
                 <p className="text-[11px]" style={{ color: 'var(--muted)' }}>
                   Loading...
                 </p>
+              ) : turnsFailed ? (
+                <LoadFailed
+                  what="recent turns"
+                  refused={turnsFailed.refused}
+                  onRetry={() => void fetchTurns(drawerEmp.id, turnsLimit, turnFilterTrigger, turnFilterResult)}
+                />
               ) : drawerTurns.length === 0 ? (
                 <p className="text-[11px]" style={{ color: 'var(--muted)' }}>
                   No recent turns.

@@ -20,13 +20,15 @@ import {
   Plus,
   Search,
   Shield,
-  Sparkles,
+  ShieldCheck,
   Trash2,
   UserPlus,
   UserRound,
   Users,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { read } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
 import { priorityVisual } from '@/lib/task-visuals';
 import { useAuth } from '@/lib/auth-context';
 import { dueDateAsLocalDay } from '@/lib/due-date';
@@ -177,12 +179,16 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: 'Cancelled',
 };
 
+// Whole characters as a reader sees them (an emoji, a letter with its vowel sign), as the avatar splits them.
+const graphemes = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+const firstCharacter = (word: string) => (graphemes ? Array.from(graphemes.segment(word), (part) => part.segment)[0] : Array.from(word)[0]) ?? '';
+
 function initials(name: string) {
   return name
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
+    .map((part) => firstCharacter(part).toUpperCase())
     .join('') || '?';
 }
 
@@ -284,7 +290,8 @@ export default function TeamsSettingsPage() {
   const [showArchived, setShowArchived] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [createError, setCreateError] = useState('');
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
+  const [detailFailed, setDetailFailed] = useState<{ refused: boolean } | null>(null);
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState('');
   const [workingKey, setWorkingKey] = useState<string | null>(null);
@@ -315,10 +322,10 @@ export default function TeamsSettingsPage() {
 
   async function loadTeams(preferredId?: string | null) {
     setLoading(true);
-    const res = await api.get(`/api/teams${showArchived ? '?include_archived=true' : ''}`);
-    setLoadFailed(!res.ok);
-    if (res.ok) {
-      const rows = await res.json() as Team[];
+    const answer = await read<Team[]>(api.get(`/api/teams${showArchived ? '?include_archived=true' : ''}`));
+    setLoadFailed(answer.ok ? null : { refused: answer.refused });
+    if (answer.ok) {
+      const rows = answer.data;
       setTeams(rows);
       const nextId = preferredId && rows.some((team) => team.id === preferredId)
         ? preferredId
@@ -329,25 +336,20 @@ export default function TeamsSettingsPage() {
   }
 
   async function loadMembers() {
-    const res = await api.get('/api/members');
-    if (res.ok) {
-      const rows = await res.json() as SimpleMember[];
-      setMembers(rows);
-    }
+    const answer = await read<SimpleMember[]>(api.get('/api/members'));
+    if (answer.ok) setMembers(answer.data);
   }
 
   async function loadResourceOptions() {
-    const [projectsRes, spacesRes, wikiRes, agentsRes] = await Promise.all([
+    const [projectsData, spacesData, wikiData, agentsData] = await Promise.all([
       api.get('/api/projects'),
       api.get('/api/spaces'),
       api.get('/api/wiki?limit=100'),
       api.get('/api/agent-employees'),
-    ]);
-
-    const projectsData = projectsRes.ok ? await projectsRes.json().catch(() => []) : [];
-    const spacesData = spacesRes.ok ? await spacesRes.json().catch(() => []) : [];
-    const wikiData = wikiRes.ok ? await wikiRes.json().catch(() => []) : [];
-    const agentsData = agentsRes.ok ? await agentsRes.json().catch(() => []) : [];
+    ].map(async (request) => {
+      const answer = await read<any>(request);
+      return answer.ok ? answer.data : [];
+    }));
 
     const projectRows = Array.isArray(projectsData) ? projectsData : projectsData.projects ?? [];
     const spaceRows = Array.isArray(spacesData) ? spacesData : spacesData.spaces ?? [];
@@ -366,16 +368,19 @@ export default function TeamsSettingsPage() {
     if (!teamId) {
       setDetail(null);
       setDashboard(null);
+      setDetailFailed(null);
       return;
     }
     setDetailLoading(true);
-    const [detailRes, dashboardRes] = await Promise.all([
-      api.get(`/api/teams/${teamId}`),
+    setDetailFailed(null);
+    const [team, figures] = await Promise.all([
+      read<TeamDetail>(api.get(`/api/teams/${teamId}`)),
       // Overdue and due soon are the viewer's days, as on the dashboard.
-      api.get(`/api/teams/${teamId}/dashboard?tz=${encodeURIComponent(getUserTimezone())}`),
+      read<any>(api.get(`/api/teams/${teamId}/dashboard?tz=${encodeURIComponent(getUserTimezone())}`)),
     ]);
-    setDetail(detailRes.ok ? await detailRes.json() : null);
-    setDashboard(dashboardRes.ok ? await dashboardRes.json() : null);
+    setDetail(team.ok ? team.data : null);
+    setDetailFailed(team.ok ? null : { refused: team.refused });
+    setDashboard(figures.ok ? figures.data : null);
     setDetailLoading(false);
   }
 
@@ -595,7 +600,7 @@ export default function TeamsSettingsPage() {
           {isAdmin && (
             <button
               onClick={() => { setShowCreate(!showCreate); setCreateError(''); }}
-              className="deft-btn deft-btn-primary shrink-0"
+              className="deft-btn deft-btn-primary shrink-0 self-start"
             >
               <Plus size={14} />
               New team
@@ -605,7 +610,7 @@ export default function TeamsSettingsPage() {
 
         <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
           <MetricCard icon={Users} label="Teams" value={countsUnknown ? '—' : summary.teams} />
-          <MetricCard icon={UserRound} label="Seats" value={countsUnknown ? '—' : summary.members} tone="accent" />
+          <MetricCard icon={UserRound} label="Seats" value={countsUnknown ? '—' : summary.members} />
           <MetricCard icon={Link2} label="Links" value={countsUnknown ? '—' : summary.resources} />
           <MetricCard icon={Lock} label="Private" value={countsUnknown ? '—' : summary.private} />
         </div>
@@ -689,7 +694,7 @@ export default function TeamsSettingsPage() {
                   className="deft-input w-full min-w-0 pl-9"
                 />
               </div>
-              <label className="mt-2 flex cursor-pointer items-center gap-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+              <label className="deft-control deft-control-sm mt-2 flex cursor-pointer items-center gap-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
                 <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
                 Show archived teams
               </label>
@@ -699,10 +704,7 @@ export default function TeamsSettingsPage() {
               {loading ? (
                 <div className="p-6 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Loading teams...</div>
               ) : loadFailed && teams.length === 0 ? (
-                <div role="alert" className="flex flex-wrap items-center justify-between gap-3 p-6 text-[13px] text-[var(--on-surface)]">
-                  Could not load teams.
-                  <button type="button" onClick={() => void loadTeams(selectedId)} className="deft-btn deft-btn-secondary deft-btn-sm">Try again</button>
-                </div>
+                <LoadFailed what="teams" refused={loadFailed.refused} onRetry={() => void loadTeams(selectedId)} className="m-3" />
               ) : filteredTeams.length === 0 ? (
                 <div className="p-6 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No teams match this view.</div>
               ) : filteredTeams.map((team) => {
@@ -747,6 +749,8 @@ export default function TeamsSettingsPage() {
               <div className="deft-soft-card p-8 text-center text-[13px] text-[var(--on-surface-variant)]">
                 Loading team dashboard...
               </div>
+            ) : detailFailed ? (
+              <LoadFailed what="this team" refused={detailFailed.refused} onRetry={() => void loadTeamDetail(selectedId)} />
             ) : !detail ? (
               <div className="deft-soft-card p-8 text-center text-[13px] text-[var(--on-surface-variant)]">
                 Select a team to inspect its roster, work, context, and operating signals.
@@ -757,7 +761,7 @@ export default function TeamsSettingsPage() {
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="truncate text-[22px] font-semibold" style={{ color: 'var(--on-surface)', fontFamily: 'var(--font-heading)' }}>
+                        <h3 title={detail.team.name} className="truncate text-[22px] font-semibold" style={{ color: 'var(--on-surface)', fontFamily: 'var(--font-heading)' }}>
                           {detail.team.name}
                         </h3>
                         {detail.team.visibility === 'private' ? <Pill><Lock size={11} />Private</Pill> : <Pill tone="success"><Shield size={11} />Org-visible</Pill>}
@@ -798,7 +802,7 @@ export default function TeamsSettingsPage() {
                                 type="button"
                                 onClick={() => handleArchiveSelectedTeam(!detail.team.is_archived)}
                                 disabled={workingKey === 'archive-team' || workingKey === 'restore-team'}
-                                className={`deft-btn deft-btn-sm ${detail.team.is_archived ? 'deft-btn-primary' : 'deft-btn-ghost text-[var(--danger)]'}`}
+                                className={`deft-btn deft-btn-sm ${detail.team.is_archived ? 'deft-btn-primary' : 'deft-btn-ghost text-[var(--danger)] hover:!text-[var(--danger)]'}`}
                               >
                                 {detail.team.is_archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
                                 {detail.team.is_archived ? 'Restore' : 'Archive'}
@@ -829,9 +833,9 @@ export default function TeamsSettingsPage() {
 
                 <div className="grid gap-3 md:grid-cols-4">
                   <MetricCard icon={AlertTriangle} label="Overdue" value={dashboard?.attention.overdue_tasks ?? '—'} tone={!dashboard ? 'neutral' : dashboard.attention.overdue_tasks > 0 ? 'warning' : 'success'} />
-                  <MetricCard icon={Clock} label="Due soon" value={dashboard?.attention.due_soon_tasks ?? '—'} tone="accent" />
+                  <MetricCard icon={Clock} label="Due soon" value={dashboard?.attention.due_soon_tasks ?? '—'} />
                   <MetricCard icon={CheckCircle2} label="In review" value={dashboard?.attention.in_review_tasks ?? '—'} />
-                  <MetricCard icon={Sparkles} label="Approvals" value={dashboard?.attention.pending_agent_actions ?? '—'} />
+                  <MetricCard icon={ShieldCheck} label="Approvals" value={dashboard?.attention.pending_agent_actions ?? '—'} />
                 </div>
 
                 {dashboard?.data_quality && (
@@ -1081,7 +1085,7 @@ export default function TeamsSettingsPage() {
                                   onClick={() => handleDetachResource(resource)}
                                   disabled={workingKey === `detach-${resource.id}`}
                                   aria-label={`Detach ${label}`}
-                                  className="relative ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full before:absolute before:-inset-3 before:content-[''] disabled:opacity-50"
+                                  className="deft-icon-button -mr-2 ml-0.5 rounded-full"
                                 >
                                   <Trash2 size={10} />
                                 </button>

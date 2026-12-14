@@ -2,6 +2,9 @@
 
 import { useState, useEffect } from 'react';
 import { api } from '@/lib/api';
+import { read, send } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
+import { useToast } from '@/components/toast';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import Link from 'next/link';
 import { Trash2, X, Key, Bot, Server, ShieldCheck } from 'lucide-react';
@@ -37,34 +40,38 @@ export default function ApiAccessPage() {
   const [employees, setEmployees] = useState<AgentEmployee[]>([]);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
+  const toast = useToast();
+  const failed = (what: string, reason: string) => toast({ message: `${what} ${reason}`, tone: 'error' });
 
-  useEffect(() => {
-    Promise.all([
-      api.get('/api/api-keys').then(async res => {
-        if (res.ok) setKeys(await res.json());
-      }),
-      api.get('/api/agent-employees').then(async res => {
-        if (res.ok) setEmployees(await res.json());
-      }),
-    ]).finally(() => setLoading(false));
-  }, []);
+  const load = async () => {
+    setLoading(true);
+    const [list, agents] = await Promise.all([
+      read<ApiKey[]>(api.get('/api/api-keys')),
+      read<AgentEmployee[]>(api.get('/api/agent-employees')),
+    ]);
+    setLoadFailed(list.ok ? null : { refused: list.refused });
+    if (list.ok) setKeys(list.data);
+    if (agents.ok) setEmployees(agents.data);
+    setLoading(false);
+  };
+
+  useEffect(() => { void load(); }, []);
 
   const handleDelete = async (id: string) => {
-    const res = await api.delete(`/api/api-keys/${id}`);
-    if (res.ok) {
-      setKeys(prev => prev.filter(k => k.id !== id));
-    }
+    const deleted = await send(api.delete(`/api/api-keys/${id}`));
     setConfirmDelete(null);
+    if (deleted.ok) setKeys(prev => prev.filter(k => k.id !== id));
+    else failed('Could not delete the key.', deleted.reason);
   };
 
   const handleToggleActive = async (key: ApiKey) => {
-    const res = await api.fetch(`/api/api-keys/${key.id}`, {
+    const changed = await send(api.fetch(`/api/api-keys/${key.id}`, {
       method: 'PUT',
       body: JSON.stringify({ is_active: !key.is_active }),
-    });
-    if (res.ok) {
-      setKeys(prev => prev.map(k => k.id === key.id ? { ...k, is_active: !k.is_active } : k));
-    }
+    }));
+    if (changed.ok) setKeys(prev => prev.map(k => k.id === key.id ? { ...k, is_active: !k.is_active } : k));
+    else failed(`Could not change ${key.name}.`, changed.reason);
   };
 
   const getEmployeeName = (id: string | null) => {
@@ -88,9 +95,9 @@ export default function ApiAccessPage() {
     <div className="p-6 max-w-[820px]">
       <div className="mb-4 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
         <div>
-          <h2 className="deft-page-title">
+          <h1 className="deft-page-title">
             Service API access
-          </h2>
+          </h1>
           <ServiceApiAccessIntro />
         </div>
       </div>
@@ -118,7 +125,9 @@ export default function ApiAccessPage() {
       </div>
 
       {/* Key list */}
-      {keys.length === 0 ? (
+      {loadFailed ? (
+        <LoadFailed what="service keys" refused={loadFailed.refused} onRetry={() => void load()} />
+      ) : keys.length === 0 ? (
         <div
           className="deft-soft-card p-8 text-center"
         >
@@ -136,12 +145,12 @@ export default function ApiAccessPage() {
             <div
               key={k.id}
               className="deft-soft-card flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-4 py-3"
-              style={{ opacity: k.is_active ? 1 : 0.6 }}
             >
               {/* Title row */}
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
                   <p
+                    title={k.name}
                     className="text-[14px] font-medium truncate"
                     style={{ color: 'var(--foreground)' }}
                   >
@@ -149,7 +158,7 @@ export default function ApiAccessPage() {
                   </p>
                   {!k.is_active && (
                     <span
-                      className="text-[11px] px-1.5 py-0.5 rounded"
+                      className="text-[11px] px-2 py-0.5 rounded-full"
                       style={{ background: 'var(--surface)', color: 'var(--muted)' }}
                     >
                       Inactive
@@ -168,7 +177,7 @@ export default function ApiAccessPage() {
                       {getEmployeeName(k.agent_employee_id)}
                     </span>
                   )}
-                  <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>
+                  <span className="text-[11px] px-2 py-0.5 rounded-full" style={{ background: 'var(--surface)', color: 'var(--muted)' }}>
                     {k.permissions.includes('mcp:read') && !k.permissions.includes('mcp:full') ? 'read-only' : 'full access'}
                   </span>
                   {k.last_used_at && (
@@ -191,20 +200,23 @@ export default function ApiAccessPage() {
               <div className="flex items-center gap-3 flex-shrink-0">
                 {/* Active toggle */}
                 <button
+                  type="button"
+                  role="switch"
+                  aria-checked={k.is_active}
+                  aria-label={`${k.name} is active`}
                   onClick={() => handleToggleActive(k)}
-                  className="relative before:absolute before:-inset-x-1 before:-inset-y-3 before:content-[''] w-8 h-[18px] shrink-0 rounded-full transition-colors"
-                  style={{
-                    background: k.is_active ? 'var(--accent-fill)' : 'var(--outline)',
-                  }}
+                  className="deft-control deft-control-sm flex shrink-0 items-center justify-center"
                   title={k.is_active ? 'Deactivate' : 'Activate'}
                 >
-                  <div
-                    className="absolute top-[2px] w-[14px] h-[14px] rounded-full transition-all"
+                  <span
+                    className="relative block h-[18px] w-8 rounded-full border transition-colors"
                     style={{
-                      background: 'white',
-                      left: k.is_active ? '16px' : '2px',
+                      background: k.is_active ? 'var(--accent-fill)' : 'var(--outline)',
+                      borderColor: k.is_active ? 'var(--primary-container)' : 'var(--input-border)',
                     }}
-                  />
+                  >
+                    <span className="absolute top-px h-3.5 w-3.5 rounded-full transition-all" style={{ background: 'white', left: k.is_active ? 15 : 1 }} />
+                  </span>
                 </button>
 
                 {/* Delete */}

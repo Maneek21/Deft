@@ -58,8 +58,8 @@ test('labels are in sentence case: nothing forces capitals', () => {
 });
 
 test('no colour of a page’s own: hex, rgb or a Tailwind palette', () => {
-  // Colours a person picks for a tag or an agent are data, not interface.
-  const picked = (file: string, line: string) => /(?:tags|agent-employees\/create)\/page\.tsx$/.test(file) && /'#[0-9A-Fa-f]{6}'/.test(line);
+  // Colours a person picks for a tag are data, not interface.
+  const picked = (file: string, line: string) => /tags\/page\.tsx$/.test(file) && /'#[0-9A-Fa-f]{6}'/.test(line);
   assert.deepEqual(hits(/(?<![&\w])#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b|\brgba?\(|\b(?:text|bg|border)-(?:red|amber|green|emerald|blue|violet|purple|gray|zinc|slate|yellow|orange|indigo)-\d{2,3}/, picked), []);
 });
 
@@ -91,8 +91,9 @@ function bundle(page: string, named = 'default'): Promise<string> {
         import { createElement } from 'react';
         import { createRoot } from 'react-dom/client';
         import { ${named} as Page } from ${JSON.stringify(src(page))};
+        import { Toasts } from ${JSON.stringify(src('components/toast.tsx'))};
         window.__root = createRoot(document.getElementById('root'));
-        window.__root.render(createElement(Page));`,
+        window.__root.render(createElement('div', null, createElement(Page), createElement(Toasts)));`,
       resolveDir: web, loader: 'tsx',
     },
     bundle: true, write: false, outdir: 'out', platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic',
@@ -114,6 +115,7 @@ function bundle(page: string, named = 'default'): Promise<string> {
           export * from ${JSON.stringify(src('lib/api.ts'))};
           const send = async (method, path, body) => {
             const reply = window.__api(method, path, body);
+            if (reply.status === 0) throw new TypeError('Failed to fetch');
             const status = reply.status ?? 200;
             return { ok: status < 300, status, json: async () => reply.body, text: async () => JSON.stringify(reply.body) };
           };
@@ -301,5 +303,93 @@ for (const [count, words] of [[0, '0 spaces'], [1, '1 space'], [2, '2 spaces']] 
     const row = page.all('button').find((element) => element.textContent.includes('Ari'));
     const pills = [...row.querySelectorAll('span')].map((span: any) => span.textContent.replace(/\s+/g, ' ').trim());
     assert.ok(pills.includes(words), pills.join(' | '));
+  });
+}
+
+// ── A request that fails never reads as "none" and never loads for ever ─────
+
+/** [what the page lists, its file, the request that fails, what it must say, what it must not say] */
+const LISTS: Array<[string, string, string, RegExp, RegExp]> = [
+  ['task rules', 'app/(app)/settings/workflows/page.tsx', '/api/workflows', /Could not load task rules/, /No task rules yet|Loading/],
+  ['teams', 'app/(app)/settings/teams/page.tsx', '/api/teams', /Could not load teams/, /No teams match|Loading teams/],
+  ['mention groups', 'app/(app)/settings/groups/page.tsx', '/api/groups', /Could not load mention groups/, /No mention groups|Loading/],
+  ['tool servers', 'app/(app)/settings/integrations/page.tsx', '/api/mcp-connections', /Could not load tool servers/, /No MCP connections yet|Loading/],
+  ['agents in Governance', 'app/(app)/settings/agent/page.tsx', '/api/agent-employees', /Could not load agent employees/, /No agent employees yet/],
+  ['the action log', 'app/(app)/settings/agent/page.tsx', '/api/agent/actions', /Could not load the action log/, /No agent actions yet/],
+  ['service keys', 'app/(app)/settings/api-access/page.tsx', '/api/api-keys', /Could not load service keys/, /No service keys yet|Loading/],
+  ['calendar connections', 'app/(app)/settings/calendar/page.tsx', '/api/ics/subscriptions', /Could not load calendar connections/, /No calendars connected|Loading/],
+  ['deleted projects', 'app/(app)/settings/projects/page.tsx', '/api/projects/recently-deleted', /Could not load deleted projects/, /Nothing is in recovery|Loading/],
+  ['tags', 'app/(app)/settings/tags/page.tsx', '/api/tags', /Could not load tags/, /No tags yet/],
+];
+
+for (const [what, file, failing, says, never] of LISTS) {
+  for (const [how, status] of [['is rejected', 0], ['answers 500', 500]] as const) {
+    test(`${what}: a request that ${how} says it could not load`, async () => {
+      const page = await show(file, {
+        api: (_method, at) => at === failing ? { status, body: { error: 'Broken' } } : at === '/api/ics/my-feed-url' ? { body: { url: 'http://x.test/a.ics' } } : undefined,
+      });
+      await page.until(`the failure of ${what}`, () => says.test(page.text()));
+      assert.doesNotMatch(page.text(), never);
+      assert.ok(page.button('Try again'), 'and it can be asked again');
+    });
+  }
+}
+
+test('tags: the counts are dashes until they are known', async () => {
+  const page = await show('app/(app)/settings/tags/page.tsx', { api: (_method, at) => at === '/api/tags' ? { status: 500, body: {} } : undefined });
+  await page.until('the failure', () => /Could not load tags/.test(page.text()));
+  assert.match(page.text(), /—\s*Tags\s*—\s*Tagged items\s*—\s*In use/);
+});
+
+test('tags: a second tag never shows the first one’s items', async () => {
+  const tags = [{ id: 't1', name: 'launch', color: '#6366f1', count: 1 }, { id: 't2', name: 'blocked', color: '#ef4444', count: 1 }];
+  const page = await show('app/(app)/settings/tags/page.tsx', {
+    api: (_method, at) => at === '/api/tags' ? { body: tags }
+      : at === '/api/tags/t1/entities' ? { body: [{ id: 'x1', entity_type: 'task', entity_id: 'k1', title: 'Ship the launch page' }] }
+        : at === '/api/tags/t2/entities' ? { status: 500, body: {} } : undefined,
+  });
+  await page.click(/launch/);
+  await page.until('the first items', () => page.text().includes('Ship the launch page'));
+  await page.click(/^#blocked/);
+  await page.until('the failure', () => /Could not load the items tagged/.test(page.text()));
+  assert.doesNotMatch(page.text(), /Ship the launch page|No items tagged/);
+});
+
+test('a person who cannot be loaded is not "no one chosen"', async () => {
+  const member = { id: 'u1', name: 'Ada', email: 'ada@example.test', title: null, role: 'member', kind: 'human', is_active: true,
+    lifecycle_status: 'active', profile_summary: null, expertise_tags: [], avatar_url: null, timezone: null, status_text: null, status_emoji: null,
+    stats: { assigned_tasks_open: 1, spaces: 1, wiki_pages: 0, active_mcp_tokens: 0, active_oauth_grants: 0 } };
+  const page = await show('app/(app)/settings/members/page.tsx', {
+    api: (_method, at) => at === '/api/members/directory' ? { body: { members: [member], invites: [], summary: { active: 1, pending: 0, inactive: 0, agents: 0 } } }
+      : at === '/api/members/u1/detail' ? { status: 500, body: {} } : undefined,
+  });
+  await page.click(/Ada/);
+  await page.until('the failure', () => /Could not load this person/.test(page.text()));
+  assert.doesNotMatch(page.text(), /Select a person/);
+  assert.match(page.text(), /1 open task(?!s)/);
+});
+
+test('a team that cannot be loaded is not "no team chosen"', async () => {
+  const page = await show('app/(app)/settings/teams/page.tsx', {
+    api: (_method, at) => at === '/api/teams' ? { body: [{ id: 'tm1', name: 'Press', handle: 'press', type: 'function', visibility: 'org', is_archived: false, member_count: 0, resource_count: 0 }] }
+      : at === '/api/teams/tm1' ? { status: 500, body: {} } : undefined,
+  });
+  await page.until('the failure', () => /Could not load this team/.test(page.text()));
+  assert.doesNotMatch(page.text(), /Select a team/);
+});
+
+/** A refused delete leaves the thing on the page and says so. */
+const REFUSALS: Array<[string, string, string, object, string[]]> = [
+  ['a tool server', 'app/(app)/settings/integrations/page.tsx', '/api/mcp-connections', { id: 'c1', name: 'Zapier MCP', transport: 'sse', is_active: true, last_connected_at: null, connection_error: null, tools_cache: [], default_trust_tier: 'quick' }, ['Delete Zapier MCP', 'Confirm']],
+  ['a mention group', 'app/(app)/settings/groups/page.tsx', '/api/groups', { id: 'g1', name: 'Zapier MCP', handle: 'press', description: null, member_count: 0 }, ['Delete Zapier MCP', 'Delete group']],
+  ['a task rule', 'app/(app)/settings/workflows/page.tsx', '/api/workflows', { id: 'r1', name: 'Zapier MCP', trigger_config: { to_status: 'done' }, action_type: 'notify', action_config: { kind: 'notify' }, is_active: true }, ['Delete Zapier MCP', 'Delete task rule']],
+];
+
+for (const [what, file, list, row, clicks] of REFUSALS) {
+  test(`deleting ${what} that is refused keeps it and says so`, async () => {
+    const page = await show(file, { api: (method, at) => method === 'DELETE' ? { status: 403, body: { error: 'Only an owner can do that' } } : at === list ? { body: [row] } : undefined });
+    for (const name of clicks) await page.click(name);
+    await page.until('the refusal', () => /Only an owner can do that/.test(page.text()));
+    assert.ok(page.button(clicks[0]!), 'it is still listed');
   });
 }
