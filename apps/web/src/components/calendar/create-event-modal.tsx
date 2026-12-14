@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, useContext, useId } from 'react';
+import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { calendarMemberDisplayName, calendarMemberMatches } from '@/lib/calendar-members';
@@ -195,16 +195,21 @@ export function CreateEventModal({
           </label>
           {attendees.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1">
-              {attendees.map(a => (
-                <span key={a.id} className="deft-chip">
-                  <span className="truncate">{calendarMemberDisplayName(a)}</span>
-                  <button type="button" aria-label={`Remove ${calendarMemberDisplayName(a)}`}
-                    onClick={() => setAttendees(prev => prev.filter(x => x.id !== a.id))}
-                    className="deft-control -mr-1 inline-flex items-center justify-center rounded-full hover:opacity-70">
-                    <X size={11} aria-hidden="true" />
-                  </button>
-                </span>
-              ))}
+              {attendees.map((a) => {
+                // An event being edited gives names and addresses only: the member list says who is an agent.
+                const kind = a.kind ?? allMembers.find((m) => m.id === a.id || (a.email && m.email === a.email))?.kind;
+                return (
+                  <span key={a.id} className="deft-chip">
+                    <span className="truncate">{calendarMemberDisplayName(a)}</span>
+                    {kind === 'agent' && <AIBadge />}
+                    <button type="button" aria-label={`Remove ${calendarMemberDisplayName(a)}`}
+                      onClick={() => setAttendees(prev => prev.filter(x => x.id !== a.id))}
+                      className="deft-control -mr-1 inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full hover:opacity-70">
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </span>
+                );
+              })}
             </div>
           )}
           <div className="relative">
@@ -223,11 +228,11 @@ export function CreateEventModal({
                   {filteredMembers.slice(0, 8).map(m => (
                     <button key={m.id} type="button"
                       onClick={() => { setAttendees(prev => [...prev, m]); setAttendeeSearch(''); setShowAttendeeDropdown(false); }}
-                      className="deft-menu-item flex w-full items-center gap-2 px-2 text-left text-[13px]">
+                      className="deft-menu-item flex w-full flex-wrap items-center gap-x-2 px-2 py-1 text-left text-[13px]">
                       <PersonAvatar name={calendarMemberDisplayName(m)} avatarUrl={m.avatar_url} kind={m.kind} isDefty={m.id === deftyUserId} size={20} />
-                      <span className="min-w-0 truncate">{calendarMemberDisplayName(m)}</span>
+                      <span className="min-w-0 break-words">{calendarMemberDisplayName(m)}</span>
                       {m.kind === 'agent' && <AIBadge />}
-                      <span className="ml-auto min-w-0 truncate text-[12px]" style={{ color: 'var(--outline)' }}>{m.email}</span>
+                      <span className="ml-auto min-w-0 break-all text-[12px]" style={{ color: 'var(--outline)' }}>{m.email}</span>
                     </button>
                   ))}
                 </div>

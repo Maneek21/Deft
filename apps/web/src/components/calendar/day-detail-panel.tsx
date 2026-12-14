@@ -1,6 +1,6 @@
 'use client';
 
-import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventTint, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
+import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventTint, getEventSourceLabel, isAllDayEvent, daySummary, plural } from '@/lib/calendar';
 import { formatCalendarDateLong, formatEventTime } from '@/lib/time';
 import { plainAutomationText } from '@/components/automation-text';
 import { meetingPrepText } from '@/lib/meeting-prep-text';
@@ -8,26 +8,30 @@ import { X, ExternalLink, MapPin, Users, FileText, Bell } from 'lucide-react';
 import Link from 'next/link';
 import { StatusMark } from '@/components/status-mark';
 import { RecordKey } from '@/components/record-key';
+import { Callout } from '@/components/controls/callout';
 import { priorityVisual } from '@/lib/task-visuals';
 
 /** A white card floating on the panel's well. */
 const CARD = 'deft-soft-card p-3';
 
 export function DayDetailPanel({
-  dateKey, bucket, onClose, briefs, onEventClick,
+  dateKey, bucket, onClose, briefs, onEventClick, failed = false, onRetry,
 }: {
   dateKey: string;
   bucket: DayBucket | null;
   onClose: () => void;
   briefs?: Map<string, CalBrief>;
   onEventClick?: (event: CalEvent) => void;
+  /** The last load did not come through: a day with nothing to show is unknown, not empty. */
+  failed?: boolean;
+  onRetry?: () => void;
 }) {
   const dateLabel = formatCalendarDateLong(dateKey);
   const events = bucket?.events || [];
   const tasks = bucket?.tasks || [];
   const notes = bucket?.notes || [];
   const remindersList = bucket?.reminders || [];
-  const isEmpty = events.length + tasks.length + notes.length + remindersList.length === 0;
+  const summary = daySummary(bucket);
 
   return (
     <>
@@ -54,9 +58,11 @@ export function DayDetailPanel({
             <span className="deft-section-title block truncate" style={{ color: 'var(--on-surface)' }}>
               {dateLabel}
             </span>
-            <span className="deft-num block text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
-              {events.length} events, {tasks.length} tasks, {notes.length} notes
-            </span>
+            {summary && (
+              <span className="deft-num block text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
+                {summary}
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -69,11 +75,19 @@ export function DayDetailPanel({
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-          {isEmpty && (
+          {!summary && (failed ? (
+            <Callout tone="error" urgent action={
+              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm flex-shrink-0" onClick={onRetry}>
+                Try again
+              </button>
+            }>
+              Couldn't load this day.
+            </Callout>
+          ) : (
             <p className="py-6 text-center text-[13px]" style={{ color: 'var(--outline)' }}>
               Nothing on this day
             </p>
-          )}
+          ))}
 
           {events.length > 0 && (
             <Section title="Events" color={ITEM_COLORS.event}>
@@ -87,16 +101,17 @@ export function DayDetailPanel({
                 return (
                   <div
                     key={e.id}
-                    className={`${CARD} space-y-2 cursor-pointer transition hover:brightness-95`}
-                    onClick={() => onEventClick?.(e)}
+                    className={`${CARD} relative space-y-2 transition hover:brightness-95`}
                   >
                     <div className="flex items-start gap-2">
                       <div aria-hidden="true" className="mt-1.5 h-2 w-2 flex-shrink-0 rounded-full"
                         style={{ background: getEventTint(e.source).fg }} />
                       <div className="min-w-0 flex-1">
-                        <p className="break-words text-[14px] font-semibold leading-snug" style={{ color: 'var(--on-surface)' }}>
+                        <button type="button" onClick={() => onEventClick?.(e)}
+                          className="block w-full break-words text-left text-[14px] font-semibold leading-snug cursor-pointer after:absolute after:inset-0 after:content-['']"
+                          style={{ color: 'var(--on-surface)' }}>
                           {e.title}
-                        </p>
+                        </button>
                         <p className="deft-num mt-1 text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
                           {isAllDayEvent(e) ? 'All day' : `${startTime}${endTime ? ` - ${endTime}` : ''}`}
                         </p>
@@ -115,9 +130,8 @@ export function DayDetailPanel({
                           target="_blank"
                           rel="noopener noreferrer"
                           aria-label="Open source event"
-                          className="deft-control inline-flex flex-shrink-0 items-center justify-center rounded-full p-0.5"
+                          className="deft-control relative z-[1] inline-flex flex-shrink-0 items-center justify-center rounded-full p-0.5"
                           style={{ color: 'var(--outline)' }}
-                          onClick={(ev) => ev.stopPropagation()}
                         >
                           <ExternalLink size={12} aria-hidden="true" />
                         </a>
@@ -135,7 +149,7 @@ export function DayDetailPanel({
                       <div className="ml-4 flex items-center gap-1.5 text-[12px]"
                         style={{ color: 'var(--on-surface-variant)' }}>
                         <Users size={11} aria-hidden="true" />
-                        <span>{attendeeCount} attendees</span>
+                        <span>{plural(attendeeCount, 'attendee')}</span>
                       </div>
                     )}
                     {briefText && (
@@ -212,7 +226,7 @@ export function DayDetailPanel({
                       {r.message}
                     </span>
                     <span className="deft-num block text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
-                      {new Date(r.remind_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
+                      {formatEventTime(r.remind_at)}
                     </span>
                   </div>
                 </div>

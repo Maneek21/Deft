@@ -174,7 +174,7 @@ export function EventDetailModal({
                   Edit
                 </button>
                 <button type="button" onClick={() => setConfirmingDelete(true)} disabled={deleting} aria-busy={deleting || undefined}
-                  className="deft-btn deft-btn-danger deft-btn-sm">
+                  className="deft-btn deft-btn-ghost deft-btn-sm text-[var(--danger)]">
                   <Trash2 size={12} aria-hidden="true" />
                   {deleting ? 'Deleting...' : 'Delete'}
                 </button>

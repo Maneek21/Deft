@@ -166,6 +166,11 @@ export default function CalendarPage() {
     }
   }, [toast]);
 
+  const retry = useCallback(() => {
+    setLoading(true);
+    void refetchCalData().finally(() => setLoading(false));
+  }, [refetchCalData]);
+
   // ── Computed ──
 
   const buckets = calData ? bucketByDay(calData, getDateRangeForView(view, anchor)) : new Map<string, DayBucket>();
@@ -256,8 +261,13 @@ export default function CalendarPage() {
   const handleTaskReschedule = useCallback(async (taskId: string, newDateKey: string) => {
     // A due date is a calendar date (lib/due-date.ts). Local midnight as an
     // instant is the day before in UTC anywhere east of it.
-    const res = await api.patch(`/api/tasks/${taskId}`, { due_date: newDateKey });
-    if (res.ok) {
+    let res: Response | null = null;
+    try {
+      res = await api.patch(`/api/tasks/${taskId}`, { due_date: newDateKey });
+    } catch {
+      // No connection: the same words as a refusal.
+    }
+    if (res?.ok) {
       setCalData((prev) => {
         if (!prev) return prev;
         return { ...prev, tasks: prev.tasks.map((t) => t.id === taskId ? { ...t, due_date: newDateKey } : t) };
@@ -306,7 +316,7 @@ export default function CalendarPage() {
         {loadFailed && !loading && (
           <div className="mx-4 mb-3">
             <Callout tone="error" urgent action={
-              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm flex-shrink-0" onClick={() => { setLoading(true); void refetchCalData().finally(() => setLoading(false)); }}>
+              <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm flex-shrink-0" onClick={retry}>
                 Try again
               </button>
             }>
@@ -344,6 +354,7 @@ export default function CalendarPage() {
                   onSelectDay={handleSelectDay}
                   onSlotClick={handleSlotClick}
                   onEventClick={handleEventClick}
+                  onShowDayList={setSelectedDay}
                 />
               )}
               {view === 'day' && (
@@ -368,6 +379,8 @@ export default function CalendarPage() {
           onClose={() => setSelectedDay(null)}
           briefs={briefs}
           onEventClick={handleEventClick}
+          failed={loadFailed}
+          onRetry={retry}
         />
       )}
 

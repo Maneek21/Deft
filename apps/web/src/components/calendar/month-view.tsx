@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, ITEM_TINTS, getEventTint, isAllDayEvent, type ItemTint } from '@/lib/calendar';
+import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, ITEM_TINTS, getEventTint, isAllDayEvent, daySummary, type ItemTint } from '@/lib/calendar';
 import { CalendarItem } from './calendar-item';
 import { TaskCardUnified } from '@/components/task-card-unified';
 import { dateKeyInUserTimezone, formatEventTime } from '@/lib/time';
@@ -79,7 +79,7 @@ export function MonthView({
             const bucket = buckets.get(key);
             const items = getItems(bucket, briefs);
             const overflow = items.length > MAX_ITEMS ? items.length - MAX_ITEMS : 0;
-            const dots = dotSummary(bucket);
+            const dots = daySummary(bucket);
 
             return (
               <DroppableDay key={i} dateKey={key}
@@ -211,18 +211,6 @@ function DraggableTask({ id, children }: { id: string; children: React.ReactNode
 // ── Helpers ──
 
 type FlatItem = { id: string; type: 'event' | 'task' | 'note' | 'reminder'; title: string; time?: string; hasBrief?: boolean; tint?: ItemTint; event?: CalEvent; task?: CalTask };
-
-/** What the phone's dots stand for, in words; null on a day with nothing. */
-function dotSummary(bucket: DayBucket | undefined): string | null {
-  if (!bucket) return null;
-  const parts = ([
-    [bucket.events.length, 'event'],
-    [bucket.tasks.length, 'task'],
-    [bucket.notes.length, 'document'],
-    [bucket.reminders.length, 'reminder'],
-  ] as const).filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`);
-  return parts.length > 0 ? parts.join(', ') : null;
-}
 
 function getItems(bucket: DayBucket | undefined, briefs?: Map<string, CalBrief>): FlatItem[] {
   if (!bucket) return [];

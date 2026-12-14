@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { layoutDayEventsCapped, maxDayColumns, moreEventsLabel } from '@/lib/day-event-layout';
+import { HOUR_LABEL_ROOM, ROW_HEIGHT, boxPlacement, eventSpan, useColumnWidth, useTouchFloor } from './time-columns';
 import { CalEvent, DayBucket, buildWeekDates, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, isAllDayEvent, type ItemTint } from '@/lib/calendar';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 
-const ROW_HEIGHT = 60;
 const ALL_DAY_MIN = 32;
 /** A box this short (up to 45 minutes) has room for one line of title above its time. */
 const ONE_TITLE_LINE_BELOW = 44;
@@ -12,7 +13,7 @@ const ONE_TITLE_LINE_BELOW = 44;
 type TimedItem = { id: string; title: string; startMin: number; durationMin: number; tint: ItemTint; event: CalEvent };
 
 export function WeekView({
-  anchor, buckets, selectedDay, onSelectDay, onSlotClick, onEventClick,
+  anchor, buckets, selectedDay, onSelectDay, onSlotClick, onEventClick, onShowDayList,
 }: {
   anchor: Date;
   buckets: Map<string, DayBucket>;
@@ -20,15 +21,21 @@ export function WeekView({
   onSelectDay: (dateKey: string) => void;
   onSlotClick?: (dateKey: string, hour: number) => void;
   onEventClick?: (event: CalEvent) => void;
+  /** Opens the day's event list, for a "+N more" box. */
+  onShowDayList?: (dateKey: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const touchFloor = useTouchFloor();
+  // The seven columns are equally wide: the first stands for all of them.
+  const [columnRef, columnWidth] = useColumnWidth();
   const week = buildWeekDates(anchor);
   const today = dateKeyInUserTimezone(new Date());
   const now = new Date();
 
   useEffect(() => {
     if (scrollRef.current) {
-      scrollRef.current.scrollTop = 8 * ROW_HEIGHT;
+      // A little above 8 AM, so its label (drawn above the hour line) is whole.
+      scrollRef.current.scrollTop = 8 * ROW_HEIGHT - HOUR_LABEL_ROOM;
     }
   }, [anchor.getTime()]);
 
@@ -44,12 +51,7 @@ export function WeekView({
         if (isAllDayEvent(e)) {
           allDay.push({ id: e.id, title: e.title, type: 'event', tint });
         } else if (e.metadata?.start) {
-          const start = new Date(e.metadata.start);
-          const end = e.metadata.end ? new Date(e.metadata.end) : new Date(start.getTime() + 3600000);
-          const startParts = timePartsInUserTimezone(e.metadata.start);
-          const startMin = startParts.hour * 60 + startParts.minute;
-          const durationMin = Math.max(30, (end.getTime() - start.getTime()) / 60000);
-          timed.push({ id: e.id, title: e.title, startMin, durationMin, tint, event: e });
+          timed.push({ id: e.id, title: e.title, ...eventSpan(e.metadata), tint, event: e });
         } else {
           allDay.push({ id: e.id, title: e.title, type: 'event', tint });
         }
@@ -139,8 +141,11 @@ export function WeekView({
 
         {dayColumns.map((col, colIdx) => {
           const isToday = col.key === today;
+          // As in Day: events that meet share the width side by side, at least 44 px wide (and tall on touch), and
+          // those that do not fit go into one "+N more" box that opens the day's list (lib/day-event-layout.ts).
+          const { boxes, more } = layoutDayEventsCapped(col.timed, ROW_HEIGHT, touchFloor ? 44 : 28, maxDayColumns(columnWidth));
           return (
-            <div key={colIdx} className="flex-1 min-w-0 relative border-l"
+            <div key={colIdx} ref={colIdx === 0 ? columnRef : undefined} className="flex-1 min-w-0 relative border-l"
               style={{ borderColor: 'var(--ghost-border)', height: 24 * ROW_HEIGHT }}>
               {HOURS.map((h) => (
                 <div key={h} className="absolute w-full cursor-pointer hover:bg-[var(--bg-hover)]"
@@ -162,26 +167,50 @@ export function WeekView({
                 </div>
               )}
 
-              {col.timed.map((item) => {
-                const height = Math.max(20, item.durationMin * (ROW_HEIGHT / 60));
+              {col.timed.map((item, index) => {
+                const place = boxes[index];
+                // Folded into a "+N more" box.
+                if (!place) return null;
                 const time = `${formatEventTime(item.event.metadata.start)}${item.event.metadata.end ? ` – ${formatEventTime(item.event.metadata.end)}` : ''}`;
                 return (
-                  <div key={item.id} title={`${item.title}, ${time}`}
-                    className="absolute left-0.5 right-0.5 z-[1] overflow-hidden rounded-[var(--radius-sm)] px-1.5 cursor-pointer hover:brightness-95"
+                  <button type="button" key={item.id} data-testid="week-event" title={`${item.title}, ${time}`}
+                    className="absolute z-[1] flex flex-col items-stretch justify-start overflow-hidden rounded-[var(--radius-sm)] px-1 text-left cursor-pointer hover:brightness-95"
                     style={{
-                      top: item.startMin * (ROW_HEIGHT / 60),
-                      height,
+                      top: place.top,
+                      height: place.height,
+                      ...boxPlacement(place),
                       background: item.tint.bg,
                       borderLeft: `3px solid ${item.tint.fg}`,
                     }}
                     onClick={() => onEventClick?.(item.event)}>
-                    <div className={`text-[11px] font-medium leading-[14px] ${height < ONE_TITLE_LINE_BELOW ? 'truncate' : 'line-clamp-2 pt-0.5'}`} style={{ color: 'var(--on-surface)' }}>
+                    <span className={`text-[11px] font-medium leading-[14px] ${place.height < ONE_TITLE_LINE_BELOW ? 'block truncate' : 'line-clamp-2 pt-0.5 break-words'}`} style={{ color: 'var(--on-surface)' }}>
                       {item.title}
-                    </div>
-                    <div className="deft-num truncate text-[11px] leading-[14px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    </span>
+                    <span className="deft-num block truncate text-[11px] leading-[14px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {time}
-                    </div>
-                  </div>
+                    </span>
+                  </button>
+                );
+              })}
+
+              {more.map((box) => {
+                const label = moreEventsLabel(box.indices.length, formatEventTime(col.timed[box.indices[0]!]!.event.metadata.start));
+                return (
+                  <button key={`more-${box.indices.join('-')}`} type="button" data-testid="week-event-more"
+                    aria-label={label} title={label}
+                    className="absolute z-[1] flex items-start justify-center overflow-hidden rounded-[var(--radius-sm)] border px-0.5 py-1 text-center text-[11px] font-semibold leading-tight hover:brightness-95"
+                    style={{
+                      top: box.top,
+                      height: box.height,
+                      ...boxPlacement(box),
+                      minWidth: 44,
+                      color: 'var(--on-surface)',
+                      background: 'var(--surface-container-high)',
+                      borderColor: 'var(--ghost-border)',
+                    }}
+                    onClick={() => onShowDayList?.(col.key)}>
+                    +{box.indices.length} more
+                  </button>
                 );
               })}
             </div>

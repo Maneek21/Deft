@@ -8,8 +8,8 @@ import { MonthView } from '@/components/calendar/month-view';
 import { WeekView } from '@/components/calendar/week-view';
 import { DayView } from '@/components/calendar/day-view';
 import { DayDetailPanel } from '@/components/calendar/day-detail-panel';
-import { CalendarHeader } from '@/components/calendar/calendar-header';
-import { ITEM_TINTS, getEventTint, toDateKey, type DayBucket } from '@/lib/calendar';
+import { CalendarHeader, getTitle } from '@/components/calendar/calendar-header';
+import { ITEM_COLORS, ITEM_TINTS, daySummary, getEventTint, toDateKey, type DayBucket } from '@/lib/calendar';
 import { setUserTimezone } from '@/lib/time';
 import { below, tokensFor } from './theme-tokens';
 
@@ -128,7 +128,7 @@ test('day list: section labels are sentence case, a done task is struck but not 
 
 test('day view: an event is filled with its source pair over the card, so the hour lines never show through', () => {
   const html = renderToStaticMarkup(createElement(DayView, { anchor: today, bucket: BUCKET }));
-  const box = /<div[^>]*data-testid="day-event"[^>]*>/.exec(html)?.[0] ?? '';
+  const box = /<button[^>]*data-testid="day-event"[^>]*>/.exec(html)?.[0] ?? '';
   assert.match(box, /var\(--person-tint-[1-6]-bg\)/);
   assert.match(box, /border-left:\s*4px solid var\(--person-tint-[1-6]-fg\)/);
   assert.match(html, /11:00 AM – 11:30 AM/);
@@ -169,4 +169,109 @@ test('the views sit on one floating card, a failed load says so, and the passing
   assert.match(page, /<Callout tone="error"/);
   assert.match(page, /Couldn't load the calendar\. What you see may be out of date\./);
   assert.match(page, /<BottomNotice>/);
+});
+
+// Fix round 1.
+
+const bucketOf = (events: DayBucket['events']): DayBucket => ({ events, tasks: [], notes: [], reminders: [] });
+const panel = (props: Record<string, unknown>) =>
+  renderToStaticMarkup(createElement(DayDetailPanel, { dateKey: todayKey, bucket: BUCKET, onClose() {}, ...props }));
+
+test('week: two events at one time sit side by side, and each is a button of its own', () => {
+  const pair = bucketOf([event('a', 'Vendor call', at('15:00'), at('16:00')), event('b', 'Sound check', at('15:00'), at('16:00'))]);
+  const html = renderToStaticMarkup(createElement(WeekView, { anchor: today, buckets: new Map([[todayKey, pair]]), selectedDay: null, onSelectDay() {} }));
+  const boxes = [...html.matchAll(/<button[^>]*data-testid="week-event"[^>]*>/g)].map((m) => m[0]);
+  assert.equal(boxes.length, 2);
+  assert.match(boxes.join(''), /left:calc\(0% \+ 4px\)[\s\S]*left:calc\(50% \+ 4px\)/);
+  for (const title of ['Vendor call', 'Sound check']) assert.match(html, new RegExp(`>${title}<`));
+});
+
+test('events in week, day and the day list are real buttons', () => {
+  assert.match(week(), /<button[^>]*data-testid="week-event"/);
+  assert.match(renderToStaticMarkup(createElement(DayView, { anchor: today, bucket: BUCKET })), /<button[^>]*data-testid="day-event"/);
+  const allDay = bucketOf([event('h', 'Holiday', at('00:00'), at('23:00'), { metadata: { allDay: true, start: at('00:00'), attendees: [] } })]);
+  assert.match(renderToStaticMarkup(createElement(DayView, { anchor: today, bucket: allDay })), /<button[^>]*>(?:(?!<\/button>)[\s\S])*Holiday/);
+  assert.match(panel({}), /<button[^>]*>Press check<\/button>/);
+});
+
+test('week opens with the first hour label whole', () => {
+  assert.match(read('../components/calendar/week-view.tsx'), /scrollTop = 8 \* ROW_HEIGHT - HOUR_LABEL_ROOM/);
+});
+
+test('day: a long title is held to the lines that leave room for the time', () => {
+  const title = 'A very long planning meeting about the autumn programme and everything around it';
+  const clamp = (end: string) => /-webkit-line-clamp:(\d+)/.exec(
+    renderToStaticMarkup(createElement(DayView, { anchor: today, bucket: bucketOf([event('l', title, at('10:00'), at(end))]) })),
+  )?.[1];
+  assert.equal(clamp('11:00'), '1');
+  assert.equal(clamp('11:30'), '3');
+});
+
+test('header: a short day title on a phone, each year once across two years, and tabs that fit beside Today', () => {
+  const day = new Date(2026, 11, 18);
+  assert.equal(getTitle('day', day, true), 'Fri, Dec 18, 2026');
+  assert.equal(getTitle('day', day, false), 'Friday, December 18, 2026');
+  assert.equal(getTitle('week', new Date(2026, 11, 30), false), 'Dec 27, 2026 – Jan 2, 2027');
+  assert.equal(getTitle('week', day, false), 'Dec 13 – Dec 19, 2026');
+  const header = read('../components/calendar/calendar-header.tsx');
+  assert.match(header, /max-\[420px\]:\[&_\.deft-tab\]:px-2/);
+  assert.match(header, /max-\[420px\]:\[&_\.basis-60\]:basis-40/);
+});
+
+test('one colour per kind: Deft events are the green pair and the mark of events, imported calendars the olive one', () => {
+  assert.equal(getEventTint('native').fg, 'var(--person-tint-2-fg)');
+  assert.equal(getEventTint('google_calendar').fg, 'var(--person-tint-6-fg)');
+  assert.equal(ITEM_COLORS.event, ITEM_COLORS.eventNative);
+});
+
+test('the event box deletes quietly; the question has the solid red button', () => {
+  const detail = read('../components/calendar/event-detail-modal.tsx');
+  const trigger = /onClick=\{\(\) => setConfirmingDelete\(true\)\}[\s\S]*?<\/button>/.exec(detail)?.[0] ?? '';
+  assert.match(trigger, /deft-btn-ghost[^"]*text-\[var\(--danger\)\]/);
+  assert.doesNotMatch(trigger, /deft-btn-danger/);
+});
+
+test('a reschedule that cannot reach the server says so too', () => {
+  const page = read('../app/(app)/calendar/page.tsx');
+  const handler = page.slice(page.indexOf('const handleTaskReschedule'), page.indexOf('const handleEventClick'));
+  assert.match(handler, /try \{[\s\S]*api\.patch[\s\S]*catch/);
+});
+
+test('day list: the count leaves zeros out, says "1 event" and documents, and counts reminders', () => {
+  assert.equal(daySummary(BUCKET), '1 event, 1 task, 1 document, 1 reminder');
+  assert.equal(daySummary(bucketOf([event('a', 'A', at('09:00'), at('10:00')), event('b', 'B', at('11:00'), at('12:00'))])), '2 events');
+  assert.equal(daySummary(bucketOf([])), null);
+  assert.match(panel({}), />1 event, 1 task, 1 document, 1 reminder</);
+  assert.doesNotMatch(panel({ bucket: null }), /\b0 (?:events|tasks|notes|documents)/);
+});
+
+test('day list: a failed load never reads as an empty day', () => {
+  const html = panel({ bucket: null, failed: true, onRetry() {} });
+  assert.doesNotMatch(html, /Nothing on this day/);
+  assert.match(html, /Couldn&#x27;t load this day\./);
+  assert.match(html, />Try again</);
+  assert.match(panel({ bucket: null }), /Nothing on this day/);
+  assert.match(read('../app/(app)/calendar/page.tsx'), /<DayDetailPanel[\s\S]*?failed=\{loadFailed\}/);
+});
+
+test('day list: a reminder shows its time in the account\'s zone', () => {
+  setUserTimezone('Pacific/Auckland');
+  try {
+    assert.match(panel({}), />4:30 AM</);
+  } finally {
+    setUserTimezone('UTC');
+  }
+});
+
+test('new event: a chosen agent keeps its tag, long addresses wrap, and remove is big enough to press', () => {
+  const source = read('../components/calendar/create-event-modal.tsx');
+  const chips = source.slice(source.indexOf('attendees.map((a) => {'), source.indexOf('<div className="relative">'));
+  assert.match(chips, /<AIBadge\b/);
+  assert.match(chips, /h-6 w-6/);
+  assert.match(source, /break-all/);
+  assert.doesNotMatch(source, /useContext/);
+});
+
+test('month: the task chip has no text under 11px', () => {
+  assert.doesNotMatch(month(), /text-\[9px\]|text-\[10px\]/);
 });

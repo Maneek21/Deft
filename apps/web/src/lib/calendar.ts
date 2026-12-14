@@ -57,10 +57,11 @@ const tint = (n: 1 | 2 | 3 | 4 | 5 | 6) => ({ fg: `var(--person-tint-${n}-fg)`, 
 export type ItemTint = ReturnType<typeof tint>;
 
 export const ITEM_TINTS = {
+  // Deft's own events are the mark of events everywhere: the day list's heading, the phone's dots, Home.
   event: tint(2),
-  eventNative: tint(6),
+  eventNative: tint(2),
   eventIcs: tint(3),
-  eventGoogle: tint(2),
+  eventGoogle: tint(6),
   task: tint(5),
   note: tint(1),
   reminder: tint(4),
@@ -178,6 +179,20 @@ export function bucketByDay(data: CalendarData, visible?: { from: Date; to: Date
     ensure(dateKeyInUserTimezone(r.remind_at)).reminders.push(r);
   }
   return buckets;
+}
+
+export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+/** What a day holds, in words, leaving out what it has none of; null on a day with nothing. */
+export function daySummary(bucket: DayBucket | null | undefined): string | null {
+  if (!bucket) return null;
+  const parts = ([
+    [bucket.events.length, 'event'],
+    [bucket.tasks.length, 'task'],
+    [bucket.notes.length, 'document'],
+    [bucket.reminders.length, 'reminder'],
+  ] as const).filter(([count]) => count > 0).map(([count, word]) => plural(count, word));
+  return parts.length > 0 ? parts.join(', ') : null;
 }
 
 export function getEventTint(source: string): ItemTint {

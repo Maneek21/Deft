@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { CalEvent, DayBucket, HOURS, calNoteHref, formatHourLabel, toDateKey, getEventTint, isAllDayEvent, type ItemTint } from '@/lib/calendar';
+import { useEffect, useRef } from 'react';
+import { HOUR_LABEL_ROOM, ROW_HEIGHT, boxPlacement, eventSpan, useColumnWidth, useTouchFloor } from './time-columns';
+import { CalEvent, DayBucket, HOURS, calNoteHref, formatHourLabel, toDateKey, getEventTint, isAllDayEvent, plural, type ItemTint } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { MapPin, ExternalLink } from 'lucide-react';
@@ -10,39 +11,11 @@ import { StatusMark } from '@/components/status-mark';
 import { RecordKey } from '@/components/record-key';
 import { priorityVisual } from '@/lib/task-visuals';
 
-const ROW_HEIGHT = 60;
-/** Room above the first hour shown for its label, which sits 6 px above the hour line and is 15 px tall. */
-const HOUR_LABEL_ROOM = 12;
-
-/** The app's 44 px target rule applies: the same media query as the shared control classes in globals.css. */
-const TOUCH_FLOOR_QUERY = '(pointer: coarse), (max-width: 720px)';
-
-function useTouchFloor(): boolean {
-  const [matches, setMatches] = useState(false);
-  useEffect(() => {
-    const query = window.matchMedia?.(TOUCH_FLOOR_QUERY);
-    if (!query) return;
-    const update = () => setMatches(query.matches);
-    update();
-    query.addEventListener?.('change', update);
-    return () => query.removeEventListener?.('change', update);
-  }, []);
-  return matches;
-}
-
 /**
  * Polish3 D8 (b): the height a box needs for the title and the time on two lines (12 px of padding, an 18 px title
  * line and a 15 px time line, with a little room); a shorter box (a 30-minute event) reads on one line.
  */
 const TWO_LINE_MIN_HEIGHT = 48;
-
-/** A box's place across the column: its share of the width, 4 px in from each side. */
-function boxPlacement(place: { column: number; columns: number }) {
-  return {
-    left: `calc(${(place.column * 100) / place.columns}% + 4px)`,
-    width: `calc(${100 / place.columns}% - 8px)`,
-  };
-}
 
 /**
  * Polish3 D8 (c): an event's fill is opaque (its source's tint), so the hour lines below it never show through its
@@ -64,29 +37,7 @@ export function DayView({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const touchFloor = useTouchFloor();
-  // The events column's inner width, which caps how many columns of boxes fit (0 until measured: no cap).
-  // The absolutely positioned boxes' percentage widths resolve against the column's padding box, so only the
-  // borders (border-l) come off the border-box width; padding stays in. Fractional (not clientWidth, which rounds).
-  const columnRef = useRef<HTMLDivElement>(null);
-  const [columnWidth, setColumnWidth] = useState(0);
-  useEffect(() => {
-    const column = columnRef.current;
-    if (!column) return;
-    const measure = () => {
-      const style = window.getComputedStyle(column);
-      const px = (value: string) => Number.parseFloat(value) || 0;
-      const inner = column.getBoundingClientRect().width - px(style.borderLeftWidth) - px(style.borderRightWidth);
-      setColumnWidth(Math.max(0, inner));
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', measure);
-      return () => window.removeEventListener('resize', measure);
-    }
-    const observer = new ResizeObserver(measure);
-    observer.observe(column);
-    return () => observer.disconnect();
-  }, []);
+  const [columnRef, columnWidth] = useColumnWidth();
   const now = new Date();
   const isToday = toDateKey(anchor) === dateKeyInUserTimezone(now);
   const dateKey = toDateKey(anchor);
@@ -108,12 +59,7 @@ export function DayView({
       if (isAllDayEvent(e) || !e.metadata?.start) {
         allDayEvents.push(e);
       } else {
-        const start = new Date(e.metadata.start);
-        const end = e.metadata.end ? new Date(e.metadata.end) : new Date(start.getTime() + 3600000);
-        const startParts = timePartsInUserTimezone(e.metadata.start);
-        const startMin = startParts.hour * 60 + startParts.minute;
-        const durationMin = Math.max(30, (end.getTime() - start.getTime()) / 60000);
-        timedEvents.push({ event: e, startMin, durationMin });
+        timedEvents.push({ event: e, ...eventSpan(e.metadata) });
       }
     }
   }
@@ -159,15 +105,16 @@ export function DayView({
           <span className="deft-label">All day</span>
 
           {shownEvents.map((e) => (
-            <div key={e.id} className="flex min-w-0 items-center gap-2 py-1 cursor-pointer hover:opacity-80"
-              style={allDayRowStyle}
-              onClick={() => onEventClick?.(e)}>
-              <div aria-hidden="true" className="w-2 h-2 flex-shrink-0 rounded-full" style={{ background: getEventTint(e.source).fg }} />
-              <span className="min-w-0 truncate text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>{e.title}</span>
+            <div key={e.id} className="flex min-w-0 items-center gap-2">
+              <button type="button" className="flex min-w-0 items-center gap-2 py-1 text-left cursor-pointer hover:opacity-80"
+                style={allDayRowStyle} onClick={() => onEventClick?.(e)}>
+                <span aria-hidden="true" className="w-2 h-2 flex-shrink-0 rounded-full" style={{ background: getEventTint(e.source).fg }} />
+                <span className="min-w-0 truncate text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>{e.title}</span>
+              </button>
               {e.url && (
                 <a href={e.url} target="_blank" rel="noopener noreferrer" aria-label="Open source event"
                   className="deft-control inline-flex flex-shrink-0 items-center justify-center rounded-full"
-                  style={{ color: 'var(--outline)' }} onClick={(ev) => ev.stopPropagation()}>
+                  style={{ color: 'var(--outline)' }}>
                   <ExternalLink size={12} aria-hidden="true" />
                 </a>
               )}
@@ -261,11 +208,11 @@ export function DayView({
             // Polish3 D8 (b): a box too short for the title and the time on two lines reads on one (title · time).
             if (place.height < TWO_LINE_MIN_HEIGHT) {
               return (
-                <div key={e.id} data-testid="day-event" data-compact=""
-                  className={`absolute flex items-center rounded-[var(--radius-sm)] ${place.columns > 2 ? 'px-1.5' : 'px-3'} overflow-hidden cursor-pointer hover:opacity-90 z-[1]`}
+                <button type="button" key={e.id} data-testid="day-event" data-compact=""
+                  className={`absolute flex items-center rounded-[var(--radius-sm)] ${place.columns > 2 ? 'px-1.5' : 'px-3'} overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]`}
                   style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                   onClick={() => onEventClick?.(e)}>
-                  <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
+                  <span className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
                     <span data-event-title="" className="min-w-0 truncate text-[13px] font-medium leading-[18px]" style={{ color: 'var(--on-surface)' }}>
                       {e.title}
                     </span>
@@ -273,34 +220,37 @@ export function DayView({
                     <span data-event-time="" className="deft-num min-w-0 shrink-[0.25] truncate text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {timeText}
                     </span>
-                  </div>
-                </div>
+                  </span>
+                </button>
               );
             }
+            // As many title lines as leave the time its line (12 px of padding, 15 px for the time, 18 px a line).
+            const titleLines = Math.max(1, Math.floor((place.height - 27) / 18));
             return (
-              <div key={e.id} data-testid="day-event"
-                className={`absolute rounded-[var(--radius-sm)] ${place.columns > 2 ? 'px-1.5' : 'px-3'} py-1.5 overflow-hidden cursor-pointer hover:opacity-90 z-[1]`}
+              <button type="button" key={e.id} data-testid="day-event"
+                className={`absolute flex flex-col items-stretch justify-start rounded-[var(--radius-sm)] ${place.columns > 2 ? 'px-1.5' : 'px-3'} py-1.5 overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]`}
                 style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                 onClick={() => onEventClick?.(e)}>
-                <div data-event-title="" className="text-[13px] font-medium leading-[18px]" style={{ color: 'var(--on-surface)' }}>
+                <span data-event-title="" className="flex-shrink-0 text-[13px] font-medium leading-[18px]"
+                  style={{ color: 'var(--on-surface)', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: titleLines, overflow: 'hidden', overflowWrap: 'anywhere' }}>
                   {e.title}
-                </div>
-                <div data-event-time="" className="deft-num text-[11px] leading-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
+                </span>
+                <span data-event-time="" className="deft-num block flex-shrink-0 truncate text-[11px] leading-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
                   {timeText}
-                </div>
+                </span>
                 {e.metadata?.location && (
-                  <div className="flex items-center gap-1 text-[11px] mt-0.5"
+                  <span className="flex items-center gap-1 text-[11px] mt-0.5"
                     style={{ color: 'var(--on-surface-variant)' }}>
                     <MapPin size={11} aria-hidden="true" />
                     {e.metadata.location}
-                  </div>
+                  </span>
                 )}
                 {e.metadata?.attendees?.length > 0 && (
-                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
-                    {e.metadata.attendees.length} attendees
-                  </div>
+                  <span className="block text-[11px] mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
+                    {plural(e.metadata.attendees.length, 'attendee')}
+                  </span>
                 )}
-              </div>
+              </button>
             );
           })}
 
