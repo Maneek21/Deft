@@ -168,6 +168,21 @@ test('a phone turned sideways with the menu open closes it, and the bell works a
   await app.until('and so does a press on the page', () => !app.list());
 });
 
+test('while Do Not Disturb is being switched off, no moon stands beside Online', async (t) => {
+  const app = await open(t, { user: { status_emoji: '🌙', status_text: 'Do Not Disturb' } });
+  assert.equal(app.moons(), 1);
+  let answer = () => {};
+  app.data.hold = { '/api/users/dnd': new Promise<void>((resolve) => { answer = resolve; }) };
+  await app.userMenu();
+  app.click(app.menuItem('Disable Do Not Disturb'));
+  await app.until('it shows at once', () => app.aside().textContent.includes('Online'));
+  assert.equal(app.moons(), 0);
+  assert.ok(!app.aside().textContent.includes('🌙'));
+  answer();
+  await settle();
+  assert.ok(app.aside().textContent.includes('Online') && !app.aside().textContent.includes('🌙'));
+});
+
 for (const [what, answer] of [['refuses', 500], ['cannot be reached', 'network-error']] as const) test(`when the server ${what}, Do Not Disturb goes back and says so`, async (t) => {
   const app = await open(t, { fail: { '/api/users/dnd': answer, '/api/users/status': answer } });
   await app.userMenu();

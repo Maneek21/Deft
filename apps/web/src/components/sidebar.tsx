@@ -727,9 +727,11 @@ export function Sidebar({
   const support = useSupportConfig(Boolean(user));
   // What was just asked for shows at once, until the server has answered; from then on only what is saved does.
   const [askedDnd, setAskedDnd] = useState<boolean | null>(null);
-  const dnd = askedDnd ?? isDoNotDisturbStatus(user?.status_text);
-  // Do Not Disturb brings a moon of its own, and the menu already shows one. Any other emoji is the person's.
-  const statusEmoji = dnd && user?.status_emoji === DO_NOT_DISTURB.status_emoji ? null : user?.status_emoji;
+  const dndSaved = isDoNotDisturbStatus(user?.status_text);
+  const dnd = askedDnd ?? dndSaved;
+  // Do Not Disturb brings a moon of its own, and the menu already shows one, or is just taking it away. Any other emoji
+  // is the person's.
+  const statusEmoji = (dnd || dndSaved) && user?.status_emoji === DO_NOT_DISTURB.status_emoji ? null : user?.status_emoji;
   const userMenuBtnRef = useRef<HTMLButtonElement>(null);
   const navigationRef = useRef<HTMLElement>(null);
 

@@ -13,7 +13,7 @@ const same = (a: OwnStatus, b: OwnStatus) => a.status_emoji === b.status_emoji &
 
 /**
  * Counts what has been heard about the person's own status, in the whole page: each live event and each answered save.
- * An answer that comes after something newer was heard is dropped; a save's own live event still brings it.
+ * An answer that comes after something newer was heard, or for somebody who has signed out, is dropped; a save's own live event still brings it.
  */
 let heard = 0;
 
@@ -42,9 +42,9 @@ export function useOwnStatus() {
    * reached: then this throws too, and nothing has changed here.
    */
   const saveStatus = useCallback(async (write: () => Promise<OwnStatus>) => {
-    const before = heard;
+    const [before, person] = [heard, latest.current?.id];
     const status = await write();
-    if (heard === before) confirmStatus(status);
+    if (heard === before && latest.current?.id === person) confirmStatus(status);
   }, [confirmStatus]);
 
   return { confirmStatus, saveStatus };
