@@ -22,6 +22,10 @@ import {
   filterAndSortAgentEmployeeFleet,
   type AgentEmployeeFleetFilter,
 } from '@/lib/agent-employee-fleet';
+import { AgentStateNote } from '@/components/agent-state-note';
+import { EmptyState } from '@/components/empty-state';
+import { PersonAvatar } from '@/components/person-avatar';
+import { agentStateLabel } from '@/lib/agent-state';
 import { agentConnectionStatus, agentEmployeeLifecycle } from '@/lib/agent-employee-status';
 import { getSocket } from '@/lib/socket';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
@@ -49,6 +53,8 @@ type AgentEmployee = {
   certification_status: string;
   unhealthy: boolean;
   unhealthy_reason: string | null;
+  daily_cost_cents?: number | null;
+  daily_budget_cents?: number | null;
   pending_action_count?: number;
   recent_turn_count_24h?: number;
   last_turn_at?: string | null;
@@ -84,13 +90,16 @@ function runtimeLabel(value: string | null | undefined): string {
   return value ? value.replace(/_/g, ' ') : 'custom MCP';
 }
 
+/** Each state's colours: the same pairs the task statuses use. */
+const tone = (name: 'done' | 'progress' | 'review' | 'blocked' | 'neutral') =>
+  ({ color: `var(--status-${name}-fg)`, background: `var(--status-${name}-bg)` });
 const STATUS_TONES = {
-  green: { color: '#10b981', background: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.26)' },
-  blue: { color: '#3b82f6', background: 'rgba(59,130,246,0.11)', border: 'rgba(59,130,246,0.24)' },
-  amber: { color: '#f59e0b', background: 'rgba(245,158,11,0.12)', border: 'rgba(245,158,11,0.28)' },
-  red: { color: '#ef4444', background: 'rgba(239,68,68,0.10)', border: 'rgba(239,68,68,0.22)' },
-  gray: { color: '#9ca3af', background: 'rgba(156,163,175,0.10)', border: 'rgba(156,163,175,0.22)' },
-  purple: { color: 'var(--status-neutral-fg)', background: 'var(--status-neutral-bg)', border: 'var(--ghost-border)' },
+  green: tone('done'),
+  blue: tone('progress'),
+  amber: tone('review'),
+  red: tone('blocked'),
+  gray: tone('neutral'),
+  purple: tone('neutral'),
 } as const;
 
 function FleetMetric({ icon: Icon, label, value, tone = 'default' }: {
@@ -99,13 +108,13 @@ function FleetMetric({ icon: Icon, label, value, tone = 'default' }: {
   value: number;
   tone?: 'default' | 'good' | 'warning' | 'danger';
 }) {
-  const color = tone === 'good' ? 'var(--status-green)'
-    : tone === 'warning' ? 'var(--status-amber)'
-      : tone === 'danger' ? 'var(--status-red)'
-        : 'var(--foreground)';
+  const color = tone === 'good' ? 'var(--status-done-fg)'
+    : tone === 'warning' ? 'var(--status-review-fg)'
+      : tone === 'danger' ? 'var(--status-blocked-fg)'
+        : 'var(--on-surface)';
   return (
-    <div className="min-h-[72px] rounded-lg p-3" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
-      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--muted)' }}>
+    <div className="deft-soft-card min-h-[72px] p-3">
+      <div className="deft-label flex items-center gap-1.5 text-[var(--on-surface-variant)]">
         <Icon size={12} strokeWidth={1.8} />
         {label}
       </div>
@@ -198,58 +207,38 @@ export default function AgentEmployeesPage() {
     <div className="mx-auto w-full max-w-[980px] p-4 md:p-6">
       <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h1
-            className="text-[20px] font-semibold"
-            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-          >
+          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
             Agent Employees
           </h1>
-          <p className="mt-1 max-w-[620px] text-[13px]" style={{ color: 'var(--muted)' }}>
+          <p className="mt-1 max-w-[620px] text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
             See who is working, who needs review, and which runtimes still need setup.
           </p>
         </div>
         {isSelfHosted ? (
-          <Link
-            href="/settings/agent-employees/create"
-            className="deft-pill self-start"
-            data-active={true}
-            style={{
-              color: 'white',
-              fontFamily: 'var(--font-heading)',
-            }}
-          >
+          <Link href="/settings/agent-employees/create" className="deft-btn deft-btn-primary self-start">
             <ExternalLink size={13} />
             Connect External Agent
           </Link>
         ) : (
-          <Link
-            href="/settings/agent-employees/create"
-            className="deft-pill self-start"
-            data-active={true}
-            style={{
-              color: 'white',
-              fontFamily: 'var(--font-heading)',
-            }}
-          >
+          <Link href="/settings/agent-employees/create" className="deft-btn deft-btn-primary self-start">
             <Plus size={13} />
             Create Agent
           </Link>
         )}
       </div>
 
-      <nav className="mb-4 flex gap-1 overflow-x-auto" aria-label="Agent employee settings">
-        <Link href="/settings/agent-employees" className="deft-pill" data-active={true}>Employees</Link>
-        <Link href="/settings/agent" className="deft-pill" style={{ color: 'var(--muted)' }}>Governance & audit</Link>
+      <nav className="deft-tabs no-scrollbar mb-4" aria-label="Agent employee settings">
+        <Link href="/settings/agent-employees" className="deft-tab" aria-current="page">Employees</Link>
+        <Link href="/settings/agent" className="deft-tab">Governance & audit</Link>
       </nav>
 
       {error && (
         <div
-          className="mb-4 flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-[12px]"
-          style={{ color: 'var(--status-red)', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.18)' }}
+          className="mb-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)]"
           role="alert"
         >
           <span>{error}</span>
-          <button type="button" className="deft-pill" onClick={() => void fetchEmployees()}>Retry</button>
+          <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" onClick={() => void fetchEmployees()}>Retry</button>
         </div>
       )}
 
@@ -261,16 +250,13 @@ export default function AgentEmployeesPage() {
             <FleetMetric icon={AlertTriangle} label="Attention" value={fleetCounts.attention} tone="danger" />
             <FleetMetric icon={Clock3} label="Setup" value={fleetCounts.setup} tone="warning" />
           </div>
-          <div
-            className="mb-4 rounded-lg p-3"
-            style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
-          >
+          <div className="deft-soft-card mb-4 p-3">
             <label className="relative block">
               <Search
                 size={15}
                 strokeWidth={1.7}
                 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
-                style={{ color: 'var(--muted)' }}
+                style={{ color: 'var(--on-surface-variant)' }}
               />
               <input
                 type="search"
@@ -278,8 +264,7 @@ export default function AgentEmployeesPage() {
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder="Search agents, roles, runtimes..."
                 aria-label="Search agent employees"
-                className="h-10 w-full rounded-full border bg-transparent pl-9 pr-3 text-[13px] outline-none"
-                style={{ borderColor: 'var(--border)', color: 'var(--foreground)' }}
+                className="deft-input pl-9"
               />
             </label>
             <div className="mt-3 flex gap-1.5 overflow-x-auto whitespace-nowrap" aria-label="Filter agent employees">
@@ -294,7 +279,7 @@ export default function AgentEmployeesPage() {
                     data-active={fleetFilter === filter.id}
                     aria-pressed={fleetFilter === filter.id}
                   >
-                    {filter.label} <span style={{ color: 'var(--muted)' }}>{count}</span>
+                    {filter.label} <span className="deft-count">{count}</span>
                   </button>
                 );
               })}
@@ -304,25 +289,19 @@ export default function AgentEmployeesPage() {
       )}
 
       {loading ? (
-        <div className="py-12 text-center text-[13px]" style={{ color: 'var(--muted)' }}>
+        <div className="py-12 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
           Loading...
         </div>
       ) : employees.length === 0 ? (
-        <div
-          className="py-12 text-center rounded-xl"
-          style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
-        >
-          <p className="text-[13px] mb-1" style={{ color: 'var(--muted)' }}>
-            No agent employees yet.
-          </p>
-          <p className="text-[12px]" style={{ color: 'var(--muted)' }}>
-            Create your first AI teammate.
-          </p>
-        </div>
+        !error && (
+          <div className="deft-soft-card">
+            <EmptyState icon={<Bot size={18} />} title="No agent employees yet." description="Create your first AI teammate." />
+          </div>
+        )
       ) : (
         <div className="space-y-2">
           {visibleEmployees.length === 0 && (
-            <div className="rounded-lg border border-dashed px-4 py-10 text-center text-[13px]" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
+            <div className="rounded-2xl border border-dashed border-[var(--outline-variant)] px-4 py-10 text-center text-[13px] text-[var(--on-surface-variant)]">
               No agent employees match this view.
             </div>
           )}
@@ -331,74 +310,58 @@ export default function AgentEmployeesPage() {
             const lifecycle = agentEmployeeLifecycle(emp);
             const lifecycleTone = STATUS_TONES[lifecycle.tone];
             const connectionTone = STATUS_TONES[connection.tone];
+            const state = agentStateLabel(emp);
             return (
             <div
               key={emp.id}
-              className="flex flex-col gap-2 rounded-lg px-3 py-2.5 md:flex-row md:items-center md:gap-3"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+              className="deft-soft-card flex flex-col gap-2 px-3 py-2.5 md:flex-row md:items-center md:gap-3"
             >
               {/* Clickable area: avatar + name/role + secondary metadata */}
               <Link
                 href={`/settings/agent-employees/${emp.id}/developer`}
                 className="flex min-w-0 flex-1 items-start gap-2.5"
               >
-                {/* Avatar */}
-                <div
-                  className="flex h-9 w-9 flex-shrink-0 items-center justify-center overflow-hidden rounded-full text-[12px] font-medium text-white"
-                  style={{ background: 'var(--accent-fill)' }}
-                >
-                  {emp.avatar_url ? (
-                    <img src={emp.avatar_url} alt="" className="h-full w-full object-cover" />
-                  ) : (
-                    <Bot size={16} strokeWidth={1.8} />
-                  )}
-                </div>
+                <PersonAvatar name={emp.name} avatarUrl={emp.avatar_url} kind="agent" size={36} />
 
                 {/* Name, role, and secondary metadata stacked */}
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <p
                       className="max-w-full truncate text-[14px] font-medium"
-                      style={{ color: 'var(--foreground)' }}
+                      style={{ color: 'var(--on-surface)' }}
                     >
                       {emp.name}
                     </p>
-                    <span
-                      className="inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded"
-                      style={{
-                        color: lifecycleTone.color,
-                        background: lifecycleTone.background,
-                        border: `1px solid ${lifecycleTone.border}`,
-                      }}
-                    >
+                    {state !== lifecycle.label && <AgentStateNote state={state} />}
+                    <span className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium" style={lifecycleTone}>
                       <span className="w-1.5 h-1.5 rounded-full" style={{ background: lifecycleTone.color }} />
                       {lifecycle.label}
                     </span>
-                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                    <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {lifecycle.detail}
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="text-[11px] font-medium" style={{ color: 'var(--foreground-secondary)' }}>
+                    <span className="text-[11px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
                       {ROLE_LABELS[emp.role] || emp.role}
                     </span>
-                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                    <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {TRUST_LABELS[emp.trust_level] || emp.trust_level}
                     </span>
-                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                    <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {runtimeLabel(emp.runtime_kind)} / {emp.wake_mode}
                     </span>
-                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                    <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {emp.installed_skill_count ?? 0} skill{emp.installed_skill_count === 1 ? '' : 's'}
                     </span>
                     <div className="flex items-center gap-1">
                       {emp.heartbeat_enabled && (
-                        <span style={{ fontSize: '11px', color: 'var(--muted)', marginLeft: '4px' }}>
+                        <span style={{ fontSize: '11px', color: 'var(--on-surface-variant)', marginLeft: '4px' }}>
                           &#9829; every {emp.heartbeat_interval_min}m
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                    <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {emp.daily_action_count ?? 0}/{emp.max_daily_actions} actions today
                     </span>
                     <div className="flex items-center gap-1">
@@ -406,7 +369,7 @@ export default function AgentEmployeesPage() {
                         className="w-2 h-2 rounded-full"
                         style={{ background: connectionTone.color }}
                       />
-                      <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                      <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                         {connection.label}
                       </span>
                     </div>
@@ -425,7 +388,7 @@ export default function AgentEmployeesPage() {
                   <Link
                     href={`/settings/agent-employees/${emp.id}/heartbeats`}
                     aria-label={`Recovery options for ${emp.name}`}
-                    className="deft-pill"
+                    className="deft-btn deft-btn-secondary deft-btn-sm"
                   >
                     Recovery options
                   </Link>
@@ -434,7 +397,7 @@ export default function AgentEmployeesPage() {
                 <button
                   onClick={(e) => { e.stopPropagation(); handleToggleActive(emp); }}
                   disabled={togglingId === emp.id}
-                  className="relative"
+                  className="relative before:absolute before:-inset-x-1 before:-inset-y-3 before:content-['']"
                   style={{ width: 36, height: 20 }}
                   title={emp.is_active ? 'Pause agent' : 'Resume agent'}
                   aria-label={emp.is_active ? `Pause ${emp.name}` : `Resume ${emp.name}`}
@@ -442,7 +405,7 @@ export default function AgentEmployeesPage() {
                   <div
                     className="absolute inset-0 rounded-full transition-colors"
                     style={{
-                      background: emp.is_active ? 'var(--accent-fill)' : 'var(--border)',
+                      background: emp.is_active ? 'var(--accent-fill)' : 'var(--outline)',
                     }}
                   />
                   <div
@@ -459,22 +422,18 @@ export default function AgentEmployeesPage() {
                   <div className="flex items-center gap-1">
                     <button
                       onClick={() => handleDelete(emp.id)}
-                      className="text-[11px] px-2 py-0.5 rounded"
-                      style={{ background: 'var(--error)', color: 'white' }}
+                      className="deft-btn deft-btn-danger deft-btn-sm"
                     >
                       Confirm
                     </button>
-                    <button onClick={() => setConfirmDelete(null)}>
-                      <X size={12} style={{ color: 'var(--muted)' }} />
+                    <button onClick={() => setConfirmDelete(null)} className="deft-icon-button" aria-label="Keep this agent">
+                      <X size={12} />
                     </button>
                   </div>
                 ) : (
                   <button
                     onClick={() => setConfirmDelete(emp.id)}
-                    className="p-1 rounded"
-                    style={{ color: 'var(--muted)' }}
-                    onMouseEnter={(e) => (e.currentTarget.style.opacity = '1')}
-                    onMouseLeave={(e) => (e.currentTarget.style.opacity = '0.5')}
+                    className="deft-icon-button"
                     title="Delete agent"
                     aria-label={`Delete ${emp.name}`}
                   >
@@ -483,7 +442,7 @@ export default function AgentEmployeesPage() {
                 )}
               </div>
               ) : (
-                <span className="ml-11 flex-shrink-0 text-[11px] md:ml-0" style={{ color: 'var(--muted)' }} title={OWNER_ONLY_AGENT_NOTE}>
+                <span className="ml-11 flex-shrink-0 text-[11px] md:ml-0" style={{ color: 'var(--on-surface-variant)' }} title={OWNER_ONLY_AGENT_NOTE}>
                   Owner only
                 </span>
               )}

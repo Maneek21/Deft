@@ -9,6 +9,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { Copy, Loader2, Plus, Trash2, Webhook, AlertCircle } from 'lucide-react';
 
@@ -35,6 +36,8 @@ export default function WebhooksPage() {
   const [createdSecret, setCreatedSecret] = useState<{ hmacKey: string; slug: string; post_url: string } | null>(null);
   const [copyHint, setCopyHint] = useState<string | null>(null);
   const [forbidden, setForbidden] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [webhookToRevoke, setWebhookToRevoke] = useState<Webhook | null>(null);
   // An agent that is or was an owner or admin: only the owner adds or revokes its webhooks.
   const [management, setManagement] = useState<AgentManagement | null>(null);
   const locked = !canManageAgent(management);
@@ -42,6 +45,7 @@ export default function WebhooksPage() {
   const load = useCallback(async () => {
     setLoading(true);
     setErr(null);
+    setLoadFailed(false);
     try {
       const [res, agentRes] = await Promise.all([
         api.fetch(`/api/agent-webhooks?employee_id=${employeeId}`),
@@ -57,6 +61,7 @@ export default function WebhooksPage() {
       const body = await res.json();
       setWebhooks(body.webhooks ?? []);
     } catch (e) {
+      setLoadFailed(true);
       setErr((e as Error).message);
     } finally {
       setLoading(false);
@@ -88,7 +93,7 @@ export default function WebhooksPage() {
   };
 
   const revoke = async (id: string) => {
-    if (!confirm('Revoke this webhook? External systems using it will start getting 404.')) return;
+    setWebhookToRevoke(null);
     try {
       const res = await api.delete(`/api/agent-webhooks/${id}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -116,14 +121,14 @@ export default function WebhooksPage() {
         <button
           type="button"
           onClick={() => router.push('/settings/agent')}
-          className="text-xs text-muted-foreground hover:underline"
+          className="deft-btn deft-btn-ghost deft-btn-sm"
         >
           ← Back to agents
         </button>
-        <h1 className="mt-2 text-2xl font-semibold flex items-center gap-2">
+        <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mt-2 flex items-center gap-2">
           <Webhook className="size-5" /> Webhooks
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-sm text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
           Expose this agent to external systems. POSTing JSON to the webhook URL, signed with the HMAC key as
           <code className="mx-1">x-deft-webhook-signature: sha256=&lt;HMAC-SHA256 of the body&gt;</code>,
           fires the agent&apos;s <code>trigger_kind=&quot;webhook&quot;</code> playbook over the payload.
@@ -132,23 +137,23 @@ export default function WebhooksPage() {
       </div>
 
       {forbidden && !loading ? (
-        <div className="rounded border border-dashed border-border p-5 text-center text-sm text-muted-foreground">
+        <div className="rounded border border-dashed border-[var(--ghost-border)] p-5 text-center text-sm text-[var(--on-surface-variant)]">
           Only workspace owners and admins can manage webhooks.
         </div>
       ) : (<>
-      {locked && <div role="note" className="mb-3 rounded border border-border px-3 py-2 text-xs">{OWNER_ONLY_AGENT_NOTE}</div>}
-      {copyHint && <div className="mb-3 rounded bg-accent/60 px-3 py-1.5 text-xs">{copyHint}</div>}
+      {locked && <div role="note" className="mb-3 rounded border border-[var(--ghost-border)] px-3 py-2 text-xs">{OWNER_ONLY_AGENT_NOTE}</div>}
+      {copyHint && <div role="status" className="mb-3 rounded-[10px] bg-[var(--surface-container-high)] px-3 py-1.5 text-xs">{copyHint}</div>}
       {err && (
-        <div className="mb-3 flex items-start gap-2 rounded border border-destructive/30 bg-destructive/10 p-3 text-sm">
-          <AlertCircle className="mt-0.5 size-4 text-destructive" />
+        <div role="alert" className="mb-3 flex items-start gap-2 rounded-xl bg-[var(--danger-subtle)] p-3 text-sm text-[var(--on-surface)]">
+          <AlertCircle className="mt-0.5 size-4 text-[var(--danger)]" />
           <span>{err}</span>
         </div>
       )}
 
       {createdSecret && (
-        <div className="mb-4 rounded border border-amber-500/40 bg-amber-500/10 p-4">
+        <div className="mb-4 rounded-2xl bg-[var(--status-review-bg)] p-4 text-[var(--on-surface)]">
           <div className="flex items-center gap-2 text-sm font-medium">
-            <AlertCircle className="size-4 text-amber-500" />
+            <AlertCircle className="size-4 text-[var(--status-review-fg)]" />
             Save this HMAC key now — it won&apos;t be shown again.
           </div>
           <div className="mt-2 space-y-2 text-xs">
@@ -160,28 +165,28 @@ export default function WebhooksPage() {
           <button
             type="button"
             onClick={() => setCreatedSecret(null)}
-            className="mt-3 rounded border border-border px-3 py-1 text-xs hover:bg-accent"
+            className="deft-btn deft-btn-secondary deft-btn-sm mt-3"
           >
             I&apos;ve saved it — dismiss
           </button>
         </div>
       )}
 
-      <section className="rounded border border-border bg-card p-4">
-        <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">New webhook</div>
+      <section className="deft-soft-card p-4">
+        <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">New webhook</div>
         <div className="flex gap-2">
           <input
             type="text"
             placeholder="Label (e.g. Stripe events)"
             value={newLabel}
             onChange={(e) => setNewLabel(e.target.value)}
-            className="flex-1 rounded border border-border bg-background px-2 py-1.5 text-sm"
+            className="deft-input flex-1"
           />
           <button
             type="button"
             onClick={create}
             disabled={locked || creating}
-            className="inline-flex items-center gap-1 rounded bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+            className="deft-btn deft-btn-primary"
           >
             {creating ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
             Create webhook
@@ -190,44 +195,49 @@ export default function WebhooksPage() {
       </section>
 
       <section className="mt-5">
-        <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Active webhooks</div>
+        <div className="mb-2 text-xs font-medium text-[var(--on-surface-variant)]">Active webhooks</div>
         {loading ? (
-          <div className="flex items-center gap-2 rounded border border-border bg-card p-3 text-sm text-muted-foreground">
+          <div className="flex items-center gap-2 deft-soft-card p-3 text-sm text-[var(--on-surface-variant)]">
             <Loader2 className="size-4 animate-spin" /> Loading…
           </div>
+        ) : loadFailed && webhooks.length === 0 ? (
+          <div className="deft-soft-card flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
+            Could not load the webhooks.
+            <button type="button" onClick={() => void load()} className="deft-btn deft-btn-secondary deft-btn-sm">Try again</button>
+          </div>
         ) : webhooks.length === 0 ? (
-          <div className="rounded border border-dashed border-border p-5 text-center text-sm text-muted-foreground">
+          <div className="rounded border border-dashed border-[var(--ghost-border)] p-5 text-center text-sm text-[var(--on-surface-variant)]">
             No webhooks yet. Create one above.
           </div>
         ) : (
           <div className="space-y-2">
             {webhooks.map((w) => (
-              <div key={w.id} className="rounded border border-border bg-card p-3">
+              <div key={w.id} className="deft-soft-card p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium">{w.label ?? '(unlabeled)'}</div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-mono text-muted-foreground">
+                    <div className="text-sm font-medium [overflow-wrap:anywhere]">{w.label ?? '(unlabeled)'}</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-mono text-[var(--on-surface-variant)]">
                       <span className="break-all">{w.slug}</span>
                       <button
                         type="button"
                         onClick={() => copy('slug', w.slug)}
-                        className="rounded border border-border px-1 py-0.5 hover:bg-accent"
+                        className="deft-icon-button"
                         aria-label="Copy slug"
                       >
                         <Copy className="size-3" />
                       </button>
                     </div>
-                    <div className="mt-1 text-[11px] text-muted-foreground">
+                    <div className="mt-1 text-[11px] text-[var(--on-surface-variant)]">
                       {w.fire_count} fires{w.last_fired_at ? ` · last ${new Date(w.last_fired_at).toLocaleString()}` : ' · never fired'} ·
                       created {new Date(w.created_at).toLocaleDateString()}
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => revoke(w.id)}
+                    onClick={() => setWebhookToRevoke(w)}
                     disabled={locked}
                     aria-label={`Revoke webhook ${w.label ?? w.slug}`}
-                    className="rounded border border-border p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                    className="deft-icon-button"
                   >
                     <Trash2 className="size-3.5" />
                   </button>
@@ -238,6 +248,16 @@ export default function WebhooksPage() {
         )}
       </section>
       </>)}
+      {webhookToRevoke && (
+        <ConfirmDialog
+          danger
+          title="Revoke webhook?"
+          message={`External systems using "${webhookToRevoke.label ?? webhookToRevoke.slug}" will start getting 404.`}
+          confirmLabel="Revoke webhook"
+          onCancel={() => setWebhookToRevoke(null)}
+          onConfirm={() => void revoke(webhookToRevoke.id)}
+        />
+      )}
     </div>
     </div>
   );
@@ -245,13 +265,13 @@ export default function WebhooksPage() {
 
 function KV({ label, value, onCopy, mono }: { label: string; value: string; onCopy?: () => void; mono?: boolean }) {
   return (
-    <div className="grid grid-cols-12 gap-2 items-center">
-      <div className="col-span-2 text-muted-foreground">{label}</div>
-      <div className={`col-span-9 rounded border border-border bg-background px-2 py-1 ${mono ? 'font-mono' : ''} truncate`}>
+    <div className="flex flex-wrap items-center gap-2 sm:grid sm:grid-cols-12">
+      <div className="w-full text-[var(--on-surface-variant)] sm:col-span-2">{label}</div>
+      <div className={`min-w-0 flex-1 sm:col-span-9 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-2 py-1 ${mono ? 'font-mono' : ''} truncate`}>
         {value}
       </div>
       {onCopy && (
-        <button type="button" onClick={onCopy} className="col-span-1 rounded border border-border px-2 py-1 hover:bg-accent">
+        <button type="button" onClick={onCopy} aria-label={`Copy ${label}`} className="deft-icon-button sm:col-span-1">
           <Copy className="size-3" />
         </button>
       )}

@@ -272,93 +272,81 @@ export default function CreateAgentEmployeePage() {
       {/* Header */}
       <button
         onClick={() => router.push('/settings/agent-employees')}
-        className="flex items-center gap-1 text-[12px] mb-4"
-        style={{ color: 'var(--muted)' }}
+        className="deft-btn deft-btn-ghost deft-btn-sm mb-4"
       >
         <ArrowLeft size={13} />
         Back to Agent Employees
       </button>
 
-      <h2
-        className="text-[20px] font-semibold mb-2"
-        style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)', letterSpacing: '-0.01em' }}
-      >
+      <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mb-2">
         Connect Agent
-      </h2>
-      <p className="text-[12px] mb-6" style={{ color: 'var(--muted)' }}>
+      </h1>
+      <p className="text-[12px] mb-6" style={{ color: 'var(--on-surface-variant)' }}>
         Pick the runtime you already operate. Deft will create the employee
         record, issue MCP credentials, and show the exact endpoint to paste
         into that runtime.
       </p>
 
       {error && (
-        <div
-          className="mb-4 px-3 py-2 text-[12px] rounded"
-          style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}
-        >
+        <div role="alert" className="mb-4 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)]">
           {error}
         </div>
       )}
 
       {/* Runtime */}
-      <div
-        className="rounded-xl p-5 mb-4"
-        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
-      >
-        <h3
-          className="text-[13px] font-semibold uppercase tracking-wide mb-4"
-          style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-        >
+      <div className="deft-soft-card p-5 mb-4">
+        <h3 className="deft-section-title mb-4 text-[var(--on-surface)]">
           Runtime
         </h3>
         <div className="grid grid-cols-1 gap-2">
-          {AGENT_RUNTIMES.map((runtime) => (
-            <button
-              key={runtime.id}
-              type="button"
-              onClick={() => {
-                if (runtime.disabled) return;
-                setSelectedRuntimeId(runtime.id);
-                setName(runtime.defaultName);
-                setRole(runtime.defaultRole);
-                setJobTitle(runtime.defaultJobTitle);
-                setWakeMode(runtime.defaultWakeMode);
-                setExpertiseDescription(runtime.defaultExpertise);
-              }}
-              className="flex items-start gap-3 p-3 text-left rounded-lg"
-              style={{
-                background: selectedRuntimeId === runtime.id ? 'var(--surface)' : 'transparent',
-                border: `1px solid ${selectedRuntimeId === runtime.id ? 'var(--accent)' : 'var(--border)'}`,
-                borderRadius: 8,
-                opacity: runtime.disabled ? 0.62 : 1,
-                cursor: runtime.disabled ? 'not-allowed' : 'pointer',
-              }}
-              disabled={runtime.disabled}
-            >
-              <Bot size={15} style={{ color: 'var(--muted)', marginTop: 2 }} />
-              <span className="min-w-0">
-                <span className="flex items-center gap-2 text-[13px] font-medium" style={{ color: 'var(--foreground)' }}>
-                  <span>{runtime.name}</span>
-                  {runtime.disabledReason && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded" style={{ background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
-                      {runtime.disabledReason}
-                    </span>
-                  )}
+          {AGENT_RUNTIMES.map((runtime) => {
+            const body = (
+              <>
+                <Bot size={15} className="mt-0.5 shrink-0 text-[var(--on-surface-variant)]" />
+                <span className="min-w-0">
+                  <span className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[var(--on-surface)]">
+                    <span>{runtime.name}</span>
+                    {runtime.disabledReason && <span className="deft-chip">{runtime.disabledReason}</span>}
+                  </span>
+                  <span className="block text-[11px] mt-0.5 text-[var(--on-surface-variant)]">
+                    {runtime.description}
+                  </span>
                 </span>
-                <span className="block text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
-                  {runtime.description}
-                </span>
-              </span>
-            </button>
-          ))}
+              </>
+            );
+            if (runtime.disabled) {
+              return <div key={runtime.id} className="flex items-start gap-3 p-3">{body}</div>;
+            }
+            const selected = selectedRuntimeId === runtime.id;
+            return (
+              <button
+                key={runtime.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => {
+                  setSelectedRuntimeId(runtime.id);
+                  setName(runtime.defaultName);
+                  setRole(runtime.defaultRole);
+                  setJobTitle(runtime.defaultJobTitle);
+                  setWakeMode(runtime.defaultWakeMode);
+                  setExpertiseDescription(runtime.defaultExpertise);
+                }}
+                className={`flex items-start gap-3 rounded-xl border p-3 text-left ${selected
+                  ? 'border-[var(--primary-container)] bg-[var(--bg-active)]'
+                  : 'border-[var(--outline-variant)] hover:bg-[var(--bg-hover)]'}`}
+              >
+                {body}
+              </button>
+            );
+          })}
         </div>
-        <div className="mt-4 rounded-md p-3" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
-          <div className="text-[11px] font-medium mb-2" style={{ color: 'var(--foreground-secondary)' }}>
+        <div className="mt-4 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-3">
+          <div className="text-[11px] font-medium mb-2" style={{ color: 'var(--on-surface-variant)' }}>
             Setup notes
           </div>
           <ul className="space-y-1">
             {getRuntimeById(selectedRuntimeId).setupNotes.map((note) => (
-              <li key={note} className="text-[11px]" style={{ color: 'var(--muted)' }}>
+              <li key={note} className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                 {note}
               </li>
             ))}
@@ -367,18 +355,12 @@ export default function CreateAgentEmployeePage() {
       </div>
 
       {/* Identity */}
-      <div
-        className="rounded-xl p-5 mb-4"
-        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
-      >
-        <h3
-          className="text-[13px] font-semibold uppercase tracking-wide mb-4"
-          style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-        >
+      <div className="deft-soft-card p-5 mb-4">
+        <h3 className="deft-section-title mb-4 text-[var(--on-surface)]">
           Identity
         </h3>
         {getRuntimeById(selectedRuntimeId).ownsIdentity && (
-          <p className="text-[11px] mb-4" style={{ color: 'var(--muted)' }}>
+          <p className="text-[11px] mb-4" style={{ color: 'var(--on-surface-variant)' }}>
             This runtime brings its own system prompt and name. Deft only stores the employee
             record, trust policy, and MCP credentials.
           </p>
@@ -386,8 +368,7 @@ export default function CreateAgentEmployeePage() {
 
         {/* Name */}
         <label
-          className="block text-[11px] font-medium mb-1"
-          style={{ color: 'var(--foreground-secondary)' }}
+          className="deft-label block mb-1"
         >
           Name
         </label>
@@ -396,32 +377,19 @@ export default function CreateAgentEmployeePage() {
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="e.g. Sprint Bot, Alex PM"
-          className="w-full h-9 px-3 text-[13px] rounded-md outline-none mb-4"
-          style={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
-            color: 'var(--foreground)',
-            borderRadius: 4,
-          }}
+          className="deft-input w-full mb-4"
         />
 
         {/* Role */}
         <label
-          className="block text-[11px] font-medium mb-1"
-          style={{ color: 'var(--foreground-secondary)' }}
+          className="deft-label block mb-1"
         >
           Role
         </label>
         <select
           value={role}
           onChange={(e) => handleRoleChange(e.target.value)}
-          className="w-full h-9 px-2 text-[13px] rounded-md outline-none mb-4"
-          style={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
-            color: role ? 'var(--foreground)' : 'var(--muted)',
-            borderRadius: 4,
-          }}
+          className="deft-input w-full mb-4"
         >
           <option value="" disabled>
             Select a role...
@@ -434,8 +402,7 @@ export default function CreateAgentEmployeePage() {
         </select>
 
         <label
-          className="block text-[11px] font-medium mb-1"
-          style={{ color: 'var(--foreground-secondary)' }}
+          className="deft-label block mb-1"
         >
           Job title
         </label>
@@ -444,31 +411,18 @@ export default function CreateAgentEmployeePage() {
           value={jobTitle}
           onChange={(e) => setJobTitle(e.target.value)}
           placeholder="e.g. Marketing Agent, QA Engineer"
-          className="w-full h-9 px-3 text-[13px] rounded-md outline-none mb-4"
-          style={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
-            color: 'var(--foreground)',
-            borderRadius: 4,
-          }}
+          className="deft-input w-full mb-4"
         />
 
         <label
-          className="block text-[11px] font-medium mb-1"
-          style={{ color: 'var(--foreground-secondary)' }}
+          className="deft-label block mb-1"
         >
           Wake mode
         </label>
         <select
           value={wakeMode}
           onChange={(e) => setWakeMode(e.target.value as typeof wakeMode)}
-          className="w-full h-9 px-2 text-[13px] rounded-md outline-none mb-4"
-          style={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
-            color: 'var(--foreground)',
-            borderRadius: 4,
-          }}
+          className="deft-input w-full mb-4"
         >
           <option value="manual">Manual / human prompted</option>
           <option value="polling">Runtime polls or heartbeats</option>
@@ -478,8 +432,7 @@ export default function CreateAgentEmployeePage() {
 
         {/* Avatar color */}
         <label
-          className="block text-[11px] font-medium mb-2"
-          style={{ color: 'var(--foreground-secondary)' }}
+          className="deft-label block mb-2"
         >
           Avatar
         </label>
@@ -494,11 +447,14 @@ export default function CreateAgentEmployeePage() {
             {AVATAR_COLORS.map((color) => (
               <button
                 key={color}
+                type="button"
+                aria-label={`Avatar colour ${color}`}
+                aria-pressed={avatarColor === color}
                 onClick={() => setAvatarColor(color)}
                 className="w-7 h-7 rounded-full transition-transform"
                 style={{
                   background: color,
-                  border: avatarColor === color ? '2px solid var(--foreground)' : '2px solid transparent',
+                  border: avatarColor === color ? '2px solid var(--on-surface)' : '2px solid transparent',
                   transform: avatarColor === color ? 'scale(1.1)' : 'scale(1)',
                 }}
               />
@@ -508,8 +464,7 @@ export default function CreateAgentEmployeePage() {
 
         {/* Expertise */}
         <label
-          className="block text-[11px] font-medium mb-1"
-          style={{ color: 'var(--foreground-secondary)' }}
+          className="deft-label block mb-1"
         >
           Expertise (optional)
         </label>
@@ -518,18 +473,11 @@ export default function CreateAgentEmployeePage() {
           value={expertiseDescription}
           onChange={(e) => setExpertiseDescription(e.target.value)}
           placeholder="e.g. Sprint tracking, blocker detection"
-          className="w-full h-9 px-3 text-[13px] rounded-md outline-none mb-4"
-          style={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
-            color: 'var(--foreground)',
-            borderRadius: 4,
-          }}
+          className="deft-input w-full mb-4"
         />
 
         <label
-          className="block text-[11px] font-medium mb-1"
-          style={{ color: 'var(--foreground-secondary)' }}
+          className="deft-label block mb-1"
         >
           Connection notes (optional)
         </label>
@@ -537,31 +485,18 @@ export default function CreateAgentEmployeePage() {
           value={connectionNotes}
           onChange={(e) => setConnectionNotes(e.target.value)}
           placeholder="Runtime already running, config path, operator notes, or restart requirement"
-          className="w-full min-h-[76px] px-3 py-2 text-[13px] rounded-md outline-none resize-y"
-          style={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
-            color: 'var(--foreground)',
-            borderRadius: 4,
-          }}
+          className="deft-input w-full min-h-[76px] resize-y"
         />
       </div>
 
       {/* Trust + cap */}
-      <div
-        className="rounded-xl p-5"
-        style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
-      >
-        <h3
-          className="text-[13px] font-semibold uppercase tracking-wide mb-4"
-          style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-        >
+      <div className="deft-soft-card p-5">
+        <h3 className="deft-section-title mb-4 text-[var(--on-surface)]">
           Trust &amp; Limits
         </h3>
 
         <label
-          className="block text-[11px] font-medium mb-2"
-          style={{ color: 'var(--foreground-secondary)' }}
+          className="deft-label block mb-2"
         >
           Trust Level
         </label>
@@ -583,16 +518,16 @@ export default function CreateAgentEmployeePage() {
                 checked={trustLevel === tl.value}
                 onChange={() => setTrustLevel(tl.value)}
                 className="mt-0.5 accent-current"
-                style={{ accentColor: 'var(--accent)' }}
+                style={{ accentColor: 'var(--accent-fill)' }}
               />
               <div>
                 <p
                   className="text-[13px] font-medium"
-                  style={{ color: 'var(--foreground)' }}
+                  style={{ color: 'var(--on-surface)' }}
                 >
                   {tl.label}
                 </p>
-                <p className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
+                <p className="text-[11px] mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
                   {tl.desc}
                 </p>
               </div>
@@ -601,8 +536,7 @@ export default function CreateAgentEmployeePage() {
         </div>
 
         <label
-          className="block text-[11px] font-medium mb-1"
-          style={{ color: 'var(--foreground-secondary)' }}
+          className="deft-label block mb-1"
         >
           Max Daily Actions
         </label>
@@ -611,67 +545,59 @@ export default function CreateAgentEmployeePage() {
           value={maxDailyActions}
           onChange={(e) => setMaxDailyActions(Math.max(1, parseInt(e.target.value) || 1))}
           min={1}
-          className="w-32 h-9 px-3 text-[13px] rounded-md outline-none"
-          style={{
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
-            color: 'var(--foreground)',
-            borderRadius: 4,
-          }}
+          className="deft-input w-32"
         />
 
         <fieldset className="mt-5">
           <legend
-            className="block text-[11px] font-medium mb-2"
-            style={{ color: 'var(--foreground-secondary)' }}
+            className="deft-label block mb-2"
           >
             Workspace documents
           </legend>
           {(['read', 'write'] as const).map((box) => (
-            <label key={box} className="flex items-center gap-2 py-1 text-[13px] cursor-pointer" style={{ color: 'var(--foreground)' }}>
+            <label key={box} className="flex items-center gap-2 py-1 text-[13px] cursor-pointer" style={{ color: 'var(--on-surface)' }}>
               <input
                 type="checkbox"
                 checked={documentAccess[box]}
                 onChange={(e) => setDocumentAccess((current) => toggleDocumentAccess(current, box, e.target.checked))}
-                style={{ accentColor: 'var(--accent)' }}
+                style={{ accentColor: 'var(--accent-fill)' }}
               />
               {DOCUMENT_ACCESS_LABELS[box]}
             </label>
           ))}
-          <p className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
+          <p className="text-[11px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>
             Off by default. The agent still sees only documents its own account can open.
           </p>
         </fieldset>
 
         <fieldset className="mt-5">
           <legend
-            className="block text-[11px] font-medium mb-2"
-            style={{ color: 'var(--foreground-secondary)' }}
+            className="deft-label block mb-2"
           >
             What it can do
           </legend>
-          <label className="flex items-start gap-2 py-1 text-[13px] cursor-pointer" style={{ color: 'var(--foreground)' }}>
+          <label className="flex items-start gap-2 py-1 text-[13px] cursor-pointer" style={{ color: 'var(--on-surface)' }}>
             <input
               type="checkbox"
               checked={postOnly}
               onChange={(e) => setPostOnly(e.target.checked)}
               className="mt-0.5"
-              style={{ accentColor: 'var(--accent)' }}
+              style={{ accentColor: 'var(--accent-fill)' }}
             />
             <span>
               Post messages only
-              <span className="block text-[11px]" style={{ color: 'var(--muted)' }}>
+              <span className="block text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                 It can post only in the channels you tick. It can&apos;t read messages, see people or change tasks.
               </span>
             </span>
           </label>
           {postOnly && (postChannels === null ? (
-            <p className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>Loading channels…</p>
+            <p className="text-[11px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>Loading channels…</p>
           ) : (
             <PostingChannelList channels={postChannels} selected={postSelected} onToggleChannel={togglePostChannel} />
           ))}
           {postOnly && postChannelsError && (
-            <p className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
+            <p className="text-[11px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>
               {postChannelsError} You can also pick its channels later, on its &ldquo;What it can do&rdquo; page.
             </p>
           )}
@@ -683,12 +609,7 @@ export default function CreateAgentEmployeePage() {
         <button
           onClick={handleSubmit}
           disabled={submitting || !canSubmit}
-          className="flex items-center gap-1 px-4 py-2 text-[12px] font-medium rounded-md disabled:opacity-40"
-          style={{
-            background: 'var(--accent-fill)',
-            color: 'white',
-            borderRadius: 6,
-          }}
+          className="deft-btn deft-btn-primary"
         >
           {submitting ? 'Creating...' : 'Create'}
           {!submitting && (
@@ -702,16 +623,16 @@ export default function CreateAgentEmployeePage() {
 
       {/* MCP Success Modal */}
       {mcpModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.5)' }}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <div aria-hidden className="deft-scrim absolute inset-0" />
           <div
-            className="w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 rounded-xl p-6"
-            style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="agent-connected-title"
+            className="deft-soft-card relative w-full max-w-md max-h-[90vh] overflow-y-auto mx-4 p-6 shadow-[var(--shadow-dialog)]"
           >
             <div className="flex items-center justify-between mb-4">
-              <h3
-                className="text-[16px] font-semibold"
-                style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-              >
+              <h3 id="agent-connected-title" className="deft-section-title text-[var(--on-surface)]">
                 Agent Connected
               </h3>
               <button
@@ -720,40 +641,35 @@ export default function CreateAgentEmployeePage() {
                   setMcpModal(null);
                   router.push(mcpModal ? `/settings/agent-employees/${mcpModal.employeeId}/developer` : '/settings/agent-employees');
                 }}
+                className="deft-icon-button"
+                aria-label="Close"
               >
-                <X size={16} style={{ color: 'var(--muted)' }} />
+                <X size={16} />
               </button>
             </div>
 
-            <p className="text-[12px] mb-4" style={{ color: 'var(--muted)' }}>
+            <p className="text-[12px] mb-4" style={{ color: 'var(--on-surface-variant)' }}>
               Paste these credentials into your MCP client config. The bearer token is shown
               once — copy it now.
             </p>
 
             {/* MCP Endpoint URL */}
             <label
-              className="block text-[11px] font-medium mb-1"
-              style={{ color: 'var(--foreground-secondary)' }}
+              className="deft-label block mb-1"
             >
               MCP Endpoint URL
             </label>
             <div
-              className="flex items-center gap-2 px-3 py-2 rounded-md mb-4"
-              style={{
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                fontFamily: 'monospace',
-              }}
+              className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-4"
             >
-              <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--foreground)' }}>
+              <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--on-surface)' }}>
                 {MCP_ENDPOINT}
               </code>
               <button
                 type="button"
                 onClick={handleCopyMcpUrl}
-                className="flex-shrink-0 p-1 rounded"
-                style={{ color: copiedUrl ? 'var(--accent)' : 'var(--muted)' }}
-                title="Copy endpoint URL"
+                className="deft-icon-button flex-shrink-0"
+                title="Copy endpoint URL" aria-label="Copy endpoint URL"
               >
                 {copiedUrl ? <Check size={14} /> : <Copy size={14} />}
               </button>
@@ -761,28 +677,21 @@ export default function CreateAgentEmployeePage() {
 
             {/* Agent Channel Endpoint URL */}
             <label
-              className="block text-[11px] font-medium mb-1"
-              style={{ color: 'var(--foreground-secondary)' }}
+              className="deft-label block mb-1"
             >
               Agent Channel Endpoint URL
             </label>
             <div
-              className="flex items-center gap-2 px-3 py-2 rounded-md mb-4"
-              style={{
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                fontFamily: 'monospace',
-              }}
+              className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-4"
             >
-              <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--foreground)' }}>
+              <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--on-surface)' }}>
                 {CHANNEL_ENDPOINT}
               </code>
               <button
                 type="button"
                 onClick={handleCopyChannelUrl}
-                className="flex-shrink-0 p-1 rounded"
-                style={{ color: copiedChannelUrl ? 'var(--accent)' : 'var(--muted)' }}
-                title="Copy channel endpoint URL"
+                className="deft-icon-button flex-shrink-0"
+                title="Copy channel endpoint URL" aria-label="Copy channel endpoint URL"
               >
                 {copiedChannelUrl ? <Check size={14} /> : <Copy size={14} />}
               </button>
@@ -790,28 +699,21 @@ export default function CreateAgentEmployeePage() {
 
             {/* Bearer Token */}
             <label
-              className="block text-[11px] font-medium mb-1"
-              style={{ color: 'var(--foreground-secondary)' }}
+              className="deft-label block mb-1"
             >
               Bearer Token
             </label>
             <div
-              className="flex items-center gap-2 px-3 py-2 rounded-md mb-5"
-              style={{
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                fontFamily: 'monospace',
-              }}
+              className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-5"
             >
-              <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--foreground)' }}>
+              <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--on-surface)' }}>
                 {mcpModal.apiKey}
               </code>
               <button
                 type="button"
                 onClick={handleCopyMcpKey}
-                className="flex-shrink-0 p-1 rounded"
-                style={{ color: copiedKey ? 'var(--accent)' : 'var(--muted)' }}
-                title="Copy bearer token"
+                className="deft-icon-button flex-shrink-0"
+                title="Copy bearer token" aria-label="Copy bearer token"
               >
                 {copiedKey ? <Check size={14} /> : <Copy size={14} />}
               </button>
@@ -819,29 +721,22 @@ export default function CreateAgentEmployeePage() {
 
             {/* Channel Token */}
             <label
-              className="block text-[11px] font-medium mb-1"
-              style={{ color: 'var(--foreground-secondary)' }}
+              className="deft-label block mb-1"
             >
               Agent Channel Token
             </label>
             <div
-              className="flex items-center gap-2 px-3 py-2 rounded-md mb-5"
-              style={{
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                fontFamily: 'monospace',
-              }}
+              className="flex items-center gap-2 px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-5"
             >
-              <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--foreground)' }}>
+              <code className="text-[12px] flex-1 break-all" style={{ color: 'var(--on-surface)' }}>
                 {mcpModal.channelKey ?? 'Open Developer tab to generate a channel token'}
               </code>
               {mcpModal.channelKey && (
                 <button
                   type="button"
                   onClick={handleCopyChannelKey}
-                  className="flex-shrink-0 p-1 rounded"
-                  style={{ color: copiedChannelKey ? 'var(--accent)' : 'var(--muted)' }}
-                  title="Copy channel token"
+                  className="deft-icon-button flex-shrink-0"
+                  title="Copy channel token" aria-label="Copy channel token"
                 >
                   {copiedChannelKey ? <Check size={14} /> : <Copy size={14} />}
                 </button>
@@ -849,62 +744,48 @@ export default function CreateAgentEmployeePage() {
             </div>
 
             <label
-              className="block text-[11px] font-medium mb-1"
-              style={{ color: 'var(--foreground-secondary)' }}
+              className="deft-label block mb-1"
             >
               MCP Client Config
             </label>
             <div
-              className="relative px-3 py-2 rounded-md mb-5"
-              style={{
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                fontFamily: 'monospace',
-              }}
+              className="relative px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-5"
             >
-              <pre className="text-[11px] whitespace-pre-wrap break-all pr-8" style={{ color: 'var(--foreground)' }}>
+              <pre className="text-[11px] whitespace-pre-wrap break-all pr-8" style={{ color: 'var(--on-surface)' }}>
                 {mcpConfig}
               </pre>
               <button
                 type="button"
                 onClick={handleCopyMcpConfig}
-                className="absolute right-2 top-2 p-1 rounded"
-                style={{ color: copiedConfig ? 'var(--accent)' : 'var(--muted)' }}
-                title="Copy MCP client config"
+                className="deft-icon-button absolute right-2 top-2"
+                title="Copy MCP client config" aria-label="Copy MCP client config"
               >
                 {copiedConfig ? <Check size={14} /> : <Copy size={14} />}
               </button>
             </div>
 
             <label
-              className="block text-[11px] font-medium mb-1"
-              style={{ color: 'var(--foreground-secondary)' }}
+              className="deft-label block mb-1"
             >
               MCP + Agent Channel Environment
             </label>
             <div
-              className="relative px-3 py-2 rounded-md mb-5"
-              style={{
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                fontFamily: 'monospace',
-              }}
+              className="relative px-3 py-2 rounded-[10px] border border-[var(--ghost-border)] bg-[var(--surface-container-low)] font-mono mb-5"
             >
-              <pre className="text-[11px] whitespace-pre-wrap break-all pr-8" style={{ color: 'var(--foreground)' }}>
+              <pre className="text-[11px] whitespace-pre-wrap break-all pr-8" style={{ color: 'var(--on-surface)' }}>
                 {channelEnv}
               </pre>
               <button
                 type="button"
                 onClick={handleCopyChannelEnv}
-                className="absolute right-2 top-2 p-1 rounded"
-                style={{ color: copiedConfig ? 'var(--accent)' : 'var(--muted)' }}
-                title="Copy channel env"
+                className="deft-icon-button absolute right-2 top-2"
+                title="Copy channel env" aria-label="Copy channel env"
               >
                 {copiedConfig ? <Check size={14} /> : <Copy size={14} />}
               </button>
             </div>
 
-            <p className="text-[11px] mb-4" style={{ color: 'var(--muted)' }}>
+            <p className="text-[11px] mb-4" style={{ color: 'var(--on-surface-variant)' }}>
               In your MCP client config set{' '}
               <code style={{ fontFamily: 'monospace' }}>url</code> to the endpoint above
               and add an{' '}
@@ -918,12 +799,7 @@ export default function CreateAgentEmployeePage() {
                 setMcpModal(null);
                 router.push(`/settings/agent-employees/${mcpModal.employeeId}/developer`);
               }}
-              className="w-full py-2 text-[12px] font-medium rounded-md"
-              style={{
-                background: 'var(--accent-fill)',
-                color: 'white',
-                borderRadius: 6,
-              }}
+              className="deft-btn deft-btn-primary w-full"
             >
               Done
             </button>

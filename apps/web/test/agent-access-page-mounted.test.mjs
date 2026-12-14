@@ -131,7 +131,7 @@ test('"What this employee can do" page: Save is the Settings primary button, the
             assert.equal(m.save.type, 'button', `${where}: Save is a button that doesn't submit a form`);
             assert.equal(m.save.background, m.tokens.action, `${where}: Save is filled with the Settings action colour (${m.tokens.action}), not ${m.save.background}`);
             assert.equal(m.save.color, 'rgb(255, 255, 255)', `${where}: Save's text is white, not ${m.save.color}`);
-            assert.ok(m.save.height >= 40, `${where}: Save is ${m.save.height}px tall, Settings controls are at least 40px`);
+            assert.ok(m.save.height >= 32, `${where}: Save is ${m.save.height}px tall, the shared buttons are at least 32px`);
             assert.ok(Number(m.save.fontWeight) >= 600, `${where}: Save's text is semibold, not ${m.save.fontWeight}`);
 
             // The channel list's border is the Settings border colour, not the text colour.

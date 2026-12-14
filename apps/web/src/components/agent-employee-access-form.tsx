@@ -5,7 +5,6 @@ import type { AccessMode, ChannelChoice } from '@/lib/agent-posting-only';
 // The Settings pages' own colours (globals.css and settings.module.css); the app defines no Tailwind theme
 // colours, so its theme-colour utility classes draw nothing.
 const MUTED = { color: 'var(--muted)' } as const;
-const CARD = { background: 'var(--card-bg)', border: '1px solid var(--border)' } as const;
 
 export type EmployeeAccessFormProps = {
   employeeName: string;
@@ -34,8 +33,8 @@ export type PostingChannelListProps = {
 export function PostingChannelList({ channels, selected, hiddenListedCount = 0, onToggleChannel }: PostingChannelListProps) {
   const tickedHere = channels.filter((channel) => selected.has(channel.id)).length;
   return (
-    <div className="mt-3 min-w-0 rounded-lg p-3" style={{ border: '1px solid var(--border)' }}>
-      <div className="mb-2 text-xs font-medium uppercase tracking-wide" style={MUTED}>Channels it may post in</div>
+    <div className="mt-3 min-w-0 rounded-xl p-3" style={{ border: '1px solid var(--border)' }}>
+      <div className="mb-2 text-xs font-medium" style={MUTED}>Channels it may post in</div>
       {channels.length === 0 ? (
         <p className="text-xs" style={MUTED}>No channels to choose from.</p>
       ) : (
@@ -71,7 +70,7 @@ export function EmployeeAccessForm(props: EmployeeAccessFormProps) {
   const { employeeName, canEdit, mode, channels, selected, hiddenListedCount, saving } = props;
   if (!canEdit) {
     return (
-      <section className="min-w-0 rounded-xl p-5 text-sm" style={CARD}>
+      <section className="deft-soft-card min-w-0 p-5 text-sm">
         <div className="font-medium">
           {mode === 'post_only' ? 'Post messages only' : 'Everything its trust level allows'}
         </div>
@@ -85,7 +84,7 @@ export function EmployeeAccessForm(props: EmployeeAccessFormProps) {
     );
   }
   return (
-    <section className="min-w-0 rounded-xl p-5 text-sm" style={CARD} aria-label="What this employee can do">
+    <section className="deft-soft-card min-w-0 p-5 text-sm" aria-label="What this employee can do">
       <fieldset className="space-y-3">
         <legend className="sr-only">What this employee can do</legend>
         <label className="flex cursor-pointer items-start gap-2">
@@ -139,8 +138,7 @@ export function EmployeeAccessForm(props: EmployeeAccessFormProps) {
         type="button"
         onClick={() => props.onSave?.()}
         disabled={saving}
-        className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-[13px] font-semibold disabled:opacity-50"
-        style={{ background: 'var(--settings-action)', color: 'white' }}
+        className="deft-btn deft-btn-primary mt-4"
       >
         {saving ? 'Saving…' : 'Save'}
       </button>

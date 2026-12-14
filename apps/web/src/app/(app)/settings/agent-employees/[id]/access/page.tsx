@@ -116,14 +116,14 @@ export default function EmployeeAccessPage() {
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
       <div className="mx-auto w-full min-w-0 max-w-4xl px-4 py-7 md:px-6">
         <div className="mb-4">
-          <button type="button" onClick={() => router.push('/settings/agent')} className="text-xs hover:underline" style={MUTED}>
+          <button type="button" onClick={() => router.push('/settings/agent')} className="deft-btn deft-btn-ghost deft-btn-sm">
             ← Back to agents
           </button>
-          <h1 className="mt-2 flex items-start gap-2 text-2xl font-semibold tracking-tight" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+          <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mt-2 flex items-start gap-2">
             <ShieldCheck className="mt-1.5 size-5 shrink-0" aria-hidden />
             <span className="min-w-0 break-words">What this employee can do</span>
           </h1>
-          {employee && <p className="text-sm" style={MUTED}>{employee.name}</p>}
+          {employee && <p className="text-sm text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">{employee.name}</p>}
         </div>
         {err && (
           <div className="mb-3 flex items-start gap-2 rounded-lg p-3 text-sm" style={ERROR_BOX}>
