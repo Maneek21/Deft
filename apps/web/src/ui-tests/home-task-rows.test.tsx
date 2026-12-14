@@ -96,7 +96,9 @@ test('the Calendar widget’s day list shows the status shape and the written pr
     ...React,
     useState: (initial: unknown) => {
       const index = call++;
-      return index in seeded ? [seeded[index], () => {}] : React.useState(initial);
+      // Every call reaches React, seeded or not, so its hooks stay in order.
+      const real = React.useState(initial);
+      return index in seeded ? [seeded[index], () => {}] : real;
     },
   };
   const cal = widget('calendar', 'calendarDefinition', { widgetContext: { api: {} } }, react);
