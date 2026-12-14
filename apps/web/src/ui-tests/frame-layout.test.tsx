@@ -29,8 +29,9 @@ test('the main menu keeps every entry, in order', () => {
 
 test('the panel is inset with the panel corner from 1024 px, fills the screen below, and prints as plain paper', () => {
   const main = /<main data-print-shell-main="" className="([^"]+)"/.exec(layout)?.[1] ?? '';
-  for (const name of ['lg:my-2.5', 'lg:mr-2.5', 'lg:rounded-[var(--radius-2xl)]', 'overflow-hidden']) assert.ok(main.split(' ').includes(name), `${name} in "${main}"`);
+  for (const name of ['lg:my-2.5', 'lg:mr-2.5', 'deft-page-panel', 'overflow-hidden']) assert.ok(main.split(' ').includes(name), `${name} in "${main}"`);
   assert.doesNotMatch(main, /(?:^| )(?:m[trblxy]?-|rounded|shadow)/, 'nothing is inset below 1024 px');
+  assert.match(css, /@media \(min-width: 1024px\) \{\s*\.deft-page-panel \{ border-radius: var\(--radius-2xl\) \/ calc\(var\(--radius-2xl\) \+ 0\.2px\); \}/);
   assert.match(css, /\[data-print-shell-main\] \{[^}]*margin: 0 !important;[^}]*border-radius: 0 !important;[^}]*box-shadow: none !important;/);
 });
 
