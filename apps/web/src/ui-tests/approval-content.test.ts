@@ -346,10 +346,10 @@ test('a task proposed from a chat message shows its own fields, and none of what
   const row = { id: 'a', action: 'task_create', source: 'mcp', proposer: 'employee', employee_name: 'Scout', target: { kind: 'project', id: project, name: 'Beacon 2.0 launch' } as const, ...added,
     params: { title: 'Collect the last three pricing answers', priority: 'p1', project_id: project, source_message_id: message, summary: 'Create a task for the missing pricing answers', requested_by_agent: 'scout', ...added } };
   assert.deepEqual(blocksText(approvalContent(row).blocks).split('\n\n').sort(), ['Collect the last three pricing answers', 'Priority: P1', 'Summary: Create a task for the missing pricing answers']);
-  // The same is added beside what a connected tool gets, and the tool never gets it.
-  assert.equal(blocksText(approvalContent({ ...row, action: 'mcp__tracker__create', connected_tool: true, target: null, params: { title: 'Collect', ...added } }).blocks), 'title: Collect');
-  // A field of the tool's own with that name stays, when the server added none.
-  assert.match(contentText('mcp__tracker__create', { source_message_space_id: 'S-1' }), /S-1/);
+  // A connected tool can have fields of those very names. They are its own, also when the row says more beside them.
+  const own = approvalContent({ ...row, action: 'mcp__tracker__create', connected_tool: true, target: null, params: { title: 'Collect', source_message_content: 'Its own words', source_message_space_id: 'S-1' } }).blocks;
+  assert.deepEqual(own.map((block) => [block.name, block.kind === 'field' ? block.value : block.kind === 'text' ? block.text : null]),
+    [['title', 'Collect'], ['source_message_content', 'Its own words'], ['source_message_space_id', 'S-1']]);
 });
 
 test('who asked through an agent is under Details, not in the content', () => {

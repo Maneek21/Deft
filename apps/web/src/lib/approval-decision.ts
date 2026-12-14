@@ -43,23 +43,24 @@ const path = (id: string) => `/api/agent/actions/${encodeURIComponent(id)}`;
 
 export type ActionNow = AgentAction & { undone_at?: string | null; decided_by_viewer?: boolean };
 
-async function readRow(id: string): Promise<Record<string, unknown> | 'gone' | null> {
+/** What the server says of the action, as it came and as the card reads it. One that does not answer in ten seconds cannot be read. */
+async function readRow(id: string): Promise<{ row: Record<string, unknown>; now: ActionNow } | 'gone' | null> {
   try {
-    const response = await api.get(path(id));
+    const response = await api.fetch(path(id), { requestTimeoutMs: 10_000 });
     if (response.status === 403 || response.status === 404) return 'gone';
     if (!response.ok) return null;
     const row: unknown = await response.json();
-    return isRecord(row) && typeof row.approval_status === 'string' ? row : null;
+    if (!isRecord(row) || typeof row.approval_status !== 'string' || typeof row.action !== 'string') return null;
+    return { row, now: actionFromApproval(row as Parameters<typeof actionFromApproval>[0]) as ActionNow };
   } catch {
     return null;
   }
 }
-const nowOf = (row: Record<string, unknown>) => actionFromApproval(row as Parameters<typeof actionFromApproval>[0]) as ActionNow;
 
 /** The action as the server has it. Null when that cannot be read; `gone` when it is not there for this person. */
 export async function readActionNow(id: string): Promise<ActionNow | 'gone' | null> {
-  const row = await readRow(id);
-  return row === null || row === 'gone' ? row : nowOf(row);
+  const read = await readRow(id);
+  return read === null || read === 'gone' ? read : read.now;
 }
 
 /**
@@ -68,37 +69,54 @@ export async function readActionNow(id: string): Promise<ActionNow | 'gone' | nu
  * it cannot be read. A known total the answer leaves out stays with it.
  */
 export async function readRestOf(sent: AgentAction): Promise<ActionNow | 'gone' | null> {
-  const row = await readRow(sent.id);
-  if (row === null || row === 'gone') return row;
-  const now = nowOf(row);
+  const read = await readRow(sent.id);
+  if (read === null || read === 'gone') return read;
+  const { row, now } = read;
   if (now.id !== sent.id || now.action !== sent.action) return null;
   // Decided already: that is the answer, whatever is kept of its content.
-  if (now.approval_status !== 'pending') return now;
+  if (now.approval_status !== 'pending') return DECIDED_STATES.includes(now.approval_status) ? now : null;
   if (!isRecord(row.params)) return null;
   if (now.content_redacted || now.content_withheld) return now;
   const params = withWhatIsKnown(sent.params, row.params);
   return params && { ...now, params };
 }
 
+/** Every state an action can have once it no longer waits (packages/db approvalStatusEnum). */
+const DECIDED_STATES: readonly unknown[] = ['approved', 'rejected', 'expired'];
+
 type Params = Record<string, unknown>;
 const listOf = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+
+/** Whether `read` still has everything that is in `known`: every field of it, at any depth, and every entry in its place. */
+function holds(known: unknown, read: unknown): boolean {
+  if (known === undefined || known === null || known === '') return true;
+  if (Array.isArray(known)) return Array.isArray(read) && known.every((entry, index) => holds(entry, read[index]));
+  if (isRecord(known)) return isRecord(read) && Object.entries(known).every(([key, value]) => holds(value, read[key]));
+  return known === read;
+}
+
+/** A text as the server writes its start (apps/api lib/document-send.ts): on one line. */
+const onOneLine = (value: unknown) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim() : '';
 
 /** `read` with the totals known from `sent`, or null when it holds less than `sent` does. */
 function withWhatIsKnown(sent: Params, read: Params): Params | null {
   const counted = (from: Params, to: Params, list: string, count: string): Params | null => {
-    if (listOf(to[list]).length < listOf(from[list]).length) return null;
+    if (!holds(listOf(from[list]), listOf(to[list])) || listOf(to[list]).length < listOf(from[list]).length) return null;
     const totals = [from[count], to[count]].filter((total): total is number => typeof total === 'number');
     return totals.length ? { ...to, [count]: Math.max(...totals) } : to;
   };
   const started = (params: Params) => Boolean(params.content_preview || params.content_sha256);
   if (started(sent) && typeof read.content !== 'string' && !started(read)) return null;
+  if (!onOneLine(read.content ?? read.content_preview).startsWith(onOneLine(sent.content_preview))) return null;
   const rows = counted(sent, read, 'rows', 'row_count');
   const [before, after] = [listOf(sent.projects), listOf(read.projects)];
   if (!rows || after.length < before.length) return null;
   if (before.length === 0) return rows;
   const projects = after.map((project, index) => {
     const known = before[index];
-    return !isRecord(known) ? project : isRecord(project) ? counted(known, project, 'tasks', 'task_count') : null;
+    if (!isRecord(known)) return project;
+    const { tasks: _tasks, task_count: _count, ...own } = known;
+    return isRecord(project) && holds(own, project) ? counted(known, project, 'tasks', 'task_count') : null;
   });
   return projects.includes(null) ? null : { ...rows, projects };
 }
