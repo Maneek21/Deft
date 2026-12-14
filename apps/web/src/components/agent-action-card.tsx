@@ -428,7 +428,8 @@ export function AgentActionCard({
       key: taskLabelKey,
       targets: JSON.parse(taskTargetsJson),
       current: () => getActiveSessionCacheScope() === sessionCacheScope,
-      request: (path, options) => api.fetch(path, options),
+      // The main button waits for this, so one that never answers counts as one without a name.
+      request: (path, options) => api.fetch(path, { ...options, requestTimeoutMs: 10_000 }),
       publish: setTaskReviewLabels,
     });
     return lookup.dispose;
