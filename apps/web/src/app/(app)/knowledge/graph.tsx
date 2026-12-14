@@ -78,7 +78,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     svgEl.call(zoomBehavior);
 
     // Center initial view
-    svgEl.call(zoomBehavior.transform, zoomIdentity.translate(width / 2, height / 2).scale(0.9));
+    svgEl.call(zoomBehavior.transform, zoomIdentity.translate(width / 2, height / 2));
 
     // Draw edges
     const link = g.append('g')
@@ -86,8 +86,8 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .data(simEdges)
       .enter()
       .append('line')
-      .style('stroke', 'var(--outline)')
-      .attr('stroke-opacity', 0.45)
+      .style('stroke', 'var(--input-border)')
+      .attr('stroke-opacity', 1)
       .attr('stroke-width', 1.5);
 
     // Draw nodes
@@ -97,7 +97,22 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .enter()
       .append('g')
       .attr('cursor', 'pointer')
-      .on('click', (_event, d) => onNodeClick(d.slug));
+      .attr('tabindex', 0)
+      .attr('role', 'button')
+      .attr('aria-label', d => `${d.title} (${wikiTypeVisual(d.type).label}, ${Math.round(d.confidence * 100)}% confidence)`)
+      .style('outline', 'none')
+      .on('click', (_event, d) => onNodeClick(d.slug))
+      .on('keydown', (event: KeyboardEvent, d) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        onNodeClick(d.slug);
+      })
+      .on('focus', function () {
+        if ((this as SVGGElement).matches(':focus-visible')) select(this).select('[data-focus-ring]').attr('opacity', 1);
+      })
+      .on('blur', function () {
+        select(this).select('[data-focus-ring]').attr('opacity', 0);
+      });
 
     // Node circles
     nodeGroup.append('circle')
@@ -110,6 +125,14 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
     // The kind and the trust in words, for a pointer resting on a node and for a screen reader.
     nodeGroup.append('title')
       .text(d => `${d.title} (${wikiTypeVisual(d.type).label}, ${Math.round(d.confidence * 100)}% confidence)`);
+
+    nodeGroup.append('circle')
+      .attr('data-focus-ring', '')
+      .attr('r', d => Math.max(8, 12 + d.linkCount * 4) + 8)
+      .attr('fill', 'none')
+      .attr('opacity', 0)
+      .style('stroke', 'var(--primary-container)')
+      .attr('stroke-width', 2);
 
     // Dashed ring for low confidence
     nodeGroup.filter(d => d.confidence < 0.5)
@@ -125,7 +148,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .text(d => d.title.length > 20 ? d.title.slice(0, 18) + '...' : d.title)
       .attr('text-anchor', 'middle')
       .attr('dy', d => Math.max(8, 12 + d.linkCount * 4) + 14)
-      .attr('font-size', '11px')
+      .attr('font-size', '12px')
       .style('fill', 'var(--on-surface-variant)')
       .attr('font-family', 'inherit');
 
@@ -152,7 +175,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
       .on('mouseleave', function () {
         select(this).select('circle').attr('stroke-width', 2).attr('fill-opacity', (d: any) => 0.5 + d.confidence * 0.5);
         select(this).select('text').style('fill', 'var(--on-surface-variant)').attr('font-weight', 'normal');
-        link.attr('stroke-opacity', 0.45).attr('stroke-width', 1.5).style('stroke', 'var(--outline)');
+        link.attr('stroke-opacity', 1).attr('stroke-width', 1.5).style('stroke', 'var(--input-border)');
       });
 
     // Drag behavior
@@ -210,13 +233,13 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick }: Props) {
 
   return (
     <>
+      <div ref={containerRef} data-graph-drawing className="relative min-h-[200px] w-full flex-1 overflow-hidden">
+        <svg ref={svgRef} className="absolute inset-0 h-full w-full" />
+      </div>
       {/* Legend */}
-      <div className="absolute left-3 top-3 z-10 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5 pr-0 md:max-w-[60%]">
+      <div data-graph-legend className="flex flex-shrink-0 flex-wrap items-center gap-1.5 border-t border-[var(--ghost-border)] p-2">
         {WIKI_TYPES.map(type => <WikiTypeTag key={type} type={type} />)}
         <span className="deft-chip">Dashed ring: low confidence</span>
-      </div>
-      <div ref={containerRef} className="w-full h-full min-h-[400px]">
-        <svg ref={svgRef} className="w-full h-full" />
       </div>
     </>
   );

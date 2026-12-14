@@ -18,8 +18,9 @@ export const WIKI_TYPE_VISUALS: Record<WikiType, TypeVisual> = {
   entity: { label: 'Entity', plural: 'Entities', icon: Users, ...tint(5) },
   decision: { label: 'Decision', plural: 'Decisions', icon: Scale, ...tint(1) },
   resource: { label: 'Resource', plural: 'Resources', icon: LinkIcon, ...NEUTRAL },
-  procedure: { label: 'Procedure', plural: 'Procedures', icon: Cog, ...tint(4) },
-  preference: { label: 'Preference', plural: 'Preferences', icon: Heart, ...tint(6) },
+  // The rose pair reads as trouble on a way of working, so it goes with the heart.
+  procedure: { label: 'Procedure', plural: 'Procedures', icon: Cog, ...tint(6) },
+  preference: { label: 'Preference', plural: 'Preferences', icon: Heart, ...tint(4) },
   fact: { label: 'Fact', plural: 'Facts', icon: Lightbulb, ...tint(2) },
 };
 
@@ -50,14 +51,19 @@ export function WikiTypeTile({ type, size = 32 }: { type: string; size?: number 
   );
 }
 
-/** How sure the workspace is of a page: the bar, and the same in words. */
+/**
+ * How sure the workspace is of a page, always in words. A page under 80% also gets a short bar, amber from 50% and red
+ * below it: the same limits as the Stats view. A phone shows the words alone.
+ */
 export function ConfidenceMark({ value }: { value: number }) {
-  const pair = value > 0.7 ? 'done' : value > 0.5 ? 'review' : 'blocked';
+  const pair = value >= 0.5 ? 'review' : 'blocked';
   return (
-    <span className="deft-num inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] leading-4 text-[var(--on-surface-variant)]">
-      <span aria-hidden="true" className="inline-block h-1.5 w-12 overflow-hidden rounded-full bg-[var(--surface-container-highest)]">
-        <span className="block h-full rounded-full" style={{ width: `${value * 100}%`, background: `var(--status-${pair}-fg)` }} />
-      </span>
+    <span className="deft-num inline-flex items-center gap-1.5 whitespace-nowrap">
+      {value < 0.8 && (
+        <span data-confidence-bar aria-hidden="true" className="hidden h-1.5 w-12 overflow-hidden rounded-full bg-[var(--surface-container-highest)] md:inline-block">
+          <span className="block h-full rounded-full" style={{ width: `${value * 100}%`, background: `var(--status-${pair}-fg)` }} />
+        </span>
+      )}
       {Math.round(value * 100)}% confidence
     </span>
   );
@@ -91,7 +97,7 @@ function memoryRouteLabel(page: MemoryRoutablePage): string {
   return 'Company memory';
 }
 
-/** Where a page sits. A plain tag: it names a place, not a kind or a state. */
+/** Where a page sits. Quiet words: it names a place, not a kind or a state. */
 export function MemoryRouteBadge({ page }: { page: MemoryRoutablePage }) {
-  return <span className="deft-chip">{memoryRouteLabel(page)}</span>;
+  return <span>{memoryRouteLabel(page)}</span>;
 }

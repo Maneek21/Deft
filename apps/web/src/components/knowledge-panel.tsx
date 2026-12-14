@@ -1,9 +1,8 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '@/lib/api';
-import { useAuth } from '@/lib/auth-context';
 import { getSocket } from '@/lib/socket';
-import { X, Plus, BookOpen, Pencil, Trash2, ExternalLink, ChevronDown, RefreshCw } from 'lucide-react';
+import { X, Plus, BookOpen, Pencil, Trash2, ExternalLink, ChevronDown, RefreshCw, CircleCheck, RotateCcw } from 'lucide-react';
 import { Callout } from '@/components/controls/callout';
 import { WikiTypeTile, wikiTypeVisual } from '@/components/wiki-marks';
 
@@ -67,7 +66,6 @@ type Props = { spaceId: string; onClose: () => void };
 
 export function KnowledgePanel({ spaceId, onClose }: Props) {
   const isMobile = useIsMobile();
-  const { user } = useAuth();
   const [entries, setEntries] = useState<KnowledgeEntry[]>([]);
   const [filter, setFilter] = useState('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -75,25 +73,34 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [deleteFailedId, setDeleteFailedId] = useState<string | null>(null);
+  // Only the newest load counts, and a live entry joins only a list it belongs in.
+  const request = useRef(0);
+  const filterRef = useRef(filter);
+  filterRef.current = filter;
 
   const loadEntries = useCallback(async () => {
     const url = filter === 'all'
       ? `/api/spaces/${spaceId}/knowledge`
       : `/api/spaces/${spaceId}/knowledge?type=${filter}`;
+    const mine = ++request.current;
     setLoadFailed(false);
     try {
       const res = await api.get(url);
-      if (res.ok) {
-        const data = await res.json();
-        setEntries(data.entries || []);
-      } else setLoadFailed(true);
+      const data = res.ok ? await res.json() : null;
+      if (mine !== request.current) return;
+      if (data) setEntries(data.entries || []);
+      else setLoadFailed(true);
     } catch {
+      if (mine !== request.current) return;
       setLoadFailed(true);
     }
     setLoading(false);
   }, [spaceId, filter]);
 
-  useEffect(() => { loadEntries(); }, [loadEntries]);
+  // Another channel or another kind is a new list: show that it is loading, not the old rows.
+  useEffect(() => { setLoading(true); loadEntries(); }, [loadEntries]);
+  const retry = () => { setLoading(true); void loadEntries(); };
 
   // Real-time updates
   useEffect(() => {
@@ -103,6 +110,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
     if (!socket) return;
 
     const onCreated = (entry: KnowledgeEntry) => {
+      if (filterRef.current !== 'all' && entry.type !== filterRef.current) return;
       setEntries(prev => [entry, ...prev]);
     };
     const onUpdated = (entry: KnowledgeEntry) => {
@@ -122,10 +130,17 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
     };
   }, []);
 
+  // A row leaves only when the server agreed.
   const handleDelete = async (id: string) => {
-    await api.delete(`/api/spaces/${spaceId}/knowledge/${id}`);
-    setEntries(prev => prev.filter(e => e.id !== id));
-    if (expandedId === id) setExpandedId(null);
+    setDeleteFailedId(null);
+    try {
+      const res = await api.delete(`/api/spaces/${spaceId}/knowledge/${id}`);
+      if (!res.ok) throw new Error('refused');
+      setEntries(prev => prev.filter(e => e.id !== id));
+      if (expandedId === id) setExpandedId(null);
+    } catch {
+      setDeleteFailedId(id);
+    }
   };
 
   return (
@@ -176,9 +191,14 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
           </div>
         ) : loadFailed ? (
           <div className="p-3">
-            <Callout tone="error" action={<button type="button" onClick={() => void loadEntries()} className="deft-btn deft-btn-secondary deft-btn-sm"><RefreshCw size={12} aria-hidden="true" /> Retry</button>}>
+            <Callout tone="error" action={<button type="button" onClick={retry} className="deft-btn deft-btn-secondary deft-btn-sm"><RefreshCw size={12} aria-hidden="true" /> Retry</button>}>
               Knowledge could not be loaded.
             </Callout>
+          </div>
+        ) : entries.length === 0 && filter !== 'all' ? (
+          <div className="px-4 py-12 text-center">
+            <p className="text-[14px] font-medium" style={{ color: 'var(--on-surface)' }}>No pages match these filters</p>
+            <button type="button" onClick={() => setFilter('all')} className="deft-btn deft-btn-secondary deft-btn-sm mt-3">Clear filters</button>
           </div>
         ) : entries.length === 0 ? (
           <div className="text-center py-12 px-4">
@@ -201,6 +221,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
                 onCancelEdit={() => setEditingId(null)}
                 onSaved={() => { setEditingId(null); loadEntries(); }}
                 onDelete={() => handleDelete(entry.id)}
+                deleteFailed={deleteFailedId === entry.id}
                 spaceId={spaceId}
               />
             ))}
@@ -224,7 +245,7 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
   const [error, setError] = useState<string | null>(null);
 
   const handleSave = async () => {
-    if (!title.trim()) return;
+    if (!title.trim() || saving) return;
     setSaving(true);
     setError(null);
     const metadata: any = {};
@@ -232,12 +253,17 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
     if (type === 'decision') metadata.status = 'accepted';
     if (type === 'procedure') metadata.status = 'open';
 
-    const res = await api.post(`/api/spaces/${spaceId}/knowledge`, {
-      type, title: title.trim(), content: content.trim() || null, metadata,
-    });
-    setSaving(false);
-    if (res.ok) onDone();
-    else setError('The entry could not be added. What you wrote is still here.');
+    try {
+      const res = await api.post(`/api/spaces/${spaceId}/knowledge`, {
+        type, title: title.trim(), content: content.trim() || null, metadata,
+      });
+      if (!res.ok) throw new Error('refused');
+      onDone();
+    } catch {
+      setError('The entry could not be added. What you wrote is still here.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const contentPlaceholder = type === 'decision' ? 'Context and reasoning...'
@@ -287,7 +313,7 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
 
 // ── Entry Card ──────────────────────────────────────────────
 function EntryCard({
-  entry, isExpanded, isEditing, onToggle, onEdit, onCancelEdit, onSaved, onDelete, spaceId,
+  entry, isExpanded, isEditing, onToggle, onEdit, onCancelEdit, onSaved, onDelete, deleteFailed, spaceId,
 }: {
   entry: KnowledgeEntry;
   isExpanded: boolean;
@@ -297,6 +323,7 @@ function EntryCard({
   onCancelEdit: () => void;
   onSaved: () => void;
   onDelete: () => void;
+  deleteFailed: boolean;
   spaceId: string;
 }) {
   const kind = wikiTypeVisual(entry.type);
@@ -315,10 +342,10 @@ function EntryCard({
               {entry.title}
             </span>
             {entry.type === 'procedure' && entry.metadata?.status === 'done' && (
-              <span className="deft-chip" style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)', borderColor: 'transparent' }}>Done</span>
+              <span className="deft-chip" style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)', borderColor: 'transparent' }}><CircleCheck size={12} aria-hidden="true" />Done</span>
             )}
             {entry.type === 'decision' && entry.metadata?.status === 'revisited' && (
-              <span className="deft-chip" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)', borderColor: 'transparent' }}>Revisited</span>
+              <span className="deft-chip" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)', borderColor: 'transparent' }}><RotateCcw size={12} aria-hidden="true" />Revisited</span>
             )}
           </span>
           <span className="deft-num mt-0.5 flex flex-wrap items-center gap-2 text-[12px]">
@@ -343,14 +370,14 @@ function EntryCard({
           )}
           {entry.type === 'resource' && entry.metadata?.url && (
             <a href={entry.metadata.url} target="_blank" rel="noopener noreferrer"
-              className="mb-2 inline-flex items-center gap-1 text-[12px] hover:underline"
+              className="mb-2 inline-flex max-w-full items-center gap-1 break-all text-[12px] hover:underline max-[720px]:min-h-11 pointer-coarse:min-h-11"
               style={{ color: 'var(--primary)' }}>
               <ExternalLink size={10} aria-hidden="true" /> {entry.metadata.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40)}
             </a>
           )}
           {sourceHref && (
             <a href={sourceHref}
-              className="mb-2 flex w-fit max-w-full items-center gap-1 text-[12px] hover:underline"
+              className="mb-2 flex w-fit max-w-full items-center gap-1 text-[12px] hover:underline max-[720px]:min-h-11 pointer-coarse:min-h-11"
               style={{ color: 'var(--primary)' }}>
               <ExternalLink size={10} className="flex-shrink-0" aria-hidden="true" />
               <span className="truncate">Source message</span>
@@ -367,6 +394,7 @@ function EntryCard({
               <ExternalLink size={11} aria-hidden="true" /> View in Wiki
             </a>
           </div>
+          {deleteFailed && <p role="alert" className="mt-1 text-[12px]" style={{ color: 'var(--error)' }}>The entry could not be deleted.</p>}
         </div>
       )}
 
@@ -388,19 +416,24 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
   const [error, setError] = useState<string | null>(null);
 
   const handleSave = async () => {
-    if (!title.trim()) return;
+    if (!title.trim() || saving) return;
     setSaving(true);
     setError(null);
     const metadata = { ...entry.metadata };
     if (entry.type === 'resource') metadata.url = url;
     if (status) metadata.status = status;
 
-    const res = await api.patch(`/api/spaces/${spaceId}/knowledge/${entry.id}`, {
-      title: title.trim(), content: content.trim() || null, metadata,
-    });
-    setSaving(false);
-    if (res.ok) onDone();
-    else setError('The entry could not be saved. Your edit is still open.');
+    try {
+      const res = await api.patch(`/api/spaces/${spaceId}/knowledge/${entry.id}`, {
+        title: title.trim(), content: content.trim() || null, metadata,
+      });
+      if (!res.ok) throw new Error('refused');
+      onDone();
+    } catch {
+      setError('The entry could not be saved. Your edit is still open.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (

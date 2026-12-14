@@ -141,7 +141,7 @@ export function TemplatePickerModal({
           {selected ? (
             <>
               {selected.description && (
-                <p className="mb-3 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+                <p className="mb-3 text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
                   {selected.description}
                 </p>
               )}

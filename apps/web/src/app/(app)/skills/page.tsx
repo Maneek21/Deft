@@ -67,7 +67,7 @@ export default function SkillsPage() {
   const [loadFailed, setLoadFailed] = useState(false);
 
   const [forking, setForking] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [forkError, setForkError] = useState<{ id: string; message: string } | null>(null);
 
   const loadSkills = useCallback(async () => {
     setLoading(true);
@@ -125,7 +125,7 @@ export default function SkillsPage() {
 
   const handleFork = async (skill: Skill) => {
     setForking(skill.id);
-    setActionError(null);
+    setForkError(null);
     try {
       const res = await api.post('/api/skills', {
         name: `${skill.name} (fork)`,
@@ -137,11 +137,13 @@ export default function SkillsPage() {
       });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
-        setActionError(j?.error ?? 'Fork failed');
+        setForkError({ id: skill.id, message: j?.error ?? 'Fork failed' });
         return;
       }
       await loadSkills();
       setTab('org');
+    } catch {
+      setForkError({ id: skill.id, message: 'Fork failed' });
     } finally {
       setForking(null);
     }
@@ -172,12 +174,6 @@ export default function SkillsPage() {
         }
       />
 
-      {actionError && (
-        <div className="px-4 pb-2 md:px-6">
-          <Callout tone="error" urgent onClose={() => setActionError(null)}>{actionError}</Callout>
-        </div>
-      )}
-
       {/* Content */}
       <div id="skills-list" role="tabpanel" aria-labelledby={segmentedTabId('skills-list', tab)} className="flex-1 overflow-y-auto px-4 pb-6 pt-1 md:px-6">
         {loading ? (
@@ -198,9 +194,11 @@ export default function SkillsPage() {
               : tab === 'org'
                 ? 'Your org has no custom skills yet.'
                 : 'No bundled skills found.'}
-            {tab === 'org' && (
-              <p className="mt-1 text-[12px]" style={{ color: 'var(--outline)' }}>Fork a bundled skill to make it your own.</p>
-            )}
+            <p className="mt-1 text-[12px]" style={{ color: 'var(--outline)' }}>
+              {tab === 'org' ? 'Fork a bundled skill to make it your own.'
+                : tab === 'marketplace' ? 'The bundled skills are ready to fork.'
+                : 'Look under Marketplace and Your org.'}
+            </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -208,10 +206,11 @@ export default function SkillsPage() {
               const stats = statsById[skill.id];
               const tokens = estimatedTokens(skill);
               return (
-                <div key={skill.id} className="deft-soft-card flex flex-col gap-3 p-4">
+                <div key={skill.id} data-skill-card className="deft-soft-card flex flex-col gap-3 p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 items-start gap-3">
                       <div
+                        aria-hidden="true"
                         className="w-10 h-10 rounded-[var(--radius-md)] flex items-center justify-center text-[16px] flex-shrink-0"
                         style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
                       >
@@ -253,7 +252,11 @@ export default function SkillsPage() {
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2 mt-auto">
+                  {forkError?.id === skill.id && (
+                    <p role="alert" className="mt-auto text-right text-[12px]" style={{ color: 'var(--error)' }}>{forkError.message}</p>
+                  )}
+
+                  <div className={`flex items-center gap-2 ${forkError?.id === skill.id ? '' : 'mt-auto'}`}>
                     <Link
                       href={`/skills/${encodeURIComponent(skill.slug)}`}
                       className="deft-btn deft-btn-secondary deft-btn-sm"

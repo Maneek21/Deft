@@ -21,7 +21,8 @@ const PICKER = 'components/template-picker-modal.tsx';
 const FILES = [KNOWLEDGE, GRAPH, SKILLS, SKILL, PANEL, PICKER, 'components/wiki-detail-state-card.tsx', 'components/wiki-marks.tsx', 'components/wiki-filters.tsx'];
 
 const TYPES = ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'] as const;
-const words = (html: string) => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+// The text between the tags, read without rewriting the markup.
+const words = (html: string) => [...`>${html}<`.matchAll(/>([^<]+)</g)].map((found) => found[1]).join(' ').replace(/\s+/g, ' ').trim();
 
 test('a kind of page has its own fixed colour pair, its word and an icon, and never the highlight', () => {
   const pairs = new Set<string>();
@@ -45,10 +46,12 @@ test('a kind of page has its own fixed colour pair, its word and an icon, and ne
 });
 
 test('how far to trust a page is said in words, not only by a bar', () => {
-  for (const [value, pair, text] of [[0.92, 'done', '92% confidence'], [0.6, 'review', '60% confidence'], [0.3, 'blocked', '30% confidence']] as const) {
+  // The same limits as Stats: 80% and up is high and needs no bar, 50% and up is medium, under that low.
+  for (const [value, pair, text] of [[0.92, null, '92% confidence'], [0.8, null, '80% confidence'], [0.79, 'review', '79% confidence'], [0.5, 'review', '50% confidence'], [0.3, 'blocked', '30% confidence']] as const) {
     const html = renderToStaticMarkup(createElement(ConfidenceMark, { value }));
     assert.equal(words(html), text);
-    assert.match(html, new RegExp(`var\\(--status-${pair}-fg\\)`));
+    if (pair) assert.match(html, new RegExp(`var\\(--status-${pair}-fg\\)`));
+    else assert.doesNotMatch(html, /data-confidence-bar/);
   }
   assert.equal(words(renderToStaticMarkup(createElement(DecisionState, { reversed: false }))), 'Active');
   assert.equal(words(renderToStaticMarkup(createElement(DecisionState, { reversed: true }))), 'Reversed');
@@ -86,7 +89,7 @@ test('the list has one row of views and keeps New on a phone', () => {
   // One of each: the old page drew the views, the scopes and the search twice, once for each width.
   assert.equal((page.match(/VIEWS\.map\(|<SegmentedTabs\b/g) ?? []).length, 1);
   assert.doesNotMatch(page, /mobileViewFilters|scopeFilters\.map|typeFilters\.map/);
-  const header = /<PageHeader[\s\S]*?\n {6}\/>/.exec(page)![0];
+  const header = /( *)<PageHeader\n[\s\S]*?\n\1\/>/.exec(page)![0];
   assert.doesNotMatch(header, /\bcompact\b|hidden md:|md:hidden/, 'the title and New are there at every width');
   assert.match(header, /<Plus[^>]*\/> New/);
   assert.match(header, /Export/);

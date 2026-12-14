@@ -71,6 +71,7 @@ export default function SkillDetailPage() {
   const [agentConfigText, setAgentConfigText] = useState('{}');
   const [projectConfigText, setProjectConfigText] = useState('{}');
   const [editError, setEditError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
@@ -80,10 +81,12 @@ export default function SkillDetailPage() {
       setLoading(true);
       setLoadFailed(false);
       try {
-        const [skillRes, statsRes] = await Promise.all([
+        const [skillRes, counts] = await Promise.all([
           api.get(`/api/skills/${encodeURIComponent(slug)}`),
-          // The counts are extra: without them the page still opens and says so.
-          api.get(`/api/skills/${encodeURIComponent(slug)}/stats`).catch(() => null),
+          // The counts are extra: without them, or with an answer that cannot be read, the page still opens and says so.
+          api.get(`/api/skills/${encodeURIComponent(slug)}/stats`)
+            .then((r) => (r.ok ? (r.json() as Promise<SkillStats>) : null))
+            .catch(() => null),
         ]);
         if (!skillRes.ok) {
           if (skillRes.status === 404 || skillRes.status === 403) setNotFound(true);
@@ -96,7 +99,7 @@ export default function SkillDetailPage() {
         setDescription(s.description ?? '');
         setAgentConfigText(JSON.stringify(s.agent_config ?? {}, null, 2));
         setProjectConfigText(JSON.stringify(s.project_config ?? {}, null, 2));
-        setStats(statsRes?.ok ? await statsRes.json() : null);
+        setStats(counts);
       } catch {
         setLoadFailed(true);
       } finally {
@@ -138,6 +141,8 @@ export default function SkillDetailPage() {
       setSkill(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
+    } catch {
+      setEditError('Failed to save');
     } finally {
       setSaving(false);
     }
@@ -146,11 +151,19 @@ export default function SkillDetailPage() {
   const handleDelete = async () => {
     if (!skill) return;
     setAskDelete(false);
-    setEditError(null);
-    const res = await api.delete(`/api/skills/${skill.id}`);
-    if (res.ok) router.push('/skills');
-    else setEditError('This skill could not be deleted.');
+    setDeleteError(false);
+    try {
+      const res = await api.delete(`/api/skills/${skill.id}`);
+      if (res.ok) router.push('/skills');
+      else setDeleteError(true);
+    } catch {
+      setDeleteError(true);
+    }
   };
+
+  // 16 px on a phone, so it does not zoom; a read-only box sits in a well with a hairline.
+  const configClass = `deft-input font-mono md:!text-[12px]${isEditable ? '' : ' !border-[var(--ghost-border)] !bg-[var(--surface-container-low)]'}`;
+  const configRows = (text: string) => Math.min(10, Math.max(2, text.split('\n').length));
 
   if (loading) {
     return (
@@ -166,7 +179,7 @@ export default function SkillDetailPage() {
         <Callout tone="error" action={<button type="button" onClick={() => setReload((n) => n + 1)} className="deft-btn deft-btn-secondary deft-btn-sm"><RefreshCw size={12} aria-hidden="true" /> Retry</button>}>
           This skill could not be loaded.
         </Callout>
-        <Link href="/skills" className="text-[14px] underline" style={{ color: 'var(--primary)' }}>
+        <Link href="/skills" className="inline-flex items-center text-[14px] underline max-[720px]:min-h-11 pointer-coarse:min-h-11" style={{ color: 'var(--primary)' }}>
           Back to skills
         </Link>
       </div>
@@ -177,7 +190,7 @@ export default function SkillDetailPage() {
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-3">
         <p className="text-[14px]" style={{ color: 'var(--on-surface)' }}>Skill not found.</p>
-        <Link href="/skills" className="text-[14px] underline" style={{ color: 'var(--primary)' }}>
+        <Link href="/skills" className="inline-flex items-center text-[14px] underline max-[720px]:min-h-11 pointer-coarse:min-h-11" style={{ color: 'var(--primary)' }}>
           Back to skills
         </Link>
       </div>
@@ -197,6 +210,7 @@ export default function SkillDetailPage() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-3">
             <div
+              aria-hidden="true"
               className="w-12 h-12 shrink-0 rounded-[var(--radius-md)] flex items-center justify-center text-[16px]"
               style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
             >
@@ -204,7 +218,7 @@ export default function SkillDetailPage() {
             </div>
             <div className="min-w-0">
               <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">{skill.name}</h1>
-              <p className="deft-num mt-0.5 text-[12px]" style={{ color: 'var(--outline)' }}>
+              <p className="deft-num mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--outline)' }}>
                 {skill.source} · v{skill.version} · /{skill.slug}
               </p>
             </div>
@@ -216,6 +230,10 @@ export default function SkillDetailPage() {
             </button>
           )}
         </div>
+
+        {deleteError && (
+          <p role="alert" className="!mt-2 text-right text-[12px]" style={{ color: 'var(--error)' }}>This skill could not be deleted.</p>
+        )}
 
         {/* Stats + token indicator */}
         <div className="deft-soft-card grid grid-cols-3 gap-4 p-4 text-[14px]">
@@ -292,9 +310,9 @@ export default function SkillDetailPage() {
             value={agentConfigText}
             onChange={(e) => setAgentConfigText(e.target.value)}
             readOnly={!isEditable}
-            rows={10}
+            rows={configRows(agentConfigText)}
             aria-label="Agent config"
-            className="deft-input font-mono !text-[12px]"
+            className={configClass}
           />
         </section>
 
@@ -307,9 +325,9 @@ export default function SkillDetailPage() {
             value={projectConfigText}
             onChange={(e) => setProjectConfigText(e.target.value)}
             readOnly={!isEditable}
-            rows={10}
+            rows={configRows(projectConfigText)}
             aria-label="Project config"
-            className="deft-input font-mono !text-[12px]"
+            className={configClass}
           />
         </section>
 
@@ -322,7 +340,7 @@ export default function SkillDetailPage() {
               href={skill.source_url}
               target="_blank"
               rel="noreferrer"
-              className="break-all text-[14px] underline"
+              className="inline-flex items-center break-all text-[14px] underline max-[720px]:min-h-11 pointer-coarse:min-h-11"
               style={{ color: 'var(--primary)' }}
             >
               {skill.source_url}
@@ -358,8 +376,8 @@ export default function SkillDetailPage() {
       </div>
       {askDelete && (
         <ConfirmDialog
-          title={`Delete ${skill.name}?`}
-          message="Installs will be preserved but no new agents can add it."
+          title="Delete this skill?"
+          message={`${skill.name}: installs will be preserved but no new agents can add it.`}
           confirmLabel="Delete"
           danger
           onConfirm={() => void handleDelete()}

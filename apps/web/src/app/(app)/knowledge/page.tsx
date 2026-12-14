@@ -12,15 +12,12 @@ import { loadWikiDetail, type WikiDetailSnapshot } from '@/lib/wiki-detail-loade
 import { loadWikiHistory, type WikiHistorySnapshot } from '@/lib/wiki-history-loader';
 import { WikiDetailStateCard } from '@/components/wiki-detail-state-card';
 import { formatRelative } from '@/lib/time';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 
 const KnowledgeGraph = lazy(() => import('./graph'));
 import {
   Loader2, BookOpen, ArrowLeft, Link2, Link as LinkIcon, ArrowUpRight,
   Plus, Pencil, Trash2, X, Check, History,
-  AlertTriangle, RotateCcw, RefreshCw, MessageCircleQuestion,
+  AlertTriangle, RotateCcw, RefreshCw, MessageCircleQuestion, CircleCheck, Info,
 } from 'lucide-react';
 import { PageHeader } from '@/components/page-header';
 import { OverflowMenu } from '@/components/overflow-menu';
@@ -36,6 +33,10 @@ import {
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
 
 const WIKI_SCOPES = ['org', 'space', 'user'] as const;
+
+/** A link or a slider that stands alone is 44 px where a finger uses it. */
+const TOUCH_LINK = 'max-[720px]:min-h-11 pointer-coarse:min-h-11';
+const TOUCH_SLIDER = 'h-8 max-[720px]:h-11 pointer-coarse:h-11';
 
 type KnowledgeView = 'pages' | 'graph' | 'activity' | 'stats' | 'doctor';
 
@@ -275,7 +276,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
           </label>
           <input type="range" min="0" max="100" value={Math.round(confidence * 100)} aria-label="Confidence"
             onChange={e => setConfidence(parseInt(e.target.value) / 100)}
-            className="w-full accent-[var(--accent-fill)]" />
+            className={`w-full accent-[var(--accent-fill)] ${TOUCH_SLIDER}`} />
         </div>
 
         {error && <p role="alert" className="text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>}
@@ -351,6 +352,12 @@ export default function KnowledgePage() {
   const [graphIncludeOrg, setGraphIncludeOrg] = useState(true);
   const [spaces, setSpaces] = useState<SpaceOption[]>([]);
   const [spacesLoading, setSpacesLoading] = useState(false);
+  const [spacesFailed, setSpacesFailed] = useState(false);
+  const [spacesReload, setSpacesReload] = useState(0);
+  const [deleteError, setDeleteError] = useState(false);
+  // An answer or a graph that comes back after a newer request is thrown away.
+  const askRequest = useRef(0);
+  const graphRequest = useRef(0);
   const [viewMode, setViewMode] = useState<'pages' | 'activity' | 'stats' | 'doctor'>('pages');
   const [activityLog, setActivityLog] = useState<any[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
@@ -487,8 +494,12 @@ export default function KnowledgePage() {
   useEffect(() => {
     let cancelled = false;
     setSpacesLoading(true);
+    setSpacesFailed(false);
     api.get('/api/spaces').then(async res => {
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (!cancelled) setSpacesFailed(true);
+        return;
+      }
       const data = await res.json();
       if (cancelled) return;
       const nextSpaces = (Array.isArray(data) ? data : [])
@@ -497,12 +508,12 @@ export default function KnowledgePage() {
       setSpaces(nextSpaces);
       setGraphSpaceId(prev => prev || nextSpaces[0]?.id || '');
     }).catch(() => {
-      if (!cancelled) setSpaces([]);
+      if (!cancelled) setSpacesFailed(true);
     }).finally(() => {
       if (!cancelled) setSpacesLoading(false);
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [spacesReload]);
 
   const handleBackToKnowledge = useCallback(() => {
     setSelectedSlug(null);
@@ -511,6 +522,7 @@ export default function KnowledgePage() {
     setShowDeleteConfirm(false);
     setShowHistory(false);
     setSaveError(null);
+    setDeleteError(false);
     if (searchParams.get('slug')) {
       const next = new URLSearchParams(searchParams.toString());
       next.delete('slug');
@@ -525,6 +537,7 @@ export default function KnowledgePage() {
     setShowDeleteConfirm(false);
     setShowHistory(false);
     setSaveError(null);
+    setDeleteError(false);
     if (!selectedSlug) {
       setDetailSnapshot(null);
       return;
@@ -572,15 +585,18 @@ export default function KnowledgePage() {
       if (res.ok) {
         if (activeSlug.current !== savedSlug) return;
         setEditing(false);
-        // Refetch detail
-        const detailRes = await api.get(`/api/wiki/${encodeURIComponent(detail.slug)}`);
-        if (detailRes.ok) {
+        fetchPages();
+        // The edit is saved. If the page cannot be read again, the load says so and offers Try again.
+        try {
+          const detailRes = await api.get(`/api/wiki/${encodeURIComponent(detail.slug)}`);
+          if (!detailRes.ok) throw new Error('reload');
           const payload = await detailRes.json();
           if (activeSlug.current === savedSlug) {
             setDetailSnapshot({ slug: savedSlug, status: 'ready', detail: payload });
           }
+        } catch {
+          if (activeSlug.current === savedSlug) setDetailReloadToken((n) => n + 1);
         }
-        fetchPages();
       } else if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
     } catch {
       if (activeSlug.current === savedSlug) setSaveError('Wiki could not be saved. Your edit is still open.');
@@ -641,9 +657,11 @@ export default function KnowledgePage() {
     spaceId: string = graphSpaceId,
     includeOrg: boolean = graphIncludeOrg,
   ) => {
+    const request = ++graphRequest.current;
     if (mode === 'space' && !spaceId) {
       setGraphData({ nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null });
       setGraphError(false);
+      setGraphLoading(false);
       return;
     }
     setGraphLoading(true);
@@ -655,13 +673,16 @@ export default function KnowledgePage() {
         params.set('include_org', String(includeOrg));
       }
       const res = await api.get(`/api/wiki/graph?${params.toString()}`);
-      if (res.ok) {
-        setGraphData(await res.json());
-      } else setGraphError(true);
+      if (!res.ok) {
+        if (request === graphRequest.current) setGraphError(true);
+        return;
+      }
+      const data = await res.json();
+      if (request === graphRequest.current) setGraphData(data);
     } catch {
-      setGraphError(true);
+      if (request === graphRequest.current) setGraphError(true);
     } finally {
-      setGraphLoading(false);
+      if (request === graphRequest.current) setGraphLoading(false);
     }
   }, [graphIncludeOrg, graphMode, graphSpaceId]);
 
@@ -700,13 +721,15 @@ export default function KnowledgePage() {
   const deletePage = async () => {
     if (!detail) return;
     setDeleting(true);
+    setDeleteError(false);
     try {
       const res = await api.delete(`/api/wiki/${encodeURIComponent(detail.slug)}`);
       if (res.ok) {
         handleBackToKnowledge();
         fetchPages();
-      }
+      } else setDeleteError(true);
     } catch {
+      setDeleteError(true);
     } finally {
       setDeleting(false);
     }
@@ -727,11 +750,22 @@ export default function KnowledgePage() {
     }
   };
 
+  const askReady = !askLoading && askQuery.trim() !== '' && (askScope !== 'channel' || graphSpaceId !== '');
+  const askAbout = askScope === 'channel' ? `${graphSpaceId}|${graphIncludeOrg}` : 'company';
+  useEffect(() => {
+    askRequest.current += 1;
+    setAskResult(null);
+    setAskError(null);
+    setAskLoading(false);
+  }, [askAbout]);
+
   const askKnowledge = async () => {
+    if (!askReady) return;
     const query = askQuery.trim();
-    if (!query) return;
+    const request = ++askRequest.current;
     setAskLoading(true);
     setAskError(null);
+    setAskResult(null);
     try {
       const body: Record<string, unknown> = {
         query,
@@ -743,15 +777,16 @@ export default function KnowledgePage() {
       }
       const res = await api.post('/api/wiki/ask', body);
       const data = await res.json().catch(() => null);
+      if (request !== askRequest.current) return;
       if (!res.ok) {
         setAskError(data?.error || 'Could not ask knowledge.');
         return;
       }
       setAskResult(data);
     } catch (err) {
-      setAskError(err instanceof Error ? err.message : 'Could not ask knowledge.');
+      if (request === askRequest.current) setAskError(err instanceof Error ? err.message : 'Could not ask knowledge.');
     } finally {
-      setAskLoading(false);
+      if (request === askRequest.current) setAskLoading(false);
     }
   };
 
@@ -776,6 +811,16 @@ export default function KnowledgePage() {
 
   const detailResourceUrl = getMetadataString(detail?.metadata, 'url');
 
+  // A filter or a search with nothing under it is not an empty wiki.
+  const filtered = filter !== 'all' || scopeFilter !== 'all' || debouncedSearchQuery !== '';
+  const clearFilters = () => {
+    setFilter('all');
+    setScopeFilter('all');
+    setSearchQuery('');
+    setDebouncedSearchQuery('');
+    setPage(1);
+  };
+
   // Detail view
   if (selectedSlug) {
     return (
@@ -791,7 +836,7 @@ export default function KnowledgePage() {
               <button type="button" onClick={startEditing} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <Pencil size={12} aria-hidden="true" /> Edit
               </button>
-              <button type="button" onClick={() => setShowDeleteConfirm(true)} className="deft-btn deft-btn-secondary deft-btn-sm" style={{ color: 'var(--danger)' }}>
+              <button type="button" onClick={() => { setDeleteError(false); setShowDeleteConfirm(true); }} className="deft-btn deft-btn-secondary deft-btn-sm" style={{ color: 'var(--danger)' }}>
                 <Trash2 size={12} aria-hidden="true" /> Delete
               </button>
             </div>
@@ -822,6 +867,7 @@ export default function KnowledgePage() {
                 {deleting ? 'Deleting...' : 'Delete'}
               </button>
             </div>
+            {deleteError && <p role="alert" className="basis-full text-[13px]" style={{ color: 'var(--danger)' }}>This page could not be deleted.</p>}
           </div>
         )}
 
@@ -839,7 +885,7 @@ export default function KnowledgePage() {
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto">
-            <div className="mx-auto max-w-4xl space-y-4 px-px pb-1">
+            <div className="mx-auto w-full max-w-[40rem] space-y-4 px-px pb-1">
               {/* Page header */}
               <div>
                 {editing ? (
@@ -860,13 +906,13 @@ export default function KnowledgePage() {
                       placeholder="Summary (optional)..." aria-label="Summary"
                       className="deft-input mt-1" />
                     {/* Edit: confidence */}
-                    <div className="mt-2 flex items-center gap-2">
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
                       <span className="deft-label deft-num">
                         Confidence: {Math.round(editForm.confidence * 100)}%
                       </span>
                       <input type="range" min="0" max="100" value={Math.round(editForm.confidence * 100)} aria-label="Confidence"
                         onChange={e => setEditForm(f => ({ ...f, confidence: parseInt(e.target.value) / 100 }))}
-                        className="flex-1 accent-[var(--accent-fill)]" />
+                        className={`min-w-40 flex-1 accent-[var(--accent-fill)] ${TOUCH_SLIDER}`} />
                     </div>
                     {/* Edit: tags */}
                     <div className="mt-2">
@@ -880,37 +926,31 @@ export default function KnowledgePage() {
                   </>
                 ) : (
                   <>
-                    <div className="mb-2 flex flex-wrap items-center gap-2">
-                      <WikiTypeTag type={detail.type} />
-                      <MemoryRouteBadge page={detail} />
-                      <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>v{detail.version}</span>
-                      <ConfidenceMark value={detail.confidence} />
-                    </div>
                     <h1 className="deft-doc-title mb-1 text-[var(--on-surface)] [overflow-wrap:anywhere]">
                       {detail.title}
                     </h1>
+                    <div data-wiki-meta className="deft-label deft-num flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="inline-flex items-center gap-1.5"><WikiTypeTile type={detail.type} size={18} />{wikiTypeVisual(detail.type).label}</span>
+                      <MemoryRouteBadge page={detail} />
+                      <span>v{detail.version}</span>
+                      <ConfidenceMark value={detail.confidence} />
+                      {detail.tags?.map(tag => (
+                        <span key={tag} className="deft-chip !whitespace-normal [overflow-wrap:anywhere]">{tag}</span>
+                      ))}
+                      <span>Updated {formatRelative(detail.updated_at)}</span>
+                    </div>
                     {detail.summary && (
-                      <p className="text-[14px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{detail.summary}</p>
+                      <p className="mt-3 text-[14px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{detail.summary}</p>
                     )}
                     {detailResourceUrl && (
                       <a href={detailResourceUrl} target="_blank" rel="noopener noreferrer"
-                        className="mt-2 inline-flex max-w-full items-center gap-1.5 break-all text-[13px] hover:underline"
+                        className={`mt-2 inline-flex max-w-full items-center gap-1.5 break-all text-[13px] hover:underline ${TOUCH_LINK}`}
                         style={{ color: 'var(--primary)' }}>
                         <LinkIcon size={12} className="shrink-0" aria-hidden="true" />
                         {detailResourceUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80)}
                         <ArrowUpRight size={11} className="shrink-0" aria-hidden="true" />
                       </a>
                     )}
-                    {detail.tags && detail.tags.length > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {detail.tags.map(tag => (
-                          <span key={tag} className="deft-chip">{tag}</span>
-                        ))}
-                      </div>
-                    )}
-                    <p className="deft-label mt-2">
-                      Updated {formatRelative(detail.updated_at)}
-                    </p>
                     {getMemoryProvenanceLabels(detail).length > 0 && (
                       <p className="deft-label mt-1">
                         {getMemoryProvenanceLabels(detail).join(' / ')}
@@ -922,14 +962,13 @@ export default function KnowledgePage() {
 
               {/* Content */}
               {saveError && <p role="alert" className="text-[13px]" style={{ color: 'var(--error)' }}>{saveError}</p>}
-              <div className="deft-soft-card p-4 md:p-5">
+              <div data-wiki-body>
                 {editing ? (
                   <NativeMentionTextarea value={editForm.content} onChange={e => setEditForm(f => ({ ...f, content: e.target.value }))}
                     rows={12} aria-label="Content"
-                    className="w-full text-[14px] leading-relaxed outline-none resize-y bg-transparent"
-                    style={{ color: 'var(--on-surface)' }} />
+                    className="deft-input resize-y !text-[16px] !leading-[26px]" />
                 ) : (
-                  <div className="text-[14px] leading-relaxed max-w-none min-w-0 overflow-x-auto break-words [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:mb-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-3 [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_p]:mb-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-4 [&_li]:mb-1 [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2 [&_table]:w-full [&_table]:min-w-[680px] [&_table]:mb-4 [&_th]:text-left [&_th]:p-3 [&_td]:p-3 [&_td]:align-top [&_tr]:border-b [&_tr]:border-[var(--ghost-border)] [&_blockquote]:border-l-2 [&_blockquote]:pl-4 [&_blockquote]:my-4 [&_pre]:overflow-x-auto [&_pre]:p-3 [&_pre]:rounded-[var(--radius-md)] [&_pre]:bg-[var(--surface-container-low)]" style={{ color: 'var(--on-surface)' }}>
+                  <div className="text-[16px] leading-[26px] max-w-none min-w-0 overflow-x-auto break-words [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:mb-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-3 [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_p]:mb-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-4 [&_li]:mb-1 [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2 [&_table]:w-full [&_table]:min-w-[680px] [&_table]:mb-4 [&_th]:text-left [&_th]:p-3 [&_td]:p-3 [&_td]:align-top [&_tr]:border-b [&_tr]:border-[var(--ghost-border)] [&_blockquote]:border-l-2 [&_blockquote]:pl-4 [&_blockquote]:my-4 [&_pre]:overflow-x-auto [&_pre]:p-3 [&_pre]:rounded-[var(--radius-md)] [&_pre]:bg-[var(--surface-container-low)]" style={{ color: 'var(--on-surface)' }}>
                     <NativeMentionMarkdown content={detail.content} />
                   </div>
                 )}
@@ -946,7 +985,7 @@ export default function KnowledgePage() {
                   <div className="deft-soft-card overflow-hidden divide-y divide-[var(--ghost-border)]">
                     {detail.linked_pages.map(lp => (
                       <button key={lp.slug} type="button" onClick={() => setSelectedSlug(lp.slug)}
-                        className="flex w-full min-h-10 items-center gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px]">
+                        className={`flex w-full min-h-10 items-center gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] ${TOUCH_LINK}`}>
                         <WikiTypeTag type={lp.type} />
                         <span className="min-w-0 text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{lp.title}</span>
                         {lp.summary && (
@@ -969,7 +1008,7 @@ export default function KnowledgePage() {
                   <div className="deft-soft-card overflow-hidden divide-y divide-[var(--ghost-border)]">
                     {detail.backlinks.map(bl => (
                       <button key={bl.slug} type="button" onClick={() => setSelectedSlug(bl.slug)}
-                        className="flex w-full min-h-10 items-center gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px]">
+                        className={`flex w-full min-h-10 items-center gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] ${TOUCH_LINK}`}>
                         <WikiTypeTag type={bl.type} />
                         <span className="min-w-0 text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{bl.title}</span>
                         <ArrowUpRight size={12} className="ml-auto shrink-0" style={{ color: 'var(--outline)' }} aria-hidden="true" />
@@ -991,13 +1030,13 @@ export default function KnowledgePage() {
                         {cit.source_type === 'app_integration' ? (
                           <AppIntegrationKnowledgeCitation source_url={cit.source_url} source_label={cit.source_label} />
                         ) : cit.source_type === 'email' && cit.source_url ? (
-                          <a href={cit.source_url} className="inline-flex items-center gap-1 font-medium hover:underline"
+                          <a href={cit.source_url} className={`inline-flex items-center gap-1 font-medium hover:underline ${TOUCH_LINK}`}
                             style={{ color: 'var(--primary)' }} title="Opening the original email requires mailbox access">
                             Source email <ArrowUpRight size={10} aria-hidden="true" />
                           </a>
                         ) : cit.source_type === 'message' && cit.source_space_id ? (
                           <a href={`/chat?space=${cit.source_space_id}&message=${cit.source_id}`}
-                            className="inline-flex items-center gap-1 font-medium hover:underline"
+                            className={`inline-flex items-center gap-1 font-medium hover:underline ${TOUCH_LINK}`}
                             style={{ color: 'var(--primary)' }}>
                             Chat message <ArrowUpRight size={10} aria-hidden="true" />
                           </a>
@@ -1041,7 +1080,7 @@ export default function KnowledgePage() {
                             data-selected={selectedVersion?.id === v.id ? 'true' : undefined}
                             className="deft-list-row block w-full text-left !text-[12px]">
                             <span className="deft-num font-medium">v{v.version}</span>
-                            <span style={{ color: 'var(--on-surface-variant)' }}> &middot; {v.title} &middot; {formatRelative(v.created_at)}</span>
+                            <span className="[overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}> &middot; {v.title} &middot; {formatRelative(v.created_at)}</span>
                           </button>
                         ))
                       )}
@@ -1050,7 +1089,7 @@ export default function KnowledgePage() {
                           <div className="deft-label deft-num mb-1">
                             v{selectedVersion.version} content:
                           </div>
-                          <div className="whitespace-pre-wrap text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+                          <div className="whitespace-pre-wrap text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
                             {selectedVersion.content}
                           </div>
                         </div>
@@ -1078,9 +1117,19 @@ export default function KnowledgePage() {
     </Callout>
   );
 
-  // List view
+  const channelsFailed = (
+    <div className="w-full">{loadFailed('Channels could not be loaded.', () => setSpacesReload((n) => n + 1))}</div>
+  );
+  const nothing = (title: string, next: string) => (
+    <div className="flex flex-1 flex-col items-center justify-center gap-1 px-4 py-10 text-center">
+      <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{title}</p>
+      <p className="text-[12px]" style={{ color: 'var(--outline)' }}>{next}</p>
+    </div>
+  );
+
+  // List view. On a phone the whole page scrolls, so what stands above the list goes with it.
   return (
-    <div className="flex flex-col h-full overflow-hidden">
+    <div className="flex flex-col h-full overflow-y-auto md:overflow-hidden">
       <PageHeader
         title="Knowledge Wiki"
         note="What your workspace knows: decisions, facts and how things are done."
@@ -1104,159 +1153,33 @@ export default function KnowledgePage() {
           <div className="flex flex-col items-start gap-2">
             {exportError && <p role="alert" className="text-[13px]" style={{ color: 'var(--error)' }}>{exportError}</p>}
             <SegmentedTabs label="Knowledge views" items={VIEWS} value={activeView} onChange={openKnowledgeView} panelId="knowledge-view" className="max-w-full" />
-            <div className="w-full">
-              <WikiFilters
-                search={searchQuery}
-                onSearch={val => {
-                  // Auto-clear type filter when starting a search so results span all types
-                  if (val && !searchQuery) setFilter('all');
-                  setSearchQuery(val);
-                  setPage(1);
-                }}
-                type={filter}
-                onType={value => { setFilter(value); setPage(1); }}
-                scope={scopeFilter}
-                onScope={value => { setScopeFilter(value); setPage(1); }}
-              />
-            </div>
+            {activeView === 'pages' && (
+              <div className="w-full">
+                <WikiFilters
+                  search={searchQuery}
+                  onSearch={val => {
+                    // Auto-clear type filter when starting a search so results span all types
+                    if (val && !searchQuery) setFilter('all');
+                    setSearchQuery(val);
+                    setPage(1);
+                  }}
+                  type={filter}
+                  onType={value => { setFilter(value); setPage(1); }}
+                  scope={scopeFilter}
+                  onScope={value => { setScopeFilter(value); setPage(1); }}
+                />
+              </div>
+            )}
           </div>
         }
       />
 
       {/* Entries */}
       <div id="knowledge-view" role="tabpanel" aria-labelledby={segmentedTabId('knowledge-view', activeView)}
-        className="flex flex-col flex-1 overflow-hidden px-4 md:px-6 pb-4 md:pb-6">
-      {viewMode === 'pages' && !showGraph && (
-        <div className="deft-soft-card mb-3 flex-shrink-0 p-2 md:p-3">
-          <div className="flex flex-col md:flex-row md:items-center gap-2">
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-[var(--radius-md)]"
-                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
-                <MessageCircleQuestion size={16} aria-hidden="true" />
-              </span>
-              <input
-                value={askQuery}
-                onChange={e => setAskQuery(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void askKnowledge();
-                  }
-                }}
-                placeholder="Ask what the workspace knows..."
-                aria-label="Ask what the workspace knows"
-                className="deft-input flex-1"
-              />
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Ask from"
-                value={askScope}
-                onChange={e => setAskScope(e.target.value as 'company' | 'channel')}
-                className="deft-input !w-auto flex-1 md:flex-none"
-              >
-                <option value="company">Company memory</option>
-                <option value="channel">Channel context</option>
-              </select>
-              {askScope === 'channel' && (
-                <>
-                  <select
-                    aria-label="Channel to ask about"
-                    value={graphSpaceId}
-                    onChange={e => setGraphSpaceId(e.target.value)}
-                    disabled={spacesLoading || spaces.length === 0}
-                    className="deft-input !w-auto max-w-[180px]"
-                  >
-                    {spaces.length === 0 ? (
-                      <option value="">{spacesLoading ? 'Loading channels...' : 'No channels'}</option>
-                    ) : spaces.map(space => (
-                      <option key={space.id} value={space.id}>{space.name}</option>
-                    ))}
-                  </select>
-                  <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => setGraphIncludeOrg(v => !v)} className="deft-pill">
-                    Include company
-                  </button>
-                </>
-              )}
-              <button type="button"
-                onClick={() => void askKnowledge()}
-                disabled={askLoading || !askQuery.trim() || (askScope === 'channel' && !graphSpaceId)}
-                aria-busy={askLoading}
-                className="deft-btn deft-btn-secondary"
-              >
-                {askLoading ? <Loader2 size={13} className="animate-spin" /> : null}
-                Ask
-              </button>
-            </div>
-          </div>
-          {askError && (
-            <p role="alert" className="mt-2 text-[13px]" style={{ color: 'var(--error)' }}>{askError}</p>
-          )}
-          {askResult && (
-            <div className="mt-3 max-h-[45vh] overflow-y-auto rounded-[var(--radius-md)] p-3" style={{ background: 'var(--surface-container-low)' }}>
-              <div className="mb-2 flex flex-wrap items-center gap-2">
-                <span className="deft-chip"
-                  style={{ background: `var(--status-${askResult.mode === 'answered' ? 'done' : 'review'}-bg)`, color: `var(--status-${askResult.mode === 'answered' ? 'done' : 'review'}-fg)`, borderColor: 'transparent' }}>
-                  {askResult.mode === 'answered' ? 'Answered from sources' : 'Sources only'}
-                </span>
-                {askResult.model && (
-                  <span className="deft-label">{askResult.model}</span>
-                )}
-              </div>
-              <div className="text-[14px] leading-relaxed" style={{ color: 'var(--on-surface)' }}>
-                <NativeMentionMarkdown content={askResult.answer} />
-              </div>
-              {askResult.sources.length > 0 && (
-                <div className="mt-3 grid gap-2 md:grid-cols-2">
-                  {askResult.sources.map(source => (
-                    <div key={`${source.source_type}:${source.source_id}`} className="rounded-[var(--radius-md)] border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2">
-                      <div className="flex items-start gap-2">
-                        <span className="deft-num flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
-                          style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
-                          {source.index}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          {source.slug ? (
-                            <button type="button" onClick={() => setSelectedSlug(source.slug)}
-                              className="text-left text-[13px] font-medium hover:underline [overflow-wrap:anywhere]"
-                              style={{ color: 'var(--primary)' }}>
-                              {source.title}
-                            </button>
-                          ) : (
-                            <p className="text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{source.title}</p>
-                          )}
-                          <div className="mt-1 flex flex-wrap items-center gap-1">
-                            <span className="deft-chip">{source.type}</span>
-                            <span className="deft-chip">{source.scope || 'workspace'}</span>
-                            <span className="deft-num text-[11px]" style={{ color: 'var(--outline)' }}>
-                              {Math.round(source.score * 100)}% match
-                            </span>
-                          </div>
-                          {source.excerpt && (
-                            <p className="mt-1 line-clamp-2 text-[12px]" style={{ color: 'var(--outline)' }}>
-                              {source.excerpt}
-                            </p>
-                          )}
-                          {source.origin_message_id && (source.space_id || source.origin_space_id) && (
-                            <a href={`/chat?space=${source.space_id || source.origin_space_id}&message=${source.origin_message_id}`}
-                              className="mt-1 inline-flex items-center gap-1 text-[12px] hover:underline"
-                              style={{ color: 'var(--primary)' }}>
-                              Open source message <ArrowUpRight size={10} aria-hidden="true" />
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+        className={`flex flex-col px-4 pb-4 md:min-h-0 md:flex-1 md:overflow-hidden md:px-6 md:pb-6 ${showGraph ? 'min-h-[480px] flex-1' : 'shrink-0'}`}>
       {/* Graph View — interactive force-directed graph */}
       {showGraph && (
-        <div className="deft-soft-card flex flex-1 flex-col overflow-hidden">
+        <div data-graph-card className="deft-soft-card flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b border-[var(--ghost-border)] px-3 py-2">
             <div className="flex items-center gap-1.5" role="group" aria-label="Graph of">
               <button type="button" aria-pressed={graphMode === 'org'} data-active={graphMode === 'org'} onClick={() => setGraphMode('org')} className="deft-pill">
@@ -1266,7 +1189,7 @@ export default function KnowledgePage() {
                 Channel
               </button>
             </div>
-            {graphMode === 'space' && (
+            {graphMode === 'space' && !spacesFailed && (
               <>
                 <select
                   aria-label="Channel for the graph"
@@ -1289,25 +1212,27 @@ export default function KnowledgePage() {
             <span className="deft-label">
               {getGraphScopeHint(graphMode, graphIncludeOrg)}
             </span>
+            {!graphLoading && !graphError && graphData && graphData.nodes.length > 0 && (
+              <span className="deft-label deft-num">
+                {graphData.scope_label || (graphMode === 'space' ? 'Channel' : 'Company')} &middot; {graphData.nodes.length} pages &middot; {graphData.edges.length} connections
+              </span>
+            )}
             <button type="button" onClick={() => fetchGraph(graphMode, graphSpaceId, graphIncludeOrg)} className="deft-btn deft-btn-ghost deft-btn-sm ml-auto">
               <RefreshCw size={12} aria-hidden="true" /> Refresh
             </button>
           </div>
-          {graphLoading ? (
+          {graphMode === 'space' && spacesFailed ? (
+            <div className="p-3">{channelsFailed}</div>
+          ) : graphLoading || (graphMode === 'space' && spacesLoading) ? (
             <div className="flex-1">{spinner('Loading graph')}</div>
           ) : graphError ? (
             <div className="p-3">{loadFailed('The graph could not be loaded.', () => void fetchGraph(graphMode, graphSpaceId, graphIncludeOrg))}</div>
           ) : !graphData || graphData.nodes.length === 0 ? (
-            <p className="flex flex-1 items-center justify-center py-12 text-[13px]" style={{ color: 'var(--outline)' }}>
-              {graphMode === 'space' ? 'No channel graph data yet' : 'No graph data'}
-            </p>
+            graphMode === 'space'
+              ? nothing('No channel graph data yet', 'Choose Company, or add knowledge in this channel.')
+              : nothing('No graph data', 'Pages that link to each other draw it. Add pages on the Pages tab.')
           ) : (
-            <div className="relative w-full h-full min-h-[450px]">
-              {/* Stats */}
-              <div className="deft-num absolute bottom-3 left-3 z-10 rounded-[var(--radius-md)] border border-[var(--ghost-border)] bg-[var(--surface-container)] px-2 py-1 text-[12px]"
-                style={{ color: 'var(--on-surface-variant)' }}>
-                {graphData.scope_label || (graphMode === 'space' ? 'Channel' : 'Company')} &middot; {graphData.nodes.length} pages &middot; {graphData.edges.length} connections
-              </div>
+            <div className="flex min-h-0 flex-1 flex-col">
               <Suspense fallback={spinner('Loading graph')}>
                 <KnowledgeGraph
                   nodes={graphData.nodes}
@@ -1322,13 +1247,13 @@ export default function KnowledgePage() {
 
       {/* Activity View */}
       {viewMode === 'activity' && !showGraph && (
-        <div className="flex-1 overflow-y-auto px-px pb-1">
+        <div className="px-px pb-1 md:flex-1 md:overflow-y-auto">
           {activityLoading ? (
             spinner('Loading activity')
           ) : activityError ? (
             loadFailed('Activity could not be loaded.', () => void fetchActivity())
           ) : activityLog.length === 0 ? (
-            <p className="py-8 text-center text-[13px]" style={{ color: 'var(--outline)' }}>No activity yet</p>
+            nothing('No activity yet', 'Changes to pages show here. Add a page with New.')
           ) : (
             <div className="deft-soft-card divide-y divide-[var(--ghost-border)]">
               {activityLog.map(entry => {
@@ -1337,11 +1262,14 @@ export default function KnowledgePage() {
                   <div key={entry.id} className="px-3 py-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="deft-chip" style={{ background: `var(--status-${pair}-bg)`, color: `var(--status-${pair}-fg)`, borderColor: 'transparent' }}>
+                        {entry.operation === 'create' ? <Plus size={12} aria-hidden="true" />
+                          : entry.operation === 'contradiction' ? <AlertTriangle size={12} aria-hidden="true" />
+                          : <History size={12} aria-hidden="true" />}
                         {entry.operation}
                       </span>
                       {entry.page_title && (
                         <button type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(entry.page_slug); }}
-                          className="min-w-0 text-left text-[13px] font-medium hover:underline [overflow-wrap:anywhere]"
+                          className={`inline-flex min-w-0 items-center text-left text-[13px] font-medium hover:underline [overflow-wrap:anywhere] ${TOUCH_LINK}`}
                           style={{ color: 'var(--primary)' }}>
                           {entry.page_title}
                         </button>
@@ -1365,7 +1293,7 @@ export default function KnowledgePage() {
 
       {/* Stats View */}
       {viewMode === 'stats' && !showGraph && (
-        <div className="flex-1 space-y-4 overflow-y-auto px-px pb-1">
+        <div className="space-y-4 px-px pb-1 md:flex-1 md:overflow-y-auto">
           {statsError ? (
             loadFailed('Stats could not be loaded.', () => void fetchStats())
           ) : statsLoading || !stats ? (
@@ -1428,7 +1356,7 @@ export default function KnowledgePage() {
                   <div className="space-y-1">
                     {stats.needs_review.map((p: any) => (
                       <button key={p.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(p.slug); }}
-                        className="deft-list-row block w-full text-left !text-[13px]">
+                        className="deft-list-row block w-full text-left !text-[13px] [overflow-wrap:anywhere]">
                         {p.title} — {Math.round(p.confidence * 100)}% confidence
                       </button>
                     ))}
@@ -1456,7 +1384,7 @@ export default function KnowledgePage() {
 
       {/* Doctor View */}
       {viewMode === 'doctor' && !showGraph && (
-        <div className="flex-1 space-y-4 overflow-y-auto px-px pb-1">
+        <div className="space-y-4 px-px pb-1 md:flex-1 md:overflow-y-auto">
           {doctorError ? (
             loadFailed('The health check could not be loaded.', () => void fetchDoctor())
           ) : doctorLoading || !doctor ? (
@@ -1496,7 +1424,7 @@ export default function KnowledgePage() {
                       <div className="space-y-1">
                         {rows.map((row: any) => (
                           <button key={row.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(row.slug); }}
-                            className="deft-list-row block w-full text-left">
+                            className="deft-list-row block w-full text-left [overflow-wrap:anywhere]">
                             <span className="text-[13px] font-medium">{row.title}</span>
                             <span className="deft-num ml-2 text-[11px]" style={{ color: 'var(--outline)' }}>
                               {row.type} / {row.scope} / {Math.round((row.confidence ?? 0) * 100)}%
@@ -1518,18 +1446,27 @@ export default function KnowledgePage() {
                   <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No visible contradictions found.</p>
                 ) : (
                   <div className="space-y-1">
-                    {doctor.issues.contradictions.map((row: any) => (
-                      <button key={row.id} type="button" onClick={() => { if (row.page_slug) { setViewMode('pages'); setSelectedSlug(row.page_slug); } }}
-                        className="deft-list-row block w-full text-left">
-                        <span className="text-[13px] font-medium">{row.page_title || 'Knowledge contradiction'}</span>
-                        <span className="deft-num ml-2 text-[11px]" style={{ color: 'var(--outline)' }}>
-                          {formatRelative(row.created_at)}
-                        </span>
-                        {row.details?.description && (
-                          <p className="mt-1 line-clamp-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{row.details.description}</p>
-                        )}
-                      </button>
-                    ))}
+                    {doctor.issues.contradictions.map((row: any) => {
+                      const about = (
+                        <>
+                          <span className="text-[13px] font-medium">{row.page_title || 'Knowledge contradiction'}</span>
+                          <span className="deft-num ml-2 text-[11px]" style={{ color: 'var(--outline)' }}>
+                            {formatRelative(row.created_at)}
+                          </span>
+                          {row.details?.description && (
+                            <span className="mt-1 line-clamp-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{row.details.description}</span>
+                          )}
+                        </>
+                      );
+                      return row.page_slug ? (
+                        <button key={row.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(row.page_slug); }}
+                          className="deft-list-row block w-full text-left [overflow-wrap:anywhere]">
+                          {about}
+                        </button>
+                      ) : (
+                        <div key={row.id} className="px-2 py-1.5 [overflow-wrap:anywhere]">{about}</div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1539,7 +1476,137 @@ export default function KnowledgePage() {
       )}
 
       {/* List View */}
-      <div className="flex-1 space-y-2 overflow-y-auto px-px pb-1" style={{ display: (showGraph || viewMode !== 'pages') ? 'none' : undefined }}>
+      <div className="space-y-2 px-px pb-1 md:flex-1 md:overflow-y-auto" style={{ display: (showGraph || viewMode !== 'pages') ? 'none' : undefined }}>
+        <div className="deft-soft-card mb-3 p-2 md:p-3">
+          <div className="flex flex-col md:flex-row md:items-center gap-2">
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-[var(--radius-md)]"
+                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+                <MessageCircleQuestion size={16} aria-hidden="true" />
+              </span>
+              <input
+                value={askQuery}
+                onChange={e => setAskQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void askKnowledge();
+                  }
+                }}
+                placeholder="Ask what the workspace knows..."
+                aria-label="Ask what the workspace knows"
+                className="deft-input flex-1"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Ask from"
+                value={askScope}
+                onChange={e => setAskScope(e.target.value as 'company' | 'channel')}
+                className="deft-input !w-auto flex-1 md:flex-none"
+              >
+                <option value="company">Company memory</option>
+                <option value="channel">Channel context</option>
+              </select>
+              {askScope === 'channel' && (spacesFailed ? channelsFailed : (
+                <>
+                  <select
+                    aria-label="Channel to ask about"
+                    value={graphSpaceId}
+                    onChange={e => setGraphSpaceId(e.target.value)}
+                    disabled={spacesLoading || spaces.length === 0}
+                    className="deft-input !w-auto max-w-[180px]"
+                  >
+                    {spaces.length === 0 ? (
+                      <option value="">{spacesLoading ? 'Loading channels...' : 'No channels'}</option>
+                    ) : spaces.map(space => (
+                      <option key={space.id} value={space.id}>{space.name}</option>
+                    ))}
+                  </select>
+                  <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => setGraphIncludeOrg(v => !v)} className="deft-pill">
+                    Include company
+                  </button>
+                </>
+              ))}
+              <button type="button"
+                onClick={() => void askKnowledge()}
+                disabled={!askReady}
+                aria-busy={askLoading}
+                className="deft-btn deft-btn-secondary"
+              >
+                {askLoading ? <Loader2 size={13} className="animate-spin" /> : null}
+                Ask
+              </button>
+            </div>
+          </div>
+          {askError && (
+            <p role="alert" className="mt-2 text-[13px]" style={{ color: 'var(--error)' }}>{askError}</p>
+          )}
+          {askResult && (
+            <div className="mt-3 rounded-[var(--radius-md)] p-3" style={{ background: 'var(--surface-container-low)' }}>
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                <span className="deft-chip"
+                  style={{ background: `var(--status-${askResult.mode === 'answered' ? 'done' : 'review'}-bg)`, color: `var(--status-${askResult.mode === 'answered' ? 'done' : 'review'}-fg)`, borderColor: 'transparent' }}>
+                  {askResult.mode === 'answered' ? <CircleCheck size={12} aria-hidden="true" /> : <Info size={12} aria-hidden="true" />}
+                  {askResult.mode === 'answered' ? 'Answered from sources' : 'Sources only'}
+                </span>
+                {askResult.model && (
+                  <span className="deft-label">{askResult.model}</span>
+                )}
+                <button type="button" onClick={() => setAskResult(null)} aria-label="Close answer" title="Close answer" className="deft-icon-button ml-auto">
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="text-[14px] leading-relaxed" style={{ color: 'var(--on-surface)' }}>
+                <NativeMentionMarkdown content={askResult.answer} />
+              </div>
+              {askResult.sources.length > 0 && (
+                <div className="mt-3 grid gap-2 md:grid-cols-2">
+                  {askResult.sources.map(source => (
+                    <div key={`${source.source_type}:${source.source_id}`} className="rounded-[var(--radius-md)] border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2">
+                      <div className="flex items-start gap-2">
+                        <span className="deft-num flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
+                          style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+                          {source.index}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          {source.slug ? (
+                            <button type="button" onClick={() => setSelectedSlug(source.slug)}
+                              className={`inline-flex items-center text-left text-[13px] font-medium hover:underline [overflow-wrap:anywhere] ${TOUCH_LINK}`}
+                              style={{ color: 'var(--primary)' }}>
+                              {source.title}
+                            </button>
+                          ) : (
+                            <p className="text-[13px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{source.title}</p>
+                          )}
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            <span className="deft-chip">{source.type}</span>
+                            <span className="deft-chip">{source.scope || 'workspace'}</span>
+                            <span className="deft-num text-[11px]" style={{ color: 'var(--outline)' }}>
+                              {Math.round(source.score * 100)}% match
+                            </span>
+                          </div>
+                          {source.excerpt && (
+                            <p className="mt-1 line-clamp-2 text-[12px]" style={{ color: 'var(--outline)' }}>
+                              {source.excerpt}
+                            </p>
+                          )}
+                          {source.origin_message_id && (source.space_id || source.origin_space_id) && (
+                            <a href={`/chat?space=${source.space_id || source.origin_space_id}&message=${source.origin_message_id}`}
+                              className={`mt-1 inline-flex items-center gap-1 text-[12px] hover:underline ${TOUCH_LINK}`}
+                              style={{ color: 'var(--primary)' }}>
+                              Open source message <ArrowUpRight size={10} aria-hidden="true" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
         {/* Reverse action error banner */}
         {reverseError && (
           <Callout tone="error" urgent onClose={() => setReverseError(null)} closeLabel="Dismiss error">{reverseError}</Callout>
@@ -1557,14 +1624,20 @@ export default function KnowledgePage() {
           <div className="py-12 text-center">
             <BookOpen size={24} className="mx-auto mb-2" style={{ color: 'var(--outline)' }} aria-hidden="true" />
             <p className="text-[14px]" style={{ color: 'var(--on-surface)' }}>
-              {debouncedSearchQuery ? `No wiki pages match "${debouncedSearchQuery}"` : 'No wiki pages yet'}
+              {debouncedSearchQuery && filter === 'all' && scopeFilter === 'all' ? `No wiki pages match "${debouncedSearchQuery}"`
+                : filtered ? 'No pages match these filters' : 'No wiki pages yet'}
             </p>
             <p className="mt-1 text-[12px]" style={{ color: 'var(--outline)' }}>
               {debouncedSearchQuery
                 ? 'Try a broader term or clear the search.'
+                : filtered ? 'Try another type or scope.'
                 : 'Knowledge is automatically captured from conversations and agent interactions'}
             </p>
-            {!debouncedSearchQuery && (
+            {filtered ? (
+              <button type="button" onClick={clearFilters} className="deft-btn deft-btn-secondary mt-3">
+                Clear filters
+              </button>
+            ) : (
               <button type="button" onClick={() => setShowCreate(true)} className="deft-btn deft-btn-secondary mt-3">
                 Create First Page
               </button>
@@ -1576,66 +1649,50 @@ export default function KnowledgePage() {
               const isDecision = entry.type === 'decision';
               const reversed = isDecision && isDecisionReversed(entry);
               const isBeingReversed = reversingId === entry.id;
+              const facts = getMemoryProvenanceLabels(entry);
               return (
-                <div key={entry.id}>
-                  <button type="button" className="w-full p-3 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] md:p-4" onClick={() => setSelectedSlug(entry.slug)}>
-                    <div className="flex items-start gap-3">
+                <div key={entry.id} data-wiki-row className="flex items-stretch">
+                  <button type="button" className="min-w-0 flex-1 p-3 text-left hover:bg-[var(--bg-hover)] focus-visible:[outline-offset:-2px] md:p-4" onClick={() => setSelectedSlug(entry.slug)}>
+                    <span className="flex items-start gap-3">
                       <WikiTypeTile type={entry.type} />
-                      <div className="min-w-0 flex-1">
-                        <div className="mb-1 flex flex-wrap items-center gap-2">
-                          <span className="text-[14px] font-medium [overflow-wrap:anywhere]" style={{ color: reversed ? 'var(--outline)' : 'var(--on-surface)', textDecoration: reversed ? 'line-through' : 'none' }}>
-                            {entry.title}
-                          </span>
-                          <WikiTypeTag type={entry.type} />
-                          <MemoryRouteBadge page={entry} />
-                          {isDecision && <DecisionState reversed={reversed} />}
-                        </div>
+                      <span className="block min-w-0 flex-1">
+                        <span className="block text-[14px] font-medium leading-5 [overflow-wrap:anywhere]" style={{ color: reversed ? 'var(--outline)' : 'var(--on-surface)', textDecoration: reversed ? 'line-through' : 'none' }}>
+                          {entry.title}
+                        </span>
                         {entry.summary && (
-                          <p className="mb-1 line-clamp-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+                          <span className="line-clamp-1 text-[13px] leading-[18px] [overflow-wrap:anywhere] md:line-clamp-2" style={{ color: 'var(--on-surface-variant)' }}>
                             {entry.summary}
-                          </p>
+                          </span>
                         )}
-                        <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                        <span className="deft-label deft-num mt-1 block truncate md:whitespace-normal [&>*]:mr-3">
+                          <span>{wikiTypeVisual(entry.type).label}</span>
+                          {isDecision && <DecisionState reversed={reversed} />}
                           <ConfidenceMark value={entry.confidence} />
+                          <span>{formatRelative(entry.updated_at)}</span>
+                          <MemoryRouteBadge page={entry} />
                           {entry.link_count > 0 && (
-                            <span className="deft-label deft-num flex items-center gap-0.5">
+                            <span className="inline-flex items-center gap-0.5">
                               <Link2 size={10} aria-hidden="true" /> {entry.link_count} links
                             </span>
                           )}
-                          {getMemoryProvenanceLabels(entry).length > 0 && (
-                            <span className="deft-label">
-                              {getMemoryProvenanceLabels(entry).join(' / ')}
-                            </span>
-                          )}
-                          <span className="deft-label deft-num">
-                            Updated {formatRelative(entry.updated_at)}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
+                          {facts.length > 0 && <span>{facts.join(' / ')}</span>}
+                        </span>
+                      </span>
+                    </span>
                   </button>
                   {/* Decision reverse / re-activate actions */}
                   {isDecision && (
-                    <div className="flex items-center gap-2 px-3 pb-3 md:px-4">
-                      {!reversed ? (
-                        <button type="button"
-                          onClick={() => setReversing({ entry, title: entry.title, to: true })}
-                          disabled={isBeingReversed}
-                          aria-busy={isBeingReversed}
-                          className="deft-btn deft-btn-secondary deft-btn-sm" style={{ color: 'var(--danger)' }}>
-                          {isBeingReversed ? <Loader2 size={11} className="animate-spin" /> : <RotateCcw size={11} aria-hidden="true" />}
-                          Reverse
-                        </button>
-                      ) : (
-                        <button type="button"
-                          onClick={() => setReversing({ entry, title: entry.title, to: false })}
-                          disabled={isBeingReversed}
-                          aria-busy={isBeingReversed}
-                          className="deft-btn deft-btn-secondary deft-btn-sm">
-                          {isBeingReversed ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} aria-hidden="true" />}
-                          Re-activate
-                        </button>
-                      )}
+                    <div className="flex shrink-0 items-center pr-3 md:pr-4">
+                      <button type="button"
+                        onClick={() => setReversing({ entry, title: entry.title, to: !reversed })}
+                        disabled={isBeingReversed}
+                        aria-busy={isBeingReversed}
+                        title={reversed ? 'Re-activate' : 'Reverse'}
+                        className="deft-btn deft-btn-secondary deft-btn-sm" style={reversed ? undefined : { color: 'var(--danger)' }}>
+                        {isBeingReversed ? <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                          : reversed ? <RefreshCw size={11} aria-hidden="true" /> : <RotateCcw size={11} aria-hidden="true" />}
+                        <span className="max-md:sr-only">{reversed ? 'Re-activate' : 'Reverse'}</span>
+                      </button>
                     </div>
                   )}
                 </div>
