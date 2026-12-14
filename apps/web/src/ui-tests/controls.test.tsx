@@ -7,7 +7,8 @@ import { SegmentedTabs } from '@/components/segmented-tabs';
 import { RecordKey, RecordPath } from '@/components/record-key';
 import { PageHeader } from '@/components/page-header';
 import { EmptyState } from '@/components/empty-state';
-import { css, over, ratio, resolve, SURFACES, tokensFor } from './theme-tokens';
+import { MenuSelect } from '@/components/controls/menu-select';
+import { css, over, ratio, resolve, SURFACES, tokensFor, type Rgba, type Tokens } from './theme-tokens';
 
 // One set of controls (170). The classes are in globals.css; here: every class has every state, the chosen one never
 // relies on its fill alone, and each pair of colours reads in all six highlights. controls-mounted.test.ts measures them
@@ -34,12 +35,103 @@ const bodies = (name: string, state: RegExp, modifiers = '') => RULES.filter((r)
 const RING = /:where\(button, a, input, textarea, select, \[role="button"\], \[role="tab"\], \[tabindex\]\):focus-visible \{\s*outline: 2px solid var\(--primary-container\);\s*outline-offset: 2px;/;
 const CONTROLS = ['deft-btn', 'deft-icon-button', 'deft-pill', 'deft-chip', 'deft-tab', 'deft-menu-item', 'deft-list-row', 'deft-nav-row', 'deft-input'];
 
-for (const name of CONTROLS) test(`.${name} has hover, focus, pressed, disabled and busy`, () => {
-  for (const [state, pattern] of Object.entries({ hover: /:hover/, pressed: /:active/, disabled: /:disabled|aria-disabled/, busy: /aria-busy/ })) {
+for (const name of CONTROLS) test(`.${name} has hover, focus, pressed and disabled; off and pressed never by fading`, () => {
+  for (const [state, pattern] of Object.entries({ hover: /:hover/, pressed: /:active/, disabled: /:disabled|aria-disabled/ })) {
     assert.ok(bodies(name, pattern, '(?:-primary|-secondary|-ghost|-danger)?'), `.${name} ${state}`);
   }
   assert.match(plain, RING);
-  assert.doesNotMatch(bodies(name, /./), /outline: (?:none|0)/, `.${name} keeps the ring`);
+  const all = bodies(name, /./, '(?:-primary|-secondary|-ghost|-danger)?');
+  assert.doesNotMatch(all, /outline: (?:none|0)/, `.${name} keeps the ring`);
+  assert.doesNotMatch(all, /filter:|opacity: ?\.|opacity: 0\./, `.${name} fades nothing`);
+  // What is off answers to neither: every hover and press rule leaves it out.
+  for (const s of RULES.flatMap((r) => r.selectors).filter((x) => x.includes(`.${name}`) && /:hover|:active/.test(x))) assert.match(s, /:not\((?::where\()?:disabled, \[aria-disabled="true"\]\)/, s);
+});
+
+test('waiting: the same ring on everything that can wait, and no claim on what cannot', () => {
+  const sign = RULES.filter((r) => /content: ""/.test(r.body) && /animation: deft-busy/.test(r.body) && /border: 2px solid currentColor/.test(r.body) && /width: 12px/.test(r.body)).flatMap((r) => r.selectors);
+  for (const name of ['deft-btn', 'deft-icon-button', 'deft-pill', 'deft-tab', 'deft-chip', 'deft-menu-item']) assert.ok(sign.some((s) => s.startsWith(`.${name}[aria-busy="true"]`) && s.endsWith('::before')), name);
+  for (const name of ['deft-input', 'deft-list-row', 'deft-nav-row', 'deft-soft-card']) assert.ok(!RULES.some((r) => r.selectors.some((s) => s.includes(`.${name}`) && s.replace(/:not\([^)]*\)/g, '').includes('aria-busy'))), name);
+});
+
+test('what is chosen still answers to the pointer and to a press', () => {
+  const body = (start: string, state: string) => RULES.find((r) => r.selectors.some((s) => s.startsWith(start) && /data-active|data-selected|aria-selected|aria-current|aria-pressed/.test(s) && s.includes(state)))?.body ?? '';
+  for (const start of ['.deft-pill[', ':is(button, a).deft-chip', '.deft-tab:is', '.deft-list-row:is', '.deft-nav-row[']) {
+    const [hover, pressed] = [body(start, ':hover'), body(start, ':active')].map((b) => /background: ([^;!]+)/.exec(b)?.[1]);
+    assert.ok(hover && pressed && hover !== pressed, `${start} ${hover} ${pressed}`);
+  }
+  // The old main button, pressed from the keyboard: no hover helps it there.
+  assert.match(RULES.filter((r) => r.selectors.some((s) => s.startsWith('.deft-pill-active:active'))).map((r) => r.body).join(), /background: color-mix\(in srgb, var\(--accent-hover\)/);
+});
+
+test('a toggled icon has no disc of its own; an open one keeps it; high contrast puts a line under both', () => {
+  const rest = RULES.filter((r) => r.selectors.some((s) => /^\.deft-icon-button/.test(s) && /aria-pressed="true"/.test(s) && !/:hover|:active/.test(s)));
+  assert.ok(rest.length > 0);
+  for (const { body } of rest) assert.doesNotMatch(body, /background/);
+  assert.match(bodies('deft-icon-button', /aria-expanded/), /background: var\(--surface-container-high\)/);
+  const forced = plain.slice(plain.indexOf('@media (forced-colors: active)'));
+  assert.match(forced, /\.deft-icon-button:is\(\[aria-pressed="true"\], \[aria-expanded="true"\]\) > svg \{ border-block-end: 2px solid Highlight; \}/);
+});
+
+test('long labels wrap inside their box', () => {
+  for (const name of ['deft-btn', 'deft-pill', 'deft-chip']) {
+    const body = RULES.filter((r) => r.selectors.includes(`.${name}`)).map((r) => r.body).join(';');
+    assert.match(body, /max-width: 100%/, name);
+    assert.match(body, /overflow-wrap: anywhere/, name);
+    assert.doesNotMatch(body, /nowrap/, name);
+  }
+  assert.match(RULES.filter((r) => r.selectors.includes('.deft-menu-item')).map((r) => r.body).join(';'), /overflow-wrap: anywhere/);
+});
+
+test('an outlined button, a filter and a chip have an edge on every surface', () => {
+  for (const name of ['deft-btn-secondary', 'deft-pill', 'deft-chip']) {
+    const edge = RULES.filter((r) => r.selectors.includes(`.${name}`)).map((r) => /border(?:-color)?: (?:1px solid )?var\((--[\w-]+)\)/.exec(r.body)?.[1]).filter(Boolean).at(-1)!;
+    for (const theme of ['light', 'dark'] as const) for (const ground of SURFACES) {
+      const tokens = tokensFor(theme);
+      const value = ratio(resolve(tokens, edge), resolve(tokens, ground));
+      assert.ok(value >= 1.2, `${name} ${edge} ${theme} on ${ground}: ${value.toFixed(2)}`);
+    }
+  }
+});
+
+test('the ring keeps 2 px of air: outside a field, inside a row and a menu item', () => {
+  const offset = (name: string) => RULES.filter((r) => r.selectors.includes(`.${name}:focus-visible`)).map((r) => /outline-offset: (-?\d+)px/.exec(r.body)?.[1]).filter(Boolean);
+  assert.deepEqual(['deft-input', 'deft-list-row', 'deft-nav-row', 'deft-menu-item'].map(offset), [['2'], ['-4'], ['-4'], ['-4']]);
+});
+
+// The colour a rule gives in a look: var(), and color-mix of two of them.
+function paint(tokens: Tokens, value: string): Rgba {
+  const v = value.trim();
+  const mix = /^color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, (?:var\((--[\w-]+)\)|transparent)\)$/.exec(v);
+  if (!mix) return /^var\((--deft-[\w-]+)\)$/.test(v) ? paint(tokens, tokens[v.slice(4, -1)]!) : resolve(tokens, v);
+  const [, top, share, ground] = mix;
+  const ink = resolve(tokens, top!);
+  if (!ground) return [ink[0], ink[1], ink[2], Number(share) / 100];
+  return over(ink, paint(tokens, `var(${ground})`), Number(share) / 100);
+}
+/** The last value a property gets from the rules with exactly this class and state. */
+const given = (start: string, state: RegExp, property: string) => RULES.filter((r) => r.selectors.some((s) => s.startsWith(start) && state.test(s))).map((r) => new RegExp(`(?:^|[;\\s])${property}: ([^;!]+)`).exec(r.body)?.[1]).filter(Boolean).at(-1)!;
+
+for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) test(`${highlight} ${theme}: pressed, chosen and off all read, and a pressed button keeps its edge`, () => {
+  const local = RULES.find((r) => r.selectors.some((s) => (theme === 'light' ? /^\.light :is\(\.deft-btn-primary/ : /^\.deft-btn-primary$/).test(s)) && r.body.includes('--deft-press-ink'))!.body;
+  const tokens = { ...tokensFor(theme, highlight), ...Object.fromEntries([...local.matchAll(/(--[\w-]+): ([^;]+);/g)].map((m) => [m[1]!, m[2]!])) };
+  const color = (v: string) => paint(tokens, v.startsWith('--') ? `var(${v})` : v);
+  const white = color('--on-primary-container');
+  for (const kind of ['primary', 'danger']) for (const state of [/^\.deft-btn-\w+:hover/, /^\.deft-btn-\w+:active/]) {
+    const fill = color(given(`.deft-btn-${kind}:`, state, 'background'));
+    assert.ok(ratio(white, fill) >= 4.5, `${kind} ${state} label`);
+    const line = color(/1px (var\([^)]+\))/.exec(given(`.deft-btn-${kind}`, /:active/.test(state.source) ? /:active/ : /^\.deft-btn-\w+$/, 'box-shadow'))![1]!);
+    for (const ground of [...SURFACES, '--raised-bg', '--bg-active']) {
+      const edge = ratio(over(line, fill), color(ground));
+      assert.ok(edge >= 3, `${kind} ${state} edge on ${ground}: ${edge.toFixed(2)}`);
+    }
+  }
+  for (const [what, ink, ground] of [
+    ['chosen filter, hover', '--primary', given('.deft-pill[data-active', /:hover/, 'background')], ['chosen filter, pressed', '--primary', given('.deft-pill[data-active', /:active/, 'background')],
+    ['chosen row, pressed', '--on-surface', given('.deft-list-row:is', /:active/, 'background')], ['chosen tab, pressed', '--primary', given('.deft-tab:is', /:active/, 'background')], ['chosen place, pressed', '--primary', given('.deft-nav-row[', /:active/, 'background')],
+    ['button off', given('.deft-btn:is(', /aria-busy/, 'color'), given('.deft-btn:is(', /aria-busy/, 'background')], ['filter off', '--outline', '--surface-container-low'], ['chosen filter off', '--outline', '--bg-active'],
+    ['tab off', '--outline', '--surface-container-high'], ['menu item off', '--outline', '--surface-container'], ['field off', '--outline', '--surface-container-low'], ['row off', '--outline', '--surface-container'], ['place off', '--outline', '--surface-lowest'],
+  ] as const) assert.ok(ratio(color(ink), color(ground)) >= 4.5, `${what}: ${ratio(color(ink), color(ground)).toFixed(2)}`);
+  assert.ok(ratio(color('--status-done-fg'), color('--input-bg')) >= 3, 'the edge of a matched word');
 });
 
 test('a selected control is marked by weight and by text or icon colour, never by its fill alone', () => {
@@ -130,6 +222,9 @@ test('SegmentedTabs: a named tab list with one tab in the tab order', () => {
   assert.match(html, />3<\/span>/);
   assert.doesNotMatch(html, />0<\/span>/);
   assert.doesNotMatch(html, /aria-controls/, 'no pointer to a panel nobody named');
+  // Where an empty list is worth saying: "Marketplace 0".
+  const zero = render(<SegmentedTabs label="Sources" items={VIEWS} value="docs" onChange={() => {}} showZero />);
+  assert.deepEqual([...zero.matchAll(/class="deft-count">([^<]+)</g)].map((m) => m[1]), ['3', '0'], 'a count nobody passed is still not shown');
 });
 
 test('SegmentedTabs: with no chosen view the first tab can still be reached, and a named panel is linked both ways', () => {
@@ -162,7 +257,30 @@ test('PageHeader: title, one quiet line, actions, tabs; the older names still wo
   assert.ok(at.every((n) => n > 0) && at.join() === [...at].sort((a, b) => a - b).join(), at.join());
   // A long name wraps. It is never cut.
   assert.doesNotMatch(now, /truncate/);
-  assert.match(render(<PageHeader title="Skills" note="x" compact />), /hidden md:/);
+  // On a phone a compact header drops the title and the note, whose place is the bar above. Never the actions.
+  const compact = render(<PageHeader title="Skills" note="x" actions={<button>Add</button>} compact />);
+  const holding = (text: string) => [...compact.slice(0, compact.indexOf(text)).matchAll(/<(\/?)(div|h1|p|button)\b([^>]*)>/g)]
+    .reduce<string[]>((open, [, close, , attrs]) => (close ? open.slice(0, -1) : [...open, attrs!]), []).join(' ');
+  assert.match(holding('Skills'), /\bhidden\b/);
+  assert.match(holding('x</p>'), /\bhidden\b/);
+  assert.doesNotMatch(holding('Add</button>'), /\bhidden\b/);
+});
+
+test('MenuSelect as a filter: the pill of a filter row with its arrow, soft when it narrows the list', () => {
+  const options = [{ value: 'any', label: 'Anyone' }, { value: 'me', label: 'Me' }];
+  const filter = (active?: boolean) => render(<MenuSelect variant="filter" active={active} ariaLabel="Owner" value="me" options={options} onChange={() => {}} />);
+  assert.match(filter(true), /<button[^>]*class="deft-pill[^"]*"[^>]*data-active="true"|<button[^>]*data-active="true"[^>]*class="deft-pill/);
+  assert.doesNotMatch(filter(), /data-active|style=/);
+  assert.match(filter(), /aria-label="Owner: Me"/);
+  assert.match(filter(), /<svg[^>]*width="12"/);
+  assert.doesNotMatch(filter(), /border-\[|bg-\[/, 'its look is the class alone');
+});
+
+test('a toggle that is busy keeps its icon: only other icon buttons swap it for the ring', () => {
+  const swaps = RULES.filter((r) => /display: none/.test(r.body)).flatMap((r) => r.selectors).filter((s) => s.startsWith('.deft-icon-button'));
+  assert.ok(swaps.length > 0);
+  for (const s of swaps) assert.match(s, /:not\(\[aria-pressed\]\)/, s);
+  for (const s of RULES.flatMap((r) => r.selectors).filter((x) => /^\.deft-icon-button.*::before/.test(x))) assert.match(s, /:not\(\[aria-pressed\]\)/, s);
 });
 
 test('EmptyState: its one next step is the main button', () => {

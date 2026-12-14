@@ -55,6 +55,7 @@ function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
     ['a filter that is on, and its count (--primary on --bg-active)', c('--primary'), c('--bg-active')],
     ['a filter that is off, and its count (--text-secondary on --surface-container)', c('--text-secondary'), c('--surface-container')],
     ['the same, under the pointer (--on-surface on --bg-hover over --surface)', c('--on-surface'), over(c('--bg-hover'), c('--surface'))],
+    ['the same on a card (--on-surface on --bg-hover over --surface-container)', c('--on-surface'), over(c('--bg-hover'), c('--surface-container'))],
     ['composer sheet section labels ("Work", "Insert", "Format": --outline on --surface-container)', c('--outline'), c('--surface-container')],
     // Polish2 P9: the calendar header's quiet controls.
     ['calendar Today (--on-surface on --surface-container-high)', c('--on-surface'), c('--surface-container-high')],
