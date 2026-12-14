@@ -245,9 +245,11 @@ test('the agents page: each agent is Deft’s square with the word for its state
   });
   await page.until('the agents', () => page.text().includes('Flint'));
   for (const [name, word] of [['Forge', null], ['Fern', 'Paused'], ['Finch', 'Stopped'], ['Flint', 'Over budget']] as const) {
-    const square = page.document.querySelector(`[role="img"][aria-label="${name}"]`);
+    const square: any = [...page.document.querySelectorAll('[data-avatar="agent"]')]
+      .find((each: any) => each.closest('a')?.textContent.includes(name));
     assert.ok(square, `${name} has an avatar`);
     assert.match(square.className, /rounded-\[10px\]/, `${name} is a square`);
+    assert.equal(square.getAttribute('aria-hidden'), 'true', `${name} is written beside its avatar, so the avatar is silent`);
     const link = square.closest('a');
     const words = [...link.querySelectorAll('span')].map((span: any) => span.textContent.trim());
     if (word) assert.ok(words.includes(word), `${name} says ${word}: ${words.join(' | ')}`);
