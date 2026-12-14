@@ -3,9 +3,11 @@
 import { useEffect, useRef } from 'react';
 import { Mic, MicOff, PhoneOff, ChevronUp, ChevronDown, Video, VideoOff } from 'lucide-react';
 import { useChatContext } from '@/lib/chat-context';
+import { chatPlace } from '@/lib/chat-place';
 import {
   callStatusText,
   HUDDLE_CANT_CONNECT_HELP,
+  huddlePlace,
   videoAllowed,
   videoLimitMessage,
   type CallConnection,
@@ -43,11 +45,12 @@ type OverlayProps = {
   onToggleCamera: () => void;
 };
 
-type ViewProps = OverlayProps & { spaceName: string; orgMembers: HuddleMember[] };
+/** `place` is written as it is said: "#launch" for a channel, the other people for a message between people. */
+type ViewProps = OverlayProps & { place: string; orgMembers: HuddleMember[] };
 
 /** What every view needs to draw the call: status, camera and video, already worked out once. */
 type CallView = {
-  spaceName: string;
+  place: string;
   participants: Participant[];
   orgMembers: HuddleMember[];
   speakingMap: Map<string, boolean>;
@@ -68,11 +71,15 @@ type CallView = {
 export function HuddleOverlay(props: OverlayProps) {
   const { spaces, orgMembers } = useChatContext();
   const space = spaces.find(s => s.id === props.spaceId);
-  return <HuddleOverlayView {...props} spaceName={space?.name || 'Huddle'} orgMembers={orgMembers} />;
+  const me = orgMembers.find(member => member.id === props.selfUserId);
+  const chat = space && chatPlace(space, me, orgMembers);
+  // The invitation's own words; it leaves a direct message unnamed, where who it is with says it.
+  const place = space && chat ? huddlePlace({ space_id: space.id, space_name: chat.label }, spaces) ?? chat.said : 'Huddle';
+  return <HuddleOverlayView {...props} place={place} orgMembers={orgMembers} />;
 }
 
 export function HuddleOverlayView({
-  spaceName, orgMembers, participants: roster, muted, duration, expanded, speakingMap, connection, selfUserId,
+  place, orgMembers, participants: roster, muted, duration, expanded, speakingMap, connection, selfUserId,
   cameraOn, localVideo, remoteVideos, onToggleMute, onToggleExpanded, onLeave, onToggleCamera,
 }: ViewProps) {
   // The server lists each person once; a stale or out-of-order roster still gets one tile (and one React key) each.
@@ -82,7 +89,7 @@ export function HuddleOverlayView({
     return remoteVideos.get(userId) ?? null;
   };
   const call: CallView = {
-    spaceName, participants, orgMembers, speakingMap, muted, duration, connection, selfUserId, cameraOn,
+    place, participants, orgMembers, speakingMap, muted, duration, connection, selfUserId, cameraOn,
     // Turning the camera off is always allowed; turning it on is for calls of up to four.
     cameraBlockedReason: !cameraOn && !videoAllowed(participants.length) ? videoLimitMessage(participants.length) : null,
     videoFor,
@@ -125,7 +132,7 @@ export function HuddleOverlayView({
             }}
             role="dialog"
             aria-modal="true"
-            aria-label={`Huddle in #${spaceName}`}
+            aria-label={`Huddle in ${place}`}
           >
             <ExpandedSheetMobile call={call} onMinimize={onToggleExpanded} />
           </div>
@@ -323,14 +330,14 @@ function CompactBarMobile({ call, onToggleExpanded }: { call: CallView; onToggle
       <button
         type="button"
         onClick={onToggleExpanded}
-        aria-label={`Open huddle in ${call.spaceName}`}
+        aria-label={`Open huddle in ${call.place.replace(/^#/, '')}`}
         className="flex items-center gap-2 flex-1 min-w-0 min-h-[44px] text-left"
       >
         <StatusDot connection={call.connection} size={10} />
 
         <div className="flex-1 min-w-0">
           <div className="text-[13px] font-semibold truncate" style={{ color: 'var(--on-surface)' }}>
-            #{call.spaceName}
+            {call.place}
           </div>
           <StatusLine call={call} className="text-[11px]" />
         </div>
@@ -402,7 +409,7 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
           <StatusDot connection={call.connection} size={10} />
           <div className="min-w-0">
             <div className="text-[14px] font-semibold truncate" style={{ color: 'var(--on-surface)' }}>
-              #{call.spaceName}
+              {call.place}
             </div>
             <StatusLine call={call} className="text-[12px]" />
           </div>
@@ -568,7 +575,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
 
       <div className="flex-1 min-w-0">
         <div className="text-[13px] font-semibold truncate" style={{ color: 'var(--on-surface)' }}>
-          #{call.spaceName}
+          {call.place}
         </div>
         <StatusLine call={call} className="text-[11px] truncate" />
       </div>
@@ -652,7 +659,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
           <div className="flex items-center gap-2">
             <StatusDot connection={call.connection} size={8} />
             <span className="text-[13px] font-semibold truncate" style={{ color: 'var(--on-surface)' }}>
-              #{call.spaceName}
+              {call.place}
             </span>
             <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}>
               Huddle

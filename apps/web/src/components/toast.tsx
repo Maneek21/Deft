@@ -126,8 +126,8 @@ function ToastCard({ toast, before }: { toast: Toast; before: RefObject<HTMLElem
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}
       className="pointer-events-auto flex items-center gap-2 rounded-xl py-1.5 pl-3.5 pr-1.5 text-[13px]"
       style={{
-        background: 'var(--surface-container-highest, var(--card-bg))',
-        border: `1px solid ${wrong ? 'var(--status-red)' : 'var(--border)'}`,
+        background: 'var(--surface-container)',
+        border: '1px solid var(--ghost-border)',
         boxShadow: 'var(--shadow-pop)',
         color: 'var(--on-surface)',
       }}

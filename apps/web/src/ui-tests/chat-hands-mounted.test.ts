@@ -38,7 +38,7 @@ before(async () => {
 after(() => browser?.close());
 
 /** Lee's three messages in a row, then Rahul's. `room` is the width the page has beside the sidebar. */
-async function open({ width = 1440, room = width, phone = false, thread = false } = {}) {
+async function open({ width = 1440, room = width, phone = false, thread = false }: { width?: number; room?: number; phone?: boolean; thread?: boolean } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
@@ -156,7 +156,7 @@ test('the earlier versions of a message stay on the screen, and close with Escap
       const box = await history.boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= (phone ? 390 : 1440) && box.y >= 0 && box.y + box.height <= 844, JSON.stringify(box));
       // Nothing lies over it, the message box least of all.
-      assert.equal(await history.getByText('Thanx').evaluate((words) => {
+      assert.equal(await history.getByText('Thanx').evaluate((words: Element) => {
         const at = words.getBoundingClientRect();
         return words.contains(document.elementFromPoint(at.x + 2, at.y + at.height / 2));
       }), true);

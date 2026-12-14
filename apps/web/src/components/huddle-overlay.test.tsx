@@ -8,7 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { HuddleOverlayView } from './huddle-overlay';
+import { ChatContext } from '../lib/chat-context';
+import { HuddleOverlay, HuddleOverlayView } from './huddle-overlay';
 import { HuddleRingToast } from './huddle-ring-toast';
 import { HUDDLE_CANT_CONNECT_HELP, videoLimitMessage } from '../lib/huddle-call';
 
@@ -29,7 +30,7 @@ function render(overrides: Partial<Props> = {}) {
   const props: Props = {
     huddleId: 'huddle-1',
     spaceId: 'space-1',
-    spaceName: 'night-shift',
+    place: '#night-shift',
     orgMembers: members,
     participants: [nisha, tomas],
     muted: false,
@@ -265,4 +266,25 @@ test('an invitation names a channel with #, a group message by its people, and a
   assert.equal(said('dm', 'Nadia Okafor, Kai Moreno'), 'Kai Moreno started a huddle');
   assert.equal(said('group_dm', 'Nadia Okafor, Kai Moreno, Mei Tan'), 'Kai Moreno started a huddle in Nadia, Kai and Mei');
   assert.equal(said(null, 'Nadia Okafor, Kai Moreno'), 'Kai Moreno started a huddle', 'a chat this screen does not know: no guess');
+});
+
+test('the call says "#" for a channel only, and a direct message by the other person, in the strip and in the open call (170)', () => {
+  const said = (space: Record<string, unknown> | null) => {
+    const call = {
+      huddleId: 'h1', spaceId: 's1', participants: [nisha, tomas], muted: false, duration: 65, expanded: true, speakingMap: new Map(), connection: 'connected' as const,
+      selfUserId: nisha.user_id, cameraOn: false, localVideo: null, remoteVideos: new Map(), onToggleMute: noop, onToggleExpanded: noop, onLeave: noop, onToggleCamera: noop,
+    };
+    const context = { spaces: space ? [{ id: 's1', ...space }] : [], orgMembers: members } as unknown as Parameters<typeof ChatContext.Provider>[0]['value'];
+    const strip = (expanded: boolean) => renderToStaticMarkup(createElement(ChatContext.Provider, { value: context }, createElement(HuddleOverlay, { ...call, expanded })));
+    const html = strip(true) + strip(false);
+    // Each view's title: the half-bold line.
+    const titles = [...html.matchAll(/class="text-\[1[34]px\] font-semibold truncate"[^>]*>([^<]+)</g)].map((match) => match[1]);
+    assert.ok(titles.length >= 4, 'the phone strip and sheet, the laptop strip and panel');
+    return [...new Set(titles)];
+  };
+  assert.deepEqual(said({ name: 'launch', type: 'public' }), ['#launch']);
+  assert.deepEqual(said({ name: 'launch', type: 'private' }), ['#launch']);
+  assert.deepEqual(said({ name: 'Nisha Rao, Tomas Berg', type: 'dm', member_ids: ['user-nisha', 'user-tomas'] }), ['Tomas Berg']);
+  assert.deepEqual(said({ name: 'Nisha Rao, Tomas Berg, Mei Tan', type: 'group_dm', member_ids: ['user-nisha', 'user-tomas', 'user-mei'] }), ['Tomas and Mei']);
+  assert.deepEqual(said(null), ['Huddle'], 'a chat this screen does not know');
 });

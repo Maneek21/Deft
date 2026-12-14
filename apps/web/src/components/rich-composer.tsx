@@ -214,6 +214,7 @@ export function RichComposer({
       window.removeEventListener('scroll', update, true);
     };
   }, [scheduleOpen]);
+  const scheduleMenuRef = useRef<HTMLDivElement>(null);
   // Escape, or a press elsewhere, closes the open popup; the focus goes back to its button when it was inside.
   const closeDesktopActions = () => {
     if (desktopActionMenuRef.current?.contains(document.activeElement)) desktopActionBtnRef.current?.focus();
@@ -255,7 +256,6 @@ export function RichComposer({
   const composerRef = useRef<HTMLDivElement>(null);
   useBottomDock(composerRef);
   // Drawn on the page, not in the message box, so it reports itself.
-  const scheduleMenuRef = useRef<HTMLDivElement>(null);
   useDockPopup(scheduleMenuRef);
   const onEditLastMessageRef = useRef(onEditLastMessage);
   onEditLastMessageRef.current = onEditLastMessage;
