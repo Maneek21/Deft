@@ -79,10 +79,10 @@ export function SpaceChatHeader({
       /* The name with the quiet line under it, the tabs (desktop) and the actions. On a phone the views are in More. Where a
          panel leaves a tablet less room than one row needs, the actions go to a second one. A tablet held upright has just
          enough for one row: there the gaps close up and the name is smaller, so that it can still be read.
-         With pins, under a finger, there is not: the actions go to the second row. */
+         With pins, under a finger, there is not: the actions go to the second row, and a long name leaves room for the tabs. */
       <div data-chat-header="" className={`@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:flex-nowrap md:gap-x-4 md:py-1.5 md:@min-[480px]:@max-[560px]:gap-x-2 md:@max-[480px]:flex-wrap ${pinCount > 0 ? 'md:pointer-coarse:@min-[480px]:@max-[560px]:flex-wrap' : ''}`}>
         {/* The name takes what is left of the first row on a phone, and its own width on a desktop. */}
-        <div className="flex min-w-0 flex-1 basis-0 flex-col md:flex-initial md:basis-auto">
+        <div className={`flex min-w-0 flex-1 basis-0 flex-col md:flex-initial md:basis-auto ${pinCount > 0 ? 'md:pointer-coarse:@min-[480px]:@max-[560px]:max-w-[65%]' : ''}`}>
           <div className="flex min-w-0 items-center">
             {!isDm && <Hash size={18} strokeWidth={1.5} aria-hidden="true" className="mr-1 flex-shrink-0" style={{ color: 'var(--outline)' }} />}
             {renameInput ?? (

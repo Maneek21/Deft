@@ -50,10 +50,11 @@ test('on a tablet held upright, beside the menu, the name of a channel can be re
   const js = await bundle(HEADER_HARNESS);
   const browser = await launch();
   try {
-    for (const pins of [0, 1, 123]) {
+    const long = 'fictional-observatory-planning-and-instrumentation-for-a-very-long-season';
+    for (const [pins, name] of [[0, 'beacon-2-launch'], [1, 'beacon-2-launch'], [0, long], [123, long]] as const) {
       const page = await browser.newPage({ viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true });
       await page.setContent(appHtml({ theme: 'light', css }));
-      await page.evaluate((count: number) => { (window as any).__config = { name: 'beacon-2-launch', pane: '528px', level: 'all', huddle: true, pins: count }; }, pins);
+      await page.evaluate((own: object) => { (window as any).__config = { pane: '528px', level: 'all', huddle: true, ...own }; }, { pins, name });
       await page.addScriptTag({ content: js });
       const row = page.locator('[data-chat-header]');
       await row.waitFor();
