@@ -1,0 +1,114 @@
+// What the look pictures need on top of the shared seed: a connected agent at
+// work in the launch channel with one finished and one waiting approval, and a
+// Defty answer. The agent's part goes through the public API and MCP. Defty's
+// answer is written to the run's own throwaway database, because there is no
+// model key in these runs.
+// Usage: node look170/more.mjs --base <url> --private <dir> --out <dir>
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { sharedSession, eventually } from '../lib/api.mjs';
+import { McpClient } from '../lib/mcp.mjs';
+import { people, PASSWORD } from '../people.mjs';
+import { sql, pinStandup } from '../lib/clock.mjs';
+import { storyTime } from './time.mjs';
+
+const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
+const BASE = arg('base');
+const PRIVATE = path.resolve(arg('private'));
+const OUT = path.resolve(arg('out'));
+const file = path.join(PRIVATE, 'state.json');
+const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+state.password = PASSWORD;
+const nadia = sharedSession(state, BASE, 'nadia', people.nadia);
+const lit = (v) => (v === null || v === undefined ? 'NULL' : `'${String(v).replace(/'/g, "''")}'`);
+const newId = () => `k${randomBytes(16).toString('hex').slice(0, 23)}`;
+const problems = [...state.errors.map((e) => `seed: ${e.step}`)];
+const step = async (name, fn) => {
+  try { const v = await fn(); console.log('ok  ', name); return v; } catch (e) { problems.push(`${name}: ${String(e.message).slice(0, 300)}`); console.log('FAIL', name, e.message); return undefined; }
+};
+const launch = state.ids.spaces.launch;
+const scout = state.ids.agents.scout;
+
+// Nadia has read everything but two channels, so the side menu shows both kinds of row.
+await step('read marks', async () => {
+  const unread = new Set([state.ids.spaces.customers, state.ids.spaces.random]);
+  for (const id of new Set(Object.values(state.ids.spaces))) {
+    if (unread.has(id)) continue;
+    await nadia.post(`/api/spaces/${id}/read`).catch((e) => { if (![403, 404].includes(e.status)) throw e; });
+  }
+});
+
+// ---- the connected agent ----
+const ask = (text) => nadia.post(`/api/messages/${launch}`, { content: `<p><@${scout.userId}|Scout> ${text}</p>` });
+const mcp = new McpClient(BASE, scout.token, { label: 'Scout (scripted client)' });
+const tool = (name, args) => mcp.call(name, { caller_employee_slug: scout.slug, ...args });
+const idOf = (r) => (typeof r === 'string' ? JSON.parse(r) : r)?.action_id;
+
+const first = await step('question to the agent', () => ask('which beta teams have not answered the pricing question yet? A short list is enough.'));
+await step('agent answers', async () => {
+  await mcp.initialize();
+  await tool('fetch_unread', {}).catch(() => {});
+  await tool('send_message', { target: { space_id: launch }, content: 'Three teams have not answered yet: Larkspur Health, Brindle & Co and Quayside Freight. I checked the beta tracker and the last two weeks of #customers.' });
+});
+await step('a finished approval', async () => {
+  const id = idOf(await tool('request_human_approval', { action: 'send_message', summary: 'Post the pricing reminder in this channel',
+    params: { source_message_id: first?.id, target: { space_id: launch }, content: 'Reminder for the launch team: pricing answers from Larkspur Health, Brindle & Co and Quayside Freight are due tomorrow at noon.' } }));
+  await nadia.post(`/api/agent/actions/${id}/approve`, {});
+  await eventually(async () => JSON.stringify(await nadia.get(`/api/messages/${launch}?limit=20`)).includes('are due tomorrow at noon'), { tries: 10 });
+});
+const second = await step('a second question', () => ask('please ask Larkspur Health for a date. Show me the message first.'));
+await step('a waiting approval in the channel', () => tool('request_human_approval', { action: 'send_message', summary: 'Post the question for Larkspur Health in this channel',
+  params: { source_message_id: second?.id, target: { space_id: launch }, content: 'Question for Larkspur Health: which day this week can you confirm the Team plan for your 180 checks?' } }));
+await step('a waiting approval for a task', async () => {
+  const task = state.ids.tasks['Launch blog post'];
+  if (!task) throw new Error('no such task in the seed');
+  await tool('request_human_approval', { action: 'add_task_comment', summary: 'Add the three missing answers to the launch post task', params: { task_id: task.id, comment: 'Pricing answers are still missing from Larkspur Health, Brindle & Co and Quayside Freight.' } });
+});
+
+// ---- Defty ----
+await step('a Defty answer', async () => {
+  const defty = state.ids.defty ?? sql("SELECT id FROM users WHERE email = 'deft-agent@system.local' LIMIT 1;");
+  const org = sql(`SELECT org_id FROM spaces WHERE id = ${lit(launch)};`);
+  const task = Object.entries(state.ids.tasks).find(([title]) => /blog post/i.test(title));
+  const doc = state.ids.docs.brief;
+  const question = newId(); const answer = newId();
+  const text = 'Three things are still open before Wednesday:\n\n- **Launch blog post** is in progress with Jonah.\n- **Custom domain with DNS check** waits for the status page.\n- Pricing answers from three beta teams are due tomorrow.\n\nEverything else in the launch brief is done.';
+  const meta = {
+    agent_blocks: [
+      { type: 'tool_use', id: 'toolu_look_1', name: 'search_tasks', input: { project: 'Beacon 2.0 launch', status: 'open' } },
+      { type: 'text', text },
+    ],
+    citations: [
+      ...(doc ? [{ type: 'document', id: doc, title: 'Beacon 2.0 launch brief', url: `/d/${doc}` }] : []),
+      ...(task ? [{ type: 'task', id: task[1].id, title: task[0], url: `/tasks?task=${task[1].id}` }] : []),
+    ],
+  };
+  const insert = (id, user, content, metadata, after) => `INSERT INTO messages (id, org_id, space_id, user_id, content, metadata, created_at, updated_at) VALUES (${lit(id)}, ${lit(org)}, ${lit(launch)}, ${lit(user)}, ${lit(content)}, ${metadata ? `${lit(JSON.stringify(metadata))}::jsonb` : 'NULL'}, now() + interval '${after} seconds', now() + interval '${after} seconds');`;
+  sql(`BEGIN; ${insert(question, nadia.userId, `<p><@${defty}|Defty> what is still open before Wednesday?</p>`, null, 0)} ${insert(answer, defty, text, meta, 1)} COMMIT;`);
+});
+await new Promise((r) => setTimeout(r, 2500));
+await step('launch channel read', () => nadia.post(`/api/spaces/${launch}/read`));
+await step('standup at its usual time', async () => pinStandup(storyTime()));
+
+// Background work from all of this (notifications, search) finishes before the copy.
+await step('background work finished', () => eventually(() => Number(sql("SELECT count(*) FROM job_queue WHERE status IN ('pending','running') AND cron_key IS NULL AND run_at <= now() + interval '30 seconds';")) === 0, { tries: 40, waitMs: 3000 }));
+
+// ---- what the page paths need ----
+const one = (q) => { try { return sql(q).split('\n')[0] || null; } catch { return null; } };
+const title = 'Status page: public page with 90-day uptime strip';
+const vars = {
+  space: launch, general: state.ids.spaces.general, dm: state.ids.spaces['dm:nadia+kai'],
+  thread: one(`SELECT parent_id FROM messages WHERE space_id = ${lit(launch)} AND parent_id IS NOT NULL AND is_deleted = false GROUP BY parent_id ORDER BY count(*) DESC, min(created_at) DESC LIMIT 1;`),
+  project: state.ids.projects.launch, task: state.ids.tasks[title]?.id, doc: state.ids.docs.brief, sheet: state.ids.sheets.pricing,
+  drive: state.ids.drives.company, file: state.ids.files.statusMock, pdf: state.ids.files.onePager, agent: scout?.employeeId,
+  skill: one('SELECT slug FROM skills WHERE org_id IS NULL ORDER BY slug LIMIT 1;'),
+  wiki: one('SELECT slug FROM wiki_pages WHERE is_deleted = false ORDER BY slug LIMIT 1;') ?? one('SELECT slug FROM wiki_pages ORDER BY slug LIMIT 1;'),
+  contact: Object.values(state.ids.contacts)[0]?.contactId,
+};
+state.sessions = { ...state.sessions, nadia: nadia.toJSON() };
+delete state.password;
+fs.writeFileSync(file, JSON.stringify(state, null, 2));
+fs.writeFileSync(path.join(PRIVATE, 'vars.json'), JSON.stringify(vars, null, 2));
+fs.writeFileSync(path.join(OUT, 'seed-problems.json'), JSON.stringify(problems, null, 2));
+console.log(`made-up company ready; ${problems.length} problem(s)`);

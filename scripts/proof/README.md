@@ -54,3 +54,16 @@ upload) if any appears. Generated secrets are also masked in the job log.
 | issue | it works, with a problem worth noting |
 | off | switched off in the settings under test, by design |
 | untestable | cannot run here (for example, needs an outside account) |
+
+## Look pictures (`look170/`)
+
+`.github/workflows/look170.yml` takes the same stills of two commits and compares
+them. A push that changes `look170.json` runs the jobs in it, each on its own
+runner. Pages are named in `routes170.json`, one row per page file of the app.
+
+1. Each commit's image is built once and kept as an artifact for 14 days.
+2. The company is seeded on the "before" app, moved to fixed clock times, and the
+   database and uploads are copied, one copy per side. The "after" copy is upgraded.
+3. `shoot.mjs` visits every page in the same order with a fixed browser clock and
+   no background jobs, and keeps a still only when two in a row are the same.
+4. `compare.mjs` writes `diff.json`, `controls.json`, `console.json`, `index.html`.

@@ -1,0 +1,57 @@
+{
+  "jobs": [
+    {
+      "name": "release-169-twice",
+      "before": "6690aa1c3",
+      "after": "6690aa1c3",
+      "pages": [
+        "chat",
+        "notifications",
+        "tasks",
+        "settings",
+        "doc",
+        "sign-in"
+      ],
+      "modes": [
+        "light",
+        "dark"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ]
+    },
+    {
+      "name": "release-169-more",
+      "before": "6690aa1c3",
+      "after": "6690aa1c3",
+      "pages": [
+        "home",
+        "calendar",
+        "knowledge",
+        "drive",
+        "sheet",
+        "thread",
+        "task-detail",
+        "members",
+        "agents",
+        "appearance",
+        "sign-up"
+      ],
+      "modes": [
+        "light",
+        "dark"
+      ],
+      "devices": [
+        "laptop",
+        "phone"
+      ],
+      "accents": [
+        "violet"
+      ]
+    }
+  ]
+}

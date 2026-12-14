@@ -63,6 +63,10 @@ if (state) {
   for (const [k, v] of Object.entries(st.ids ?? {})) if (k.startsWith('mcp_')) add(`${k} token`, v?.token);
 }
 
+// The camera's own sign-ins (look pictures).
+const camera = read(path.join(privateDir, 'look-tokens.json'));
+if (camera) for (const [who, t] of Object.entries(JSON.parse(camera))) { add(`${who} camera access token`, t.access); add(`${who} camera refresh token`, t.refresh); }
+
 // 4. The model provider key, when the run had one (passed in the environment, never written to disk).
 const modelKey = (process.env.PROOF_MODEL_KEY || '').trim();
 if (modelKey) {
