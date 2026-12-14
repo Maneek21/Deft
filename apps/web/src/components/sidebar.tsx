@@ -71,7 +71,7 @@ import { DriveSidebarContent } from './drive/drive-sidebar';
 import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
 import { useInboxCount } from '@/hooks/use-inbox-count';
-import { DO_NOT_DISTURB, NO_STATUS, useOwnStatus, type OwnStatus } from '@/hooks/use-own-status';
+import { accepted, DO_NOT_DISTURB, NO_STATUS, useOwnStatus, type OwnStatus } from '@/hooks/use-own-status';
 import { isDoNotDisturbStatus } from '@/lib/notification-toast';
 import { AppDialog, AppMenu, type AppMenuItem } from './overlay-primitives';
 import { useToast } from './toast';
@@ -727,9 +727,11 @@ export function Sidebar({
   const support = useSupportConfig(Boolean(user));
   // What was just asked for shows at once, until the server has answered; from then on only what is saved does.
   const [askedDnd, setAskedDnd] = useState<boolean | null>(null);
-  const dnd = askedDnd ?? isDoNotDisturbStatus(user?.status_text);
-  // Do Not Disturb brings a moon of its own, and the menu already shows one. Any other emoji is the person's.
-  const statusEmoji = dnd && user?.status_emoji === DO_NOT_DISTURB.status_emoji ? null : user?.status_emoji;
+  const dndSaved = isDoNotDisturbStatus(user?.status_text);
+  const dnd = askedDnd ?? dndSaved;
+  // Do Not Disturb brings a moon of its own, and the menu already shows one, or is just taking it away. Any other emoji
+  // is the person's.
+  const statusEmoji = (dnd || dndSaved) && user?.status_emoji === DO_NOT_DISTURB.status_emoji ? null : user?.status_emoji;
   const userMenuBtnRef = useRef<HTMLButtonElement>(null);
   const navigationRef = useRef<HTMLElement>(null);
 
@@ -757,12 +759,23 @@ export function Sidebar({
     };
   }, [mobileOpen, setMobileOpen]);
 
+  // A phone turned sideways with the menu open: the menu beside the page takes over, so this one is closed, and no
+  // longer holds back Escape and Tab in what opens next.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const wide = window.matchMedia('(min-width: 768px)');
+    const close = () => { if (wide.matches) setMobileOpen(false); };
+    close();
+    wide.addEventListener('change', close);
+    return () => wide.removeEventListener('change', close);
+  }, [mobileOpen, setMobileOpen]);
+
   const toggleDnd = async () => {
     if (askedDnd !== null) return;
     const next = !dnd;
     setAskedDnd(next);
     try {
-      await saveStatus(next ? DO_NOT_DISTURB : NO_STATUS, () => api.patch('/api/users/dnd', { enabled: next }));
+      await saveStatus(() => accepted(next ? DO_NOT_DISTURB : NO_STATUS, api.patch('/api/users/dnd', { enabled: next })));
     } catch {
       setMobileOpen(false); // On a phone the open menu would lie over the message.
       toast({ tone: 'error', message: `Do Not Disturb could not be turned ${next ? 'on' : 'off'}. Try again.` });
@@ -773,7 +786,7 @@ export function Sidebar({
 
   const clearStatus = async () => {
     try {
-      await saveStatus(NO_STATUS, () => api.delete('/api/users/status'));
+      await saveStatus(() => accepted(NO_STATUS, api.delete('/api/users/status')));
     } catch {
       setMobileOpen(false);
       toast({ tone: 'error', message: 'Your status could not be cleared. Try again.' });
@@ -1108,13 +1121,14 @@ export function Sidebar({
           ${mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full md:visible md:translate-x-0'}
         `}
         style={{
-          width: collapsed && !mobileOpen ? '56px' : '240px',
+          // A phone's notch, held sideways, is added to the width, so it takes nothing from the menu.
+          width: `calc(${collapsed && !mobileOpen ? '56px' : '240px'} + env(safe-area-inset-left, 0px))`,
           background: 'var(--sidebar-bg)',
           transitionProperty: 'transform, width',
           transitionDuration: '200ms',
           transitionTimingFunction: 'cubic-bezier(0.16, 1, 0.3, 1)',
           overflow: 'hidden',
-          paddingLeft: 'env(safe-area-inset-left)',
+          paddingLeft: 'env(safe-area-inset-left, 0px)',
         }}
       >
         {collapsed && !mobileOpen ? collapsedContent : sidebarContent}
@@ -1150,7 +1164,7 @@ function StatusModal({ onClose }: { onClose: () => void }) {
     setWorking(kind);
     setError(null);
     try {
-      await saveStatus(status, write);
+      await saveStatus(() => accepted(status, write()));
       onClose();
     } catch {
       setError(`Your status could not be ${kind === 'save' ? 'saved' : 'cleared'}. Try again.`);
