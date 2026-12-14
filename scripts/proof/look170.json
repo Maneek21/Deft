@@ -1,27 +1,21 @@
 {
+  "asked_at": "2026-12-14T11:54:53.601Z",
   "jobs": [
     {
-      "name": "release-169-set",
-      "before": "6690aa1c3",
-      "after": "6690aa1c3",
+      "name": "names-1",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "96952ee29d65df64f387d8a374eb73dffcc16f1b",
       "pages": [
         "chat",
         "notifications",
         "tasks",
-        "settings",
-        "doc",
-        "sign-in",
         "home",
         "calendar",
-        "knowledge",
+        "knowledge-page",
         "drive",
-        "sheet",
-        "thread",
-        "task-detail",
-        "members",
-        "agents",
-        "appearance",
-        "sign-up"
+        "doc",
+        "settings",
+        "sign-in"
       ],
       "modes": [
         "light",
@@ -30,45 +24,6 @@
       "devices": [
         "laptop",
         "phone"
-      ],
-      "accents": [
-        "violet"
-      ]
-    },
-    {
-      "name": "release-169-all-pages",
-      "before": "6690aa1c3",
-      "after": "6690aa1c3",
-      "pages": [
-        "all"
-      ],
-      "modes": [
-        "light"
-      ],
-      "devices": [
-        "laptop",
-        "phone"
-      ],
-      "accents": [
-        "violet"
-      ]
-    },
-    {
-      "name": "release-168-to-169",
-      "before": "053ac57303f65251d71f1856b514dcf811f53e0c",
-      "after": "6690aa1c3",
-      "pages": [
-        "chat",
-        "notifications",
-        "settings",
-        "drive",
-        "members"
-      ],
-      "modes": [
-        "light"
-      ],
-      "devices": [
-        "laptop"
       ],
       "accents": [
         "violet"
