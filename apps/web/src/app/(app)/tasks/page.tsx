@@ -40,6 +40,7 @@ import { AnchoredOverlay, AppDialog, AppMenu } from '@/components/overlay-primit
 
 const TaskTimeline = lazy(() => import('./timeline'));
 import { EmptyState } from '@/components/empty-state';
+import { useToast } from '@/components/toast';
 import { CreateProjectModal } from '@/components/create-project-modal';
 import ConfirmDialog from '@/components/confirm-dialog';
 import {
@@ -193,7 +194,7 @@ export default function TasksPage() {
   } | null>(null);
   const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null }[]>([]);
   const [orgLabels, setOrgLabels] = useState<{ id: string; name: string; color: string }[]>([]);
-  const [toast, setToast] = useState<string | null>(null);
+  const toast = useToast();
   const [velocity, setVelocity] = useState<{ average: number } | null>(null);
   const [isMobile, setIsMobile] = useState(false);
   const [quickCreateDueDate, setQuickCreateDueDate] = useState<string | undefined>();
@@ -470,14 +471,6 @@ export default function TasksPage() {
     }
   }, [selectionMode]);
 
-  // Auto-dismiss toast
-  useEffect(() => {
-    if (toast) {
-      const timer = setTimeout(() => setToast(null), 3000);
-      return () => clearTimeout(timer);
-    }
-  }, [toast]);
-
   const handleToggleSelect = useCallback((taskId: string) => {
     setSelectedTaskIds((prev) => {
       const next = new Set(prev);
@@ -511,10 +504,10 @@ export default function TasksPage() {
       setSelectedTaskIds(new Set());
       setSelectionMode(false);
       await loadTasks();
-      setToast(pendingBulkAction.success);
+      toast({ message: pendingBulkAction.success });
     } else {
       const error = await res.json().catch(() => null) as { error?: string } | null;
-      setToast(error?.error ?? 'Bulk action failed');
+      toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
     }
     setPendingBulkAction(null);
   };
@@ -578,9 +571,9 @@ export default function TasksPage() {
         setPasteTaskText('');
       }
       await loadTasks();
-      setToast(created === pastedTaskTitles.length
-        ? `${created} tasks created`
-        : `${created} of ${pastedTaskTitles.length} tasks created; retry to finish`);
+      toast(created === pastedTaskTitles.length
+        ? { message: `${created} tasks created` }
+        : { message: `${created} of ${pastedTaskTitles.length} tasks created; retry to finish`, tone: 'error' });
     } finally {
       setPasteCreating(false);
     }
@@ -807,9 +800,9 @@ export default function TasksPage() {
       code = typeof body?.code === 'string' ? body.code : '';
     } catch {}
 
-    setToast(code === 'TASK_STALE'
-      ? 'This task changed elsewhere. The latest version is being loaded.'
-      : 'Update failed. Your previous value was restored.');
+    toast(code === 'TASK_STALE'
+      ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
+      : { message: 'Update failed. Your previous value was restored.', tone: 'error' });
     if (code === 'TASK_STALE') await loadTasks();
     return false;
   };
@@ -935,7 +928,7 @@ export default function TasksPage() {
     const taskId = pendingDelete.id;
     setPendingDelete(null);
     const deleted = await api.delete(`/api/tasks/${taskId}`).then((res) => res.ok, () => false);
-    if (!deleted) { setToast('The task was not deleted. Try again.'); return; }
+    if (!deleted) { toast({ message: 'The task was not deleted. Try again.', tone: 'error' }); return; }
     setTasks(prev => prev.filter(t => t.id !== taskId));
     if (selectedTask?.id === taskId) setSelectedTask(null);
   };
@@ -1018,9 +1011,9 @@ export default function TasksPage() {
     if (res.ok) {
       const data = await res.json();
       await loadTasks();
-      setToast(`${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"`);
+      toast({ message: `${data.count} task${data.count === 1 ? '' : 's'} created from "${template.name}"` });
     } else {
-      setToast('Failed to apply template');
+      toast({ message: 'Failed to apply template', tone: 'error' });
     }
   };
 
@@ -1465,12 +1458,6 @@ export default function TasksPage() {
           onConfirm={() => void runPendingDelete()}
           onCancel={() => setPendingDelete(null)}
         />
-      )}
-
-      {toast && (
-        <div role="status" className="fixed bottom-20 left-1/2 z-[120] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-[var(--radius-md)] border border-[var(--outline-variant)] bg-[var(--surface-container)] px-4 py-2.5 text-[13px] font-medium text-[var(--on-surface)] shadow-[var(--shadow-pop)] md:bottom-6">
-          {toast}
-        </div>
       )}
     </div>
   );

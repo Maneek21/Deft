@@ -168,7 +168,7 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Task title"
                 aria-label="Task title"
-                className="deft-input min-h-10 text-[15px] font-medium"
+                className="deft-input min-h-10 text-[14px] font-medium"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();

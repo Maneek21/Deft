@@ -5,7 +5,9 @@ import { DndContext } from '@dnd-kit/core';
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { BoardColumn } from '@/components/board-column';
 import { TaskCardUnified, type UnifiedTask } from '@/components/task-card-unified';
+import { TaskFieldMenu } from '@/components/task-field-menu';
 import { taskDue } from '@/lib/task-due';
+import TaskTimeline from '../app/(app)/tasks/timeline';
 
 // The Tasks screens (170): what a card, a column and the page hold. Widths, drops and dialogs are measured in a browser
 // by task-screens-mounted.test.ts.
@@ -63,4 +65,43 @@ test('due dates use the fixed status colours, and finished work is never overdue
   assert.equal(taskDue('2026-12-10', 'done', now)?.badge, undefined);
   assert.equal(taskDue('2027-01-02', 'todo', now)?.text, 'Jan 2, 2027');
   assert.equal(taskDue(null, 'todo', now), null);
+});
+
+test('a task in the month says its status by shape and name, and an agent on it is a square', () => {
+  const html = render(<TaskCardUnified variant="calendar" task={{ ...TASK, status: 'in_review', assignee_name: 'Build helper', assignee_kind: 'agent' }} />);
+  assert.match(html, /role="img" aria-label="In Review"/);
+  assert.doesNotMatch(html, /text-\[(?:[0-9]|10)px\]/);
+  assert.doesNotMatch(/<div[^>]*aria-label="Build helper"[^>]*>/.exec(html)?.[0] ?? '', /rounded-full/);
+});
+
+test('late and blocked work has the octagon beside its word', () => {
+  const late = render(<TaskCardUnified task={{ ...TASK, is_blocked: false, due_date: '2020-01-02' }} />);
+  assert.match(late, /lucide-octagon-minus[^]*?>Overdue</);
+  assert.match(render(<TaskCardUnified task={{ ...TASK, due_date: null }} />), /lucide-octagon-minus[^]*?>Blocked by FEST-3</);
+  assert.doesNotMatch(render(<TaskCardUnified task={{ ...TASK, is_blocked: false, due_date: null }} />), /octagon/);
+});
+
+test('the timeline says the status of every bar in words', () => {
+  const html = render(<TaskTimeline tasks={[{ id: 't1', number: 4, title: 'Saddle stitch and trim', status: 'in_progress', priority: 'p1', start_date: '2026-12-01', due_date: '2026-12-09', assignee_name: null }]} onTaskClick={() => {}} onTaskPatch={async () => true} projectPrefix="FEST" />);
+  const bar = /<div role="button"[^>]*>/.exec(html)?.[0] ?? '';
+  assert.match(bar, /aria-label="FEST-4 Saddle stitch and trim · In Progress · Dec 1 – Dec 9"/);
+  assert.doesNotMatch(bar, /opacity/);
+});
+
+test('a field of a task is named, and its button shows the value', () => {
+  const html = render(<TaskFieldMenu label="Priority" value={{ text: 'P1 — High' }} items={[]} />);
+  assert.match(html, /role="group" aria-label="Priority"[^>]*><button[^>]*aria-haspopup="dialog" aria-expanded="false"/);
+  assert.ok(html.includes('>P1 — High<'));
+});
+
+test('the Tasks screens keep the new look: no small text, capitals, fixed colours or browser boxes', () => {
+  const files = ['app/(app)/tasks/page.tsx', 'app/(app)/tasks/timeline.tsx', ...['board-column', 'label-picker', 'tag-picker', 'project-settings-modal', 'task-autocomplete', 'task-board', 'task-bulk-bar', 'task-calendar-view', 'task-card-unified', 'task-detail', 'task-field-menu', 'task-filters', 'task-module-record-links', 'task-quick-create', 'task-reference-item', 'task-table'].map((name) => `components/${name}.tsx`)];
+  for (const file of files) {
+    const code = src(file);
+    assert.ok(!/text-\[(?:\d|10)(?:\.\d+)?px\]|text-\[0\.[0-6]\d*rem\]/.test(code), `${file}: text under 11 px`);
+    assert.ok(!/\buppercase\b/.test(code), `${file}: capitals`);
+    // The colours a new label or tag can get are data.
+    assert.ok(/(?:label|tag)-picker/.test(file) || !/#[0-9a-f]{6}\b/i.test(code), `${file}: a fixed colour`);
+    assert.ok(!/(?:window\.|[^\w.])(?:confirm|alert)\(/.test(code), `${file}: a browser box`);
+  }
 });
