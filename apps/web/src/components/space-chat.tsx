@@ -71,6 +71,7 @@ import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent-message-blocks';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
+import { actionFromApproval } from '@/lib/approval-action';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
@@ -690,7 +691,7 @@ export function SpaceChat({
       const map: Record<string, AgentAction[]> = {};
       for (const a of list) {
         if (!a.message_id) continue;
-        (map[a.message_id] ??= []).push(a);
+        (map[a.message_id] ??= []).push(actionFromApproval(a));
       }
       return map;
     },

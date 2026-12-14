@@ -883,11 +883,7 @@ export function getAgentActionPresentation(action: AgentActionForPresentation, d
   }
 
   if (kind === 'module') {
-    const proposerName = action.proposer === 'user'
-      ? 'A workspace member'
-      : action.proposer === 'employee' && action.employee_name
-        ? action.employee_name
-        : 'Defty';
+    const proposerName = action.proposer === 'user' ? 'A workspace member' : getAgentActionProposerName(action);
     const moduleName = getNestedStringParam(params, [
       'module_name',
       'module.name',
