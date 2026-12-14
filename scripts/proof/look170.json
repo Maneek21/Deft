@@ -1,14 +1,12 @@
 {
-  "asked_at": "2026-12-14T17:36:59.290Z",
+  "asked_at": "2026-12-14T17:40:13.745Z",
   "jobs": [
     {
-      "name": "calendar-5",
+      "name": "frame-2",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "662e7149953236f31df6b2236716147c8b81444a",
+      "after": "e4b880e7cd7ad4061040176674052888a60e4f49",
       "pages": [
-        "all-calendar",
-        "calendar-same-time",
-        "calendar-same-time-month"
+        "frame"
       ],
       "modes": [
         "light",
@@ -16,7 +14,8 @@
       ],
       "devices": [
         "laptop",
-        "phone"
+        "phone",
+        "w900"
       ],
       "accents": [
         "violet"
