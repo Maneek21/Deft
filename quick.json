@@ -1,7 +1,7 @@
 {
-  "lane": "frame",
-  "sha": "edcc3b290855e8b1fc363ceab36bd67b27a0bd02",
+  "lane": "docs",
+  "sha": "2d09204649b2b6c1aa7c3020cb385b348324c303",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
   "api": false,
-  "at": "2026-12-14T18:17:58.210Z"
+  "at": "2026-12-14T18:20:49.047Z"
 }
