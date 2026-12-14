@@ -10,7 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
-import { adoptAppearanceFor, onSaveRefused } from './appearance-sync';
+import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared';
 import { signupRequestBody } from './setup-link';
 import { readSignInResponse } from './sign-in-response';
@@ -281,7 +281,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let superseded = false;
     const replaced = () => {
       const now = storedSessionIdentity();
-      superseded = now !== null && now !== asked;
+      // A missing session counts as gone too.
+      superseded = now !== asked;
       return superseded;
     };
     try {
@@ -366,7 +367,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [clearSessionCacheScope, fetchMe]);
 
   useEffect(() => subscribeRefreshWaiting(setRefreshWaiting), []);
-  useEffect(() => onSaveRefused(() => { void fetchMe(); }), [fetchMe]);
 
   useEffect(() => {
     if (quietRetryMs === null) return;
