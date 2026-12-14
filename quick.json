@@ -1,7 +1,7 @@
 {
-  "lane": "chat",
-  "sha": "a5a6fc29a7963f5640c44fc9e6aba5fca9a091cd",
+  "lane": "apps",
+  "sha": "cd6f3e50a23c9e56f80da344da7f90822344ec32",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
   "api": false,
-  "at": "2026-12-14T17:45:52.089Z"
+  "at": "2026-12-14T17:48:23.694Z"
 }
