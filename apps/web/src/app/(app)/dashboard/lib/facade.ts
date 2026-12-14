@@ -14,6 +14,7 @@
  */
 import { api } from '@/lib/api';
 import { getUserTimezone } from '@/lib/time';
+import { actionFromApproval, type ApprovalAction } from '@/lib/approval-action';
 import { getApprovalMutationStatus, retryableApprovalMessage } from '@/lib/agent-action-presentation';
 import { resolvePrepReportName } from './dashboard-helpers';
 
@@ -84,7 +85,7 @@ export type AgentActivity = {
   created_at: string; error: string | null; agent_employee_id: string | null;
   /** True when the viewer can approve or reject it in the Inbox. */
   viewer_can_review?: boolean;
-};
+} & Partial<Pick<ApprovalAction, 'review_level' | 'connected_tool' | 'content_withheld' | 'content_redacted' | 'target' | 'proposer'>>;
 
 export type AgentEmployeeBrief = { id: string; name: string };
 
@@ -211,8 +212,12 @@ export const widgetApi: WidgetApiFacade = {
     const r = await widgetApi.getInsightsResult();
     return r.ok ? r.data : null;
   },
-  getAgentActivityResult: () =>
-    fetchJson<AgentActivity[]>(api.get('/api/dashboard/agent-activity'), 'Couldn\u2019t load agent activity.'),
+  getAgentActivityResult: async () => {
+    const r = await fetchJson<AgentActivity[]>(api.get('/api/dashboard/agent-activity'), 'Couldn\u2019t load agent activity.');
+    return r.ok && Array.isArray(r.data)
+      ? { ok: true, data: r.data.map((row) => ({ ...row, ...actionFromApproval(row) }) as AgentActivity) }
+      : r;
+  },
   getAgentActivity: async () => {
     const r = await widgetApi.getAgentActivityResult();
     return r.ok ? r.data : [];

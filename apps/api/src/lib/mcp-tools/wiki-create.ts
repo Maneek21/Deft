@@ -201,6 +201,8 @@ async function insertAutoExecActionRow(
   actionName: 'wiki_create' | 'wiki_update',
   args: Record<string, unknown>,
   ctx: ToolContext,
+  /** The message this call was made for (`deliveredId` of `verifiedCitedMessage`): its room shows the receipt. */
+  citedMessageId: string | null | undefined,
 ): Promise<string | null> {
   try {
     const shadowUserId = await getShadowUserId(ctx.employee_id);
@@ -214,6 +216,7 @@ async function insertAutoExecActionRow(
         agent_employee_id: ctx.employee_id,
         channel_event_id: ctx.channel_event_id,
         runtime_request_key: ctx.runtime_request_key,
+        ...(citedMessageId ? { message_id: citedMessageId } : {}),
         source: 'mcp',
         action: actionName,
         params: args,
@@ -249,6 +252,7 @@ export async function executeWikiCreate(
     skipReceipt?: boolean;
     actionId?: string | null;
     sourceReaderUserId?: string | null;
+    citedMessageId?: string | null;
   },
 ): Promise<ToolResult> {
   const title = toPlainText(args.title ?? '').slice(0, 160);
@@ -463,7 +467,7 @@ export async function executeWikiCreate(
     };
 
     if (!opts?.skipReceipt) {
-      const actionId = await insertAutoExecActionRow('wiki_create', args as Record<string, unknown>, ctx);
+      const actionId = await insertAutoExecActionRow('wiki_create', args as Record<string, unknown>, ctx, opts?.citedMessageId);
       await patchActionResult(actionId, resultPayload);
       if (actionId) {
         await generateReceipt({
@@ -569,7 +573,7 @@ export async function wikiCreate(args: WikiCreateArgs, ctx: ToolContext): Promis
   const roomRefusal = await citedWikiSourceRefusal('wiki_create', args, null, ctx);
   if (roomRefusal) return roomRefusal;
 
-  return executeWikiCreate(args, ctx);
+  return executeWikiCreate(args, ctx, { citedMessageId: cited.deliveredId });
 }
 
 export type WikiUpdateArgs = {
@@ -764,6 +768,7 @@ export async function executeWikiUpdate(
     skipReceipt?: boolean;
     actionId?: string | null;
     sourceReaderUserId?: string | null;
+    citedMessageId?: string | null;
   },
 ): Promise<ToolResult> {
   if (!args.page_id && !args.slug?.trim()) {
@@ -1052,7 +1057,7 @@ export async function executeWikiUpdate(
     };
 
     if (!opts?.skipReceipt) {
-      const actionId = await insertAutoExecActionRow('wiki_update', args as Record<string, unknown>, ctx);
+      const actionId = await insertAutoExecActionRow('wiki_update', args as Record<string, unknown>, ctx, opts?.citedMessageId);
       await patchActionResult(actionId, resultPayload);
       if (actionId) {
         await generateReceipt({
@@ -1097,5 +1102,5 @@ export async function wikiUpdate(args: WikiUpdateArgs, ctx: ToolContext): Promis
   const roomRefusal = target ? await citedWikiSourceRefusal('wiki_update', args, target.page, ctx) : null;
   if (roomRefusal) return roomRefusal;
 
-  return executeWikiUpdate(args, ctx);
+  return executeWikiUpdate(args, ctx, { citedMessageId: cited.deliveredId });
 }

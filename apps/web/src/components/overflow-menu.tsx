@@ -35,12 +35,12 @@ export function OverflowMenu({
     <div className={`relative ${className}`}>
       <button
         ref={buttonRef}
+        type="button"
         onClick={() => setOpen((current) => !current)}
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-container)]"
-        style={{ color: 'var(--text-tertiary)' }}
+        className="deft-icon-button"
       >
         <MoreHorizontal size={18} />
       </button>
