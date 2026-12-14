@@ -20,6 +20,8 @@ export type ApprovalFacts = {
   content_withheld: boolean;
   /** This person may not see what the action holds. */
   content_redacted: boolean;
+  /** Who asked for it, when this person may be told. */
+  requested_by_name?: string | null;
   /** Null when the action posts, sends and creates nothing; absent from a server that does not say. */
   target?: ApprovalTarget | null;
 };

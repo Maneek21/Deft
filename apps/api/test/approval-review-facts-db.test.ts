@@ -165,6 +165,16 @@ test('every route says the same about the same action, and the post goes where t
   assert.deepEqual(rows, [{ space_id: room.launch }], 'the post is in the room the card named');
 });
 
+test('an approval names who asked for it, to a reader who may see that person', skip, async () => {
+  const id = await action('create_document', { title: 'Plan', markdown: 'Draft' });
+  assert.equal((await facts(id)).requested_by_name, 'Asha');
+  assert.equal((await facts(id, admin)).requested_by_name, 'Asha');
+  const guest = randomUUID();
+  await q(`INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,'Gus','human',false)`, [guest, `${guest}@example.test`]);
+  await q(`INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'guest',true)`, [randomUUID(), orgId, guest]);
+  assert.equal((await facts(id, guest)).requested_by_name, null, 'a guest who shares no room with them');
+});
+
 test('a reply names the room of the message it answers, and the thread it lands in', skip, async () => {
   const [first, reply] = [randomUUID(), randomUUID()];
   await q(`INSERT INTO messages(id,org_id,space_id,user_id,content,parent_id) VALUES($1,$3,$4,$5,'When do we launch?',NULL),($2,$3,$4,$5,'Thursday?',$1)`,

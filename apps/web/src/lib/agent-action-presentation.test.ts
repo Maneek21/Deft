@@ -19,7 +19,7 @@ test('native employee task proposals keep their canonical proposer attribution',
   const presentation = getAgentActionPresentation({ action: 'task_create', params: { title: 'Readiness review' },
     proposer: 'employee', source: 'mcp', employee_name: 'Hermes REL261018' });
   assert.equal(presentation.sourceLabel, 'Source: Hermes REL261018');
-  assert.equal(presentation.headline, 'Hermes REL261018 drafted a task');
+  assert.equal(presentation.headline, 'Hermes REL261018 wants to create a task');
   assert.equal(getAgentActionProposerName({ action: 'task_create', params: { employee_name: 'payload name' }, source: 'mcp' }), 'Connected agent');
   assert.deepEqual(getTaskReviewAssignment({ assignee_id: 'noah-id', project_id: 'northstar-id' }), [
     { label: 'Assignee', value: 'ID: noah-id' }, { label: 'Project', value: 'ID: northstar-id' },
@@ -61,7 +61,7 @@ test('module record approvals receive a specific, legible presentation', () => {
   assert.equal(presentation.kind, 'module');
   assert.equal(presentation.icon, 'module');
   assert.equal(presentation.title, 'Acme Corp');
-  assert.equal(presentation.approveLabel, 'Approve update');
+  assert.equal(presentation.approveLabel, 'Update record');
   assert.deepEqual(presentation.chips, [
     { label: 'Customer tracker', icon: 'project' },
     { label: 'Contacts', icon: 'book' },
@@ -82,7 +82,7 @@ test('module CSV imports show one truthful batch approval', () => {
   assert.equal(presentation.kind, 'module');
   assert.equal(presentation.eyebrow, 'App import draft');
   assert.equal(presentation.title, 'Import 2 Contacts records');
-  assert.equal(presentation.approveLabel, 'Approve import');
+  assert.equal(presentation.approveLabel, 'Import records');
   assert.equal(presentation.doneLabel, 'Records imported');
 });
 
@@ -94,7 +94,7 @@ test('module task-link approvals name both existing resources without exposing r
 
   assert.equal(presentation.kind, 'module');
   assert.equal(presentation.title, 'Link app record b57a1930 to CRM-5');
-  assert.equal(presentation.approveLabel, 'Approve link');
+  assert.equal(presentation.approveLabel, 'Link record');
   assert.deepEqual(presentation.chips, [
     { label: 'App record b57a1930', icon: 'book' },
     { label: 'CRM-5', icon: 'task' },
@@ -131,7 +131,7 @@ test('personal MCP retries identify the human request and hide host provenance',
   });
   assert.match(presentation.headline, /A workspace member/);
   assert.doesNotMatch(presentation.headline, /Defty/);
-  assert.equal(presentation.approveLabel, 'Approve retry');
+  assert.equal(presentation.approveLabel, 'Try again');
   assert.match(presentation.summary, /already created.*reused/i);
   assert.doesNotMatch(JSON.stringify(getSafeGenericParams(params)), /private-client|failed-action|__deft/);
 });
@@ -291,7 +291,7 @@ test('a note_to_wiki card says who will read the page, guests and agents include
   // Other knowledge cards are as they were.
   const wiki = getAgentActionPresentation({ action: 'wiki_write', params: { title: 'Guide', content: 'Text' } });
   assert.equal(wiki.title, 'Guide');
-  assert.equal(wiki.approveLabel, 'Approve save');
+  assert.equal(wiki.approveLabel, 'Save page');
   assert.equal(wiki.fullSummary, undefined);
 });
 
@@ -312,9 +312,9 @@ test('a refused approval is shown whole: only a runaway text is cut', () => {
   const runaway = approvalErrorText('x'.repeat(APPROVAL_ERROR_TEXT_LIMIT + 1));
   assert.equal(runaway.length, APPROVAL_ERROR_TEXT_LIMIT);
   assert.ok(runaway.endsWith('...'));
-  // Both variants of the card show their error through it, and neither cuts it itself.
+  // The card shows its error through it, in the one place both views share, and does not cut it itself.
   const card = readFileSync(new URL('../components/agent-action-card.tsx', import.meta.url), 'utf8');
-  assert.equal((card.match(/\{approvalErrorText\(localError\)\}/g) ?? []).length, 2);
+  assert.equal((card.match(/\{approvalErrorText\(localError\)\}/g) ?? []).length, 1);
   assert.doesNotMatch(card, /truncate\(localError/);
 });
 

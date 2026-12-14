@@ -30,6 +30,7 @@ import { Lightbox } from './lightbox';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
+import { useRoomReceipts } from '@/hooks/use-room-receipts';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
 import { resolveAgentCitationLink } from '@/lib/agent-citations';
 import useSWR, { mutate as swrMutate } from 'swr';
@@ -331,6 +332,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, fallbackData: {} },
   );
   useRoomPendingApprovalsRefresh(pendingBySpaceKey);
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
@@ -699,7 +701,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   };
 
   const renderPendingActions = (msgId: string) => {
-    const liveActions = pendingByMessage?.[msgId] ?? [];
+    const waiting = pendingByMessage?.[msgId] ?? [];
+    const liveActions = [...waiting, ...receiptsFor(msgId, waiting)];
     const actions = [...liveActions, ...retainedFailures(msgId, liveActions)];
     if (actions.length === 0) return null;
     return (
@@ -714,6 +717,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
               if (!res.ok) throw new Error(await apiErrorMessage(res, `Approve failed (${res.status})`));
               const body = await res.json().catch(() => ({ status: 'approved' }));
               retainFailure(msgId, action, body);
+              if (receiptsKey) swrMutate(receiptsKey);
               if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
               return body;
             }}

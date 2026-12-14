@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
+import { agentActionReceipts } from '../src/lib/agent-action-receipts.js';
 import { logAuditEvent } from '../src/lib/audit.js';
 import { db } from '../src/lib/db.js';
 import { taskRoutes } from '../src/routes/tasks.js';
@@ -326,6 +327,19 @@ test('a task an agent already has is not undone', skip, async () => {
     beforeState: { assignee_id: null, task_id: task }, afterState: { assignee_id: forge, task_id: task },
   });
   await refused(assigned, /^Already handed to Forge\.$/, { tasks: [task] }, 'assigned to an agent');
+  // Its receipt says so too, and one given to a person says nothing.
+  const own = await f.insertTask({ title: 'given to a person', assigneeId: f.adminId });
+  const toPerson = await f.insertAction({
+    action: 'assign_task', params: { task_identifier: own }, result: { task_id: own },
+    beforeState: { assignee_id: null, task_id: own }, afterState: { assignee_id: f.adminId, task_id: own },
+  });
+  const receipts = await agentActionReceipts({ id: f.requesterId, org_id: f.orgId, role: 'member' }, [assigned, toPerson]);
+  assert.equal(receipts.get(assigned)?.handed_to_name, 'Forge');
+  assert.equal(receipts.get(assigned)?.can_undo, false);
+  assert.equal(receipts.get(toPerson)?.handed_to_name, null);
+  await f.client.query(`UPDATE tasks SET created_by=$2, metadata='{"visibility":"restricted"}' WHERE id=$1`, [task, f.adminId]);
+  const unseen = await agentActionReceipts({ id: f.requesterId, org_id: f.orgId, role: 'member' }, [assigned]);
+  assert.equal(unseen.get(assigned)?.handed_to_name, 'an agent', 'to someone who cannot open the task');
 });
 
 test('a post that was edited or answered is not undone', skip, async () => {
