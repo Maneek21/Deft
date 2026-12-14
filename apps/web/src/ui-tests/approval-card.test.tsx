@@ -101,6 +101,17 @@ test('a server that does not say how far to trust an action gets the box that as
   assert.deepEqual(buttons(markup(older as AgentAction, 'compact')).slice(0, 2), ['Review', 'Dismiss']);
 });
 
+test('an old or thin action still gets a card with its verb', () => {
+  // As scripts/seed-product-browser-smoke.ts writes it: a source nobody knows, no message, no plan.
+  const thin = post({ source: 'product_browser_smoke', proposer: 'unknown', employee_name: null, target: { kind: 'space', id: 'room-9', name: 'general' } });
+  assert.match(read(markup(thin, 'review')), /^An agent wants to post in #general .*The gate opens at ten\./);
+  const bare = { id: 'a1', action: 'post_message', approval_status: 'pending', status: 'pending' } as AgentAction;
+  for (const action of [thin, { ...bare, params: { content: 'The gate opens at ten.' } }, { ...bare, params: {} }, { ...bare, params: {}, target: null, created_at: undefined }] as AgentAction[]) {
+    assert.deepEqual(buttons(markup(action, 'review')), ['Post message', 'Dismiss', 'Details']);
+    assert.ok(buttons(markup(action, 'compact')).includes('Dismiss'));
+  }
+});
+
 test('a reply says how its thread begins; a thread nobody can name is said, and asks once more', () => {
   const thread = (extra: object) => post({ action: 'send_message', target: { kind: 'thread', id: 'm1', name: 'beacon-2-launch', room_name: 'beacon-2-launch', ...extra } });
   const known = read(markup(thread({ starts_with: 'Who brings the list?' }), 'compact'));
