@@ -71,9 +71,14 @@ runner. Pages are named in `routes170.json`, one row per page file of the app.
 A row in `routes170.json` can also open a state: `do` (click, hover, focus, fill,
 press, see), `fail` and `late` (one answer fails or comes late), `storage`, and
 `answers` (a made-up reply, for a state the company is not in; its note says so).
+`change` keeps the real reply and changes a few of its values. `with` names other people who have the
+same page open, `print` takes the page as it prints, and `call` starts a real call between two windows
+(`call.mjs`): `incoming`, `join`, `open`, `notices`. The documents and the outside app that asks for access
+are made by `papers.mjs`.
 `group` names a set of rows: `long` holds long and full content (`long.mjs`), and
-`apps-installed` the pages of a small made-up App with one screen and private records
-(`app-package.mjs`, installed by `app.mjs` inside the throwaway stack). A job chooses `as` (owner, member, guest), `devices`
+`apps-installed` the pages of a small made-up App with one screen
+(`app-package.mjs`, installed by `app.mjs` inside the throwaway stack). Also `calls`, `frame`, `all-docs`
+and `all-sign-in`. A job chooses `as` (owner, admin, member, guest), `devices`
 and `accents`, and can be another `kind`:
 
 - `sweep`: `sweep.mjs` walks the `layouts` group at 360, 390, 768, 1280 and 1440,

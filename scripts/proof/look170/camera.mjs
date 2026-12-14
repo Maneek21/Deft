@@ -8,6 +8,7 @@ const phone = (width, height) => ({ viewport: { width, height }, deviceScaleFact
 export const DEVICES = {
   laptop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 },
   phone: phone(390, 844), small: phone(360, 780), w360: phone(360, 780), w768: phone(768, 1024),
+  w900: { viewport: { width: 900, height: 900 }, deviceScaleFactor: 2 },
   w1280: { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 },
 };
 export const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,6 +93,8 @@ async function doStep(page, written, say) {
   } catch (e) { if (!step.optional) throw e; }
 }
 
+const merge = (a, b) => (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(b) ? { ...a, ...Object.fromEntries(Object.entries(b).map(([k, v]) => [k, merge(a[k], v)])) } : b);
+
 // `clock` null: time runs (videos). `device` is a name from DEVICES or a context's own settings.
 export function camera({ base, privateDir, clock }) {
   const vars = JSON.parse(fs.readFileSync(path.join(privateDir, 'vars.json'), 'utf8'));
@@ -140,6 +143,9 @@ export function camera({ base, privateDir, clock }) {
         // `answers` gives the page a made-up reply for a state the company is not in (a first day, an expired invite).
         const made = route.answers?.[`${q.method()} ${p}`];
         if (made) return h.fulfill({ status: made.status ?? 200, contentType: 'application/json', body: JSON.stringify(made.body ?? {}) });
+        // `change` keeps the real reply and changes a few of its values.
+        const change = route.change?.[`${q.method()} ${p}`];
+        if (change) return h.fetch().then(async (real) => h.fulfill({ response: real, json: merge(await real.json(), change) })).catch(() => {});
         const late = Object.entries(route.late ?? {}).find(([f]) => p.startsWith(f));
         if (late) return pause(late[1]).then(() => h.continue()).catch(() => {});
         if (['GET', 'HEAD', 'OPTIONS'].includes(q.method())) return h.continue();
@@ -152,7 +158,7 @@ export function camera({ base, privateDir, clock }) {
         while (Date.now() - t0 < max) { if (waiting.size) calm = Date.now(); else if (Date.now() - calm > 700) return true; await pause(60); }
         return false;
       };
-      const answer = await page.goto(fillIn(route.path, as, encodeURIComponent), { waitUntil: 'load', timeout: 45_000 });
+      const answer = await page.goto(fillIn(route.path, as, (v) => (v.startsWith('?') ? v : encodeURIComponent(v))), { waitUntil: 'load', timeout: 45_000 });
       r.quiet = await quiet();
       r.landed = new URL(page.url()).pathname;
       r.missing = answer?.status() === 404 && !route.not_found;

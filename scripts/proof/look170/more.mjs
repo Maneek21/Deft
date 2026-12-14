@@ -14,6 +14,7 @@ import { sql, pinStandup } from '../lib/clock.mjs';
 import { storyTime } from './time.mjs';
 import { longContent } from './long.mjs';
 import { installApp } from './app.mjs';
+import { papers } from './papers.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > -1 ? process.argv[i + 1] : d; };
 const BASE = arg('base');
@@ -89,7 +90,11 @@ await step('an agent in the company drive', () => nadia.post(`/api/drives/${stat
 
 // ---- long and full content, and an App with a screen ----
 const long = await longContent({ nadia, state, sql, lit, step });
-const app = await installApp({ nadia, sql, step });
+const app = await installApp({ nadia, step });
+
+// ---- documents with comments, versions and a suggestion, and an outside app that asks for access ----
+const others = Object.fromEntries(['kai', 'mei'].map((k) => [k, sharedSession(state, BASE, k, people[k])]));
+const paper = await papers({ base: BASE, nadia, as: (k) => others[k], state, scout, tool, sql, lit, step, drive: long.longDrive });
 
 // ---- Defty ----
 await step('a Defty answer', async () => {
@@ -135,9 +140,9 @@ const vars = {
   skill: one('SELECT slug FROM skills WHERE org_id IS NULL ORDER BY slug LIMIT 1;'),
   wiki: one('SELECT slug FROM wiki_pages WHERE is_deleted = false ORDER BY slug LIMIT 1;') ?? one('SELECT slug FROM wiki_pages ORDER BY slug LIMIT 1;'),
   contact: Object.values(state.ids.contacts)[0]?.contactId,
-  ...long, ...app,
+  ...long, ...app, ...paper,
 };
-state.sessions = { ...state.sessions, nadia: nadia.toJSON() };
+state.sessions = { ...state.sessions, nadia: nadia.toJSON(), ...Object.fromEntries(Object.entries(others).map(([k, s]) => [k, s.toJSON()])) };
 delete state.password;
 fs.writeFileSync(file, JSON.stringify(state, null, 2));
 fs.writeFileSync(path.join(PRIVATE, 'vars.json'), JSON.stringify(vars, null, 2));

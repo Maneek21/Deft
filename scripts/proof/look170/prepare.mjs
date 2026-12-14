@@ -18,7 +18,7 @@ const state = JSON.parse(fs.readFileSync(path.join(PRIVATE, 'state.json'), 'utf8
 const story = storyTime();
 
 // Anything stamped between the start of the seed and now moves, in order, to
-// the half hour before the pictures' clock. Sign-in, job and migration tables keep real times.
+// the half hour before the pictures' clock. Sign-in, job and migration tables keep real times, and so do receipts: their time is part of what was signed.
 const from = new Date(Date.parse(state.startedAt) - 120_000).toISOString();
 const notes = sql(`SET TIME ZONE 'UTC'; SET session_replication_role = replica; SET client_min_messages = notice;
 CREATE TEMP TABLE look_skipped(t text, why text);
@@ -30,7 +30,7 @@ BEGIN
   FOR r IN SELECT c.table_name t, array_agg(c.column_name::text) cols FROM information_schema.columns c
     JOIN information_schema.tables b ON b.table_schema = c.table_schema AND b.table_name = c.table_name AND b.table_type = 'BASE TABLE'
     WHERE c.table_schema = 'public' AND c.data_type LIKE 'timestamp%' AND c.is_generated = 'NEVER'
-      AND c.table_name !~ '(session|two_step|seat|job_queue|migration|token|invite|lease|consent)'
+      AND c.table_name !~ '(session|two_step|seat|job_queue|migration|token|invite|lease|consent|^action_receipts$)'
     GROUP BY c.table_name
   LOOP
     sets := '';

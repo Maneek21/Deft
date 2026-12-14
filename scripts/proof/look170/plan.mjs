@@ -7,7 +7,7 @@ import { names, PEOPLE } from './pages.mjs';
 const read = (f) => JSON.parse(fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'));
 const { jobs } = read('look170.json');
 const MODES = ['light', 'dark'];
-const DEVICES = ['laptop', 'phone', 'small', 'w360', 'w768', 'w1280'];
+const DEVICES = ['laptop', 'phone', 'small', 'w360', 'w768', 'w900', 'w1280'];
 const ACCENTS = ['violet', 'moss', 'blue', 'plum', 'teal', 'graphite'];
 const stop = (why) => { console.error(`look170.json: ${why}`); process.exit(1); };
 const only = (list, allowed, what) => {

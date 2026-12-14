@@ -47,7 +47,7 @@ for (const device of job.devices) {
         const id = `${route.name}-${device}-${mode}${accent === 'violet' ? '' : `-${accent}`}${as === 'owner' ? '' : `-${as}`}`;
         const r = { id, page: route.name, as, device, mode, accent, errors: [], writes: [] };
         results.push(r);
-        let context; let endCall;
+        let context; let endCall; const others = [];
         try {
           const visit = await cam.open(browser, { route, as, device, mode, accent, r, init: route.call ? LISTEN : null });
           context = visit.context;
@@ -55,7 +55,12 @@ for (const device of job.devices) {
           if (r.missing) { console.log(`none ${id}`); continue; }
           if (route.redirects) { r.redirect_ok = r.landed.startsWith(route.redirects); console.log(`${r.redirect_ok ? 'ok  ' : 'LAND'} ${id} -> ${r.landed}`); continue; }
           if (route.call) endCall = await startCall({ cam, browser, visit, call: route.call, mode, device, database: `look_${SIDE}` });
+          // Other people who have the same page open at this moment.
+          for (const who of route.with ?? []) others.push((await cam.open(browser, { route: { path: route.path, who: 'everyone' }, as: who, device: 'laptop', mode, r: { errors: [], writes: [] } })).context);
+          if (others.length) await pause(1500);
           await cam.steps(page, quiet, route.do, as);
+          // As on paper: the print styles, on a sheet's width.
+          if (route.print) { await page.setViewportSize({ width: 794, height: 1123 }); await page.emulateMedia({ media: 'print' }); await pause(600); }
           // A chat opens at its newest message. Never scroll it there: say how far off it is.
           if (route.opens_at_end) r.below = (await scroller(page)).below;
           r.same_twice = await still(page, path.join(DIR, `${id}.png`));
@@ -73,6 +78,7 @@ for (const device of job.devices) {
           console.log(`FAIL ${id}: ${r.failed}`);
         } finally {
           await endCall?.().catch((e) => console.log(`the call did not end well: ${e.message}`));
+          for (const c of others) await c.close();
           await context?.close();
         }
       }
