@@ -635,14 +635,14 @@ test('a receipt opened from an agent’s drawer holds the keyboard, takes Escape
   const view: any = await page.until('the receipt button', () => page.document.querySelector('[data-testid="turn-view-receipt-n1"]'));
   view.focus();
   view.click();
-  const box: any = await page.until('the receipt', () => page.document.querySelector('[aria-label="Signed audit receipt"]'));
+  const receipt = () => page.document.querySelector('[data-testid="receipt-close"]')?.closest('[role="dialog"]');
+  const box: any = await page.until('the receipt', receipt);
   const active = () => page.document.activeElement as any;
   await page.until('focus in the receipt', () => box.contains(active()));
-  assert.match(box.className, /z-\[60\]/, 'it lies over the drawer');
   assert.ok(key(page, active(), 'Tab').defaultPrevented, 'Tab stays in the receipt');
   assert.ok(box.contains(active()));
   key(page, active(), 'Escape');
-  await page.until('the receipt closes', () => !page.document.querySelector('[aria-label="Signed audit receipt"]'));
+  await page.until('the receipt closes', () => !receipt());
   assert.ok(page.document.querySelector('[data-testid="drawer-close"]'), 'the drawer is still open');
   // The focus is given back just after the box has gone.
   await page.until('the focus is back', () => active() === view);

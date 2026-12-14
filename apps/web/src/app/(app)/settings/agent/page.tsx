@@ -375,15 +375,6 @@ export default function AgentSettingsPage() {
       if (opener?.isConnected && (document.activeElement === document.body || drawer?.contains(document.activeElement))) opener.focus();
     };
   }, [drawerId]);
-  const receiptRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!turnReceiptActionId) return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    receiptRef.current?.querySelector<HTMLElement>('[data-testid="receipt-close"]')?.focus();
-    return () => {
-      if (opener?.isConnected) opener.focus();
-    };
-  }, [turnReceiptActionId]);
   /** Tab goes round inside `box`. */
   const holdTab = (event: ReactKeyboardEvent, box: HTMLElement | null) => {
     if (event.key !== 'Tab') return;
@@ -720,21 +711,11 @@ export default function AgentSettingsPage() {
 
       {/* Phase 10 — turn-scoped receipt viewer (from the drawer) */}
       {turnReceiptActionId && (
-        <div
-          ref={receiptRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Signed audit receipt"
-          tabIndex={-1}
-          onKeyDown={(event) => holdTab(event, receiptRef.current)}
-          className="relative z-[60]"
-        >
-          <ReceiptViewer
-            actionId={turnReceiptActionId}
-            isOpen={turnReceiptActionId !== null}
-            onClose={() => setTurnReceiptActionId(null)}
-          />
-        </div>
+        <ReceiptViewer
+          actionId={turnReceiptActionId}
+          isOpen={turnReceiptActionId !== null}
+          onClose={() => setTurnReceiptActionId(null)}
+        />
       )}
 
       {/* Phase 10 — trust upgrade to autonomous */}

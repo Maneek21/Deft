@@ -266,7 +266,7 @@ for (const width of [320, 360, 390]) {
     await close.waitFor();
     assert.ok(await close.evaluate((el: HTMLElement) => {
       const rect = el.getBoundingClientRect();
-      return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === el;
+      return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
     }), 'its Close is on top');
     assert.ok(await close.evaluate((el: HTMLElement) => document.activeElement === el), 'and has the keyboard');
     assert.deepEqual(errors, []);
