@@ -70,6 +70,7 @@ function useArrivals(column: RefObject<HTMLDivElement | null>) {
     const element = column.current;
     if (!element) return;
     let waiting: Element | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let held: { on: Element; up: number } | null = null;
     const up = (on: Element) => element.getBoundingClientRect().bottom - on.getBoundingClientRect().top;
     const used = () => (element.contains(document.activeElement) ? document.activeElement
@@ -79,8 +80,9 @@ function useArrivals(column: RefObject<HTMLDivElement | null>) {
     const reveal = () => {
       hold();
       if (!waiting?.isConnected) waiting = null;
-      if (held || !waiting) return;
+      // Looked for by itself: what arrived after it may have gone again while somebody was on another notice.
       const next = element.querySelector('[data-notice-first]') ?? waiting;
+      if (held || !next) return;
       const card = next.getBoundingClientRect();
       const view = element.getBoundingClientRect();
       element.scrollTop += Math.max(Math.min(0, card.top - view.top - ROOM.top), card.bottom - view.bottom + ROOM.bottom);
@@ -97,13 +99,14 @@ function useArrivals(column: RefObject<HTMLDivElement | null>) {
     });
     arrivals.observe(element, { childList: true, subtree: true });
     // A moment later: focus is then where it went.
-    const later = () => { setTimeout(reveal); };
+    const later = () => { clearTimeout(timer); timer = setTimeout(reveal); };
     element.addEventListener('mouseover', hold);
     element.addEventListener('focusin', hold);
     element.addEventListener('scroll', hold);
     element.addEventListener('mouseleave', later);
     element.addEventListener('focusout', later);
     return () => {
+      clearTimeout(timer);
       arrivals.disconnect();
       element.removeEventListener('mouseover', hold);
       element.removeEventListener('focusin', hold);

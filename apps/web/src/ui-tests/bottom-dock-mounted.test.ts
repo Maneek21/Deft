@@ -36,7 +36,7 @@ const none = new Map();
 const endRing = () => window.__show({ ring: false });
 function Page() {
   const [threadMessage, setThreadMessage] = useState(null);
-  const [show, setShow] = useState({ call: false, expanded: false, muted: false, alerts: 0, ring: false, hint: false, people: 2 });
+  const [show, setShow] = useState({ call: false, expanded: false, muted: false, alerts: 0, ring: false, hint: false, people: 2, more: 0 });
   window.__show = (next) => setShow((now) => ({ ...now, ...next }));
   window.__toast = useToast();
   const chat = useMemo(() => ({
@@ -63,7 +63,7 @@ function Page() {
           {show.hint && <IosInstallHint />}
           {show.ring && <HuddleRingToast rings={[{ id: 'r1', huddle_id: 'h2', space_id: 's1', space_name: 'launch', created_by_name: 'Rahul Mehta', participants: [{}] }]} spaces={[{ id: 's1', type: 'public' }]} busy={false} onJoin={noop} onDismiss={endRing} />}
           <Toasts />
-          <NotificationToasts stack={{ cards, more: 0 }} onOpen={noop} onDismiss={noop} onMore={noop} />
+          <NotificationToasts stack={{ cards, more: show.more }} onOpen={noop} onDismiss={noop} onMore={noop} />
         </BottomNotices>
       </div>
     </ChatContext.Provider>
@@ -380,6 +380,50 @@ test('390×844: "is typing" in a channel is kept clear too', async () => {
   } finally { await f.close(); }
 });
 
+for (const shape of SHAPES.slice(0, 2)) {
+  test(`${shape.width}×${shape.height}: "Defty is reading" in a thread is kept clear too`, async () => {
+    const f = await open(shape, { thread: true });
+    try {
+      await draft(f.page);
+      await f.page.evaluate(() => {
+        (window as any).__show({ call: true, alerts: 1 });
+        (window as any).__deftDeliver('agent:working', { space_id: 's1', thread_id: 't1', agent_user_id: 'u-defty', agent_name: 'Defty', state: 'started', label: 'reading' });
+      });
+      // The channel says it as well; the thread's is the later one.
+      const line = f.page.getByRole('status').filter({ hasText: 'is reading the conversation' }).last();
+      await line.waitFor();
+      await frames(f.page);
+      const reading = await line.evaluate((element: Element) => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; });
+      const seen = await look(f.page);
+      assert.ok(reading.left >= seen.boxes.at(-1).left - 24 && reading.bottom <= seen.boxes.at(-1).top + 1, 'it stands on the thread\'s message box');
+      for (const over of [...seen.leaves, ...seen.call]) assert.equal(cross(over, reading), false, `"${over.name}" over "Defty is reading": ${JSON.stringify({ over, reading })}`);
+      nothingCovered(seen, 'while Defty reads');
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
+test('1024×768 by touch: the call strip, wider than the thread, keeps off a tall draft in the channel beside it', async () => {
+  const f = await open({ width: 1024, height: 768 }, { thread: true, touch: true });
+  try {
+    await f.page.locator('.deft-editor').first().click();
+    for (let line = 1; line <= 6; line++) {
+      await f.page.keyboard.type(`Line ${line}`);
+      await f.page.keyboard.press('Shift+Enter');
+    }
+    await f.page.evaluate(() => (window as any).__show({ call: true, alerts: 1 }));
+    await f.page.getByText('Rahul mentioned you').waitFor();
+    await frames(f.page);
+    const seen = await look(f.page);
+    assert.equal(seen.boxes.length, 2, 'the channel and the thread side by side');
+    const [channel, thread] = seen.boxes;
+    assert.ok(channel.top < thread.top - 40, `the channel's draft is the taller one: ${JSON.stringify(seen.boxes)}`);
+    assert.ok(seen.call.length === 1 && seen.call[0].left < channel.right, `the strip reaches into the channel: ${JSON.stringify(seen.call)}`);
+    nothingCovered(seen, 'unequal drafts');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
 test('1440×900: "is typing" is kept clear after a look at the Docs tab, where the call began', async () => {
   const f = await open({ width: 1440, height: 900 });
   try {
@@ -490,9 +534,11 @@ test('390×480: an invitation that arrives in a full column is seen, unless some
     assert.ok(Math.abs(await place() - before) <= 1, 'the one in use stays where it is');
     assert.equal((await ring()).seen, false);
     // Longer than an invitation lasts, and something else arrives meanwhile.
-    await f.page.evaluate(() => (window as any).__toast({ message: 'The seventh thing failed', tone: 'error' }));
+    await f.page.evaluate(() => (window as any).__toast({ message: 'The seventh thing is done' }));
+    await f.page.getByText('The seventh thing is done').waitFor({ state: 'attached' });
     await f.page.waitForTimeout(16_000);
     assert.ok(Math.abs(await place() - before) <= 1, 'still where it is');
+    assert.equal(await f.page.getByText('The seventh thing is done').count(), 0, 'what arrived last has gone again by itself');
     await close.evaluate((element: HTMLElement) => element.blur());
     await f.page.waitForTimeout(100);
     assert.equal((await ring()).seen, true, 'shown afterwards');
@@ -512,7 +558,7 @@ for (const shape of [{ width: 1024, height: 768 }, { width: 390, height: 844 }])
     const f = await open(shape, { touch: true });
     try {
       await f.page.evaluate(() => {
-        (window as any).__show({ call: true, alerts: 1, hint: true });
+        (window as any).__show({ call: true, alerts: 1, more: 2, hint: true });
         (window as any).__toast({ message: 'The document could not be made.', tone: 'error' });
       });
       await f.page.getByText('The document could not be made.').waitFor();
@@ -522,14 +568,15 @@ for (const shape of [{ width: 1024, height: 768 }, { width: 390, height: 844 }])
         const strip = [...document.querySelectorAll('[data-huddle-view^="compact-"]')].find(visible)!;
         return {
           fits: strip.getBoundingClientRect().left >= 0 && strip.getBoundingClientRect().right <= innerWidth && strip.firstElementChild!.scrollWidth <= strip.firstElementChild!.clientWidth,
-          buttons: [...strip.querySelectorAll('button'), ...document.querySelectorAll('#deft-bottom-notices button[aria-label^="Dismiss"]')].filter(visible).map((button) => {
+          buttons: [...strip.querySelectorAll('button'), ...document.querySelectorAll('#deft-bottom-notices button[aria-label^="Dismiss"], #deft-bottom-notices [aria-label="Notifications"] > button')].filter(visible).map((button) => {
             const r = button.getBoundingClientRect();
-            return { name: button.getAttribute('aria-label')!, width: r.width, height: r.height };
+            return { name: button.getAttribute('aria-label') ?? button.textContent!, width: r.width, height: r.height };
           }),
         };
       });
       assert.equal(seen.fits, true, 'the strip fits');
-      assert.ok(seen.buttons.length >= 6, JSON.stringify(seen.buttons));
+      assert.ok(seen.buttons.length >= 7, JSON.stringify(seen.buttons));
+      assert.ok(seen.buttons.some((button: { name: string }) => button.name === '+2 more'), JSON.stringify(seen.buttons));
       for (const button of seen.buttons) assert.ok(button.width >= 44 && button.height >= 44, JSON.stringify(button));
       assert.deepEqual(f.errors, []);
     } finally { await f.close(); }
