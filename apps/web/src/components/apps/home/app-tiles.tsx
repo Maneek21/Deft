@@ -12,10 +12,10 @@ export type AgentAccess = 'none' | 'read' | 'write';
 type Tone = 'on' | 'off' | 'review' | 'failed';
 
 const TONES: Record<Tone, { background: string; color: string }> = {
-  on: { background: 'rgba(48,164,108,0.14)', color: 'var(--status-green)' },
-  off: { background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' },
-  review: { background: 'var(--warning-subtle)', color: 'var(--warning)' },
-  failed: { background: 'var(--danger-subtle)', color: 'var(--error)' },
+  on: { background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' },
+  off: { background: 'var(--status-neutral-bg)', color: 'var(--status-neutral-fg)' },
+  review: { background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' },
+  failed: { background: 'var(--status-blocked-bg)', color: 'var(--status-blocked-fg)' },
 };
 
 export function StatusPill({ tone, children }: { tone: Tone; children: ReactNode }) {
@@ -29,11 +29,7 @@ export function StatusPill({ tone, children }: { tone: Tone; children: ReactNode
 
 function TileShell({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <article
-      aria-label={label}
-      className="flex min-w-0 flex-col rounded-xl p-4"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
-    >
+    <article aria-label={label} className="deft-soft-card flex min-w-0 flex-col p-4">
       {children}
     </article>
   );
@@ -47,7 +43,7 @@ function TileHeading({ icon, name, status, meta }: { icon: ReactNode; name: stri
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h3 title={name} className="min-w-0 truncate text-[0.875rem] font-semibold" style={{ color: 'var(--on-surface)' }}>{name}</h3>
+          <h3 className="min-w-0 text-[0.875rem] font-semibold [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{name}</h3>
           {status}
         </div>
         <p className="mt-1 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>{meta}</p>
@@ -64,9 +60,8 @@ function Description({ text }: { text: string | null }) {
   );
 }
 
-const buttonBase = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 text-[0.8125rem] font-medium disabled:opacity-60 md:min-h-9';
-const quiet = { background: 'var(--surface-container-high)', color: 'var(--on-surface)' };
-const primary = { background: 'var(--accent-fill)', color: 'var(--on-primary-container, #fff)' };
+const quiet = 'deft-btn deft-btn-secondary';
+const primary = 'deft-btn deft-btn-primary';
 
 function plural(count: number, one: string, many = `${one}s`) {
   return `${count} ${count === 1 ? one : many}`;
@@ -75,10 +70,11 @@ function plural(count: number, one: string, many = `${one}s`) {
 export function AgentAccessPicker({ module, label, disabled, onChange }: { module: ModuleInstallation; label: string; disabled: boolean; onChange: (value: AgentAccess) => void }) {
   const name = module.manifest.name || module.slug;
   return (
-    <label className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-[0.75rem] focus-within:ring-2 focus-within:ring-[color:var(--primary)] md:min-h-9" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+    <label className="flex min-h-11 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 text-[0.75rem] focus-within:ring-2 focus-within:ring-[color:var(--primary-container)] md:min-h-9" style={{ color: 'var(--on-surface-variant)' }}>
       <Bot size={14} className="shrink-0" aria-hidden />
       <span className="min-w-0 truncate">{label}</span>
       <select
+        data-boxed
         value={module.agentAccess}
         onChange={(event) => onChange(event.target.value as AgentAccess)}
         disabled={disabled}
@@ -139,7 +135,7 @@ export function ModuleAppTile({
       {canManage && <div className="mt-3"><AgentAccessPicker module={module} label="Defty and agents" disabled={disabled} onChange={onAgentAccess} /></div>}
       <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
         {module.enabled ? (
-          <Link href={`/modules/${encodeURIComponent(module.slug)}`} className={`${buttonBase} flex-1`} style={quiet}>
+          <Link href={`/modules/${encodeURIComponent(module.slug)}`} className={`${quiet} flex-1`}>
             Open
           </Link>
         ) : (
@@ -150,8 +146,7 @@ export function ModuleAppTile({
             type="button"
             onClick={onToggle}
             disabled={disabled}
-            className={buttonBase}
-            style={module.enabled ? quiet : primary}
+            className={module.enabled ? quiet : primary}
             aria-label={`${module.enabled ? 'Turn off' : 'Turn on'} ${name}`}
           >
             {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Power size={14} aria-hidden />}
@@ -162,12 +157,12 @@ export function ModuleAppTile({
       {canManage && !owned && (module.source === 'sideloaded' || bundled?.updateAvailable || extraActions) && (
         <div className="mt-2 flex flex-wrap gap-2 border-t pt-3" style={{ borderColor: 'var(--ghost-border)' }}>
           {module.source === 'sideloaded' && (
-            <button type="button" onClick={onUploadVersion} disabled={disabled} className={buttonBase} style={quiet} aria-label={`Upload a new version of ${name}`}>
+            <button type="button" onClick={onUploadVersion} disabled={disabled} className={quiet} aria-label={`Upload a new version of ${name}`}>
               <FileUp size={14} aria-hidden /> Upload new version
             </button>
           )}
           {module.source === 'bundled' && bundled?.updateAvailable && (
-            <button type="button" onClick={onBundledUpdate} disabled={disabled} className={buttonBase} style={primary}>
+            <button type="button" onClick={onBundledUpdate} disabled={disabled} className={primary}>
               <RefreshCw size={14} aria-hidden /> Update to v{bundled.version ?? 'latest'}
             </button>
           )}
@@ -206,7 +201,7 @@ export function PackageAppTile({ app, canManage, parts = [], locked = false, onA
         </div>
       )}
       <div className="mt-auto flex items-center gap-2 pt-4">
-        <Link href={href} className={`${buttonBase} flex-1`} style={app.state === 'staged' && canManage ? primary : quiet}>
+        <Link href={href} className={`${app.state === 'staged' && canManage ? primary : quiet} flex-1`}>
           {app.state === 'staged' && canManage ? 'Review and turn on' : canManage ? 'Manage' : 'Details'}
         </Link>
       </div>
@@ -236,8 +231,7 @@ export function AvailableAppTile({
           type="button"
           onClick={onInstall}
           disabled={!canManage || busy || locked}
-          className={`${buttonBase} w-full`}
-          style={canManage ? primary : quiet}
+          className={`${canManage ? primary : quiet} w-full whitespace-normal`}
           aria-label={canManage ? `Install ${module.name}` : `Only owners and admins can install ${module.name}`}
         >
           {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Download size={14} aria-hidden />}

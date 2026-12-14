@@ -35,19 +35,10 @@ export function BuildYourOwnPanel({
   children?: ReactNode;
 }) {
   return (
-    <section
-      aria-labelledby="build-your-own-title"
-      className="relative overflow-hidden rounded-2xl p-5 md:p-6"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
-    >
-      <div
-        aria-hidden
-        className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full opacity-60 blur-3xl"
-        style={{ background: 'var(--bg-active)' }}
-      />
-      <div className="relative flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+    <section aria-labelledby="build-your-own-title" className="deft-soft-card p-5 md:p-6">
+      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div className="max-w-xl">
-          <h2 id="build-your-own-title" className="text-[1.0625rem] font-semibold" style={{ color: 'var(--on-surface)' }}>
+          <h2 id="build-your-own-title" className="deft-section-title" style={{ color: 'var(--on-surface)' }}>
             Build your own app
           </h2>
           <p className="mt-1.5 text-[0.8125rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
@@ -72,8 +63,7 @@ export function BuildYourOwnPanel({
               type="button"
               onClick={onUpload}
               disabled={busy}
-              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-[0.8125rem] font-semibold text-white disabled:opacity-60"
-              style={{ background: 'var(--accent-fill)' }}
+              className="deft-btn deft-btn-primary"
             >
               <FileUp size={15} aria-hidden /> Upload an app
             </button>
@@ -82,8 +72,7 @@ export function BuildYourOwnPanel({
                 type="button"
                 onClick={onPair}
                 disabled={busy}
-                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium disabled:opacity-60"
-                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
+                className="deft-btn deft-btn-secondary"
               >
                 <KeyRound size={14} aria-hidden /> Pair Codex
               </button>
@@ -93,7 +82,7 @@ export function BuildYourOwnPanel({
           <p className="text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>Owners and admins add apps.</p>
         )}
       </div>
-      {children && <div className="relative mt-4">{children}</div>}
+      {children && <div className="mt-4">{children}</div>}
     </section>
   );
 }
@@ -101,12 +90,10 @@ export function BuildYourOwnPanel({
 function SectionHeading({ id, title, count, hint }: { id: string; title: string; count?: number; hint?: string }) {
   return (
     <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-      <h2 id={id} className="flex items-center gap-2 text-[0.8125rem] font-semibold" style={{ color: 'var(--on-surface)' }}>
+      <h2 id={id} className="deft-section-title flex items-center gap-2" style={{ color: 'var(--on-surface)' }}>
         {title}
         {count !== undefined && (
-          <span className="rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
-            {count}
-          </span>
+          <span className="deft-count">{count}</span>
         )}
       </h2>
       {hint && <p className="text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>{hint}</p>}
@@ -124,8 +111,7 @@ export function AppsSearch({ value, onChange }: { value: string; onChange: (valu
         onChange={(event) => onChange(event.target.value)}
         type="search"
         placeholder="Find an app"
-        className="min-h-11 w-full rounded-lg border py-2 pl-9 pr-3 text-[0.8125rem] md:min-h-10"
-        style={{ background: 'var(--surface-container-low)', borderColor: 'var(--ghost-border)', color: 'var(--on-surface)' }}
+        className="deft-input pl-9!"
       />
     </label>
   );
