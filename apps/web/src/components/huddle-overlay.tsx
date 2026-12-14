@@ -10,7 +10,7 @@ import {
   videoLimitMessage,
   type CallConnection,
 } from '@/lib/huddle-call';
-import { CALL_BOTTOM, useCallDock } from '@/lib/bottom-dock';
+import { CALL_BOTTOM, useCallDock, useCallStrip } from '@/lib/bottom-dock';
 import { PersonAvatar } from './person-avatar';
 
 type HuddleMember = {
@@ -96,8 +96,8 @@ export function HuddleOverlayView({
   const laptopStrip = useRef<HTMLDivElement>(null);
   useCallDock(sheet);
   useCallDock(panel);
-  useCallDock(phoneStrip);
-  useCallDock(laptopStrip);
+  useCallStrip(phoneStrip);
+  useCallStrip(laptopStrip);
 
   return (
     <>
@@ -107,7 +107,7 @@ export function HuddleOverlayView({
         <>
           {/* Backdrop — mobile only, dims chat behind the sheet */}
           <div
-            className="md:hidden fixed inset-0 z-[59] bg-black/50 backdrop-blur-sm animate-fade-in"
+            className="md:hidden fixed inset-0 z-[59] bg-black/50 backdrop-blur-sm motion-safe:animate-[fade-in_150ms_ease-out]"
             onClick={onToggleExpanded}
             aria-hidden
           />
@@ -116,12 +116,11 @@ export function HuddleOverlayView({
           <div
             ref={sheet}
             data-huddle-view="sheet-phone"
-            className="md:hidden fixed left-0 right-0 bottom-0 z-[61] rounded-t-2xl flex flex-col"
+            className="md:hidden fixed left-0 right-0 bottom-0 z-[61] rounded-t-2xl flex flex-col motion-safe:animate-[huddleSlideUp_200ms_cubic-bezier(0.16,1,0.3,1)]"
             style={{
               background: 'var(--surface-container-highest, #1e1e2e)',
               maxHeight: call.anyVideo ? '90dvh' : '75dvh',
               paddingBottom: 'max(env(safe-area-inset-bottom), 8px)',
-              animation: 'huddleSlideUp 200ms cubic-bezier(0.16, 1, 0.3, 1)',
               boxShadow: '0 -16px 48px rgba(0,0,0,0.5)',
             }}
             role="dialog"
@@ -178,7 +177,6 @@ export function HuddleOverlayView({
           from { opacity: 0; }
           to { opacity: 1; }
         }
-        .animate-fade-in { animation: fade-in 150ms ease-out; }
       `}</style>
     </>
   );
@@ -200,7 +198,7 @@ function StatusDot({ connection, size }: { connection: CallConnection; size: 8 |
     <div className="relative flex-shrink-0" aria-hidden>
       <div className={`${box} rounded-full`} style={{ background: color }} />
       {connection !== 'failed' && (
-        <div className={`absolute inset-0 ${box} rounded-full animate-ping opacity-40`} style={{ background: color }} />
+        <div className={`absolute inset-0 ${box} rounded-full motion-safe:animate-ping opacity-40`} style={{ background: color }} />
       )}
     </div>
   );
@@ -280,7 +278,7 @@ function VideoGrid({ call, aspect }: { call: CallView; aspect: 'portrait' | 'lan
               <VideoView stream={stream} mirrored={isSelf} label={isSelf ? 'self' : p.user_id} />
             ) : (
               <div className="absolute inset-0 flex items-center justify-center">
-                <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={48} fontSize={16} />
+                <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={48} fontSize={16} silent />
               </div>
             )}
             <div className="absolute left-1.5 bottom-1.5 right-1.5 flex items-center gap-1 min-w-0" aria-hidden>
@@ -353,7 +351,7 @@ function CompactBarMobile({ call, onToggleExpanded }: { call: CallView; onToggle
             );
           })}
           {participants.length > 3 && (
-            <div className="w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-medium border-2"
+            <div className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-medium border-2"
               style={{ background: 'var(--surface-container-low)', color: 'var(--text-tertiary)', borderColor: 'var(--surface-container-highest, #1e1e2e)' }}>
               +{participants.length - 3}
             </div>
@@ -536,7 +534,7 @@ function ControlTile({
       >
         {icon}
       </div>
-      <span className="text-[10px] font-medium" style={{ color: isActive ? activeColor : 'var(--text-secondary)' }}>
+      <span className="text-[11px] font-medium" style={{ color: isActive ? activeColor : 'var(--text-secondary)' }}>
         {label}
       </span>
     </button>
@@ -553,12 +551,12 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
   const { participants, orgMembers, speakingMap, muted, cameraOn } = call;
   return (
     <div
-      className="flex items-center gap-2 px-3 py-2 rounded-xl cursor-pointer select-none"
+      // Wider on touch, where its buttons are 44px.
+      className="flex w-[320px] items-center gap-2 px-3 py-2 rounded-xl cursor-pointer select-none pointer-coarse:w-[400px]"
       style={{
         background: 'var(--surface-container-highest, #1e1e2e)',
         border: '1px solid var(--border-default)',
         boxShadow: '0 8px 32px rgba(0,0,0,0.3)',
-        width: 320,
       }}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest('button')) return;
@@ -571,7 +569,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
         <div className="text-[11px] font-semibold truncate" style={{ color: 'var(--text-primary, #e0e0e0)' }}>
           #{call.spaceName}
         </div>
-        <StatusLine call={call} className="text-[9px] truncate" />
+        <StatusLine call={call} className="text-[11px] truncate" />
       </div>
 
       <div className="flex -space-x-1.5 flex-shrink-0">
@@ -590,7 +588,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
           );
         })}
         {participants.length > 3 && (
-          <div className="w-6 h-6 rounded-full flex items-center justify-center text-[8px] font-medium border-2"
+          <div className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-medium border-2"
             style={{ background: 'var(--surface-container-low)', color: 'var(--text-tertiary)', borderColor: 'var(--surface-container-highest, #1e1e2e)' }}>
             +{participants.length - 3}
           </div>
@@ -598,7 +596,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
       </div>
 
       <button type="button" onClick={call.onToggleMute}
-        className="p-1.5 rounded-full transition-colors flex-shrink-0"
+        className="deft-control flex items-center justify-center p-1.5 rounded-full transition-colors flex-shrink-0"
         style={{ background: muted ? '#ef4444' : 'var(--surface-container-low)', color: muted ? 'white' : 'var(--text-primary)' }}
         aria-label={muted ? 'Unmute huddle microphone' : 'Mute huddle microphone'}
         title={muted ? 'Unmute' : 'Mute'}>
@@ -606,7 +604,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
       </button>
 
       <button type="button" onClick={call.onToggleCamera}
-        className="p-1.5 rounded-full transition-colors flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+        className="deft-control flex items-center justify-center p-1.5 rounded-full transition-colors flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
         style={{ background: cameraOn ? '#22c55e' : 'var(--surface-container-low)', color: cameraOn ? 'white' : 'var(--text-primary)' }}
         aria-label={cameraLabel(cameraOn)}
         aria-pressed={cameraOn}
@@ -616,7 +614,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
       </button>
 
       <button type="button" onClick={onToggleExpanded}
-        className="p-1 rounded-full flex-shrink-0"
+        className="deft-control flex items-center justify-center p-1 rounded-full flex-shrink-0"
         style={{ color: 'var(--text-tertiary)' }}
         aria-label={expanded ? 'Minimize huddle' : 'Expand huddle'}
         title={expanded ? 'Minimize' : 'Expand'}>
@@ -624,7 +622,7 @@ function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
       </button>
 
       <button type="button" onClick={call.onLeave}
-        className="p-1.5 rounded-full flex-shrink-0 transition-opacity hover:opacity-90"
+        className="deft-control flex items-center justify-center p-1.5 rounded-full flex-shrink-0 transition-opacity hover:opacity-90"
         style={{ background: '#ef4444', color: 'white' }}
         aria-label="Leave huddle"
         title="Leave huddle">
@@ -640,12 +638,11 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
   const { participants, orgMembers, speakingMap, muted, cameraOn } = call;
   return (
     <div
-      className="rounded-xl overflow-hidden"
+      className="rounded-xl overflow-hidden motion-safe:animate-[huddleSlideUp_150ms_ease-out]"
       style={{
         background: 'var(--surface-container-highest, #1e1e2e)',
         border: '1px solid var(--border-default)',
         width: call.anyVideo ? 400 : 320,
-        animation: 'huddleSlideUp 150ms ease-out',
       }}
     >
       <div className="flex items-center justify-between px-4 py-3"
@@ -660,7 +657,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
               Huddle
             </span>
           </div>
-          <StatusLine call={call} className="text-[10px] mt-0.5 ml-4" />
+          <StatusLine call={call} className="text-[11px] mt-0.5 ml-4" />
         </div>
         <button type="button" onClick={onMinimize} className="p-1.5 rounded-md hover:opacity-70"
           aria-label="Minimize huddle"
@@ -693,7 +690,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
                     </div>
                   )}
                 </div>
-                <span aria-hidden className="text-[10px] truncate max-w-[72px] text-center"
+                <span aria-hidden className="text-[11px] truncate max-w-[72px] text-center"
                   style={{ color: speaking ? '#22c55e' : 'var(--text-secondary)' }}>
                   {name.split(' ')[0]}
                 </span>
@@ -744,7 +741,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
 // ═══ Participant Avatar with Speaking Ring ═══
 
 function ParticipantDot({
-  name, avatarUrl, muted, speaking, size = 24, fontSize = 10,
+  name, avatarUrl, muted, speaking, size = 24, fontSize = 11, silent,
 }: {
   name?: string;
   avatarUrl?: string | null;
@@ -752,6 +749,8 @@ function ParticipantDot({
   speaking?: boolean;
   size?: number;
   fontSize?: number;
+  /** What it stands in already says all of this. */
+  silent?: boolean;
 }) {
   return (
     <PersonAvatar
@@ -766,7 +765,7 @@ function ParticipantDot({
         opacity: muted ? 0.6 : 1,
         transitionDuration: '200ms',
       }}
-      title={`${name || 'User'}${muted ? ' (muted)' : ''}${speaking ? ' (speaking)' : ''}`}
+      title={silent ? undefined : `${name || 'User'}${muted ? ' (muted)' : ''}${speaking ? ' (speaking)' : ''}`}
     />
   );
 }

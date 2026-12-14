@@ -45,13 +45,15 @@ before(async () => {
   const result = await build({
     stdin: { resolveDir: web, loader: 'tsx', contents: `
       import { createRoot } from 'react-dom/client';
+      import { AuthContext } from './src/lib/auth-context';
+      import { BottomNotices } from './src/components/bottom-notices';
       import { Toasts, useToast } from './src/components/toast';
-      function Page() { window.toast = useToast(); return <Toasts />; }
+      function Page() { window.toast = useToast(); return <><input aria-label="Message" /><BottomNotices><Toasts /></BottomNotices></>; }
       const root = createRoot(document.getElementById('root'));
-      window.render = (who) => root.render(<><Page key={who} /></>);
+      window.render = (who) => root.render(who && <AuthContext.Provider key={who} value={{ user: { id: who } }}><Page /></AuthContext.Provider>);
       window.render('nadia');` },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
-    define: { 'process.env.NODE_ENV': '"test"' }, alias: { '@': path.join(web, 'src') },
+    define: { 'process.env.NODE_ENV': '"test"' }, banner: { js: 'var process = { env: { NODE_ENV: "test" } };' }, alias: { '@': path.join(web, 'src') },
   });
   code = result.outputFiles[0].text;
 });
@@ -74,6 +76,7 @@ async function page(t: { after: (run: () => unknown) => void }) {
   window.eval(code);
   t.after(() => window.happyDOM.close());
   const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+  for (let wait = 0; wait < 100 && !window.document.querySelector('[role="region"]'); wait++) await settle();
   await settle();
   return {
     window, document: window.document, settle,
@@ -123,8 +126,9 @@ test('a failed action says so, stays, and can be tried again', async (t) => {
   assert.deepEqual(f.toasts(), [], 'done');
 });
 
-test('three at most: an error or a failed action is not pushed out, and nothing is left for the next person', async (t) => {
+test('three at most, but nothing that went wrong is pushed out for a fourth', async (t) => {
   const f = await page(t);
+  const texts = () => f.toasts().map((text: string) => text.replace(/“Undo.*/, ''));
   f.window.toast({ message: 'First' });
   f.window.toast({ message: 'Broken', tone: 'error' });
   f.window.toast({ message: 'Posted', action: { label: 'Undo', run: async () => { throw new Error('No.'); } } });
@@ -133,8 +137,59 @@ test('three at most: an error or a failed action is not pushed out, and nothing 
   await f.settle();
   for (const message of ['Second', 'Third']) f.window.toast({ message });
   await f.settle();
-  assert.deepEqual(f.toasts().map((text: string) => text.replace(/“Undo.*/, '')), ['Broken', 'Posted', 'Third']);
+  assert.deepEqual(texts(), ['Broken', 'Posted', 'Third']);
+  f.window.toast({ message: 'Broken again', tone: 'error' });
+  f.window.toast({ message: 'And again', tone: 'error' });
+  f.window.toast({ message: 'Fourth' });
+  await f.settle();
+  assert.deepEqual(texts(), ['Broken', 'Posted', 'Broken again', 'And again', 'Fourth'], 'what went wrong stays, and the new one is seen');
+});
+
+test('what is said to one person is never shown to the next', async (t) => {
+  const f = await page(t);
+  const late = f.window.toast;
+  late({ message: 'For Nadia' });
+  await f.settle();
+  assert.deepEqual(f.toasts(), ['For Nadia']);
+  f.window.render(null);
+  await f.settle();
+  late({ message: 'After signing out' });
   f.window.render('omar');
-  for (let wait = 0; wait < 50 && f.toasts().length > 0; wait++) await f.settle();
+  await f.settle();
+  late({ message: 'After Omar signed in' });
+  await f.settle();
   assert.deepEqual(f.toasts(), []);
+  f.window.toast({ message: 'For Omar' });
+  await f.settle();
+  assert.deepEqual(f.toasts(), ['For Omar']);
+});
+
+test('the keyboard keeps its place: the next message, else where it came from', async (t) => {
+  const f = await page(t);
+  const input = f.document.querySelector('input');
+  const closing = (text: string) => ([...f.document.querySelectorAll('[data-toast]')] as any[]).find((toast) => toast.textContent.startsWith(text)).querySelector('[data-toast-close]');
+  let end = () => {};
+  f.window.toast({ message: 'Could not save', tone: 'error' });
+  f.window.toast({ message: 'Posted', action: { label: 'Undo', run: () => new Promise<void>((resolve) => { end = resolve; }) } });
+  await f.settle();
+  input.focus();
+  closing('Could not save').focus();
+  closing('Could not save').click();
+  await f.settle();
+  assert.deepEqual(f.toasts(), ['PostedUndo']);
+  assert.equal(f.document.activeElement, closing('Posted'), 'on to the next message');
+  const undo = f.button('Undo');
+  undo.focus();
+  undo.click();
+  await f.settle();
+  assert.equal(undo.getAttribute('aria-disabled'), 'true');
+  assert.equal(undo.disabled, false);
+  assert.equal(f.document.activeElement, undo, 'it stays on the button while that runs');
+  closing('Posted').click();
+  await f.settle();
+  assert.equal(f.toasts().length, 1, 'no closing while it runs');
+  end();
+  await f.settle();
+  assert.deepEqual(f.toasts(), []);
+  assert.equal(f.document.activeElement, input, 'back where it came from');
 });
