@@ -46,13 +46,17 @@ function reachedByTab(el: HTMLElement): boolean {
 /** What opened each open overlay, by its [data-overlay] element. */
 const openedBy = new WeakMap<Element, () => HTMLElement | null>();
 
+/** The button of a menu that closes in this same step, its focused item already gone: one click closed it and opened a dialog. */
+let closingAnchor: HTMLElement | null = null;
+
 /**
  * What opens a dialog now, nearest first: the focused control, then what opened the menu or sheet that control is in, for
  * when that has closed by the time the dialog does.
  */
 function currentOpeners(): HTMLElement[] {
   const chain: HTMLElement[] = [];
-  let next: Element | null = document.activeElement;
+  const active = document.activeElement;
+  let next: Element | null = active && active !== document.body ? active : closingAnchor;
   while (next instanceof HTMLElement && next !== document.body && !chain.includes(next)) {
     chain.push(next);
     const overlay: Element | null = next.closest('[data-overlay]');
@@ -240,7 +244,11 @@ function useReturnFocus(open: boolean, anchorRef?: RefObject<HTMLElement | null>
   useEffect(() => {
     if (open) {
       lastOpen.current = true;
-      return;
+      const anchor = anchorRef?.current ?? null;
+      return () => {
+        closingAnchor = anchor;
+        requestAnimationFrame(() => { if (closingAnchor === anchor) closingAnchor = null; });
+      };
     }
     if (!lastOpen.current) return;
     lastOpen.current = false;
@@ -328,8 +336,22 @@ export function AppDialog({
 }) {
   const mounted = useMounted();
   const panelRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [titleCut, setTitleCut] = useState(false);
   const titleId = useId();
   const descriptionId = useId();
+
+  // A title of more than four lines is cut, and the body starts with all of it.
+  useEffect(() => {
+    const heading = titleRef.current;
+    if (!mounted || !open || !heading) return;
+    const measure = () => setTitleCut(heading.scrollHeight > heading.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const resized = new ResizeObserver(measure);
+    resized.observe(heading);
+    return () => resized.disconnect();
+  }, [mounted, open, title]);
 
   useBodyScrollLock(open);
   const layer = useOverlayDismiss({ open, onClose, refs: [panelRef], closeOnOutside: false });
@@ -376,24 +398,33 @@ export function AppDialog({
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => handleFocusTrap(event, panelRef.current)}
       >
-        {(title || description || headerActions) && (
+        {(title || headerActions) && (
           <div className="relative flex-shrink-0 px-5 pt-5">
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            {/* The title wraps beside the buttons, which stay at the top. They go below only when they leave it under 128 px. */}
+            <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-1">
             {title && (
-              <h2 id={titleId} title={titleHint} className="deft-section-title min-w-0 [overflow-wrap:anywhere]" style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}>
+              <h2 ref={titleRef} id={titleId} title={titleHint} className="deft-section-title line-clamp-4 min-w-0 flex-1 basis-32 self-center [overflow-wrap:anywhere]" style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}>
                 {title}
               </h2>
             )}
             {headerActions && <div className="ml-auto flex min-w-0 items-center gap-1">{headerActions}</div>}
             </div>
-            {description && (
-              <p id={descriptionId} className="mt-2 text-[0.8125rem] leading-relaxed [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
-                {description}
-              </p>
-            )}
           </div>
         )}
-        <div className="min-h-0 flex-1 overflow-y-auto break-words px-5 py-4">{children}</div>
+        {/* Everything but the title and the buttons scrolls, so no text pushes the buttons off the screen. */}
+        <div className="min-h-0 flex-1 overflow-y-auto break-words px-5 py-4">
+          {title && titleCut && (
+            <p aria-hidden="true" data-full-title="" className="mb-4 text-[0.8125rem] font-semibold leading-relaxed [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>
+              {titleHint ?? title}
+            </p>
+          )}
+          {description && (
+            <p id={descriptionId} className={`${titleCut ? '' : title || headerActions ? '-mt-2 ' : 'mt-1 '}mb-4 text-[0.8125rem] leading-relaxed [overflow-wrap:anywhere]`} style={{ color: 'var(--on-surface-variant)' }}>
+              {description}
+            </p>
+          )}
+          {children}
+        </div>
         {footer && (
           <div className="flex-shrink-0 px-5 pb-5 pt-1">
             {footer}
