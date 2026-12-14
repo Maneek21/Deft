@@ -52,12 +52,19 @@ const SPACES = [
 const ENTRY = `
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import { api } from '@/lib/api';
+import { AuthContext, useAuth } from '@/lib/auth-context';
 import { ChatContext } from '@/lib/chat-context';
 import { Sidebar } from ${file('src/components/sidebar.tsx')};
+import { MentionAutocomplete } from ${file('src/components/mention-autocomplete.tsx')};
+import { PublicSpacePreview } from ${file('src/components/public-space-preview.tsx')};
 import { SpaceMembersPanel } from ${file('src/components/space-members-panel.tsx')};
 import { SpaceChat } from ${file('src/components/space-chat.tsx')};
 import { ThreadPanel } from ${file('src/components/thread-panel.tsx')};
 const { messages, members, spaces } = globalThis.__senders;
+// The list of names keeps what it loads only for the same signed-in session.
+const token = 'h.' + btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 'test' })) + '.s';
+api.getAccessToken = () => token;
 const presence = new Map(messages.map((m) => [m.user_id, 'online']));
 const context = { spaces: [{ id: 's1', name: 'launch', type: 'public', description: null, topic: null, is_default: false }], activeSpaceId: 's1',
   setActiveSpaceId() {}, syncActiveSpaceIdFromUrl() {}, presence, threadMessage: null, setThreadMessage() {}, unreadCounts: new Map(),
@@ -69,9 +76,14 @@ const surface = globalThis.__senders.surface === 'thread'
   ? createElement(Sidebar, { spaces, activeSpaceId: 's1', onSelectSpace() {}, presence, mobileOpen: false, setMobileOpen() {} })
   : globalThis.__senders.surface === 'members'
   ? createElement(SpaceMembersPanel, { spaceId: 's1', spaceName: 'launch', spaceType: 'public', onClose() {} })
+  : globalThis.__senders.surface === 'preview'
+  ? createElement(PublicSpacePreview, { spaceId: 's1', ready: true, initialThreadId: 'nadia' })
+  : globalThis.__senders.surface === 'names'
+  ? createElement(MentionAutocomplete, { query: '', onSelect(chosen) { globalThis.__senders.chosen = chosen; }, onClose() {} })
   : createElement(SpaceChat, { spaceId: 's1', spaceName: 'launch', spaceType: 'public' });
 globalThis.__senders.root = createRoot(document.getElementById('root'));
-globalThis.__senders.root.render(createElement(ChatContext.Provider, { value: context }, surface));
+globalThis.__senders.root.render(createElement(AuthContext.Provider, { value: useAuth() },
+  createElement(ChatContext.Provider, { value: context }, surface)));
 `;
 
 let code = '';
@@ -110,14 +122,17 @@ before(async () => {
 const open: Array<() => Promise<void>> = [];
 after(async () => { for (const close of open) await close(); });
 
-async function show(surface: 'channel' | 'thread' | 'side menu' | 'members') {
+async function show(surface: 'channel' | 'thread' | 'side menu' | 'members' | 'names' | 'preview') {
   const window = new Window({ url: 'http://127.0.0.1/chat?space=s1', settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
   window.document.body.innerHTML = '<div id="root"></div>';
   window.__senders = { surface, messages: MESSAGES, members: MEMBERS, spaces: SPACES };
   window.__deftApiOverride = (_method: string, bare: string) => {
     if (bare === '/api/messages/s1') return { body: { messages: MESSAGES, next_cursor: null } };
+    if (bare === '/api/spaces/s1') return { body: { id: 's1', name: 'launch', type: 'public' } };
     if (bare === '/api/messages/nadia/thread') return { body: { parent: MESSAGES[0], replies: MESSAGES.slice(1) } };
     if (bare.startsWith('/api/members/u-')) {
+      // As the server answers: a paused agent and a webhook are in no member list.
+      if (['/api/members/u-paused', '/api/members/u-hook'].includes(bare)) return { status: 404, body: { error: 'Member not found', code: 'NOT_FOUND' } };
       const sender = MESSAGES.find((entry) => `/api/members/${entry.user_id}` === bare)!;
       return { body: { id: sender.user_id, name: sender.user_name, kind: sender.user_kind, email: '', avatar_url: null, role: 'member', last_seen_at: null } };
     }
@@ -133,8 +148,10 @@ async function show(surface: 'channel' | 'thread' | 'side menu' | 'members') {
   window.eval(code);
   open.push(async () => { window.__senders.root?.unmount(); await window.happyDOM.close(); });
   const started = Date.now();
-  while (!window.document.body.textContent.includes('Over budget')) {
-    assert.ok(Date.now() - started < 15_000, `the messages and the agents' states: ${window.document.body.textContent.slice(0, 600)}\n${problems.join('\n')}`);
+  // The last thing to arrive: an agent's state, or where no state shows, the last row.
+  const last = { names: 'Flint', preview: 'Hello from hook', channel: 'Over budget', thread: 'Over budget', 'side menu': 'Over budget', members: 'Over budget' }[surface];
+  while (!window.document.body.textContent.includes(last)) {
+    assert.ok(Date.now() - started < 15_000, `the rows and the agents' states: ${window.document.body.textContent.slice(0, 600)}\n${problems.join('\n')}`);
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   return window.document;
@@ -202,17 +219,50 @@ test('the profile card keeps the shape and says the state, and only a person is 
       dot: open.querySelector('[style*="--status-green"]') !== null,
       active: open.textContent.includes('Active now'),
       offline: open.textContent.includes('Offline'),
+      message: [...open.querySelectorAll('button')].some((button: any) => button.textContent.trim() === 'Message'),
       words: ['Agent', 'Paused', 'Stopped', 'Over budget'].filter((word) => [...open.querySelectorAll('span')].some((span: any) => span.textContent.trim() === word)),
     };
     open.querySelector('button').click();
     return seen;
   };
-  const agent = { square: true, dot: false, active: false, offline: false };
-  assert.deepEqual(await facts('nadia', 'Nadia'), { square: false, dot: true, active: true, offline: false, words: [] });
-  assert.deepEqual(await facts('paused', 'Fern'), { ...agent, words: ['Agent', 'Paused'] });
+  const agent = { square: true, dot: false, active: false, offline: false, message: true };
+  assert.deepEqual(await facts('nadia', 'Nadia'), { square: false, dot: true, active: true, offline: false, message: true, words: [] });
+  // Not in the member list: what the message said of its sender, and nothing to do.
+  assert.deepEqual(await facts('paused', 'Fern'), { ...agent, message: false, words: ['Agent', 'Paused'] });
   assert.deepEqual(await facts('over', 'Flint'), { ...agent, words: ['Agent', 'Over budget'] });
   assert.deepEqual(await facts('defty', 'Defty'), { ...agent, words: ['Agent'] });
-  assert.deepEqual(await facts('hook', 'Deploys'), { ...agent, square: false, words: [] });
+  assert.deepEqual(await facts('hook', 'Deploys'), { ...agent, square: false, message: false, words: [] });
+});
+
+test('a channel read before joining shows who wrote each message, and so does its thread', async () => {
+  const document = await show('preview');
+  const avatars = [...document.querySelectorAll('[data-avatar]')].map((avatar: any) => avatar.getAttribute('data-avatar'));
+  assert.deepEqual(avatars, ['person', 'person', 'defty', 'agent', 'agent', 'agent', 'agent', 'webhook']);
+  const bylines = (root: any) => [...root.querySelectorAll('p')].map((line: any) => spoken(line))
+    .filter((line) => MESSAGES.some(({ user_name }) => line.startsWith(user_name))).map((line) => line.replace(/ \d.*$/, ''));
+  const expected = ['Nadia', 'Defty', 'Defty Agent', 'Forge Agent', 'Fern Agent', 'Finch Agent', 'Flint Agent', 'Deploys'];
+  const thread = document.querySelector('section[aria-label="Thread"]');
+  const started = Date.now();
+  while (bylines(thread).length < expected.length - 1) {
+    assert.ok(Date.now() - started < 5_000, `the replies: ${thread.textContent}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.deepEqual(bylines(thread), expected.slice(1));
+  thread.remove();
+  assert.deepEqual(bylines(document), expected);
+});
+
+test('the list of names opens with agents in it: people first, each with its shape, Defty by its id', async () => {
+  const document = await show('names');
+  const options = [...document.querySelectorAll('button')].filter((button: any) => button.querySelector('[data-avatar]'));
+  assert.deepEqual(options.map((option: any) => [
+    option.querySelector('[data-avatar]').getAttribute('data-avatar'), spoken(option),
+  ]), [
+    ['person', 'Nadia'], ['person', 'Defty'],
+    ['defty', 'Defty Agent'], ['agent', 'Forge Agent'], ['agent', 'Fern Agent'], ['agent', 'Finch Agent'], ['agent', 'Flint Agent'],
+  ]);
+  (options[2] as any).click();
+  assert.deepEqual({ ...document.defaultView.__senders.chosen }, { type: 'person', id: 'u-defty', name: 'Defty' });
 });
 
 /** What a screen reader says for an element: labels instead of content, nothing that is hidden, and tooltips too. */
