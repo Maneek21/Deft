@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
-import { UNDO_OFFER_MS, undoIsOffered } from '../src/lib/agent-action-receipts.js';
+import { UNDO_OFFER_MS, undoIsOffered, withActionReceipts } from '../src/lib/agent-action-receipts.js';
 import { db } from '../src/lib/db.js';
 import { generateReceipt } from '../src/lib/receipts.js';
 import { durabilityDatabaseUrl, setupDurabilityFixture, type DurabilityFixture } from './fixtures/agent-action-durability-fixture.js';
@@ -44,7 +44,7 @@ test("Undo is offered for Defty's own finished action, for five minutes", () => 
 });
 
 type Receipt = { approved_by_name: string | null; ran_without_approval: boolean; executed_at: string | null; undone_at: string | null; undone_by_name: string | null; can_undo: boolean; undo_until: string | null };
-type Settled = { id: string; message_id: string | null; content_redacted?: true; params: Record<string, unknown>; receipt: Receipt; review_level: string };
+type Settled = { id: string; message_id: string | null; viewer_can_approve: boolean; content_redacted?: true; params: Record<string, unknown>; receipt: Receipt; review_level: string };
 
 async function settled(viewer: string, query = ''): Promise<Settled[]> {
   const response = await f.as(viewer, `/api/agent/actions/settled-by-space?space_id=${f.spaceId}${query}`);
@@ -95,12 +95,14 @@ test("everyone who can read the room gets a connected agent's receipt, without U
   assert.deepEqual(await settled(f.otherId), [], 'not for someone who cannot read the room');
 });
 
-test('a failed action has no receipt, so nobody reads it as done', skip, async () => {
+test('a failed action has no receipt and is not in the list of the room, so nobody reads it as done', skip, async () => {
   for (const approver of [f.adminId, null]) {
     const { id } = await post('Never arrived', approver);
     assert.ok(await receiptOf(id), 'the same action has one while it stands as done');
     await f.client.query(`UPDATE agent_actions SET error='It did not complete' WHERE id=$1`, [id]);
-    assert.equal(await receiptOf(id), null);
+    for (const viewer of [f.requesterId, f.adminId]) assert.equal((await settled(viewer)).some((row) => row.id === id), false);
+    const [row] = await withActionReceipts({ id: f.requesterId, org_id: f.orgId, role: 'member' }, [{ id }]);
+    assert.equal(row!.receipt, null);
   }
 });
 
@@ -172,8 +174,10 @@ test('the list is the finished actions of the room, newest first, from the time 
   for (const [label, id] of Object.entries({ waiting, queued, elsewhere })) assert.equal(ids.includes(id), false, label);
   const recent = (await settled(f.requesterId, `&since=${encodeURIComponent(new Date(Date.now() - 3_600_000).toISOString())}`)).map((row) => row.id);
   assert.ok(recent.includes(second.id) && !recent.includes(first.id));
-  const rows = await settled(f.requesterId);
-  assert.ok(rows.every((row) => row.message_id === message && typeof row.review_level === 'string'));
+  // Other tests answer other messages of this room.
+  const made = (await settled(f.requesterId)).filter((row) => row.id === first.id || row.id === second.id);
+  assert.deepEqual(made.map((row) => [row.message_id, typeof row.review_level, row.viewer_can_approve]), [[message, 'string', true], [message, 'string', true]]);
+  assert.equal((await settled(f.adminId)).find((row) => row.id === second.id)?.viewer_can_approve, false, 'the review is for the person who asked');
   for (const query of ['?since=2026-12-14T10:00:00.000Z', `?space_id=${f.spaceId}&since=yesterday`]) {
     const response = await f.as(f.requesterId, `/api/agent/actions/settled-by-space${query}`);
     assert.equal(response.status, 400, query);

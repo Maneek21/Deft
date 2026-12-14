@@ -780,7 +780,7 @@ test('mounted SECFIX: a reviewer whose Publish is refused reads the whole reason
       await publish.click();
       const ask = tab.getByRole('dialog');
       await ask.waitFor();
-      assert.match(await ask.innerText(), /You have not been shown all of it/, `${variant}: the box says what was not shown`);
+      assert.match(await ask.innerText(), /You are not shown which document this is/, `${variant}: the box says what was not shown`);
       await ask.getByRole('button', { name: 'Publish to workspace' }).click();
       await ask.waitFor({ state: 'detached' });
       const whole = `${RETRYABLE_TEXT} Reason: ${NOTE_TO_WIKI_REFUSAL}`;

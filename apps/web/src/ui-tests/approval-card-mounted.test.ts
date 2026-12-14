@@ -64,7 +64,7 @@ const invoice = (extra: Record<string, unknown> = {}) => post('', { action: 'mcp
   params: { to: 'ap@example.test', amount: 1200 }, ...extra });
 const LINES = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of the plan`).join('\n');
 
-async function open(t: any, action: Record<string, unknown>, variant: 'compact' | 'review', width: number) {
+async function open(t: any, action: Record<string, unknown>, variant: 'compact' | 'review', width: number, whole: unknown = null) {
   const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width === 390 });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -74,6 +74,8 @@ async function open(t: any, action: Record<string, unknown>, variant: 'compact' 
   // A page with an address of its own: the app reads its storage as it loads, which a blank page refuses.
   await page.route('**/*', (route: any) => new URL(route.request().url()).pathname === '/page'
     ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) })
+    : whole && new URL(route.request().url()).pathname === '/api/agent/actions/a1'
+      ? route.fulfill({ contentType: 'application/json', body: JSON.stringify(whole) })
     : route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Not found","code":"NOT_FOUND"}' }));
   await page.goto('http://127.0.0.1/page');
   await page.addScriptTag({ content: js });
@@ -98,8 +100,11 @@ for (const width of [1440, 390]) {
     await press(page, 'Post message').waitFor();
     assert.deepEqual(await verbs(card), ['Post message', 'Dismiss', 'Details']);
     assert.deepEqual(await cutBoxes(card), []);
-    await press(page, 'Post message').click();
-    await page.waitForFunction(() => (window as any).__approved === 1);
+    // Two presses before React draws the disabled button are one approval.
+    await press(page, 'Post message').evaluate((el: HTMLElement) => { el.focus(); el.click(); el.click(); });
+    await page.getByRole('status').waitFor();
+    assert.equal(await approved(page), 1);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'status', 'the line that took its place has the focus');
     assert.equal(await page.getByRole('dialog').count(), 0, 'nothing more is asked');
     assert.deepEqual(errors, []);
   });
@@ -108,7 +113,7 @@ for (const width of [1440, 390]) {
     test(`${width} px: ${name}: the card opens whole first; a double press approves nothing; the full card leaves nothing out`, async (t) => {
       const { page, card, errors } = await open(t, post(content), 'compact', width);
       await press(page, 'Review').waitFor();
-      assert.deepEqual(await verbs(card), ['Review', 'Dismiss', 'Details']);
+      assert.deepEqual(await verbs(card), ['Show all', 'Review', 'Dismiss', 'Details']);
       await press(page, 'Review').dblclick();
       await page.locator('[data-approval-view="full"]').waitFor();
       assert.deepEqual(await verbs(card), ['Post message', 'Dismiss', 'Details', 'Show less'], 'the same verbs, in the same order');
@@ -148,7 +153,7 @@ for (const width of [1440, 390]) {
     assert.equal(await approved(page), 0, 'Cancel runs nothing');
     assert.equal(await press(page, 'Remove member').isEnabled(), true);
     await press(page, 'Remove member').click();
-    await box.getByRole('button', { name: 'Remove member' }).click();
+    await box.getByRole('button', { name: 'Remove member' }).evaluate((el: HTMLElement) => { el.click(); el.click(); });
     await page.waitForFunction(() => (window as any).__approved === 1);
     assert.deepEqual(errors, []);
   });
@@ -164,6 +169,30 @@ for (const width of [1440, 390]) {
     assert.equal(await approved(page), 0);
   });
 }
+
+test('only a first part was sent: the rest is read, and when there is no more the card and the box say how much is shown', async (t) => {
+  const rows = (count: number) => Array.from({ length: count }, (_, i) => ({ data: { name: `Record ${i + 1}` } }));
+  const bulk = (shown: number) => post('', { action: 'module_record_bulk_create', review_level: 'open', target: { kind: 'place', id: 'contacts', name: 'Contacts' },
+    params: { module_id: 'contacts', rows: rows(shown), row_count: 5 } });
+  for (const all of [true, false]) {
+    const { page, card, errors } = await open(t, bulk(3), 'compact', 1440, all ? bulk(5) : null);
+    await card.getByText('You see 3 of 5 rows.').waitFor();
+    await press(page, 'Review').click();
+    if (all) {
+      await card.getByText('Record 5').waitFor();
+      assert.equal(await card.getByText(/You see/).count(), 0);
+    } else {
+      await card.getByText('You see 3 of 5 rows.').waitFor();
+      await settle(page);
+      await press(page, 'Import records').click();
+      const box = page.getByRole('dialog');
+      await box.waitFor();
+      assert.match(await box.innerText(), /You see 3 of 5 rows\./);
+      assert.equal(await approved(page), 0);
+    }
+    assert.deepEqual(errors, []);
+  }
+});
 
 test('touch: every button of the card is at least 44 px, compact and full', async (t) => {
   const { page, card } = await open(t, post(LINES), 'compact', 390);

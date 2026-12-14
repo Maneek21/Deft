@@ -22,7 +22,7 @@ export function TabStrip({ children, fade = true, className = '', onScroll, ...r
   // Its children change with the caller's render, so it measures after each one, and when its own width changes.
   useEffect(measure);
   useEffect(() => {
-    if (!strip.current) return;
+    if (!strip.current || typeof ResizeObserver === 'undefined') return;
     const resized = new ResizeObserver(measure);
     resized.observe(strip.current);
     return () => resized.disconnect();
@@ -31,8 +31,9 @@ export function TabStrip({ children, fade = true, className = '', onScroll, ...r
     <div
       ref={strip}
       onScroll={(event) => { measure(); onScroll?.(event); }}
-      // The 4 px edge is room for a focus ring, which the strip would cut off.
-      className={`flex gap-1.5 overflow-x-auto overflow-y-hidden no-scrollbar ${fade ? '-m-1 p-1 ' : ''}${fade && more ? '[mask-image:linear-gradient(to_right,black_calc(100%_-_24px),transparent)] focus-within:[mask-image:none] ' : ''}${className}`}
+      // The strip would cut a focus ring off. With the fade a 4 px edge gives it room; without, the strip's own line must
+      // stay against its tabs, so the ring is drawn inside them, as in a row.
+      className={`flex gap-1.5 overflow-x-auto overflow-y-hidden no-scrollbar ${fade ? '-m-1 p-1 ' : '[&_:focus-visible]:-outline-offset-4! '}${fade && more ? '[mask-image:linear-gradient(to_right,black_calc(100%_-_24px),transparent)] focus-within:[mask-image:none] ' : ''}${className}`}
       {...rest}
     >
       {children}

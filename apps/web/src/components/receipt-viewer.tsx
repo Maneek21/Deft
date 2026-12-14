@@ -20,7 +20,7 @@ type Receipt = {
   org_id: string;
   action_id: string;
   employee_id: string | null;
-  proposer: 'defty' | 'employee' | 'user' | 'cron';
+  proposer: 'defty' | 'employee' | 'user' | 'cron' | 'unknown';
   proposer_id: string | null;
   proposer_name: string | null;
   approver_id: string | null;
@@ -209,8 +209,8 @@ export function ReceiptViewer({ actionId, isOpen, onClose }: Props) {
             <div className="grid grid-cols-2 gap-3">
               <MetaField label="Proposer">
                 <span style={{ color: 'var(--foreground)' }}>
-                  {receipt.proposer_name ?? receipt.proposer}
-                  <span className="ml-1" style={{ color: 'var(--muted)' }}>({receipt.proposer})</span>
+                  {receipt.proposer === 'unknown' ? 'An agent' : receipt.proposer_name ?? receipt.proposer}
+                  {receipt.proposer !== 'unknown' && <span className="ml-1" style={{ color: 'var(--muted)' }}>({receipt.proposer})</span>}
                 </span>
               </MetaField>
               <MetaField label="Approver">

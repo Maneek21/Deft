@@ -286,13 +286,26 @@ test('an action that finishes while its undo waits is undone only by someone who
 test('a refusal names an agent only for a task this person can open', skip, async () => {
   const created = await createdTask('with a part out of sight');
   await f.client.query(`UPDATE tasks SET assignee_id=$2, created_by=$3, metadata='{"visibility":"restricted"}' WHERE id=$1`, [created.child, forge, f.adminId]);
-  await refused(created.id, /^Already handed to an agent\.$/, created, 'a part out of sight');
+  // The project's lead opens all of its tasks, so this person is not the lead here.
+  await f.client.query('UPDATE projects SET lead_id=NULL WHERE org_id=$1', [f.orgId]);
+  try {
+    await refused(created.id, /^Already handed to an agent\.$/, created, 'a part out of sight');
+  } finally {
+    await f.client.query('UPDATE projects SET lead_id=$2 WHERE org_id=$1', [f.orgId, f.requesterId]);
+  }
+  await refused(created.id, /^Already handed to Forge\.$/, created, 'the same part, for the lead who opens it');
   // A recorded id that is no part of the task says nothing about who has that task, and stays.
   const [task, other] = [await f.insertTask({ title: 'on its own' }), await f.insertTask({ title: 'not its part', assigneeId: forge })];
   const id = await f.insertAction({ action: 'create_task', params: {}, result: { task_id: task, subtasks: [{ id: other }] }, afterState: { id: task, status: 'todo' } });
   const answer = await undo(id);
   assert.equal(answer.status, 200, await answer.clone().text());
   assert.equal((await f.client.query('SELECT is_deleted FROM tasks WHERE id=$1', [other])).rows[0].is_deleted, false);
+});
+
+test('a refusal names nobody once the task the agent had is deleted', skip, async () => {
+  const created = await createdTask('with a deleted part');
+  await f.client.query('UPDATE tasks SET assignee_id=$2, is_deleted=true WHERE id=$1', [created.child, forge]);
+  await refused(created.id, /^Already handed to an agent\.$/, { tasks: [created.parent] }, 'a deleted part');
 });
 
 test('a refusal does not name an agent this person cannot see', skip, async () => {
@@ -325,8 +338,34 @@ test('a task an agent already has is not undone', skip, async () => {
   assert.equal(receipts.get(assigned)?.can_undo, false);
   assert.equal(receipts.get(toPerson)?.handed_to_name, null);
   await f.client.query(`UPDATE tasks SET created_by=$2, metadata='{"visibility":"restricted"}' WHERE id=$1`, [task, f.adminId]);
-  const unseen = await agentActionReceipts({ id: f.requesterId, org_id: f.orgId, role: 'member' }, [assigned]);
-  assert.equal(unseen.get(assigned)?.handed_to_name, 'an agent', 'to someone who cannot open the task');
+  const handedTo = async (id: string) =>
+    (await agentActionReceipts({ id: f.requesterId, org_id: f.orgId, role: 'member' }, [id])).get(id)?.handed_to_name;
+  // The project's lead opens all of its tasks, so this person is not the lead here.
+  await f.client.query('UPDATE projects SET lead_id=NULL WHERE org_id=$1', [f.orgId]);
+  try {
+    assert.equal(await handedTo(assigned), 'an agent', 'to someone who cannot open the task');
+  } finally {
+    await f.client.query('UPDATE projects SET lead_id=$2 WHERE org_id=$1', [f.orgId, f.requesterId]);
+  }
+  // A task made for someone says whom it was made for, not who has it today.
+  const made = await f.insertTask({ title: 'made for a person', assigneeId: f.adminId });
+  const forPerson = await f.insertAction({ action: 'create_task', params: { assignee_name: 'A person' }, result: { task_id: made }, afterState: { id: made, status: 'todo', assignee_id: f.adminId } });
+  const second = await f.insertTask({ title: 'made for the agent', assigneeId: forge });
+  const forAgent = await f.insertAction({ action: 'create_task', params: { assignee_name: 'Forge' }, result: { task_id: second }, afterState: { id: second, status: 'todo', assignee_id: forge } });
+  await f.client.query('UPDATE tasks SET assignee_id=$2 WHERE id=$1', [made, forge]);
+  await f.client.query('UPDATE tasks SET assignee_id=$2 WHERE id=$1', [second, f.adminId]);
+  assert.equal(await handedTo(forPerson), null);
+  assert.equal(await handedTo(forAgent), 'Forge');
+  // Also when only a part of it went to an agent: that is why there is no Undo.
+  const whole = await createdTask('made in two parts');
+  const parts = (assignee: string) => f.client.query(`UPDATE agent_actions SET after_state=$2::jsonb WHERE id=$1`,
+    [whole.id, JSON.stringify({ id: whole.parent, status: 'todo', assignee_id: f.adminId, subtasks: [{ id: whole.child, assignee_id: assignee }] })]);
+  await parts(f.adminId);
+  assert.equal(await handedTo(whole.id), null);
+  await parts(forge);
+  assert.equal(await handedTo(whole.id), 'Forge');
+  await f.client.query('UPDATE tasks SET is_deleted=true WHERE id=$1', [second]);
+  assert.equal(await handedTo(forAgent), 'an agent', 'once the task is deleted');
 });
 
 test('a post that was edited or answered is not undone', skip, async () => {

@@ -27,6 +27,7 @@ import { getAgentActionProposerName } from '@/lib/agent-action-presentation';
 import { ACCEPT_ALL, acceptLabel, REJECT, REVIEW_IN_DOCUMENT, SUGGESTED_EDIT, WAITING_FOR_REVIEW } from '@/lib/document-copy';
 import { applySuggestionBlocks, suggestionReviewHref, type SuggestionReview } from '@/lib/suggestion-review';
 import { Callout } from '@/components/controls/callout';
+import { pressedAction, usePassFocusOn } from '@/components/action-receipt';
 import { ApprovalTime, OPENED_GUARD_MS } from '@/components/approval-content-view';
 import { PersonAvatar } from '@/components/person-avatar';
 import { SuggestionChangeList } from './suggestion-change-list';
@@ -115,6 +116,13 @@ export function DocumentSuggestionCard({
   const headline = requester && agent ? `${agent} suggests a change.` : SUGGESTED_EDIT;
   const hidden = open ? 0 : Math.max(0, blocks.length - SHOWN_FIRST);
   const disabled = busy || applying;
+  // Accepted only with both on screen: what changes, and in which document.
+  const ready = suggestion !== undefined && documentTitle !== null;
+  const failedRead = review.error && !suggestion ? review : doc.error && documentTitle === null ? doc : null;
+  const cardRef = useRef<HTMLElement>(null);
+  usePassFocusOn(cardRef);
+  // One decision at a time, also before React has drawn the disabled buttons.
+  const deciding = useRef(false);
   const shownError = notice ? null : error && error !== hiddenError ? error : null;
 
   const toggle = (blockId: string) => setUnticked((current) => {
@@ -123,8 +131,15 @@ export function DocumentSuggestionCard({
     return next;
   });
 
-  const accept = async () => {
-    if (disabled) return;
+  const once = async (decide: () => Promise<void>) => {
+    if (disabled || deciding.current) return;
+    deciding.current = true;
+    pressedAction(action.id);
+    try { await decide(); } finally { deciding.current = false; }
+  };
+
+  const accept = () => once(async () => {
+    if (!ready) return;
     setNotice(null);
     if (!suggestion || selected.size === blocks.length) {
       setHiddenError(null);
@@ -146,7 +161,7 @@ export function DocumentSuggestionCard({
     } else {
       setNotice({ tone: 'error', text: outcome.message });
     }
-  };
+  });
 
   const openAll = () => {
     openedAt.current = Date.now();
@@ -160,15 +175,14 @@ export function DocumentSuggestionCard({
     else if (Date.now() - openedAt.current >= OPENED_GUARD_MS) void accept();
   };
 
-  const reject = async () => {
-    if (disabled) return;
+  const reject = () => once(async () => {
     setNotice(null);
     setHiddenError(null);
     await onReject();
-  };
+  });
 
   return (
-    <section aria-label={headline} className="deft-soft-card mt-2.5 w-full min-w-0 max-w-[460px] px-4 py-3.5 sm:max-w-[540px]"
+    <section ref={cardRef} tabIndex={-1} data-approval-card="" aria-label={headline} className="outline-none deft-soft-card mt-2.5 w-full min-w-0 max-w-[460px] px-4 py-3.5 sm:max-w-[540px]"
       style={{ color: 'var(--on-surface)', background: 'var(--agent-edit-bg)', boxShadow: 'inset 3px 0 0 var(--agent-edit-bar), var(--shadow-card)' }}>
       <div className="flex min-w-0 items-start gap-2.5">
         {requester && agent
@@ -206,14 +220,15 @@ export function DocumentSuggestionCard({
                   <button type="button" className="deft-btn deft-btn-sm deft-btn-ghost" disabled={disabled} onClick={openAll}>Show {hidden} more</button>
                 )}
               </>
-            ) : review.error ? (
-              <div className="flex flex-wrap items-center gap-2 py-2 text-[12px]">
-                <p role="status">Could not load the changes. Open the review in the document.</p>
-                <button type="button" className="deft-btn deft-btn-sm deft-btn-secondary" disabled={review.isValidating}
-                  onClick={() => { void review.mutate(); }}>Retry</button>
-              </div>
-            ) : (
+            ) : !failedRead && (
               <p className="py-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Loading the changes…</p>
+            )}
+            {failedRead && (
+              <div className="flex flex-wrap items-center gap-2 py-2 text-[12px]">
+                <p role="status">{failedRead === review ? 'Could not load the changes. Open the review in the document.' : 'Could not load which document this changes.'}</p>
+                <button type="button" className="deft-btn deft-btn-sm deft-btn-secondary" disabled={review.isValidating || doc.isValidating}
+                  onClick={() => { if (review.error) void review.mutate(); if (doc.error) void doc.mutate(); }}>Retry</button>
+              </div>
             )}
           </div>
 
@@ -227,7 +242,7 @@ export function DocumentSuggestionCard({
 
           <div className="mt-3 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
             <button type="button" onClick={pressMain}
-              disabled={disabled || !suggestion || (hidden === 0 && selected.size === 0)}
+              disabled={disabled || !ready || (hidden === 0 && selected.size === 0)}
               className="deft-btn deft-btn-primary min-w-0 whitespace-normal text-center">
               {hidden > 0 ? 'Review' : suggestion ? acceptLabel(selected.size, blocks.length) : ACCEPT_ALL}
             </button>

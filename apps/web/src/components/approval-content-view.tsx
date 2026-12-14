@@ -66,11 +66,13 @@ export function ApprovalTime({ at }: { at: string }) {
   );
 }
 
-export function ApprovalContentView({ blocks, compact, onFits, children }: {
+export function ApprovalContentView({ blocks, compact, onFits, onShowAll, children }: {
   blocks: ReviewBlock[];
   compact: boolean;
   /** Only for the compact card: whether the browser shows all of it. Not called before it knows. */
   onFits: (fits: boolean) => void;
+  /** Opens the whole card, when this one shows only a first part. */
+  onShowAll?: () => void;
   /** Words the card reads on its own, such as a document comment. */
   children?: ReactNode;
 }) {
@@ -97,6 +99,7 @@ export function ApprovalContentView({ blocks, compact, onFits, children }: {
           {children}
         </div>
       </div>
+      {onShowAll && <button type="button" onClick={onShowAll} className="mt-1 inline-flex min-h-8 items-center text-[13px] underline underline-offset-2 pointer-coarse:min-h-11">Show all</button>}
     </div>
   );
 }

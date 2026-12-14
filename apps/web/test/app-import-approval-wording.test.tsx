@@ -68,7 +68,7 @@ test('an import shows long names whole and copes with few, unnamed or withheld r
   // A history row keeps only the count (sanitizeModuleBulkCreateParamsForHistory), and is never taken for the whole import.
   const counted = approvalContent({ id: 'a', action: 'module_record_bulk_create', params: { module_name: 'Contacts', row_count: 40 } });
   assert.match(blocksText(counted.blocks), /Records: 40/);
-  assert.equal(counted.partial, true);
+  assert.equal(counted.part, 'You see 0 of 40 rows.');
 });
 
 test('the card names an App import in words', () => {

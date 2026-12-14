@@ -347,6 +347,7 @@ export function AppDialog({
     if (!mounted || !open || !heading) return;
     const measure = () => setTitleCut(heading.scrollHeight > heading.clientHeight + 1);
     measure();
+    if (typeof ResizeObserver === 'undefined') return;
     const resized = new ResizeObserver(measure);
     resized.observe(heading);
     return () => resized.disconnect();
@@ -484,6 +485,14 @@ export function AppBottomSheet({
 
   if (!mounted || !open) return null;
 
+  // A title of more than two lines or so scrolls with the list, which takes the height that is left.
+  const longTitle = !titleHidden && (title?.length ?? 0) > 80;
+  const heading = title && (
+    <div id={titleId} className={titleHidden ? 'sr-only' : 'shrink-0 px-4 pb-2 pt-3 text-[0.8125rem] font-semibold [overflow-wrap:anywhere]'} style={{ color: 'var(--on-surface-variant)' }}>
+      {title}
+    </div>
+  );
+
   return createPortal(
     <OverlayParentContext.Provider value={layer}>
     <div className={`fixed inset-0 ${raised ? 'z-[110]' : 'z-[90]'} flex items-end ${mobileOnly ? 'md:hidden' : ''}`}>
@@ -494,7 +503,7 @@ export function AppBottomSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
-        className="relative max-h-[82vh] w-full overflow-hidden rounded-t-2xl outline-none"
+        className="relative flex max-h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl outline-none"
         style={{
           background: 'var(--surface-container)',
           borderTop: '1px solid var(--ghost-border)',
@@ -503,14 +512,13 @@ export function AppBottomSheet({
         }}
         onKeyDown={(event) => handleFocusTrap(event, panelRef.current)}
       >
-        <div className="mx-auto mt-2 h-1 w-10 rounded-full" style={{ background: 'var(--outline-variant)' }} />
-        {title && (
-          <div id={titleId} className={titleHidden ? 'sr-only' : 'px-4 pb-2 pt-3 text-[0.8125rem] font-semibold [overflow-wrap:anywhere]'} style={{ color: 'var(--on-surface-variant)' }}>
-            {title}
-          </div>
-        )}
-        <div className="max-h-[60vh] overflow-y-auto break-words px-2 pb-2">{children}</div>
-        {footer && <div className="px-4 pb-2 pt-2">{footer}</div>}
+        <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full" style={{ background: 'var(--outline-variant)' }} />
+        {!longTitle && heading}
+        <div className="min-h-0 overflow-y-auto break-words px-2 pb-2">
+          {longTitle && <div className="-mx-2">{heading}</div>}
+          {children}
+        </div>
+        {footer && <div className="shrink-0 px-4 pb-2 pt-2">{footer}</div>}
       </div>
     </div>
     </OverlayParentContext.Provider>,

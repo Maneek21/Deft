@@ -20,7 +20,7 @@ test('native employee task proposals keep their canonical proposer attribution',
     proposer: 'employee', source: 'mcp', employee_name: 'Hermes REL261018' });
   assert.equal(presentation.sourceLabel, 'Source: Hermes REL261018');
   assert.equal(presentation.headline, 'Hermes REL261018 wants to create a task');
-  assert.equal(getAgentActionProposerName({ action: 'task_create', params: { employee_name: 'payload name' }, source: 'mcp' }), 'Connected agent');
+  assert.equal(getAgentActionProposerName({ action: 'task_create', params: { employee_name: 'payload name' }, source: 'mcp' }), 'An agent');
   assert.deepEqual(getTaskReviewAssignment({ assignee_id: 'noah-id', project_id: 'northstar-id' }), [
     { label: 'Assignee', value: 'ID: noah-id' }, { label: 'Project', value: 'ID: northstar-id' },
   ]);
@@ -312,9 +312,9 @@ test('a refused approval is shown whole: only a runaway text is cut', () => {
   const runaway = approvalErrorText('x'.repeat(APPROVAL_ERROR_TEXT_LIMIT + 1));
   assert.equal(runaway.length, APPROVAL_ERROR_TEXT_LIMIT);
   assert.ok(runaway.endsWith('...'));
-  // The card shows its error through it, in the one place both views share, and does not cut it itself.
+  // The card shows its error through it, wherever it shows one, and does not cut it itself.
   const card = readFileSync(new URL('../components/agent-action-card.tsx', import.meta.url), 'utf8');
-  assert.equal((card.match(/\{approvalErrorText\(localError\)\}/g) ?? []).length, 1);
+  assert.equal((card.match(/\{approvalErrorText\(localError\)\}/g) ?? []).length, 2, 'on the card, and on the line with Check again');
   assert.doesNotMatch(card, /truncate\(localError/);
 });
 

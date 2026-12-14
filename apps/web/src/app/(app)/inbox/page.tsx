@@ -56,11 +56,6 @@ async function fetchWorkIntents(url: string): Promise<{ intents: WorkIntent[] }>
   return response.json() as Promise<{ intents: WorkIntent[] }>;
 }
 
-async function readApiError(response: Response, fallback: string) {
-  const body = await response.json().catch(() => null) as { error?: string } | null;
-  return body?.error ?? `${fallback} (${response.status})`;
-}
-
 export default function InboxPage() {
   const params = useSearchParams();
   const pathname = usePathname();
@@ -138,27 +133,13 @@ export default function InboxPage() {
     change.catch(() => setNotice('That did not go through. Try again.'));
   };
 
-  const { retain, retainedFor } = useRetainedApprovalFailures();
+  const { decide, retainedFor } = useRetainedApprovalFailures();
   // A request for access closed by another answer stays readable until OK, even once a refresh drops its row (B3 browser pass F3).
   const closedRequests = useClosedAccessRequests(sessionCacheScope);
 
-  const handleApprove = useCallback(async (action: AgentAction) => {
-    const response = await api.post(`/api/agent/actions/${action.id}/approve`, {});
-    if (!response.ok) throw new Error(await readApiError(response, 'Approve failed'));
-    const result = await response.json().catch(() => ({ status: 'approved' }));
-    // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
-    retain(tab, action, result);
-    await refresh();
-    return result;
-  }, [refresh, retain, tab]);
-
-  const handleReject = useCallback(async (actionId: string) => {
-    const response = await api.post(`/api/agent/actions/${actionId}/reject`, {});
-    if (!response.ok) throw new Error(await readApiError(response, 'Dismiss failed'));
-    const result = await response.json().catch(() => ({ status: 'rejected' }));
-    await refresh();
-    return result;
-  }, [refresh]);
+  // Its receipt, or the reason it failed, stays on screen after the refresh drops it.
+  const handleApprove = useCallback((action: AgentAction) => decide(tab, action, 'approve', refresh), [decide, refresh, tab]);
+  const handleReject = useCallback((action: AgentAction) => decide(tab, action, 'reject', refresh), [decide, refresh, tab]);
 
   const historicIntents = useMemo(
     () => (activityData?.intents ?? []).filter((intent) => intent.status !== 'proposed').slice(0, 30),
@@ -283,6 +264,8 @@ export default function InboxPage() {
               ))}
               {items.map((item) => {
                 if (item.kind === 'approval' && item.approval) {
+                  // What was decided here stands above; this row is an older read of it.
+                  if (failedApprovals.some((kept) => kept.id === item.approval!.id)) return null;
                   const action: AgentAction = actionFromApproval(item);
                   const linked = action.id === linkedActionId;
                   return (
@@ -298,7 +281,7 @@ export default function InboxPage() {
                       <AgentActionCard
                         action={action}
                         onApprove={() => handleApprove(action)}
-                        onReject={() => handleReject(action.id)}
+                        onReject={() => handleReject(action)}
                       />
                     </div>
                   );
