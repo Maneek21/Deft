@@ -143,7 +143,7 @@ export function ModuleRecordExplorer({
 
         <div className="flex items-center gap-2">
           <div
-            className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 sm:max-w-md"
+            className="flex min-h-9 min-w-0 flex-1 items-center gap-2 max-[720px]:min-h-11! pointer-coarse:min-h-11! rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 sm:max-w-md"
           >
             <Search size={15} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
             <input
@@ -152,7 +152,7 @@ export function ModuleRecordExplorer({
               value={search}
               onChange={(event) => onSearchChange(event.target.value)}
               placeholder={`Search ${collection.name.toLowerCase()}`}
-              className="min-w-0 flex-1 bg-transparent text-[0.8125rem] outline-none"
+              className="min-w-0 flex-1 self-stretch bg-transparent text-[0.8125rem] outline-none"
               style={{ color: 'var(--on-surface)' }}
             />
             {search && (
@@ -170,7 +170,7 @@ export function ModuleRecordExplorer({
           <button
             type="button"
             onClick={() => setFiltersOpen((open) => !open)}
-            className="deft-pill shrink-0 sm:hidden"
+            className="deft-pill shrink-0 sm:hidden!"
             data-active={Boolean(filtersOpen || filter?.value || sort)}
             aria-expanded={filtersOpen}
           >
@@ -188,7 +188,7 @@ export function ModuleRecordExplorer({
               <ListFilter size={14} /> Filter {filter?.value ? '1' : ''}
             </button>
             <label
-              className="flex min-h-9 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 text-[0.75rem]"
+              className="flex min-h-9 items-center gap-2 pointer-coarse:min-h-11! rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 text-[0.75rem]"
               style={{ color: 'var(--on-surface-variant)' }}
             >
               <ArrowDownAZ size={14} />
@@ -200,7 +200,7 @@ export function ModuleRecordExplorer({
                   const [fieldKey, direction] = event.target.value.split(':');
                   onSortChange(fieldKey && (direction === 'asc' || direction === 'desc') ? { fieldKey, direction } : null);
                 }}
-                className="min-w-0 flex-1 bg-transparent outline-none"
+                className="min-w-0 flex-1 self-stretch bg-transparent outline-none"
                 aria-label="Sort records"
               >
                 <option value="">Default order</option>
@@ -288,8 +288,7 @@ function FilterPanel({
 
   return (
     <div
-      className="grid gap-2 rounded-xl p-3 sm:grid-cols-[minmax(140px,0.8fr)_minmax(160px,1fr)_auto] sm:items-center"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
+      className="deft-soft-card grid gap-2 p-3 sm:grid-cols-[minmax(140px,0.8fr)_minmax(160px,1fr)_auto] sm:items-center"
     >
       {fields.length === 0 ? (
         <p className="text-[0.75rem] sm:col-span-2" style={{ color: 'var(--on-surface-variant)' }}>
@@ -368,11 +367,11 @@ function ModuleRecordTable({
 }) {
   const fields = getModuleViewFields(collection, view).slice(0, 7);
   return (
-    <div className="relative overflow-hidden rounded-xl" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}>
+    <div className="deft-soft-card relative overflow-hidden">
       <div className="hidden overflow-x-auto md:block">
         <table className="w-full min-w-[680px] border-collapse text-left">
           <thead>
-            <tr style={{ background: 'var(--surface-container)' }}>
+            <tr style={{ background: 'var(--surface-container-low)' }}>
               {fields.map((field) => (
                 <th key={field.key} className="deft-label px-4 py-3" style={{ color: 'var(--on-surface-variant)' }}>
                   {field.label}
@@ -406,7 +405,7 @@ function ModuleRecordTable({
                   <Link
                     href={recordHref(record.id)}
                     aria-label={`Open ${getModuleRecordTitle(record, collection)}`}
-                    className="flex h-9 w-9 items-center justify-center rounded-full"
+                    className="flex h-9 w-9 items-center justify-center rounded-full pointer-coarse:h-11! pointer-coarse:w-11!"
                     style={{ color: 'var(--on-surface-variant)' }}
                   >
                     <ChevronRight size={15} />
@@ -571,7 +570,7 @@ function ModuleTimeline({
   const span = Math.max(max - min, 86_400_000);
 
   return (
-    <div className="relative overflow-hidden rounded-xl" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}>
+    <div className="deft-soft-card relative overflow-hidden">
       <div className={`divide-y divide-[var(--ghost-border)] ${fields.end ? 'md:hidden' : ''}`}>
         {dated.map(({ record, start, end }) => (
           <Link key={record.id} href={recordHref(record.id)} className="flex min-h-[88px] items-center gap-3 px-4 py-3">
@@ -591,7 +590,7 @@ function ModuleTimeline({
       </div>
       <div className={`hidden overflow-x-auto ${fields.end ? 'md:block' : ''}`}>
         <div className="min-w-[720px]">
-          <div className="grid grid-cols-[220px_minmax(480px,1fr)] text-[0.6875rem] font-medium" style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}>
+          <div className="grid grid-cols-[220px_minmax(480px,1fr)] text-[0.6875rem] font-medium" style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)' }}>
             <div className="px-4 py-3">{collection.singularName}</div>
             <div className="flex items-center justify-between border-l border-[var(--ghost-border)] px-4 py-3">
               <span>{formatCompactDate(new Date(min))}</span>

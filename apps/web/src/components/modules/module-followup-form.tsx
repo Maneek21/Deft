@@ -80,25 +80,25 @@ export function ModuleFollowUpForm({ resourceId, title: recordTitle, onClose, on
     } finally { setBusy(false); }
   };
 
-  const fieldStyle = { background: 'var(--surface-container-high)', color: 'var(--on-surface)', borderColor: 'var(--ghost-border)' };
+  const noticeStyle = { background: 'var(--surface-container-high)', color: 'var(--on-surface)', borderColor: 'var(--ghost-border)' };
   return <AppDialog open title="New follow-up" description={`Create a native task linked to ${recordTitle}.`} onClose={close} width={520} footer={<div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
     <button type="button" disabled={busy} onClick={close} className="deft-btn deft-btn-ghost">{taskId ? 'Close' : 'Cancel'}</button>
     <button type="submit" form="module-followup-form" disabled={busy || (!taskId && (loading || Boolean(loadError) || !projectId || !title.trim()))} className="deft-btn deft-btn-primary">{busy ? 'Saving…' : taskId ? 'Retry linking' : 'Create follow-up'}</button>
   </div>}>
     <form id="module-followup-form" onSubmit={(event) => void submit(event)} className="space-y-4">
-      {taskId && <div role="status" className="rounded-lg p-3 text-sm" style={fieldStyle}>Task created. Linking to this record is still pending. <Link href={`/tasks?task=${encodeURIComponent(taskId)}`} className="underline">Open task</Link>. You can also attach this record from its References tab.</div>}
+      {taskId && <div role="status" className="rounded-lg p-3 text-sm" style={noticeStyle}>Task created. Linking to this record is still pending. <Link href={`/tasks?task=${encodeURIComponent(taskId)}`} className="underline">Open task</Link>. You can also attach this record from its References tab.</div>}
       {error && <p role="alert" className="rounded-lg p-3 text-sm" style={{ background: 'var(--danger-subtle)' }}>{error}</p>}
       {loadError && <div role="alert" className="text-sm">{loadError} <button type="button" onClick={() => setAttempt((value) => value + 1)} className="min-h-11 underline">Try again</button></div>}
       {!loading && !loadError && projects.length === 0 && <p className="text-sm">Create a project in Tasks before adding a follow-up.</p>}
       <fieldset disabled={busy || Boolean(taskId)} className="space-y-4 disabled:opacity-60">
-        <label className="block text-sm">Task title<input required value={title} onChange={(event) => setTitle(event.target.value)} className="deft-input mt-1 block" style={fieldStyle} /></label>
-        <label className="block text-sm">Project<select aria-label="Project" required value={projectId} onChange={(event) => setProjectId(event.target.value)} className="deft-input mt-1 block" style={fieldStyle}><option value="">{loading ? 'Loading projects…' : 'Choose project'}</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
-        <label className="block text-sm">Assignee<select aria-label="Assignee" value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)} className="deft-input mt-1 block" style={fieldStyle}><option value="">Unassigned</option>{members.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
+        <label className="block text-sm">Task title<input required value={title} onChange={(event) => setTitle(event.target.value)} className="deft-input mt-1 block" /></label>
+        <label className="block text-sm">Project<select aria-label="Project" required value={projectId} onChange={(event) => setProjectId(event.target.value)} className="deft-input mt-1 block"><option value="">{loading ? 'Loading projects…' : 'Choose project'}</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+        <label className="block text-sm">Assignee<select aria-label="Assignee" value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)} className="deft-input mt-1 block"><option value="">Unassigned</option>{members.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
         {members.error && <p role="alert" className="text-xs">Unable to load assignees. <button type="button" className="min-h-11 underline" onClick={() => void members.mutate()}>Try again</button></p>}
         <div>
-          <label className="block text-sm">Due date<input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} className="deft-input mt-1 block" style={fieldStyle} /></label>
+          <label className="block text-sm">Due date<input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} className="deft-input mt-1 block" /></label>
           <div className="mt-2 flex flex-wrap gap-2" aria-label="Choose a follow-up date">
-            {([['Today', 0], ['Tomorrow', 1], ['In a week', 7]] as const).map(([label, days]) => <button key={label} type="button" onClick={() => { const date = new Date(); date.setDate(date.getDate() + days); setDueDate(moduleTaskCalendarDay(date)); }} className="deft-btn deft-btn-secondary text-[var(--primary)]">{label}</button>)}
+            {([['Today', 0], ['Tomorrow', 1], ['In a week', 7]] as const).map(([label, days]) => <button key={label} type="button" onClick={() => { const date = new Date(); date.setDate(date.getDate() + days); setDueDate(moduleTaskCalendarDay(date)); }} className="deft-btn deft-btn-secondary text-[var(--primary)] disabled:text-[var(--outline)]">{label}</button>)}
           </div>
         </div>
       </fieldset>

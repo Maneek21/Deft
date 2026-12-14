@@ -9,6 +9,7 @@ import { api } from '@/lib/api';
 import { formatModuleFieldValue, getModuleRecordTitle, getModuleRecordSubtitle, moduleRecordHref, moduleApiError, type ModuleCollection, type ModuleField, type ModuleInstallation, type ModuleRecord } from '@/lib/modules';
 import { incomingTimelineDateField } from '@/lib/module-form-relations';
 import { ModuleRecordFormDialog } from './module-record-form';
+import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 
 export function ModuleIncomingRecords({ installedModule, collection, record, canWrite }: {
   installedModule: ModuleInstallation;
@@ -23,14 +24,17 @@ export function ModuleIncomingRecords({ installedModule, collection, record, can
   const active = sources.find(({ collection: source, field }) => `${source.key}:${field.key}` === selected) ?? sources[0];
   if (!active) return null;
   return <div className="min-w-0 space-y-3">
-    {sources.length > 1 && <div className="flex flex-wrap gap-1 rounded-xl p-1" aria-label="Related work" style={{ background: 'var(--surface-container-low)' }}>
-      {sources.map(({ collection: source, field }) => {
-        const current = source.key === active.collection.key && field.key === active.field.key;
-        const duplicate = sources.filter((item) => item.collection.key === source.key).length > 1;
-        return <button key={`${source.key}:${field.key}`} type="button" aria-pressed={current} aria-controls={panelId} onClick={() => setSelected(`${source.key}:${field.key}`)} className="deft-pill" data-active={current ? 'true' : undefined}>{source.name}{duplicate ? ` · ${field.label}` : ''}</button>;
-      })}
-    </div>}
-    <div id={panelId}>
+    {sources.length > 1 && <SegmentedTabs
+      label="Related work"
+      panelId={panelId}
+      items={sources.map(({ collection: source, field }) => ({
+        id: `${source.key}:${field.key}`,
+        label: sources.filter((item) => item.collection.key === source.key).length > 1 ? `${source.name} · ${field.label}` : source.name,
+      }))}
+      value={`${active.collection.key}:${active.field.key}`}
+      onChange={setSelected}
+    />}
+    <div id={panelId} role={sources.length > 1 ? 'tabpanel' : undefined} aria-labelledby={sources.length > 1 ? segmentedTabId(panelId, `${active.collection.key}:${active.field.key}`) : undefined}>
       <IncomingCollection key={`${record.id}:${active.collection.key}:${active.field.key}`} installedModule={installedModule} collection={active.collection} field={active.field} target={record} targetLabel={getModuleRecordTitle(record, collection)} canWrite={canWrite} />
     </div>
   </div>;
@@ -79,13 +83,13 @@ function IncomingCollection({ installedModule, collection, field, target, target
     setNotice(`${collection.singularName} created${relations[field.key]?.includes(target.id) ? ` and linked to ${targetLabel}` : ''}.`);
   };
 
-  return <section aria-label={heading} className="min-w-0 overflow-hidden rounded-xl border" style={{ background: 'var(--surface-container-low)', borderColor: 'var(--ghost-border)' }}>
+  return <section aria-label={heading} className="deft-soft-card min-w-0 overflow-hidden">
     <header className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3" style={{ borderColor: 'var(--ghost-border)' }}>
       <div className="min-w-0"><h2 className="text-sm font-semibold">{collection.name}</h2><p className="mt-0.5 text-xs" style={{ color: 'var(--on-surface-variant)' }}>{dateField ? `Newest first · Linked to this ${field.label.toLowerCase()}` : `Linked through ${field.label.toLowerCase()}`}</p></div>
       {canWrite && <button type="button" onClick={() => startCreate()} className="deft-btn deft-btn-secondary"><Plus size={14} />Add {collection.singularName.toLowerCase()}</button>}
     </header>
     {canWrite && typeField && typeField.options.length > 0 && typeField.options.length <= 6 && <div className="flex flex-wrap gap-2 border-b px-4 py-2" style={{ borderColor: 'var(--ghost-border)' }} aria-label={`Quick add ${collection.singularName.toLowerCase()}`}>
-      {typeField.options.map((option) => <button key={option.value} type="button" onClick={() => startCreate({ [typeField.key]: option.value })} className="deft-btn deft-btn-secondary text-[var(--primary)]">+ {option.label}</button>)}
+      {typeField.options.map((option) => <button key={option.value} type="button" onClick={() => startCreate({ [typeField.key]: option.value })} className="deft-btn deft-btn-secondary text-[var(--primary)] disabled:text-[var(--outline)]">+ {option.label}</button>)}
     </div>}
     {notice && <p role="status" className="break-words px-4 pt-3 text-xs" style={{ color: 'var(--status-green)' }}>{notice}</p>}
     {state.isLoading ? <p role="status" className="flex items-center gap-2 p-4 text-xs"><Loader2 size={14} className="animate-spin" />Loading {collection.name.toLowerCase()}…</p>

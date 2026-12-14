@@ -8,7 +8,7 @@ import {ExperienceRepeatedRecordFields} from './experience-repeated-record-field
 import {ExperienceComposeRichEditor} from './experience-compose-controls-rich-editor';
 
 type Event={kind:'input';node_id:string;record_id:string;record_revision:number;content_digest:string;record_state:string;valid:boolean;dirty:boolean};
-const pill='min-h-10 rounded-full px-4 py-2 text-sm hover:bg-[var(--hover-tint)] focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50';
+const pill='min-h-10 max-[720px]:min-h-11! pointer-coarse:min-h-11! rounded-full px-4 py-2 text-sm hover:bg-[var(--hover-tint)] focus-visible:ring-2 focus-visible:ring-[var(--primary)] disabled:opacity-50';
 /** Typed settings values are edited only inside this host-owned CAS lifetime. */
 export function ExperienceRecordFields({node,ports,context,emit,registerWriter}:{node:DeftExperienceRecordFormV2Node;ports:ExperienceRecordFormPorts;
  context:{current:()=>boolean;signal:AbortSignal};emit:(event:Event)=>unknown;registerWriter?:(save:(()=>Promise<boolean>)|null)=>void}){

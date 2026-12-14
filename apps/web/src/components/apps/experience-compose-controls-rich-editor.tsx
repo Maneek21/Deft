@@ -123,7 +123,7 @@ export function ExperienceComposeRichEditor({label,value,onChange,maxCharacters,
   return <div className="min-w-0 space-y-2 pt-4" aria-describedby={`${id}-notice`}>
     <div className="flex flex-wrap items-center justify-between gap-1"><span id={`${id}-label`} className="text-xs text-[var(--on-surface-variant)]">{label}</span>
       <button type="button" className={button} disabled={disabled} onClick={()=>{setHardNotice('');onChange({html:'',plainText:value.plainText});}}>Use plain text</button></div>
-    <div className={`overflow-hidden rounded-lg bg-transparent focus-within:ring-2 focus-within:ring-[var(--primary)] ${error?'border-[var(--error)]':'border-[var(--outline-variant)]'}`}>
+    <div className={`overflow-hidden rounded-lg border bg-transparent focus-within:ring-2 focus-within:ring-[var(--primary)] ${error?'border-[var(--error)]':'border-[var(--input-border)]'}`}>
       <div className="flex w-fit max-w-full flex-wrap gap-1 rounded-full bg-[var(--surface-container-low)] p-1" role="toolbar" aria-label={`${label} formatting`}>
         {commands.map(command=><button key={command.label} type="button" className="deft-icon-button"
           title={command.label} aria-label={command.label} disabled={disabled||!editor||Boolean(error)} aria-pressed={editor?.isActive(command.active)??false} onClick={command.run}><command.icon size={16} aria-hidden="true" /></button>)}

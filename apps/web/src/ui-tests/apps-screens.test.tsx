@@ -21,7 +21,7 @@ const walk = (dir: string): string[] => readdirSync(SRC + dir, { withFileTypes: 
   if (entry.isDirectory()) return walk(path);
   return /\.tsx?$/.test(entry.name) && !/\.test\./.test(entry.name) ? [path] : [];
 });
-const FILES = ROOTS.flatMap(walk).map((file) => ({ file, text: readFileSync(SRC + file, 'utf8') }));
+const FILES = [...ROOTS.flatMap(walk), 'app/(app)/settings/apps/apps-client.tsx', 'app/not-found.tsx'].map((file) => ({ file, text: readFileSync(SRC + file, 'utf8') }));
 const lineOf = (text: string, at: number) => text.slice(0, at).split('\n').length;
 /** Each opening tag of the named elements, with its attributes, as written. */
 function tags(text: string, names: string) {
@@ -199,4 +199,44 @@ test('an open App redraws its canvas when the highlight or the mode changes, and
       else Reflect.deleteProperty(globalThis, key);
     }
   }
+});
+
+// A style written beside a class beats it, and so does a rule in a page's own <style>. apps-screens-mounted.test.ts
+// measures what is drawn; these name the line.
+test('no field sets an edge or a fill beside the field class', () => {
+  const wrong = FILES.flatMap(({ file, text }) => tags(text, 'input|select|textarea').flatMap(({ tag, line }) => {
+    if (!/deft-input|className=\{(?:control|field)\}/.test(tag)) return [];
+    const held = [...tag.matchAll(/style=\{\s*(\w+)\s*\}/g)].map((m) => new RegExp(`const ${m[1]}\\s*=\\s*\\{([\\s\\S]*?)\\};`).exec(text)?.[1] ?? m[0]);
+    const style = [...tag.matchAll(/style=\{\{([\s\S]*?)\}\}/g)].map((m) => m[1]).concat(held).join(' ');
+    // An error may colour the edge.
+    return /background|\bborder(?!Color:[^,}]*--error)/i.test(style) ? [`${file}:${line}`] : [];
+  }));
+  assert.deepEqual(wrong, []);
+});
+
+test('no page rule paints a field', () => {
+  const wrong = FILES.flatMap(({ file, text }) => [...text.matchAll(/([^{}`;]*\b(?:input|select|textarea)\b[^{}`]*)\{([^{}]*)\}/g)]
+    .filter((m) => /(?:^|;)\s*(?:border|background)[\w-]*\s*:/.test(m[2]) && /\.deft-/.test(m[1]))
+    // The record writing surface is lines on paper: its inputs carry no field class, and each line carries the edge.
+    .filter((m) => !(m[1].includes('[data-record-surface]') && !/\bselect\b/.test(m[1])))
+    .map((m) => `${file}:${lineOf(text, m.index!)} ${m[1].trim()}`));
+  assert.deepEqual(wrong, []);
+});
+
+test('a button with a colour of its own says what it looks like off', () => {
+  const wrong = FILES.flatMap(({ file, text }) => tags(text, 'button')
+    .filter(({ tag }) => /\bdeft-btn\b[^"'`]*\btext-\[var\(--(?:primary|danger|error)\)\]/.test(tag) && !/disabled:text-/.test(tag))
+    .map(({ line }) => `${file}:${line}`));
+  assert.deepEqual(wrong, []);
+});
+
+test('a page with a title of its own leaves the top line empty', () => {
+  const titled = ['components/modules/module-workspace.tsx', 'app/(app)/modules/[slug]/[collectionKey]/[recordId]/page.tsx', 'app/(app)/settings/apps/apps-client.tsx'];
+  assert.deepEqual(titled.filter((file) => /useSetPageContext/.test(readFileSync(SRC + file, 'utf8'))), []);
+});
+
+test('the Apps title is on a phone too', () => {
+  const header = /<header[^>]*><h1[^>]*>Apps</.exec(readFileSync(SRC + 'app/(app)/settings/apps/apps-client.tsx', 'utf8'));
+  assert.ok(header, 'the header is found');
+  assert.doesNotMatch(header[0], /sr-only/);
 });

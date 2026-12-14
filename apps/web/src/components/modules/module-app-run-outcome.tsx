@@ -46,7 +46,7 @@ export function ModuleAppRunOutcomeSummary({ resourceRef }: { resourceRef: Resou
           <p className="mt-1 text-sm font-semibold">{presentation.label}</p>
           <p className="mt-0.5 text-xs leading-relaxed">{presentation.detail}</p>
         </div>
-        <button type="button" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium underline" onClick={() => setInspectId(outcome.runId)}>
+        <button type="button" className="inline-flex min-h-10 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium underline" onClick={() => setInspectId(outcome.runId)}>
           <ReceiptText size={13} /> View receipts
         </button>
       </div>

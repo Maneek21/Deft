@@ -6,7 +6,6 @@ import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, ExternalLink, Pencil, Trash2 } from 'lucide-react';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { AnchoredOverlay } from '@/components/overlay-primitives';
-import { useSetPageContext } from '@/components/app-header-context';
 import { ModuleRecordActivity } from '@/components/modules/module-record-activity';
 import { ModuleAppRunHistory } from '@/components/modules/module-app-run-history';
 import { ModuleRecordAppActions } from '@/components/modules/module-record-app-actions';
@@ -66,7 +65,6 @@ export default function ModuleRecordDetailPage() {
   const actionsRef = useRef<HTMLButtonElement>(null);
   const title = record && collection ? getModuleRecordTitle(record, collection) : 'Record';
   useModuleRealtime(slug);
-  useSetPageContext(<span className="max-w-[55vw] truncate text-[0.875rem] font-semibold">{title}</span>, [title]);
 
   const canWrite = Boolean(
     installedModule?.enabled
@@ -151,7 +149,7 @@ export default function ModuleRecordDetailPage() {
   return (
     <div className="h-full overflow-y-auto pb-[max(1.5rem,env(safe-area-inset-bottom))]">
       <div className="mx-auto max-w-6xl px-4 py-3 md:px-6 md:py-6">
-        <Link href={backHref} className="inline-flex min-h-9 items-center gap-1.5 text-[0.75rem] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
+        <Link href={backHref} className="inline-flex min-h-9 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1.5 text-[0.75rem] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
           <ArrowLeft size={14} /> {collection.name}
         </Link>
 
@@ -214,7 +212,7 @@ export default function ModuleRecordDetailPage() {
             <ModuleRecordTaskLinks key={`tasks:${record.id}`} slug={installedModule.slug} recordId={record.id} resourceId={record.resourceId} title={title} returnHref={recordReturnHref} canWrite={canWrite} />
           {collection.hasRelatedLatest && <ModuleRelatedLatest key={`latest:${record.id}`} slug={installedModule.slug} recordId={record.id} />}
           <ModuleIncomingRecords key={`incoming:${record.id}`} installedModule={installedModule} collection={collection} record={record} canWrite={canWrite} />
-          <details className="rounded-xl border border-[var(--ghost-border)]">
+          <details className="deft-soft-card">
             <summary className="min-h-11 cursor-pointer px-4 py-3 text-sm font-medium text-[var(--on-surface-variant)]">Record history and receipts</summary>
             <div className="space-y-3 px-3 pb-3">
               <ModuleAppRunHistory key={`history:${record.id}`} resourceRef={resourceRef} />
@@ -226,8 +224,7 @@ export default function ModuleRecordDetailPage() {
 
           <aside className="min-w-0 space-y-4">
           <section
-            className="overflow-hidden rounded-xl"
-            style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
+            className="deft-soft-card overflow-hidden"
             aria-label={`${collection.singularName} fields`}
           >
             <h2 className="border-b border-[var(--ghost-border)] px-4 py-3 text-sm font-semibold">{collection.singularName} details</h2>

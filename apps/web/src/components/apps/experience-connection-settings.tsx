@@ -114,7 +114,7 @@ function GenericConnectionSettings(props:SettingsProps&{ownerId:string;orgId:str
   const diagnostics=<div className="space-y-3">
     <button type="button" className="deft-btn deft-btn-secondary" disabled={working||props.disabled} onClick={()=>setReload(n=>n+1)}>Reload account connections</button>
     {target?.session&&!reusePending&&<button type="button" className="deft-btn deft-btn-secondary" disabled={working||props.disabled||!target.runtime_ready} onClick={()=>void act('status')}>Check connection status</button>}
-    {!reusePending&&(state==='connected'||state==='not_connected')&&<button type="button" className="deft-btn deft-btn-secondary text-[var(--danger)]" disabled={working||props.disabled} onClick={()=>void act('disconnect')}>Disconnect account</button>}
+    {!reusePending&&(state==='connected'||state==='not_connected')&&<button type="button" className="deft-btn deft-btn-secondary text-[var(--danger)] disabled:text-[var(--outline)]" disabled={working||props.disabled} onClick={()=>void act('disconnect')}>Disconnect account</button>}
   </div>;
   const controls=<div className="space-y-3">
     {notice&&<AppRequestNotice message={notice} role="status" className="text-sm text-[var(--on-surface-variant)]"/>}
@@ -260,7 +260,7 @@ function AdminConnectionSettings({ sessionId, targetKey, installationId, experie
     </div>}
     {(status?.state === 'connected'||status?.state==='reauth_required') && <details className="text-sm">
       <summary className="flex min-h-11 cursor-pointer items-center" style={{ color: 'var(--text-secondary)' }}>Manage connection</summary>
-      <button type="button" className="deft-btn deft-btn-secondary text-[var(--danger)]" disabled={disabled || working} onClick={() => void act('disconnect')}>{working ? 'Disconnecting…' : 'Disconnect account'}</button>
+      <button type="button" className="deft-btn deft-btn-secondary text-[var(--danger)] disabled:text-[var(--outline)]" disabled={disabled || working} onClick={() => void act('disconnect')}>{working ? 'Disconnecting…' : 'Disconnect account'}</button>
     </details>}
   </section>;
 }

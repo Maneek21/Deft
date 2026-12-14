@@ -70,7 +70,7 @@ function plural(count: number, one: string, many = `${one}s`) {
 export function AgentAccessPicker({ module, label, disabled, onChange }: { module: ModuleInstallation; label: string; disabled: boolean; onChange: (value: AgentAccess) => void }) {
   const name = module.manifest.name || module.slug;
   return (
-    <label className="flex min-h-11 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 text-[0.75rem] focus-within:ring-2 focus-within:ring-[var(--primary-container)] md:min-h-9" style={{ color: 'var(--on-surface-variant)' }}>
+    <label className="flex min-h-11 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] px-3 text-[0.75rem] focus-within:ring-2 focus-within:ring-[var(--primary-container)] md:min-h-9 md:pointer-coarse:min-h-11!" style={{ color: 'var(--on-surface-variant)' }}>
       <Bot size={14} className="shrink-0" aria-hidden />
       <span className="min-w-0 truncate">{label}</span>
       <select

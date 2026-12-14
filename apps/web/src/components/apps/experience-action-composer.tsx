@@ -448,7 +448,7 @@ export function ExperienceActionComposer({ request, sessionId, draftScope, ensur
       <button type="button" className="deft-btn deft-btn-ghost"
         disabled={!firstPreview} aria-expanded={Boolean(firstPreview && previewOpen)} aria-controls={previewId} title={firstPreview ? `Review ${firstPreview.label}` : 'Checking saved preview…'}
         onClick={() => setPreviewOpen(value => !value)}>{firstPreview?.label ?? 'Preview'}<ChevronDown size={12} aria-hidden="true" /></button>
-      {firstPreview && previewOpen && <div id={previewId} className="absolute right-0 top-full z-20 w-64 max-w-[calc(100vw-2.5rem)] rounded-xl bg-[var(--surface-container-high)] p-3 shadow-lg">
+      {firstPreview && previewOpen && <div id={previewId} className="absolute right-0 top-full z-20 w-64 max-w-[calc(100vw-2.5rem)] deft-menu-surface p-3">
         <p className="text-xs text-[var(--on-surface-variant)]">{firstPreview.label} · Saved version {snapshot?.draft_ref.expected_revision}</p>
         <p className="mt-1 break-words text-sm">{firstPreview.value || 'None'}</p>
       </div>}

@@ -256,7 +256,7 @@ function InventoryView({appId}:{appId?:string}) {
     {busy&&<p role="status">Checking sharing inventory...</p>}{error&&<p role="alert">{error}</p>}
     {!busy&&!error&&!items.length&&<p>No sharing grants in this page.</p>}
     {items.map(i=><article className="space-y-2 rounded border border-border p-3" key={i.grant_id}><Link className="inline-flex min-h-11 items-center underline" href={`/private-app-resources/shared/${i.grant_id}`}>{i.label}</Link><p>Grant {i.state}. Ends {new Date(i.expires_at).toLocaleString()}.</p>
-      {appId&&i.state!=='revoked'&&<button className="deft-btn deft-btn-ghost text-[var(--danger)]" disabled={busy} onClick={()=>void revoke(i.grant_id)}>Revoke human access</button>}</article>)}
+      {appId&&i.state!=='revoked'&&<button className="deft-btn deft-btn-ghost text-[var(--danger)] disabled:text-[var(--outline)]" disabled={busy} onClick={()=>void revoke(i.grant_id)}>Revoke human access</button>}</article>)}
     {cursor&&<button className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>void load(cursor)}>Next sharing page</button>}
     <button className="deft-btn deft-btn-secondary" disabled={busy} onClick={()=>void load()}>Refresh sharing</button></Shell>;
 }

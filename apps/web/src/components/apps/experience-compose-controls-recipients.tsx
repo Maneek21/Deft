@@ -129,7 +129,7 @@ export function ExperienceComposeAddressControl({ label, value, pendingText, max
               event.preventDefault(); commit();
             }
           }} />
-        <button type="button" className="deft-btn deft-btn-ghost shrink-0 text-[var(--primary)]"
+        <button type="button" className="deft-btn deft-btn-ghost shrink-0 text-[var(--primary)] disabled:text-[var(--outline)]"
           disabled={disabled || !pendingText.trim() || Boolean(error)} onClick={commit}>Add</button>
       </div>
     </div>

@@ -156,7 +156,7 @@ function McpReviewView(identity: Identity) {
         <dl className="space-y-3" aria-label="Exact selected values">{Object.entries(review.selected_data).map(([key, value]) => <div key={key}><dt className="font-semibold">{key}</dt><dd className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{String(value)}</dd></div>)}</dl>
         <Link className="inline-flex min-h-11 items-center underline" href={`/private-app-resources/mcp/${review.snapshot.app_installation_id}`}>Manage this App’s MCP access</Link>
         {!grant ? <div className="flex flex-wrap gap-2"><button className="deft-btn deft-btn-primary" disabled={busy} onClick={() => void accept()}>Accept exact MCP access</button><button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => { abort(); generation.current++; setReview(null); }}>Cancel review</button></div>
-          : <><p className="break-all">Accepted grant ID: {grant}</p><button className="deft-btn deft-btn-ghost text-[var(--danger)]" disabled={busy} onClick={() => void revoke()}>Revoke MCP access</button></>}
+          : <><p className="break-all">Accepted grant ID: {grant}</p><button className="deft-btn deft-btn-ghost text-[var(--danger)] disabled:text-[var(--outline)]" disabled={busy} onClick={() => void revoke()}>Revoke MCP access</button></>}
       </section>}
     </div></main></div>;
 }
@@ -219,7 +219,7 @@ function McpInventoryView({ appId }: { appId: string }) {
     {busy && <p role="status">Checking owned MCP access...</p>}{error && <p role="alert">{error}</p>}
     <button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => void load()}>Refresh owned MCP access</button>
     {items.map(item => <article className="space-y-2 rounded border border-border p-4" key={item.grant_id}><h2 className="font-semibold">{item.label}</h2><p>{item.destination.kind === 'employee_mcp' ? 'Employee MCP credential' : 'Personal MCP credential'}</p><p className="break-all">Credential ID: {item.destination.token_id}</p><p>State: {item.state}. Ends: {new Date(item.expires_at).toLocaleString()}</p>
-      {item.state !== 'revoked' && <button className="deft-btn deft-btn-ghost text-[var(--danger)]" disabled={busy} onClick={() => void revoke(item.grant_id)}>Revoke MCP access</button>}</article>)}
+      {item.state !== 'revoked' && <button className="deft-btn deft-btn-ghost text-[var(--danger)] disabled:text-[var(--outline)]" disabled={busy} onClick={() => void revoke(item.grant_id)}>Revoke MCP access</button>}</article>)}
     {cursor && <button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => void load(cursor)}>Next 25 grants</button>}
   </div></main></div>;
 }

@@ -30,8 +30,7 @@ export function ModuleResourceRelations({
   if (fields.length === 0) return null;
   return (
     <section
-      className="overflow-hidden rounded-xl"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
+      className="deft-soft-card overflow-hidden"
       aria-labelledby="module-resource-relations-heading"
     >
       <header className="flex items-center gap-2 px-4 py-3" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
@@ -155,8 +154,8 @@ function ResourceReferenceField({
               <Link
                 key={resourceRefKey(item.ref)}
                 href={item.resource.href ?? '#'}
-                className="flex min-h-10 items-center gap-2 rounded-lg px-2.5 hover:bg-[var(--bg-hover)]!"
-                style={{ background: 'var(--surface-container)' }}
+                className="flex min-h-10 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-2 rounded-lg px-2.5 hover:bg-[var(--bg-hover)]!"
+                style={{ background: 'var(--surface-container-low)' }}
               >
                 <span className="min-w-0 flex-1 truncate text-[0.75rem] font-medium" style={{ color: 'var(--on-surface)' }}>{item.resource.label}</span>
                 <ChevronRight size={13} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
@@ -165,7 +164,7 @@ function ResourceReferenceField({
               <div
                 key={resourceRefKey(item.ref)}
                 className="flex min-h-10 items-center rounded-lg px-2.5 text-[0.75rem]"
-                style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}
+                style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)' }}
               >
                 Unavailable resource
               </div>
@@ -175,7 +174,7 @@ function ResourceReferenceField({
       ) : (
         <div className="mt-3">
           {selectedUnavailable.length > 0 && (
-            <div className="mb-2 space-y-1 rounded-lg p-2" style={{ background: 'var(--surface-container)' }}>
+            <div className="mb-2 space-y-1 rounded-lg p-2" style={{ background: 'var(--surface-container-low)' }}>
               {selectedUnavailable.map((item) => (
                 <div key={resourceRefKey(item.ref)} className="flex min-h-9 items-center gap-2 px-1">
                   <span className="min-w-0 flex-1 truncate text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
@@ -184,7 +183,7 @@ function ResourceReferenceField({
                   <button
                     type="button"
                     onClick={() => toggle(item.ref)}
-                    className="flex min-h-8 items-center gap-1 rounded-md px-2 text-[0.6875rem] font-medium"
+                    className="flex min-h-8 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1 rounded-md px-2 text-[0.6875rem] font-medium"
                     style={{ color: 'var(--error)' }}
                   >
                     <X size={11} /> Remove
@@ -204,7 +203,7 @@ function ResourceReferenceField({
              
             />
           </label>
-          <div className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-1" style={{ background: 'var(--surface-container)' }}>
+          <div className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-1" style={{ background: 'var(--surface-container-low)' }}>
             {optionsState.isLoading ? (
               <div className="flex min-h-20 items-center justify-center gap-2 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
                 <Loader2 size={14} className="animate-spin" /> Loading options…

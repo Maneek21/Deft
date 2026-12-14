@@ -42,7 +42,7 @@ export function ExperienceCredentialRepair({target,client,disabled,onBusy,onCont
    {review.action_consents.map(consent=><p key={consent.action_key}>{consent.action_key.replaceAll('_',' ')} — {consent.consent_lifetime==='until_revoked'?'until revoked':`until ${new Date(consent.expires_at!).toLocaleString()}`}</p>)}
    {Date.parse(review.expires_at)<=Date.now()
     ?<p role="status">This review expired before you continued. Check reconnection status to release the account, then start again.</p>
-    :<button type="button" className="deft-btn deft-btn-secondary" disabled={unavailable} onClick={()=>void act('begin')}>Continue to provider</button>}</>}
+    :<button type="button" className="deft-btn deft-btn-primary" disabled={unavailable} onClick={()=>void act('begin')}>Continue to provider</button>}</>}
   {pending&&<div className="flex flex-wrap gap-2"><button type="button" className="deft-btn deft-btn-ghost" disabled={unavailable} onClick={()=>void act('status')}>Check reconnection status</button>
    {target.credential_repair.pending?.callback_consumed&&target.credential_repair.pending.state==='indeterminate'&&<><p>The previous provider outcome remains unknown. Closing this stalled reconnection will not retry it.</p><button type="button" className="deft-btn deft-btn-ghost" disabled={unavailable} onClick={()=>void act('close_uncertain')}>Close stalled reconnection</button></>}
    {!target.credential_repair.pending?.begin_consumed&&<button type="button" className="deft-btn deft-btn-ghost" disabled={unavailable} onClick={()=>void act('cancel')}>Cancel reconnection</button>}</div>}

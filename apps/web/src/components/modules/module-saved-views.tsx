@@ -125,7 +125,7 @@ export function ModuleSavedViews({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <label
-          className="flex min-h-10 min-w-[180px] flex-1 items-center gap-2 rounded-full px-4 sm:max-w-[280px]"
+          className="flex min-h-10 max-[720px]:min-h-11! pointer-coarse:min-h-11! min-w-[180px] flex-1 items-center gap-2 rounded-full px-4 sm:max-w-[280px]"
           style={{ background: 'var(--input-bg)', border: '1px solid var(--input-border)' }}
         >
           <Bookmark size={14} className="flex-shrink-0" style={{ color: activeView ? 'var(--primary)' : 'var(--outline)' }} />
@@ -159,7 +159,7 @@ export function ModuleSavedViews({
               type="button"
               onClick={() => void patch({ config: config() })}
               disabled={disabled || saving}
-              className="deft-btn deft-btn-secondary text-[var(--primary)]"
+              className="deft-btn deft-btn-secondary text-[var(--primary)] disabled:text-[var(--outline)]"
             >
               {saving && mode === 'closed' ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
               Update

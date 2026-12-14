@@ -94,7 +94,6 @@ export function ExperienceSettings({
     style={{ background: 'var(--surface)', color: 'var(--foreground)' }}>
     <style>{`
       .deft-experience-settings-policy > section { font-size: 14px; line-height: 1.5; }
-      .deft-experience-settings-policy select { border-color: var(--outline-variant); border-radius: 12px; background: var(--surface-container-low); color: var(--foreground); }
     `}</style>
     <div className="mx-auto w-full max-w-3xl px-4 py-3 sm:px-6 sm:py-5">
       <button type="button" onClick={onBack} className="deft-btn deft-btn-secondary mb-3 max-w-full" style={{ whiteSpace: 'normal' }}>
@@ -118,11 +117,11 @@ export function ExperienceSettings({
               </details>}
             </div>
             <span className="shrink-0 rounded-full px-2.5 py-1 text-xs font-medium" style={{
-              background: statusNeedsAttention ? 'color-mix(in srgb, var(--error) 12%, var(--surface))' : 'color-mix(in srgb, var(--primary) 8%, var(--surface))',
-              color: statusNeedsAttention ? 'var(--error)' : 'var(--primary)',
+              background: statusNeedsAttention ? 'var(--status-blocked-bg)' : 'var(--status-done-bg)',
+              color: statusNeedsAttention ? 'var(--status-blocked-fg)' : 'var(--status-done-fg)',
             }}>{status}</span>
           </div>
-          <p role="status" className="text-sm leading-6" style={{ color: healthy ? 'var(--primary)' : 'var(--text-secondary)' }}>
+          <p role="status" className="text-sm leading-6" style={{ color: healthy ? 'var(--status-done-fg)' : statusNeedsAttention ? 'var(--status-blocked-fg)' : 'var(--text-secondary)' }}>
             {statusSummary}
           </p>
           {!healthy && <div className="flex flex-wrap gap-2">
@@ -182,7 +181,7 @@ export function ExperienceSettings({
             onClick={onReviewAccess}>{accessBusy ? 'Checking access…' : 'Review private access'}</button>}
           {accessBusy && <p role="status" className="text-xs" style={{ color: 'var(--text-secondary)' }}>Checking private access…</p>}
           {accessReview && <div className="min-w-0">{accessReview}</div>}
-          {access.state === 'active' && onRevokeAccess && <button type="button" className="deft-btn deft-btn-secondary text-[var(--danger)]" disabled={accessBusy}
+          {access.state === 'active' && onRevokeAccess && <button type="button" className="deft-btn deft-btn-secondary text-[var(--danger)] disabled:text-[var(--outline)]" disabled={accessBusy}
             onClick={onRevokeAccess}>{accessBusy ? 'Updating access…' : 'Revoke private access'}</button>}
         </section>
 

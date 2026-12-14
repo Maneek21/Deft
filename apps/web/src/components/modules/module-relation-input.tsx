@@ -36,7 +36,7 @@ export function ModuleRelationInput({ slug, field, targetCollection, value, init
         <button type="button" className="deft-icon-button shrink-0" aria-label={`Remove ${labelFor(id)}`} onClick={() => onChange(ids.filter((candidate) => candidate !== id))}><X size={14} /></button>
       </li>)}
     </ul>}
-    <button ref={chooseButton} type="button" aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded(!expanded)} className="flex min-h-10 w-full items-center justify-between gap-2 rounded-full border px-4 text-left text-[0.8125rem]" style={{ borderColor: error ? 'var(--error)' : 'var(--input-border)', background: 'var(--input-bg)' }}>
+    <button ref={chooseButton} type="button" aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded(!expanded)} className="flex min-h-10 max-[720px]:min-h-11! pointer-coarse:min-h-11! w-full items-center justify-between gap-2 rounded-full border px-4 text-left text-[0.8125rem]" style={{ borderColor: error ? 'var(--error)' : 'var(--input-border)', background: 'var(--input-bg)' }}>
       {ids.length ? `Change ${field.label.toLowerCase()}` : `Choose ${field.label.toLowerCase()}`}<ChevronDown size={14} />
     </button>
     {error && <p role="alert" className="text-xs" style={{ color: 'var(--error)' }}>{error}</p>}

@@ -61,7 +61,7 @@ export function ModuleRecordTaskLinks({ slug, recordId, resourceId, title, retur
   const openLinks = links.filter((link) => !isModuleTaskClosed(link.status));
   const closedLinks = links.filter((link) => isModuleTaskClosed(link.status));
   const taskRow = (link: typeof links[number]) => (
-    <Link key={link.edgeId} href={moduleTaskHrefWithRecordReturn(link.url, returnHref)} className="flex min-h-16 items-center gap-3 px-4 py-3 hover:bg-[var(--surface-container)]">
+    <Link key={link.edgeId} href={moduleTaskHrefWithRecordReturn(link.url, returnHref)} className="flex min-h-16 items-center gap-3 px-4 py-3 hover:bg-[var(--bg-hover)]">
       <span className="min-w-0 flex-1">
         {link.taskId === next?.taskId && <span className="mb-1 block text-[0.6875rem] font-semibold text-[var(--primary)]">Next action</span>}
         <span className="block break-words text-sm font-medium text-[var(--on-surface)]">{link.title}</span>
@@ -75,14 +75,14 @@ export function ModuleRecordTaskLinks({ slug, recordId, resourceId, title, retur
   );
 
   return (
-    <section className="overflow-hidden rounded-xl" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }} aria-label="Linked tasks">
+    <section className="deft-soft-card overflow-hidden" aria-label="Linked tasks">
       <header className="flex flex-wrap items-center gap-2 border-b border-[var(--ghost-border)] px-4 py-3">
         <CheckSquare2 size={14} style={{ color: 'var(--primary)' }} />
         <h2 className="text-sm font-semibold" style={{ color: 'var(--on-surface)' }}>Linked tasks</h2>
         {!loading && <span className="rounded-full bg-[var(--surface-container-high)] px-2 py-0.5 text-xs text-[var(--on-surface-variant)]">{links.length} loaded</span>}
         {canWrite && resourceId && <div className="ml-auto flex flex-wrap gap-1">
           <button type="button" onClick={() => { setNotice(null); setLinking(true); }} className="deft-btn deft-btn-secondary"><Link2 size={13} />Link task</button>
-          <button type="button" onClick={() => { setNotice(null); setCreating(true); }} className="deft-btn deft-btn-secondary text-[var(--primary)]"><Plus size={13} />Add follow-up</button>
+          <button type="button" onClick={() => { setNotice(null); setCreating(true); }} className="deft-btn deft-btn-secondary text-[var(--primary)] disabled:text-[var(--outline)]"><Plus size={13} />Add follow-up</button>
         </div>}
       </header>
       {notice && <p role="status" className="px-4 py-3 text-xs">{notice}</p>}

@@ -82,7 +82,7 @@ export function ExperienceCapabilityUpgradeSettings({target,client,disabled,onBu
   {!pending&&(!state||state==='not_connected'||state==='disconnected')&&<button type="button" className="deft-btn deft-btn-ghost" disabled={!!working||disabled||!target.runtime_ready} onClick={onConnect}>Connect a new account</button>}
   {!pending&&target.session&&<button type="button" className="deft-btn deft-btn-ghost" disabled={!!working||disabled||!target.runtime_ready} onClick={onStatus}>Check connection status</button>}
   {!pending&&state==='connected'&&onUse&&<button type="button" className="deft-btn deft-btn-secondary" disabled={!!working||disabled} onClick={onUse}>Use account</button>}
-  {!pending&&(state==='connected'||state==='not_connected')&&<details className="text-sm"><summary className="min-h-11 cursor-pointer py-3">Manage connection</summary><button type="button" className="deft-btn deft-btn-ghost text-[var(--danger)]" disabled={!!working||disabled} onClick={onDisconnect}>Disconnect account</button></details>}
+  {!pending&&(state==='connected'||state==='not_connected')&&<details className="text-sm"><summary className="min-h-11 cursor-pointer py-3">Manage connection</summary><button type="button" className="deft-btn deft-btn-ghost text-[var(--danger)] disabled:text-[var(--outline)]" disabled={!!working||disabled} onClick={onDisconnect}>Disconnect account</button></details>}
   {appOwnedRecords&&!pending&&state==='connected'&&<ExperienceBackgroundRefresh description={backgroundRefreshDescription} target={target} ownerId={ownerId} orgId={orgId} disabled={!!working||disabled} onBusy={onBusy}/>}
   {appOwnedRecords&&!pending&&state==='connected'&&<ExperienceBackgroundAccess target={target} disabled={!!working||disabled} onBusy={onBusy}/>}
  </div>;

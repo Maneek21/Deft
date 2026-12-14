@@ -48,7 +48,7 @@ export function ExperienceConnectionForms(props:Props){
     {target.session&&<button className="deft-btn deft-btn-secondary" disabled={busy||props.disabled||!target.runtime_ready} onClick={()=>void act('status')}>Check connection status</button>}
     {state==='connected'&&props.onSetupComplete&&<button className="deft-btn deft-btn-secondary" disabled={busy||props.disabled} onClick={()=>props.onSetupComplete?.(target.target_key)}>Use account</button>}
    </div>
-   {state==='connected'&&<details className="text-sm"><summary className="min-h-11 cursor-pointer py-3">Manage connection</summary><button className="deft-btn deft-btn-secondary text-[var(--danger)]" disabled={busy||props.disabled} onClick={()=>void act('disconnect')}>Disconnect account</button></details>}
+   {state==='connected'&&<details className="text-sm"><summary className="min-h-11 cursor-pointer py-3">Manage connection</summary><button className="deft-btn deft-btn-secondary text-[var(--danger)] disabled:text-[var(--outline)]" disabled={busy||props.disabled} onClick={()=>void act('disconnect')}>Disconnect account</button></details>}
    {!target.runtime_ready&&<p className="text-sm">Your workspace needs to finish configuring this account connection.</p>}
   </>}
  </section>;

@@ -188,7 +188,7 @@ export function ModuleRecordAppActions({ resourceRef, enabled = true }: { resour
   };
 
   return (
-    <section className="rounded-xl p-3.5" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }} aria-label="App actions">
+    <section className="deft-soft-card p-3.5" aria-label="App actions">
       <div className="flex items-start gap-2.5"><span className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg" style={{ background: 'var(--bg-active)', color: 'var(--primary)' }}><Play size={15} /></span><div><h2 className="text-[0.8125rem] font-semibold">App actions</h2><p className="mt-0.5 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>Actions available for this record.</p></div></div>
       {actionsState.error ? <p role="alert" className="mt-3 text-[0.6875rem]" style={{ color: 'var(--error)' }}>{actionsState.error instanceof Error ? actionsState.error.message : 'App actions are unavailable.'} <button type="button" className="min-h-11 underline" onClick={() => void actionsState.mutate()}>Retry</button></p>
           : actionsState.actions.length === 0 ? <div className="mt-3 space-y-2 text-xs"><p>No connected action is available for this record.</p><p style={{ color: 'var(--on-surface-variant)' }}>{canManageAutomations ? 'Review the installed App, its connector and approved permissions in Apps settings.' : 'Ask a workspace owner or admin to review the App setup and permissions.'}</p>{canManageAutomations && <Link className="inline-flex min-h-11 items-center underline" href="/settings/apps">Open Apps settings</Link>}<button type="button" className="ml-3 min-h-11 underline" onClick={() => void actionsState.mutate()}>Refresh actions</button></div>

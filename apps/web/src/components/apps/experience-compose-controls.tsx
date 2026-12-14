@@ -40,7 +40,7 @@ export function ExperienceComposeFilesControl({ label, files, onSelectFiles, onR
       {onArchive && files.length > 0 && <button type="button" className="deft-btn deft-btn-secondary" disabled={disabled} onClick={onArchive}>Download all files (.zip)</button>}
       {archiveBusy && onCancelArchive && <button type="button" className="deft-btn deft-btn-secondary" onClick={onCancelArchive}>Cancel ZIP</button>}
       {onSelectFiles && <ExperienceFilePicker label="Add files" multiple disabled={disabled} accept={acceptedMediaTypes?.join(',')} onSelect={onSelectFiles}
-        className="flex min-h-10 items-center gap-2 rounded-full px-3 text-xs text-[var(--on-surface-variant)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] hover:bg-[var(--surface-container-high)] disabled:opacity-50">
+        className="flex min-h-10 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-2 rounded-full px-3 text-xs text-[var(--on-surface-variant)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] hover:bg-[var(--surface-container-high)] disabled:opacity-50">
         <Paperclip size={16} aria-hidden="true"/>Add files
       </ExperienceFilePicker>}
       {extraActions}
