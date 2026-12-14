@@ -1,46 +1,37 @@
 'use client';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
+import { HOME_NOTE } from '../lib/shared';
 
 function InsightsWidget(_props: WidgetProps) {
   const { insights, insightsLoading, insightsError } = useDashboardData();
   if (insightsLoading) {
-    return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>Insights loading…</p>;
+    return <p className={HOME_NOTE}>Insights loading…</p>;
   }
   if (insightsError || !insights) {
     return (
-      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+      <p role="alert" className={HOME_NOTE}>
         Couldn’t load insights.
       </p>
     );
   }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+    <div className="flex flex-col gap-3">
+      <div className="grid grid-cols-3 gap-2.5">
         {[
-          { label: 'Shipped', value: insights.activity.tasks_completed, c: 'var(--status-green)' },
-          { label: 'Messages', value: insights.activity.messages_sent, c: 'var(--accent)' },
-          { label: 'Spaces', value: insights.activity.spaces_active.length, c: 'var(--status-amber)' },
+          { label: 'Shipped', value: insights.activity.tasks_completed },
+          { label: 'Messages', value: insights.activity.messages_sent },
+          { label: 'Spaces', value: insights.activity.spaces_active.length },
         ].map(m => (
           <div key={m.label}>
-            <div style={{
-              fontSize: 22, fontWeight: 700, lineHeight: 1,
-              color: 'var(--text-primary)',
-              fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.02em',
-            }}>{m.value}</div>
-            <div style={{
-              fontSize: 10, color: 'var(--text-tertiary)',
-              letterSpacing: '0.05em', textTransform: 'uppercase', marginTop: 2,
-            }}>{m.label}</div>
+            <div className="deft-num text-[22px] font-semibold leading-none text-[var(--on-surface)]">{m.value}</div>
+            <div className="deft-label mt-0.5">{m.label}</div>
           </div>
         ))}
       </div>
       {insights.pace.length > 0 && (
         <div>
-          <div style={{
-            display: 'flex', justifyContent: 'space-between',
-            fontSize: 10, color: 'var(--text-tertiary)', marginBottom: 4,
-          }}>
+          <div className="deft-label mb-1 flex justify-between">
             <span>Weekly pace</span>
             <span>{insights.pace[insights.pace.length - 1].completed} this week</span>
           </div>
@@ -61,12 +52,9 @@ function InsightsWidget(_props: WidgetProps) {
         </div>
       )}
       {insights.expertise.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+        <div className="flex flex-wrap gap-1">
           {insights.expertise.slice(0, 6).map(e => (
-            <span key={e.topic} style={{
-              fontSize: 10, padding: '2px 7px', borderRadius: 99, fontWeight: 500,
-              background: 'var(--accent-muted)', color: 'var(--accent)',
-            }}>{e.topic}</span>
+            <span key={e.topic} className="deft-chip">{e.topic}</span>
           ))}
         </div>
       )}

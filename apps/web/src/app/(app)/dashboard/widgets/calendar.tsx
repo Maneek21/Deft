@@ -1,10 +1,10 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
-import { PriorityTag } from '../lib/shared';
+import { HOME_NOTE, HOME_ROW, HOME_ROW_LINK, PriorityTag } from '../lib/shared';
 import { StatusMark } from '@/components/status-mark';
 import { formatCalendarDayAriaLabel, formatCalendarDayHeading } from '../lib/dashboard-helpers';
 import {
@@ -21,6 +21,13 @@ function CalendarWidget(_props: WidgetProps) {
   const [calLoading, setCalLoading] = useState(true);
   const [calError, setCalError] = useState<string | null>(null);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+
+  // The month fills the card, so what a pressed day holds is brought into view.
+  const dayList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selectedDay) dayList.current?.scrollIntoView({ block: 'nearest' });
+    // Also when the month arrives after the day was pressed.
+  }, [selectedDay, calData]);
 
   const grid = buildMonthGrid(month);
   const gridFrom = grid[0];
@@ -53,55 +60,38 @@ function CalendarWidget(_props: WidgetProps) {
 
   return (
     <div aria-busy={calLoading || undefined}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-        <span style={{
-          fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', letterSpacing: '-0.01em',
-        }}>
+      <div className="mb-2.5 flex items-center justify-between">
+        <span className="text-[13px] font-semibold text-[var(--on-surface)]">
           {month.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
         </span>
-        <div style={{ display: 'flex', gap: 2 }}>
-          <button
-            type="button"
-            onClick={() => goMonth(-1)}
-            aria-label="Previous month"
-            className="dash-touch-target"
-            style={{ width: 24, height: 24, display: 'grid', placeItems: 'center', borderRadius: 6, color: 'var(--text-tertiary)' }}
-          >
+        <div className="flex gap-0.5">
+          <button type="button" onClick={() => goMonth(-1)} aria-label="Previous month" className="deft-icon-button dash-touch-target">
             <ChevronLeft size={14} />
           </button>
-          <button
-            type="button"
-            onClick={() => goMonth(1)}
-            aria-label="Next month"
-            className="dash-touch-target"
-            style={{ width: 24, height: 24, display: 'grid', placeItems: 'center', borderRadius: 6, color: 'var(--text-tertiary)' }}
-          >
+          <button type="button" onClick={() => goMonth(1)} aria-label="Next month" className="deft-icon-button dash-touch-target">
             <ChevronRight size={14} />
           </button>
         </div>
       </div>
 
       {calLoading && (
-        <p role="status" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: '0 0 8px' }}>
+        <p role="status" className={HOME_NOTE}>
           Loading calendar…
         </p>
       )}
       {!calLoading && calError && (
-        <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: '0 0 8px' }}>
+        <p role="alert" className={HOME_NOTE}>
           Couldn’t load calendar items.
         </p>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', marginBottom: 4 }}>
+      <div className="mb-1 grid grid-cols-7">
         {CAL_DAYS_SHORT.map((d, i) => (
-          <div key={i} style={{
-            textAlign: 'center', fontSize: 10, fontWeight: 700,
-            letterSpacing: '0.1em', color: 'var(--text-tertiary)', padding: '2px 0',
-          }}>{d}</div>
+          <div key={i} className="py-0.5 text-center text-[11px] font-semibold text-[var(--outline)]">{d}</div>
         ))}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 3 }}>
+      <div className="grid grid-cols-7 gap-[3px]">
         {grid.map((date, i) => {
           const key = toDateKey(date);
           const inMonth = date.getMonth() === month.getMonth();
@@ -116,28 +106,17 @@ function CalendarWidget(_props: WidgetProps) {
               onClick={() => setSelectedDay(isSelected ? null : key)}
               aria-label={formatCalendarDayAriaLabel(date, total)}
               aria-pressed={isSelected}
-              style={{
-                position: 'relative',
-                display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-                aspectRatio: '1 / 1', minHeight: 32, borderRadius: 7,
-                background: isSelected ? 'var(--accent-muted)' : isToday ? 'var(--bg-hover)' : 'transparent',
-                border: isToday ? '1px solid var(--accent)' : '1px solid transparent',
-                opacity: inMonth ? 1 : 0.3,
-                transition: 'all 120ms',
-              }}
-              onMouseEnter={e => { if (!isSelected && !isToday) e.currentTarget.style.background = 'var(--bg-hover)'; }}
-              onMouseLeave={e => { if (!isSelected && !isToday) e.currentTarget.style.background = 'transparent'; }}>
-              <span style={{
-                fontSize: 12,
-                fontWeight: isToday ? 700 : 500,
-                color: isToday ? 'var(--accent)' : 'var(--text-primary)',
-                fontVariantNumeric: 'tabular-nums',
-              }}>{date.getDate()}</span>
+              aria-current={isToday ? 'date' : undefined}
+              className={`relative flex h-10 flex-col items-center justify-center max-md:h-11 pointer-coarse:h-11 rounded-[var(--radius-md)] border ${isToday ? 'border-[var(--primary-container)]' : 'border-transparent'} ${isSelected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'}`}
+            >
+              <span className={`deft-num text-[12px] ${isSelected ? 'underline decoration-2 underline-offset-4 ' : ''}${isToday ? 'font-bold text-[var(--primary)]' : inMonth ? 'font-medium text-[var(--on-surface)]' : 'font-medium text-[var(--outline)]'}`}>
+                {date.getDate()}
+              </span>
               {total > 0 && (
-                <div style={{ display: 'flex', gap: 2, marginTop: 2 }}>
-                  {bucket!.events.length > 0 && <span style={{ width: 4, height: 4, borderRadius: 99, background: ITEM_COLORS.event }} />}
-                  {bucket!.tasks.length > 0 && <span style={{ width: 4, height: 4, borderRadius: 99, background: ITEM_COLORS.task }} />}
-                  {bucket!.notes.length > 0 && <span style={{ width: 4, height: 4, borderRadius: 99, background: ITEM_COLORS.note }} />}
+                <div className="mt-0.5 flex gap-0.5">
+                  {bucket!.events.length > 0 && <span className="h-1 w-1 rounded-full" style={{ background: ITEM_COLORS.event }} />}
+                  {bucket!.tasks.length > 0 && <span className="h-1 w-1 rounded-full" style={{ background: ITEM_COLORS.task }} />}
+                  {bucket!.notes.length > 0 && <span className="h-1 w-1 rounded-full" style={{ background: ITEM_COLORS.note }} />}
                 </div>
               )}
             </button>
@@ -146,33 +125,31 @@ function CalendarWidget(_props: WidgetProps) {
       </div>
 
       {selectedDay && selectedBucket && (selectedBucket.tasks.length + selectedBucket.events.length + selectedBucket.notes.length) > 0 && (
-        <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border-default)' }}>
-          <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 6, letterSpacing: '0.04em' }}>
+        <div ref={dayList} className="mt-2.5 border-t border-[var(--ghost-border)] pt-2.5">
+          <div className="deft-label mb-0.5">
             {formatCalendarDayHeading(selectedDay)}
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <div className="flex flex-col">
             {selectedBucket.events.map(e => (
-              <div key={e.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                <span style={{ width: 6, height: 6, borderRadius: 99, background: ITEM_COLORS.event, flexShrink: 0 }} />
-                <span style={{ color: 'var(--text-primary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.title}</span>
-                <span style={{ color: 'var(--text-tertiary)', fontSize: 10, fontFamily: 'var(--font-mono)' }}>
+              <div key={e.id} className={HOME_ROW}>
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: ITEM_COLORS.event }} />
+                <span className="deft-label deft-num shrink-0">
                   {isAllDayEvent(e) ? 'All day' : new Date(e.timestamp).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
                 </span>
+                <span className="min-w-0 flex-1 truncate">{e.title}</span>
               </div>
             ))}
             {selectedBucket.tasks.map(t => (
-              <Link key={t.id} href={`/tasks?task=${t.project_prefix}-${t.number}`}
-                style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, textDecoration: 'none' }}>
-                <StatusMark status={t.status} />
-                <span style={{ color: 'var(--text-primary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.title}</span>
+              <Link key={t.id} href={`/tasks?task=${t.project_prefix}-${t.number}`} className={`${HOME_ROW} ${HOME_ROW_LINK}`}>
+                <StatusMark status={t.status} size={15} />
+                <span className="min-w-0 flex-1 truncate">{t.title}</span>
                 <PriorityTag priority={t.priority} />
               </Link>
             ))}
             {selectedBucket.notes.map(n => (
-              <Link key={n.id} href={`/notes?id=${encodeURIComponent(n.id)}`}
-                style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, textDecoration: 'none' }}>
-                <span style={{ width: 6, height: 6, borderRadius: 99, background: ITEM_COLORS.note, flexShrink: 0 }} />
-                <span style={{ color: 'var(--text-primary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <Link key={n.id} href={`/notes?id=${encodeURIComponent(n.id)}`} className={`${HOME_ROW} ${HOME_ROW_LINK}`}>
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: ITEM_COLORS.note }} />
+                <span className="min-w-0 flex-1 truncate">
                   {n.title || 'Untitled note'}
                 </span>
               </Link>

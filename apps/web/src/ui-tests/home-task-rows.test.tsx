@@ -9,6 +9,7 @@ import * as jsxRuntime from 'react/jsx-runtime';
 import * as icons from 'lucide-react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { StatusMark } from '@/components/status-mark';
+import { RecordKey } from '@/components/record-key';
 import * as shared from '@/app/(app)/dashboard/lib/shared';
 import * as helpers from '@/app/(app)/dashboard/lib/dashboard-helpers';
 import * as calendar from '@/lib/calendar';
@@ -37,6 +38,7 @@ function widget(file: string, name: string, data: unknown, react: unknown = Reac
     '@/lib/time': time,
     '@/lib/due-date': dueDate,
     '@/components/status-mark': { StatusMark },
+    '@/components/record-key': { RecordKey },
   };
   const exports: Record<string, unknown> = {};
   vm.runInNewContext(code, {
