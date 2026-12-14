@@ -19,6 +19,7 @@ import { ArrowDown, ArrowUp, ChevronRight, FileSpreadsheet, FileText, Folder, Mo
 import { AppDialog, AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { EmptyState } from '@/components/empty-state';
 import { PersonAvatar } from '@/components/person-avatar';
+import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { searchDriveTree, sortDriveTree, type DriveSort, type DriveTreeNode } from '@/lib/drive-tree';
 import { formatBytes } from '@/lib/drive-files';
 import { DriveFileIcon } from './drive-file-icon';
@@ -41,12 +42,14 @@ type Row = { key: string; node: DriveTreeNode; depth: number; path: string[] | n
 const nextNameSort = (sort: DriveSort): DriveSort => (sort === 'name-asc' ? 'name-desc' : sort === 'name-desc' ? 'drive' : 'name-asc');
 
 export function DriveTable({
-  title, nodes, names, canEdit, sort, onSort, query, onMove, onDelete, onFileDownload, onFileMove, onFileDelete, onUploadInto, onDropInto,
+  title, nodes, names, kinds, canEdit, sort, onSort, query, onMove, onDelete, onFileDownload, onFileMove, onFileDelete, onUploadInto, onDropInto,
   isStarred, onToggleStar,
 }: {
   /** The drive's label: the treegrid's accessible name. */
   title: string;
   nodes: DriveTreeNode[]; names: ReadonlyMap<string, string>; canEdit: boolean;
+  /** Each editor's kind from /api/members: an agent is drawn as a square. */
+  kinds?: ReadonlyMap<string, string>;
   sort: DriveSort; onSort: (s: DriveSort) => void; query: string;
   /** For editors: the row menu's "Move…" and "Delete" (without them it shows Open and Copy link only). */
   onMove?: (id: string) => void; onDelete?: (id: string) => void;
@@ -57,6 +60,7 @@ export function DriveTable({
   /** Drive Home's Favourites: whether a document or file is starred, and the row menu's toggle. */
   isStarred?: (kind: 'document' | 'file', id: string) => boolean | null; onToggleStar?: (kind: 'document' | 'file', id: string) => void;
 }): JSX.Element {
+  const deftyUserId = useDeftyUserId();
   const [dropFolder, setDropFolder] = useState<string | null>(null);
   const sorted = useMemo(() => sortDriveTree(nodes, sort), [nodes, sort]);
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -155,12 +159,13 @@ export function DriveTable({
 
   const nameSort = sort === 'name-asc' ? 'ascending' : sort === 'name-desc' ? 'descending' : 'none';
   const editedSort = sort === 'edited-desc' ? 'descending' : 'none';
-  const headerButton = 'deft-control deft-control-sm inline-flex items-center gap-1 rounded-md px-1 text-[12px] font-medium';
+  const headerButton = 'deft-control deft-control-sm inline-flex items-center gap-1 rounded-sm px-1 text-[12px] font-medium';
 
   return (
     <div className="flex min-w-0 flex-col">
+      <div data-drive-list="" className="deft-soft-card min-w-0 px-2 py-1">
       <div ref={grid} role="treegrid" aria-label={title} className="flex min-w-0 flex-col">
-        <div role="row" className={`hidden ${COLUMNS} items-center gap-x-2 border-b px-1 md:grid`} style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}>
+        <div role="row" className={`hidden ${COLUMNS} items-center gap-x-2 border-b px-1 md:grid`} style={{ borderColor: 'var(--ghost-border)', color: 'var(--on-surface-variant)' }}>
           <div role="columnheader" aria-sort={nameSort} className="min-w-0">
             <button type="button" className={headerButton} onClick={() => onSort(nextNameSort(sort))}>
               Name
@@ -216,8 +221,8 @@ export function DriveTable({
                 },
               } : {})}
               data-drop-target={dropFolder === node.id ? '' : undefined}
-              className={`relative grid min-h-[44px] ${COLUMNS} items-center gap-x-2 rounded-lg px-1 hover:bg-[var(--bg-hover)]`}
-              style={dropFolder === node.id ? { outline: '2px dashed var(--primary)', outlineOffset: -2 } : undefined}
+              className={`relative grid min-h-10 ${COLUMNS} items-center gap-x-2 border-b border-[var(--ghost-border)] px-1 last:border-b-0 hover:bg-[var(--bg-hover)] max-[721px]:min-h-[44px] pointer-coarse:min-h-[44px]`}
+              style={dropFolder === node.id ? { outline: '2px dashed var(--primary-container)', outlineOffset: -2 } : undefined}
             >
               <div role="gridcell" className="flex min-w-0 items-center gap-1.5" style={{ paddingLeft: Math.min(depth, MAX_INDENT_DEPTH) * INDENT }}>
                 {expandable ? (
@@ -237,7 +242,7 @@ export function DriveTable({
                   // so it lines up under its parent's children. A root leaf has no empty slot, beside a folder or not.
                   <span aria-hidden="true" className="w-8 shrink-0 max-md:w-11" />
                 ) : null}
-                <span aria-hidden="true" data-row-icon="" className="flex w-5 shrink-0 items-center justify-center text-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
+                <span aria-hidden="true" data-row-icon="" className="flex w-5 shrink-0 items-center justify-center text-[14px]" style={{ color: 'var(--on-surface-variant)' }}>
                   {node.type === 'folder' ? <Folder size={15} strokeWidth={1.5} />
                     : node.type === 'file' ? <DriveFileIcon name={node.title} mimeType={node.file?.mimeType ?? ''} />
                       : node.icon ?? (node.kind === 'spreadsheet'
@@ -247,11 +252,11 @@ export function DriveTable({
                 <div className="min-w-0 flex-1 py-1">
                   <div className="flex min-w-0 items-baseline gap-2">
                     {node.type !== 'folder' ? (
-                      <Link href={hrefOf(node)} data-open={node.id} data-row-kind={node.type} tabIndex={-1} title={label(node)} className="deft-row-link truncate text-[13.5px]" style={{ color: 'var(--on-surface)' }}>
+                      <Link href={hrefOf(node)} data-open={node.id} data-row-kind={node.type} tabIndex={-1} title={label(node)} className="deft-row-link truncate text-[14px]" style={{ color: 'var(--on-surface)' }}>
                         {label(node)}
                       </Link>
                     ) : (
-                      <span title={label(node)} className="truncate text-[13.5px] font-medium" style={{ color: 'var(--on-surface)' }}>{label(node)}</span>
+                      <span title={label(node)} className="truncate text-[14px] font-medium" style={{ color: 'var(--on-surface)' }}>{label(node)}</span>
                     )}
                     {starred(node) && (
                       <span data-starred="" title="In your Favourites" className="inline-flex shrink-0 self-center" style={{ color: 'var(--warning)' }}>
@@ -270,16 +275,16 @@ export function DriveTable({
               {/* Polish3 P17: a folder fills both columns like a document (its newest edit and editor, from the tree),
                   with "—" where there is nothing, so folders and documents read as one table. A document's unnamed
                   editor still leaves the cell empty (rule C4). */}
-              <div role="gridcell" data-col="last-edited" className="hidden truncate text-[12.5px] md:block" style={{ color: 'var(--on-surface-variant)' }} title={node.lastEditedAt ? formatDateTime(node.lastEditedAt) : undefined}>
+              <div role="gridcell" data-col="last-edited" className="hidden truncate text-[13px] md:block" style={{ color: 'var(--on-surface-variant)' }} title={node.lastEditedAt ? formatDateTime(node.lastEditedAt) : undefined}>
                 {relative ?? (node.type === 'folder' ? '—' : null)}
               </div>
               <div role="gridcell" data-col="edited-by" className="hidden min-w-0 items-center gap-2 md:flex">{editor ? (
                 <>
-                  <PersonAvatar name={editor} size={24} />
-                  <span className="truncate text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>{editor}</span>
+                  <PersonAvatar name={editor} size={24} kind={kinds?.get(node.lastEditedBy!)} isDefty={node.lastEditedBy === deftyUserId} />
+                  <span className="truncate text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{editor}</span>
                 </>
               ) : node.type === 'folder' ? (
-                <span className="text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>—</span>
+                <span className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>—</span>
               ) : null}</div>
               <div role="gridcell" className="flex justify-end">
                 {(node.type !== 'folder' || (canEdit && onUploadInto)) && (
@@ -306,7 +311,8 @@ export function DriveTable({
           );
         })}
       </div>
-      <p role="status" aria-live="polite" className="px-1 pt-2 text-[12.5px] empty:hidden" style={{ color: 'var(--on-surface-variant)' }}>{status}</p>
+      </div>
+      <p role="status" aria-live="polite" className="px-1 pt-2 text-[13px] empty:hidden" style={{ color: 'var(--on-surface-variant)' }}>{status}</p>
       <AppMenu open={menu !== null} onClose={() => setMenu(null)} anchorRef={menuAnchor} items={menuItems} ariaLabel={menu ? `Actions for ${label(menu)}` : 'Actions'} />
     </div>
   );
@@ -315,7 +321,7 @@ export function DriveTable({
 /** Loading: six 44 px rows at the table's column widths. */
 export function DriveTableSkeleton(): JSX.Element {
   return (
-    <div aria-busy="true" aria-label="Loading" className="flex flex-col">
+    <div aria-busy="true" aria-label="Loading" className="deft-soft-card flex flex-col px-2 py-1">
       {Array.from({ length: 6 }, (_, i) => (
         <div key={i} className={`grid h-[44px] ${COLUMNS} items-center gap-x-2 px-1`}>
           <div className="skeleton h-3.5 w-3/5" />
@@ -364,7 +370,7 @@ export function DeleteDocumentDialog({ busy, onConfirm, onClose }: {
       footer={(
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-ghost">Cancel</button>
-          <button type="button" onClick={onConfirm} disabled={busy} className="deft-btn font-semibold text-white" style={{ background: 'var(--danger-fill)' }}>
+          <button type="button" onClick={onConfirm} disabled={busy} aria-busy={busy} className="deft-btn deft-btn-danger">
             {busy ? 'Deleting…' : 'Delete'}
           </button>
         </div>
