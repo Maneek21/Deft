@@ -6,5 +6,6 @@
 // Nothing reads the scope until a card is fetched, long after this runs.
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import './defty-chat-harness';
+import './toasts';
 
 setActiveSessionCacheScope('mounted-session');

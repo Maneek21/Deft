@@ -138,10 +138,13 @@ test('a chosen row of a floating list is told by heavier text, a bar on its lead
 });
 
 test('a place in the side menu is raised from the window ground, not tinted', () => {
+  const menu = files.find((entry) => entry.file === 'components/sidebar.tsx')!.text;
+  assert.match(menu, /className="deft-nav-row"/);
   assert.match(css, /\.deft-nav-row\[aria-current\]:not\(\[aria-current="false"\]\) \{\s*background: var\(--raised-bg\);/);
-  for (const theme of ['light', 'dark'] as const) {
-    const [ground, row] = ['--sidebar-bg', '--raised-bg'].map((name) => resolve(tokensFor(theme), name));
-    assert.ok(Math.max(...[0, 1, 2].map((i) => Math.abs(ground![i]! - row![i]!))) >= 8, theme);
+  for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as const) {
+    const tokens = tokensFor(theme, highlight);
+    const [a, b] = [resolve(tokens, 'var(--sidebar-bg)'), resolve(tokens, 'var(--raised-bg)')];
+    assert.ok(Math.max(...[0, 1, 2].map((i) => Math.abs(a[i]! - b[i]!))) >= 8, `side menu, ${highlight} ${theme}`);
   }
 });
 

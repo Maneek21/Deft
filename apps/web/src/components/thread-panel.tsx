@@ -27,6 +27,8 @@ import { RichComposer } from './rich-composer';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
+import { useToast } from './toast';
+import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { actionFromApproval } from '@/lib/approval-action';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
@@ -41,11 +43,14 @@ import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor } from './documents/document-card';
 import { useChatContext } from '@/lib/chat-context';
 import { PersonAvatar } from './person-avatar';
+import { usePanelFillsScreen } from './side-panel-place';
 import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { CALL_ROOM } from '@/lib/bottom-dock';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
+import { MESSAGE_TEXT } from './message-text';
+import { useOverlayDismiss } from './overlay-primitives';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
 
 type Reaction = {
@@ -126,20 +131,20 @@ function ThreadMessageFiles({ files, onImageClick, onImageRevoked }: {
           file={file}
           onOpen={onImageClick}
           onRevoke={onImageRevoked}
-          buttonClassName="rounded-lg overflow-hidden"
+          buttonClassName="rounded-[var(--radius-md)] overflow-hidden"
           className="max-w-full max-h-[300px] object-cover"
         />
       ) : (
         <ProtectedDownload
           key={file.id}
           file={file}
-          className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg no-underline"
-          style={{ background: 'var(--surface-container)', color: 'var(--on-surface)' }}
+          className="flex max-w-full items-center gap-2.5 px-3 py-2.5 rounded-[var(--radius-md)] no-underline transition-colors hover:bg-[var(--bg-hover)]"
+          style={{ border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
         >
           <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
           <div className="min-w-0">
             <p className="text-[13px] font-medium truncate max-w-[200px]">{file.name}</p>
-            <p className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+            <p className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
               {formatAttachmentSize(file.size)}
             </p>
           </div>
@@ -198,7 +203,7 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
     }
 
     const h2Match = trimmed.match(/^## (.+)$/);
-    if (h2Match) { htmlParts.push(`<h2 style="font-size:15px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`); continue; }
+    if (h2Match) { htmlParts.push(`<h2 style="font-size:14px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`); continue; }
     const h3Match = trimmed.match(/^### (.+)$/);
     if (h3Match) { htmlParts.push(`<h3 style="font-size:14px;font-weight:600;margin:10px 0 4px">${inlineFormat(h3Match[1]!)}</h3>`); continue; }
 
@@ -215,7 +220,7 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
   return htmlParts.join('');
 }
 
-function renderContent(content: string, broadcasts: boolean, metadata?: Message['metadata']) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, metadata?: Message['metadata']) {
   if (!content) return null;
 
   // Detect HTML content (from TipTap)
@@ -234,7 +239,7 @@ function renderContent(content: string, broadcasts: boolean, metadata?: Message[
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts}
+  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped}
     linkifyTasks={shouldLinkifyTaskReferences(metadata)}
     resolveHref={metadata?.is_agent_reply ? href => resolveAgentCitationLink(href, metadata.citations) : undefined} />
   </div>;
@@ -244,9 +249,9 @@ export function shouldLinkifyTaskReferences(metadata?: Message['metadata']): boo
   return metadata?.is_agent_reply !== true;
 }
 
-export function ThreadMessageContent({ content, metadata, broadcasts = true }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean }) {
+export function ThreadMessageContent({ content, metadata, broadcasts = true, asTyped = false }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean; asTyped?: boolean }) {
   return <>
-    {renderContent(content, broadcasts, metadata)}
+    {renderContent(content, broadcasts, asTyped, metadata)}
     <AgentMessageBlocks
       blocks={metadata?.agent_blocks}
       citations={metadata?.citations}
@@ -296,7 +301,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const [loading, setLoading] = useState(true);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const repliesEndRef = useRef<HTMLDivElement>(null);
-  const [isMobile, setIsMobile] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const listContentRef = useRef<HTMLDivElement>(null);
+  // As in the channel: the thread stays at its newest reply while approvals and pictures arrive.
+  const listEnd = useKeepAtEnd(listRef, listContentRef);
+  const isMobile = usePanelFillsScreen();
   const [pendingFiles, setPendingFiles] = useState<{ id: string; url: string; name: string; type: string; size: number }[]>([]);
   const activeMessageIdRef = useRef(messageId);
   activeMessageIdRef.current = messageId;
@@ -306,10 +316,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   // The poster's prompts (reply id -> documents) under a card `/note` posted here, as in the chat (F13), and the
   // notice that says it was posted. Keyed by reply, so a prompt shows only under its own card.
   const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
-  const [noteToast, setNoteToast] = useState<string | null>(null);
-  useEffect(() => {
-    if (noteToast) { const t = setTimeout(() => setNoteToast(null), 3000); return () => clearTimeout(t); }
-  }, [noteToast]);
+  const toast = useToast();
 
   const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   const pendingBySpaceKey = spaceId
@@ -333,13 +340,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   );
   useRoomPendingApprovalsRefresh(pendingBySpaceKey);
   const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
-
-  useEffect(() => {
-    const check = () => setIsMobile(window.innerWidth < 768);
-    check();
-    window.addEventListener('resize', check);
-    return () => window.removeEventListener('resize', check);
-  }, []);
 
   const closeThread = useCallback(() => {
     router.replace(spaceId ? `/chat?space=${spaceId}` : '/chat');
@@ -367,8 +367,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   }, [messageId, router, spaceId]);
 
   const scrollToBottom = useCallback(() => {
+    listEnd.toEnd();
     repliesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, []);
+  }, [listEnd]);
 
   const [loadError, setLoadError] = useState(false);
   const [loadRetrying, setLoadRetrying] = useState(false);
@@ -410,9 +411,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     threadReadsRef.current.dispose();
     const reads = new ConversationReads<MessageEvent<Message>>(() => {
       void api.post(`/api/messages/${messageId}/thread-read`).catch(() => {});
+      listEnd.open(true);
       // A later read of this same thread must not cancel its opening scroll.
       setTimeout(() => {
-        if (!cancelled && activeMessageIdRef.current === messageId) scrollToBottom();
+        if (!cancelled && activeMessageIdRef.current === messageId && listEnd.staying) scrollToBottom();
       }, 100);
     });
     threadReadsRef.current = reads;
@@ -449,7 +451,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     }
     void load();
     return () => { cancelled = true; reads.dispose(); };
-  }, [messageId, scrollToBottom]);
+  }, [messageId, scrollToBottom, listEnd]);
 
   // Retry a failed replies read without resetting the thread: shown replies,
   // the draft and pending attachments stay, and a successful read is merged in.
@@ -625,14 +627,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     };
   }, [messageId, user?.id]);
 
-  // Escape to close; an open picture closes first.
-  useEffect(() => {
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !lightboxSrc) closeThread();
-    }
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
-  }, [closeThread, lightboxSrc]);
+  // Escape closes the thread; a menu, a dialog or a picture open above it closes first.
+  useOverlayDismiss({ open: true, onClose: closeThread, refs: [panelRef], closeOnOutside: false, closeOnEscape: !lightboxSrc });
 
   const handleRichSend = async (html: string, _text: string) => {
     const requestMessageId = messageId;
@@ -731,35 +727,35 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     return (
       <div className={`flex gap-3 ${isParent ? 'py-3' : 'py-2'}`}>
         <div className="flex-shrink-0">
-          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={36} fontSize={12} />
+          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="flex items-baseline gap-2">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
             <span
-              className="text-[13px] font-medium"
+              className="min-w-0 break-words text-[14px] font-semibold leading-[21px]"
               style={{ color: 'var(--on-surface)' }}
             >
               {msg.user_name}
             </span>
             {sender.isAgent && <AIBadge />}
             {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
-            <span className="text-[11px]" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
               {formatMessageTime(msg.created_at)}
             </span>
           </div>
           {msg.is_deleted ? (
-            <p className="text-[13px] italic mt-0.5" style={{ color: 'var(--muted)' }}>
+            <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>
               This message was deleted
             </p>
           ) : (
             <>
               <div
-                className="text-[13px] break-words mt-0.5"
-                style={{ color: 'var(--text-primary)', lineHeight: '20px' }}
+                className={MESSAGE_TEXT}
+                style={{ color: 'var(--on-surface)' }}
               >
-                <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} />
+                <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} />
                 {msg.edited_at && (
-                  <span className="text-[10px] ml-1.5" style={{ color: 'var(--muted)' }}>
+                  <span className="text-[12px] ml-1.5" style={{ color: 'var(--outline)' }}>
                     (edited)
                   </span>
                 )}
@@ -784,34 +780,31 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
 
               {/* Reactions */}
               {msg.reactions && msg.reactions.length > 0 && (
-                <div className="flex flex-wrap gap-1 mt-1.5">
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
                   {msg.reactions.map((reaction) => {
                     const userReacted = user ? reaction.users.includes(user.id) : false;
                     return (
                       <button
                         key={reaction.emoji}
                         onClick={() => toggleReaction(msg.id, reaction.emoji)}
-                        className="flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px]"
-                        style={{
-                          background: userReacted ? 'var(--accent-fill)' : 'var(--surface-container-highest)',
-                          color: userReacted ? '#fff' : 'var(--on-surface)',
-                          transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-                        }}
+                        type="button"
+                        aria-pressed={userReacted}
+                        className="deft-chip justify-center"
                       >
                         <span>{displayEmoji(reaction.emoji)}</span>
-                        <span className="text-[11px]" style={{ color: userReacted ? '#fff' : 'var(--outline)' }}>
-                          {reaction.count}
-                        </span>
+                        <span className="deft-num">{reaction.count}</span>
                       </button>
                     );
                   })}
                   <div className="relative">
                     <button
                       onClick={() => setEmojiPickerMsgId(emojiPickerMsgId === msg.id ? null : msg.id)}
-                      className="flex items-center justify-center w-9 h-9 md:w-6 md:h-6 rounded-md"
-                      style={{ background: 'var(--surface-container-highest)', color: 'var(--outline)' }}
+                      type="button"
+                      aria-label="Add reaction"
+                      aria-expanded={emojiPickerMsgId === msg.id}
+                      className="deft-chip h-6 justify-center"
                     >
-                      <Smile size={12} strokeWidth={1.5} />
+                      <Smile size={14} strokeWidth={1.7} aria-hidden />
                     </button>
                     {emojiPickerMsgId === msg.id && (
                       <EmojiPicker
@@ -831,6 +824,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
 
   return (
     <div
+      ref={panelRef}
       onClick={(event) => navigateMessageLink(event, href => {
         // A channel-message link owns the destination URL. Close the overlay
         // first so a full-screen mobile thread cannot cover that message.
@@ -841,43 +835,41 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
         ? "fixed inset-0 z-50 flex flex-col"
         : "w-[400px] h-full flex flex-col flex-shrink-0"
       }
-      style={{ background: 'var(--surface)', borderLeft: isMobile ? undefined : '1px solid var(--border)' }}
+      style={{ background: 'var(--surface)', borderLeft: isMobile ? undefined : '1px solid var(--ghost-border)' }}
     >
       {/* Header */}
       <div
-        className="px-4 h-[48px] flex items-center justify-between flex-shrink-0"
-        style={isMobile ? { borderBottom: '1px solid var(--border, var(--ghost-border))' } : undefined}
+        className="flex min-h-[48px] flex-shrink-0 items-center justify-between px-4"
+        style={{ borderBottom: '1px solid var(--ghost-border)' }}
       >
         <div className="flex items-center gap-2">
           {isMobile && (
             <button
+              type="button"
               onClick={closeThread}
-              className="flex items-center justify-center min-h-[44px] min-w-[44px] rounded-md mr-1"
-              style={{ color: 'var(--muted)' }}
+              aria-label="Back to the chat"
+              className="deft-icon-button -ml-2"
             >
               <ArrowLeft size={18} strokeWidth={1.5} />
             </button>
           )}
-          <h3
-            className="text-[14px] font-semibold"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            Thread
-          </h3>
+          <h3 className="deft-section-title">Thread</h3>
         </div>
         {!isMobile && (
           <button
+            type="button"
             onClick={closeThread}
-            className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:p-1 rounded-md"
-            style={{ color: 'var(--muted)' }}
+            aria-label="Close thread"
+            className="deft-icon-button -mr-2"
           >
-            <X size={16} strokeWidth={1.5} />
+            <X size={18} strokeWidth={1.7} />
           </button>
         )}
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto px-4">
+      <div ref={listRef} className="flex-1 overflow-y-auto px-4">
+        <div ref={listContentRef}>
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="flex gap-1.5">
@@ -890,7 +882,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           <>
             {/* Parent message */}
             {shownParent && (
-              <div style={{ paddingBottom: '12px', marginBottom: '4px', background: 'var(--surface-container-low)', borderRadius: 'var(--radius-lg)', padding: '12px' }}>
+              <div className="mb-1 mt-3 rounded-[var(--radius-md)] px-3" style={{ background: 'var(--surface-container-low)' }}>
                 {renderMessage(shownParent, true)}
               </div>
             )}
@@ -898,10 +890,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             {/* Reply count */}
             {replies.length > 0 && (
               <div className="flex items-center justify-center py-3">
-                <span
-                  className="text-[11px] font-semibold uppercase"
-                  style={{ color: 'var(--outline)', letterSpacing: '0.05em', fontFamily: 'var(--font-mono)' }}
-                >
+                <span className="deft-num text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
                   {replies.length} {replies.length === 1 ? 'reply' : 'replies'}
                 </span>
               </div>
@@ -927,6 +916,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             <div ref={repliesEndRef} className={CALL_ROOM} />
           </>
         )}
+        </div>
       </div>
 
       {/* Composer */}
@@ -941,7 +931,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           onChange={handleFileSelect}
         />
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
-        {reactionError && <div role="alert" className="px-4 py-1.5 text-[12px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
+        {reactionError && <div role="alert" className="px-4 py-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
         <RichComposer
           key={messageId}
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
@@ -969,7 +959,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
                 // while the socket is down; the later socket event adds nothing.
                 applyLive({ type: 'new', message });
                 setPostingPrompts((current) => ({ ...current, [replyId]: [documentId] }));
-                setNoteToast(`Document "${args.trim() || 'Untitled'}" posted`);
+                toast({ message: `Document "${args.trim() || 'Untitled'}" posted` });
                 setTimeout(scrollToBottom, 50);
               },
             });
@@ -977,11 +967,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           slashCommandsOnly={THREAD_SLASH_COMMANDS}
         />
       </div>
-      {noteToast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[12px] font-medium bg-[var(--foreground)] text-[var(--background)]" role="status">
-          {noteToast}
-        </div>
-      )}
       {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightbox(null)} />}
     </div>
   );

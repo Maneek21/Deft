@@ -26,27 +26,17 @@ type PlanProgressProps = {
 function StepStatusIcon({ status }: { status: string }) {
   switch (status) {
     case 'running':
-      return (
-        <span
-          style={{
-            color: '#3b82f6',
-            display: 'inline-flex',
-            animation: 'plan-pulse 1.5s ease-in-out infinite',
-          }}
-        >
-          ⟳
-        </span>
-      );
+      return <span className="inline-flex animate-pulse motion-reduce:animate-none" style={{ color: 'var(--status-progress-fg)' }}>⟳</span>;
     case 'completed':
-      return <span style={{ color: '#22c55e' }}>✓</span>;
+      return <span style={{ color: 'var(--status-done-fg)' }}>✓</span>;
     case 'failed':
-      return <span style={{ color: '#ef4444' }}>✗</span>;
+      return <span style={{ color: 'var(--danger)' }}>✗</span>;
     case 'skipped':
-      return <span style={{ color: '#6b7280' }}>↷</span>;
+      return <span style={{ color: 'var(--outline)' }}>↷</span>;
     case 'waiting_approval':
-      return <span style={{ color: '#f59e0b' }}>⏸</span>;
+      return <span style={{ color: 'var(--status-review-fg)' }}>⏸</span>;
     default:
-      return <span style={{ color: '#6b7280' }}>○</span>;
+      return <span style={{ color: 'var(--outline)' }}>○</span>;
   }
 }
 
@@ -70,124 +60,33 @@ export default function PlanProgress({
   const totalCount = plan.steps.length;
 
   return (
-    <div
-      style={{
-        background: 'var(--surface-container)',
-        border: '1px solid var(--border)',
-        borderRadius: '8px',
-        padding: '14px 16px',
-        maxWidth: '520px',
-        width: '100%',
-      }}
-    >
-      {/* Pulse animation for running icon */}
-      <style>{`
-        @keyframes plan-pulse {
-          0%, 100% { opacity: 1; }
-          50% { opacity: 0.4; }
-        }
-      `}</style>
+    <div className="deft-soft-card w-full max-w-[520px] p-4">
+      <div className="mb-3 text-[14px] font-semibold" style={{ color: 'var(--on-surface)' }}>{plan.title}</div>
 
-      {/* Header */}
-      <div style={{ marginBottom: '10px' }}>
-        <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--foreground)' }}>
-          {plan.title}
-        </span>
-      </div>
-
-      {/* Step list */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '14px' }}>
+      <div className="mb-4 flex flex-col gap-1.5">
         {plan.steps.map((step, index) => (
           <div key={step.id}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: '8px',
-                fontSize: '12.5px',
-                lineHeight: 1.5,
-              }}
-            >
-              <span style={{ flexShrink: 0, width: '20px', textAlign: 'right', color: 'var(--muted)', fontSize: '12px' }}>
-                {index + 1}.
-              </span>
-              <span style={{ flexShrink: 0, lineHeight: 1.5 }}>
-                <StepStatusIcon status={step.status} />
-              </span>
-              <span
-                style={{
-                  flex: 1,
-                  color: step.status === 'skipped' ? 'var(--muted)' : 'var(--foreground)',
-                  textDecoration: step.status === 'skipped' ? 'line-through' : undefined,
-                }}
-              >
+            <div className="flex items-start gap-2 text-[13px] leading-5">
+              <span className="deft-num w-5 flex-shrink-0 text-right text-[12px]" style={{ color: 'var(--outline)' }}>{index + 1}.</span>
+              <span className="flex-shrink-0"><StepStatusIcon status={step.status} /></span>
+              <span className={`min-w-0 flex-1 break-words ${step.status === 'skipped' ? 'line-through' : ''}`}
+                style={{ color: step.status === 'skipped' ? 'var(--outline)' : 'var(--on-surface)' }}>
                 {step.description}
               </span>
             </div>
 
-            {/* Result summary for completed steps */}
             {step.status === 'completed' && step.result && (
-              <div
-                style={{
-                  marginLeft: '48px',
-                  fontSize: '11.5px',
-                  color: '#22c55e',
-                  lineHeight: 1.4,
-                  marginTop: '2px',
-                }}
-              >
-                {summarizeResult(step.result)}
-              </div>
+              <div className="ml-12 mt-0.5 text-[12px] leading-4" style={{ color: 'var(--status-done-fg)' }}>{summarizeResult(step.result)}</div>
             )}
 
-            {/* Error message for failed steps */}
             {step.status === 'failed' && step.error && (
-              <div
-                style={{
-                  marginLeft: '48px',
-                  fontSize: '11.5px',
-                  color: '#ef4444',
-                  lineHeight: 1.4,
-                  marginTop: '2px',
-                }}
-              >
-                {step.error}
-              </div>
+              <div className="ml-12 mt-0.5 text-[12px] leading-4" style={{ color: 'var(--danger)' }}>{step.error}</div>
             )}
 
-            {/* Approve/Reject for waiting_approval steps */}
             {step.status === 'waiting_approval' && onApproveStep && (
-              <div style={{ marginLeft: '48px', marginTop: '4px', display: 'flex', gap: '6px' }}>
-                <button
-                  onClick={() => onApproveStep(step.id)}
-                  style={{
-                    padding: '3px 10px',
-                    fontSize: '11.5px',
-                    fontWeight: 600,
-                    borderRadius: '5px',
-                    border: 'none',
-                    cursor: 'pointer',
-                    backgroundColor: '#22c55e',
-                    color: '#fff',
-                  }}
-                >
-                  Approve
-                </button>
-                <button
-                  onClick={() => onAbort?.()}
-                  style={{
-                    padding: '3px 10px',
-                    fontSize: '11.5px',
-                    fontWeight: 500,
-                    borderRadius: '5px',
-                    border: '1px solid var(--border)',
-                    cursor: 'pointer',
-                    backgroundColor: 'transparent',
-                    color: 'var(--muted)',
-                  }}
-                >
-                  Reject
-                </button>
+              <div className="ml-12 mt-1 flex gap-1.5">
+                <button type="button" onClick={() => onApproveStep(step.id)} className="deft-btn deft-btn-primary deft-btn-sm">Approve</button>
+                <button type="button" onClick={() => onAbort?.()} className="deft-btn deft-btn-ghost deft-btn-sm">Reject</button>
               </div>
             )}
           </div>
@@ -196,104 +95,33 @@ export default function PlanProgress({
 
       {/* Auto-resume countdown */}
       {resumeCountdown != null && resumeCountdown > 0 && plan.status === 'paused' && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            fontSize: '12px',
-            color: '#f59e0b',
-            marginBottom: '10px',
-          }}
-        >
-          <span>Resuming in {resumeCountdown}s...</span>
-          {onPause && (
-            <button
-              onClick={onPause}
-              style={{
-                padding: '2px 8px',
-                fontSize: '11px',
-                fontWeight: 500,
-                borderRadius: '5px',
-                border: '1px solid var(--border)',
-                cursor: 'pointer',
-                backgroundColor: 'transparent',
-                color: 'var(--muted)',
-              }}
-            >
-              Pause
-            </button>
-          )}
+        <div className="mb-3 flex items-center gap-2 text-[12px]" style={{ color: 'var(--status-review-fg)' }}>
+          <span className="deft-num">Resuming in {resumeCountdown}s...</span>
+          {onPause && <button type="button" onClick={onPause} className="deft-btn deft-btn-secondary deft-btn-sm">Pause</button>}
         </div>
       )}
 
-      {/* Status footer */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          fontSize: '12px',
-          paddingTop: '8px',
-          borderTop: '1px solid var(--border)',
-        }}
-      >
+      <div className="flex items-center justify-between pt-2 text-[12px] font-medium" style={{ borderTop: '1px solid var(--ghost-border)' }}>
         {plan.status === 'executing' && (
           <>
-            <span style={{ color: '#3b82f6', fontWeight: 500 }}>Running...</span>
-            {onAbort && (
-              <button
-                onClick={onAbort}
-                style={{
-                  padding: '3px 10px',
-                  fontSize: '11.5px',
-                  fontWeight: 500,
-                  borderRadius: '5px',
-                  border: '1px solid var(--border)',
-                  cursor: 'pointer',
-                  backgroundColor: 'transparent',
-                  color: '#ef4444',
-                }}
-              >
-                Abort
-              </button>
-            )}
+            <span style={{ color: 'var(--status-progress-fg)' }}>Running...</span>
+            {onAbort && <button type="button" onClick={onAbort} className="deft-btn deft-btn-secondary deft-btn-sm">Abort</button>}
           </>
         )}
 
         {plan.status === 'paused' && !(resumeCountdown != null && resumeCountdown > 0) && (
           <>
-            <span style={{ color: '#f59e0b', fontWeight: 500 }}>Paused</span>
-            {onResume && (
-              <button
-                onClick={onResume}
-                style={{
-                  padding: '3px 10px',
-                  fontSize: '11.5px',
-                  fontWeight: 600,
-                  borderRadius: '5px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  backgroundColor: '#3b82f6',
-                  color: '#fff',
-                }}
-              >
-                Resume
-              </button>
-            )}
+            <span style={{ color: 'var(--status-review-fg)' }}>Paused</span>
+            {onResume && <button type="button" onClick={onResume} className="deft-btn deft-btn-primary deft-btn-sm">Resume</button>}
           </>
         )}
 
         {plan.status === 'completed' && (
-          <span style={{ color: '#22c55e', fontWeight: 500 }}>
-            Plan complete — {completedCount}/{totalCount} steps succeeded
-          </span>
+          <span style={{ color: 'var(--status-done-fg)' }}>Plan complete — {completedCount}/{totalCount} steps succeeded</span>
         )}
 
         {plan.status === 'failed' && (
-          <span style={{ color: '#ef4444', fontWeight: 500 }}>
-            Plan failed — {completedCount}/{totalCount} steps succeeded
-          </span>
+          <span style={{ color: 'var(--danger)' }}>Plan failed — {completedCount}/{totalCount} steps succeeded</span>
         )}
       </div>
     </div>

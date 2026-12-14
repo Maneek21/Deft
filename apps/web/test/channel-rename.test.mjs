@@ -29,7 +29,7 @@ function channel(type, creator, save) {
     displayName: state.name, name: state.name, api: { patch: save },
     setRenamingSpace(value) { state.editing = value; },
     setRenameValue(value) { context.renameValue = value; },
-    setCmdToast(message) { state.notices.push(message); },
+    sayFailed(message) { state.notices.push(message); },
     refreshSpaces() { state.name = state.saved; },
   };
   const onStartRename = runInNewContext(flags + '\n(' + start + ')', context);
