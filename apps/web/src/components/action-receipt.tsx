@@ -17,7 +17,7 @@ import { ApprovalTime } from './approval-content-view';
 
 /** A finished, failed or running action on one line, in the colour of how it went. */
 const LINE_TONES = {
-  done: { background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' },
+  finished: { background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' },
   error: { background: 'var(--status-blocked-bg)', color: 'var(--status-blocked-fg)' },
   wait: { background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' },
   quiet: { background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' },
@@ -147,7 +147,7 @@ export function ActionReceipt({ action, label, said, note, children, className }
   };
 
   return (
-    <ActionLine tone={undoneAt ? 'quiet' : 'done'} className={className} focusFor={action.id} lineRef={lineRef}
+    <ActionLine tone={undoneAt ? 'quiet' : 'finished'} className={className} focusFor={action.id} lineRef={lineRef}
       icon={undoneAt ? <Undo2 size={16} strokeWidth={1.8} /> : <CheckCircle2 size={16} strokeWidth={1.8} />}>
       <div className="min-w-40 flex-1 break-words [overflow-wrap:anywhere]" data-action-receipt="">
         <p>
