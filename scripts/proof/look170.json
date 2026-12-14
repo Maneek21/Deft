@@ -1,31 +1,26 @@
 {
-  "asked_at": "2026-12-14T12:37:16.500Z",
+  "asked_at": "2026-12-14T12:38:30.312Z",
   "jobs": [
     {
-      "name": "release-169-states",
+      "name": "frame-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "after": "4b249fc0acb2a9184ae3f13dd3238861ad648dc4",
       "pages": [
         "chat",
-        "chat-late-approvals",
-        "chat-knowledge-panel",
-        "knowledge-new",
-        "knowledge-decisions",
-        "knowledge-reverse",
-        "task-new",
-        "template-picker",
-        "tasks-failed",
-        "calendar-day",
-        "calendar-day-panel",
-        "calendar-event",
-        "calendar-new-event",
-        "calendar-failed",
-        "sign-in-wrong",
-        "reset-password-form",
-        "not-found"
+        "thread",
+        "tasks",
+        "home",
+        "doc",
+        "settings",
+        "drive",
+        "knowledge",
+        "calendar",
+        "notifications",
+        "app-records"
       ],
       "modes": [
-        "light"
+        "light",
+        "dark"
       ],
       "devices": [
         "laptop",
