@@ -1,12 +1,14 @@
 {
-  "asked_at": "2026-12-14T15:55:29.154852+00:00",
+  "asked_at": "2026-12-14T16:12:55.355Z",
   "jobs": [
     {
-      "name": "calls-2",
+      "name": "appearance-3",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "a0c1f1c3167c88be80d9166762be9209aa491304",
+      "after": "ef31992d9ca026fe1e20ef44d3465e0234e14833",
       "pages": [
-        "calls"
+        "appearance",
+        "chat",
+        "keep-dark"
       ],
       "modes": [
         "light",
@@ -17,11 +19,17 @@
         "phone"
       ],
       "accents": [
-        "violet"
+        "violet",
+        "moss",
+        "blue",
+        "plum",
+        "teal",
+        "graphite"
       ],
       "as": [
         "owner"
-      ]
+      ],
+      "kind": "pictures"
     }
   ]
 }
