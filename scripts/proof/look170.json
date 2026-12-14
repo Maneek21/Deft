@@ -1,16 +1,15 @@
 {
-  "asked_at": "2026-12-14T16:16:13.649Z",
+  "asked_at": "2026-12-14T16:18:23.250Z",
   "jobs": [
     {
-      "name": "apps-3",
+      "name": "calendar-4",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "7e7601a59235b86b6ba543ccac6efebe4613efbd",
+      "after": "9eb38ebf1ce5e48c04864bdeea1d95254c8c977f",
       "pages": [
-        "apps",
-        "app-record-list",
-        "app-record",
-        "apps-installed",
-        "private-shared"
+        "calendar",
+        "calendar-same-time",
+        "calendar-same-time-month",
+        "calendar-day"
       ],
       "modes": [
         "light",
@@ -18,7 +17,8 @@
       ],
       "devices": [
         "laptop",
-        "phone"
+        "phone",
+        "small"
       ],
       "accents": [
         "violet"
