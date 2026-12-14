@@ -388,6 +388,19 @@ test('a task proposed from a chat message: no id on the card, and Details opens 
   assert.deepEqual(errors, []);
 });
 
+test('a connected tool with fields named like the source message shows its own, on the card and in the box that asks', async (t) => {
+  const { page, card, errors } = await open(t, invoice({ review_level: 'confirm', source_message_content: 'Please send it', source_message_space_id: 'room-9',
+    params: { to: 'ap@example.test', source_message_content: 'Its own words', source_message_space_id: 'S-1' } }), 'review', 390);
+  for (const own of ['Its own words', 'S-1']) assert.ok((await card.innerText()).includes(own), own);
+  await press(page, 'Details').click();
+  await card.getByText('“Please send it”').waitFor();
+  await press(page, 'Send invoice').click();
+  const box = page.getByRole('dialog');
+  await box.waitFor();
+  for (const own of ['source_message_content', 'Its own words', 'source_message_space_id', 'S-1']) assert.ok((await box.innerText()).includes(own), own);
+  assert.deepEqual(errors, []);
+});
+
 test('what was decided here keeps the name of its task in its line', async (t) => {
   const { page, errors } = await open(t, post('', { action: 'comment_on_task', approval_status: 'approved', status: 'approved', decided_here: true, params: { task_identifier: TASK, content: 'Ten.' },
     target: { kind: 'project', id: 'p', name: 'Beacon' }, executed_at: new Date().toISOString(),

@@ -58,7 +58,7 @@ import {
   hasHumanMcpBulkProvenance,
 } from '../lib/agent-approval-resolver.js';
 import { checkUndo, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
-import { approvalReviewFacts, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
+import { approvalReviewFacts, isConnectedToolAction, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -493,7 +493,11 @@ async function recordApprovedActionExecutionContext(action: {
   });
 }
 
-async function attachSourceMessagePreviews<T extends { params: unknown }>(
+/**
+ * The message each action was asked in, beside the action. In the fields of one of Deft's own too, where its card
+ * reads it; never in a connected tool's, which are what the tool is sent.
+ */
+async function attachSourceMessagePreviews<T extends { action: string; params: unknown; mcp_connection_id: string | null }>(
   user: { id: string; org_id: string },
   rows: T[],
 ): Promise<Array<T & { source_message_content: string | null; source_message_space_id: string | null }>> {
@@ -536,7 +540,7 @@ async function attachSourceMessagePreviews<T extends { params: unknown }>(
   return rows.map((row) => {
     const sourceId = actionParamString(row.params, 'source_message_id');
     const source = sourceId ? byId.get(sourceId) : undefined;
-    const enrichedParams = row.params && typeof row.params === 'object' && !Array.isArray(row.params)
+    const enrichedParams = !isConnectedToolAction(row) && row.params && typeof row.params === 'object' && !Array.isArray(row.params)
       ? {
           ...(row.params as Record<string, unknown>),
           source_message_content: source?.content ?? null,
@@ -890,6 +894,7 @@ agentRoutes.get('/actions/pending', async (c) => {
       approval_tier: agentActions.approval_tier,
       created_at: agentActions.created_at,
       agent_employee_id: agentActions.agent_employee_id,
+      mcp_connection_id: agentActions.mcp_connection_id,
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
       employee_avatar: agentEmployees.avatar_url,
@@ -924,7 +929,7 @@ agentRoutes.get('/actions/pending', async (c) => {
 
   // The pending queue is reviewer-gated (the gate's room check included), so
   // this redacts nothing in practice; it keeps the one rule on every list.
-  const rowsWithSources = (await attachSourceMessagePreviews(user, rows)).map(redactActionContent);
+  const rowsWithSources = (await attachSourceMessagePreviews(user, rows)).map(({ mcp_connection_id: _connection, ...row }) => redactActionContent(row));
   return c.json({ actions: await withApprovalReviewFacts(user, rowsWithSources) });
 });
 
@@ -1007,7 +1012,7 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
     };
     return {
       ...row,
-      params: row.params && typeof row.params === 'object' && !Array.isArray(row.params)
+      params: !isConnectedToolAction(row) && row.params && typeof row.params === 'object' && !Array.isArray(row.params)
         ? {
             ...row.params,
             source_message_content: row.source_message_content ?? null,
