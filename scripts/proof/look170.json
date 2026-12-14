@@ -1,22 +1,15 @@
 {
-  "asked_at": "2026-12-14T17:49:05.044Z",
+  "asked_at": "2026-12-14T17:49:31.619Z",
   "jobs": [
     {
-      "name": "card-2",
-      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+      "name": "card-film-1",
+      "before": "a4523cd8c685bd3a838bd8178e079ab2c3f15f5c",
       "after": "a4523cd8c685bd3a838bd8178e079ab2c3f15f5c",
       "pages": [
-        "approvals",
-        "notifications-needs-you",
-        "chat-late-approvals",
-        "thread-late-approvals",
-        "receipt",
-        "receipt-changed",
         "chat"
       ],
       "modes": [
-        "light",
-        "dark"
+        "light"
       ],
       "devices": [
         "laptop",
@@ -28,7 +21,8 @@
       "as": [
         "owner"
       ],
-      "kind": "pictures"
+      "kind": "video",
+      "journey": "approval"
     }
   ]
 }
