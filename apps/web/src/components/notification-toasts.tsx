@@ -25,7 +25,7 @@ export function NotificationToasts({
   onMore: () => void;
 }) {
   return (
-    <div role="region" aria-label="Notifications" aria-live="polite" className="flex flex-col gap-2">
+    <div role="region" aria-label="Notifications" aria-live="polite" className="flex flex-shrink-0 flex-col gap-2">
       {stack.cards.map((card) => (
         <ToastCard key={card.id} card={card} onOpen={onOpen} onDismiss={onDismiss} />
       ))}
