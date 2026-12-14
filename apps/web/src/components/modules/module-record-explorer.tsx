@@ -129,12 +129,16 @@ export function ModuleRecordExplorer({
             )}
           </div>
 
-          <SegmentedTabs
-            label={`${collection.name} views`}
-            items={(viewOptions.length > 0 ? viewOptions : [view]).map((candidate) => ({ id: candidate.key, label: candidate.name, icon: <ViewIcon type={candidate.type} /> }))}
-            value={selectedViewKey}
-            onChange={onViewChange}
-          />
+          {/* The open layout, pressed again, goes back to it without the saved view, filters and sort. */}
+          <div className="min-w-0 max-w-full" onClick={(event) => { if (selectedViewKey && (event.target as Element).closest('[aria-selected="true"]')) onViewChange(selectedViewKey); }}>
+            <SegmentedTabs
+              label={`${collection.name} views`}
+              items={(viewOptions.length > 0 ? viewOptions : [view]).map((candidate) => ({ id: candidate.key, label: candidate.name, icon: <ViewIcon type={candidate.type} /> }))}
+              // A view with no layout of its own leaves every tab unchosen.
+              value={selectedViewKey ?? ''}
+              onChange={onViewChange}
+            />
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
