@@ -13,6 +13,7 @@ import {
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
 import { TaskCardUnified } from './task-card-unified';
 import { buildMonthCells, isInCursorMonth, parseLocalISO, startOfLocalMonth, toLocalISO } from './task-calendar-helpers';
+import { StatusMark } from '@/components/status-mark';
 
 type CalendarTask = {
   id: string;
@@ -36,9 +37,6 @@ type Props<T extends CalendarTask> = {
 };
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const STATUS_COLORS: Record<string, string> = {
-  backlog: '#6B7280', todo: '#3B82F6', in_progress: '#F59E0B', in_review: '#8B5CF6', done: '#22C55E', cancelled: '#EF4444',
-};
 
 export function TaskCalendarView<T extends CalendarTask>({ tasks, projectPrefix, hidePrefixIds, onTaskClick, onAddOnDate, onTaskReschedule }: Props<T>) {
   const [cursor, setCursor] = useState(() => startOfLocalMonth(new Date()));
@@ -234,7 +232,7 @@ function MobileAgenda<T extends CalendarTask>({ dates, tasksByDate, today, proje
 function AgendaTaskRow<T extends CalendarTask>({ task, projectPrefix, hidePrefixIds, onClick }: { task: T; projectPrefix: string; hidePrefixIds?: boolean; onClick: () => void }) {
   return (
     <button type="button" onClick={onClick} className="flex min-h-11 w-full items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-[var(--hover-tint)]">
-      <span className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: STATUS_COLORS[task.status] ?? STATUS_COLORS.backlog }} />
+      <StatusMark status={task.status} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{task.title}</span>
         <span className="mt-0.5 block truncate text-[11px]" style={{ color: 'var(--text-tertiary)' }}>{!hidePrefixIds && `${projectPrefix}-${task.number} · `}{task.assignee_name || 'Unassigned'}</span>
