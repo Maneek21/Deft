@@ -156,7 +156,7 @@ test('Home says Notifications, never Inbox', () => {
     agentLoading: false, agentError: null, agentEmployees: [],
   });
   const card = html(React.createElement(agent, {}));
-  assert.match(card, /href="\/inbox\?tab=approvals"[^>]*>Review<\/a>/);
+  assert.match(card, /href="\/inbox\?tab=approvals"[^>]*>Review in Notifications<\/a>/);
   assert.doesNotMatch(card + home() + widgetHtml(core(), approvals({ count: 1 })), />[^<]*\bInbox\b/);
 });
 
