@@ -73,18 +73,61 @@ test('a status the app does not know keeps its own name and the neutral colour',
   assert.match(renderToStaticMarkup(createElement(StatusMark, { status: 'won' })), /aria-label="won"/);
 });
 
+/** A status or a priority, as written in code. */
+const KEY = String.raw`(?:backlog|todo|in_progress|in_review|done|cancelled|p[0-3])`;
+/** A colour value, or the name of a tone that stands for one. */
+const COLOUR = String.raw`['"\x60](?:#[0-9a-fA-F]{3,8}\b|var\(--|rgba?\(|(?:warning|danger|success|info)['"\x60])`;
+/** The names a colour is given under. */
+const SLOT = String.raw`\b(?:color|colour|bg|fg|background|accent|tone)`;
+const QUOTED = String.raw`['"]${KEY}['"]`;
+
+/** The shapes a local map takes. Each reads across line breaks. */
+const LOCAL_MAPS = [
+  // in_progress: '#…'   or   p0: {\n bg: 'rgba(…)' }
+  String.raw`(?<![.\w])['"]?\b${KEY}\b['"]?\s*:\s*(?:\{[^{}]*?${SLOT}\s*:\s*)?${COLOUR}`,
+  // { value: 'in_progress', …\n color: '#…' }
+  String.raw`\b(?:id|value|key|status|priority)\s*:\s*${QUOTED}[^{}]*?${SLOT}\s*:\s*${COLOUR}`,
+  // status === 'in_progress'\n ? 'var(--…)'      priority === 'p0' || priority === 'p1' ? 'warning'
+  String.raw`[!=]==\s*${QUOTED}(?:\s*\|\|\s*[\w.?]+\s*===\s*${QUOTED})*\s*\?\s*${COLOUR}`,
+  // case 'done': return '#…'      if (status === 'done') return { color: '#…' }
+  String.raw`(?:case\s+${QUOTED}\s*:|===\s*${QUOTED}\s*\))\s*\{?\s*return\s+(?:\{[^{}]*?${SLOT}\s*:\s*)?${COLOUR}`,
+  // a link to one status's tasks with a colour of its own
+  String.raw`status=${KEY}\b[^{}]*?${SLOT}\s*:\s*${COLOUR}`,
+];
+
+/** Where each local map starts in a source, as line numbers. */
+function localMaps(source: string): number[] {
+  const found = LOCAL_MAPS.flatMap((map) => [...source.matchAll(new RegExp(map, 'g'))]
+    .map((match) => source.slice(0, match.index).split('\n').length));
+  return [...new Set(found)].sort((a, b) => a - b);
+}
+
+/** Maps another lane still holds: how many, and whose they are. An entry goes with its map. */
+const HELD: Record<string, [count: number, owner: string]> = {
+  'app/(app)/settings/teams/page.tsx': [1, 'Settings: P0 and P1 both take the warning tone'],
+  'app/(app)/dashboard/lib/dashboard-helpers.ts': [1, 'Home: the in-review nudge takes the highlight'],
+  'components/task-detail.tsx': [2, 'Tasks: the finished-subtask tick and title'],
+};
+
+test('the scan reads a local map across line breaks, for every status and priority', () => {
+  for (const key of [...STATUSES, 'p0', 'p1', 'p2', 'p3']) {
+    for (const probe of [
+      `const a = {\n  ${key}:\n    '#3B82F6',\n};`,
+      `const b = {\n  ${key}: {\n    label: 'x',\n    color: 'var(--accent)',\n  },\n};`,
+      `const c = [\n  { value: '${key}',\n    color: 'rgba(0, 0, 0, 0.1)' },\n];`,
+      `const d = x === '${key}'\n  ? 'var(--primary)'\n  : 'none';`,
+      `switch (x) {\n  case '${key}':\n    return '#000000';\n}`,
+      `const n = {\n  href: '/tasks?status=${key}',\n  accent: 'var(--accent)',\n};`,
+      `const t = <Pill tone={x === '${key}' || x === 'p1' ? 'warning' : 'neutral'} />;`,
+    ]) assert.equal(localMaps(probe).length, 1, probe);
+  }
+  assert.deepEqual(localMaps("const e = { done: count, total: 'var(--x)' };\nconst f = ok ? task.done : 'var(--x)';"), []);
+});
+
 test('no other file in src maps a status or a priority to a colour', () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
-  const colour = String.raw`['"\x60](?:#[0-9a-fA-F]{3,8}|var\(--|rgba?\()`;
-  const maps = [
-    // in_progress: '#…'   or   p0: { bg: 'rgba(…)' }
-    new RegExp(String.raw`\b(?:in_progress|p0)['"]?\s*:\s*(?:\{[^}\n]*?(?:bg|fg|color|background)\s*:\s*)?${colour}`, 'g'),
-    // { value: 'in_progress', …, color: '#…' }
-    new RegExp(String.raw`\b(?:id|value)\s*:\s*['"](?:in_progress|p0)['"][^}\n]*\b(?:color|bg)\s*:\s*${colour}`, 'g'),
-    // status === 'in_progress' ? 'var(--…)'
-    new RegExp(String.raw`===\s*['"](?:in_progress|p0)['"]\s*\?\s*${colour}`, 'g'),
-  ];
   const offenders: string[] = [];
+  const held: Record<string, number> = {};
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
@@ -92,13 +135,13 @@ test('no other file in src maps a status or a priority to a colour', () => {
       else if (/\.tsx?$/.test(entry.name) && !entry.name.includes('.test.')) {
         const relative = path.relative(root, file).split(path.sep).join('/');
         if (relative === 'lib/task-visuals.ts') continue;
-        const source = readFileSync(file, 'utf8');
-        for (const map of maps) {
-          for (const match of source.matchAll(map)) offenders.push(`${relative}:${source.slice(0, match.index).split('\n').length}`);
-        }
+        const lines = localMaps(readFileSync(file, 'utf8').replace(/\r\n/g, '\n'));
+        if (lines.length === HELD[relative]?.[0]) held[relative] = lines.length;
+        else offenders.push(...lines.map((line) => `${relative}:${line}`));
       }
     }
   };
   walk(root);
   assert.deepEqual(offenders.sort(), []);
+  assert.deepEqual(Object.keys(held).sort(), Object.keys(HELD).sort(), 'a held map that is gone leaves the list');
 });
