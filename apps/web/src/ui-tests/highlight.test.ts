@@ -22,9 +22,9 @@ for (const highlight of HIGHLIGHTS) for (const theme of ['light', 'dark'] as con
   test(`${highlight} ${theme}: white on the fill, the text, the soft fill and the ring are readable everywhere`, () => {
     const tokens = tokensFor(theme, highlight);
     assert.deepEqual(below(tokens, 4.5, [['#fff', '--hl-fill'], ['#fff', '--hl-fill-hover']]), []);
-    assert.deepEqual(below(tokens, 4.5, cross(['--hl-text'], [...SURFACES, '--hl-soft'])), []);
-    assert.deepEqual(below(tokens, 4.5, cross(TEXT, ['--hl-soft'])), []);
-    assert.deepEqual(below(tokens, 3, cross(['--hl-ring'], [...SURFACES, '--hl-soft'])), []);
+    assert.deepEqual(below(tokens, 4.5, cross(['--hl-text'], [...SURFACES, '--raised-bg', '--hl-soft'])), []);
+    assert.deepEqual(below(tokens, 4.5, cross(TEXT, ['--hl-soft', '--raised-bg'])), []);
+    assert.deepEqual(below(tokens, 3, cross(['--hl-ring'], [...SURFACES, '--raised-bg', '--hl-soft'])), []);
     // A filled button's edge: the fill itself in light; in dark the line inside it, at rest and on hover.
     const line = resolve(tokens, '--accent-fill-line');
     for (const fill of ['--hl-fill', '--hl-fill-hover']) for (const surface of SURFACES) {
@@ -48,6 +48,17 @@ test('every highlight sets all five values in both modes, and its light block co
   for (const selector of [':root', '.light']) for (const name of FIVE) assert.match(block(selector)[name] ?? '', /^#[0-9A-F]{6}$/, `violet ${name} in ${selector}`);
   // No mode block sets a role by itself: it would win over the colour a person picked.
   for (const name of Object.values(ROLES).flat()) assert.equal(block('.light')[name], undefined, `${name} in .light`);
+});
+
+test('a light value that was forgotten fails: every colour and shadow in :root has its own value in .light', () => {
+  const dark = block(':root');
+  const light = block('.light');
+  const own = Object.keys(dark).filter((name) => !dark[name]!.startsWith('var(') && /#[0-9a-f]{3,8}\b|\brgba?\(/i.test(dark[name]!));
+  assert.ok(own.length >= 55, `${own.length} colours and shadows`);
+  // White on a fill is white in both modes.
+  assert.deepEqual(own.filter((name) => light[name] === undefined), ['--on-primary-container']);
+  // The raised selected row of the side menu and of tabs: never the highlight.
+  assert.deepEqual([light['--raised-bg'], dark['--raised-bg']], ['#FFFFFF', '#34312C']);
 });
 
 test('status, edit, agent, avatar and destructive colours do not follow the highlight', () => {

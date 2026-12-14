@@ -4,6 +4,30 @@
    Without this, Tailwind v4 defaults to prefers-color-scheme. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* What Latin text is drawn in until Instrument Sans arrives: the device's Arial (or a font of the same widths), sized to
+   take the same room, so nothing moves when the real font replaces it. Measured on the bundled files. Latin only: every
+   other script goes on to Inter. */
+@font-face {
+  font-family: 'Instrument Sans Fallback';
+  font-weight: 400 500;
+  src: local('Arial'), local('ArialMT'), local('Liberation Sans'), local('Arimo');
+  size-adjust: 102.5%;
+  ascent-override: 94.63%;
+  descent-override: 24.39%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2013-2014, U+2018-201E, U+2022, U+2026, U+20AC;
+}
+@font-face {
+  font-family: 'Instrument Sans Fallback';
+  font-weight: 600 700;
+  src: local('Arial Bold'), local('Arial-BoldMT'), local('Liberation Sans Bold'), local('Arimo Bold');
+  size-adjust: 98.3%;
+  ascent-override: 98.68%;
+  descent-override: 25.43%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2013-2014, U+2018-201E, U+2022, U+2026, U+20AC;
+}
+
 /* Dark is in :root; `.light` on <html> overrides it. Nothing outside this file holds a colour, size, corner or shadow
    value of its own, except the colours people pick for their tags and projects. */
 :root {
@@ -16,6 +40,7 @@
   --surface-container-high: #2C2A26;    /* neutral chips, tab track */
   --surface-container-highest: #34312C; /* strong neutral */
   --surface-variant: #34312C;
+  --raised-bg: #34312C;                 /* the chosen row of the side menu, the chosen tab: raised, with a hairline and --shadow-card */
   --surface-bright: var(--outline-variant);
 
   /* ── Text ──────────────────────────────────────────────────── */
@@ -145,7 +170,8 @@
   --radius-2xl: 18px;  /* the panel, dialogs, the message box */
 
   /* ── Type ──────────────────────────────────────────────────── */
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: 'Instrument Sans', 'Instrument Sans Fallback', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: 'Literata Variable', Georgia, 'Times New Roman', serif; /* page, place and document titles only */
   --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
   --font-heading: var(--font-sans);
   --font-body: var(--font-sans);
@@ -197,6 +223,7 @@
   --surface-container-high: #EEEAE3;
   --surface-container-highest: #E6E0D6;
   --surface-variant: #E6E0D6;
+  --raised-bg: #FFFFFF;
 
   --on-surface: #24221F;
   --on-surface-variant: #57524A;
@@ -347,12 +374,45 @@ body {
 /* ── Typography vocabulary (ported from marketing site) ───────
    Use these instead of reinventing inline `text-2xl font-semibold`
    six different ways per page. */
-.eyebrow {
-  text-transform: uppercase;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+/* Titles: the only places for the serif. */
+.deft-page-title,
+.deft-place-title,
+.deft-doc-title {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-optical-sizing: auto;
+  letter-spacing: normal;
+}
+.deft-page-title { font-size: 1.8125rem; line-height: 2.25rem; }   /* 29/36 */
+.deft-place-title { font-size: 1.4375rem; line-height: 1.75rem; }  /* 23/28: a channel or project name */
+.deft-doc-title { font-size: 2rem; line-height: 2.375rem; }        /* 32/38 */
+
+.deft-section-title { font-size: 1rem; line-height: 1.375rem; font-weight: 600; } /* 16/22 */
+
+/* Labels and times: 12/16, in sentence case. */
+.eyebrow,
+.deft-muted-label,
+.deft-label {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
   color: var(--outline);
+}
+
+/* A record key such as BCN-17. */
+.deft-key {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 0.875rem;
+}
+
+/* Instrument Sans has uneven digits unless asked: in a column, a counter or a time they must line up. */
+.deft-num,
+.deft-key,
+table,
+time,
+[role="gridcell"] {
+  font-variant-numeric: tabular-nums;
 }
 
 .display {
@@ -591,14 +651,6 @@ input:focus, textarea:focus {
   color: var(--on-surface);
 }
 
-.deft-muted-label {
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--outline);
-}
-
 /* ── Placeholder ─────────────────────────────────────────────── */
 ::placeholder { color: var(--outline); }
 
@@ -773,7 +825,7 @@ input:focus, textarea:focus {
   align-items: center;
   gap: 6px;
   margin: .5em 0 .2em;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 19px;
   color: var(--on-surface-variant);
@@ -976,10 +1028,10 @@ input:focus, textarea:focus {
   .ProseMirror {
     font-size: 16px !important;
   }
-  /* DOCS-UI polish2 P3: the document title stays a title on a phone (at least an H2; it is above the 16 px zoom line). */
-  .deft-doc-title {
-    font-size: 1.75rem !important;
-  }
+  .deft-page-title { font-size: 1.5rem; line-height: 1.875rem; }
+  .deft-place-title { font-size: 1.25rem; line-height: 1.625rem; }
+  /* DOCS-UI polish2 P3: a document's title is a field, and stays a title on a phone (26 px, above the zoom line). */
+  .deft-doc-title { font-size: 1.625rem !important; line-height: 2rem; }
 }
 
 /* Slash menu popup positioning fix — tippy renders into body */
@@ -1026,7 +1078,7 @@ input:focus, textarea:focus {
 }
 .deft-toggle-summary::before {
   content: '▶';
-  font-size: 10px;
+  font-size: 11px;
   transition: transform 120ms;
   color: var(--outline);
 }

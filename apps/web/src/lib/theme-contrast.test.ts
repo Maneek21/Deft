@@ -235,7 +235,7 @@ test('V21: the components use the pairs measured here', () => {
   assert.match(choice, /bg-\[color-mix\(in_srgb,var\(--primary\)_10%,var\(--surface\)\)\][^"]*text-\[var\(--primary\)\]/, 'the Recommended pill');
   assert.match(choice, /color-mix\(in srgb, var\(--primary-container\) 9%, var\(--surface-container-low\)\)/, 'the chosen card');
   assert.match(choice, /text-\[var\(--on-surface-variant\)\]/, 'the description');
-  assert.match(css, /\.eyebrow \{[^}]*color: var\(--outline\);/);
+  assert.match(css, /\.eyebrow,[^{}]*\{[^}]*color: var\(--outline\);/);
 });
 
 // ── The 170 look: the fixed colours, on every surface, in both modes ────────────────────────────────────────────────
@@ -248,7 +248,7 @@ const below = (theme: Theme, floor: number, pairs: Array<[string, string]>) => b
 
 for (const theme of ['dark', 'light'] as const) {
   test(`170 (${theme}): every text role reads on every surface, every status fill and the agent-edit fill`, () => {
-    assert.deepEqual(below(theme, 4.5, cross(TEXT_ROLES, [...SURFACES, ...STATUS_FILLS, '--agent-edit-bg', '--bg-hover', '--muted-bg', '--input-bg'])), []);
+    assert.deepEqual(below(theme, 4.5, cross(TEXT_ROLES, [...SURFACES, ...STATUS_FILLS, '--agent-edit-bg', '--raised-bg', '--bg-hover', '--muted-bg', '--input-bg'])), []);
   });
 
   test(`170 (${theme}): a status colour reads on its own fill and on every surface`, () => {

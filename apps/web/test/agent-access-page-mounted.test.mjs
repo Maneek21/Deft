@@ -16,7 +16,7 @@ const tailwind = require('@tailwindcss/postcss');
 // real page, the real form and the real stylesheets: Tailwind's utilities, globals.css and the Settings area's own
 // stylesheet. Only the page's data sources are stand-ins (test/mounted/agent-access-stubs.ts).
 //
-// The app's own Inter faces (the ones app/layout.tsx loads from @fontsource) are loaded too, so the heading is
+// The app's own Instrument Sans faces (the ones app/layout.tsx loads from @fontsource) are loaded too, so the heading is
 // measured in the font it has in the app.
 //
 // What it holds the page to, at a desktop width and two phone widths (390, 360), light and dark:
@@ -49,8 +49,8 @@ async function assets() {
   const css = await postcss([tailwind({ base: web })]).process(source, { from: path.join(web, 'src/app/globals.css') });
   const output = (extension) => result.outputFiles.find((file) => file.path.endsWith(extension)).text;
   const fonts = await Promise.all(['400', '500', '600', '700'].map(async (weight) => {
-    const file = await readFile(require.resolve(`@fontsource/inter/files/inter-latin-${weight}-normal.woff2`));
-    return `@font-face{font-family:'Inter';font-style:normal;font-weight:${weight};font-display:block;src:url(data:font/woff2;base64,${file.toString('base64')}) format('woff2')}`;
+    const file = await readFile(require.resolve(`@fontsource/instrument-sans/files/instrument-sans-latin-${weight}-normal.woff2`));
+    return `@font-face{font-family:'Instrument Sans';font-style:normal;font-weight:${weight};font-display:block;src:url(data:font/woff2;base64,${file.toString('base64')}) format('woff2')}`;
   }));
   return { js: output('.js'), css: `${fonts.join('\n')}
 ${css.css}
@@ -119,7 +119,7 @@ test('"What this employee can do" page: Save is the Settings primary button, the
             const save = page.getByRole('button', { name: 'Save', exact: true });
             await save.waitFor();
             await page.getByText('Channels it may post in').waitFor();
-            await page.evaluate(async () => { await document.fonts.load('600 24px Inter'); await document.fonts.ready; });
+            await page.evaluate(async () => { await document.fonts.load('600 24px "Instrument Sans"'); await document.fonts.ready; });
             // For a person to look at: set DEFT_ACCESS_SHOTS to a folder and each case leaves a screenshot there.
             if (process.env.DEFT_ACCESS_SHOTS) await page.screenshot({ path: path.join(process.env.DEFT_ACCESS_SHOTS, `${width}-${theme}.png`), fullPage: true });
             const m = await page.evaluate(measure);
