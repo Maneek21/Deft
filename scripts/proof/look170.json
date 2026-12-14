@@ -1,15 +1,16 @@
 {
-  "asked_at": "2026-12-14T21:18:58.769Z",
+  "asked_at": "2026-12-14T21:19:34.807Z",
   "jobs": [
     {
-      "name": "film-t4-theme",
-      "before": "f4a420a91936f46b13589feb4acb6fa8c040f237",
+      "name": "sweep-t4",
+      "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
       "after": "f4a420a91936f46b13589feb4acb6fa8c040f237",
       "pages": [
-        "chat"
+        "layouts"
       ],
       "modes": [
-        "light"
+        "light",
+        "dark"
       ],
       "devices": [
         "laptop",
@@ -21,8 +22,7 @@
       "as": [
         "owner"
       ],
-      "kind": "video",
-      "journey": "theme"
+      "kind": "sweep"
     }
   ]
 }
