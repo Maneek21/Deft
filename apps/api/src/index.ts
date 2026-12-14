@@ -218,6 +218,7 @@ app.use('/api/auth/forgot-password', authLimiter);
 app.use('/api/auth/reset-password', authLimiter);
 app.use('/api/auth/has-workspace', defaultLimiter);
 app.use('/api/auth/me', defaultLimiter);
+app.use('/api/auth/me/appearance', defaultLimiter);
 app.use('/api/auth/onboarding', defaultLimiter);
 // Two-step verification. The network-address limiter is only a coarse outer
 // guard; wrong codes are limited per account (lib/two-step-service.ts).
