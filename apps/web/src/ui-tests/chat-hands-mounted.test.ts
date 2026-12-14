@@ -1,0 +1,255 @@
+/**
+ * CI only (a browser). Chat for people who use the keyboard or a thumb, and its side panels (170): a message's tools are
+ * one Tab stop, its "…" lies over nothing on a phone, popups take and give back the focus, the pins have one count, and a
+ * panel never squeezes the conversation. The real chat page with only the network, socket and session replaced.
+ */
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test, { after, before } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
+
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+let browser: any;
+let js = '';
+let css = '';
+before(async () => {
+  const result = await build({
+    stdin: { contents: "import './test/mounted/defty-chat-harness';", resolveDir: web, loader: 'tsx' }, bundle: true, write: false, platform: 'browser',
+    format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"test"' },
+    banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
+    alias: {
+      'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'),
+      '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'),
+      '@/lib/socket': path.join(web, 'test/mounted/deft-socket.ts'),
+      '@/lib/auth-context': path.join(web, 'test/mounted/deft-auth.tsx'),
+      '@': path.join(web, 'src'),
+    },
+  });
+  js = result.outputFiles[0].text;
+  css = `${await appStyles(['src/components', 'src/app/(app)/chat'])}\n#root{height:100dvh}`;
+  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+});
+after(() => browser?.close());
+
+/** Lee's three messages in a row, then Rahul's. `room` is the width the page has beside the sidebar. */
+async function open({ width = 1440, room = width, phone = false, thread = false } = {}) {
+  const context = await browser.newContext({ viewport: { width, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors: string[] = [];
+  page.on('pageerror', (error: Error) => errors.push(error.message));
+  await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css: `${css}\n#root{width:${room}px}` }) }));
+  await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=m1' : ''}`);
+  await page.evaluate(() => {
+    const said = ['Morning', 'Ok', `${'The crates are at the north door now and the plan is here: '.slice(0, 44)}<a href="https://deft.test/plan">the plan for Friday</a>`, 'Thanks'];
+    const all = said.map((content, index) => ({
+      id: `m${index + 1}`, space_id: 's1', content: `<p>${content}</p>`, user_id: index < 3 ? 'u-lee' : 'u-rahul', user_name: index < 3 ? 'Lee Moreau' : 'Rahul Mehta', user_kind: 'human',
+      user_avatar: null, is_deleted: false, is_pinned: false, edited_at: index === 3 ? '2026-10-22T10:01:00.000Z' : null, created_at: new Date(Date.UTC(2026, 9, 22, 10, 0, index)).toISOString(),
+      reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [],
+    }));
+    const pin = (id: string) => ({ id: `p-${id}`, message_id: id, content: `Pinned ${id}`, author_name: 'Lee Moreau', created_at: all[0]!.created_at, pinned_at: all[0]!.created_at });
+    (window as any).__pinned = ['m1'];
+    (window as any).__deftApiOverride = (method: string, url: string) => {
+      const pins = (window as any).__pinned as string[];
+      if (method === 'GET' && url === '/api/messages/s1') return { body: { messages: all } };
+      if (method === 'GET' && url === '/api/messages/m1/thread') return { body: { parent: all[0], replies: [] } };
+      if (method === 'GET' && url === '/api/spaces/s1/pins') return { body: pins.map(pin) };
+      if (method === 'GET' && url === '/api/spaces/s1/knowledge') return { body: { entries: [] } };
+      if (method === 'GET' && url === '/api/members/u-lee') return { body: { id: 'u-lee', name: 'Lee Moreau', title: 'Yard lead', kind: 'human' } };
+      if (method === 'GET' && url === '/api/messages/m4/history') return { body: { versions: [{ id: 'v1', content: '<p>Thanx</p>', edited_at: all[3]!.created_at }] } };
+      const unpinned = method === 'DELETE' && url.startsWith('/api/spaces/s1/pins/') && url.split('/').pop();
+      if (unpinned) { (window as any).__pinned = pins.filter((id) => id !== unpinned); return { body: { success: true } }; }
+      return undefined;
+    };
+  });
+  await page.addScriptTag({ content: js });
+  await page.locator('[data-message-id="m4"]').getByText('Thanks').waitFor();
+  return { page, errors, close: () => context.close() };
+}
+
+/** What has the focus: its name, and the message it is in. */
+const focused = (page: any) => page.evaluate(() => {
+  const at = document.activeElement as HTMLElement;
+  return [at.getAttribute('aria-label') ?? at.getAttribute('title') ?? at.textContent!.trim(), at.closest('[data-message-id]')?.getAttribute('data-message-id') ?? null].join(' @ ');
+});
+
+test('by keyboard: one stop for the tools of a message, the arrows move through them, and the menu gives the focus back', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await page.locator('[data-message-id="m1"]').getByRole('button', { name: 'More message actions' }).focus();
+    const stops: string[] = [];
+    for (let i = 0; i < 4; i++) { await page.keyboard.press('Tab'); stops.push(await focused(page)); }
+    // The writer once for each group, then one stop for each message, and the link in one of them.
+    assert.deepEqual(stops, ['Lee Moreau @ m1', 'More message actions @ m2', 'More message actions @ m3', 'the plan for Friday @ m3']);
+
+    await page.keyboard.press('Shift+Tab');
+    const tools = page.locator('[data-message-id="m3"]').getByRole('toolbar', { name: 'Message actions' });
+    await tools.waitFor();
+    assert.equal(await tools.evaluate((bar: HTMLElement) => getComputedStyle(bar).opacity), '1');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await focused(page), 'React @ m3');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await focused(page), 'Reply @ m3');
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    const menu = page.getByRole('menu', { name: 'More message actions' });
+    await menu.waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Copy link');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await focused(page), 'Mark unread @ ');
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More message actions');
+    assert.equal(await focused(page), 'More message actions @ m3');
+
+    // The tools go when the focus does.
+    await page.locator('[data-message-id="m1"]').getByRole('button', { name: 'Lee Moreau' }).focus();
+    await tools.waitFor({ state: 'detached' });
+    await page.keyboard.press('Enter');
+    await page.getByText('Yard lead').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByText('Yard lead').waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('390px: the "…" of one-line messages in a row lie over nothing, not over a link and not over each other', async () => {
+  const { page, errors, close } = await open({ width: 390, phone: true });
+  try {
+    const seen = await page.evaluate(() => [...document.querySelectorAll('[data-message-id]')].map((message) => {
+      const button = message.querySelector('[aria-label="Open message actions"]')!.getBoundingClientRect();
+      const words: DOMRect[] = [];
+      const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(walker.currentNode);
+        if (walker.currentNode.textContent!.trim()) words.push(...range.getClientRects());
+      }
+      const over = words.filter((line) => line.width > 0 && line.right > button.left + 0.5 && line.left < button.right && line.bottom > button.top + 0.5 && line.top < button.bottom);
+      return { width: button.width, height: button.height, top: button.top, bottom: button.bottom, lines: words.length, over: over.length };
+    }));
+    assert.equal(seen.length, 4);
+    for (const [index, button] of seen.entries()) {
+      assert.ok(button.width >= 44 && button.height >= 44, JSON.stringify(button));
+      assert.equal(button.over, 0, `message ${index + 1}: ${JSON.stringify(button)}`);
+      if (index > 0) assert.ok(button.top >= seen[index - 1].bottom - 0.5, `message ${index + 1} starts below the last one's button: ${JSON.stringify(seen)}`);
+    }
+    assert.ok(seen[2].lines > 1, 'the message with a link takes more than one line');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('the earlier versions of a message stay on the screen, and close with Escape or a tap outside', async () => {
+  for (const phone of [true, false]) {
+    const { page, errors, close } = await open({ width: phone ? 390 : 1440, phone });
+    try {
+      const edited = page.getByRole('button', { name: '(edited)', exact: true });
+      const history = page.getByRole('dialog', { name: 'Edit history' });
+      await edited.click();
+      await history.getByText('Thanx').waitFor();
+      const box = await history.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= (phone ? 390 : 1440) && box.y >= 0 && box.y + box.height <= 844, JSON.stringify(box));
+      await page.keyboard.press('Escape');
+      await history.waitFor({ state: 'detached' });
+      await edited.click();
+      await history.waitFor();
+      await page.locator('[data-chat-header]').click({ position: { x: 10, y: 4 } });
+      await history.waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  }
+});
+
+test('the schedule popup takes the focus; Escape closes it and "+" and gives the focus back, and a thread stays open', async () => {
+  const { page, errors, close } = await open({ thread: true });
+  try {
+    await page.getByRole('heading', { name: 'Thread' }).waitFor();
+    await page.locator('.deft-editor').first().click();
+    await page.keyboard.type('See you Friday');
+    await page.getByTitle('Schedule send').focus();
+    await page.keyboard.press('Enter');
+    const popup = page.getByRole('dialog', { name: 'Schedule send' });
+    await popup.waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent === 'In 30 minutes');
+    await page.keyboard.press('Shift+Tab');
+    await popup.waitFor({ state: 'detached' });
+    assert.equal(await focused(page), 'Schedule send @ ');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.activeElement?.textContent === 'In 30 minutes');
+    await page.keyboard.press('Escape');
+    await popup.waitFor({ state: 'detached' });
+    assert.equal(await focused(page), 'Schedule send @ ');
+
+    await page.getByRole('button', { name: 'Open compose actions' }).first().focus();
+    await page.keyboard.press('Enter');
+    await page.getByText('Work actions').waitFor();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Escape');
+    await page.getByText('Work actions').waitFor({ state: 'detached' });
+    assert.equal(await focused(page), 'Open compose actions @ ');
+
+    assert.equal(await page.getByRole('heading', { name: 'Thread' }).count(), 1, 'the thread is still open');
+    await page.keyboard.press('Escape');
+    await page.getByRole('heading', { name: 'Thread' }).waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('the count in the header opens and closes the pinned list, and both follow every pin', async () => {
+  const { page, errors, close } = await open();
+  try {
+    const list = page.locator('.pinned-dropdown');
+    await page.getByRole('button', { name: '1 pinned message', exact: true }).click();
+    await list.getByText('Pinned m1').waitFor();
+    await page.getByRole('button', { name: '1 pinned message', exact: true }).click();
+    await list.waitFor({ state: 'detached' });
+
+    await page.evaluate(() => { (window as any).__pinned = ['m2', 'm1']; (window as any).__deftDeliver('pins:updated', { space_id: 's1' }); });
+    await page.getByRole('button', { name: '2 pinned messages', exact: true }).click();
+    assert.equal(await list.getByRole('button', { name: 'Unpin' }).count(), 2);
+    await list.getByRole('button', { name: 'Unpin' }).first().click();
+    await page.getByRole('button', { name: '1 pinned message', exact: true }).waitFor();
+    assert.equal(await list.getByRole('button', { name: 'Unpin' }).count(), 1);
+    await page.keyboard.press('Escape');
+    await list.waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+for (const panel of ['Thread', 'Knowledge'] as const) {
+  test(`${panel}: beside the conversation on a wide page, over it at 1280px, and the screen on a phone`, async () => {
+    for (const [width, room, place] of [[1440, 1190, 'beside'], [1280, 1030, 'over'], [390, 390, 'alone']] as const) {
+      const { page, errors, close } = await open({ width, room, phone: width === 390, thread: panel === 'Thread' });
+      try {
+        if (panel === 'Knowledge') {
+          if (width === 390) {
+            await page.getByRole('button', { name: 'More channel actions' }).click();
+            await page.getByRole('menuitem', { name: 'Open knowledge panel' }).click();
+          } else await page.getByRole('button', { name: 'Open knowledge panel' }).click();
+        }
+        const title = page.getByText(panel, { exact: true }).last();
+        await title.waitFor();
+        const at = await title.evaluate((element: HTMLElement) => {
+          const box = element.closest('[data-side-panel]')!.firstElementChild!.getBoundingClientRect();
+          const talk = document.querySelector('[data-chat-header]')!.parentElement!.getBoundingClientRect();
+          return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, talk: talk.width, talkRight: talk.right };
+        });
+        const about = `${width}px: ${JSON.stringify(at)}`;
+        assert.deepEqual([at.top, at.bottom, at.right], [0, 844, room], about);
+        if (place === 'alone') assert.equal(at.left, 0, about);
+        else assert.equal(at.right - at.left, 400, about);
+        if (place === 'beside') assert.deepEqual([at.talk, at.talkRight], [room - 400, at.left], about);
+        if (place === 'over') assert.equal(at.talk, room, about);
+        await page.getByRole('button', { name: panel === 'Thread' ? (width === 390 ? 'Back to the chat' : 'Close thread') : 'Close', exact: true }).click();
+        await title.waitFor({ state: 'detached' });
+        assert.deepEqual(errors, []);
+      } finally { await close(); }
+    }
+  });
+}

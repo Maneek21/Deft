@@ -53,6 +53,7 @@ export function SavedMessages({ onClose }: { onClose: () => void }) {
     <AppDialog
       onClose={onClose}
       title="Saved messages"
+      description={items.length > 0 ? `${items.length} ${items.length === 1 ? 'message' : 'messages'}` : undefined}
       width={480}
       headerActions={(
         <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button">

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { AppDialog } from './overlay-primitives';
 import { ChatLoadError } from './chat-load-error';
@@ -20,6 +21,8 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
   // State is a render late: this stops a second click of the same moment.
   const sending = useRef(false);
   const open = useRef(false);
+  // The focus starts on the first chat, or on Close when there is none.
+  const first = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     open.current = true;
     return () => { open.current = false; };
@@ -43,13 +46,23 @@ export function ForwardDialog({ messageId, spaces, onClose }: {
   };
 
   return (
-    <AppDialog title="Forward to..." width={360} onClose={onClose}>
+    <AppDialog
+      title="Forward to..."
+      width={360}
+      onClose={onClose}
+      initialFocusRef={first}
+      headerActions={(
+        <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button">
+          <X size={16} strokeWidth={1.5} />
+        </button>
+      )}
+    >
       <div className="-mx-2">
         {state !== 'idle' && chosen && (state === 'failed'
           ? <ChatLoadError message={`The message was not forwarded to #${chosen.name}.`} onRetry={() => { void forward(chosen); }} />
           : <p role="status" className="px-3 pb-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Forwarding to #{chosen.name}…</p>)}
-        {spaces.map((space) => (
-          <button key={space.id} type="button" aria-pressed={chosen?.id === space.id} data-selected={chosen?.id === space.id || undefined}
+        {spaces.map((space, index) => (
+          <button key={space.id} ref={index === 0 ? first : undefined} type="button" aria-pressed={chosen?.id === space.id} data-selected={chosen?.id === space.id || undefined}
             aria-disabled={state === 'sending' || undefined} onClick={() => { void forward(space); }}
             className="deft-list-row flex w-full items-center px-3 py-2 text-left text-[14px]">
             <span className="min-w-0 flex-1 truncate"># {space.name}</span>

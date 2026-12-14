@@ -3,6 +3,7 @@
 import { useEffect,useRef,useState } from 'react';
 import { useRouter,useSearchParams } from 'next/navigation';
 import { SpaceChat } from '@/components/space-chat';
+import { SidePanelPlace } from '@/components/side-panel-place';
 import { ThreadPanel } from '@/components/thread-panel';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 import { PublicSpacePreview } from '@/components/public-space-preview';
@@ -179,7 +180,7 @@ export default function ChatPage() {
   </div>;
 
   return (
-    <div className="flex h-full">
+    <div className="relative flex h-full">
       <div className="flex-1 min-w-0">
         {view === 'chat' && effectiveSpaceId && activeSpace ? (
           <SpaceChat
@@ -204,14 +205,16 @@ export default function ChatPage() {
       </div>
       {/* The thread panel has a reply box, so it is only for a space the viewer has joined. */}
       {threadMessage && effectiveSpaceId && activeSpace && view === 'chat' && showThread && (
-        <ThreadPanel
-          parentMessage={threadMessage}
-          spaceId={effectiveSpaceId}
-          spaceName={activeSpace.name}
-          isDm={activeSpace.type === 'dm' || activeSpace.type === 'group_dm'}
-          broadcasts={supportsChatBroadcasts(activeSpace.type)}
-          onClose={() => setThreadMessage(null)}
-        />
+        <SidePanelPlace>
+          <ThreadPanel
+            parentMessage={threadMessage}
+            spaceId={effectiveSpaceId}
+            spaceName={activeSpace.name}
+            isDm={activeSpace.type === 'dm' || activeSpace.type === 'group_dm'}
+            broadcasts={supportsChatBroadcasts(activeSpace.type)}
+            onClose={() => setThreadMessage(null)}
+          />
+        </SidePanelPlace>
       )}
     </div>
   );

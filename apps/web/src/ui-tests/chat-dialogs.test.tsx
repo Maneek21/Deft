@@ -28,14 +28,14 @@ before(async () => {
       import { ScheduledPanel } from './src/components/scheduled-panel';
       import { SpaceMembersPanel } from './src/components/space-members-panel';
       import { ForwardDialog } from './src/components/forward-dialog';
-      const Forward = (props) => <ForwardDialog messageId="m9" spaces={[{ id: 'a', name: 'orchard' }, { id: 'b', name: 'garden' }]} {...props} />;
+      const Forward = (props) => <ForwardDialog messageId="m9" spaces={window.__spaces ?? [{ id: 'a', name: 'orchard' }, { id: 'b', name: 'garden' }]} {...props} />;
       const Members = (props) => <SpaceMembersPanel spaceId="s1" spaceName="launch" spaceType="public" {...props} />;
       const all = { Forward, Members, CreateSpaceModal, BrowseSpacesModal, CreateDmModal, SavedMessages, ScheduledPanel };
       const none = () => {};
       function Page({ name }) {
         const [open, setOpen] = useState(true);
         const Shown = all[name];
-        return <ChatContext.Provider value={{ refreshSpaces: none, setActiveSpaceId: (id) => { window.went = id; } }}>
+        return <ChatContext.Provider value={{ refreshSpaces: none, spaces: [{ id: 's1', name: 'launch', can_rename: window.__creator !== false }], setActiveSpaceId: (id) => { window.went = id; } }}>
           {open && <Shown onClose={() => setOpen(false)} onOpenSpace={(id) => { window.went = id; }} />}
         </ChatContext.Provider>;
       }
@@ -55,12 +55,13 @@ before(async () => {
 
 const LISTS = new Set(['/api/scheduled-messages', '/api/agent-employees', '/api/spaces/s1/members']);
 type Answer = { status?: number; body: unknown } | 'network-error';
-async function open(t: { after: (run: () => unknown) => void }, name: string, answers: Record<string, Answer> = {}) {
+async function open(t: { after: (run: () => unknown) => void }, name: string, answers: Record<string, Answer> = {}, set: Record<string, unknown> = {}) {
   const window = new Window({ url: 'http://127.0.0.1/', settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
   window.console.timeStamp = () => {};
   window.document.body.innerHTML = '<div id="root"></div>';
   window.eval('var process = { env: {} };');
   const asked: string[] = [];
+  Object.assign(window, set);
   window.__deftApiOverride = (method: string, at: string) => {
     asked.push(`${method} ${at}`);
     return answers[`${method} ${at}`] ?? (method === 'GET' && LISTS.has(at) ? { body: [] } : undefined);
@@ -178,10 +179,8 @@ test('the members panel: someone else can be removed, and an agent joins only af
     'GET /api/members': PEOPLE,
     'GET /api/agent-employees': { body: [{ id: 'e', user_id: 'u-forge', name: 'Forge', slug: 'forge', runtime_kind: 'codex', trust_level: 'standard', unhealthy: true }] },
   });
-  await f.until(() => f.button('Remove member'), 'the members');
-  const removes = f.buttons().filter((button) => button.title === 'Remove member');
-  assert.equal(removes.length, 1, 'nobody removes themselves');
-  assert.match(removes[0].closest('.deft-list-row, li, div').parentElement.textContent, /Rahul Mehta/);
+  await f.until(() => f.button('Remove Rahul Mehta'), 'the members');
+  assert.equal(f.buttons().filter((button) => button.title === 'Remove member').length, 1, 'nobody removes themselves');
   f.button('Add members').click();
   await f.until(() => f.button('Add Forge agent'), 'the agent');
   f.button('Add Forge agent').click();
@@ -191,6 +190,39 @@ test('the members panel: someone else can be removed, and an agent joins only af
   f.window.document.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await f.until(() => !second(), 'Escape closes that one alone');
   assert.equal(f.named(), 'Members');
+});
+
+test('170: Forward can be closed with a button, and takes the focus even when there is no chat to forward to', async (t) => {
+  for (const [spaces, focus] of [[undefined, '# orchard'], [[], 'Close']] as const) {
+    const f = await open(t, 'Forward', {}, spaces ? { __spaces: spaces } : {});
+    const focused = () => { const at = f.window.document.activeElement; return at?.getAttribute('aria-label') ?? at?.textContent; };
+    await f.until(() => focused() === focus, `the focus is on ${focus}`);
+    f.button('Close').click();
+    await f.until(() => !f.dialog(), 'it closes');
+  }
+});
+
+test('170: only the channel\'s creator is offered to remove someone, and it asks first', async (t) => {
+  const members = { 'GET /api/spaces/s1/members': { body: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human' }, { id: 'u-rahul', name: 'Rahul Mehta', kind: 'human' }] } };
+  const gone = 'DELETE /api/spaces/s1/members/u-rahul';
+  const f = await open(t, 'Members', { ...members, [gone]: { body: { success: true } } });
+  const dialogs = () => [...f.window.document.querySelectorAll('[role="dialog"]')] as any[];
+  const press = (label: string) => [...dialogs().at(-1).querySelectorAll('button')].find((button: any) => button.textContent.trim() === label).click();
+  await f.until(() => f.button('Remove Rahul Mehta'), 'the members');
+  f.button('Remove Rahul Mehta').click();
+  await f.until(() => dialogs().length === 2, 'it asks');
+  assert.match(dialogs()[1].textContent, /Rahul Mehta will no longer be a member of #launch/);
+  press('Cancel');
+  await f.until(() => dialogs().length === 1, 'and can be left');
+  assert.equal(f.asked.includes(gone), false, 'nobody was removed');
+  f.button('Remove Rahul Mehta').click();
+  await f.until(() => dialogs().length === 2, 'it asks again');
+  press('Remove');
+  await f.until(() => f.asked.includes(gone), 'and removes');
+
+  const other = await open(t, 'Members', members, { __creator: false });
+  await other.until(() => /Rahul Mehta/.test(other.text()), 'the members');
+  assert.equal(other.buttons().some((button) => /^Remove /.test(button.getAttribute('aria-label') ?? '')), false);
 });
 
 test('a message that was not forwarded says so, keeps the choice and can be sent again; only an accepted one closes the dialog', async (t) => {

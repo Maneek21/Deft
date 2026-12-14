@@ -50,7 +50,7 @@ function Harness() {
   return <div className="px-3 md:px-5 border-b" style={{ borderColor: 'var(--outline-variant)', width: window.__width }}>
     <SpaceChatHeader isDm={!!window.__dm}
       name={window.__name || 'docs-room'} onStartRename={() => { window.__rename = true; }}
-      topic="Where the docs live" spaceDescription="Olive, Mia and the Scribe agent"
+      topic={window.__topic === undefined ? 'Where the docs live' : window.__topic} spaceDescription="Olive, Mia and the Scribe agent"
       activeTab={tab} onTab={onTab} pinCount={2} memberCount={3}
       onMembers={() => { window.__members = (window.__members || 0) + 1; }}
       notifyLevel={level} onNotifyLevel={(next) => { setLevel(next); window.__level = next; }}
@@ -80,9 +80,23 @@ test('170: on a phone a channel\'s whole name is read beside the huddle, Catch u
       const knowledge = open ? 'Close knowledge panel' : 'Open knowledge panel';
       assert.equal(await tab.getByRole('button', { name: knowledge }).count(), 0, `${width}px: not on the bar`);
       await tab.getByRole('button', { name: 'More channel actions' }).click();
+      // The quiet line is left out on a phone and read here.
+      for (const line of ['Where the docs live', 'Olive, Mia and the Scribe agent']) {
+        assert.equal(await tab.getByText(line).filter({ visible: true }).count(), 1, `${width}px: ${line}`);
+      }
       await tab.getByRole('menuitem', { name: knowledge }).click();
       assert.equal(await tab.evaluate(() => (window as any).__toggled), 1, `${width}px: More opens and closes it`);
       await phone.close();
+    }
+    // On a desktop one line: the topic, or else the description.
+    for (const topic of ['Where the docs live', null]) {
+      const wide = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await wide.setContent(appHtml({ theme: 'light', css }));
+      await wide.evaluate((value: string | null) => { (window as any).__topic = value; }, topic);
+      await wide.addScriptTag({ content: js });
+      await wide.getByText(topic ?? 'Olive, Mia and the Scribe agent').waitFor();
+      assert.equal(await wide.locator('[data-chat-header] p').count(), 1);
+      await wide.close();
     }
   } finally { await browser.close(); }
 });

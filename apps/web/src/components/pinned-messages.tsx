@@ -1,52 +1,31 @@
 'use client';
-import { useState, useEffect, useRef, useLayoutEffect } from 'react';
+import { useState, useEffect, useRef, useLayoutEffect, type RefObject } from 'react';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
-import { getSocket } from '@/lib/socket';
 import { formatShortDate } from '@/lib/time';
 import { Pin, ChevronDown } from 'lucide-react';
 import { stripHtml } from '@/lib/strip-html';
+import type { PinnedMessage } from '@/hooks/use-pins';
 import { useOverlayDismiss } from './overlay-primitives';
 
-type PinnedMessage = {
-  id: string;
-  message_id: string;
-  content: string;
-  author_name: string;
-  created_at: string;
-  pinned_at: string;
+type Props = {
+  spaceId: string;
+  pins: PinnedMessage[];
+  /** Called once the server has unpinned a message. */
+  onUnpinned: (messageId: string) => void;
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+  /** The count in the header, which opens and closes the same list. */
+  toggleRef: RefObject<HTMLButtonElement | null>;
 };
 
-type Props = { spaceId: string };
-
-export function PinnedBar({ spaceId }: Props) {
-  const [pins, setPins] = useState<PinnedMessage[]>([]);
-  const [expanded, setExpanded] = useState(false);
-  const [loading, setLoading] = useState(true);
+export function PinnedBar({ spaceId, pins, onUnpinned, expanded, onExpandedChange, toggleRef }: Props) {
   const [unpinFailed, setUnpinFailed] = useState(false);
   const [dropdownPos, setDropdownPos] = useState<{ top: number; left: number; width: number } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const loadPins = async () => {
-    try {
-      const res = await api.get(`/api/spaces/${spaceId}/pins`);
-      if (res.ok) setPins(await res.json());
-    } catch {}
-    setLoading(false);
-  };
-
-  useEffect(() => { loadPins(); }, [spaceId]);
   useEffect(() => { setUnpinFailed(false); }, [spaceId, expanded]);
-
-  useEffect(() => {
-    const token = localStorage.getItem('deft-access-token');
-    if (!token) return;
-    const socket = getSocket(token);
-    const handler = () => loadPins();
-    socket.on('pins:updated', handler);
-    return () => { socket.off('pins:updated', handler); };
-  }, [spaceId]);
 
   useLayoutEffect(() => {
     if (expanded && barRef.current) {
@@ -55,17 +34,25 @@ export function PinnedBar({ spaceId }: Props) {
     }
   }, [expanded]);
 
-  useOverlayDismiss({ open: expanded, onClose: () => setExpanded(false), refs: [barRef, dropdownRef] });
+  useOverlayDismiss({
+    open: expanded,
+    onClose: () => {
+      // The focus goes back to the bar when it was in the list.
+      if (dropdownRef.current?.contains(document.activeElement)) barRef.current?.querySelector('button')?.focus();
+      onExpandedChange(false);
+    },
+    refs: [barRef, dropdownRef, toggleRef],
+  });
 
   const handleUnpin = async (messageId: string) => {
     const { done } = await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${messageId}`));
     setUnpinFailed(!done);
     if (!done) return;
-    setPins(prev => prev.filter(p => p.message_id !== messageId));
-    if (pins.length <= 1) setExpanded(false);
+    onUnpinned(messageId);
+    if (pins.length <= 1) onExpandedChange(false);
   };
 
-  if (loading || pins.length === 0) return null;
+  if (pins.length === 0) return null;
 
   const latest = pins[0]!;
   const plainContent = stripHtml(latest.content).replace(/\[\[file:[^\]]+\]\]/g, '').trim();
@@ -76,7 +63,7 @@ export function PinnedBar({ spaceId }: Props) {
       <div ref={barRef} className="flex-shrink-0 pinned-bar">
         <button
           type="button"
-          onClick={() => setExpanded(!expanded)}
+          onClick={() => onExpandedChange(!expanded)}
           aria-expanded={expanded}
           className="deft-control flex min-h-9 w-full items-center gap-2 px-3 text-left focus-visible:!outline-offset-[-2px] md:px-5"
         >

@@ -89,7 +89,7 @@ function typedEmptyLines() {
   };
 }
 type HtmlNode = { type: string; tagName?: string; value?: string; children?: HtmlNode[] };
-/** The formatter writes a line break after every `<br>`. Where line breaks are kept, that drew a second one. */
+/** The formatter writes a line break after every `<br>`. A chat message keeps line breaks, so that drew a second one. */
 function oneLinePerBreak() {
   return (tree: HtmlNode) => {
     const walk = (node: HtmlNode) => {
@@ -114,7 +114,7 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
   content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; resolveHref?: (href: string) => string | null;
 }) {
   return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
-    rehypePlugins={[oneLinePerBreak, [rehypeSanitize, defaultSchema]]}
+    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema]]}
     components={{
       table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
       a: ({ href, children }) => {

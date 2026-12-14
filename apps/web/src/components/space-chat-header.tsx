@@ -2,11 +2,12 @@
 
 // The chat header (DOCS-UI polish2 D1): the channel name, the Chat and Docs
 // tabs and the channel's actions.
-// - On a desktop (md and up) it is one row: the name with the topic on a quiet
-//   line under it (170; not in a narrow pane), the tabs, then pins, members, the
+// - On a desktop (md and up) it is one row: the name with the topic, or else the
+//   description, on a quiet line under it (170; not in a narrow pane), the tabs, then pins, members, the
 //   notification level, the huddle slot, Catch up and Knowledge.
 // - On a phone nothing may clip. One row: the name, the huddle and two
-//   44 px icon actions: Catch up and "More". More holds the views first (Chat
+//   44 px icon actions: Catch up and "More". More starts with the topic and the
+//   description, then holds the views (Chat
 //   and Docs, the current one checked), then Members, Knowledge and the
 //   notification level; there is no tab row. While Docs is open a small "Docs" chip follows
 //   the name, and tapping it goes back to Chat.
@@ -18,7 +19,7 @@
 // `.deft-pill` sets its own display (globals.css, outside the Tailwind layers),
 // so `hidden` on the pill itself never hid it.
 
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode, type RefObject } from 'react';
 import { AtSign, Bell, BellOff, BookOpen, Hash, History, MoreHorizontal, Pin, Users } from 'lucide-react';
 import { AppMenu } from './overlay-primitives';
 import { SegmentedTabs } from './segmented-tabs';
@@ -44,6 +45,10 @@ export type SpaceChatHeaderProps = {
   activeTab: ChatTab;
   onTab: (tab: ChatTab) => void;
   pinCount: number;
+  /** The pins' count opens and closes the pinned list. */
+  pinsOpen: boolean;
+  onTogglePins: () => void;
+  pinsRef?: RefObject<HTMLButtonElement | null>;
   /** The space's own member count; null while it loads, so no stale or 0 count shows. */
   memberCount: number | null;
   onMembers: () => void;
@@ -59,7 +64,7 @@ export type SpaceChatHeaderProps = {
 };
 
 export function SpaceChatHeader({
-  isDm, name, renameInput, onStartRename, topic, spaceDescription, activeTab, onTab, pinCount, memberCount, onMembers, notifyLevel, onNotifyLevel, huddle,
+  isDm, name, renameInput, onStartRename, topic, spaceDescription, activeTab, onTab, pinCount, pinsOpen, onTogglePins, pinsRef, memberCount, onMembers, notifyLevel, onNotifyLevel, huddle,
   recapLoading, onCatchUp, showKnowledge, onToggleKnowledge,
 }: SpaceChatHeaderProps) {
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -67,9 +72,11 @@ export function SpaceChatHeader({
   const isMuted = notifyLevel === 'nothing';
   const [LevelIcon, levelIcon] = LEVEL_ICONS[notifyLevel];
   const alerts = `${isDm ? 'Alerts' : 'Channel alerts'}: ${NOTIFY_LEVELS.find(([level]) => level === notifyLevel)?.[1]}`;
+  // One quiet line says what the channel is for: its topic, or else its description. What is not shown is read by pointing
+  // at the line, and on a phone in More.
+  const about = isDm ? [] : [topic, spaceDescription].filter((line, index, lines): line is string => Boolean(line) && lines.indexOf(line) === index);
   return (
-    <>
-      {/* The name with the topic under it, the tabs (desktop) and the actions. On a phone the views are in More. */}
+      /* The name with the quiet line under it, the tabs (desktop) and the actions. On a phone the views are in More. */
       <div data-chat-header="" className="@container relative flex min-h-[48px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 py-1 md:flex-nowrap md:gap-x-4 md:py-1.5">
         {/* The name takes what is left of the first row on a phone, and its own width on a desktop. */}
         <div className="flex min-w-0 flex-1 basis-0 flex-col md:flex-initial md:basis-auto">
@@ -105,10 +112,10 @@ export function SpaceChatHeader({
               </span>
             )}
           </div>
-          {/* The topic, cut short; left out on a phone and in a narrow pane. */}
-          {topic && !isDm && (
-            <p className="hidden max-w-[420px] truncate text-[12px] leading-[16px] md:@min-[640px]:block" style={{ color: 'var(--outline)' }} title={topic}>
-              {topic}
+          {/* Cut short; left out on a phone and in a narrow pane. */}
+          {about.length > 0 && (
+            <p className="hidden max-w-[420px] truncate text-[12px] leading-[16px] md:@min-[640px]:block" style={{ color: 'var(--outline)' }} title={about.join('\n')}>
+              {about[0]}
             </p>
           )}
         </div>
@@ -124,9 +131,12 @@ export function SpaceChatHeader({
         {/* Pins, members and the notification level: desktop only; on a phone they are in "More". */}
         <div data-desktop-actions="" className="hidden flex-shrink-0 items-center gap-1.5 md:flex">
           {pinCount > 0 && (
-            <button type="button" className="deft-pill tabular-nums"
+            <button ref={pinsRef} type="button" className="deft-pill tabular-nums"
+              onClick={onTogglePins}
+              aria-expanded={pinsOpen}
+              aria-label={`${pinCount} pinned ${pinCount === 1 ? 'message' : 'messages'}`}
               style={{ color: 'var(--on-surface-variant)' }}
-              title={`${pinCount} pinned messages`}>
+              title={`${pinCount} pinned ${pinCount === 1 ? 'message' : 'messages'}`}>
               <Pin size={14} strokeWidth={1.5} />
               <span>{pinCount}</span>
             </button>
@@ -215,6 +225,11 @@ export function SpaceChatHeader({
               onClose={() => setMoreOpen(false)}
               anchorRef={moreRef}
               ariaLabel="Channel actions"
+              header={about.length > 0 ? (
+                <div className="space-y-1 text-[12px] leading-[16px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+                  {about.map((line) => <p key={line}>{line}</p>)}
+                </div>
+              ) : undefined}
               items={[
                 { label: 'Chat', checked: activeTab === 'chat', onSelect: () => onTab('chat') },
                 { label: 'Docs', checked: activeTab === 'docs', onSelect: () => onTab('docs') },
@@ -228,16 +243,5 @@ export function SpaceChatHeader({
           </div>
         </div>
       </div>
-
-      {/* What the channel is for, when it says. */}
-      {spaceDescription && !isDm && (
-        <div className="-mt-1.5 pb-2">
-          <p className="truncate text-[12px] leading-[16px]" style={{ color: 'var(--outline)' }}
-            title={spaceDescription}>
-            {spaceDescription}
-          </p>
-        </div>
-      )}
-    </>
   );
 }

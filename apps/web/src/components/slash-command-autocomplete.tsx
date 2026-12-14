@@ -74,7 +74,7 @@ export function SlashCommandAutocomplete({
 
   return (
     <div ref={containerRef}
-      className="absolute bottom-full mb-1 left-0 w-[320px] max-h-[280px] overflow-y-auto deft-menu-surface p-1 z-50"
+      className="absolute bottom-full mb-1 left-0 w-[320px] max-w-full max-h-[280px] overflow-y-auto deft-menu-surface p-1 z-50"
     >
       <div className="deft-label px-2 py-1.5">
         Commands

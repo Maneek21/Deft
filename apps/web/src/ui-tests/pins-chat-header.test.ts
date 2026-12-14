@@ -9,9 +9,9 @@ const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, 
 
 const header = read('../components/space-chat-header.tsx');
 
-test('the quiet lines under the channel name use the colour measured for them, at full opacity', () => {
-  assert.match(header, /leading-\[16px\][^"]*" style=\{\{ color: 'var\(--outline\)' \}\} title=\{topic\}>/);
-  assert.match(header, /<p className="truncate text-\[12px\] leading-\[16px\]" style=\{\{ color: 'var\(--outline\)' \}\}\s*title=\{spaceDescription\}>/);
+test('one quiet line under the channel name, in the colour measured for it, at full opacity', () => {
+  assert.match(header, /leading-\[16px\][^"]*" style=\{\{ color: 'var\(--outline\)' \}\} title=\{about\.join\('\\n'\)\}>/);
+  assert.equal(header.split('leading-[16px] md:@min-[640px]:block').length - 1, 1);
 });
 
 test('the channel name is a place title, and Chat and Docs are the shared tabs (170)', () => {

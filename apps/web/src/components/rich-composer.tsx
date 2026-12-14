@@ -92,7 +92,7 @@ import { nativeMentionsAvailable } from '@/lib/native-mentions';
 import type { MentionReachContext } from '@/lib/mention-reach';
 import { MentionReachNotes, useMentionReach } from './mention-reach-notes';
 import { MobileActionSheet } from './mobile-action-sheet';
-import { AppDialog } from './overlay-primitives';
+import { AppDialog, useOverlayDismiss } from './overlay-primitives';
 
 type TaskResult = {
   id: string;
@@ -214,17 +214,22 @@ export function RichComposer({
       window.removeEventListener('scroll', update, true);
     };
   }, [scheduleOpen]);
+  // Escape, or a press elsewhere, closes the open popup; the focus goes back to its button when it was inside.
+  const closeDesktopActions = () => {
+    if (desktopActionMenuRef.current?.contains(document.activeElement)) desktopActionBtnRef.current?.focus();
+    setDesktopActionsOpen(false);
+  };
+  const closeSchedule = () => {
+    if (scheduleMenuRef.current?.contains(document.activeElement)) scheduleBtnRef.current?.focus();
+    setScheduleOpen(false);
+  };
+  useOverlayDismiss({ open: desktopActionsOpen, onClose: closeDesktopActions, refs: [desktopActionMenuRef, desktopActionBtnRef] });
+  useOverlayDismiss({ open: scheduleOpen, onClose: closeSchedule, refs: [scheduleMenuRef, scheduleBtnRef] });
+  // The schedule popup stands at the end of the page, so the focus is taken to it.
+  const schedulePlaced = scheduleOpen && schedulePos !== null;
   useEffect(() => {
-    if (!desktopActionsOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target;
-      if (!(target instanceof globalThis.Node)) return;
-      if (desktopActionBtnRef.current?.contains(target) || desktopActionMenuRef.current?.contains(target)) return;
-      setDesktopActionsOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [desktopActionsOpen]);
+    if (schedulePlaced) scheduleMenuRef.current?.querySelector('button')?.focus({ preventScroll: true });
+  }, [schedulePlaced]);
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [formatSheetOpen, setFormatSheetOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
@@ -566,6 +571,7 @@ export function RichComposer({
       settleSend(html, sent, true);
       setCustomScheduleTime('');
       setScheduleOpen(false);
+      editor.commands.focus();
     } catch (error) {
       settleSend(html, sent, false);
       setSendError(error instanceof Error ? error.message : 'Failed to schedule message');
@@ -687,21 +693,21 @@ export function RichComposer({
             onClick={() => editor.chain().focus().toggleBold().run()}
             title="Bold (Cmd+B)"
           >
-            <Bold size={14} strokeWidth={1.5} />
+            <Bold size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('italic')}
             onClick={() => editor.chain().focus().toggleItalic().run()}
             title="Italic (Cmd+I)"
           >
-            <Italic size={14} strokeWidth={1.5} />
+            <Italic size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('strike')}
             onClick={() => editor.chain().focus().toggleStrike().run()}
             title="Strikethrough (Cmd+Shift+X)"
           >
-            <Strikethrough size={14} strokeWidth={1.5} />
+            <Strikethrough size={16} strokeWidth={1.7} />
           </ToolbarBtn>
 
           <div className="w-px h-4 mx-0.5" style={{ background: 'var(--outline-variant)', opacity: 0.4 }} />
@@ -711,7 +717,7 @@ export function RichComposer({
             onClick={() => editor.chain().focus().toggleCode().run()}
             title="Inline code (Cmd+E)"
           >
-            <Code size={14} strokeWidth={1.5} />
+            <Code size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('codeBlock')}
@@ -728,21 +734,21 @@ export function RichComposer({
             onClick={() => editor.chain().focus().toggleBulletList().run()}
             title="Bullet list"
           >
-            <List size={14} strokeWidth={1.5} />
+            <List size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('orderedList')}
             onClick={() => editor.chain().focus().toggleOrderedList().run()}
             title="Numbered list"
           >
-            <ListOrdered size={14} strokeWidth={1.5} />
+            <ListOrdered size={16} strokeWidth={1.7} />
           </ToolbarBtn>
           <ToolbarBtn
             active={editor.isActive('blockquote')}
             onClick={() => editor.chain().focus().toggleBlockquote().run()}
             title="Blockquote"
           >
-            <Quote size={14} strokeWidth={1.5} />
+            <Quote size={16} strokeWidth={1.7} />
           </ToolbarBtn>
 
           <div className="w-px h-4 mx-0.5" style={{ background: 'var(--outline-variant)', opacity: 0.4 }} />
@@ -756,7 +762,7 @@ export function RichComposer({
             }}
             title="Link (Cmd+K)"
           >
-            <LinkIcon size={14} strokeWidth={1.5} />
+            <LinkIcon size={16} strokeWidth={1.7} />
           </ToolbarBtn>
         </div>
 
@@ -837,7 +843,7 @@ export function RichComposer({
               <button
                 type="button"
                 onClick={() => { setFormatSheetOpen(false); onClipRecord(); }}
-                aria-label="Record voice memo"
+                aria-label="Record audio clip"
                 className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
                 style={{ color: 'var(--on-surface-variant)' }}
               >
@@ -1115,49 +1121,49 @@ export function RichComposer({
                 onClick={() => editor.chain().focus().toggleBold().run()}
                 title="Bold (Cmd+B)"
               >
-                <Bold size={14} strokeWidth={1.5} />
+                <Bold size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('italic')}
                 onClick={() => editor.chain().focus().toggleItalic().run()}
                 title="Italic (Cmd+I)"
               >
-                <Italic size={14} strokeWidth={1.5} />
+                <Italic size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('strike')}
                 onClick={() => editor.chain().focus().toggleStrike().run()}
                 title="Strikethrough (Cmd+Shift+X)"
               >
-                <Strikethrough size={14} strokeWidth={1.5} />
+                <Strikethrough size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('code')}
                 onClick={() => editor.chain().focus().toggleCode().run()}
                 title="Inline code (Cmd+E)"
               >
-                <Code size={14} strokeWidth={1.5} />
+                <Code size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('bulletList')}
                 onClick={() => editor.chain().focus().toggleBulletList().run()}
                 title="Bullet list"
               >
-                <List size={14} strokeWidth={1.5} />
+                <List size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('orderedList')}
                 onClick={() => editor.chain().focus().toggleOrderedList().run()}
                 title="Numbered list"
               >
-                <ListOrdered size={14} strokeWidth={1.5} />
+                <ListOrdered size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('blockquote')}
                 onClick={() => editor.chain().focus().toggleBlockquote().run()}
                 title="Blockquote"
               >
-                <Quote size={14} strokeWidth={1.5} />
+                <Quote size={16} strokeWidth={1.7} />
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('link')}
@@ -1168,7 +1174,7 @@ export function RichComposer({
                 }}
                 title="Link (Cmd+K)"
               >
-                <LinkIcon size={14} strokeWidth={1.5} />
+                <LinkIcon size={16} strokeWidth={1.7} />
               </ToolbarBtn>
             </div>
 
@@ -1215,9 +1221,19 @@ export function RichComposer({
                 </button>
                 {scheduleOpen && schedulePos && createPortal(
                   <>
-                    <div className="fixed inset-0 z-40" onClick={() => setScheduleOpen(false)} />
+                    <div className="fixed inset-0 z-40" onClick={closeSchedule} />
                   <div
                     ref={scheduleMenuRef}
+                    role="dialog"
+                    aria-label="Schedule send"
+                    onKeyDown={(event) => {
+                      // Tab past either end leaves the popup, back at its button.
+                      if (event.key !== 'Tab') return;
+                      const stops = event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input');
+                      if (event.target !== stops[event.shiftKey ? 0 : stops.length - 1]) return;
+                      event.preventDefault();
+                      closeSchedule();
+                    }}
                     className="deft-menu-surface fixed z-50 w-64 py-1.5"
                     style={{
                       top: schedulePos.top,
@@ -1283,8 +1299,8 @@ export function RichComposer({
                         <div className="h-px my-1" style={{ background: 'var(--ghost-border)' }} />
                         <button
                           onClick={() => {
+                            closeSchedule();
                             onViewScheduled();
-                            setScheduleOpen(false);
                           }}
                           type="button"
                           className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center px-3 py-1.5 text-left text-[13px]"
@@ -1347,12 +1363,8 @@ function ToolbarBtn({ active, onClick, title, children }: { active: boolean; onC
       onClick={onClick}
       title={title}
       aria-pressed={active}
-      className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--surface-container-high)]"
-      style={{
-        color: active ? 'var(--primary)' : 'var(--outline)',
-        background: active ? 'var(--accent-subtle)' : undefined,
-        transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-      }}
+      className="deft-icon-button"
+      style={active ? { color: 'var(--primary)', background: 'var(--accent-subtle)' } : undefined}
     >
       {children}
     </button>

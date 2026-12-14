@@ -14,6 +14,7 @@ import { PersonAvatar } from './person-avatar';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { CreateDmModal } from './create-dm-modal';
 import { ChatLoadError } from './chat-load-error';
+import ConfirmDialog from './confirm-dialog';
 import { AppDialog } from './overlay-primitives';
 
 type Member = {
@@ -135,7 +136,10 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
   const [leaving, setLeaving] = useState(false);
   const mountedRef = useRef(true);
   const router = useRouter();
-  const { refreshSpaces } = useChatContext();
+  const { refreshSpaces, spaces } = useChatContext();
+  // Only the channel's creator can remove someone, the same person who can rename it; the server refuses everybody else.
+  const canRemove = (spaces ?? []).some((space) => space.id === spaceId && space.can_rename);
+  const [removing, setRemoving] = useState<Member | null>(null);
 
   const isDmLike = spaceType === 'dm' || spaceType === 'group_dm';
   const membersChanged = useRef(onMembersChanged);
@@ -335,11 +339,11 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
                       {member.status_emoji ? `${member.status_emoji} ${member.status_text || ''}` : member.email}
                     </p>
                   </div>
-                  {!isCurrentUser && (
+                  {canRemove && !isCurrentUser && (
                     <button
                       type="button"
-                      onClick={() => removeMember(member.id)}
-                      aria-label="Remove member"
+                      onClick={() => setRemoving(member)}
+                      aria-label={`Remove ${member.name}`}
                       title="Remove member"
                       className="deft-icon-button flex-shrink-0"
                     >
@@ -430,6 +434,16 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, begi
             avatar_url: m.avatar_url,
             kind: m.kind,
           }))}
+      />
+    )}
+    {removing && (
+      <ConfirmDialog
+        title={`Remove ${removing.name}`}
+        message={`${removing.name} will no longer be a member of #${spaceName}. You can add them again later.`}
+        confirmLabel="Remove"
+        danger
+        onConfirm={() => { void removeMember(removing.id); setRemoving(null); }}
+        onCancel={() => setRemoving(null)}
       />
     )}
     {pendingAgent && (

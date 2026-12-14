@@ -62,6 +62,9 @@ import { RichComposer, SCHEDULE_WITH_DOCUMENTS } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
 import { TaskQuickCreate } from './task-quick-create';
 import { PinnedBar } from './pinned-messages';
+import { MenuKeys, moveInToolbar } from './message-tools';
+import { SidePanelPlace } from './side-panel-place';
+import { usePins } from '@/hooks/use-pins';
 import { ScheduledPanel } from './scheduled-panel';
 import { KnowledgePanel } from './knowledge-panel';
 import { MobileActionSheet } from './mobile-action-sheet';
@@ -607,6 +610,8 @@ export function SpaceChat({
     setEditError(null);
   }, [editingId]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  // The message the keyboard is in: its tools show as they do under the pointer.
+  const [focusedId, setFocusedId] = useState<string | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -650,7 +655,10 @@ export function SpaceChat({
   const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(new Set());
   // The count belongs to the space it was read for; none is shown until then.
   const [memberCount, setMemberCount] = useState<{ spaceId: string; count: number } | null>(null);
-  const [pinCount, setPinCount] = useState(0);
+  const { pins, reloadPins, dropPin } = usePins(spaceId);
+  const [pinsOpen, setPinsOpen] = useState(false);
+  const pinsButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (pins.length === 0) setPinsOpen(false); }, [pins.length]);
   const [quotedMessage, setQuotedMessage] = useState<{ userName: string; content: string } | null>(null);
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
   const levels = React.useMemo(() => notificationLevels ?? new NotificationLevels(), [notificationLevels]);
@@ -791,8 +799,10 @@ export function SpaceChat({
     const { done } = pin
       ? await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/pins`, { message_id: msg.id }), [409])
       : await tryChatWrite(() => api.delete(`/api/spaces/${spaceId}/pins/${msg.id}`));
-    if (done) setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
-    else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
+    if (done) {
+      setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
+      void reloadPins();
+    } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
   const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
@@ -887,9 +897,13 @@ export function SpaceChat({
     }
   };
 
-  const copyMessageLink = (msg: Message) => {
-    navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}`);
-    say('Message link copied');
+  const copyMessageLink = async (msg: Message) => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}`);
+      say('Message link copied');
+    } catch {
+      sayFailed("Couldn't copy the link. Try again.");
+    }
   };
 
   // Space-scoped surfaces should not visually follow the user into another channel or DM.
@@ -902,6 +916,7 @@ export function SpaceChat({
     setRecapSummary(null);
     setRecapLoading(false);
     setShowKnowledge(false);
+    setPinsOpen(false);
     setShowMembers(false);
     setShowScheduled(false);
     setCreateTaskMsg(null);
@@ -951,22 +966,6 @@ export function SpaceChat({
       if (rereadMemberCount.current === read) rereadMemberCount.current = () => {};
     };
   }, [spaceId, beginMemberCountRead]);
-
-  // Fetch pin count for header
-  useEffect(() => {
-    let cancelled = false;
-    setPinCount(0);
-
-    void api.get(`/api/spaces/${spaceId}/pins`).then(async (res) => {
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!cancelled && activeSpaceIdRef.current === spaceId) {
-        setPinCount(Array.isArray(data) ? data.length : 0);
-      }
-    }).catch(() => {});
-
-    return () => { cancelled = true; };
-  }, [spaceId]);
 
   // Fetch default project for task creation
   useEffect(() => {
@@ -1541,7 +1540,7 @@ export function SpaceChat({
 
   return (
     <FileDropZone onUploadComplete={handleFileUploadComplete} uploadFiles={uploadFiles}>
-      <div className="flex h-full" onClick={(event) => navigateMessageLink(event, href => {
+      <div className="relative flex h-full" onClick={(event) => navigateMessageLink(event, href => {
         // Channel-message links own the URL; drop any open thread first so the
         // destination is not left behind the mobile thread overlay.
         if (isThreadlessChannelMessageDestination(href, window.location.origin)) setThreadMessage(null);
@@ -1589,7 +1588,14 @@ export function SpaceChat({
               if (tab === 'docs') setClipRecording(false);
               setActiveTab(tab);
             }}
-            pinCount={pinCount}
+            pinCount={pins.length}
+            pinsOpen={pinsOpen && activeTab === 'chat'}
+            onTogglePins={() => {
+              // The list hangs under the pinned message, which only Chat shows.
+              setPinsOpen(!(pinsOpen && activeTab === 'chat'));
+              setActiveTab('chat');
+            }}
+            pinsRef={pinsButtonRef}
             memberCount={memberCount?.spaceId === spaceId ? memberCount.count : null}
             onMembers={() => setShowMembers(true)}
             notifyLevel={notifyLevel}
@@ -1666,7 +1672,19 @@ export function SpaceChat({
           />
         )}
         {/* Pinned messages bar — persistent at top of chat */}
-        {activeTab === 'chat' && <PinnedBar spaceId={spaceId} />}
+        {activeTab === 'chat' && (
+          <PinnedBar
+            spaceId={spaceId}
+            pins={pins}
+            onUnpinned={(messageId) => {
+              dropPin(messageId);
+              setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, is_pinned: false } : m)));
+            }}
+            expanded={pinsOpen}
+            onExpandedChange={setPinsOpen}
+            toggleRef={pinsButtonRef}
+          />
+        )}
 
         {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} />}
 
@@ -1724,7 +1742,9 @@ export function SpaceChat({
             const prev = i > 0 ? visibleMessages[i - 1] : null;
             const grouped = prev ? shouldGroup(prev, msg) : false;
             const showDaySeparator = !prev || !isSameDay(prev.created_at, msg.created_at);
-            const isHovered = hoveredId === msg.id;
+            // Under the pointer, or where the keyboard is.
+            const isHovered = hoveredId === msg.id || focusedId === msg.id || moreMenuId === msg.id;
+            const hasActions = !msg.is_deleted && editingId !== msg.id;
             const sender = messageSender(msg, deftyUserId);
             const messageWorkIntents = workIntentsByMessage?.[msg.id];
 
@@ -1773,7 +1793,7 @@ export function SpaceChat({
                 {isSystemMessage && (
                   <div className="flex justify-center py-1.5">
                     <span
-                      className="text-[12px] px-3 py-1 rounded-full"
+                      className="inline-block max-w-[75ch] rounded-[var(--radius-md)] px-3 py-1 text-center text-[12px] leading-4 [&_.message-content]:!text-[12px] [&_.message-content]:!leading-4"
                       style={{
                         color: 'var(--on-surface-variant)',
                         background: 'var(--surface-container-low)',
@@ -1796,12 +1816,19 @@ export function SpaceChat({
                   onMouseMove={() => {
                     if (hoveredId !== msg.id) setHoveredId(msg.id);
                   }}
-                  onFocusCapture={() => setHoveredId(msg.id)}
+                  onFocusCapture={(event) => { if (event.target.matches(':focus-visible')) setFocusedId(msg.id); }}
+                  onBlurCapture={(event) => {
+                    // Not when the focus stays in the message, or comes back to it with the window.
+                    const row = event.currentTarget;
+                    if (row.contains(event.relatedTarget) || row.contains(document.activeElement)) return;
+                    setFocusedId((current) => (current === msg.id ? null : current));
+                  }}
                   onMouseLeave={() => { if (moreMenuId !== msg.id) setHoveredId(null); }}
                 >
                   {/* Mobile action button — always visible on touch */}
-                  {!msg.is_deleted && editingId !== msg.id && (
+                  {hasActions && (
                     <button
+                      type="button"
                       aria-label="Open message actions"
                       className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0"
                       style={{ color: 'var(--outline)' }}
@@ -1815,16 +1842,22 @@ export function SpaceChat({
                     </button>
                   )}
 
-                  {/* Hover toolbar (desktop only) */}
-                  {isHovered && !msg.is_deleted && editingId !== msg.id && (
+                  {/* The tools of a message (desktop only). They show under the pointer, and when Tab reaches the message:
+                      its "…" is always there as the one Tab stop, and the arrow keys move through the others. */}
+                  {hasActions && (
                     <div
-                      className="hidden md:flex absolute -top-5 right-3 items-center p-0.5 z-10 rounded-[var(--radius-md)]"
+                      role={isHovered ? 'toolbar' : undefined}
+                      aria-label={isHovered ? 'Message actions' : undefined}
+                      onKeyDown={moveInToolbar}
+                      className={`absolute -top-5 right-3 z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
                       style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
                     >
+                      {isHovered && <>
                       {/* React button */}
                       <div className="relative">
                         <button
                           type="button"
+                          tabIndex={-1}
                           className="deft-icon-button"
                           aria-expanded={emojiPickerMsgId === msg.id}
                           title="React"
@@ -1843,6 +1876,7 @@ export function SpaceChat({
                       {/* Reply button */}
                       <button
                         type="button"
+                        tabIndex={-1}
                         className="deft-icon-button"
                         title="Reply"
                         onClick={() => setThreadMessage(msg)}
@@ -1852,6 +1886,7 @@ export function SpaceChat({
 
                       <button
                         type="button"
+                        tabIndex={-1}
                         className="deft-icon-button"
                         style={{ color: msg.is_pinned ? 'var(--primary)' : undefined }}
                         title={msg.is_pinned ? 'Unpin' : 'Pin'}
@@ -1862,6 +1897,7 @@ export function SpaceChat({
 
                       <button
                         type="button"
+                        tabIndex={-1}
                         className="deft-icon-button"
                         style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : undefined }}
                         title={savedMessageIds.has(msg.id) ? 'Remove from saved' : 'Save for later'}
@@ -1872,6 +1908,7 @@ export function SpaceChat({
 
                       <button
                         type="button"
+                        tabIndex={-1}
                         className="deft-icon-button"
                         title="Create task"
                         onClick={() => {
@@ -1897,6 +1934,7 @@ export function SpaceChat({
                       >
                         <CheckSquare size={16} strokeWidth={1.5} />
                       </button>
+                      </>}
 
                       <div className="relative">
                         <button
@@ -1918,46 +1956,47 @@ export function SpaceChat({
                         </button>
                         {moreMenuId === msg.id && (
                           <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHoveredId(null); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
+                            <MenuKeys returnRef={moreButtonRef} onLeave={() => setMoreMenuId(null)}>
                             {msg.user_id === user?.id && (
-                              <button
+                              <button type="button" role="menuitem"
                                 className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
                               >
                                 <Pencil size={16} strokeWidth={1.7} aria-hidden /> Edit
                               </button>
                             )}
-                            <button onClick={() => {
-                              copyMessageLink(msg);
+                            <button type="button" role="menuitem" onClick={() => {
+                              void copyMessageLink(msg);
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
                               <Copy size={16} strokeWidth={1.7} aria-hidden /> Copy link
                             </button>
-                            <button onClick={() => {
+                            <button type="button" role="menuitem" onClick={() => {
                               void markUnread(msg.id);
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
                               <MailOpen size={16} strokeWidth={1.7} aria-hidden /> Mark unread
                             </button>
-                            <button onClick={() => {
+                            <button type="button" role="menuitem" onClick={() => {
                               const plain = plainMessageText(msg.content).slice(0, 200);
                               setQuotedMessage({ userName: msg.user_name, content: plain });
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
                               <MessageSquare size={16} strokeWidth={1.7} aria-hidden /> Quote
                             </button>
-                            <button onClick={() => {
+                            <button type="button" role="menuitem" onClick={() => {
                               setForwardMsgId(msg.id);
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
                               <Forward size={16} strokeWidth={1.7} aria-hidden /> Forward
                             </button>
-                            <button onClick={() => {
+                            <button type="button" role="menuitem" onClick={() => {
                               void saveMessageToKnowledge(msg);
                               setMoreMenuId(null);
                             }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
                               <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {messageHasAttachments(msg) ? 'Save message text to Knowledge' : 'Save to Knowledge'}
                             </button>
-                            <button
+                            <button type="button" role="menuitem"
                               onClick={() => {
                                 void captureRecentDiscussion();
                                 setMoreMenuId(null);
@@ -1968,7 +2007,7 @@ export function SpaceChat({
                               <ScrollText size={16} strokeWidth={1.7} aria-hidden /> Capture recent discussion
                             </button>
                             <div className="relative">
-                              <button className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                              <button type="button" role="menuitem" className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 onClick={(e) => { e.stopPropagation(); setReminderMenuId(reminderMenuId === msg.id ? null : msg.id); }}>
                                 <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
                               </button>
@@ -1980,7 +2019,7 @@ export function SpaceChat({
                                     { label: 'In 3 hours', mins: 180 },
                                     { label: 'Tomorrow 9 AM', mins: null as number | null },
                                   ].map(opt => (
-                                    <button key={opt.label} onClick={async () => {
+                                    <button type="button" role="menuitem" key={opt.label} onClick={async () => {
                                       const time = opt.mins
                                         ? new Date(Date.now() + opt.mins * 60000)
                                         : (() => { const d = new Date(); d.setDate(d.getDate()+1); d.setHours(9,0,0,0); return d; })();
@@ -2002,7 +2041,7 @@ export function SpaceChat({
                               )}
                             </div>
                             {msg.user_id === user?.id && (
-                              <button
+                              <button type="button" role="menuitem"
                                 className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
                                 style={{ color: 'var(--danger)' }}
                                 onClick={() => {
@@ -2013,62 +2052,11 @@ export function SpaceChat({
                                 <Trash2 size={16} strokeWidth={1.7} aria-hidden /> Delete
                               </button>
                             )}
+                            </MenuKeys>
                           </AnchoredOverlay>
                         )}
                       </div>
                     </div>
-                  )}
-
-                  {/* Mobile more-menu (rendered at message level, outside hover toolbar) */}
-                  {moreMenuId === msg.id && !isHovered && !msg.is_deleted && (
-                    <AnchoredOverlay open onClose={() => setMoreMenuId(null)} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
-                      {msg.user_id === user?.id && (
-                        <button
-                          className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                          onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
-                        >
-                          <Pencil size={16} strokeWidth={1.7} aria-hidden /> Edit
-                        </button>
-                      )}
-                      <button onClick={() => {
-                        navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}`);
-                        setMoreMenuId(null);
-                      }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                        <Copy size={16} strokeWidth={1.7} aria-hidden /> Copy link
-                      </button>
-                      <button
-                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                        onClick={() => setThreadMessage(msg)}
-                      >
-                        <MessageSquare size={16} strokeWidth={1.7} aria-hidden /> Reply
-                      </button>
-                      <button
-                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                        style={{ color: msg.is_pinned ? 'var(--primary)' : undefined }}
-                        onClick={() => { void togglePinForMessage(msg); setMoreMenuId(null); }}
-                      >
-                        <Pin size={16} strokeWidth={1.7} aria-hidden /> {msg.is_pinned ? 'Unpin' : 'Pin'}
-                      </button>
-                      <button
-                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                        style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : undefined }}
-                        onClick={() => { toggleBookmark(msg.id); setMoreMenuId(null); }}
-                      >
-                        <Bookmark size={16} strokeWidth={1.7} aria-hidden fill={savedMessageIds.has(msg.id) ? 'currentColor' : 'none'} /> {savedMessageIds.has(msg.id) ? 'Unsave' : 'Save'}
-                      </button>
-                      {msg.user_id === user?.id && (
-                        <button
-                          className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                          style={{ color: 'var(--danger)' }}
-                          onClick={() => {
-                            setDeleteConfirmId(msg.id);
-                            setMoreMenuId(null);
-                          }}
-                        >
-                          <Trash2 size={16} strokeWidth={1.7} aria-hidden /> Delete
-                        </button>
-                      )}
-                    </AnchoredOverlay>
                   )}
 
                   {grouped ? (
@@ -2085,6 +2073,8 @@ export function SpaceChat({
                         </div>
                       </div>
                       <div className="flex-1 min-w-0">
+                        {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it. */}
+                        {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
                         {msg.is_deleted ? (
                           <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
@@ -2228,9 +2218,11 @@ export function SpaceChat({
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 pr-10 md:pr-0">
-                          <span
-                            className="min-w-0 break-words text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline"
+                        {hasActions && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
+                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                          <button
+                            type="button"
+                            className="min-w-0 break-words text-left text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline"
                             style={{ color: 'var(--on-surface)' }}
                             onClick={(e) => {
                               const rect = e.currentTarget.getBoundingClientRect();
@@ -2238,7 +2230,7 @@ export function SpaceChat({
                             }}
                           >
                             {msg.user_name}
-                          </span>
+                          </button>
                           {sender.isAgent && <AIBadge />}
                           {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
                           <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
@@ -2582,7 +2574,11 @@ export function SpaceChat({
           <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightboxSrc(null)} />
         )}
       </div>
-      {showKnowledge && <KnowledgePanel spaceId={spaceId} onClose={() => setShowKnowledge(false)} />}
+      {showKnowledge && (
+        <SidePanelPlace>
+          <KnowledgePanel spaceId={spaceId} onClose={() => setShowKnowledge(false)} />
+        </SidePanelPlace>
+      )}
       <MobileActionSheet
         open={!!mobileActionMsg}
         onClose={() => setMobileActionMsg(null)}
@@ -2650,7 +2646,7 @@ export function SpaceChat({
               icon={<Copy size={18} strokeWidth={1.7} />}
               label="Copy link"
               onClick={() => {
-                copyMessageLink(mobileActionMsg);
+                void copyMessageLink(mobileActionMsg);
                 setMobileActionMsg(null);
               }}
             />
@@ -2826,6 +2822,7 @@ function EditedIndicator({ messageId }: { messageId: string }) {
   const [versions, setVersions] = useState<{ id: string; content: string; edited_at: string }[]>([]);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
 
   const handleClick = async () => {
     if (open) { setOpen(false); return; }
@@ -2844,14 +2841,14 @@ function EditedIndicator({ messageId }: { messageId: string }) {
   };
 
   return (
-    <span className="relative inline-block">
-      <button type="button" onClick={handleClick} aria-expanded={open}
+    <span className="inline-block">
+      <button ref={buttonRef} type="button" onClick={handleClick} aria-expanded={open}
         className="text-[12px] ml-1.5 hover:underline cursor-pointer"
         style={{ color: 'var(--outline)' }}>
         (edited)
       </button>
-      {open && (
-        <div className="deft-menu-surface absolute left-0 top-6 z-50 max-h-[200px] w-[280px] overflow-y-auto p-3">
+      <AnchoredOverlay open={open} onClose={() => setOpen(false)} anchorRef={buttonRef} width={280} align="start" ariaLabel="Edit history">
+        <div className="max-h-[200px] overflow-y-auto px-3 py-1.5">
           <div className="deft-label mb-2">Edit history</div>
           {loading && <div className="text-[12px]" style={{ color: 'var(--outline)' }}>Loading...</div>}
           {!loading && failed && <div role="alert" className="text-[12px]" style={{ color: 'var(--danger)' }}>Could not load the earlier versions. Close this and try again.</div>}
@@ -2865,7 +2862,7 @@ function EditedIndicator({ messageId }: { messageId: string }) {
             </div>
           ))}
         </div>
-      )}
+      </AnchoredOverlay>
     </span>
   );
 }

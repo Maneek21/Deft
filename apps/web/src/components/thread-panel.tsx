@@ -48,6 +48,7 @@ import { CALL_ROOM } from '@/lib/bottom-dock';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
 import { MESSAGE_TEXT } from './message-text';
+import { useOverlayDismiss } from './overlay-primitives';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
 
 type Reaction = {
@@ -299,6 +300,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const repliesEndRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const listContentRef = useRef<HTMLDivElement>(null);
   // As in the channel: the thread stays at its newest reply while approvals and pictures arrive.
   const listEnd = useKeepAtEnd(listRef, listContentRef);
@@ -629,14 +631,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     };
   }, [messageId, user?.id]);
 
-  // Escape to close; an open picture closes first.
-  useEffect(() => {
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !lightboxSrc) closeThread();
-    }
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
-  }, [closeThread, lightboxSrc]);
+  // Escape closes the thread; a menu, a dialog or a picture open above it closes first.
+  useOverlayDismiss({ open: true, onClose: closeThread, refs: [panelRef], closeOnOutside: false, closeOnEscape: !lightboxSrc });
 
   const handleRichSend = async (html: string, _text: string) => {
     const requestMessageId = messageId;
@@ -841,6 +837,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
 
   return (
     <div
+      ref={panelRef}
       onClick={(event) => navigateMessageLink(event, href => {
         // A channel-message link owns the destination URL. Close the overlay
         // first so a full-screen mobile thread cannot cover that message.

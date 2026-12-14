@@ -53,6 +53,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
   const [progress, setProgress] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const loadingAudio = useRef<Promise<HTMLAudioElement | null> | null>(null);
   const progressInterval = useRef<ReturnType<typeof setInterval>>(undefined);
 
   // Status from metadata or fetched clip
@@ -93,20 +94,19 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
     return `${m}:${sec.toString().padStart(2, '0')}`;
   };
 
-  const togglePlay = useCallback(async () => {
-    setPlayFailed(false);
-    if (!audioRef.current) {
-      // The /api/clips/:id/audio route is auth-gated under app.use('/api/*', authMiddleware).
-      // The HTML <audio> element doesn't send Authorization headers, so a direct
-      // src= URL gets a 401 → "NotSupportedError: Failed to load because no
-      // supported source was found". Fetch the audio as a Blob through the
-      // auth-aware api helper, then play from a blob: URL.
+  // The /api/clips/:id/audio route is auth-gated under app.use('/api/*', authMiddleware).
+  // The HTML <audio> element doesn't send Authorization headers, so a direct
+  // src= URL gets a 401 → "NotSupportedError: Failed to load because no
+  // supported source was found". Fetch the audio as a Blob through the
+  // auth-aware api helper, then play from a blob: URL. Once for each card:
+  // Play and the position line both ask for it.
+  const loadAudio = useCallback((): Promise<HTMLAudioElement | null> => {
+    const load = async () => {
       try {
         const res = await api.get(`/api/clips/${clipId}/audio`);
         if (!res.ok) {
           console.error('[clip-card] audio fetch failed', res.status);
-          setPlayFailed(true);
-          return;
+          return null;
         }
         const blob = await res.blob();
         const blobUrl = URL.createObjectURL(blob);
@@ -133,26 +133,40 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
         audio.onpause = () => {
           if (progressInterval.current) clearInterval(progressInterval.current);
         };
+        return audio;
       } catch (err) {
         console.error('[clip-card] failed to load audio', err);
-        setPlayFailed(true);
-        return;
+        return null;
       }
-    }
+    };
+    loadingAudio.current ??= load().then((audio) => {
+      if (!audio) {
+        loadingAudio.current = null;
+        setPlayFailed(true);
+      }
+      return audio;
+    });
+    return loadingAudio.current;
+  }, [clipId]);
+
+  const togglePlay = useCallback(async () => {
+    setPlayFailed(false);
+    const audio = await loadAudio();
+    if (!audio) return;
 
     if (playing) {
-      audioRef.current.pause();
+      audio.pause();
       setPlaying(false);
     } else {
       try {
-        await audioRef.current.play();
+        await audio.play();
         setPlaying(true);
       } catch (err) {
         console.error('[clip-card] play failed', err);
         setPlayFailed(true);
       }
     }
-  }, [clipId, playing]);
+  }, [loadAudio, playing]);
 
   // Free the blob URL when this card unmounts so we don't leak the audio buffer.
   useEffect(() => {
@@ -164,16 +178,21 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
     };
   }, []);
 
-  const seekTo = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    const audio = audioRef.current;
+  /** Moves to a place in the message, in percent of its length; it can be chosen before Play. */
+  const seekTo = useCallback(async (percent: number) => {
+    setPlayFailed(false);
+    setProgress(percent);
+    setCurrentTime((percent / 100) * durationRef.current);
+    const audio = audioRef.current ?? await loadAudio();
     const total = audio ? playbackSeconds(audio, durationRef.current) : 0;
-    if (!audio || !(total > 0)) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    audio.currentTime = ratio * total;
-    setProgress(ratio * 100);
+    if (!audio || !(total > 0)) {
+      setProgress(0);
+      setCurrentTime(0);
+      return;
+    }
+    audio.currentTime = (percent / 100) * total;
     setCurrentTime(audio.currentTime);
-  }, []);
+  }, [loadAudio]);
 
   // Cleanup audio on unmount
   useEffect(() => {
@@ -294,12 +313,24 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
             }
           </button>
 
-          {/* Waveform / progress bar */}
-          <div data-clip-seek className="flex-1 h-8 flex items-center cursor-pointer" onClick={seekTo}>
+          {/* The position: a thin line, under a range input that is as high as a finger and moves with the arrow keys. The
+              input is wider than the line by its handle, so a press lands where it points. */}
+          <div data-clip-seek className="relative flex h-8 min-w-0 flex-1 items-center rounded-full outline-offset-2 outline-[var(--primary-container)] has-[:focus-visible]:outline-2">
             <div className="w-full h-1.5 rounded-full relative" style={{ background: 'var(--surface-container-high)' }}>
-              <div data-clip-progress className="h-full rounded-full transition-all duration-100"
+              <div data-clip-progress className="h-full rounded-full transition-all duration-100 motion-reduce:transition-none"
                 style={{ background: 'var(--primary-container)', width: `${progress}%` }} />
             </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step="any"
+              value={progress}
+              onChange={(event) => { void seekTo(Number(event.target.value)); }}
+              aria-label="Position in the voice message"
+              aria-valuetext={`${formatTime(currentTime)} of ${formatTime(durationS)}`}
+              className="deft-control absolute -left-2 top-1/2 m-0 h-8 w-[calc(100%+1rem)] -translate-y-1/2 cursor-pointer appearance-none opacity-0 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none"
+            />
           </div>
 
           {/* Time */}

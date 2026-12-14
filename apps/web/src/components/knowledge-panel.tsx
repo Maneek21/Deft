@@ -1,12 +1,10 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '@/lib/api';
-import { useAuth } from '@/lib/auth-context';
 import { getSocket } from '@/lib/socket';
-import {
-  X, Plus, BookOpen, Scale, Link2, CheckSquare, StickyNote,
-  Pencil, Trash2, ExternalLink, ChevronDown, Lightbulb, User, Heart,
-} from 'lucide-react';
+import { X, Plus, BookOpen, Pencil, Trash2, ExternalLink, ChevronDown, RefreshCw, CircleCheck, RotateCcw } from 'lucide-react';
+import { Callout } from '@/components/controls/callout';
+import { WikiTypeTile, wikiTypeVisual } from '@/components/wiki-marks';
 
 function useIsMobile(breakpoint = 768) {
   const [isMobile, setIsMobile] = useState(false);
@@ -40,16 +38,6 @@ type KnowledgeEntry = {
   space_id?: string | null;
 };
 
-const TYPE_CONFIG: Record<KnowledgeType, { icon: typeof Scale; label: string; color: string }> = {
-  decision: { icon: Scale, label: 'Decision', color: 'var(--status-purple, #a78bfa)' },
-  resource: { icon: Link2, label: 'Resource', color: 'var(--status-blue, #60a5fa)' },
-  procedure: { icon: CheckSquare, label: 'Procedure', color: 'var(--status-orange, #fb923c)' },
-  fact: { icon: StickyNote, label: 'Fact', color: 'var(--status-green, #4ade80)' },
-  concept: { icon: Lightbulb, label: 'Concept', color: 'var(--status-yellow, #facc15)' },
-  entity: { icon: User, label: 'Entity', color: 'var(--status-teal, #2dd4bf)' },
-  preference: { icon: Heart, label: 'Preference', color: 'var(--status-pink, #f472b6)' },
-};
-
 const FILTERS: { value: string; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'decision', label: 'Decisions' },
@@ -78,27 +66,41 @@ type Props = { spaceId: string; onClose: () => void };
 
 export function KnowledgePanel({ spaceId, onClose }: Props) {
   const isMobile = useIsMobile();
-  const { user } = useAuth();
   const [entries, setEntries] = useState<KnowledgeEntry[]>([]);
   const [filter, setFilter] = useState('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [isAdding, setIsAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [deleteFailedId, setDeleteFailedId] = useState<string | null>(null);
+  // Only the newest load counts, and a live entry joins only a list it belongs in.
+  const request = useRef(0);
+  const filterRef = useRef(filter);
+  filterRef.current = filter;
 
   const loadEntries = useCallback(async () => {
     const url = filter === 'all'
       ? `/api/spaces/${spaceId}/knowledge`
       : `/api/spaces/${spaceId}/knowledge?type=${filter}`;
-    const res = await api.get(url);
-    if (res.ok) {
-      const data = await res.json();
-      setEntries(data.entries || []);
+    const mine = ++request.current;
+    setLoadFailed(false);
+    try {
+      const res = await api.get(url);
+      const data = res.ok ? await res.json() : null;
+      if (mine !== request.current) return;
+      if (data) setEntries(data.entries || []);
+      else setLoadFailed(true);
+    } catch {
+      if (mine !== request.current) return;
+      setLoadFailed(true);
     }
     setLoading(false);
   }, [spaceId, filter]);
 
-  useEffect(() => { loadEntries(); }, [loadEntries]);
+  // Another channel or another kind is a new list: show that it is loading, not the old rows.
+  useEffect(() => { setLoading(true); loadEntries(); }, [loadEntries]);
+  const retry = () => { setLoading(true); void loadEntries(); };
 
   // Real-time updates
   useEffect(() => {
@@ -108,6 +110,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
     if (!socket) return;
 
     const onCreated = (entry: KnowledgeEntry) => {
+      if (filterRef.current !== 'all' && entry.type !== filterRef.current) return;
       setEntries(prev => [entry, ...prev]);
     };
     const onUpdated = (entry: KnowledgeEntry) => {
@@ -127,49 +130,49 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
     };
   }, []);
 
+  // A row leaves only when the server agreed.
   const handleDelete = async (id: string) => {
-    await api.delete(`/api/spaces/${spaceId}/knowledge/${id}`);
-    setEntries(prev => prev.filter(e => e.id !== id));
-    if (expandedId === id) setExpandedId(null);
+    setDeleteFailedId(null);
+    try {
+      const res = await api.delete(`/api/spaces/${spaceId}/knowledge/${id}`);
+      if (!res.ok) throw new Error('refused');
+      setEntries(prev => prev.filter(e => e.id !== id));
+      if (expandedId === id) setExpandedId(null);
+    } catch {
+      setDeleteFailedId(id);
+    }
   };
 
   return (
     <div
       className={isMobile ? 'fixed inset-0 z-50 flex flex-col' : 'w-[400px] h-full flex flex-col flex-shrink-0'}
-      style={{ background: 'var(--surface-container-low)', borderLeft: isMobile ? 'none' : '1px solid var(--border)' }}
+      style={{ background: 'var(--surface)', borderLeft: isMobile ? 'none' : '1px solid var(--ghost-border)' }}
     >
       {/* Header */}
-      <div className="h-12 flex items-center justify-between px-4 flex-shrink-0"
-        style={{ borderBottom: '1px solid var(--border)' }}>
+      <div className="h-12 flex items-center justify-between px-4 flex-shrink-0 border-b border-[var(--ghost-border)]">
         <div className="flex items-center gap-2">
-          <BookOpen size={14} strokeWidth={1.5} style={{ color: 'var(--muted)' }} />
-          <span className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Knowledge</span>
-          <span className="text-[11px] px-1.5 py-0.5 rounded-full" style={{ color: 'var(--muted)', background: 'var(--surface-container)' }}>
-            {entries.length}
-          </span>
+          <BookOpen size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} aria-hidden="true" />
+          <span className="deft-section-title" style={{ color: 'var(--on-surface)' }}>Knowledge</span>
+          {!loading && !loadFailed && <span className="deft-count">{entries.length}</span>}
         </div>
         <div className="flex items-center gap-1">
-          <button onClick={() => { setIsAdding(true); setEditingId(null); }}
-            className="p-1.5 rounded-md" style={{ color: 'var(--muted)' }} title="Add entry">
-            <Plus size={14} strokeWidth={1.5} />
+          <button type="button" onClick={() => { setIsAdding(true); setEditingId(null); }}
+            className="deft-icon-button" title="Add entry" aria-label="Add entry">
+            <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
-          <button onClick={onClose}
-            className="p-1.5 rounded-md" style={{ color: 'var(--muted)' }} title="Close">
-            <X size={14} strokeWidth={1.5} />
+          <button type="button" onClick={onClose}
+            className="deft-icon-button" title="Close" aria-label="Close">
+            <X size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {/* Filter tabs */}
-      <div className="flex items-center gap-1 px-3 py-2 overflow-x-auto flex-shrink-0"
-        style={{ borderBottom: '1px solid var(--border)' }}>
+      {/* Filter row */}
+      <div className="no-scrollbar flex flex-shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--ghost-border)] px-3 py-2">
         {FILTERS.map(f => (
-          <button key={f.value} onClick={() => setFilter(f.value)}
-            className="px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors"
-            style={{
-              color: filter === f.value ? 'var(--accent)' : 'var(--muted)',
-              background: filter === f.value ? 'var(--accent-subtle)' : 'transparent',
-            }}>
+          <button key={f.value} type="button" onClick={() => setFilter(f.value)}
+            aria-pressed={filter === f.value} data-active={filter === f.value}
+            className="deft-pill">
             {f.label}
           </button>
         ))}
@@ -183,19 +186,30 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
       {/* Entries list */}
       <div className="flex-1 overflow-y-auto">
         {loading ? (
-          <div className="flex items-center justify-center py-12">
-            <div className="w-4 h-4 rounded-full border-2 border-t-transparent animate-spin" style={{ borderColor: 'var(--muted)', borderTopColor: 'transparent' }} />
+          <div className="flex items-center justify-center py-12" role="status" aria-label="Loading knowledge">
+            <div className="w-4 h-4 rounded-full border-2 border-t-transparent animate-spin" style={{ borderColor: 'var(--outline)', borderTopColor: 'transparent' }} />
+          </div>
+        ) : loadFailed ? (
+          <div className="p-3">
+            <Callout tone="error" action={<button type="button" onClick={retry} className="deft-btn deft-btn-secondary deft-btn-sm"><RefreshCw size={12} aria-hidden="true" /> Retry</button>}>
+              Knowledge could not be loaded.
+            </Callout>
+          </div>
+        ) : entries.length === 0 && filter !== 'all' ? (
+          <div className="px-4 py-12 text-center">
+            <p className="text-[14px] font-medium" style={{ color: 'var(--on-surface)' }}>No pages match these filters</p>
+            <button type="button" onClick={() => setFilter('all')} className="deft-btn deft-btn-secondary deft-btn-sm mt-3">Clear filters</button>
           </div>
         ) : entries.length === 0 ? (
           <div className="text-center py-12 px-4">
-            <BookOpen size={28} className="mx-auto mb-3" style={{ color: 'var(--muted)', opacity: 0.4 }} />
-            <p className="text-[13px] font-medium" style={{ color: 'var(--muted)' }}>No entries yet</p>
-            <p className="text-[11px] mt-1" style={{ color: 'var(--muted)', opacity: 0.7 }}>
+            <BookOpen size={28} className="mx-auto mb-3" style={{ color: 'var(--outline)' }} aria-hidden="true" />
+            <p className="text-[14px] font-medium" style={{ color: 'var(--on-surface)' }}>No entries yet</p>
+            <p className="text-[12px] mt-1" style={{ color: 'var(--outline)' }}>
               Capture decisions, resources, and notes for this space
             </p>
           </div>
         ) : (
-          <div className="py-1">
+          <div>
             {entries.map(entry => (
               <EntryCard
                 key={entry.id}
@@ -207,6 +221,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
                 onCancelEdit={() => setEditingId(null)}
                 onSaved={() => { setEditingId(null); loadEntries(); }}
                 onDelete={() => handleDelete(entry.id)}
+                deleteFailed={deleteFailedId === entry.id}
                 spaceId={spaceId}
               />
             ))}
@@ -227,20 +242,28 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
   const [content, setContent] = useState('');
   const [url, setUrl] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSave = async () => {
-    if (!title.trim()) return;
+    if (!title.trim() || saving) return;
     setSaving(true);
+    setError(null);
     const metadata: any = {};
     if (type === 'resource' && url) metadata.url = url;
     if (type === 'decision') metadata.status = 'accepted';
     if (type === 'procedure') metadata.status = 'open';
 
-    await api.post(`/api/spaces/${spaceId}/knowledge`, {
-      type, title: title.trim(), content: content.trim() || null, metadata,
-    });
-    setSaving(false);
-    onDone();
+    try {
+      const res = await api.post(`/api/spaces/${spaceId}/knowledge`, {
+        type, title: title.trim(), content: content.trim() || null, metadata,
+      });
+      if (!res.ok) throw new Error('refused');
+      onDone();
+    } catch {
+      setError('The entry could not be added. What you wrote is still here.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const contentPlaceholder = type === 'decision' ? 'Context and reasoning...'
@@ -249,47 +272,38 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
     : 'Details...';
 
   return (
-    <div className="px-3 py-3 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)', background: 'var(--surface-container)' }}>
+    <div className="flex-shrink-0 border-b border-[var(--ghost-border)] bg-[var(--surface-container-low)] px-3 py-3">
       {/* Type selector — scrollable row */}
-      <div className="flex items-center gap-1 mb-2 overflow-x-auto">
+      <div className="no-scrollbar mb-2 flex items-center gap-1.5 overflow-x-auto" role="group" aria-label="Type">
         {CREATE_TYPES.map(t => {
-          const cfg = TYPE_CONFIG[t];
-          const Icon = cfg.icon;
+          const { label, icon: Icon } = wikiTypeVisual(t);
           return (
-            <button key={t} onClick={() => setType(t)}
-              className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap"
-              style={{
-                color: type === t ? cfg.color : 'var(--muted)',
-                background: type === t ? 'var(--surface-container-highest)' : 'transparent',
-              }}>
-              <Icon size={11} /> {cfg.label}
+            <button key={t} type="button" onClick={() => setType(t)} aria-pressed={type === t} className="deft-chip">
+              <Icon size={11} aria-hidden="true" /> {label}
             </button>
           );
         })}
       </div>
-      <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title"
-        className="w-full text-[13px] font-medium bg-transparent outline-none mb-2 px-1"
-        style={{ color: 'var(--foreground)' }}
+      <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title" aria-label="Title"
+        className="deft-input mb-2 font-medium"
         autoFocus
         onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSave(); } }}
       />
       {type === 'resource' && (
-        <input value={url} onChange={e => setUrl(e.target.value)} placeholder="URL"
-          className="w-full text-[12px] bg-transparent outline-none mb-2 px-1"
-          style={{ color: 'var(--muted)' }}
+        <input value={url} onChange={e => setUrl(e.target.value)} placeholder="URL" aria-label="URL"
+          className="deft-input mb-2"
         />
       )}
       <textarea value={content} onChange={e => setContent(e.target.value)}
-        placeholder={contentPlaceholder}
+        placeholder={contentPlaceholder} aria-label="Details"
         rows={2}
-        className="w-full text-[12px] bg-transparent outline-none resize-none mb-2 px-1"
-        style={{ color: 'var(--foreground)', lineHeight: '1.5' }}
+        className="deft-input mb-2 resize-none"
       />
+      {error && <p role="alert" className="mb-2 text-[12px]" style={{ color: 'var(--error)' }}>{error}</p>}
       <div className="flex items-center justify-end gap-2">
-        <button onClick={onCancel} className="text-[11px] px-2 py-1 rounded-md" style={{ color: 'var(--muted)' }}>Cancel</button>
-        <button onClick={handleSave} disabled={!title.trim() || saving}
-          className="text-[11px] px-3 py-1 rounded-md font-medium"
-          style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)', opacity: !title.trim() || saving ? 0.5 : 1 }}>
+        <button type="button" onClick={onCancel} className="deft-btn deft-btn-ghost deft-btn-sm">Cancel</button>
+        <button type="button" onClick={handleSave} disabled={!title.trim() || saving} aria-busy={saving}
+          className="deft-btn deft-btn-primary deft-btn-sm">
           {saving ? 'Saving...' : 'Add'}
         </button>
       </div>
@@ -299,7 +313,7 @@ function AddForm({ spaceId, onDone, onCancel }: { spaceId: string; onDone: () =>
 
 // ── Entry Card ──────────────────────────────────────────────
 function EntryCard({
-  entry, isExpanded, isEditing, onToggle, onEdit, onCancelEdit, onSaved, onDelete, spaceId,
+  entry, isExpanded, isEditing, onToggle, onEdit, onCancelEdit, onSaved, onDelete, deleteFailed, spaceId,
 }: {
   entry: KnowledgeEntry;
   isExpanded: boolean;
@@ -309,85 +323,78 @@ function EntryCard({
   onCancelEdit: () => void;
   onSaved: () => void;
   onDelete: () => void;
+  deleteFailed: boolean;
   spaceId: string;
 }) {
-  const cfg = TYPE_CONFIG[entry.type];
-  const Icon = cfg.icon;
+  const kind = wikiTypeVisual(entry.type);
   const sourceHref = entry.source_message_id
     ? `/chat?space=${entry.source_space_id || entry.space_id || spaceId}&message=${entry.source_message_id}`
     : null;
 
   return (
-    <div className="px-3 py-2 transition-colors hover:bg-[var(--surface-container)]"
-      style={{ borderBottom: '1px solid var(--border)' }}>
+    <div className="border-b border-[var(--ghost-border)] px-3 py-2 hover:bg-[var(--surface-container-low)]">
       {/* Summary row */}
-      <div className="flex items-start gap-2 cursor-pointer" onClick={onToggle}>
-        <div className="flex-shrink-0 mt-0.5 p-1 rounded" style={{ color: cfg.color }}>
-          <Icon size={13} />
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[13px] font-medium truncate min-w-0" style={{ color: 'var(--foreground)' }}>
+      <button type="button" className="flex w-full items-start gap-2 text-left focus-visible:[outline-offset:-2px]" onClick={onToggle} aria-expanded={isExpanded}>
+        <span className="mt-0.5"><WikiTypeTile type={entry.type} size={24} /></span>
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate text-[14px] font-medium" style={{ color: 'var(--on-surface)' }}>
               {entry.title}
             </span>
             {entry.type === 'procedure' && entry.metadata?.status === 'done' && (
-              <span className="text-[11px] px-1.5 py-0.5 rounded-full font-medium"
-                style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' }}>Done</span>
+              <span className="deft-chip" style={{ background: 'var(--status-done-bg)', color: 'var(--status-done-fg)', borderColor: 'transparent' }}><CircleCheck size={12} aria-hidden="true" />Done</span>
             )}
             {entry.type === 'decision' && entry.metadata?.status === 'revisited' && (
-              <span className="text-[11px] px-1.5 py-0.5 rounded-full font-medium"
-                style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>Revisited</span>
+              <span className="deft-chip" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)', borderColor: 'transparent' }}><RotateCcw size={12} aria-hidden="true" />Revisited</span>
             )}
-          </div>
-          <div className="flex items-center gap-2 mt-0.5">
-            <span className="text-[11px]" style={{ color: cfg.color }}>{cfg.label}</span>
-            <span className="text-[11px]" style={{ color: 'var(--muted)' }}>{timeAgo(entry.created_at)}</span>
+          </span>
+          <span className="deft-num mt-0.5 flex flex-wrap items-center gap-2 text-[12px]">
+            <span style={{ color: 'var(--on-surface-variant)' }}>{kind.label}</span>
+            <span style={{ color: 'var(--outline)' }}>{timeAgo(entry.created_at)}</span>
             {entry.author_name && (
-              <span className="text-[11px]" style={{ color: 'var(--muted)' }}>· {entry.author_name}</span>
+              <span style={{ color: 'var(--outline)' }}>· {entry.author_name}</span>
             )}
-          </div>
-        </div>
-        <ChevronDown size={12} className="flex-shrink-0 mt-1 transition-transform"
-          style={{ color: 'var(--muted)', transform: isExpanded ? 'rotate(180deg)' : 'rotate(0deg)' }} />
-      </div>
+          </span>
+        </span>
+        <ChevronDown size={14} className="mt-1 flex-shrink-0 transition-transform" aria-hidden="true"
+          style={{ color: 'var(--outline)', transform: isExpanded ? 'rotate(180deg)' : 'rotate(0deg)' }} />
+      </button>
 
       {/* Expanded content */}
       {isExpanded && !isEditing && (
-        <div className="mt-2 ml-7">
+        <div className="mt-2 ml-8">
           {entry.content && (
-            <p className="text-[12px] mb-2" style={{ color: 'var(--foreground)', lineHeight: '1.6', opacity: 0.85 }}>
+            <p className="mb-2 text-[13px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>
               {entry.content}
             </p>
           )}
           {entry.type === 'resource' && entry.metadata?.url && (
             <a href={entry.metadata.url} target="_blank" rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] mb-2 hover:underline"
-              style={{ color: 'var(--accent)' }}>
-              <ExternalLink size={10} /> {entry.metadata.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40)}
+              className="mb-2 inline-flex max-w-full items-center gap-1 break-all text-[12px] hover:underline max-[720px]:min-h-11 pointer-coarse:min-h-11"
+              style={{ color: 'var(--primary)' }}>
+              <ExternalLink size={10} aria-hidden="true" /> {entry.metadata.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40)}
             </a>
           )}
           {sourceHref && (
             <a href={sourceHref}
-              className="inline-flex max-w-full items-center gap-1 text-[11px] mb-2 rounded px-1.5 py-0.5 hover:underline"
-              style={{ color: 'var(--primary)', background: 'var(--bg-active)' }}>
-              <ExternalLink size={9} className="flex-shrink-0" />
+              className="mb-2 flex w-fit max-w-full items-center gap-1 text-[12px] hover:underline max-[720px]:min-h-11 pointer-coarse:min-h-11"
+              style={{ color: 'var(--primary)' }}>
+              <ExternalLink size={10} className="flex-shrink-0" aria-hidden="true" />
               <span className="truncate">Source message</span>
             </a>
           )}
-          <div className="flex items-center gap-2 mt-1">
-            <button onClick={onEdit} className="text-[11px] px-1.5 py-0.5 rounded flex items-center gap-1"
-              style={{ color: 'var(--muted)' }}>
-              <Pencil size={9} /> Edit
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            <button type="button" onClick={onEdit} className="deft-btn deft-btn-ghost deft-btn-sm">
+              <Pencil size={11} aria-hidden="true" /> Edit
             </button>
-            <button onClick={onDelete} className="text-[11px] px-1.5 py-0.5 rounded flex items-center gap-1"
-              style={{ color: 'var(--status-red, #f87171)' }}>
-              <Trash2 size={9} /> Delete
+            <button type="button" onClick={onDelete} className="deft-btn deft-btn-ghost deft-btn-sm" style={{ color: 'var(--danger)' }}>
+              <Trash2 size={11} aria-hidden="true" /> Delete
             </button>
-            <a href={`/knowledge?slug=${entry.slug}`} className="text-[11px] px-1.5 py-0.5 rounded flex items-center gap-1"
-              style={{ color: 'var(--accent)' }}>
-              <ExternalLink size={9} /> View in Wiki
+            <a href={`/knowledge?slug=${entry.slug}`} className="deft-btn deft-btn-ghost deft-btn-sm">
+              <ExternalLink size={11} aria-hidden="true" /> View in Wiki
             </a>
           </div>
+          {deleteFailed && <p role="alert" className="mt-1 text-[12px]" style={{ color: 'var(--error)' }}>The entry could not be deleted.</p>}
         </div>
       )}
 
@@ -406,61 +413,54 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
   const [url, setUrl] = useState(entry.metadata?.url || '');
   const [status, setStatus] = useState(entry.metadata?.status || '');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSave = async () => {
-    if (!title.trim()) return;
+    if (!title.trim() || saving) return;
     setSaving(true);
+    setError(null);
     const metadata = { ...entry.metadata };
     if (entry.type === 'resource') metadata.url = url;
     if (status) metadata.status = status;
 
-    await api.patch(`/api/spaces/${spaceId}/knowledge/${entry.id}`, {
-      title: title.trim(), content: content.trim() || null, metadata,
-    });
-    setSaving(false);
-    onDone();
+    try {
+      const res = await api.patch(`/api/spaces/${spaceId}/knowledge/${entry.id}`, {
+        title: title.trim(), content: content.trim() || null, metadata,
+      });
+      if (!res.ok) throw new Error('refused');
+      onDone();
+    } catch {
+      setError('The entry could not be saved. Your edit is still open.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <div className="mt-2 ml-7">
-      <input value={title} onChange={e => setTitle(e.target.value)}
-        className="w-full text-[13px] font-medium bg-transparent outline-none mb-1.5"
-        style={{ color: 'var(--foreground)' }} autoFocus />
+    <div className="mt-2 ml-8">
+      <input value={title} onChange={e => setTitle(e.target.value)} aria-label="Title"
+        className="deft-input mb-1.5 font-medium" autoFocus />
       {entry.type === 'resource' && (
-        <input value={url} onChange={e => setUrl(e.target.value)} placeholder="URL"
-          className="w-full text-[11px] bg-transparent outline-none mb-1.5"
-          style={{ color: 'var(--muted)' }} />
+        <input value={url} onChange={e => setUrl(e.target.value)} placeholder="URL" aria-label="URL"
+          className="deft-input mb-1.5" />
       )}
-      <textarea value={content} onChange={e => setContent(e.target.value)}
-        rows={3} className="w-full text-[12px] bg-transparent outline-none resize-none mb-1.5"
-        style={{ color: 'var(--foreground)', lineHeight: '1.5' }} />
+      <textarea value={content} onChange={e => setContent(e.target.value)} aria-label="Details"
+        rows={3} className="deft-input mb-1.5 resize-none" />
       {(entry.type === 'decision' || entry.type === 'procedure') && (
-        <div className="flex items-center gap-2 mb-2">
-          <span className="text-[11px]" style={{ color: 'var(--muted)' }}>Status:</span>
-          {entry.type === 'decision' ? (
-            ['proposed', 'accepted', 'revisited'].map(s => (
-              <button key={s} onClick={() => setStatus(s)}
-                className="text-[11px] px-1.5 py-0.5 rounded capitalize"
-                style={{ color: status === s ? 'var(--accent)' : 'var(--muted)', background: status === s ? 'var(--accent-subtle)' : 'transparent' }}>
-                {s}
-              </button>
-            ))
-          ) : (
-            ['open', 'done'].map(s => (
-              <button key={s} onClick={() => setStatus(s)}
-                className="text-[11px] px-1.5 py-0.5 rounded capitalize"
-                style={{ color: status === s ? 'var(--accent)' : 'var(--muted)', background: status === s ? 'var(--accent-subtle)' : 'transparent' }}>
-                {s}
-              </button>
-            ))
-          )}
+        <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Status">
+          <span className="deft-label">Status:</span>
+          {(entry.type === 'decision' ? ['proposed', 'accepted', 'revisited'] : ['open', 'done']).map(s => (
+            <button key={s} type="button" onClick={() => setStatus(s)} aria-pressed={status === s} className="deft-chip capitalize">
+              {s}
+            </button>
+          ))}
         </div>
       )}
+      {error && <p role="alert" className="mb-2 text-[12px]" style={{ color: 'var(--error)' }}>{error}</p>}
       <div className="flex items-center justify-end gap-2">
-        <button onClick={onCancel} className="text-[11px] px-2 py-1 rounded-md" style={{ color: 'var(--muted)' }}>Cancel</button>
-        <button onClick={handleSave} disabled={!title.trim() || saving}
-          className="text-[11px] px-3 py-1 rounded-md font-medium"
-          style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)', opacity: !title.trim() || saving ? 0.5 : 1 }}>
+        <button type="button" onClick={onCancel} className="deft-btn deft-btn-ghost deft-btn-sm">Cancel</button>
+        <button type="button" onClick={handleSave} disabled={!title.trim() || saving} aria-busy={saving}
+          className="deft-btn deft-btn-primary deft-btn-sm">
           {saving ? 'Saving...' : 'Save'}
         </button>
       </div>
