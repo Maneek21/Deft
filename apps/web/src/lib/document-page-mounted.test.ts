@@ -750,6 +750,30 @@ const CLOCK_START = new Date('2026-11-27T09:00:00Z');
  * `until` ms after the first 404, letting the real file responses land
  * between steps.
  */
+test('mounted: a long editable title measures itself again when its font arrives late', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('Body text');
+    const { tab, errors } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined, title: 'A long title that fills its lines almost to the edge '.repeat(5).trim() },
+      collab: { mode: 'sync', doc },
+      ready: 'Body text',
+    });
+    const field = tab.getByRole('textbox', { name: 'Document title' });
+    const before = await field.evaluate((el: HTMLElement) => ({ needs: el.scrollHeight, has: el.clientHeight }));
+    assert.ok(before.needs <= before.has + 1, JSON.stringify(before));
+    // A much wider face under the title font's name, so every line breaks elsewhere once it is there.
+    const wide = readFileSync(path.join(web, 'node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2'));
+    await tab.route('**/late-title.woff2', (route: any) => route.fulfill({ contentType: 'font/woff2', body: wide }));
+    await tab.addStyleTag({ content: "@font-face { font-family: 'Literata Variable'; src: url('/late-title.woff2') format('woff2'); }" });
+    await tab.waitForFunction((height: number) => {
+      const el = document.querySelector('textarea[aria-label="Document title"]')!;
+      return el.clientHeight > height && el.scrollHeight <= el.clientHeight + 1;
+    }, before.has);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
 async function openWithClock(browser: any, text: string) {
   const { doc } = serverDoc(text, 'f-never');
   let requests = 0;

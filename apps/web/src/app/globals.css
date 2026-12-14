@@ -4,6 +4,18 @@
    Without this, Tailwind v4 defaults to prefers-color-scheme. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Tailwind's shadow names draw the app's three shadows. */
+@theme {
+  --shadow: var(--shadow-card);
+  --shadow-2xs: var(--shadow-card);
+  --shadow-xs: var(--shadow-card);
+  --shadow-sm: var(--shadow-card);
+  --shadow-md: var(--shadow-pop);
+  --shadow-lg: var(--shadow-pop);
+  --shadow-xl: var(--shadow-pop);
+  --shadow-2xl: var(--shadow-dialog);
+}
+
 /* What Latin text is drawn in until Instrument Sans arrives: the device's Arial (or a font of the same widths), sized to
    take the same room, so nothing moves when the real font replaces it. Measured on the bundled files. Latin only: every
    other script goes on to Inter. */
@@ -35,13 +47,14 @@
   --surface-lowest: #121110;            /* the window ground, the sidebar */
   --surface-dim: #121110;
   --surface: #1B1A18;                   /* the main panel */
-  --surface-container-low: #201F1C;     /* wells, hovered areas */
+  --surface-container-low: #201F1C;     /* wells */
   --surface-container: #252320;         /* cards, inputs, menus, dialogs */
   --surface-container-high: #2C2A26;    /* neutral chips, tab track */
   --surface-container-highest: #34312C; /* strong neutral */
   --surface-variant: #34312C;
   --raised-bg: #34312C;                 /* the chosen row of the side menu, the chosen tab: raised, with a hairline and --shadow-card */
   --surface-bright: var(--outline-variant);
+  --bg-hover: rgba(255,240,215,.05);    /* a hovered area: see-through, so it shows on the page, a well and a card */
 
   /* ── Text ──────────────────────────────────────────────────── */
   --on-surface: #EEEAE3;
@@ -135,6 +148,16 @@
   --callout-warn: var(--status-amber);
   --callout-error: var(--danger);
 
+  /* ── Code, on --surface-container-low ──────────────────────── */
+  --code-comment: #A59F94;
+  --code-keyword: #C9A3E6;
+  --code-string: #98C379;
+  --code-number: #D19A66;
+  --code-type: #E6C07B;
+  --code-function: #7DB5EC;
+  --code-name: #E8838B;
+  --code-pattern: #6CC0CB;
+
   /* ── People and agents ─────────────────────────────────────── */
   --agent-square-bg: #3A352A;
   --agent-square-fg: var(--on-surface);
@@ -202,7 +225,6 @@
   --bg-surface: var(--surface-container-low);
   --bg-elevated: var(--surface-container);
   --bg-overlay: var(--surface-container-high);
-  --bg-hover: var(--surface-container-low);
   --hover-tint: var(--bg-hover);
   --sidebar-bg: var(--surface-lowest);
   --sidebar-border: transparent;
@@ -224,6 +246,7 @@
   --surface-container-highest: #E6E0D6;
   --surface-variant: #E6E0D6;
   --raised-bg: #FFFFFF;
+  --bg-hover: rgba(118,80,5,.08);
 
   --on-surface: #24221F;
   --on-surface-variant: #57524A;
@@ -251,7 +274,6 @@
   --status-blocked-fg: #AE3E2A;
   --status-blocked-bg: #F9E1DB;
   --danger-fill: #AE3E2A;
-  --error: var(--status-blocked-fg);
 
   --diff-ins-fg: #1F5C38;
   --diff-ins-bg: #DCEFE0;
@@ -259,6 +281,15 @@
   --diff-del-bg: #FAE0DA;
   --agent-edit-bg: #EAE3D3;
   --agent-edit-bar: #57524A;
+
+  --code-comment: #69635A;
+  --code-keyword: #7A3E9D;
+  --code-string: #3F6B2A;
+  --code-number: #8A4B0F;
+  --code-type: #73560B;
+  --code-function: #23609C;
+  --code-name: #A83240;
+  --code-pattern: #1B6670;
 
   --agent-square-bg: #EAE3D3;
   --defty-square-bg: #3B362F;
@@ -493,6 +524,10 @@ div.pinned-dropdown-item + div.pinned-dropdown-item {
 .no-scrollbar::-webkit-scrollbar { display: none; }
 
 /* ── Focus — sharp precision ring ────────────────────────────── */
+/* The dots of a password are Inter's: round, and evenly spaced. Only once something is typed, so a hint stays in the
+   interface face. */
+input[type="password"]:not(:placeholder-shown) { font-family: 'Inter', system-ui, sans-serif; }
+
 input:focus, textarea:focus {
   outline: none;
   /* DOCS-UI verify2 V21: a solid ring (3:1 on every surface); rgba(144,128,250,.3) was 1.61 dark, 1.33 light. */
@@ -649,6 +684,30 @@ input:focus, textarea:focus {
 .deft-menu-item:focus-visible {
   background: var(--bg-hover);
   color: var(--on-surface);
+}
+
+/* ── The chosen row of a floating list ───────────────────────────
+   The slash menu, the document link list, the Share picker: the row Enter takes. Its tint alone is faint on a card, so
+   the text is heavier too and a bar runs down its leading edge. */
+.deft-option-chosen {
+  position: relative;
+  background: var(--bg-active);
+  font-weight: 600;
+}
+.deft-option-chosen::before {
+  content: "";
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--primary-container);
+}
+@media (forced-colors: active) {
+  .deft-option-chosen {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 /* ── Placeholder ─────────────────────────────────────────────── */
@@ -818,7 +877,8 @@ input:focus, textarea:focus {
   user-select: none;
 }
 .deft-sg-new::before { content: "+"; position: absolute; left: 7px; font-weight: 700; }
-.deft-sg-new--off { opacity: .45; box-shadow: none; outline: 1px dashed var(--diff-ins-fg); outline-offset: -1px; }
+/* Not ticked: the text stays readable, the ground goes and the edge is dashed. */
+.deft-sg-new--off { background: var(--surface-container-low); box-shadow: none; outline: 1px dashed var(--diff-ins-fg); outline-offset: -1px; }
 .deft-sg-new--heading { font-size: 1.15em; font-weight: 600; }
 .deft-sg-marker {
   display: inline-flex;
@@ -1092,20 +1152,20 @@ input:focus, textarea:focus {
   padding: 4px 0 4px 22px;
 }
 
-/* lowlight / highlight.js token colors (one-dark-ish) */
+/* lowlight / highlight.js token colors: the --code-* set of the mode. */
 .deft-code-block code { display: block; }
-.hljs-comment, .hljs-quote { color: #5c6370; font-style: italic; }
-.hljs-keyword, .hljs-selector-tag { color: #c678dd; }
-.hljs-string, .hljs-meta-string { color: #98c379; }
-.hljs-number, .hljs-literal { color: #d19a66; }
-.hljs-built_in, .hljs-class .hljs-title, .hljs-title.class_ { color: #e6c07b; }
-.hljs-function, .hljs-title.function_ { color: #61afef; }
-.hljs-variable, .hljs-attr { color: #e06c75; }
-.hljs-tag { color: #e06c75; }
-.hljs-name { color: #e06c75; }
-.hljs-attribute { color: #d19a66; }
-.hljs-regexp { color: #56b6c2; }
-.hljs-symbol, .hljs-bullet { color: #56b6c2; }
+.hljs-comment, .hljs-quote { color: var(--code-comment); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag { color: var(--code-keyword); }
+.hljs-string, .hljs-meta-string { color: var(--code-string); }
+.hljs-number, .hljs-literal { color: var(--code-number); }
+.hljs-built_in, .hljs-class .hljs-title, .hljs-title.class_ { color: var(--code-type); }
+.hljs-function, .hljs-title.function_ { color: var(--code-function); }
+.hljs-variable, .hljs-attr { color: var(--code-name); }
+.hljs-tag { color: var(--code-name); }
+.hljs-name { color: var(--code-name); }
+.hljs-attribute { color: var(--code-number); }
+.hljs-regexp { color: var(--code-pattern); }
+.hljs-symbol, .hljs-bullet { color: var(--code-pattern); }
 
 /* Native task-table selects need an explicit scheme on Windows/Chrome. */
 .task-table-select {
@@ -1144,7 +1204,8 @@ input:focus, textarea:focus {
 
 .task-table-row:hover:not([data-selected="true"]),
 .task-table-row:focus-visible:not([data-selected="true"]) {
-  --task-row-bg: var(--hover-tint);
+  /* Solid: a pinned column must hide what scrolls under it. */
+  --task-row-bg: color-mix(in srgb, var(--on-surface) 5%, var(--surface));
 }
 
 .task-table-row[data-selected="true"] > td:first-child {
@@ -1187,10 +1248,15 @@ input:focus, textarea:focus {
     --outline: #6b7280;
     --outline-variant: #d1d5db;
     --border: #d1d5db;
-    --primary: #1d4ed8;
-    --primary-container: #dbeafe;
-    --on-primary-container: #1e3a8a;
-    /* Highlight, status, edits and people: the light set, whatever is on screen. */
+    --surface-variant: #e2e8f0;
+    /* Everything below: the light set, whatever is on screen. */
+    --surface-dim: #ECE8E0;
+    --raised-bg: #FFFFFF;
+    --bg-hover: rgba(118,80,5,.08);
+    --ghost-border: #E6E0D6;
+    --border-default: #E6E0D6;
+    --input-border: #857E71;
+    --accent-fill-line: transparent;
     --hl-fill: #5F4FD1;
     --hl-fill-hover: #5647BC;
     --hl-soft: #E8E5F8;
@@ -1213,6 +1279,14 @@ input:focus, textarea:focus {
     --diff-del-bg: #FAE0DA;
     --agent-edit-bg: #EAE3D3;
     --agent-edit-bar: #57524A;
+    --code-comment: #69635A;
+    --code-keyword: #7A3E9D;
+    --code-string: #3F6B2A;
+    --code-number: #8A4B0F;
+    --code-type: #73560B;
+    --code-function: #23609C;
+    --code-name: #A83240;
+    --code-pattern: #1B6670;
     --agent-square-bg: #EAE3D3;
     --defty-square-bg: #3B362F;
     --defty-square-fg: #FBFAF7;
@@ -1228,6 +1302,9 @@ input:focus, textarea:focus {
     --person-tint-5-fg: #264C73;
     --person-tint-6-bg: #E6E1C9;
     --person-tint-6-fg: #544B1B;
+    --shadow-card: 0 1px 2px rgba(60,45,20,.06), 0 4px 14px rgba(60,45,20,.06);
+    --shadow-pop: 0 10px 30px rgba(60,45,20,.12);
+    --shadow-dialog: 0 24px 60px rgba(60,45,20,.22);
   }
 
   html,

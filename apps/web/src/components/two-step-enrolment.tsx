@@ -146,7 +146,7 @@ export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinis
   return (
     <div className="flex flex-col gap-4">
       {error && (
-        <div className="px-4 py-3 text-[0.8125rem] rounded-lg" role="alert" style={{ background: 'rgba(147,0,10,0.3)', color: 'var(--error)' }}>
+        <div className="px-4 py-3 text-[0.8125rem] rounded-lg" role="alert" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
           {error}
           {signInAgain && <> <a href={`/login${oauthMarkerQuery()}`} className="underline underline-offset-4">Sign in</a></>}
         </div>
