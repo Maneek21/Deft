@@ -159,11 +159,11 @@
   --hl-fill-hover: var(--accent-hover);
   --hl-soft: var(--accent-subtle);
   --hl-text: var(--primary);
-  --hl-ring: var(--primary-container);
+  --hl-ring: #9080FA;
   /* Status: text and soft fill. Always shown with an icon and a word. */
   --status-neutral-fg: var(--outline);
   --status-neutral-bg: var(--muted-bg);
-  --status-progress-fg: var(--accent);
+  --status-progress-fg: var(--hl-ring);
   --status-progress-bg: var(--accent-subtle);
   --status-review-fg: var(--status-amber);
   --status-review-bg: var(--warning-subtle);
@@ -223,6 +223,7 @@
      white text is --accent-fill. */
   --primary: #5F4EDB;
   --primary-container: #7C6BF0;
+  --hl-ring: #7C6BF0;
   --on-primary-container: #FFFFFF;
   --accent: var(--primary-container);
   --ghost-border: rgba(20,20,30,0.08);
