@@ -1,18 +1,17 @@
 {
-  "asked_at": "2026-12-14T13:02:07.485Z",
+  "asked_at": "2026-12-14T13:02:32.664Z",
   "jobs": [
     {
-      "name": "calendar-2",
+      "name": "tasks-1",
       "before": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-      "after": "cec11a0a92020d35bc9fd97097193e7549be40ed",
+      "after": "86521ce701450826c57100903f43aaa89cb0c8bf",
       "pages": [
-        "calendar",
-        "calendar-month",
-        "calendar-day",
-        "calendar-day-panel",
-        "calendar-event",
-        "calendar-new-event",
-        "calendar-failed"
+        "tasks",
+        "my-tasks",
+        "task-detail",
+        "task-new",
+        "template-picker",
+        "tasks-failed"
       ],
       "modes": [
         "light",
