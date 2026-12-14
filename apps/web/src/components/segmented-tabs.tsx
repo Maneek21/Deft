@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 export type SegmentedTab<T extends string = string> = {
   id: T;
@@ -8,10 +8,22 @@ export type SegmentedTab<T extends string = string> = {
   /** A number after the label. Nothing shows while it is unknown, nor for 0 without `showZero`. */
   count?: number;
   icon?: ReactNode;
+  /** Shows the waiting ring before the label. */
+  busy?: boolean;
 };
 
 /** The id of a view's tab, for the `aria-labelledby` of the panel named in `panelId`. */
 export const segmentedTabId = (panelId: string, id: string) => `${panelId}-tab-${id}`;
+
+/** Brings a tab into view by moving the track alone: scrollIntoView would also move the page. */
+function bringIntoView(list: HTMLElement, tab: HTMLElement | null) {
+  if (!tab) return;
+  const from = tab.getBoundingClientRect();
+  const view = list.getBoundingClientRect();
+  const edge = 4;
+  if (from.left < view.left + edge) list.scrollLeft -= view.left + edge - from.left;
+  else if (from.right > view.right - edge) list.scrollLeft += from.right - view.right + edge;
+}
 
 /**
  * The one switch between views: Chat and Docs, Board and Table, the Notifications lists. The open view's tab is raised.
@@ -19,9 +31,10 @@ export const segmentedTabId = (panelId: string, id: string) => `${panelId}-tab-$
  * For views that are pages of their own, put `deft-tabs no-scrollbar` on a <nav> and `deft-tab` with `aria-current="page"`
  * on its links. For filters use `.deft-pill`.
  *
- * Left and Right move to the next tab and open it, Home and End to the first and last.
+ * Left and Right move to the next tab and open it, Home and End to the first and last. With activation="manual" they only
+ * move the focus, and Enter, Space or a press opens: for views that take a moment to load.
  */
-export function SegmentedTabs<T extends string>({ label, items, value, onChange, panelId, showZero = false, className = '' }: {
+export function SegmentedTabs<T extends string>({ label, items, value, onChange, panelId, showZero = false, activation = 'automatic', className = '' }: {
   /** Names the list of tabs for assistive technology. */
   label: string;
   items: ReadonlyArray<SegmentedTab<T>>;
@@ -31,29 +44,29 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
   panelId?: string;
   /** Also shows a count of 0, where an empty list is worth saying: "Marketplace 0". */
   showZero?: boolean;
+  activation?: 'automatic' | 'manual';
   className?: string;
 }) {
   const track = useRef<HTMLDivElement>(null);
   const chosen = items.findIndex((item) => item.id === value);
+  const order = items.map((item) => item.id).join('\n');
 
-  // Keeps the open tab in view by moving the track alone: scrollIntoView would also move the page.
+  // The tab the arrows moved to without opening it: it is the way on and back until the focus leaves the list.
+  const [visited, setVisited] = useState<T | null>(null);
+  const visitedAt = items.findIndex((item) => item.id === visited);
+  const stop = visitedAt >= 0 ? visitedAt : Math.max(chosen, 0);
+
+  // Keeps the open tab in view. A count that arrives makes its tab wider, so each tab is watched as well as the track.
   useEffect(() => {
     const list = track.current;
     if (!list) return;
-    const show = () => {
-      const tab = list.querySelector<HTMLElement>('[aria-selected="true"]');
-      if (!tab) return;
-      const from = tab.getBoundingClientRect();
-      const view = list.getBoundingClientRect();
-      const edge = 4;
-      if (from.left < view.left + edge) list.scrollLeft -= view.left + edge - from.left;
-      else if (from.right > view.right - edge) list.scrollLeft += from.right - view.right + edge;
-    };
+    const show = () => bringIntoView(list, list.querySelector<HTMLElement>('[aria-selected="true"]'));
     show();
+    if (typeof ResizeObserver === 'undefined') return;
     const resized = new ResizeObserver(show);
-    resized.observe(list);
+    for (const box of [list, ...list.children]) resized.observe(box);
     return () => resized.disconnect();
-  }, [value, items.length]);
+  }, [value, order]);
 
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -65,11 +78,17 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
     if (next === undefined) return;
     event.preventDefault();
     tabs[next]!.focus({ preventScroll: true });
+    if (activation === 'manual') {
+      setVisited(items[next]!.id);
+      bringIntoView(event.currentTarget, tabs[next]!);
+      return;
+    }
     if (items[next]!.id !== value) onChange(items[next]!.id);
   };
 
   return (
-    <div ref={track} role="tablist" aria-label={label} onKeyDown={move} className={`deft-tabs no-scrollbar${className ? ` ${className}` : ''}`}>
+    <div ref={track} role="tablist" aria-label={label} onKeyDown={move}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setVisited(null); }} className={`deft-tabs no-scrollbar${className ? ` ${className}` : ''}`}>
       {items.map((item, index) => (
         <button
           key={item.id}
@@ -78,9 +97,10 @@ export function SegmentedTabs<T extends string>({ label, items, value, onChange,
           id={panelId ? segmentedTabId(panelId, item.id) : undefined}
           aria-selected={index === chosen}
           aria-controls={panelId && index === chosen ? panelId : undefined}
-          tabIndex={index === Math.max(chosen, 0) ? 0 : -1}
+          aria-busy={item.busy || undefined}
+          tabIndex={index === stop ? 0 : -1}
           title={item.label.length > 24 ? item.label : undefined}
-          onClick={() => { if (item.id !== value) onChange(item.id); }}
+          onClick={() => { setVisited(null); if (item.id !== value) onChange(item.id); }}
           className="deft-tab"
         >
           {item.icon}
