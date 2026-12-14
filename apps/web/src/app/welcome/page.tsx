@@ -166,7 +166,7 @@ export default function WelcomePage() {
                 value={timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || ''}
                 onChange={(e) => setTimezone(e.target.value)}
                 placeholder="America/Los_Angeles"
-                className="deft-input font-mono" />
+                className="deft-input" />
               <p className="text-[12px] text-[var(--on-surface-variant)]">
                 We auto-detect this from your browser. Leave it as-is unless it's wrong.
               </p>

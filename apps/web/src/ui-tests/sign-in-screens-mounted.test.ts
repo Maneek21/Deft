@@ -114,6 +114,8 @@ async function openAccess(answer: { scopes: string[]; available_scopes: string[]
     full,
     marked: async () => [await readOnly.getAttribute('aria-pressed'), await full.getAttribute('aria-pressed')],
     box: (scope: string) => f.tab.getByRole('checkbox', { name: new RegExp(scope) }),
+    // The drawn box stands for the hidden input, and the whole row with its words is the target.
+    tick: (scope: string) => f.tab.locator('label').filter({ hasText: scope }).click(),
     ticked: () => f.tab.getByRole('checkbox').evaluateAll((boxes: Element[]) => boxes.filter((box) => (box as HTMLInputElement).checked).length),
   };
 }
@@ -134,7 +136,7 @@ test('L-121: every permission has its own box, the marked choice follows them, a
 
     const actions = SERVER.filter((scope) => !scope.startsWith('read:') && scope !== 'offline_access');
     assert.ok(actions.includes('invoke:apps'));
-    for (const scope of actions) await f.box(scope).uncheck();
+    for (const scope of actions) await f.tick(scope);
     assert.deepEqual(await f.marked(), ['true', 'false'], 'every action off is read only');
     await f.tab.getByText('Knowledge access').waitFor();
 
@@ -164,8 +166,8 @@ test('L-121: running App actions is an action, with its own box, apart from read
     await f.tab.getByRole('listitem').filter({ hasText: 'Cannot: Run App actions' }).waitFor();
 
     // A partial choice of its own.
-    await f.box('read:apps').uncheck();
-    await f.box('invoke:apps').check();
+    await f.tick('read:apps');
+    await f.tick('invoke:apps');
     assert.deepEqual(await f.marked(), ['false', 'false']);
     await f.tab.getByText('Your own choice: 1 of 2').waitFor();
     await f.tab.getByText('Workspace helper access').waitFor();
@@ -178,7 +180,7 @@ test('a permission the page has no words for still has a box, and counts as an a
   const f = await openAccess({ scopes: ['read:tasks'], available_scopes: ['read:tasks', 'admin:later'], mode: 'client-requested' });
   try {
     await f.readOnly.waitFor();
-    await f.box('admin:later').check();
+    await f.tick('admin:later');
     await f.tab.getByText('Workspace helper access').waitFor();
     await f.tab.getByRole('listitem').filter({ hasText: 'admin:later' }).waitFor();
   } finally {

@@ -6,6 +6,7 @@ import { clearEnrolToken, takeEnrolToken, TwoStepError, twoStepApi } from '@/lib
 import { oauthMarkerQuery } from '@/lib/oauth-popup-marker';
 import { QrCode } from '@/components/qr-code';
 import { AuthAlert, LINK_TARGET } from '@/components/auth-screen';
+import { Checkbox } from '@/components/controls/checkbox';
 
 const mutedText = 'text-[var(--on-surface-variant)]';
 /** A value to copy, on a well. */
@@ -34,10 +35,8 @@ export function RecoveryCodesOnce({ codes, onSaved, doneLabel = 'Continue' }: { 
       <button type="button" onClick={copy} className="deft-btn deft-btn-secondary deft-btn-sm self-start">
         {copied ? 'Copied' : 'Copy codes'}
       </button>
-      <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[14px] text-[var(--on-surface)]">
-        <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
-        I have saved these
-      </label>
+      <Checkbox checked={saved} onChange={setSaved} label="I have saved these"
+        className="min-h-11 justify-start! self-start text-[14px] text-[var(--on-surface)]" />
       <button type="button" disabled={!saved} onClick={onSaved} className="deft-btn deft-btn-primary w-full">
         {doneLabel}
       </button>

@@ -6,6 +6,7 @@ import { Check, Loader2, ShieldCheck, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
+import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
 import { accessPreset, isActionScope, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
@@ -341,10 +342,12 @@ function OAuthAuthorizeContent() {
 /** One permission with its tick box: the whole row ticks it. */
 function ScopeBox({ title, body, checked, onChange }: { title: string; body: string; checked: boolean; onChange: () => void }) {
   return (
-    <label className="flex min-h-11 cursor-pointer items-start gap-2 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2.5">
-      <input type="checkbox" checked={checked} onChange={onChange} className="mt-0.5" />
-      <span className="min-w-0 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]"><strong className="text-[var(--on-surface)]">{title}</strong><br />{body}</span>
-    </label>
+    <Checkbox
+      checked={checked}
+      onChange={onChange}
+      className="min-h-11 w-full items-start! justify-start! rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-2.5 text-left"
+      label={<span className="min-w-0 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]"><strong className="text-[var(--on-surface)]">{title}</strong><br />{body}</span>}
+    />
   );
 }
 

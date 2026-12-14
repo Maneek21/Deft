@@ -180,3 +180,12 @@ test('the licence links are flat wells, and the first message box is named by it
   assert.match(welcome, /<h2 id="welcome-first-message"/);
   assert.match(welcome, /<textarea[^]{0,120}aria-labelledby="welcome-first-message"/);
 });
+
+test('tick boxes are the shared one, so they take the highlight and the whole row is the target', () => {
+  for (const file of FILES) assert.doesNotMatch(source(file), /type="checkbox"/, `${file}: the browser's own box`);
+  for (const file of ['app/oauth/authorize/page.tsx', 'components/two-step-enrolment.tsx']) assert.match(source(file), /<Checkbox\b/, file);
+});
+
+test('the typewriter face is for codes and keys, not for a time zone', () => {
+  assert.doesNotMatch(source('app/welcome/page.tsx'), /font-mono/);
+});
