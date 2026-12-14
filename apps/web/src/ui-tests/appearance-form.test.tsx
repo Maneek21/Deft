@@ -25,7 +25,8 @@ async function mount(t: TestContext, ui: ReactNode, setup: Setup = {}) {
   const page = openPage({ dark: setup.dark ?? true, path: '/settings/appearance' });
   for (const [key, value] of Object.entries(setup.storage ?? {})) page.window.localStorage.setItem(key, value);
   const sent: Record<string, unknown>[] = [];
-  const next: ('ok' | 'offline' | 'paused')[] = [];
+  const next: ('ok' | 'offline' | 'paused' | 'hang')[] = [];
+  let release = () => {};
   let row = typeof setup.account === 'object' ? setup.account : NONE;
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (_input: unknown, init: RequestInit = {}) => {
@@ -33,6 +34,7 @@ async function mount(t: TestContext, ui: ReactNode, setup: Setup = {}) {
     sent.push(body);
     const behaviour = next.shift();
     if (behaviour === 'offline') throw new TypeError('offline');
+    if (behaviour === 'hang') await new Promise<void>((resolve) => { release = resolve; });
     if (behaviour === 'paused') return new Response(JSON.stringify({ code: 'PAUSED' }), { status: 503 });
     row = { mode: body.mode ?? row.mode, accent: body.accent ?? row.accent, rev: row.rev + 1 };
     return new Response(JSON.stringify(row), { status: 200 });
@@ -63,7 +65,8 @@ async function mount(t: TestContext, ui: ReactNode, setup: Setup = {}) {
   const find = (selector: string) => [...host.querySelectorAll(selector)] as any[];
   const button = (name: string) => find('button').find((b) => b.textContent.trim() === name);
   const radio = (name: string) => find('label').find((l) => l.textContent.trim() === name)!.querySelector('input');
-  return { page, host, sent, next, click, find, button, radio, text: () => host.textContent as string };
+  const answer = () => act(async () => { release(); await settled(); });
+  return { page, host, sent, next, answer, click, find, button, radio, text: () => host.textContent as string };
 }
 
 const groups = (f: { find: (s: string) => any[]; host: any }) => f.find('[role="radiogroup"]').map((group) => ({
@@ -136,6 +139,33 @@ test('"Try now" hands the keyboard to the line that says it saved', async (t) =>
   assert.ok(f.page.window.document.activeElement === line, 'focus is not lost to the page');
 });
 
+test('a late answer leaves the keyboard where the person has gone', async (t) => {
+  const f = await mount(t, <AppearanceForm />);
+  f.next.push('offline', 'hang');
+  await f.click(f.radio('Blue'));
+  const button = f.button('Try now');
+  button.focus();
+  await f.click(button);
+  const radio = f.radio('Blue');
+  radio.focus();
+  await f.answer();
+  assert.match(f.text(), /Saved to your account\./);
+  assert.equal(f.button('Try now'), undefined);
+  assert.ok(f.page.window.document.activeElement === radio, 'focus stays on the control the person moved to');
+});
+
+test('a paused answer to "Try now" hands the keyboard to the line too', async (t) => {
+  const f = await mount(t, <AppearanceForm />);
+  f.next.push('offline', 'paused');
+  await f.click(f.radio('Blue'));
+  const button = f.button('Try now');
+  button.focus();
+  await f.click(button);
+  const line = f.find('[role="status"]')[0]!;
+  assert.match(line.textContent, /This workspace is read-only right now/);
+  assert.ok(f.page.window.document.activeElement === line, 'focus is not lost with the button');
+});
+
 test('the line that is read out after a save leaves the fixed sentence out', async (t) => {
   const f = await mount(t, <AppearanceForm />);
   await f.click(f.radio('Blue'));
@@ -151,6 +181,7 @@ test('the pills answer to hover and press, show in forced colours, and the page 
   }
   for (const swatch of f.find('[data-swatch]')) assert.ok(swatch.classList.contains('forced-color-adjust-none'));
   assert.ok(f.host.firstElementChild.classList.contains('pb-[var(--bottom-clear,0px)]'));
+  assert.ok(f.find('[role="radiogroup"]')[1]!.classList.contains('md:flex-nowrap'), 'six highlights on one line');
 });
 
 test('a paused workspace says the choice stays in this browser', async (t) => {
