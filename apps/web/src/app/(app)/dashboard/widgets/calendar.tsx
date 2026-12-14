@@ -26,7 +26,8 @@ function CalendarWidget(_props: WidgetProps) {
   const dayList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (selectedDay) dayList.current?.scrollIntoView({ block: 'nearest' });
-  }, [selectedDay]);
+    // Also when the month arrives after the day was pressed.
+  }, [selectedDay, calData]);
 
   const grid = buildMonthGrid(month);
   const gridFrom = grid[0];

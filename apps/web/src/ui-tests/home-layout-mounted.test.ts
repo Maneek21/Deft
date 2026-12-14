@@ -303,6 +303,8 @@ test('the chosen day is underlined, and what it holds is brought into view', asy
   const due = { id: 'due-1', number: 7, title: 'Due on the chosen day', status: 'todo', priority: 'p2', due_date: day, project_prefix: 'DEF', project_color: null };
   const { page } = await open(t, 1440, 900, { answers: { '/api/calendar': { tasks: [due], events: [], notes: [] } } });
   const today = card(page, 'Calendar').locator('button[aria-current="date"]');
+  // The month has arrived once the day says what it holds.
+  await card(page, 'Calendar').locator('button[aria-current="date"][aria-label$="1 item"]').waitFor();
   await today.click();
   assert.equal(await today.locator('span').first().evaluate((el: Element) => getComputedStyle(el).textDecorationLine), 'underline');
   const row = card(page, 'Calendar').getByRole('link', { name: /Due on the chosen day/ });
