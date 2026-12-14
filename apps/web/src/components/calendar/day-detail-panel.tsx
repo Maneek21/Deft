@@ -201,7 +201,7 @@ export function DayDetailPanel({
                   href={calNoteHref(n)}
                   className={`${CARD} deft-control flex items-center gap-2`}
                 >
-                  <span className="text-[11px]">{n.icon || '📄'}</span>
+                  <span className="flex-shrink-0 text-[11px]">{n.icon || <FileText size={14} strokeWidth={1.5} aria-hidden="true" style={{ color: 'var(--outline)' }} />}</span>
                   <span className="truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>
                     {n.title || 'Untitled'}
                   </span>

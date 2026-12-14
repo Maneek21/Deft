@@ -71,10 +71,13 @@ export function eventSpan(metadata: { start: string; end?: string }): { startMin
 
 /*
  * One rule for a narrow event box, in Week and in Day, decided by the box's own width (a container query): the title,
- * and under it the short start time for an event of this length or longer; no end, place or count. A time is never
- * cut off. The whole story stays in the box's name.
+ * on as many lines as fit, and under it the short start time for an event of this length or longer; no end, place or
+ * count. A time is never cut off. The whole story stays in the box's name.
  */
 export const START_TIME_FROM_MIN = 45;
+
+/** The title lines a narrow box has room for, at 14 px a line, after `taken` px of padding and of the time's line. */
+export const narrowTitleLines = (height: number, taken: number) => Math.max(1, Math.floor((height - taken) / 14));
 
 /** "10:00 AM" without its AM or PM, for a narrow box. */
 export const shortTime = (time: string) => time.replace(/\s*[AP]\.?M\.?$/i, '');

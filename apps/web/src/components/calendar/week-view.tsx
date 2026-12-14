@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type CSSProperties } from 'react';
 import { layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreEventsLabel } from '@/lib/day-event-layout';
-import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
+import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
 import { CalEvent, DayBucket, buildWeekDates, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, isAllDayEvent, type ItemTint } from '@/lib/calendar';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 
@@ -188,6 +188,8 @@ export function WeekView({
                 const start = formatEventTime(item.event.metadata.start);
                 const time = `${start}${item.event.metadata.end ? ` – ${formatEventTime(item.event.metadata.end)}` : ''}`;
                 const name = eventName(item.title, time, item.event.metadata);
+                const hasStart = item.durationMin >= START_TIME_FROM_MIN;
+                const narrowLines = narrowTitleLines(place.height, hasStart ? 16 : 2);
                 return (
                   <button type="button" key={item.id} data-testid="week-event" aria-label={name} title={name}
                     className="absolute z-[1] flex flex-col items-stretch justify-start overflow-hidden rounded-[var(--radius-sm)] text-left cursor-pointer hover:brightness-95"
@@ -201,10 +203,10 @@ export function WeekView({
                     onClick={() => onEventClick?.(item.event)}>
                     <span className="@container block w-full min-w-0">
                       <span className="block pl-1 pr-0.5 @min-[124px]:px-1">
-                        <span data-event-title="" className={`block truncate text-[11px] font-medium leading-[14px] ${place.height < ONE_TITLE_LINE_BELOW ? '' : '@min-[124px]:line-clamp-2 @min-[124px]:whitespace-normal @min-[124px]:break-words @min-[124px]:pt-0.5'}`} style={{ color: 'var(--on-surface)' }}>
+                        <span data-event-title="" className={`line-clamp-[var(--narrow-lines)] text-[11px] font-medium leading-[14px] [overflow-wrap:anywhere] ${place.height < ONE_TITLE_LINE_BELOW ? '@min-[124px]:block @min-[124px]:truncate' : '@min-[124px]:line-clamp-2 @min-[124px]:break-words @min-[124px]:pt-0.5'}`} style={{ color: 'var(--on-surface)', '--narrow-lines': narrowLines } as CSSProperties}>
                           {item.title}
                         </span>
-                        {item.durationMin >= START_TIME_FROM_MIN && (
+                        {hasStart && (
                           <span data-event-start="" className="deft-num block whitespace-nowrap text-[11px] leading-[14px] @min-[124px]:hidden" style={{ color: 'var(--on-surface-variant)' }}>
                             {shortTime(start)}
                           </span>

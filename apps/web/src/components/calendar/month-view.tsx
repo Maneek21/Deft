@@ -202,8 +202,9 @@ function DraggableTask({ id, children }: { id: string; children: React.ReactNode
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id });
   return (
     <div ref={setNodeRef} {...listeners} {...attributes}
-      // The task blue of Week, as a leading bar beside the shared chip.
-      className="rounded-[var(--radius-sm)]"
+      // The task blue of Week, as a leading bar beside the shared chip. In a narrow day the chip's title takes the
+      // width: its status, key and person are still read out.
+      className="@container rounded-[var(--radius-sm)] @max-[128px]:[&>button>:not(.truncate)]:sr-only"
       style={{ opacity: isDragging ? 0.3 : 1, borderLeft: `2px solid ${ITEM_TINTS.task.fg}` }}>
       {children}
     </div>

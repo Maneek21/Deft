@@ -1,11 +1,11 @@
 'use client';
 
 import { useEffect, useRef, type CSSProperties } from 'react';
-import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
+import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
 import { CalEvent, DayBucket, HOURS, calNoteHref, formatHourLabel, toDateKey, getEventTint, isAllDayEvent, plural, type ItemTint } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
-import { MapPin, ExternalLink } from 'lucide-react';
+import { MapPin, ExternalLink, FileText } from 'lucide-react';
 import Link from 'next/link';
 import { StatusMark } from '@/components/status-mark';
 import { RecordKey } from '@/components/record-key';
@@ -148,7 +148,7 @@ export function DayView({
           {shownNotes.map((n) => (
             <Link key={n.id} href={calNoteHref(n)}
               className="flex min-w-0 items-center gap-2 py-1 hover:opacity-80" style={allDayRowStyle}>
-              <span className="flex-shrink-0 text-[11px]">{n.icon || '\uD83D\uDCC4'}</span>
+              <span className="flex-shrink-0 text-[11px]">{n.icon || <FileText size={14} strokeWidth={1.5} aria-hidden="true" style={{ color: 'var(--outline)' }} />}</span>
               <span className="min-w-0 truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>
                 {n.title || 'Untitled'}
               </span>
@@ -204,6 +204,8 @@ export function DayView({
             const timeText = `${startTime}${endTime ? ` – ${endTime}` : ''}`;
             const name = eventName(e.title, timeText, e.metadata);
             const shortStart = durationMin >= START_TIME_FROM_MIN ? shortTime(startTime) : null;
+            // A narrow box keeps 2 px above and below, so its title gets the lines.
+            const narrowLines = narrowTitleLines(place.height, shortStart ? 18 : 4);
             // A wide box's side padding; a narrow one keeps 4 px beside its edge bar.
             const wide = place.columns > 2 ? '@min-[136px]:px-1.5' : '@min-[136px]:px-3';
             const start = shortStart && (
@@ -220,7 +222,7 @@ export function DayView({
                   onClick={() => onEventClick?.(e)}>
                   <span className="@container block w-full min-w-0">
                     <span className={`flex min-w-0 flex-col pl-1 pr-0.5 @min-[136px]:flex-row @min-[136px]:items-baseline @min-[136px]:gap-1.5 @min-[136px]:whitespace-nowrap ${wide}`}>
-                      <span data-event-title="" className="min-w-0 truncate text-[11px] font-medium leading-[14px] @min-[136px]:text-[13px] @min-[136px]:leading-[18px]" style={{ color: 'var(--on-surface)' }}>
+                      <span data-event-title="" className="line-clamp-[var(--narrow-lines)] min-w-0 text-[11px] font-medium leading-[14px] [overflow-wrap:anywhere] @min-[136px]:block @min-[136px]:truncate @min-[136px]:text-[13px] @min-[136px]:leading-[18px]" style={{ color: 'var(--on-surface)', '--narrow-lines': narrowLines } as CSSProperties}>
                         {e.title}
                       </span>
                       {start}
@@ -237,13 +239,13 @@ export function DayView({
             const titleLines = Math.max(1, Math.floor((place.height - 27) / 18));
             return (
               <button type="button" key={e.id} data-testid="day-event" aria-label={name} title={name}
-                className="absolute flex flex-col items-stretch justify-start rounded-[var(--radius-sm)] py-1.5 overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
+                className="absolute flex flex-col items-stretch justify-start rounded-[var(--radius-sm)] overflow-hidden text-left cursor-pointer hover:opacity-90 z-[1]"
                 style={{ top: place.top, height: place.height, ...boxPlacement(place), ...eventFill(tint) }}
                 onClick={() => onEventClick?.(e)}>
                 <span className="@container block w-full min-w-0">
-                  <span className={`block pl-1 pr-0.5 ${wide}`}>
-                    <span data-event-title="" className="block truncate text-[11px] font-medium leading-[14px] @min-[136px]:line-clamp-[var(--title-lines)] @min-[136px]:whitespace-normal @min-[136px]:[overflow-wrap:anywhere] @min-[136px]:text-[13px] @min-[136px]:leading-[18px]"
-                      style={{ color: 'var(--on-surface)', '--title-lines': titleLines } as CSSProperties}>
+                  <span className={`block py-0.5 pl-1 pr-0.5 @min-[136px]:py-1.5 ${wide}`}>
+                    <span data-event-title="" className="line-clamp-[var(--narrow-lines)] text-[11px] font-medium leading-[14px] [overflow-wrap:anywhere] @min-[136px]:line-clamp-[var(--title-lines)] @min-[136px]:text-[13px] @min-[136px]:leading-[18px]"
+                      style={{ color: 'var(--on-surface)', '--narrow-lines': narrowLines, '--title-lines': titleLines } as CSSProperties}>
                       {e.title}
                     </span>
                     {start}

@@ -25,16 +25,24 @@ const bucket = (events: unknown[]) => ({ events, tasks: [], notes: [], reminders
 
 const ALL_DAY = bucket([allDay('holiday', 'Holiday'), allDay('offsite', 'Offsite'), allDay('fair', 'Fair'), allDay('audit', 'Audit')]);
 const PAIR = bucket([event('vendor', 'Vendor call', at('09:00'), at('10:00')), event('sound', 'Sound check', at('09:00'), at('10:00'))]);
+// Long titles: a narrow box has to wrap them, and keep the start time whole under them.
+const REVIEW = 'Design review of the public status page with engineering';
+const STANDUP = 'Standup with the whole support team';
+const MONTH = {
+  events: [event('call', 'Call with Larkspur Health', at('10:00'), at('11:00'))],
+  tasks: [{ id: 't1', number: 4, title: 'Press embargo list', status: 'todo', priority: 'p2', project_prefix: 'BEA', due_date: at('00:00') }],
+  notes: [], reminders: [],
+};
 const CROWD = bucket([
-  event('review', 'Design review', at('10:00'), at('11:00'), { attendees: [{ email: 'a@x.test' }, { email: 'b@x.test' }] }),
-  event('standup', 'Standup', at('10:00'), at('10:15')),
+  event('review', REVIEW, at('10:00'), at('11:00'), { attendees: [{ email: 'a@x.test' }, { email: 'b@x.test' }] }),
+  event('standup', STANDUP, at('10:00'), at('10:15')),
   event('planning', 'Planning', at('10:30'), at('11:30'), { location: 'Room 2' }),
 ]);
 
 // Four at one time: a phone's Day splits them into boxes too narrow for a time range.
 const BUSY = bucket([
-  event('review', 'Design review', at('10:00'), at('11:00'), { attendees: [{ email: 'a@x.test' }, { email: 'b@x.test' }] }),
-  event('standup', 'Standup', at('10:00'), at('10:15')),
+  event('review', REVIEW, at('10:00'), at('11:00'), { attendees: [{ email: 'a@x.test' }, { email: 'b@x.test' }] }),
+  event('standup', STANDUP, at('10:00'), at('10:15')),
   event('planning', 'Planning', at('10:00'), at('11:00'), { location: 'Room 2' }),
   event('retro', 'Retro', at('10:00'), at('11:00')),
 ]);
@@ -43,7 +51,7 @@ let css = '';
 let js = '';
 let browser: any;
 before(async () => {
-  css = await appStyles(['src/components/calendar', 'src/components/page-header.tsx', 'src/components/segmented-tabs.tsx', 'src/components/record-key.tsx']);
+  css = await appStyles(['src/components/calendar', 'src/components/page-header.tsx', 'src/components/segmented-tabs.tsx', 'src/components/record-key.tsx', 'src/components/task-card-unified.tsx', 'src/components/status-mark.tsx']);
   const source = (file: string) => JSON.stringify(path.join(web, 'src', file));
   const result = await build({
     stdin: {
@@ -52,12 +60,14 @@ import { createRoot } from 'react-dom/client';
 import { WeekView } from ${source('components/calendar/week-view.tsx')};
 import { DayView } from ${source('components/calendar/day-view.tsx')};
 import { CalendarHeader } from ${source('components/calendar/calendar-header.tsx')};
+import { MonthView } from ${source('components/calendar/month-view.tsx')};
 import { setUserTimezone } from ${source('lib/time.ts')};
 setUserTimezone('UTC');
 const anchor = new Date(2026, 11, 16, 12);
 const note = (key, value) => { window.__seen = [...(window.__seen ?? []), key + ':' + value]; };
 const { view, bucket, width } = window.__mount;
 const views = {
+  month: () => createElement(MonthView, { anchor, buckets: new Map([['2026-12-16', bucket]]), selectedDay: null, onSelectDay() {}, onDrillDown() {} }),
   week: () => createElement(WeekView, { anchor, buckets: new Map([['2026-12-16', bucket]]), selectedDay: null,
     onSelectDay: (key) => note('day', key), onShowDayList: (key) => note('list', key), onEventClick: (e) => note('event', e.id) }),
   day: () => createElement(DayView, { anchor, bucket, onEventClick: (e) => note('event', e.id), onShowDayList: (key) => note('list', key) }),
@@ -82,7 +92,7 @@ createRoot(document.getElementById('root')).render(createElement('div', { style:
 after(async () => { await browser?.close(); });
 
 /** A page with one view mounted: at `screen` px wide, on a phone when narrower than 700. */
-async function mount(view: 'week' | 'day' | 'header', value: unknown, screen: number, width = '100%') {
+async function mount(view: 'week' | 'day' | 'month' | 'header', value: unknown, screen: number, width = '100%') {
   const phone = screen < 700;
   const context = await browser.newContext({ viewport: { width: screen, height: 800 }, timezoneId: 'UTC', ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   const tab = await context.newPage();
@@ -125,30 +135,57 @@ test('week: two events at one time are both there after layout, side by side, an
   await context.close();
 });
 
-test('narrow boxes, Week and phone Day: a title, a whole short time or none, never a number on its own', async () => {
+test('narrow boxes, Week and phone Day: the title on the lines that fit, a whole short time or none', async () => {
   for (const [view, screen, value, wideFrom] of [['week', 1280, CROWD, 124], ['day', 390, BUSY, 136]] as const) {
     const { context, tab, errors } = await mount(view, value, screen);
     const boxes = tab.getByTestId(`${view}-event`);
     await boxes.first().waitFor();
-    const shown: Array<{ name: string; width: number; text: string; cut: boolean }> = await boxes.evaluateAll((list: HTMLElement[]) => list.map((box) => ({
+    const shown: Array<{ name: string; width: number; text: string; cut: boolean; lines: number; spills: boolean }> = await boxes.evaluateAll((list: HTMLElement[]) => list.map((box) => ({
       name: box.getAttribute('aria-label')!.replace(/\s+/g, ' '),
       width: box.getBoundingClientRect().width,
       text: box.innerText.replace(/\s+/g, ' ').trim(),
       cut: [...box.querySelectorAll<HTMLElement>('[data-event-start], [data-event-time]')]
         .some((time) => time.getClientRects().length > 0 && time.scrollWidth > time.clientWidth + 1),
+      lines: Math.round(box.querySelector<HTMLElement>('[data-event-title]')!.clientHeight / 14),
+      spills: [...box.querySelectorAll<HTMLElement>('[data-event-title], [data-event-start]')]
+        .some((part) => part.getClientRects().length > 0 && part.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom + 1),
     })));
     assert.ok(shown.length > 0, view);
     for (const box of shown) {
       assert.ok(box.width < wideFrom, `${view}: this is a narrow box (${JSON.stringify(box)})`);
       assert.equal(box.cut, false, `${view}: no cut-off time (${JSON.stringify(box)})`);
+      assert.equal(box.spills, false, `${view}: the title and the time end inside the box (${JSON.stringify(box)})`);
       assert.doesNotMatch(box.text, /AM|PM|–|·|attendee|Room/, `${view}: only the title and a short start (${JSON.stringify(box)})`);
       assert.doesNotMatch(box.text, /(^| )\d+$/, `${view}: no number on its own (${JSON.stringify(box)})`);
-      if (box.name.startsWith('Standup')) assert.doesNotMatch(box.text, /\d/, `${view}: a short event is its title alone (${JSON.stringify(box)})`);
+      if (box.name.startsWith(STANDUP)) assert.doesNotMatch(box.text, /\d/, `${view}: a short event is its title alone (${JSON.stringify(box)})`);
     }
-    const review = shown.find((box) => box.name.startsWith('Design review'));
-    if (review) {
-      assert.equal(review.name, 'Design review, 10:00 AM – 11:00 AM, 2 attendees');
-      assert.match(review.text, /10:00/, `${view}: the short start shows`);
+    const review = shown.find((box) => box.name.startsWith(REVIEW))!;
+    assert.equal(review.name, `${REVIEW}, 10:00 AM – 11:00 AM, 2 attendees`);
+    assert.match(review.text, /10:00$/, `${view}: the short start shows under the title`);
+    assert.ok(review.lines >= 3, `${view}: an hour's box gives its long title three lines (${JSON.stringify(review)})`);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+});
+
+test('month: a narrow day gives its titles the width; a wide one keeps the time and the key beside them', async () => {
+  for (const [width, narrow] of [['760px', true], ['1240px', false]] as const) {
+    const { context, tab, errors } = await mount('month', MONTH, 1280, width);
+    const chip = tab.getByRole('button', { name: /Call with Larkspur Health/ });
+    await chip.waitFor();
+    // The card's own button: the drag wrapper round it is a button too.
+    const task = tab.locator('button[title="Press embargo list"]');
+    const widths = {
+      time: (await chip.locator('[data-item-time]').boundingBox())!.width,
+      key: (await task.getByText('BEA-4').boundingBox())!.width,
+      title: (await chip.locator('[data-item-title]').boundingBox())!.width,
+      chip: (await chip.boundingBox())!.width,
+    };
+    if (narrow) {
+      assert.ok(widths.time <= 1 && widths.key <= 1, `the time and the key step aside (${JSON.stringify(widths)})`);
+      assert.ok(widths.title >= widths.chip - 16, `the title has the chip's width (${JSON.stringify(widths)})`);
+    } else {
+      assert.ok(widths.time > 30 && widths.key > 20, `the time and the key show (${JSON.stringify(widths)})`);
     }
     assert.deepEqual(errors, []);
     await context.close();
