@@ -18,14 +18,15 @@ const token = `h.${Buffer.from(JSON.stringify({ id: 'a', org_id: 'org', sid: 's'
 const NONE: Appearance = { mode: null, accent: null, rev: 0 };
 const settled = () => new Promise((resolve) => setTimeout(resolve, 30));
 
-type Setup = { dark?: boolean; storage?: Record<string, string>; account?: Appearance | null; signedIn?: boolean };
+/** `account`: what `/me` brings. Null: nothing saved, as the server answers. `unknown`: a reply that does not say. */
+type Setup = { dark?: boolean; storage?: Record<string, string>; account?: Appearance | 'unknown'; signedIn?: boolean };
 
 async function mount(t: TestContext, ui: ReactNode, setup: Setup = {}) {
   const page = openPage({ dark: setup.dark ?? true, path: '/settings/appearance' });
   for (const [key, value] of Object.entries(setup.storage ?? {})) page.window.localStorage.setItem(key, value);
   const sent: Record<string, unknown>[] = [];
   const next: ('ok' | 'offline' | 'paused')[] = [];
-  let row = setup.account ?? NONE;
+  let row = typeof setup.account === 'object' ? setup.account : NONE;
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (_input: unknown, init: RequestInit = {}) => {
     const body = JSON.parse(String(init.body)) as Partial<Appearance>;
@@ -47,7 +48,7 @@ async function mount(t: TestContext, ui: ReactNode, setup: Setup = {}) {
   if (setup.signedIn !== false) {
     api.setTokens(token, token);
     await act(async () => {
-      adoptAppearanceFor('a', setup.account === undefined ? NONE : setup.account);
+      adoptAppearanceFor('a', setup.account === 'unknown' ? undefined : setup.account ?? null);
       await settled();
     });
   }
@@ -88,7 +89,7 @@ test('choosing applies at once and saves; the chosen colour carries the tick', a
   assert.equal(f.page.stored('deft-accent'), 'moss');
   await f.click(f.radio('Light'));
   assert.equal(f.page.classes(), 'light');
-  assert.deepEqual(f.sent, [{ accent: 'moss', if_rev: 0 }, { mode: 'light', if_rev: 1 }]);
+  assert.deepEqual(f.sent, [{ accent: 'moss' }, { mode: 'light', accent: 'moss' }]);
   const ticked = f.find('[data-swatch]').filter((swatch) => swatch.querySelector('svg')).map((swatch) => swatch.getAttribute('data-swatch'));
   assert.deepEqual(ticked, ['moss']);
   assert.match(f.text(), /Saved to your account\./);
@@ -145,7 +146,7 @@ test('someone who never chose, on a light device, is asked once; keeping it dark
   assert.match(f.text(), QUESTION);
   await f.click(f.button('Keep it dark'));
   assert.equal(f.page.classes(), 'dark');
-  assert.deepEqual(f.sent, [{ mode: 'dark', if_rev: 0 }]);
+  assert.deepEqual(f.sent, [{ mode: 'dark' }]);
   assert.doesNotMatch(f.text(), QUESTION);
 });
 
@@ -153,7 +154,7 @@ test('answering "match my device" saves that, so it is not asked on another devi
   const f = await mount(t, <KeepDarkNote />, { dark: false });
   await f.click(f.button('Match my device'));
   assert.equal(f.page.classes(), 'light');
-  assert.deepEqual(f.sent, [{ mode: 'system', if_rev: 0 }]);
+  assert.deepEqual(f.sent, [{ mode: 'system' }]);
   assert.doesNotMatch(f.text(), QUESTION);
 });
 
@@ -161,7 +162,7 @@ for (const [who, setup] of [
   ['whose screen did not change (a dark device)', { dark: true }],
   ['who had chosen in this browser', { dark: false, storage: { 'deft-theme': 'light' } }],
   ['whose account has a choice', { dark: false, account: { mode: 'system', accent: null, rev: 1 } }],
-  ['whose account choice is not known', { dark: false, account: null }],
+  ['whose account choice is not known', { dark: false, account: 'unknown' }],
   ['who is signed out', { dark: false, signedIn: false }],
   ['who has already answered in this browser', { dark: false, storage: { 'deft-keep-dark-answered:a': '1' } }],
 ] as const) {
