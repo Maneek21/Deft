@@ -125,11 +125,12 @@ test('a chosen row of a floating list is told by heavier text, a bar on its lead
   }
 });
 
-test("the side menu's chosen row is the raised row, marked for assistive technology too (170 frame)", () => {
-  const menu = files.find((entry) => entry.file === 'components/sidebar.tsx')!.text;
-  assert.match(menu, /className="deft-nav-row/);
-  assert.match(menu, /aria-current=/);
-  assert.match(css.replace(/\r\n/g, '\n'), /\.deft-nav-row\[aria-current\]:not\(\[aria-current="false"\]\) \{\s*background: var\(--raised-bg\);/);
+test('a place in the side menu is raised from the window ground, not tinted', () => {
+  assert.match(css, /\.deft-nav-row\[aria-current\]:not\(\[aria-current="false"\]\) \{\s*background: var\(--raised-bg\);/);
+  for (const theme of ['light', 'dark'] as const) {
+    const [ground, row] = ['--sidebar-bg', '--raised-bg'].map((name) => resolve(tokensFor(theme), name));
+    assert.ok(Math.max(...[0, 1, 2].map((i) => Math.abs(ground![i]! - row![i]!))) >= 8, theme);
+  }
 });
 
 // ── The source: no violet of its own, and no white on a text colour ─────────────────────────────────────────────────

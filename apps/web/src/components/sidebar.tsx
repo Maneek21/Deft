@@ -1050,7 +1050,7 @@ export function Sidebar({
 
       <Link href="/settings" title="Settings" aria-label="Settings" className="deft-icon-button flex-shrink-0"><Settings size={16} strokeWidth={1.5} /></Link>
       {dnd && <DoNotDisturbSign className="my-2" />}
-      <PersonAvatar name={user?.name} avatarUrl={user?.avatar_url} size={32} className="mt-1" />
+      <PersonAvatar name={user?.name} avatarUrl={user?.avatar_url} size={32} className="mt-1" title={user?.name ?? undefined} />
     </div>
   );
 
