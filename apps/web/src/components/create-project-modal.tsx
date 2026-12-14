@@ -7,7 +7,7 @@ import { PREFIX_MAX, PREFIX_MIN, projectPrefixFrom } from '@/lib/project-prefix'
 import { AppDialog } from './overlay-primitives';
 
 /** The colours a project can have. The colour is the project's data, not the interface's. */
-export const PROJECT_COLORS = [
+export const PRESET_COLORS = [
   { value: '#D4A853', name: 'Amber' },
   { value: '#3B82F6', name: 'Blue' },
   { value: '#8B5CF6', name: 'Purple' },
@@ -23,7 +23,7 @@ export function ProjectColorField({ value, onChange }: { value: string; onChange
     <div>
       <span id={labelId} className="deft-label mb-1.5 block">Color</span>
       <div role="group" aria-labelledby={labelId} className="-mx-1.5 flex flex-wrap">
-        {PROJECT_COLORS.map((color) => {
+        {PRESET_COLORS.map((color) => {
           const chosen = value.toLowerCase() === color.value.toLowerCase();
           return (
             <button key={color.value} type="button" aria-label={color.name} aria-pressed={chosen} title={color.name} onClick={() => onChange(color.value)} className="deft-control flex h-10 w-10 items-center justify-center rounded-full">
@@ -59,7 +59,7 @@ export function CreateProjectModal({ onClose, onCreated }: Props) {
   const [name, setName] = useState('');
   const [prefix, setPrefix] = useState('');
   const [description, setDescription] = useState('');
-  const [color, setColor] = useState(PROJECT_COLORS[0]!.value);
+  const [color, setColor] = useState(PRESET_COLORS[0]!.value);
   const [prefixManuallyEdited, setPrefixManuallyEdited] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);

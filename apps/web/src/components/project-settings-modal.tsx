@@ -5,7 +5,7 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { X, Archive, Trash2 } from 'lucide-react';
 import ConfirmDialog from './confirm-dialog';
-import { PROJECT_COLORS, ProjectColorField } from './create-project-modal';
+import { PRESET_COLORS, ProjectColorField } from './create-project-modal';
 import { AppDialog } from './overlay-primitives';
 
 type Project = {
@@ -44,7 +44,7 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
     || (user?.role === 'member' && !!project.lead_id && project.lead_id === user.id);
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description ?? '');
-  const [color, setColor] = useState(project.color ?? PROJECT_COLORS[0]!.value);
+  const [color, setColor] = useState(project.color ?? PRESET_COLORS[0]!.value);
   const [leadId, setLeadId] = useState<string | ''>(project.lead_id ?? '');
   const [members, setMembers] = useState<Member[]>([]);
 
@@ -75,7 +75,7 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
   const hasChanges =
     name.trim() !== project.name ||
     (description.trim() || null) !== (project.description ?? null) ||
-    color !== (project.color ?? PROJECT_COLORS[0]!.value) ||
+    color !== (project.color ?? PRESET_COLORS[0]!.value) ||
     (leadId || null) !== (project.lead_id ?? null);
 
   const handleSave = async () => {
