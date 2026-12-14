@@ -6,6 +6,8 @@ export default function NotFound() {
   return (
     <AuthScreen>
       <DefaultHighlight />
+      {/* Holds the default highlight before the page wakes up (globals.css). */}
+      <span hidden data-default-highlight />
       <AuthCard>
         <div className="space-y-2">
           <h1 className="deft-page-title text-[var(--on-surface)]">Page not found</h1>

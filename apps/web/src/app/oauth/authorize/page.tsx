@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
-import { accessPreset, isActionScope, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { accessPreset, accessSummary, isActionScope, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
 
 type Preview = {
   issuer: string;
@@ -166,11 +166,11 @@ function OAuthAuthorizeContent() {
   const otherActions = selectedScopes.filter((scope) => isActionScope(scope) && !(scope in SCOPE_LABELS));
   const hasResourceScope = selectedScopes.some((scope) => scope !== 'offline_access');
   const hasWriteAccess = selectedScopes.some(isActionScope);
-  const accessLabel = hasWriteAccess ? 'Workspace helper access' : 'Knowledge access';
+  const accessLabel = hasWriteAccess ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
   const preset = accessPreset(selectedScopes, availableScopes);
 
   return (
-    <AuthScreen width="xl">
+    <AuthScreen width="xl" align="top">
       <AuthCard>
         {/* First, so it stays where it is while the request is checked. */}
         <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
@@ -184,20 +184,19 @@ function OAuthAuthorizeContent() {
               <ShieldCheck size={14} /> {accessLabel}
             </span>
             <p className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-              {hasWriteAccess
-                ? `This connector acts as ${user?.email ?? 'your Deft user'} and can read your accessible workspace context plus perform the approved write actions shown below.`
-                : `This read-only connector acts as ${user?.email ?? 'your Deft user'} and can only see Deft data your account can access.`}
+              {accessSummary(selectedScopes, user?.email ?? 'your Deft user')}
             </p>
           </div>
         )}
 
-        {error && <AuthAlert role="alert">{error}</AuthAlert>}
-
         {!preview && error && (
-          // A full load, like Cancel: this page may be an outside app's pop-up, and Deft must not continue in it.
-          <button type="button" onClick={() => window.location.replace('/settings/mcp-access')} className="deft-btn deft-btn-primary w-full">
-            Back to Deft
-          </button>
+          <>
+            <AuthAlert role="alert">{error}</AuthAlert>
+            {/* A full load, like Cancel: this page may be an outside app's pop-up, and Deft must not continue in it. */}
+            <button type="button" onClick={() => window.location.replace('/settings/mcp-access')} className="deft-btn deft-btn-primary w-full">
+              Back to Deft
+            </button>
+          </>
         )}
 
         {!preview && !error && (
@@ -209,20 +208,15 @@ function OAuthAuthorizeContent() {
         {preview && (
           <>
             <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="deft-section-title text-[var(--on-surface)]">Choose access</h2>
-                  <p className="mt-1 text-[12px] leading-4 text-[var(--on-surface-variant)]">Turn off anything this connection does not need. You can revoke it later from Settings → Personal AI connections.</p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {!preset.readOnly && !preset.all && (
-                    <span className="text-[12px] text-[var(--on-surface-variant)]">Your own choice: {selectedScopes.length} of {availableScopes.length}</span>
-                  )}
-                  <button type="button" onClick={() => setSelectedScopes(readOnlyScopes(availableScopes))} className="deft-pill" data-active={preset.readOnly} aria-pressed={preset.readOnly}>Read only</button>
-                  <button type="button" onClick={() => setSelectedScopes(availableScopes)} className="deft-pill" data-active={preset.all} aria-pressed={preset.all}>
-                    {preview.scope_selection_mode === 'deft-choice' ? 'Full workspace' : 'Requested access'}
-                  </button>
-                </div>
+              <h2 className="deft-section-title text-[var(--on-surface)]">Choose access</h2>
+              <p className="mt-1 text-[12px] leading-4 text-[var(--on-surface-variant)]">Turn off anything this connection does not need. You can revoke it later from Settings → Personal AI connections.</p>
+              <p className="mt-2 text-[12px] leading-4 text-[var(--on-surface)]">{selectedScopes.length} of {availableScopes.length} {availableScopes.length === 1 ? 'permission' : 'permissions'} on</p>
+              {/* Two equal columns: neither choice moves when one is marked, though its words get heavier. */}
+              <div className="mt-2 grid w-full grid-cols-2 gap-2 sm:w-80">
+                <button type="button" onClick={() => setSelectedScopes(readOnlyScopes(availableScopes))} className="deft-pill" data-active={preset.readOnly} aria-pressed={preset.readOnly}>Read only</button>
+                <button type="button" onClick={() => setSelectedScopes(availableScopes)} className="deft-pill" data-active={preset.all} aria-pressed={preset.all}>
+                  {preview.scope_selection_mode === 'deft-choice' ? 'Full workspace' : 'Requested access'}
+                </button>
               </div>
               {preview.scope_selection_mode === 'deft-choice' && (
                 <div className="mt-4 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
@@ -261,7 +255,7 @@ function OAuthAuthorizeContent() {
 
             <section className="rounded-xl border border-[var(--ghost-border)] bg-[var(--surface-container-low)] p-4">
               <h2 className="deft-section-title text-[var(--on-surface)]">
-                {hasWriteAccess ? 'This app can also' : 'This app cannot'}
+                {hasWriteAccess ? 'What this app can do' : 'This app cannot'}
               </h2>
               <ul className="mt-3 space-y-2 text-[14px] text-[var(--on-surface)]">
                 {hasWriteAccess ? (
@@ -323,6 +317,9 @@ function OAuthAuthorizeContent() {
                 </span>
               ))}
             </div>
+
+            {/* Beside the button that was pressed: the card is long. */}
+            {error && <AuthAlert role="alert">{error}</AuthAlert>}
 
             <div className="grid grid-cols-2 gap-3">
               <button type="button" onClick={deny} className="deft-btn deft-btn-secondary">

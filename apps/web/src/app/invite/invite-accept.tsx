@@ -138,7 +138,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
               Try again in a minute.
             </p>
             <button type="button" onClick={() => setPreviewAttempt(attempt => attempt + 1)}
-              className="deft-btn deft-btn-primary w-full">
+              className="deft-btn deft-btn-primary mt-2 w-full">
               Try again
             </button>
           </div>

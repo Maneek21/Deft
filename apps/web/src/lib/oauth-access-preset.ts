@@ -13,6 +13,19 @@ export function scopeGroups(available: readonly string[]): { read: string[]; act
   };
 }
 
+/** The sentence under the title: it names only what is ticked. */
+export function accessSummary(selected: readonly string[], actor: string): string {
+  const reads = selected.some((scope) => scope.startsWith('read:'));
+  if (selected.some(isActionScope)) {
+    return reads
+      ? `This connector acts as ${actor} and can read your accessible workspace context plus perform the approved write actions shown below.`
+      : `This connector acts as ${actor} and can perform the approved actions shown below.`;
+  }
+  return reads
+    ? `This read-only connector acts as ${actor} and can only see Deft data your account can access.`
+    : `This connector would act as ${actor}. Nothing is chosen yet.`;
+}
+
 /** What "Read only" ticks: every read permission, then staying connected. */
 export function readOnlyScopes(available: readonly string[]): string[] {
   const { read, session } = scopeGroups(available);

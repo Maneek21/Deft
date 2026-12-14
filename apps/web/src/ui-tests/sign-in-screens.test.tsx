@@ -13,7 +13,8 @@ import ForgotPasswordPage from '@/app/forgot-password/page';
 import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET, RevealButton } from '@/components/auth-screen';
 import { TwoStepEnrolment } from '@/components/two-step-enrolment';
 import { AuthContext } from '@/lib/auth-context';
-import { accessPreset, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { accessPreset, accessSummary, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
+import { block } from './theme-tokens';
 import { serverScopes } from './server-scopes';
 
 const source = (relative: string) => readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8');
@@ -188,4 +189,36 @@ test('tick boxes are the shared one, so they take the highlight and the whole ro
 
 test('the typewriter face is for codes and keys, not for a time zone', () => {
   assert.doesNotMatch(source('app/welcome/page.tsx'), /font-mono/);
+});
+
+test('the access summary names only what is ticked', () => {
+  const of = (...selected: string[]) => accessSummary(selected, 'ada@example.test');
+  assert.match(of('read:tasks', 'write:tasks'), /can read your accessible workspace context plus/);
+  assert.doesNotMatch(of('invoke:apps'), /read/);
+  assert.match(of('invoke:apps'), /can perform the approved actions shown below/);
+  assert.match(of('read:tasks', 'offline_access'), /^This read-only connector/);
+  for (const nothing of [[], ['offline_access']]) assert.doesNotMatch(of(...nothing), /can (?:read|see|perform)/);
+});
+
+test('the access page: the count has its own line, the heading fits both kinds of line, and the card starts at the top', () => {
+  const page = source('app/oauth/authorize/page.tsx');
+  assert.match(page, /of \{availableScopes\.length\} \{[^}]*'permissions'\} on</);
+  assert.doesNotMatch(page, /Your own choice|This app can also/);
+  assert.match(page, /'What this app can do'/);
+  assert.match(page, /<AuthScreen width="xl" align="top">/);
+  assert.match(renderToStaticMarkup(createElement(AuthScreen, { align: 'top' }, 'x')), /justify-start/);
+});
+
+test('an unknown address is violet from the first paint, with the very values of the default highlight', () => {
+  assert.match(source('app/not-found.tsx'), /data-default-highlight/);
+  const names = ['--hl-fill', '--hl-fill-hover', '--hl-soft', '--hl-text', '--hl-ring'];
+  for (const [rule, violet] of [[':root[data-accent]:has([data-default-highlight])', ':root'], ['.light[data-accent]:has([data-default-highlight])', '.light']] as const) {
+    assert.deepEqual(block(rule), Object.fromEntries(names.map((name) => [name, block(violet)[name]])), rule);
+  }
+});
+
+test('the last welcome step says just "Skip" on a phone, and keeps the sentence as its name', () => {
+  const page = source('app/welcome/page.tsx');
+  assert.match(page, /<span className="sm:hidden">Skip<\/span>/);
+  assert.match(page, /aria-label=\{skipLabel\}/);
 });

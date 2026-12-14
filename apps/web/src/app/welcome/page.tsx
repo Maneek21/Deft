@@ -249,7 +249,7 @@ export default function WelcomePage() {
               placeholder="Hi team — excited to be here!"
             />
             {postError && <AuthAlert role="alert">{postError}</AuthAlert>}
-            <StepActions skip={finish} skipLabel="Skip — finish onboarding">
+            <StepActions skip={finish} skipLabel="Skip — finish onboarding" short>
               <button onClick={postFirstMessage} disabled={posting} aria-busy={posting} className="deft-btn deft-btn-primary ml-auto">
                 {posting ? 'Posting…' : <>Post and finish <Check size={14} /></>}
               </button>
@@ -262,10 +262,13 @@ export default function WelcomePage() {
 }
 
 /** The quiet way out on the left, the step's one button on the right; they wrap on a narrow phone. */
-function StepActions({ skip, skipLabel = 'Skip onboarding', children }: { skip: () => void; skipLabel?: string; children: React.ReactNode }) {
+function StepActions({ skip, skipLabel = 'Skip onboarding', short = false, children }: { skip: () => void; skipLabel?: string; short?: boolean; children: React.ReactNode }) {
   return (
     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-      <button onClick={skip} className="deft-btn deft-btn-ghost -ml-4">{skipLabel}</button>
+      <button onClick={skip} aria-label={skipLabel} className="deft-btn deft-btn-ghost -ml-4">
+        {/* On a phone a long way out would push the step's button onto its own line. */}
+        {short ? <><span className="sm:hidden">Skip</span><span className="max-sm:hidden">{skipLabel}</span></> : skipLabel}
+      </button>
       {children}
     </div>
   );

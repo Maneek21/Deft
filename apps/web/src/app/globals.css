@@ -385,6 +385,23 @@
   --hl-ring: #45413B;
 }
 
+/* An unknown address has no path the first-paint script can name. It is violet from the first paint all the same,
+   until DefaultHighlight takes the attribute off. The values are those of `:root` and `.light` above. */
+:root[data-accent]:has([data-default-highlight]) {
+  --hl-fill: #6F60DC;
+  --hl-fill-hover: #6456C6;
+  --hl-soft: #26223D;
+  --hl-text: #C3BBFA;
+  --hl-ring: #C3BBFA;
+}
+.light[data-accent]:has([data-default-highlight]) {
+  --hl-fill: #5F4FD1;
+  --hl-fill-hover: #5647BC;
+  --hl-soft: #E8E5F8;
+  --hl-text: #4A3BB0;
+  --hl-ring: #5F4FD1;
+}
+
 /* ── Base Styles ─────────────────────────────────────────────── */
 html {
   /* Sticky app header is ~3.5rem; pad anchor jumps + scroll-into-view so

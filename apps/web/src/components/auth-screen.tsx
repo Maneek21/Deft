@@ -8,9 +8,10 @@ import { Logo } from '@/components/brand/logo';
 
 const WIDTHS = { md: 'max-w-[440px]', lg: 'max-w-[520px]', xl: 'max-w-[560px]', '2xl': 'max-w-2xl' } as const;
 
-export function AuthScreen({ children, width = 'md' }: { children: ReactNode; width?: keyof typeof WIDTHS }) {
+// `align="top"` is for a card that grows once its content arrives, so what a person is reading does not move.
+export function AuthScreen({ children, width = 'md', align = 'center' }: { children: ReactNode; width?: keyof typeof WIDTHS; align?: 'center' | 'top' }) {
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--surface-lowest)] px-4 py-10">
+    <div className={`flex min-h-screen flex-col items-center ${align === 'top' ? 'justify-start' : 'justify-center'} bg-[var(--surface-lowest)] px-4 py-10`}>
       <main className={`flex w-full flex-col items-center gap-6 ${WIDTHS[width]}`}>
         <Logo variant="wordmark" className="h-10 w-auto" priority />
         {children}

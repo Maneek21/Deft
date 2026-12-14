@@ -3,7 +3,11 @@ import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import NotFound from '@/app/not-found';
 import { serverScopes } from './server-scopes';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // Two things a person does on the sign-in family of pages (170), in Chromium with the API answered by page.route:
 // - L-121, the access page: the ready choice that is marked is always the one the ticked boxes are, and what
@@ -27,7 +31,10 @@ function token(claims: Record<string, string>): string {
 const SESSION = { access: token({ id: 'user-a', org_id: 'org', sid: 'session-a', jti: 'a1' }), refresh: token({ id: 'user-a', org_id: 'org', sid: 'session-a', jti: 'a2' }) };
 
 let browser: any;
+/** The app's real styles, for the checks that are about where things stand and what colour they are. */
+let css = '';
 before(async () => {
+  css = await appStyles(['src/app/oauth/authorize/page.tsx', 'src/app/not-found.tsx', 'src/components/auth-screen.tsx']);
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(async () => { await browser?.close(); });
@@ -65,7 +72,8 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
 
 type Seen = Array<{ method: string; path: string; body: any }>;
 
-async function open(url: string, script: string, answer: (path: string, method: string) => { status?: number; body: unknown } | null) {
+type Reply = { status?: number; body: unknown } | null;
+async function open(url: string, script: string, answer: (path: string, method: string) => Reply | Promise<Reply>, html = '<div id="root"></div>') {
   const context = await browser.newContext();
   const tab = await context.newPage();
   tab.setDefaultTimeout(6000);
@@ -74,13 +82,15 @@ async function open(url: string, script: string, answer: (path: string, method: 
     const request = route.request();
     const target = new URL(request.url());
     if (target.origin !== 'http://127.0.0.1') return route.abort();
-    if (target.pathname === new URL(url).pathname) return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    if (target.pathname === new URL(url).pathname) return route.fulfill({ contentType: 'text/html', body: html });
     seen.push({ method: request.method(), path: target.pathname, body: request.postData() ? JSON.parse(request.postData()) : null });
-    const reply = target.pathname === '/api/auth/me'
-      ? { body: { user: { id: 'user-a', name: 'Ada', email: 'ada@example.test', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } } }
-      : answer(target.pathname, request.method());
-    if (!reply) return route.abort();
-    return route.fulfill({ status: reply.status ?? 200, contentType: 'application/json', body: JSON.stringify(reply.body) });
+    void (async () => {
+      const reply = target.pathname === '/api/auth/me'
+        ? { body: { user: { id: 'user-a', name: 'Ada', email: 'ada@example.test', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } } }
+        : await answer(target.pathname, request.method());
+      if (!reply) return route.abort();
+      return route.fulfill({ status: reply.status ?? 200, contentType: 'application/json', body: JSON.stringify(reply.body) });
+    })().catch(() => {});
   });
   await tab.goto(url);
   await tab.evaluate(({ access, refresh }: { access: string; refresh: string }) => {
@@ -95,17 +105,18 @@ const SERVER = serverScopes('REMOTE_MCP_AUTHORIZATION_SCOPES');
 const DEFAULT_READ = serverScopes('REMOTE_MCP_DEFAULT_READ_SCOPES');
 
 /** The access page, with the server's answer to "what does this app ask for". */
-async function openAccess(answer: { scopes: string[]; available_scopes: string[]; mode?: 'deft-choice' | 'client-requested' } | null) {
+async function openAccess(answer: { scopes: string[]; available_scopes: string[]; mode?: 'deft-choice' | 'client-requested' } | null, hold?: Promise<void>) {
   const page = path.join(web, 'src/app/oauth/authorize/page.tsx');
-  const f = await open('http://127.0.0.1/oauth/authorize?client_id=c1', await bundle(`import Page from ${JSON.stringify(page)}`, 'Page'), (route, method) => {
+  const f = await open('http://127.0.0.1/oauth/authorize?client_id=c1', await bundle(`import Page from ${JSON.stringify(page)}`, 'Page'), async (route, method) => {
     if (route === '/api/oauth/authorize/preview') {
+      await hold;
       if (!answer) return { status: 400, body: { error_description: 'Unknown client' } };
       return { body: { issuer: 'http://127.0.0.1', client: { client_id: 'c1', client_name: 'Helper', client_uri: null, logo_uri: null }, resource: 'http://127.0.0.1/mcp', scopes: answer.scopes, available_scopes: answer.available_scopes, scope_selection_mode: answer.mode ?? 'deft-choice', profile: 'default' } };
     }
     // Stops the test here: an answer with a redirect would leave the page.
     if (route === '/api/oauth/authorize' && method === 'POST') return { status: 400, body: { error_description: 'stopped by the test' } };
     return null;
-  });
+  }, appHtml({ theme: 'light', css }));
   const readOnly = f.tab.getByRole('button', { name: 'Read only' });
   const full = f.tab.getByRole('button', { name: /^(Full workspace|Requested access)$/ });
   return {
@@ -113,6 +124,8 @@ async function openAccess(answer: { scopes: string[]; available_scopes: string[]
     readOnly,
     full,
     marked: async () => [await readOnly.getAttribute('aria-pressed'), await full.getAttribute('aria-pressed')],
+    /** Where the two ready choices stand: a press must not move one under the pointer. */
+    edges: async () => [(await readOnly.boundingBox())!.x, (await full.boundingBox())!.x],
     box: (scope: string) => f.tab.getByRole('checkbox', { name: new RegExp(scope) }),
     // The drawn box stands for the hidden input, and the whole row with its words is the target.
     tick: (scope: string) => f.tab.locator('label').filter({ hasText: scope }).click(),
@@ -127,11 +140,17 @@ test('L-121: every permission has its own box, the marked choice follows them, a
     assert.equal(await f.tab.getByRole('checkbox').count(), SERVER.length, 'as many boxes as permissions');
     // The server's first answer is not all the reads, so neither ready choice is the one.
     assert.deepEqual(await f.marked(), ['false', 'false']);
-    await f.tab.getByText(`Your own choice: ${DEFAULT_READ.length} of ${SERVER.length}`).waitFor();
+    await f.tab.getByText(`${DEFAULT_READ.length} of ${SERVER.length} permissions on`).waitFor();
+
+    const edges = await f.edges();
+    await f.readOnly.click();
+    assert.deepEqual(await f.marked(), ['true', 'false']);
+    assert.deepEqual(await f.edges(), edges, 'neither button moved');
 
     await f.full.click();
     assert.deepEqual(await f.marked(), ['false', 'true']);
-    assert.equal(await f.tab.getByText('Your own choice', { exact: false }).count(), 0);
+    assert.deepEqual(await f.edges(), edges, 'neither button moved');
+    await f.tab.getByText(`${SERVER.length} of ${SERVER.length} permissions on`).waitFor();
     await f.tab.getByText('Run reviewed App actions as you').waitFor();
 
     const actions = SERVER.filter((scope) => !scope.startsWith('read:') && scope !== 'offline_access');
@@ -141,7 +160,11 @@ test('L-121: every permission has its own box, the marked choice follows them, a
     await f.tab.getByText('Knowledge access').waitFor();
 
     await f.tab.getByRole('button', { name: 'Allow access' }).click();
-    await f.tab.getByRole('alert').filter({ hasText: 'stopped by the test' }).waitFor();
+    const failure = f.tab.getByRole('alert').filter({ hasText: 'stopped by the test' });
+    await failure.waitFor();
+    // Where the person is looking: just above the button they pressed, not at the top of a long card.
+    const gap = (await f.tab.getByRole('button', { name: 'Allow access' }).boundingBox())!.y - (await failure.boundingBox())!.y;
+    assert.ok(gap > 0 && gap < 120, `${gap}px`);
     const sent = f.seen.find((call) => call.method === 'POST' && call.path === '/api/oauth/authorize');
     assert.deepEqual(sent?.body, { client_id: 'c1', scope: SERVER.filter((scope) => !actions.includes(scope)).join(' ') });
   } finally {
@@ -169,8 +192,14 @@ test('L-121: running App actions is an action, with its own box, apart from read
     await f.tick('read:apps');
     await f.tick('invoke:apps');
     assert.deepEqual(await f.marked(), ['false', 'false']);
-    await f.tab.getByText('Your own choice: 1 of 2').waitFor();
+    await f.tab.getByText('1 of 2 permissions on').waitFor();
     await f.tab.getByText('Workspace helper access').waitFor();
+    assert.equal(await f.tab.getByText('can read your', { exact: false }).count(), 0, 'nothing is read');
+
+    await f.tab.getByRole('button', { name: 'Allow access' }).click();
+    await f.tab.getByRole('alert').filter({ hasText: 'stopped by the test' }).waitFor();
+    const sent = f.seen.find((call) => call.method === 'POST' && call.path === '/api/oauth/authorize');
+    assert.deepEqual(sent?.body, { client_id: 'c1', scope: 'invoke:apps' });
   } finally {
     await f.close();
   }
@@ -242,5 +271,34 @@ test('L-122: required setup has no Cancel', async () => {
     assert.equal(await f.tab.getByRole('button', { name: 'Cancel' }).count(), 0);
   } finally {
     await f.close();
+  }
+});
+
+test('the access title stays where it is while the request is checked and after', async () => {
+  let release!: () => void;
+  const f = await openAccess({ scopes: DEFAULT_READ, available_scopes: SERVER }, new Promise<void>((done) => { release = done; }));
+  try {
+    const top = async (name: string) => (await f.tab.getByRole('heading', { name }).boundingBox())!.y;
+    const before = await top('Connect Deft to this AI app?');
+    release();
+    await f.readOnly.waitFor();
+    assert.equal(await top('Connect Deft to Helper?'), before);
+  } finally {
+    await f.close();
+  }
+});
+
+test('an unknown address is violet before the page wakes up, also with another highlight saved', async () => {
+  const markup = renderToStaticMarkup(createElement(NotFound));
+  const context = await browser.newContext();
+  try {
+    const tab = await context.newPage();
+    for (const [theme, violet] of [['light', 'rgb(95, 79, 209)'], ['dark', 'rgb(111, 96, 220)']] as const) {
+      // As the first-paint script leaves it for a signed-in person, before anything has run.
+      await tab.setContent(appHtml({ theme, css }).replace('<html ', '<html data-accent="moss" ').replace('<div id="root"></div>', markup));
+      assert.equal(await tab.getByRole('link', { name: 'Go to Dashboard' }).evaluate((link: Element) => getComputedStyle(link).backgroundColor), violet, theme);
+    }
+  } finally {
+    await context.close();
   }
 });
