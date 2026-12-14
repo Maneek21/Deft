@@ -966,6 +966,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       rememberSavedDescription(targetId, result.description ?? html);
       if (activeTaskId.current === targetId) {
         if (descriptionRevision.current === revision) { descriptionDirty.current = false; setSaveNotice('Description saved'); }
+        if (!stillOpen()) return;
         setTask(previous => previous?.id === targetId ? { ...previous, ...result } : previous);
         if (task?.id === targetId) onUpdated({ ...task, ...result });
       }
@@ -1019,9 +1020,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     onClose();
   };
   const unsavedDescription = () => (descriptionDirty.current && htmlToText(descValue).trim() ? descValue : '');
-  /** What a change answered. It never brings back a task that has gone since. */
+  /** Whether the task is still open as it is drawn now: not refused since, not opened again, no other one in its place. */
+  const stillOpen = startRead();
+  /** What a change answered. Too late, it neither brings back a task that has gone nor undoes a newer read. */
   const applyChange = (changed: Task) => {
-    setTask((shown) => (shown?.id === changed.id ? changed : shown));
+    if (!stillOpen()) return;
+    setTask(changed);
     onUpdated(changed);
   };
   useEffect(() => {
@@ -1470,31 +1474,34 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
           <button type="button" onClick={onClose} aria-label="Close task" className="deft-icon-button"><X size={16} aria-hidden="true" /></button>
         </div>
         {failed ? (
-          <div role="alert" className="min-h-0 flex-1">
-            <EmptyState
-              icon={<CircleAlert size={20} aria-hidden="true" />}
-              title={refused ? 'This task is no longer available' : 'This task could not load'}
-              description="It may have been deleted, or you may not have access to it. Check your connection and try again."
-              action={{ label: 'Retry', onClick: () => void openTask() }}
-            />
+          // One scroll for all of it: on a phone held sideways two drafts are higher than the screen.
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div role="alert" className="flex shrink-0 grow flex-col justify-center">
+              <EmptyState
+                icon={<CircleAlert size={20} aria-hidden="true" />}
+                title={refused ? 'This task is no longer available' : 'This task could not load'}
+                description="It may have been deleted, or you may not have access to it. Check your connection and try again."
+                action={{ label: 'Retry', onClick: () => void openTask() }}
+              />
+            </div>
+            {unsavedDescription() && (
+              <div className="flex-shrink-0 px-5 pb-5">
+                <p className="deft-label mb-1.5">Your description, not saved</p>
+                <div role="group" aria-label="Your description, not saved" tabIndex={0} className={`${EDITOR_BOX} deft-editor select-text px-3 py-2 text-[14px]`}>
+                  <NativeMentionContent html={descValue} />
+                </div>
+              </div>
+            )}
+            {newComment.trim() && (
+              <div className="flex-shrink-0 px-5 pb-5">
+                <p className="deft-label mb-1.5">Your comment, not sent</p>
+                <div className={`${EDITOR_BOX} px-3 py-2`}><EditorContent editor={commentEditor} /></div>
+              </div>
+            )}
           </div>
         ) : (
           <div role="status" aria-label="Loading the task" className="flex flex-1 items-center justify-center text-[var(--outline)]">
             <Loader2 size={20} className="animate-spin" aria-hidden="true" />
-          </div>
-        )}
-        {failed && unsavedDescription() && (
-          <div className="flex-shrink-0 px-5 pb-5">
-            <p className="deft-label mb-1.5">Your description, not saved</p>
-            <div role="group" aria-label="Your description, not saved" tabIndex={0} className={`${EDITOR_BOX} deft-editor max-h-[200px] select-text overflow-y-auto px-3 py-2 text-[14px]`}>
-              <NativeMentionContent html={descValue} />
-            </div>
-          </div>
-        )}
-        {failed && newComment.trim() && (
-          <div className="flex-shrink-0 px-5 pb-5">
-            <p className="deft-label mb-1.5">Your comment, not sent</p>
-            <div className={`${EDITOR_BOX} max-h-[200px] overflow-y-auto px-3 py-2`}><EditorContent editor={commentEditor} /></div>
           </div>
         )}
       </PanelFrame>
