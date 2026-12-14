@@ -1,29 +1,17 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/lib/api';
 import {
   AlertTriangle,
-  BookOpen,
-  Boxes,
-  CalendarClock,
   CheckCircle2,
-  CheckSquare,
-  ChevronDown,
-  ChevronUp,
+  CircleHelp,
   Clock3,
   ExternalLink,
-  FolderKanban,
-  Info,
-  MessageSquare,
+  Lock,
+  Plug,
   ReceiptText,
   RotateCcw,
-  ScrollText,
-  ShieldAlert,
-  Sparkles,
-  StickyNote,
-  Tag,
-  UserRound,
   XCircle,
 } from 'lucide-react';
 import { ReceiptViewer } from './receipt-viewer';
@@ -32,31 +20,39 @@ import { RuntimeAppInputReview, type RuntimeReviewIdentity } from './runtime-app
 import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-input-review';
 import { neutralDocumentEditParams } from './documents/document-edit-preview';
 import { DocumentSuggestionCard } from './documents/document-suggestion-card';
-import { PendingCommentPreview } from './documents/pending-comment-preview';
+import { PendingCommentPreview, type CommentPreviewState } from './documents/pending-comment-preview';
+import { ApprovalContentView, ApprovalTime, OPENED_GUARD_MS } from './approval-content-view';
+import { Callout } from './controls/callout';
+import ConfirmDialog from './confirm-dialog';
 import { suggestionReviewHref } from '@/lib/suggestion-review';
 import { acceptedSome, REVIEW_IN_DOCUMENT, SUGGESTED_EDIT, SUGGESTION_ACCEPTED, SUGGESTION_EXPIRED, SUGGESTION_REJECTED } from '@/lib/document-copy';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
 import type { ApprovalFacts } from '@/lib/approval-action';
+import { approvalContent, compactBlocks } from '@/lib/approval-content';
+import { approvalPress, type ApprovalContentState } from '@/lib/approval-press';
 import { useChatContext } from '@/lib/chat-context';
-import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargetLabel, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
+import { loadTaskReviewLabels, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
-import { formatDueDate } from '@/lib/due-date';
 import { stripHtml } from '@/lib/strip-html';
 import {
+  approvalAudience,
   approvalErrorText,
   getAgentActionDisplayStatus,
   getAgentActionPresentation,
+  getAgentActionProposerName,
   getApprovalMutationStatus,
   getAppRunApprovalCompletionLabel,
   getAppRunInspectorLabel,
   getAppRunReference,
-  getSafeGenericParams,
   retryableApprovalMessage,
   normalizeTaskLinkReview,
-  type ApprovalChipIconName,
-  type ApprovalIconName,
 } from '@/lib/agent-action-presentation';
+
+const NO_PLACE = 'Deft cannot tell where this will go.';
+const RUNS_OUTSIDE = 'This runs in a connected tool. Deft cannot undo it.';
+/** Verbs that take something away, so the box that asks has a red button. */
+const TAKES_AWAY = /^(?:remove|delete|archive|cancel|unlink|revoke|clear|void|refund)\b/i;
 
 export type AgentAction = {
   id: string;
@@ -131,35 +127,6 @@ const INTENT_STATUS_LABELS: Record<string, string> = {
   failed: 'Intent failed',
 };
 
-function GenericParams({ params }: { params: Record<string, any> }) {
-  const entries = getSafeGenericParams(params);
-  if (entries.length === 0) {
-    return <p style={{ opacity: 0.6 }}>(no parameters)</p>;
-  }
-
-  return (
-    <div className="space-y-0.5">
-      {entries.map(([k, v]) => {
-        const isUrl = typeof v === 'string' && /^https?:\/\//.test(v);
-        const display =
-          typeof v === 'object' ? JSON.stringify(v).slice(0, 120) : stripHtml(String(v)).slice(0, 120);
-        return (
-          <p key={k} className="break-words [overflow-wrap:anywhere]">
-            <span style={{ color: 'var(--muted)' }}>{k}:</span>{' '}
-            {isUrl ? (
-              <a href={v} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>
-                {display}
-              </a>
-            ) : (
-              <span>{display}</span>
-            )}
-          </p>
-        );
-      })}
-    </div>
-  );
-}
-
 function InlineSpinner() {
   return (
     <div className="relative flex items-center justify-center w-4 h-4 flex-shrink-0">
@@ -196,16 +163,6 @@ function getCaptureAction(actionName: string, captureKind: unknown) {
     return 'create a task';
   }
   return null;
-}
-
-function getApproveLabel(actionName: string, captureKind: unknown, fallbackLabel: string) {
-  if (actionName === 'wiki_create') {
-    if (captureKind === 'decision_candidate') return 'Save decision';
-    if (captureKind === 'resource_candidate') return 'Save resource';
-    return 'Save knowledge';
-  }
-  if (actionName === 'task_create' || actionName === 'create_task') return 'Create task';
-  return fallbackLabel;
 }
 
 function getStateLabel(actionName: string, captureKind: unknown, fallbackLabel: string) {
@@ -251,19 +208,6 @@ function formatConfidence(value: number | null) {
   return `${Math.round(clamped * 100)}% confidence - verify carefully`;
 }
 
-function formatAge(createdAt?: string) {
-  if (!createdAt) return null;
-  const ageMs = Date.now() - new Date(createdAt).getTime();
-  if (!Number.isFinite(ageMs) || ageMs < 0) return null;
-  const minutes = Math.floor(ageMs / 60000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m old`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h old`;
-  const days = Math.floor(hours / 24);
-  return `${days}d old`;
-}
-
 function getScopeLabel(params: Record<string, any>) {
   const scope = getStringParam(params, ['scope']);
   if (scope === 'org') return 'Team-wide memory';
@@ -281,149 +225,6 @@ function getExtractionLabel(params: Record<string, any>) {
   if (extraction === 'deterministic') return 'Rule matched';
   if (extraction === 'classifier') return 'Classifier';
   return extraction.replaceAll('_', ' ');
-}
-
-function getProposedOutcome(actionName: string, params: Record<string, any>, fallbackLabel: string) {
-  const title = getStringParam(params, ['title', 'name']);
-  const content = getStringParam(params, ['description', 'content', 'summary']);
-  const priority = getStringParam(params, ['priority']);
-  const assignee = getStringParam(params, ['assignee_name', 'assignee']);
-  const project = getStringParam(params, ['project_name']);
-  const space = getStringParam(params, ['space_name']);
-  const type = getStringParam(params, ['type']);
-
-  if (actionName === 'wiki_create') {
-    return {
-      label: title ? `Save "${truncate(title, 90)}"` : 'Save a knowledge entry',
-      detail: [
-        type ? type.replaceAll('_', ' ') : null,
-        getScopeLabel(params),
-        content ? truncate(content, 120) : null,
-      ].filter(Boolean).join(' - '),
-    };
-  }
-
-  if (actionName === 'task_create' || actionName === 'create_task') {
-    return {
-      label: title ? `Create "${truncate(title, 90)}"` : 'Create a task',
-      detail: [
-        priority ? priority.toUpperCase() : null,
-        assignee ? `assigned to ${assignee}` : null,
-        project ? `in ${project}` : null,
-        content ? truncate(content, 120) : null,
-      ].filter(Boolean).join(' - '),
-    };
-  }
-
-  if (actionName === 'post_message') {
-    return {
-      label: space ? `Post in #${space}` : 'Post a message',
-      detail: content ? truncate(content, 140) : '',
-    };
-  }
-
-  return {
-    label: fallbackLabel,
-    detail: content ? truncate(content, 140) : '',
-  };
-}
-
-function getDueLabel(params: Record<string, any>) {
-  // A task's due date is a calendar date, the same in every time zone (lib/due-date.ts).
-  const dueDate = getStringParam(params, ['due_date', 'dueDate', 'deadline']);
-  if (dueDate) return formatDueDate(dueDate, { month: 'short', day: 'numeric' }, undefined) ?? truncate(dueDate, 30);
-  const value = getStringParam(params, ['due_at', 'scheduled_for']);
-  if (!value) return '';
-  const parsed = new Date(value);
-  if (Number.isFinite(parsed.getTime()) && /^\d{4}-\d{2}-\d{2}/.test(value)) {
-    return parsed.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  }
-  return truncate(value, 30);
-}
-
-function getCompactEyebrow(actionName: string, captureKind: unknown) {
-  if (actionName === 'wiki_create') {
-    if (captureKind === 'decision_candidate') return 'Decision draft';
-    if (captureKind === 'resource_candidate') return 'Resource draft';
-    return 'Knowledge draft';
-  }
-  if (actionName === 'task_create' || actionName === 'create_task') return 'Task draft';
-  if (actionName === 'task_update') return 'Task update draft';
-  if (actionName === 'post_message') return 'Message draft';
-  return 'Action draft';
-}
-
-function getCompactTitle(actionName: string, params: Record<string, any>, fallbackLabel: string) {
-  const title = getStringParam(params, ['title', 'name', 'summary']);
-  const space = getStringParam(params, ['space_name']);
-  if (actionName === 'post_message') {
-    return space ? `Post in #${space}` : 'Post a message';
-  }
-  if (title) return truncate(title, 96);
-  if (actionName === 'wiki_create') return 'Save a knowledge entry';
-  if (actionName === 'task_create' || actionName === 'create_task') return 'Create a task';
-  return fallbackLabel;
-}
-
-function getCompactSummary(actionName: string, params: Record<string, any>) {
-  const content = getStringParam(params, ['description', 'content', 'summary']);
-  if (!content) return '';
-  const max = actionName === 'post_message' ? 120 : 140;
-  return truncate(content, max);
-}
-
-function getCompactChips(actionName: string, params: Record<string, any>) {
-  const chips: Array<{ label: string; icon?: 'user' | 'calendar' | 'project' | 'book' | 'task' }> = [];
-  const assignee = getStringParam(params, ['assignee_name', 'assignee']);
-  const due = getDueLabel(params);
-  const project = getStringParam(params, ['project_name']);
-  const priority = getStringParam(params, ['priority']);
-  const scope = getScopeLabel(params);
-  const type = getStringParam(params, ['type']);
-  const subtaskText = getSubtaskDraftText(params);
-  const subtaskCount = subtaskText ? subtaskText.split('\n').filter((line) => /^\d+\./.test(line)).length : 0;
-
-  if (actionName === 'task_create' || actionName === 'create_task' || actionName === 'task_update') {
-    if (assignee) chips.push({ label: assignee, icon: 'user' });
-    if (due) chips.push({ label: due, icon: 'calendar' });
-    if (project) chips.push({ label: project, icon: 'project' });
-    if (subtaskCount > 0) chips.push({ label: `${subtaskCount} subtasks`, icon: 'task' });
-    if (priority) chips.push({ label: priority.toUpperCase(), icon: 'task' });
-  } else if (actionName === 'wiki_create') {
-    if (type) chips.push({ label: type.replaceAll('_', ' '), icon: 'book' });
-    if (scope) chips.push({ label: scope, icon: 'book' });
-  } else if (actionName === 'post_message') {
-    const space = getStringParam(params, ['space_name']);
-    if (space) chips.push({ label: `#${space}`, icon: 'project' });
-  }
-
-  return chips.slice(0, 4);
-}
-
-function CompactChipIcon({ icon }: { icon?: ApprovalChipIconName }) {
-  if (icon === 'user') return <UserRound size={12} strokeWidth={1.8} />;
-  if (icon === 'calendar') return <CalendarClock size={12} strokeWidth={1.8} />;
-  if (icon === 'project') return <FolderKanban size={12} strokeWidth={1.8} />;
-  if (icon === 'book') return <BookOpen size={12} strokeWidth={1.8} />;
-  if (icon === 'task') return <CheckSquare size={12} strokeWidth={1.8} />;
-  if (icon === 'message') return <MessageSquare size={12} strokeWidth={1.8} />;
-  if (icon === 'shield') return <ShieldAlert size={12} strokeWidth={1.8} />;
-  if (icon === 'clock') return <Clock3 size={12} strokeWidth={1.8} />;
-  if (icon === 'tag') return <Tag size={12} strokeWidth={1.8} />;
-  return null;
-}
-
-function CompactActionIcon({ icon }: { icon: ApprovalIconName }) {
-  if (icon === 'knowledge') return <BookOpen size={14} strokeWidth={1.9} />;
-  if (icon === 'message') return <MessageSquare size={14} strokeWidth={1.9} />;
-  if (icon === 'note') return <StickyNote size={14} strokeWidth={1.9} />;
-  if (icon === 'calendar') return <CalendarClock size={14} strokeWidth={1.9} />;
-  if (icon === 'canvas') return <ScrollText size={14} strokeWidth={1.9} />;
-  if (icon === 'module') return <Boxes size={14} strokeWidth={1.9} />;
-  if (icon === 'plan') return <Sparkles size={14} strokeWidth={1.9} />;
-  if (icon === 'admin') return <ShieldAlert size={14} strokeWidth={1.9} />;
-  if (icon === 'generic') return <Info size={14} strokeWidth={1.9} />;
-  return <CheckSquare size={14} strokeWidth={1.9} />;
 }
 
 function getSourceQuote(params: Record<string, any>) {
@@ -456,141 +257,42 @@ function getDisplaySourceQuote(params: Record<string, any>) {
   return quote;
 }
 
-function getSubtaskDraftText(params: Record<string, any>, labels?: TaskReviewLabels | null) {
-  const subtasks = params.subtasks;
-  if (!Array.isArray(subtasks)) return '';
-  const lines = subtasks
-    .map((subtask, index) => {
-      if (!subtask || typeof subtask !== 'object') return '';
-      const record = subtask as Record<string, any>;
-      const title = getStringParam(record, ['title']);
-      if (!title) return '';
-      const assigneeId = getStringParam(record, ['assignee_id']);
-      const assignee = assigneeId ? taskReviewTargetLabel('members', assigneeId, labels) : '';
-      const due = getStringParam(record, ['due_date', 'dueDate']);
-      const priority = getStringParam(record, ['priority']);
-      const meta = [assignee ? `assignee: ${assignee}` : '', due ? `due: ${due}` : '', priority ? priority.toUpperCase() : '']
-        .filter(Boolean)
-        .join(', ');
-      return `${index + 1}. ${title}${meta ? ` (${meta})` : ''}`;
-    })
-    .filter(Boolean);
-  if (lines.length === 0) return '';
-  return `Subtasks:\n${lines.join('\n')}`;
-}
-
-function getDraftDetailText(actionName: string, params: Record<string, any>, labels?: TaskReviewLabels | null) {
-  if (actionName === 'wiki_update' && params.patch && typeof params.patch === 'object'
-    && typeof params.patch.content === 'string') {
-    const page = getStringParam(params, ['page_id']);
-    const version = Number.isSafeInteger(params.expected_version) ? `Expected version: ${params.expected_version}` : 'Expected version: not included in proposal';
-    return [page ? `Page: ${page}` : '', version, params.patch.content].filter(Boolean).join('\n\n');
-  }
-  if (actionName === 'wiki_write' && typeof params.content === 'string') {
-    const slug = getStringParam(params, ['slug']);
-    return [slug ? `Page: ${slug}` : '', params.content].filter(Boolean).join('\n\n');
-  }
-  if (actionName === 'module_record_bulk_create') {
-    // What the import adds, not the rows themselves: the App, how many
-    // records, and the first few by name.
-    const rows: unknown[] = Array.isArray(params.rows) ? params.rows : [];
-    const count = rows.length || (Number.isSafeInteger(params.row_count) ? params.row_count : 0);
-    const app = getStringParam(params, ['module_name', 'collection_name', 'collection_key', 'module_id']);
-    const names: string[] = [];
-    for (const row of rows) {
-      if (names.length === 3) break;
-      const data = row && typeof row === 'object' ? (row as { data?: unknown }).data : null;
-      if (!data || typeof data !== 'object') continue;
-      const fields = data as Record<string, unknown>;
-      const name = [fields.name, fields.title, ...Object.values(fields)].find((value) => typeof value === 'string' && value.trim());
-      const text = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
-      if (text) names.push(text.length > 60 ? `${text.slice(0, 57)}...` : text);
-    }
-    const more = count - names.length;
-    return [
-      app ? `App: ${app}` : '',
-      `Records: ${count}`,
-      names.length ? `Includes: ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}` : '',
-      getStringParam(params, ['source_file_name']) ? `From file: ${getStringParam(params, ['source_file_name'])}` : '',
-    ].filter(Boolean).join('\n');
-  }
-  if (actionName === 'module_record_update') {
-    const record = getStringParam(params, ['record_id']);
-    const lines = [record ? `Record: ${record}` : '', Number.isSafeInteger(params.expected_revision) ? `Expected revision: ${params.expected_revision}` : ''];
-    for (const [key, label] of [['patch', 'Proposed fields'], ['relations', 'Relations'], ['unset_fields', 'Unset fields']] as const) {
-      const value = params[key];
-      if (value && typeof value === 'object' && Object.keys(value).length > 0) lines.push(`${label}:\n${JSON.stringify(value, null, 2)}`);
-    }
-    return lines.filter(Boolean).join('\n\n');
-  }
-  if (actionName === 'task_update' && params.patch && typeof params.patch === 'object' && !Array.isArray(params.patch)) {
-    // Every field the update writes, including the ones it clears.
-    const task = getStringParam(params, ['task_identifier', 'task_id']);
-    const fields = Object.entries(params.patch as Record<string, unknown>)
-      .filter(([key]) => key !== 'comment')
-      .map(([key, value]) => `${key.replaceAll('_', ' ')}: ${value === null || value === '' ? 'cleared'
-        // A due date is a calendar date, the same in every time zone (lib/due-date.ts).
-        : key === 'due_date' && typeof value === 'string' ? formatDueDate(value, { month: 'short', day: 'numeric', year: 'numeric' }, undefined) ?? value
-        : typeof value === 'string' ? value : JSON.stringify(value)}`);
-    const comment = typeof params.patch.comment === 'string' ? params.patch.comment : '';
-    return [task ? `Task: ${task}` : '', fields.join('\n'), comment].filter(Boolean).join('\n\n');
-  }
-  if (actionName === 'create_reminder') {
-    const remindAt = typeof params.remind_at === 'string' ? new Date(params.remind_at) : null;
-    const when = remindAt && Number.isFinite(remindAt.getTime())
-      ? remindAt.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
-      : getStringParam(params, ['remind_at']);
-    return [when ? `When: ${when}` : '', getStringParam(params, ['content', 'message', 'title'])].filter(Boolean).join('\n\n');
-  }
-  const messageActions = new Set(['post_message', 'message_post', 'send_message', 'post_thread_reply']);
-  if (messageActions.has(actionName)) {
-    return getStringParam(params, ['content', 'message', 'body', 'text']);
-  }
-  if (actionName === 'create_task' || actionName === 'task_create' || actionName === 'task_update') {
-    const description = getStringParam(params, ['description', 'content', 'summary', 'comment']);
-    const subtasks = getSubtaskDraftText(params, labels);
-    const assignment = taskReviewAssignmentLines(params, labels);
-    return [assignment, description, subtasks].filter(Boolean).join('\n\n');
-  }
-  const taskMutationActions = new Set([
-    'update_task', 'update_task_status', 'assign_task', 'comment_on_task', 'set_due_date',
-    'set_priority', 'add_label', 'close_task', 'reopen_task', 'add_dependency',
-    'remove_dependency', 'task_transition',
-  ]);
-  if (taskMutationActions.has(actionName)) {
-    if (actionName === 'add_dependency' || actionName === 'remove_dependency') {
-      const source = getStringParam(params, ['source_task_identifier', 'source_task_id']);
-      const target = getStringParam(params, ['target_task_identifier', 'target_task_id']);
-      const type = getStringParam(params, ['type']);
-      return [source ? `Source task: ${source}` : '', target ? `Target task: ${target}` : '', type ? `Relationship: ${type}` : ''].filter(Boolean).join('\n');
-    }
-    const task = getStringParam(params, ['task_identifier', 'task_id', 'id']);
-    const status = getStringParam(params, ['new_status', 'status']) ||
-      (actionName === 'close_task' ? 'done' : actionName === 'reopen_task' ? 'reopened' : '');
-    const assignee = getStringParam(params, ['assignee_name', 'assignee'])
-      || (actionName === 'assign_task' && 'assignee_name' in params && !params.assignee_name ? 'cleared' : '');
-    const due = getStringParam(params, ['due_date', 'dueDate'])
-      || (actionName === 'set_due_date' && 'due_date' in params && !params.due_date ? 'cleared' : '');
-    const priority = getStringParam(params, ['priority']);
-    return [
-      task ? `Task: ${task}` : '',
-      status ? `Status: ${status.replaceAll('_', ' ')}` : '',
-      assignee ? `Assignee: ${assignee}` : '',
-      due ? `Due: ${due}` : '',
-      priority ? `Priority: ${priority.toUpperCase()}` : '',
-    ].filter(Boolean).join('\n');
-  }
-  if (actionName.includes('wiki') || actionName.includes('memory') || actionName === 'create_note') {
-    return getStringParam(params, ['content', 'description', 'summary']);
-  }
-  return '';
-}
-
 function getTierLabel(tier?: string | null) {
   if (tier === 'quick') return 'Quick approval';
   if (tier === 'full') return 'Full review';
   if (tier === 'auto') return 'Auto tier';
   return null;
+}
+
+/** A finished, failed or running action on one line, in the colour of how it went. */
+const LINE_TONES = {
+  done: { background: 'var(--status-done-bg)', color: 'var(--status-done-fg)' },
+  error: { background: 'var(--status-blocked-bg)', color: 'var(--status-blocked-fg)' },
+  wait: { background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' },
+  quiet: { background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' },
+} as const;
+
+function ActionLine({ tone, icon, children }: { tone: keyof typeof LINE_TONES; icon: ReactNode; children: ReactNode }) {
+  return (
+    <div className="mt-2.5 flex min-h-12 w-full max-w-[540px] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[var(--radius-xl)] py-2 pl-3.5 pr-2 text-[13px] leading-[18px]"
+      style={{ background: LINE_TONES[tone].background, color: 'var(--on-surface)' }}>
+      <span aria-hidden="true" className="flex shrink-0" style={{ color: LINE_TONES[tone].color }}>{icon}</span>
+      {children}
+    </div>
+  );
+}
+
+const LINE_LINK = 'inline-flex min-h-8 items-center gap-1 underline underline-offset-2 pointer-coarse:min-h-11';
+
+/** A line of the card that has to be read: where it runs, what cannot be told or shown. */
+function CardNotice({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
+  return (
+    <p className="flex min-w-0 gap-2 rounded-[var(--radius-md)] px-2.5 py-2 text-[13px] leading-[18px]"
+      style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
+      {icon && <span aria-hidden="true" className="mt-px flex shrink-0">{icon}</span>}
+      <span className="min-w-0 break-words [overflow-wrap:anywhere]">{children}</span>
+    </p>
+  );
 }
 
 /**
@@ -677,6 +379,21 @@ export function AgentActionCard({
   const [showReceipt, setShowReceipt] = useState(false);
   const [showAppRunInspector, setShowAppRunInspector] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  const [openedFor, setOpenedFor] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [fits, onFits] = useState<boolean | null>(null);
+  const [commentState, setCommentState] = useState<CommentPreviewState>('loading');
+  const cardRef = useRef<HTMLElement>(null);
+  const approveRef = useRef<HTMLButtonElement>(null);
+  const openedAt = useRef(0);
+  const detailsId = useId();
+  // The button that was pressed goes with the other view, so the card itself keeps the place.
+  const shownFor = useRef(openedFor);
+  useEffect(() => {
+    if (shownFor.current === openedFor) return;
+    shownFor.current = openedFor;
+    cardRef.current?.focus({ preventScroll: true });
+  }, [openedFor]);
   const [taskReviewLabels, setTaskReviewLabels] = useState<TaskReviewLabels | null>(null);
   const isTaskReview = ['create_task', 'task_create', 'task_update'].includes(action.action);
   const taskTargetsJson = JSON.stringify(isTaskReview ? taskReviewTargets(action.params) : []);
@@ -705,10 +422,6 @@ export function AgentActionCard({
     : null;
   const isCapture = Boolean(captureLabel || action.params.proposed_by === 'defty' || action.params.source_message_id || action.source === 'defty_capture');
   const captureAction = getCaptureAction(action.action, action.params.capture_kind);
-  const captureHeadline = isCapture
-    ? `Defty wants to ${captureAction ?? displayLabel.toLowerCase()}`
-    : presentation.headline || displayLabel;
-  const approveLabel = presentation.approveLabel || getApproveLabel(action.action, action.params.capture_kind, displayLabel);
   const doneLabel = presentation.doneLabel || getStateLabel(action.action, action.params.capture_kind, displayLabel);
   const captureReason = getStringParam(action.params, ['capture_reason', 'policy_reason']);
   const workIntentStatus = typeof action.params.work_intent_status === 'string'
@@ -748,19 +461,11 @@ export function AgentActionCard({
   ].includes(appRunReference?.runState ?? '');
   const appRunOutcomeUnavailable = isAppRunAction && appRunReference?.runState == null;
   const sourceQuote = getDisplaySourceQuote(action.params);
-  const draftDetailText = getDraftDetailText(action.action, action.params, currentTaskLabels);
-  const outcome = getProposedOutcome(action.action, displayParams, displayLabel);
   const confidence = formatConfidence(getNumberParam(action.params, ['confidence', 'capture_confidence', 'classification_confidence']));
-  const age = formatAge(action.created_at);
   const extraction = getExtractionLabel(action.params);
   const tierLabel = getTierLabel(action.approval_tier ?? (typeof action.params.approval_tier === 'string' ? action.params.approval_tier : null));
   const scopeLabel = getScopeLabel(action.params);
-  const proposerLabel = action.proposer === 'employee' && action.employee_name
-    ? `${action.employee_name} proposal`
-    : isCapture
-      ? 'Defty capture'
-      : 'Agent proposal';
-  const metaChips = [scopeLabel, confidence, age, extraction, tierLabel].filter(Boolean) as string[];
+  const metaChips = [scopeLabel, confidence, extraction, tierLabel].filter(Boolean) as string[];
   const approvedResult = getApprovedResult(localResult ?? action.result);
   const approvedTaskId = typeof approvedResult?.task_id === 'string'
     ? approvedResult.task_id
@@ -775,7 +480,28 @@ export function AgentActionCard({
       : null;
   const createdAtMs = action.created_at ? new Date(action.created_at).getTime() : null;
   const isPossiblyStale = resolvedStatus === 'pending' && createdAtMs != null && Date.now() - createdAtMs > 60 * 60 * 1000;
-  const isCompact = variant === 'compact';
+
+  // What this card shows, and so what its main button does (lib/approval-press.ts). Nobody approves what they have
+  // not been shown: the compact card approves only when all of it is on screen, else the whole card opens in place.
+  const view = variant === 'compact' && openedFor !== action.id ? 'compact' : 'full';
+  const content = useMemo(() => approvalContent(action, currentTaskLabels), [action, currentTaskLabels]);
+  const compactContent = useMemo(() => compactBlocks(content.blocks), [content.blocks]);
+  // Read by a panel of their own, which says when it has the exact input.
+  const special = retiredEmailAction || needsTaskLinkReview || needsRuntimeReview || needsNativeReview;
+  const specialReady = needsTaskLinkReview ? reviewedTaskLink !== null : needsRuntimeReview ? runtimeReviewReady : nativeReviewReady;
+  // What these are goes beyond their parameters, so it is said on both cards.
+  const disclosed = isAppRunAction || needsTaskLinkReview || presentation.fullSummary === true || typeof action.params.__deft_bulk_retry_of_action_id === 'string';
+  const isComment = action.action === 'comment_on_document';
+  const readsComment = isComment && reviewControls.approve && !action.content_withheld && !action.content_redacted;
+  const compactCut = view === 'compact' && (compactContent.cut || (fits !== true && (content.blocks.length > 0 || isComment)));
+  const contentState: ApprovalContentState = action.content_redacted ? 'unseen'
+    : retiredEmailAction ? 'loading'
+    : special ? (view === 'compact' ? 'cut' : specialReady ? 'complete' : 'loading')
+    : isComment && (!readsComment || commentState === 'refused') ? 'withheld'
+    : isComment && commentState !== 'shown' ? commentState
+    : content.partial ? 'withheld'
+    : compactCut ? 'cut' : 'complete';
+  const press = approvalPress({ view, content: contentState, level: action.review_level ?? 'confirm', unnamed: content.unnamed });
   // An agent's suggested document edit (M9; DOCS-UI U7): DocumentSuggestionCard while it is pending, the review's words once settled.
   const isDocumentEdit = action.action === 'edit_document';
   const documentEditIds = isDocumentEdit && typeof action.params.document_id === 'string' && typeof action.params.suggestion_id === 'string'
@@ -804,22 +530,22 @@ export function AgentActionCard({
   }, [action.id]);
 
   useEffect(() => {
-    if (needsTaskLinkReview && resolvedStatus === 'pending') void loadTaskLinkReview();
-  }, [loadTaskLinkReview, needsTaskLinkReview, resolvedStatus]);
+    if (needsTaskLinkReview && resolvedStatus === 'pending' && view === 'full') void loadTaskLinkReview();
+  }, [loadTaskLinkReview, needsTaskLinkReview, resolvedStatus, view]);
 
   const taskLinkReviewPanel = needsTaskLinkReview ? (
-    <section aria-label="Task link review" className="mt-3 rounded-xl border p-3 text-sm" style={{ borderColor: 'var(--border)' }}>
+    <section aria-label="Task link review" className="min-w-0 rounded-[var(--radius-md)] px-3 py-2.5 text-[14px]" style={{ background: 'var(--surface-container-low)' }}>
       {reviewedTaskLink ? (
         <dl className="space-y-2 break-words [overflow-wrap:anywhere]"><div><dt className="font-medium">App record</dt><dd><a className="underline" href={reviewedTaskLink.record.href}>{reviewedTaskLink.record.label}</a></dd></div><div><dt className="font-medium">Task</dt><dd><a className="underline" href={reviewedTaskLink.task.href}>{reviewedTaskLink.task.identifier}: {reviewedTaskLink.task.title}</a></dd></div><div><dt className="font-medium">Project</dt><dd>{reviewedTaskLink.task.project_name}</dd></div></dl>
       ) : <p>Resolve the current record and task before approving this link change.</p>}
-      <button type="button" onClick={loadTaskLinkReview} disabled={reviewLoading || isBusy} className="mt-2 min-h-9 rounded-md border px-3 py-1 text-xs disabled:opacity-60" style={{ borderColor: 'var(--border)' }}>{reviewLoading ? 'Loading targets…' : reviewedTaskLink ? 'Refresh target review' : 'Review link targets'}</button>
+      <button type="button" onClick={loadTaskLinkReview} disabled={reviewLoading || isBusy} className="deft-btn deft-btn-secondary mt-2">{reviewLoading ? 'Loading targets…' : reviewedTaskLink ? 'Refresh target review' : 'Review link targets'}</button>
     </section>
   ) : null;
   // 6b final review I1: an agent's comment on a document shows its words to the person who asked, before they approve
   // it (the action keeps ids only; pending-comment-preview.tsx reads them, and the server answers no one else).
-  const commentPreviewPanel = action.action === 'comment_on_document' ? (
-    <PendingCommentPreview actionId={action.id} canReview={reviewControls.approve && serverStatus === 'pending' && resolvedStatus === 'pending'}
-      scope={sessionCacheScope} />
+  const commentPreviewPanel = readsComment ? (
+    <PendingCommentPreview actionId={action.id} canReview={serverStatus === 'pending' && resolvedStatus === 'pending'}
+      scope={sessionCacheScope} onState={setCommentState} />
   ) : null;
   const runtimeReviewPanel = needsRuntimeReview ? (
     <RuntimeAppInputReview runId={runtimeRunId} bindingId={runtimeBindingId}
@@ -833,8 +559,7 @@ export function AgentActionCard({
     <button
       type="button"
       onClick={() => setShowAppRunInspector(true)}
-      className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium underline underline-offset-2"
-      style={{ color: 'var(--muted)' }}
+      className="deft-btn deft-btn-ghost"
     >
       <ReceiptText size={12} strokeWidth={1.7} />
       {getAppRunInspectorLabel(resolvedStatus, appRunReference.runState)}
@@ -875,6 +600,18 @@ export function AgentActionCard({
       setLocalStatus(null);
       setLocalError(err instanceof Error ? err.message : 'Approval failed.');
     }
+  }
+
+  function openFull() {
+    openedAt.current = Date.now();
+    setOpenedFor(action.id);
+  }
+
+  function pressMain() {
+    if (press === 'review') openFull();
+    else if (Date.now() - openedAt.current < OPENED_GUARD_MS) return;
+    else if (press === 'confirm') setConfirming(true);
+    else if (press === 'approve') void handleApprove();
   }
 
   async function handleReject() {
@@ -919,15 +656,11 @@ export function AgentActionCard({
         ? 'Approving'
         : 'Executing';
     return (
-      <div
-        className="rounded-lg px-3 py-2 mt-2 text-[12px] flex items-center gap-2.5"
-        style={{ background: 'rgba(124,107,79,0.08)', border: '1px solid rgba(124,107,79,0.15)', color: 'var(--on-surface-variant)' }}
-      >
-        <InlineSpinner />
-        <span className="font-medium break-words [overflow-wrap:anywhere]">
+      <ActionLine tone="quiet" icon={<InlineSpinner />}>
+        <span role="status" className="min-w-0 break-words font-medium [overflow-wrap:anywhere]">
           {verb} {isCapture && captureAction ? captureAction : displayLabel.toLowerCase()}...
         </span>
-      </div>
+      </ActionLine>
     );
   }
 
@@ -935,63 +668,51 @@ export function AgentActionCard({
     const canUndo = action.executed_at && (Date.now() - new Date(action.executed_at).getTime() < 5 * 60 * 1000);
     return (
       <>
-        <div
-          className="rounded-lg px-3 py-2 mt-2 text-[12px] flex items-center gap-2 flex-wrap"
-          style={appRunTerminalFailure
-            ? { background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.22)', color: 'var(--status-red)' }
-            : appRunPendingOutcome
-              ? { background: 'rgba(245,158,11,0.10)', border: '1px solid rgba(245,158,11,0.22)', color: 'var(--status-amber)' }
-              : appRunOutcomeUnavailable
-                ? { background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--muted)' }
-                : { background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.2)', color: 'var(--success)' }}
-        >
-          {appRunTerminalFailure
-            ? <AlertTriangle size={14} strokeWidth={1.8} />
-            : appRunPendingOutcome
-              ? <Clock3 size={14} strokeWidth={1.8} />
-              : appRunOutcomeUnavailable
-                ? <ReceiptText size={14} strokeWidth={1.8} />
-                : <CheckCircle2 size={14} strokeWidth={1.8} />}
+        <ActionLine tone={appRunTerminalFailure ? 'error' : appRunPendingOutcome ? 'wait' : appRunOutcomeUnavailable ? 'quiet' : 'done'}
+          icon={appRunTerminalFailure ? <AlertTriangle size={16} strokeWidth={1.8} />
+            : appRunPendingOutcome ? <Clock3 size={16} strokeWidth={1.8} />
+            : appRunOutcomeUnavailable ? <ReceiptText size={16} strokeWidth={1.8} />
+            : <CheckCircle2 size={16} strokeWidth={1.8} />}>
           <span className="font-medium">
             {documentEditPartial ? acceptedSome(documentEditPartial.applied, documentEditPartial.total) : isDocumentEdit ? SUGGESTION_ACCEPTED : completedLabel}
           </span>
           {documentEditReviewHref && (
-            <a href={documentEditReviewHref} className="inline-flex min-h-[44px] items-center gap-1 text-[11px] underline ml-1" style={{ color: 'var(--muted)' }}>
+            <a href={documentEditReviewHref} className={LINE_LINK}>
               <ExternalLink size={12} strokeWidth={1.7} />
               {REVIEW_IN_DOCUMENT}
             </a>
           )}
           {isAppRunAction && appRunReference ? appRunInspectorButton : !isAppRunAction && hasReceipt && (
-            <button onClick={() => setShowReceipt(true)} className="inline-flex items-center gap-1 text-[11px] underline ml-1" style={{ color: 'var(--muted)' }}>
+            <button onClick={() => setShowReceipt(true)} className={LINE_LINK}>
               <ReceiptText size={12} strokeWidth={1.7} />
               View receipt
             </button>
           )}
           {approvedTaskId && (
-            <a href={`/tasks?task=${approvedTaskId}`} className="inline-flex items-center gap-1 text-[11px] underline ml-1" style={{ color: 'var(--muted)' }}>
+            <a href={`/tasks?task=${approvedTaskId}`} className={LINE_LINK}>
               <ExternalLink size={12} strokeWidth={1.7} />
               Open task
             </a>
           )}
           {approvedWikiSlug && (
-            <a href={`/knowledge?slug=${approvedWikiSlug}`} className="inline-flex items-center gap-1 text-[11px] underline ml-1" style={{ color: 'var(--muted)' }}>
+            <a href={`/knowledge?slug=${approvedWikiSlug}`} className={LINE_LINK}>
               <ExternalLink size={12} strokeWidth={1.7} />
               Open knowledge
             </a>
           )}
           {!approvedWikiSlug && approvedWikiId && (
-            <a href={`/knowledge?id=${approvedWikiId}`} className="inline-flex items-center gap-1 text-[11px] underline ml-1" style={{ color: 'var(--muted)' }}>
+            <a href={`/knowledge?id=${approvedWikiId}`} className={LINE_LINK}>
               <ExternalLink size={12} strokeWidth={1.7} />
               Open knowledge
             </a>
           )}
           {canUndo && onUndo && (
-            <button onClick={onUndo} className="inline-flex items-center gap-1 text-[11px] underline ml-1" style={{ color: 'var(--muted)' }}>
+            <button onClick={onUndo} className={LINE_LINK}>
               <RotateCcw size={12} strokeWidth={1.7} />
               Undo
             </button>
           )}
-        </div>
+        </ActionLine>
         {!isAppRunAction && <ReceiptViewer actionId={action.id} isOpen={showReceipt} onClose={() => setShowReceipt(false)} />}
         {appRunInspector}
       </>
@@ -1002,30 +723,26 @@ export function AgentActionCard({
     const failedAction = captureAction ?? (action.action === 'task_update' ? 'update a task' : 'complete this action');
     return (
       <>
-        <div
-          className="rounded-lg px-3 py-2.5 mt-2 text-[12px] max-w-[460px]"
-          style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.22)', color: 'var(--status-red)' }}
-        >
-          <div className="flex items-start gap-2">
-            <AlertTriangle size={15} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
-            <div className="min-w-0">
-              <p className="font-medium break-words">
-                {isAppRunAction
-                  ? 'App action could not run.'
-                  : isCapture
-                    ? `Defty could not ${failedAction}.`
-                    : `Approved, but ${displayLabel.toLowerCase()} did not complete.`}
-              </p>
-              <p className="mt-0.5 break-words" style={{ color: 'var(--muted)' }}>
-                {(action.error ?? localError) ? truncate(stripHtml((action.error ?? localError)!), 160) : 'The proposal is preserved for review.'}
-              </p>
-              {isAppRunAction ? appRunInspectorButton : isCapture ? <a href="/inbox?lane=activity" className="inline-flex items-center gap-1 mt-1.5 underline underline-offset-2" style={{ color: 'var(--primary)' }}>
+        <ActionLine tone="error" icon={<AlertTriangle size={16} strokeWidth={1.8} />}>
+          <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+            <p className="font-medium">
+              {isAppRunAction
+                ? 'App action could not run.'
+                : isCapture
+                  ? `${getAgentActionProposerName(action)} could not ${failedAction}.`
+                  : `Approved, but ${displayLabel.toLowerCase()} did not complete.`}
+            </p>
+            <p className="mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
+              {(action.error ?? localError) ? truncate(stripHtml((action.error ?? localError)!), 160) : 'The proposal is preserved for review.'}
+            </p>
+            {isAppRunAction ? appRunInspectorButton : isCapture ? (
+              <a href="/inbox?lane=activity" className={LINE_LINK} style={{ color: 'var(--primary)' }}>
                 Open Inbox activity
-                <ExternalLink size={12} strokeWidth={1.7} />
-              </a> : null}
-            </div>
+                <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
+              </a>
+            ) : null}
           </div>
-        </div>
+        </ActionLine>
         {appRunInspector}
       </>
     );
@@ -1034,14 +751,11 @@ export function AgentActionCard({
   if (resolvedStatus === 'expired') {
     return (
       <>
-        <div
-          className="rounded-lg px-3 py-2 mt-2 text-[12px] flex flex-wrap items-start gap-2 max-w-[460px]"
-          style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--muted)' }}
-        >
-          <Clock3 size={14} strokeWidth={1.7} className="mt-0.5 flex-shrink-0" />
-          <span>{isAppRunAction ? 'App action expired before review.' : isDocumentEdit ? SUGGESTION_EXPIRED : `${captureHeadline} expired before review. Check the source before recreating it.`}</span>
+        <ActionLine tone="quiet" icon={<Clock3 size={16} strokeWidth={1.7} />}>
+          <span className="min-w-0 flex-1 break-words">{isAppRunAction ? 'App action expired before review.' : isDocumentEdit ? SUGGESTION_EXPIRED
+            : `${presentation.headline}. It expired before review. Check the source before recreating it.`}</span>
           {appRunInspectorButton}
-        </div>
+        </ActionLine>
         {appRunInspector}
       </>
     );
@@ -1049,501 +763,145 @@ export function AgentActionCard({
 
   if (resolvedStatus === 'undone') {
     return (
-      <div
-        className="rounded-lg px-3 py-2 mt-2 text-[12px]"
-        style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--muted)' }}
-      >
-        {displayLabel} undone
-      </div>
+      <ActionLine tone="quiet" icon={<RotateCcw size={16} strokeWidth={1.8} />}><span>{displayLabel} undone</span></ActionLine>
     );
   }
 
   if (resolvedStatus === 'rejected') {
     return (
       <>
-        <div
-          className="rounded-lg px-3 py-2 mt-2 text-[12px] flex items-center gap-2 flex-wrap"
-          style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--muted)' }}
-        >
-          <XCircle size={14} strokeWidth={1.8} />
+        <ActionLine tone="quiet" icon={<XCircle size={16} strokeWidth={1.8} />}>
           <span>{isAppRunAction ? 'App action rejected' : isDocumentEdit ? SUGGESTION_REJECTED : isCapture ? 'Capture dismissed' : `${displayLabel} rejected`}</span>
           {isAppRunAction ? appRunInspectorButton : hasReceipt && (
-            <button onClick={() => setShowReceipt(true)} className="inline-flex items-center gap-1 text-[11px] underline ml-1" style={{ color: 'var(--muted)' }}>
+            <button onClick={() => setShowReceipt(true)} className={LINE_LINK}>
               <ReceiptText size={12} strokeWidth={1.7} />
               View receipt
             </button>
           )}
-        </div>
+        </ActionLine>
         {!isAppRunAction && <ReceiptViewer actionId={action.id} isOpen={showReceipt} onClose={() => setShowReceipt(false)} />}
         {appRunInspector}
       </>
     );
   }
 
-  if (isCompact) {
-    const compactTitle = presentation.title || getCompactTitle(action.action, action.params, displayLabel);
-    const compactSummary = presentation.summary || getCompactSummary(action.action, action.params);
-    const compactEyebrow = presentation.eyebrow || getCompactEyebrow(action.action, action.params.capture_kind);
-    const compactChips = presentation.chips.length > 0 ? presentation.chips : getCompactChips(action.action, displayParams);
-    const compactBadge = presentation.badge ?? getStringParam(action.params, ['priority']);
-    const compactApproveLabel = presentation.approveLabel || approveLabel;
-    const compactBadgeStyle = presentation.badgeTone === 'danger'
-      ? {
-        color: 'var(--status-red)',
-        background: 'rgba(239,68,68,0.12)',
-        border: '1px solid rgba(239,68,68,0.18)',
-      }
-      : presentation.badgeTone === 'caution'
-        ? {
-          color: 'var(--status-amber)',
-          background: 'rgba(245,158,11,0.12)',
-          border: '1px solid rgba(245,158,11,0.18)',
-        }
-        : {
-          color: 'var(--muted)',
-          background: 'var(--surface-container-highest)',
-          border: '1px solid var(--border)',
-        };
-
-    return (
-      <div
-        className="mt-2.5 w-full max-w-[500px]"
-        style={{
-          color: 'var(--foreground)',
-        }}
-      >
-        <div
-          className="rounded-[18px] px-3.5 py-3"
-          style={{
-            background: 'linear-gradient(180deg, color-mix(in srgb, var(--bg-elevated) 96%, var(--primary) 4%), var(--bg-elevated))',
-            border: '1px solid color-mix(in srgb, var(--border) 72%, var(--primary) 28%)',
-            boxShadow: '0 12px 30px rgba(0,0,0,0.14)',
-          }}
-        >
-          <div className="flex items-start gap-2.5">
-            <div
-              className="mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-xl"
-              style={{
-                background: 'color-mix(in srgb, var(--primary) 16%, transparent)',
-                color: 'var(--primary)',
-              }}
-              aria-hidden="true"
-            >
-              <CompactActionIcon icon={presentation.icon} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-start justify-between gap-2">
-                <p className="min-w-0 text-[11px] font-semibold uppercase tracking-[0.035em]" style={{ color: 'var(--primary)' }}>
-                  {compactEyebrow}
-                </p>
-                {compactBadge && (
-                  <span
-                    className="inline-flex flex-shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase"
-                    style={compactBadgeStyle}
-                  >
-                    {compactBadge}
-                  </span>
-                )}
-              </div>
-              <p
-                className="mt-1 text-[14px] font-semibold leading-snug break-words [overflow-wrap:anywhere]"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {compactTitle}
-              </p>
-              {compactSummary && (
-                <p
-                  className={`mt-1.5 ${presentation.fullSummary ? '' : 'line-clamp-2 '}text-[12px] leading-relaxed break-words [overflow-wrap:anywhere]`}
-                  style={{ color: 'var(--foreground-secondary)' }}
-                >
-                  {compactSummary}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {compactChips.length > 0 && (
-            <div
-              className="mt-3 flex flex-wrap gap-1.5 border-t pt-2.5"
-              style={{ borderColor: 'color-mix(in srgb, var(--border) 72%, transparent)' }}
-            >
-              {compactChips
-                .filter((chip) => chip.label.toLowerCase() !== String(compactBadge ?? '').toLowerCase())
-                .map((chip) => (
-                  <span
-                    key={`${chip.icon}-${chip.label}`}
-                    className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium"
-                    style={{
-                      color: 'var(--foreground-secondary)',
-                      background: 'color-mix(in srgb, var(--surface-container-highest) 82%, transparent)',
-                      border: '1px solid color-mix(in srgb, var(--border) 85%, transparent)',
-                    }}
-                  >
-                    <CompactChipIcon icon={chip.icon} />
-                    <span className="truncate">{chip.label}</span>
-                  </span>
-                ))}
-            </div>
-          )}
-
-          <div
-            className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]"
-            style={{ color: 'var(--muted)' }}
-          >
-            <span>{presentation.sourceLabel}</span>
-          </div>
-
-          {showDetails && (
-            <div
-              className="mt-3 rounded-xl px-3 py-2.5 text-[12px]"
-              style={{
-                background: 'color-mix(in srgb, var(--surface) 86%, transparent)',
-                border: '1px solid var(--border)',
-              }}
-            >
-              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--muted)' }}>
-                <Info size={12} strokeWidth={1.8} />
-                {presentation.detailsLabel}
-              </div>
-              {draftDetailText ? (
-                <p
-                  className="mt-1.5 max-h-72 overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-                  style={{ color: 'var(--foreground-secondary)' }}
-                >
-                  {draftDetailText}
-                </p>
-              ) : sourceQuote ? (
-                <p className="mt-1.5 max-h-20 overflow-y-auto break-words [overflow-wrap:anywhere]" style={{ color: 'var(--foreground-secondary)' }}>
-                  "{truncate(sourceQuote, 180)}"
-                </p>
-              ) : (
-                <p className="mt-1.5" style={{ color: 'var(--foreground-secondary)' }}>
-                  {presentation.emptyDetails}
-                </p>
-              )}
-              {isPossiblyStale && (
-                <p className="mt-1.5 text-[11px]" style={{ color: 'var(--muted)' }}>
-                  This draft is older than an hour. Re-read the thread if the work has moved on.
-                </p>
-              )}
-              {sourceMessageId && sourceSpaceId && (
-                <a
-                  href={`/chat?space=${sourceSpaceId}&message=${sourceMessageId}`}
-                  className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium underline underline-offset-2"
-                  style={{ color: 'var(--primary)' }}
-                >
-                  Open source message
-                  <ExternalLink size={12} strokeWidth={1.7} />
-                </a>
-              )}
-            </div>
-          )}
-
-          {localError && (
-            <div
-              className="mt-3 flex items-start gap-2 rounded-xl px-3 py-2 text-[12px]"
-              style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.18)', color: 'var(--status-red)' }}
-            >
-              <AlertTriangle size={13} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
-              <p className="min-w-0 break-words [overflow-wrap:anywhere]">
-                {approvalErrorText(localError)}
-              </p>
-            </div>
-          )}
-        </div>
-
-        {commentPreviewPanel}{taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}{retiredEmailAction&&<p role="status">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
-        <div className="mt-2.5 flex flex-wrap items-center gap-2">
-          {reviewControls.approve && (
-          <button
-            type="button"
-            onClick={handleApprove}
-            disabled={isBusy || retiredEmailAction
-              || (needsTaskLinkReview && !reviewedTaskLink)
-              || (needsRuntimeReview && !runtimeReviewReady) || (needsNativeReview && !nativeReviewReady)}
-            className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 text-[12px] font-semibold text-white shadow-sm disabled:opacity-60"
-            style={{ background: 'var(--accent-fill)', minHeight: needsNativeReview ? 44 : undefined }}
-          >
-            <CheckCircle2 size={13} strokeWidth={1.9} />
-            {compactApproveLabel}
-          </button>
-          )}
-          {reviewControls.reject && (
-          <button
-            type="button"
-            onClick={handleReject}
-            disabled={isBusy}
-            className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 text-[12px] font-medium disabled:opacity-60"
-            style={{ background: 'var(--surface-container-highest)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
-          >
-            Dismiss
-          </button>
-          )}
-          {waitingForReview}
-          {appRunInspectorButton}
-          <button
-            type="button"
-            onClick={() => setShowDetails((value) => !value)}
-            className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-[12px] font-medium"
-            style={{ color: 'var(--muted)' }}
-          >
-            {showDetails ? <ChevronUp size={14} strokeWidth={1.8} /> : <ChevronDown size={14} strokeWidth={1.8} />}
-            Details
-          </button>
-        </div>
-        {appRunInspector}
-      </div>
-    );
-  }
-
-  const reviewTitle = presentation.title || captureHeadline;
-  const reviewSummary = presentation.summary || outcome.detail;
-  const reviewEyebrow = presentation.eyebrow || proposerLabel;
-  const reviewChips = presentation.chips.length > 0
-    ? presentation.chips
-    : getCompactChips(action.action, displayParams);
-  const reviewBadge = presentation.badge ?? null;
+  const agent = getAgentActionProposerName(action);
+  const reader = action.requested_by_name?.trim() || 'the person who asked';
+  const notShown = contentState === 'unseen' ? 'Someone who can open this has to approve it.'
+    : contentState !== 'withheld' ? null
+    : action.action === 'comment_on_document' ? 'You cannot open this document, so the comment is not shown.'
+    : action.action === 'note_to_wiki' ? 'You are not shown which document this is.'
+    : action.content_withheld ? `Only ${reader} can read this draft.`
+    : 'Deft cannot show all of this here.';
+  const connected = action.connected_tool === true || action.action.startsWith('mcp__');
+  const lead = content.blocks.find((block) => block.kind === 'text' && block.lead);
+  const firstField = content.blocks.find((block) => block.kind === 'field');
+  const thing = disclosed && presentation.title ? presentation.title
+    : lead?.kind === 'text' ? lead.text
+    : firstField?.kind === 'field' ? `${firstField.label} ${firstField.value}` : '';
+  const confirmText = [
+    `${presentation.headline}${thing ? `: ${truncate(thing, 160)}` : ''}.`,
+    notShown ? `You have not been shown all of it. ${notShown}` : '',
+    content.unnamed ? NO_PLACE : '',
+    connected ? RUNS_OUTSIDE : '',
+  ].filter(Boolean).join(' ');
+  const time = action.created_at ? <ApprovalTime at={action.created_at} /> : null;
+  const audience = approvalAudience(action);
+  const chips = disclosed ? [presentation.badge, ...presentation.chips.map((chip) => chip.label), isAppRunAction ? presentation.sourceLabel : null]
+    .filter((label, index, all): label is string => Boolean(label) && all.indexOf(label) === index) : [];
+  const shownBlocks = special ? [] : view === 'compact' ? compactContent.blocks : content.blocks;
+  const reviewAbove = view === 'full' && <>{taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}</>;
 
   return (
-    <div
-      className="p-3 sm:p-3.5 mt-2 max-w-[460px] w-full min-w-0"
-      style={{
-        background: 'linear-gradient(180deg, color-mix(in srgb, var(--bg-elevated) 97%, var(--primary) 3%), var(--bg-elevated))',
-        border: '1px solid color-mix(in srgb, var(--border-strong) 78%, var(--primary) 22%)',
-        borderRadius: '18px',
-      }}
-    >
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 items-start gap-2.5">
-          <div
-            className="mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-xl"
-            style={{
-              background: 'color-mix(in srgb, var(--primary) 16%, transparent)',
-              color: 'var(--primary)',
-            }}
-            aria-hidden="true"
-          >
-            <CompactActionIcon icon={presentation.icon} />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.045em]" style={{ color: 'var(--primary)' }}>
-              {reviewEyebrow}
-            </p>
-            <p className="mt-0.5 text-[14px] font-semibold leading-snug break-words [overflow-wrap:anywhere]" style={{ color: 'var(--text-primary)' }}>
-              {reviewTitle}
-            </p>
-            {reviewSummary && (
-              <p className={`mt-1 text-[12px] leading-relaxed ${presentation.fullSummary ? '' : 'line-clamp-2 '}break-words [overflow-wrap:anywhere]`} style={{ color: 'var(--foreground-secondary)' }}>
-                {reviewSummary}
-              </p>
-            )}
-            {isCapture && (
-              <p className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
-                Nothing changes until you approve.
-              </p>
-            )}
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-1.5 sm:justify-end">
-          {reviewBadge && (
-            <span
-              className="text-[10px] px-2 py-0.5 rounded-full whitespace-nowrap font-semibold uppercase"
-              style={{
-                color: presentation.badgeTone === 'danger'
-                  ? 'var(--status-red)'
-                  : presentation.badgeTone === 'caution'
-                    ? 'var(--status-amber)'
-                    : 'var(--muted)',
-                background: presentation.badgeTone === 'danger'
-                  ? 'rgba(239,68,68,0.12)'
-                  : presentation.badgeTone === 'caution'
-                    ? 'rgba(245,158,11,0.12)'
-                    : 'var(--surface-container-highest)',
-                border: '1px solid var(--border)',
-              }}
-            >
-              {reviewBadge}
-            </span>
-          )}
-          {isPossiblyStale && (
-            <span
-              className="text-[10px] px-2 py-0.5 rounded-full whitespace-nowrap"
-              style={{ color: 'var(--status-amber)', background: 'rgba(245,158,11,0.1)' }}
-            >
-              Check source
-            </span>
-          )}
-          <span
-            className="text-[10px] px-2 py-0.5 rounded-full whitespace-nowrap"
-            style={{ color: 'var(--primary)', background: 'var(--bg-active)' }}
-          >
-            Needs approval
-          </span>
-        </div>
-      </div>
+    <section ref={cardRef} tabIndex={-1} aria-label={presentation.headline} data-approval-view={view}
+      className="deft-soft-card mt-2.5 grid w-full min-w-0 max-w-[460px] gap-2.5 px-4 py-3.5 outline-none sm:max-w-[540px]"
+      style={{ color: 'var(--on-surface)' }}>
+      <header className="min-w-0">
+        <p className="break-words text-[14px] font-semibold leading-5 [overflow-wrap:anywhere]">{presentation.headline}</p>
+        {(time || audience) && (
+          <p className="mt-0.5 break-words text-[12px] leading-4 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+            {time}{time && audience ? ', ' : ''}{audience}
+          </p>
+        )}
+      </header>
 
-      {reviewChips.length > 0 && (
-        <div
-          className="mt-3 flex flex-wrap gap-1.5 border-t pt-2.5"
-          style={{ borderColor: 'color-mix(in srgb, var(--border) 72%, transparent)' }}
-        >
-          {reviewChips
-            .filter((chip) => chip.label.toLowerCase() !== String(reviewBadge ?? '').toLowerCase())
-            .map((chip) => (
-              <span
-                key={`${chip.icon}-${chip.label}`}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium"
-                style={{
-                  color: 'var(--foreground-secondary)',
-                  background: 'color-mix(in srgb, var(--surface-container-highest) 82%, transparent)',
-                  border: '1px solid color-mix(in srgb, var(--border) 85%, transparent)',
-                }}
-              >
-                <CompactChipIcon icon={chip.icon} />
-                <span className="truncate">{chip.label}</span>
-              </span>
-            ))}
+      {disclosed && (
+        <div className="min-w-0 break-words text-[13px] leading-[18px] [overflow-wrap:anywhere]">
+          <p className="font-medium">{presentation.title}</p>
+          {presentation.summary && <p className="mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>{presentation.summary}</p>}
+          {chips.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {chips.map((label) => <span key={label} className="deft-chip max-w-full whitespace-normal break-words">{label}</span>)}
+            </div>
+          )}
         </div>
       )}
 
-      {!retiredEmailAction && !needsTaskLinkReview && !needsRuntimeReview && !needsNativeReview && <>
-      <div
-        className="mt-3 rounded-md px-3 py-2 min-w-0"
-        style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
-      >
-        <p className="text-[10px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--muted)' }}>
-          {presentation.detailsLabel}
-        </p>
-        <p className="text-[12px] font-medium mt-0.5 break-words [overflow-wrap:anywhere]" style={{ color: 'var(--foreground)' }}>
-          {outcome.label}
-        </p>
-        {draftDetailText ? (
-          <p
-            className="text-[11px] mt-1 max-h-72 overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-            style={{ color: 'var(--foreground-secondary)' }}
-          >
-            {draftDetailText}
-          </p>
-        ) : outcome.detail && (
-          <p className="text-[11px] mt-0.5 break-words [overflow-wrap:anywhere]" style={{ color: 'var(--foreground-secondary)' }}>
-            {outcome.detail}
-          </p>
-        )}
-      </div>
+      {contentState !== 'unseen' && !special && (shownBlocks.length > 0 || commentPreviewPanel) ? (
+        <ApprovalContentView blocks={shownBlocks} compact={view === 'compact'} onFits={onFits}>{commentPreviewPanel}</ApprovalContentView>
+      ) : !special && !disclosed && !notShown && (
+        <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Nothing more was sent with this.</p>
+      )}
+      {reviewAbove}
+      {notShown && <CardNotice icon={<Lock size={14} strokeWidth={1.9} />}>{notShown}</CardNotice>}
+      {content.unnamed && <CardNotice icon={<CircleHelp size={14} strokeWidth={1.9} />}>{NO_PLACE}</CardNotice>}
+      {connected && <CardNotice icon={<Plug size={14} strokeWidth={1.9} />}>{RUNS_OUTSIDE}</CardNotice>}
+      {retiredEmailAction && <p role="status" className="text-[13px]">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
 
-      <div
-        className="mt-2 rounded-md px-3 py-2 min-w-0"
-        style={{ background: 'rgba(124,107,79,0.06)', border: '1px solid rgba(124,107,79,0.14)' }}
-      >
-        <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--muted)' }}>
-          <Info size={12} strokeWidth={1.8} />
-          Source
-        </div>
-        {sourceQuote ? (
-          <p className="text-[12px] mt-1 break-words [overflow-wrap:anywhere]" style={{ color: 'var(--foreground-secondary)' }}>
-            "{truncate(sourceQuote, 180)}"
-          </p>
-        ) : (
-          <p className="text-[12px] mt-1" style={{ color: 'var(--foreground-secondary)' }}>
-            {action.proposer === 'employee' || action.source === 'mcp'
-              ? 'Proposed through MCP. No chat source message is attached.'
-              : 'No source excerpt is available. Review the proposed fields before approving.'}
-          </p>
-        )}
-        {sourceMessageId && sourceSpaceId && (
-          <a
-            href={`/chat?space=${sourceSpaceId}&message=${sourceMessageId}`}
-            className="inline-flex items-center gap-1 mt-1.5 text-[11px] underline underline-offset-2"
-            style={{ color: 'var(--primary)' }}
-          >
-            View source message
-            <ExternalLink size={12} strokeWidth={1.7} />
-          </a>
-        )}
-      </div>
-
-      </>}
-
-      {metaChips.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mt-2">
-          {metaChips.map((chip) => (
-            <span
-              key={chip}
-              className="text-[10px] px-2 py-0.5 rounded-full break-words"
-              style={{ color: 'var(--muted)', background: 'var(--surface-container-highest)', border: '1px solid var(--border)' }}
-            >
-              {chip}
-            </span>
-          ))}
+      {showDetails && (
+        <div id={detailsId} className="grid min-w-0 gap-1.5 break-words border-t pt-2.5 text-[12px] leading-4 [overflow-wrap:anywhere]"
+          style={{ borderColor: 'var(--ghost-border)', color: 'var(--on-surface-variant)' }}>
+          <p>{isAppRunAction ? presentation.sourceLabel : `Source: ${agent}`}{action.requested_by_name && action.proposer !== 'user' ? `, asked by ${action.requested_by_name}` : ''}</p>
+          {captureLabel && <p>{captureLabel}</p>}
+          {captureReason && <p>Why: {captureReason}</p>}
+          {sourceQuote && <p>“{sourceQuote}”</p>}
+          {!sourceQuote && !captureLabel && (action.proposer === 'employee' || action.source === 'mcp') && <p>Proposed through MCP. No chat source message is attached.</p>}
+          {workIntentStatus && action.params.work_intent_status !== 'proposed' && <p>Status: {workIntentStatus}</p>}
+          {metaChips.length > 0 && <p>{metaChips.join(', ')}</p>}
+          {isPossiblyStale && <p>This draft is older than an hour. Re-read the thread if the work has moved on.</p>}
+          <p>Nothing changes until you approve.</p>
+          {sourceMessageId && sourceSpaceId && (
+            <a href={`/chat?space=${sourceSpaceId}&message=${sourceMessageId}`} className={LINE_LINK} style={{ color: 'var(--primary)' }}>
+              Open source message
+              <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
+            </a>
+          )}
         </div>
       )}
 
-      <div className="text-[12px] mt-2 space-y-1" style={{ color: 'var(--foreground-secondary)' }}>
-        {!retiredEmailAction && !needsTaskLinkReview && !needsRuntimeReview && !needsNativeReview
-          && presentation.kind !== 'message' && !(action.action in ACTION_LABELS) && <GenericParams params={action.params} />}
-        {captureLabel && (
-          <p style={{ color: 'var(--muted)' }}>
-            {captureLabel}
-          </p>
-        )}
-        {captureReason && (
-          <p className="break-words [overflow-wrap:anywhere]" style={{ color: 'var(--muted)' }}>
-            Why: {truncate(captureReason, 160)}
-          </p>
-        )}
-        {workIntentStatus && action.params.work_intent_status !== 'proposed' && (
-          <p style={{ color: 'var(--muted)' }}>
-            Status: {workIntentStatus}
-          </p>
-        )}
-        {isPossiblyStale && (
-          <p style={{ color: 'var(--muted)' }}>
-            This capture is older than an hour. Check the source before approving.
-          </p>
-        )}
-        {localError && (
-          <div
-            className="mt-2 flex items-start gap-2 rounded-md px-2.5 py-2"
-            style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.18)', color: 'var(--status-red)' }}
-          >
-            <AlertTriangle size={13} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
-            <p className="min-w-0 break-words [overflow-wrap:anywhere]">
-              {approvalErrorText(localError)}
-            </p>
-          </div>
-        )}
-      </div>
+      {localError && <Callout tone="error" urgent><span className="break-words [overflow-wrap:anywhere]">{approvalErrorText(localError)}</span></Callout>}
 
-      {commentPreviewPanel}{taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}{retiredEmailAction&&<p role="status">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
-      <div className="flex flex-col sm:flex-row gap-2 mt-3">
-        {reviewControls.approve && (
-        <button
-          onClick={handleApprove}
-          disabled={isBusy || retiredEmailAction
-            || (needsTaskLinkReview && !reviewedTaskLink)
-            || (needsRuntimeReview && !runtimeReviewReady) || (needsNativeReview && !nativeReviewReady)}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] font-medium text-white disabled:opacity-60 min-h-[32px]"
-          style={{ background: 'var(--status-green)', minHeight: needsNativeReview || needsRuntimeReview ? 44 : undefined }}
-        >
-          <CheckCircle2 size={13} strokeWidth={1.8} />
-          {approveLabel}
-        </button>
+      <div className="flex flex-wrap items-center gap-2">
+        {reviewControls.approve && press !== 'none' && (
+          <button type="button" ref={approveRef} onClick={pressMain} disabled={isBusy || press === 'wait'} className="deft-btn deft-btn-primary">
+            {press === 'review' ? 'Review' : presentation.approveLabel}
+          </button>
         )}
         {reviewControls.reject && (
-        <button
-          onClick={handleReject}
-          disabled={isBusy}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-[11px] font-medium disabled:opacity-60 min-h-[32px]"
-          style={{ background: 'var(--bg-overlay)', color: 'var(--text-secondary)', minHeight: needsNativeReview || needsRuntimeReview ? 44 : undefined }}
-        >
-          <XCircle size={13} strokeWidth={1.8} />
-          Dismiss
-        </button>
+          <button type="button" onClick={handleReject} disabled={isBusy} className="deft-btn deft-btn-secondary">
+            Dismiss
+          </button>
         )}
         {waitingForReview}
+        {!reviewControls.approve && press === 'review' && (
+          <button type="button" onClick={openFull} className="deft-btn deft-btn-secondary">Show all</button>
+        )}
         {appRunInspectorButton}
+        <button type="button" onClick={() => setShowDetails((value) => !value)} aria-expanded={showDetails} aria-controls={showDetails ? detailsId : undefined}
+          className="deft-btn deft-btn-ghost">
+          Details
+        </button>
+        {variant === 'compact' && view === 'full' && (
+          <button type="button" onClick={() => setOpenedFor(null)} className="deft-btn deft-btn-ghost">Show less</button>
+        )}
       </div>
       {appRunInspector}
-    </div>
+      {confirming && press === 'confirm' && (
+        <ConfirmDialog title={`${presentation.approveLabel}?`} message={confirmText} confirmLabel={presentation.approveLabel}
+          danger={TAKES_AWAY.test(presentation.approveLabel)} returnFocusRef={approveRef}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => { setConfirming(false); void handleApprove(); }} />
+      )}
+    </section>
   );
 }

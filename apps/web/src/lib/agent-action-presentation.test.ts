@@ -312,9 +312,9 @@ test('a refused approval is shown whole: only a runaway text is cut', () => {
   const runaway = approvalErrorText('x'.repeat(APPROVAL_ERROR_TEXT_LIMIT + 1));
   assert.equal(runaway.length, APPROVAL_ERROR_TEXT_LIMIT);
   assert.ok(runaway.endsWith('...'));
-  // Both variants of the card show their error through it, and neither cuts it itself.
+  // The card shows its error through it, in the one place both views share, and does not cut it itself.
   const card = readFileSync(new URL('../components/agent-action-card.tsx', import.meta.url), 'utf8');
-  assert.equal((card.match(/\{approvalErrorText\(localError\)\}/g) ?? []).length, 2);
+  assert.equal((card.match(/\{approvalErrorText\(localError\)\}/g) ?? []).length, 1);
   assert.doesNotMatch(card, /truncate\(localError/);
 });
 

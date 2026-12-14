@@ -69,6 +69,27 @@ test('a place the server cannot name is said to be unnamed; a server that does n
   assert.equal(unnamed(undefined), false);
 });
 
+test('the project is the one the server names, also when it names none', () => {
+  const params = { title: 'Book the van', project_name: 'Harbor', project_title: 'Harbor', project: 'Harbor' };
+  for (const action of ['create_task', 'task_create']) {
+    for (const target of [{ kind: 'project', id: 'p', name: 'Launch' }, { kind: 'project', id: '', name: null }] as const) {
+      const shown = `${approvalRequest({ action, params, target, proposer: 'defty' }).headline} ${blocksText(approvalContent({ id: 'a', action, params, target }).blocks)}`;
+      assert.doesNotMatch(shown, /Harbor/, `${action}, ${target.name}`);
+      assert.equal(/Launch/.test(shown), target.name !== null);
+    }
+  }
+});
+
+test('an app action shows what its preview holds, field by field, and no id of the run', () => {
+  const text = contentText('app_run_invoke', {
+    run_id: 'run-1', capability_label: 'send_email', provider_label: 'opaque', resource_ids: ['record-1'],
+    safe_preview: { title: 'Send campaign email', summary: 'One message', fields: { recipient: 'sam@example.test', provider_kind: 'sandbox' }, resource_refs: [{ resource_id: 'record-1', label: 'Spring campaign' }] },
+  });
+  assert.match(text, /Recipient: sam@example\.test/);
+  assert.match(text, /Spring campaign/);
+  assert.doesNotMatch(text, /run-1|record-1|\{/);
+});
+
 test('what was withheld, or may not be seen, is never among the blocks', () => {
   const params = { title: 'SECRET title', markdown: { content_omitted: true, content_bytes: 1200, left: 'SECRET' }, summary: 'SECRET words', drive_id: 'drive-1' };
   const withheld = approvalContent({ id: 'a', action: 'create_document', params, content_withheld: true });
@@ -77,6 +98,8 @@ test('what was withheld, or may not be seen, is never among the blocks', () => {
   assert.equal(withheld.partial, true);
   assert.deepEqual(approvalContent({ id: 'a', action: 'create_document', params, content_redacted: true }).blocks, []);
   assert.equal(approvalContent({ id: 'a', action: 'document_send', params: { filename: 'a.md', content_preview: 'Start' } }).partial, true);
+  // Only the person who asked is sent which document a publish is of; the card names it above the content.
+  assert.equal(approvalContent({ id: 'a', action: 'note_to_wiki', params: { note_id: 'n', type: 'fact' } }).partial, true);
 });
 
 test('a compact card says when it left something out', () => {
@@ -129,7 +152,7 @@ const SAMPLES: Record<string, Sample> = {
   remove_dependency: { params: { source_task_identifier: 'WEB-101', target_task_identifier: 'WEB-102', type: 'blocks' } },
   create_reminder: { target: { kind: 'person', id: 'u', name: 'marker person' }, params: { content: M('content'), remind_at: '2026-12-17T09:30:00Z' } },
   create_note: { target: room, params: { title: M('title'), content: M('content'), visibility: 'space', visibility_space_id: 'marker-space' }, elsewhere: ['marker-space'] },
-  note_to_wiki: { params: { note_id: 'marker-note', type: 'fact' } },
+  note_to_wiki: { params: { note_id: 'marker-note', type: 'fact', resolved_note_title: 'Lease terms' }, elsewhere: ['Lease terms'] },
   create_document: { target: { kind: 'place', id: 'd', name: 'marker drive' }, params: { title: M('title'), kind: 'spreadsheet', markdown: M('text'), columns: [{ name: M('column'), type: 'number' }], initial_rows: [[M('cell'), 7]], drive_id: 'marker-drive', folder_id: 'marker-folder', parent_document_id: 'marker-parent' }, elsewhere: ['marker-drive'] },
   edit_document: { params: { document_id: 'marker-document', ops: [{ op: 'replace', block_id: 'marker-block', markdown: M('text') }, { op: 'delete', block_id: 'marker-gone' }], summary: M('summary'), mode: 'suggest' } },
   write_sheet_cells: { params: { document_id: 'marker-document', ops: [{ op: 'set_cells', cells: [{ cell: 'C3', raw: M('cell') }] }], summary: M('summary'), mode: 'direct' } },

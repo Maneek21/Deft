@@ -210,7 +210,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     if (key === 'title' && filled(value)) { lead.push({ kind: 'text', name: key, text: value, lead: true }); continue; }
     // The name a proposal gives a person or a project is not checked; the one looked up by id is.
     if (key === 'assignee_name' && filled(params.assignee_id)) continue;
-    if (['project_name', 'project_title', 'project'].includes(key) && filled(params.project_id)) continue;
+    if (['project_name', 'project_title', 'project'].includes(key) && (target || filled(params.project_id))) continue;
     if (key === 'link_record' && filled(params.link_record_title)) continue;
     if (key === 'module_id' && filled(params.module_name)) continue;
     if (key === 'collection_key' && filled(params.collection_name)) continue;
@@ -227,6 +227,16 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     if (key === 'data' && isRecord(value) && action.action.startsWith('module_record')) {
       for (const [field, next] of Object.entries(value)) if (next !== undefined) add(field, next, { label: field.replaceAll('_', ' ') });
       continue;
+    }
+    if (action.action === 'app_run_invoke') {
+      // Its title, summary, tool and provider stand above the content on every card.
+      if (['run_id', 'resource_ids', 'capability_label', 'provider_label'].includes(key)) continue;
+      if (key === 'safe_preview' && isRecord(value)) {
+        const { title: _title, summary: _summary, fields, resource_refs: refs, ...rest } = value;
+        for (const [field, next] of Object.entries({ ...(isRecord(fields) ? fields : {}), ...rest })) if (next !== undefined) add(field, next);
+        for (const ref of Array.isArray(refs) ? refs : []) if (isRecord(ref) && filled(ref.label)) add('resource', ref.label, { label: 'Uses' });
+        continue;
+      }
     }
     if (key === 'projects' && Array.isArray(value)) { for (const project of value) addPlanProject(project); continue; }
     add(key, value, { cleared: action.action === 'set_due_date' || action.action === 'assign_task' });
@@ -246,6 +256,8 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
     if (action.action === 'wiki_update' && !Number.isSafeInteger(params.expected_version)) {
       facts.push({ kind: 'field', name: 'expected_version', label: 'Expected version', value: 'not included in proposal' });
     }
+    // The server keeps the document's title for the person who asked; anyone else is not told which one it is.
+    if (action.action === 'note_to_wiki' && !filled(params.resolved_note_title)) partial = true;
     if (typeof params.row_count === 'number' && params.row_count > (Array.isArray(params.rows) ? params.rows.length : 0)) partial = true;
     if (typeof params.content !== 'string' && (filled(params.content_preview) || filled(params.content_sha256))) partial = true;
   }
