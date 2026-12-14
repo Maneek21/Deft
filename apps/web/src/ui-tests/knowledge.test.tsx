@@ -135,5 +135,7 @@ test('a list or a count that could not load says so, and is not shown as empty o
   // A count of nothing that is known is shown as nothing, not left out.
   assert.match(source(SKILLS), /<SegmentedTabs[\s\S]{0,80}?showZero/);
   assert.doesNotMatch(source(SKILLS), /installed_on_agents: 0/);
+  // Beside the menu a tablet has room for one card in a row: two broke a skill's name inside a word.
+  assert.match(source(SKILLS), /grid-cols-1 lg:grid-cols-2 xl:grid-cols-3/);
   assert.doesNotMatch(source(SKILL), /installed_on_agents \?\? 0\} agents/);
 });
