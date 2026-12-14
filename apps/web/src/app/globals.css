@@ -656,6 +656,7 @@ button.deft-soft-card:disabled { opacity: .5; cursor: not-allowed; }
 
 .deft-icon-button {
   display: inline-flex;
+  width: fit-content; /* a column would stretch it to its own width */
   min-width: 2rem;
   min-height: 2rem;
   align-items: center;
