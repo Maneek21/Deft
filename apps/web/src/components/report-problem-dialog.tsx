@@ -140,7 +140,7 @@ function ReportProblemForm({ onClose }: { onClose: () => void }) {
           What you write is sent to the Deft team with technical details (release, browser, recent request IDs). Don&apos;t include passwords or private content.
         </p>
         {state.kind === 'editing' && state.error && (
-          <p role="alert" className="rounded-lg px-3 py-2 text-[0.8125rem]" style={{ background: 'rgba(147,0,10,0.3)', color: 'var(--error)' }}>{state.error}</p>
+          <p role="alert" className="rounded-lg px-3 py-2 text-[0.8125rem]" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>{state.error}</p>
         )}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className="h-9 rounded-lg px-4 text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Cancel</button>

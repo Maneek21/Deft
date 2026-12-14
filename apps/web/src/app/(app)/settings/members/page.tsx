@@ -780,7 +780,7 @@ export default function MembersPage() {
         )}
 
         {roleError && (
-          <div className="rounded px-3 py-2 text-[12px]" style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}>
+          <div className="rounded px-3 py-2 text-[12px]" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
             {roleError}
             <BuySeatsLink href={roleSeatsHref} />
           </div>
@@ -811,7 +811,7 @@ export default function MembersPage() {
               </button>
             </div>
             {inviteError && (
-              <div className="mb-3 rounded px-3 py-2 text-[12px]" style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}>
+              <div className="mb-3 rounded px-3 py-2 text-[12px]" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
                 {inviteError}
                 <BuySeatsLink href={inviteSeatsHref} />
               </div>
@@ -943,7 +943,7 @@ export default function MembersPage() {
                         <Pill>{roleLabel(m.role)}</Pill>
                         <Pill>{m.stats.assigned_tasks_open} open tasks</Pill>
                         <Pill className="hidden sm:inline-flex">{m.stats.spaces} spaces</Pill>
-                        {agentStateOf(m) && <Pill tone={agentStateOf(m) === 'Stopped' ? { color: 'var(--error)', bg: 'rgba(147,0,10,0.2)' } : undefined}>{agentStateOf(m)}</Pill>}
+                        {agentStateOf(m) && <Pill tone={agentStateOf(m) === 'Stopped' ? { color: 'var(--error)', bg: 'var(--danger-subtle)' } : undefined}>{agentStateOf(m)}</Pill>}
                       </div>
                     </div>
                     <ChevronDown size={14} className="-rotate-90 opacity-40" />
@@ -1139,7 +1139,7 @@ export default function MembersPage() {
                               {/* A refused removal keeps the loaded choices, so another can be picked. */}
                               {offboardingError && (
                               <div className="mt-3 grid gap-2">
-                                <p className="rounded px-2 py-1.5 text-[12px]" style={{ color: 'var(--error)', background: 'rgba(147,0,10,0.16)' }}>{offboardingError}</p>
+                                <p className="rounded px-2 py-1.5 text-[12px]" style={{ color: 'var(--error)', background: 'var(--danger-subtle)' }}>{offboardingError}</p>
                                 {!offboardingPreview && (
                                   <button
                                     type="button"
@@ -1258,7 +1258,7 @@ export default function MembersPage() {
                                   || (offboardingHasDrive && offboardingDriveChoice === 'hand_over' && !offboardingSelected)
                                 }
                                 className="h-8 rounded-md px-2 text-[11px] font-semibold disabled:opacity-50"
-                                style={{ background: 'var(--error)', color: 'white' }}
+                                style={{ background: 'var(--danger-fill)', color: 'white' }}
                               >
                                 {removingId === detail.member.id ? 'Removing...' : offboardingHandoffCount > 0 ? 'Transfer and remove' : 'Confirm remove'}
                               </button>

@@ -68,7 +68,7 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
         aria-label="Link a document or create a sub-page"
         className="w-[320px] max-w-[calc(100vw-24px)] max-h-[340px] overflow-y-auto rounded-xl border p-1.5 shadow-xl"
         style={{
-          background: 'var(--surface-container-low)',
+          background: 'var(--surface-container)',
           borderColor: 'var(--outline-variant)',
         }}
       >
@@ -114,7 +114,7 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
                   onClick={() => command(item)}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors"
                   style={{
-                    background: isSelected ? 'var(--bg-hover, var(--surface-container-high))' : 'transparent',
+                    background: isSelected ? 'var(--bg-active)' : 'transparent',
                     color: 'var(--on-surface)',
                   }}
                 >
@@ -149,7 +149,7 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
                   onClick={() => command(createItem)}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors"
                   style={{
-                    background: isSelected ? 'var(--bg-hover, var(--surface-container-high))' : 'transparent',
+                    background: isSelected ? 'var(--bg-active)' : 'transparent',
                     color: 'var(--on-surface)',
                   }}
                 >

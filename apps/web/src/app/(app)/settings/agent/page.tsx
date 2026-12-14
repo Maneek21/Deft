@@ -961,12 +961,7 @@ export default function AgentSettingsPage() {
             key={t.id}
             className="text-[12px] px-4 py-2 rounded-lg font-medium"
             style={{
-              background:
-                t.kind === 'success'
-                  ? 'var(--success)'
-                  : t.kind === 'error'
-                  ? 'var(--danger-fill)'
-                  : 'var(--accent-fill)',
+              background: t.kind === 'error' ? 'var(--danger-fill)' : 'var(--accent-fill)',
               color: 'white',
               boxShadow: 'var(--glass-shadow)',
             }}
