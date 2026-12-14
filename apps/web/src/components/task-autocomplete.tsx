@@ -79,7 +79,7 @@ export function TaskAutocomplete({ query, onSelect, onClose, anchorRef, onResult
       {results.map((task, i) => (
         <button key={task.id} onClick={() => onSelect(task)}
           type="button"
-          className={`deft-menu-item flex w-full items-center gap-2 px-2 py-1 text-left !text-[var(--on-surface)]${i === selectedIndex ? ' !bg-[var(--bg-hover)]' : ''}`}>
+          className={`deft-menu-item flex w-full items-center gap-2 px-2 py-1 text-left !text-[var(--on-surface)]${i === selectedIndex ? ' deft-option-chosen' : ''}`}>
           <RecordKey value={`${task.project_prefix}-${task.number}`} />
           <span className="min-w-0 flex-1 truncate text-[13px]">
             {task.title}

@@ -997,6 +997,30 @@ textarea.deft-input { padding-block: 7px; }
   }
 }
 
+/* ── The chosen row of a floating list ───────────────────────────
+   The slash menu, the document link list, the Share picker: the row Enter takes. Its tint alone is faint on a card, so
+   the text is heavier too and a bar runs down its leading edge. */
+.deft-option-chosen {
+  position: relative;
+  background: var(--bg-active);
+  font-weight: 600;
+}
+.deft-option-chosen::before {
+  content: "";
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--primary-container);
+}
+@media (forced-colors: active) {
+  .deft-option-chosen {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 /* ── Placeholder ─────────────────────────────────────────────── */
 ::placeholder { color: var(--outline); }
 

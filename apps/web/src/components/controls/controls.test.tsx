@@ -10,7 +10,11 @@ import { MenuSelect } from './menu-select';
 import { Checkbox } from './checkbox';
 import { ChoiceList } from './choice-list';
 import { Callout } from './callout';
+<<<<<<< HEAD
 import { resolve, tokensFor } from '@/ui-tests/theme-tokens';
+=======
+import { resolve, tokensFor } from '../../ui-tests/theme-tokens';
+>>>>>>> origin/look/170-look
 
 const options = [{ value: 'a', label: 'Alpha', description: 'First', badge: 'Default' }, { value: 'b', label: 'Beta', description: 'Second' }];
 test('MenuSelect names its collapsed menu trigger and chosen value', () => {
@@ -88,9 +92,15 @@ test('final review M1: colours are tokens: no white literal on the primary pair,
   const css = readFileSync(path.join(components, '..', 'app', 'globals.css'), 'utf8');
   assert.match(css, /\.deft-btn-primary \{[^}]*color: var\(--on-primary-container\)/);
   assert.doesNotMatch(/\.deft-btn-primary \{[^}]*\}/.exec(css)![0], /#fff/i);
+<<<<<<< HEAD
   // The tokens these rely on have a colour in both themes, also where light takes the one of :root.
   for (const theme of ['light', 'dark'] as const) for (const token of ['--on-primary-container', '--error']) {
     assert.equal(resolve(tokensFor(theme), token).length, 4, `${token} in ${theme}`);
+=======
+  // The tokens these rely on are a solid colour in both modes.
+  for (const theme of ['light', 'dark'] as const) for (const token of ['--on-primary-container', '--error']) {
+    assert.equal(resolve(tokensFor(theme), token)[3], 1, `${token} in ${theme}`);
+>>>>>>> origin/look/170-look
   }
 });
 test('final review I5: no native select on the drive and document surfaces (the attach picker uses MenuSelect)', () => {

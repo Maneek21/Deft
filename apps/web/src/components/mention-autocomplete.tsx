@@ -94,9 +94,9 @@ function normalizeMembers(list: ApiMember[]): Member[] {
   }));
 }
 
-/** One name in the list. The one the arrow keys or the pointer are on is shaded. */
+/** One name in the list. The one the arrow keys or the pointer are on is the chosen row of every floating list. */
 const optionClass = (current: boolean) =>
-  `deft-menu-item flex w-full items-center gap-2.5 px-2 py-1 text-left text-[13px] !text-[var(--on-surface)]${current ? ' !bg-[var(--bg-hover)]' : ''}`;
+  `deft-menu-item flex w-full items-center gap-2.5 px-2 py-1 text-left text-[13px] !text-[var(--on-surface)]${current ? ' deft-option-chosen' : ''}`;
 
 export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange, peopleOnly = false, noBroadcast = false, placement = 'above' }: Props) {
   const deftyUserId = useDeftyUserId();

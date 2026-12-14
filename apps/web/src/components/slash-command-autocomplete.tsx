@@ -86,18 +86,18 @@ export function SlashCommandAutocomplete({
             onClick={() => onSelect(cmd)}
             onMouseEnter={() => setSelectedIndex(i)}
             type="button"
-            className={`deft-menu-item flex w-full items-center gap-3 px-2 py-1.5 text-left${i === selectedIndex ? ' !bg-[var(--bg-hover)]' : ''}`}
+            className={`deft-menu-item flex w-full items-center gap-3 px-2 py-1.5 text-left font-medium${i === selectedIndex ? ' deft-option-chosen' : ''}`}
           >
             <Icon size={16} strokeWidth={1.5} style={{ flexShrink: 0 }} />
             <div className="flex-1 min-w-0">
-              <div className="text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>
+              <div className="text-[13px]" style={{ color: 'var(--on-surface)' }}>
                 /{cmd.name}
               </div>
-              <div className="text-[12px] leading-4" style={{ color: 'var(--outline)' }}>
+              <div className="text-[12px] font-normal leading-4" style={{ color: 'var(--outline)' }}>
                 {cmd.description}
               </div>
             </div>
-            <span className="hidden flex-shrink-0 text-[11px] md:inline" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
+            <span className="hidden flex-shrink-0 text-[11px] font-normal md:inline" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
               {cmd.usage}
             </span>
           </button>
