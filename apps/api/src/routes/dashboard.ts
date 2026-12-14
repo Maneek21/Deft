@@ -4,6 +4,7 @@ import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
+import { withActionReceipts } from '../lib/agent-action-receipts.js';
 import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
@@ -719,7 +720,8 @@ dashboardRoutes.get('/agent-activity', async (c) => {
     return shown;
   });
 
-  return c.json(await withViewerCanReview(user, await withApprovalReviewFacts(user, recentActions.map(redactActionContent))));
+  const shownActions = await withApprovalReviewFacts(user, recentActions.map(redactActionContent));
+  return c.json(await withActionReceipts(user, await withViewerCanReview(user, shownActions)));
 });
 
 /**
