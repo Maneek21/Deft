@@ -128,6 +128,7 @@ function localMaps(source: string): number[] {
 
 /** Maps another lane still holds: how many, and whose they are. An entry goes with its map. */
 const HELD: Record<string, [count: number, owner: string]> = {
+  'app/(app)/settings/teams/page.tsx': [1, 'Settings: P0 and P1 both take the warning tone'],
   'app/(app)/dashboard/lib/dashboard-helpers.ts': [1, 'Home: the in-review nudge takes the highlight'],
   'components/task-detail.tsx': [2, 'Tasks: the finished-subtask tick and title'],
 };
