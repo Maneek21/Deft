@@ -13,7 +13,7 @@ test('V21 follow-up: the badges in the sidebar and the bell sit on a fill token'
   const sidebar = read('../components/sidebar.tsx');
   const count = sidebar.slice(sidebar.indexOf('function RowCount('), sidebar.indexOf('const rowWeight'));
   assert.match(count, /deft-count \$\{forYou \? 'text-white' : ''\}[^>]*style=\{forYou \? \{ background: 'var\(--accent-fill\)' \} : undefined\}/, 'the badges in the side menu');
-  assert.equal((sidebar.match(/text-white/g) ?? []).length, 3, 'white text only there, on a project\'s own colour, and in the status window');
+  assert.equal((sidebar.match(/text-white/g) ?? []).length, 2, 'white text only there and on a project\'s own colour');
   // 170: the bell moved into its own component, shared by the side menu and the phone's bar.
   assert.match(read('../components/notification-bell.tsx'), /text-white"\s*style=\{\{ background: 'var\(--accent-fill\)' \}\}/, 'the bell badge');
 });
