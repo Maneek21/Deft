@@ -274,7 +274,7 @@ export default function ProfileSettingsPage() {
         <form onSubmit={handleSave} className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_240px]">
           <section className="min-w-0 space-y-5">
             <div hidden={section !== 'identity'} className="deft-soft-card min-w-0 p-5">
-              <h2 className="mb-4 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+              <h2 className="mb-4 deft-section-title">
                 Work identity
               </h2>
               <div className="grid min-w-0 gap-4 md:grid-cols-2">
@@ -300,9 +300,8 @@ export default function ProfileSettingsPage() {
                           title={`Avatar option ${index + 1}`}
                           className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl p-2 transition hover:scale-[1.02]"
                           style={{
-                            background: selected ? 'color-mix(in srgb, var(--accent) 14%, var(--surface))' : 'var(--surface)',
-                            border: selected ? '1px solid var(--accent)' : '1px solid var(--border)',
-                            boxShadow: selected ? '0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent)' : 'none',
+                            background: selected ? 'var(--bg-active)' : 'var(--surface)',
+                            border: selected ? '1px solid var(--primary-container)' : '1px solid var(--border)',
                           }}
                         >
                           <img src={avatar} alt="" className="h-16 w-16 rounded-full object-cover" />
@@ -350,7 +349,7 @@ export default function ProfileSettingsPage() {
             </div>
 
             <div hidden={section !== 'preferences'} className="deft-soft-card p-5">
-              <h2 className="mb-4 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+              <h2 className="mb-4 deft-section-title">
                 Availability and preferences
               </h2>
               <div className="grid gap-4 md:grid-cols-2">
@@ -435,7 +434,7 @@ export default function ProfileSettingsPage() {
 
           <aside className="space-y-5">
             <div className="deft-soft-card p-5">
-              <h2 className="mb-3 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+              <h2 className="mb-3 deft-section-title">
                 Preview
               </h2>
               <div className="flex items-start gap-3">
@@ -471,7 +470,7 @@ export default function ProfileSettingsPage() {
         </div>
         <section hidden={section !== 'security'} aria-label="Account security">
             <div className="deft-soft-card p-5">
-              <h2 className="mb-3 flex items-center gap-2 text-[15px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+              <h2 className="mb-3 flex items-center gap-2 deft-section-title">
                 <KeyRound size={16} />
                 Password
               </h2>

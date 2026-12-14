@@ -88,10 +88,7 @@ export default function ApiAccessPage() {
     <div className="p-6 max-w-[820px]">
       <div className="mb-4 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
         <div>
-          <h2
-            className="text-[18px] font-semibold"
-            style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-          >
+          <h2 className="deft-page-title">
             Service API access
           </h2>
           <ServiceApiAccessIntro />
@@ -262,7 +259,7 @@ function AccessNote({
       <p className="text-[13px] font-semibold mt-3" style={{ color: 'var(--foreground)' }}>{title}</p>
       <p className="text-[12px] leading-relaxed mt-1" style={{ color: 'var(--muted)' }}>{body}</p>
       {cta && (
-        <p className="text-[11px] font-medium mt-3" style={{ color: 'var(--accent)' }}>{cta}</p>
+        <p className="text-[11px] font-medium mt-3" style={{ color: 'var(--primary)' }}>{cta}</p>
       )}
     </>
   );

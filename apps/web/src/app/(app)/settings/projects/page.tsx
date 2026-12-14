@@ -98,8 +98,7 @@ export default function ProjectsRecoveryPage() {
         </div>
       ) : projects.length === 0 ? (
         <div
-          className="flex flex-col items-center justify-center py-16 px-6 rounded-lg text-center"
-          style={{ background: 'var(--surface-container-low)', border: '1px dashed var(--border-default, var(--outline-variant))' }}
+          className="flex flex-col items-center justify-center py-16 px-6 rounded-lg text-center border border-dashed border-[var(--outline-variant)]"
         >
           <FolderX size={32} strokeWidth={1.25} style={{ color: 'var(--muted)' }} />
           <p className="text-[13px] mt-3 font-medium" style={{ color: 'var(--foreground)' }}>Nothing is in recovery.</p>
@@ -112,8 +111,7 @@ export default function ProjectsRecoveryPage() {
           {projects.map((p) => (
             <div
               key={p.id}
-              className="flex items-center gap-3 px-3 py-3 rounded-lg"
-              style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default, var(--outline-variant))' }}
+              className="deft-soft-card flex items-center gap-3 px-3 py-3 "
             >
               <div className="w-8 h-8 rounded-md flex items-center justify-center flex-shrink-0" style={{ background: p.color ?? 'var(--surface-container)' }}>
                 <Archive size={14} strokeWidth={1.5} style={{ color: 'var(--on-primary, white)' }} />
@@ -157,10 +155,9 @@ function RecoveryNote({
 }) {
   return (
     <div
-      className="rounded-xl p-4"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default, var(--outline-variant))' }}
+      className="deft-soft-card p-4"
     >
-      <Icon size={16} strokeWidth={1.75} style={{ color: 'var(--accent)' }} />
+      <Icon size={16} strokeWidth={1.75} style={{ color: 'var(--primary)' }} />
       <p className="text-[13px] font-semibold mt-3" style={{ color: 'var(--foreground)' }}>{title}</p>
       <p className="text-[12px] leading-relaxed mt-1" style={{ color: 'var(--muted)' }}>{body}</p>
     </div>

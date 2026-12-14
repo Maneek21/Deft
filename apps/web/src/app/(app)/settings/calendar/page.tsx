@@ -162,10 +162,7 @@ function OutboundSection() {
 
   return (
     <section className="mb-10">
-      <h3
-        className="text-sm font-semibold mb-1"
-        style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-      >
+      <h3 className="deft-section-title mb-1">
         Show Deft in your calendar
       </h3>
       <p className="text-sm mb-3 leading-relaxed" style={{ color: 'var(--muted)' }}>
@@ -323,10 +320,7 @@ function InboundSection() {
   return (
     <section>
       <div className="flex items-center justify-between mb-1">
-        <h3
-          className="text-sm font-semibold"
-          style={{ color: 'var(--muted)', fontFamily: 'var(--font-heading)' }}
-        >
+        <h3 className="deft-section-title">
           Connect external calendars to Deft
         </h3>
         {!showAdd && (

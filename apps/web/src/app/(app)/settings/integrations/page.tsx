@@ -219,7 +219,7 @@ export default function IntegrationsPage() {
 
       <div className="mt-10">
         <div className="flex items-center justify-between mb-1">
-          <h2 className="text-[1.125rem] font-semibold" style={{ color: 'var(--on-surface)' }}>
+          <h2 className="deft-section-title">
             Connected tool servers
           </h2>
           <button
@@ -514,10 +514,9 @@ function IntegrationRoute({
   return (
     <Link
       href={href}
-      className="rounded-xl p-4"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default, var(--outline-variant))' }}
+      className="deft-soft-card p-4"
     >
-      <Icon size={16} strokeWidth={1.75} style={{ color: 'var(--accent)' }} />
+      <Icon size={16} strokeWidth={1.75} style={{ color: 'var(--primary)' }} />
       <p className="text-[13px] font-semibold mt-3" style={{ color: 'var(--foreground)' }}>{title}</p>
       <p className="text-[12px] leading-relaxed mt-1" style={{ color: 'var(--muted)' }}>{body}</p>
     </Link>

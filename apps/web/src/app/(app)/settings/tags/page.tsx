@@ -210,7 +210,7 @@ export default function TagsPage() {
                     {canDeleteTags && (
                       <button onClick={(e) => handleDelete(tag.id, e)}
                         aria-label={`Delete tag ${tag.name}`}
-                        className="p-0.5 rounded opacity-60 hover:opacity-100 transition-opacity flex-shrink-0"
+                        className="deft-icon-button flex-shrink-0 -my-1.5"
                         style={{ color: 'var(--muted)' }}>
                         <X size={13} />
                       </button>
@@ -222,13 +222,11 @@ export default function TagsPage() {
 
             {/* Entities panel */}
             {selectedTag && (
-              <div className="rounded-xl overflow-hidden"
-                style={{ border: '1px solid var(--border)' }}>
+              <div className="deft-soft-card overflow-hidden">
                 <div className="px-4 py-3 flex items-center gap-2"
                   style={{ background: 'var(--surface-container)', borderBottom: '1px solid var(--border)' }}>
                   <div className="w-3 h-3 rounded-full" style={{ background: selectedTag.color || 'var(--muted)' }} />
-                  <h3 className="text-[14px] font-semibold"
-                    style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+                  <h3 className="deft-section-title">
                     #{selectedTag.name}
                   </h3>
                   <span className="text-[11px] ml-1" style={{ color: 'var(--muted)' }}>
@@ -294,8 +292,7 @@ export default function TagsPage() {
 function TagStat({ label, value }: { label: string; value: number }) {
   return (
     <div
-      className="rounded-xl px-3 py-3"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default, var(--outline-variant))' }}
+      className="deft-soft-card px-3 py-3"
     >
       <p className="text-[20px] font-semibold tabular-nums" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
         {value}
