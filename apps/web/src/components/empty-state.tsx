@@ -5,45 +5,25 @@ import React from 'react';
 type Props = {
   icon: React.ReactNode;
   title: string;
+  /** What belongs here, and the one next step. */
   description: string;
   action?: { label: string; onClick: () => void } | { label: string; href: string };
 };
 
 export function EmptyState({ icon, title, description, action }: Props) {
   return (
-    <div className="flex flex-col items-center justify-center h-full gap-4 py-20">
-      <div
-        className="w-10 h-10 rounded-xl flex items-center justify-center"
-        style={{ background: 'var(--surface-container-high)' }}
-      >
+    <div className="flex h-full flex-col items-center justify-center gap-4 px-4 py-20">
+      <div className="flex h-10 w-10 items-center justify-center rounded-[var(--radius-md)] bg-[var(--surface-container-high)] text-[var(--on-surface-variant)]">
         {icon}
       </div>
-      <div className="text-center max-w-[320px]">
-        <h3 className="text-[16px] font-semibold" style={{ color: 'var(--on-surface)' }}>
-          {title}
-        </h3>
-        <p className="text-[13px] mt-1" style={{ color: 'var(--outline)' }}>
-          {description}
-        </p>
+      <div className="max-w-[320px] text-center">
+        <h3 className="deft-section-title text-[var(--on-surface)]">{title}</h3>
+        <p className="mt-1 text-[13px] leading-[18px] text-[var(--outline)]">{description}</p>
       </div>
       {action && (
-        'href' in action ? (
-          <a
-            href={action.href}
-            className="deft-control inline-flex items-center justify-center px-4 py-2 text-[13px] font-medium text-white"
-            style={{ background: 'var(--accent-fill)', borderRadius: 'var(--radius-lg)' }}
-          >
-            {action.label}
-          </a>
-        ) : (
-          <button
-            onClick={action.onClick}
-            className="deft-control inline-flex items-center justify-center px-4 py-2 text-[13px] font-medium text-white"
-            style={{ background: 'var(--accent-fill)', borderRadius: 'var(--radius-lg)' }}
-          >
-            {action.label}
-          </button>
-        )
+        'href' in action
+          ? <a href={action.href} className="deft-btn deft-btn-primary">{action.label}</a>
+          : <button type="button" onClick={action.onClick} className="deft-btn deft-btn-primary">{action.label}</button>
       )}
     </div>
   );

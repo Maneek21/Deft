@@ -52,8 +52,9 @@ function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
     // Verify wave 2.
     ['chat day divider ("Today": --outline on --surface)', c('--outline'), c('--surface')],
     ['chat header channel description (--outline on --surface)', c('--outline'), c('--surface')],
-    ['selected Chat / Docs tab and selected Inbox lane count (white on the active pill fill, --accent-fill)', WHITE, c('--accent-fill')],
-    ['unselected Inbox lane count (the pill\'s --text-secondary on --surface-container-low)', c('--text-secondary'), c('--surface-container-low')],
+    ['a filter that is on, and its count (--primary on --bg-active)', c('--primary'), c('--bg-active')],
+    ['a filter that is off, and its count (--text-secondary on --surface-container)', c('--text-secondary'), c('--surface-container')],
+    ['the same, under the pointer (--on-surface on --bg-hover)', c('--on-surface'), c('--bg-hover')],
     ['composer sheet section labels ("Work", "Insert", "Format": --outline on --surface-container)', c('--outline'), c('--surface-container')],
     // Polish2 P9: the calendar header's quiet controls.
     ['calendar Today (--on-surface on --surface-container-high)', c('--on-surface'), c('--surface-container-high')],
@@ -144,22 +145,20 @@ test('V21 review: no CSS rule fills with --accent, --danger, --status-red or --o
   assert.deepEqual(offenders, []);
 });
 
-test('V21 re-review: the active pill keeps full opacity on hover, so white on the fill stays at AA', () => {
+test('V21 re-review: a filter that is on keeps its pair on hover, whatever a screen sets inline', () => {
+  // 170: the pill that is on is soft (highlight text on the soft fill) and only .deft-btn-primary is filled. What is held
+  // is the same as before: the pair a person sees, hover included, stays at AA, and nothing fades it.
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  const rule = /\.deft-pill\[data-active="true"\]:hover\s*,\s*\.deft-pill-active:hover\s*\{([^}]*)\}/.exec(plain);
-  assert.ok(rule, 'an active-pill :hover rule follows .deft-pill:hover');
-  assert.match(rule[1]!, /opacity\s*:\s*1\s*;?/);
-  assert.ok(plain.indexOf(rule[0]) > plain.indexOf('.deft-pill:hover'), 'it comes after the generic hover fade, so it wins');
-  // Since the 164 merge-up the fill is --accent-fill and the generic pill hover darkens (164 P11) instead of fading,
-  // so a .88 fade would no longer take the dark pair below 4.5 (4.82). The rule stays: a fade lowers the pair, and
-  // the light one would sit at the line. What is held here is the opaque pair, the one a person sees.
+  const rule = /\.deft-pill\[data-active="true"\]\s*\{([^}]*)\}/.exec(plain);
+  assert.ok(rule, 'the rule for a filter that is on');
+  assert.match(rule[1]!, /color: var\(--primary\) !important;/);
+  assert.match(rule[1]!, /background: var\(--bg-active\) !important;/);
+  for (const [, selector, body] of plain.matchAll(/([^{}]*\.deft-pill[^{}]*)\{([^}]*)\}/g)) {
+    if (!/disabled/.test(selector!)) assert.doesNotMatch(body!, /opacity|filter/, selector!.trim());
+  }
   for (const theme of ['dark', 'light'] as const) {
-    const page = color(theme, 'var(--surface)');
-    const fill = over(color(theme, 'var(--accent-fill)'), page, 0.88);
-    const ink = over(color(theme, '#fff'), page, 0.88);
-    const opaque = ratio(color(theme, '#fff'), color(theme, 'var(--accent-fill)'));
-    assert.ok(ratio(ink, fill) < opaque, `${theme}: the fade lowers the pair (${ratio(ink, fill).toFixed(2)} from ${opaque.toFixed(2)})`);
-    assert.ok(opaque >= 4.5, `${theme}: the opaque pair passes`);
+    assert.ok(ratio(color(theme, 'var(--primary)'), color(theme, 'var(--bg-active)')) >= 4.5, `${theme}: the filter that is on`);
+    for (const fill of ['--accent-fill', '--accent-hover']) assert.ok(ratio(color(theme, 'var(--on-primary-container)'), color(theme, `var(${fill})`)) >= 4.5, `${theme}: the main button, ${fill}`);
   }
 });
 
