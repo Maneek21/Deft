@@ -197,6 +197,9 @@ test('a project key takes two to six letters, typed or pasted', async (t) => {
   await page.getByRole('button', { name: 'Create project' }).click();
   const dialog = page.getByRole('dialog');
   const key = dialog.getByLabel(/^Prefix/);
+  // A box gives its first field the focus one frame after it opens. Typed before that, the rest of the letters go there.
+  const name = await dialog.getByLabel('Name').elementHandle();
+  await page.waitForFunction((field: Element) => field === document.activeElement, name);
   await key.pressSequentially('harborlit');
   assert.equal(await key.inputValue(), 'HARBOR');
   // A fill is one input event with the whole text, as a paste is.
