@@ -86,7 +86,7 @@ test('choosing applies at once and saves; the chosen colour carries the tick', a
   assert.equal(f.page.stored('deft-accent'), 'moss');
   await f.click(f.radio('Light'));
   assert.equal(f.page.classes(), 'light');
-  assert.deepEqual(f.sent, [{ accent: 'moss' }, { mode: 'light' }]);
+  assert.deepEqual(f.sent, [{ accent: 'moss', if_rev: 0 }, { mode: 'light', if_rev: 1 }]);
   const ticked = f.find('[data-swatch]').filter((swatch) => swatch.querySelector('svg')).map((swatch) => swatch.getAttribute('data-swatch'));
   assert.deepEqual(ticked, ['moss']);
   assert.match(f.text(), /Saved to your account\./);
@@ -143,7 +143,7 @@ test('someone who never chose, on a light device, is asked once; keeping it dark
   assert.match(f.text(), QUESTION);
   await f.click(f.button('Keep it dark'));
   assert.equal(f.page.classes(), 'dark');
-  assert.deepEqual(f.sent, [{ mode: 'dark' }]);
+  assert.deepEqual(f.sent, [{ mode: 'dark', if_rev: 0 }]);
   assert.doesNotMatch(f.text(), QUESTION);
 });
 
@@ -151,7 +151,7 @@ test('answering "match my device" saves that, so it is not asked on another devi
   const f = await mount(t, <KeepDarkNote />, { dark: false });
   await f.click(f.button('Match my device'));
   assert.equal(f.page.classes(), 'light');
-  assert.deepEqual(f.sent, [{ mode: 'system' }]);
+  assert.deepEqual(f.sent, [{ mode: 'system', if_rev: 0 }]);
   assert.doesNotMatch(f.text(), QUESTION);
 });
 

@@ -281,8 +281,12 @@ class ApiClient {
 
   constructor() {
     if (typeof window !== 'undefined') {
-      this.accessToken = localStorage.getItem('deft-access-token');
-      this.refreshToken = localStorage.getItem('deft-refresh-token');
+      try {
+        this.accessToken = localStorage.getItem('deft-access-token');
+        this.refreshToken = localStorage.getItem('deft-refresh-token');
+      } catch {
+        // Storage is refused: the app still starts, signed out.
+      }
     }
   }
 

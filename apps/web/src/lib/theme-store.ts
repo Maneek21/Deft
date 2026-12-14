@@ -129,7 +129,12 @@ export function followBrowser(): () => void {
     if (shownMode() === 'system') showTheme('system');
   };
   window.addEventListener('storage', onStorage);
-  const device = typeof matchMedia === 'function' ? matchMedia(DEVICE_DARK) : null;
+  let device: MediaQueryList | null = null;
+  try {
+    device = matchMedia(DEVICE_DARK);
+  } catch {
+    // The device can't be asked: the page stays as painted.
+  }
   device?.addEventListener?.('change', onDevice);
   // The framework can put a fresh bar colour tag in <head> when the page changes.
   const head = new MutationObserver(colourBrowserBar);

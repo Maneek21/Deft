@@ -157,3 +157,20 @@ test('the browser bar takes the colour of the page that is on screen', async (t)
   await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
   assert.equal(fresh.getAttribute('content'), '#FEFEFE');
 });
+
+test('a device that cannot be asked for light or dark does not stop the page', async (t) => {
+  const page = openPage({ path: '/chat' });
+  Object.defineProperty(globalThis, 'matchMedia', { configurable: true, writable: true, value: () => { throw new TypeError('no'); } });
+  page.html.setAttribute('class', 'dark');
+  page.html.setAttribute('data-mode', 'system');
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(page.window.document.body.appendChild(page.window.document.createElement('div')));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    page.close();
+  });
+  await act(async () => root.render(createElement(PathnameContext.Provider, { value: '/chat' },
+    createElement(ThemeProvider, null, createElement('p', null, 'here')))));
+  assert.equal(page.window.document.body.textContent, 'here');
+  assert.equal(page.classes(), 'dark');
+});

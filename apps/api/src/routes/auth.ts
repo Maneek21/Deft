@@ -443,7 +443,11 @@ authRoutes.get('/me', async (c) => {
       .where(and(eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent'))).limit(1);
 
     // A look that cannot be read is no reason to fail the sign-in check.
-    const appearance = await loadAppearance(user.id).catch(() => null);
+    const appearance = await loadAppearance(user.id).catch((error: { code?: string; name?: string }) => {
+      // Without this line a missing table would look like "nobody chose anything". No personal data.
+      console.error('[auth] the look-up of a saved look failed:', error?.code ?? error?.name ?? 'unknown');
+      return null;
+    });
 
     // A paused install tells its signed-in people why, so the app can say so.
     const paused = pausedNotice();
@@ -471,9 +475,8 @@ authRoutes.patch('/me/appearance', async (c) => {
 
   let userId: string;
   try {
-    const payload = await verifyWebAccess(authHeader.slice(7));
-    await requireActiveOrgMembership(payload.org_id, payload.id);
-    userId = payload.id;
+    // verifyWebAccess checks the session, the membership and two-step verification.
+    userId = (await verifyWebAccess(authHeader.slice(7))).id;
   } catch (err) {
     if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
     if (err instanceof OrgMembershipError) {

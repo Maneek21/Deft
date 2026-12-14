@@ -183,7 +183,7 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
       }
 
       // 2a. The sign-in page, scripts allowed, from the first paint to the form.
-      const login = await withPage(browser, { viewport, stored }, async (page) => {
+      const login = await withPage(browser, { viewport, device, stored }, async (page) => {
         await page.goto(`${webUrl}/login`, { waitUntil: 'domcontentloaded' });
         await page.locator('#login-email').waitFor({ state: 'visible', timeout: 30_000 });
         await hydrated(page);
