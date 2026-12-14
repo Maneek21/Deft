@@ -2,6 +2,7 @@
 
 import { useCallback, useSyncExternalStore } from 'react';
 import { getSocket } from '@/lib/socket';
+import { PersonAvatar } from './person-avatar';
 
 export type DeftyWorkingEvent = {
   space_id: string;
@@ -120,7 +121,9 @@ export function useDeftyWorking(spaceId: string, sessionCacheScope: string | nul
 export function DeftyWorkingIndicator() {
   return (
     <div role="status" className="flex flex-shrink-0 items-center gap-2 px-6 py-1 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-      <span aria-hidden="true" className="h-1.5 w-1.5 flex-shrink-0 animate-pulse rounded-full motion-reduce:animate-none" style={{ background: 'var(--primary)' }} />
+      <span aria-hidden="true" className="flex-shrink-0 animate-pulse motion-reduce:animate-none">
+        <PersonAvatar name="Defty" isDefty size={20} />
+      </span>
       <span><span style={{ color: 'var(--foreground-secondary)' }}>Defty</span> is reading the conversation…</span>
     </div>
   );
