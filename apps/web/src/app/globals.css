@@ -152,6 +152,45 @@
   --bg-primary: var(--surface);
   --pinned-bg: var(--surface-container-low);
   --pinned-divider: var(--border-default);
+
+  /* ── Names for the shared look ──────────────────────────────── */
+  /* The highlight: the one colour a person can change. */
+  --hl-fill: var(--accent-fill);
+  --hl-fill-hover: var(--accent-hover);
+  --hl-soft: var(--accent-subtle);
+  --hl-text: var(--primary);
+  --hl-ring: var(--primary-container);
+  /* Status: text and soft fill. Always shown with an icon and a word. */
+  --status-neutral-fg: var(--outline);
+  --status-neutral-bg: var(--muted-bg);
+  --status-progress-fg: var(--accent);
+  --status-progress-bg: var(--accent-subtle);
+  --status-review-fg: var(--status-amber);
+  --status-review-bg: var(--warning-subtle);
+  --status-done-fg: var(--status-green);
+  --status-done-bg: var(--surface-container-high);
+  --status-blocked-fg: var(--status-red);
+  --status-blocked-bg: var(--danger-subtle);
+  /* Agents, Defty, and the six tints for people without a picture. */
+  --agent-square-bg: #6366F1;
+  --agent-square-fg: #FFFFFF;
+  --defty-square-bg: #6366F1;
+  --defty-square-fg: #FFFFFF;
+  --person-tint-1-bg: #7C6B4F;
+  --person-tint-1-fg: #FFFFFF;
+  --person-tint-2-bg: #5B7A6B;
+  --person-tint-2-fg: #FFFFFF;
+  --person-tint-3-bg: #6B5D7A;
+  --person-tint-3-fg: #FFFFFF;
+  --person-tint-4-bg: #7A5B5B;
+  --person-tint-4-fg: #FFFFFF;
+  --person-tint-5-bg: #5B6B7A;
+  --person-tint-5-fg: #FFFFFF;
+  --person-tint-6-bg: #7A6B5B;
+  --person-tint-6-fg: #FFFFFF;
+  --shadow-card: var(--shadow-sm);
+  --shadow-pop: var(--glass-shadow);
+  --shadow-dialog: var(--glass-shadow);
 }
 
 /* ── Light mode — minimal override ───────────────────────────── */
