@@ -203,7 +203,7 @@ function TaskViewSettings({ config, onChange, projects, labels, members }: {
 const PAPER = {
   row: 'print:flex print:min-h-[40px] print:items-center print:gap-2 print:border-[var(--outline-variant)] print:px-2 sm:print:gap-3',
   key: 'print:w-[72px] print:bg-transparent! print:p-0! print:text-[0.75rem]! print:leading-[inherit]! print:font-normal! print:[font-family:inherit]!',
-  status: 'print:[color:inherit]! print:[&>svg]:hidden',
+  status: 'print:text-[0.78125rem] print:[color:inherit]! print:[&>svg]:hidden',
   cell: 'print:flex print:shrink-0 print:items-center print:text-[0.78125rem]',
 } as const;
 
@@ -238,7 +238,7 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
           {row.title}
         </Link>
         {show('status') && (
-          <span className="relative z-[1] shrink-0 text-[13px] print:order-1 print:text-[0.78125rem] print:text-[var(--on-surface-variant)]">
+          <span className="relative z-[1] shrink-0 text-[13px] print:order-1 print:[font-size:inherit] print:text-[var(--on-surface-variant)]">
             {readOnly || statusOptions.length < 2
               ? <StatusMark status={row.status} label className={PAPER.status} />
               : <MenuSelect ariaLabel={`Status of ${row.key}`} size="sm" variant="flat" value={row.status} options={statusOptions}

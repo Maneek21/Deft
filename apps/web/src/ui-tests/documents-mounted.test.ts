@@ -42,6 +42,12 @@ async function bundleOf(contents: string): Promise<string> {
   return result.outputFiles[0].text as string;
 }
 
+/** The page at the app's address: a page without one has no `crypto.randomUUID`, which the editor's blocks take their ids from. */
+async function show(tab: any, html: string) {
+  await tab.route(`${ORIGIN}/page`, (route: any) => route.fulfill({ contentType: 'text/html', body: html }));
+  await tab.goto(`${ORIGIN}/page`);
+}
+
 const LONG = 'The team ships the redesign in three steps, and each step has one owner who says when it is ready for everyone else to use. '.repeat(3);
 const READING = `
 import * as Y from 'yjs';
@@ -83,7 +89,7 @@ async function reading(browser: any, { width, highlights = [], plain = false, pr
   const tab = await context.newPage();
   const errors: string[] = [];
   tab.on('pageerror', (error: Error) => errors.push(error.message));
-  await tab.setContent(appHtml({ theme: 'light', css: await appStyles(['src/lib/editor']) }));
+  await show(tab, appHtml({ theme: 'light', css: await appStyles(['src/lib/editor']) }));
   if (print) await tab.emulateMedia({ media: 'print' });
   await tab.evaluate(([lit, bare]: [unknown[], boolean]) => { (window as any).__highlights = lit; (window as any).__plain = bare; }, [highlights, plain]);
   await tab.addScriptTag({ content: await bundleOf(READING) });
@@ -169,7 +175,7 @@ async function body(browser: any, width: number, content: unknown, editable = tr
   const context = await browser.newContext(width === 390
     ? { viewport: { width, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width, height: 800 } });
   const tab = await context.newPage();
-  await tab.setContent(appHtml({ theme: 'light', css: await appStyles(['src/lib/editor']) }));
+  await show(tab, appHtml({ theme: 'light', css: await appStyles(['src/lib/editor']) }));
   await tab.evaluate(([json, live]: [unknown, boolean]) => { (window as any).__content = json; (window as any).__editable = live; }, [content, editable]);
   await tab.addScriptTag({ content: await bundleOf(BODY) });
   await tab.locator('.ProseMirror > *').first().waitFor({ state: 'attached' });
@@ -258,7 +264,7 @@ test('the arrow keys bring the chosen line of the mention list into view, with t
   const browser = await launch();
   try {
     const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await tab.setContent(appHtml({ theme: 'light', css: await appStyles(['src/components/editor']) }));
+    await show(tab, appHtml({ theme: 'light', css: await appStyles(['src/components/editor']) }));
     await tab.addScriptTag({ content: await bundleOf(`
 import { createRef } from 'react';
 import { createRoot } from 'react-dom/client';
