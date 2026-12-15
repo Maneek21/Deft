@@ -624,7 +624,7 @@ test('a new page form on a phone has a line above its buttons', async (t) => {
 });
 
 for (const width of [320, 360]) {
-  test(`${width} px: the scopes of a new page wrap inside the form, and each can be pressed`, async (t) => {
+  test(`${width} px: the two scopes of a new page wrap inside the form, and each can be pressed`, async (t) => {
     const { page } = await open(t, '/knowledge', { width, height: 800, touch: true });
     await page.getByRole('button', { name: 'New', exact: true }).click();
     const dialog = page.getByRole('dialog');
@@ -637,8 +637,8 @@ for (const width of [320, 360]) {
         return { name: button.textContent!.trim(), inside: at.left >= room.left - 1 && at.right <= room.right + 1, height: Math.round(at.height) };
       });
     });
-    // The form offers the scopes this person may write (company memory and personal; not a channel's), by the shared names.
-    assert.ok(fits.length >= 1 && fits.every((one: { name: string }) => ['Company memory', 'Personal'].includes(one.name)), JSON.stringify(fits));
+    // The form offers the scopes a page can be written in from it (company memory and personal; not a channel's), by the shared names.
+    assert.deepEqual(fits.map((one: { name: string }) => one.name), ['Company memory', 'Personal']);
     for (const one of fits) assert.equal(one.inside, true, `${one.name} is inside the form at ${width} px`);
     assert.equal(await dialog.evaluate((el: Element) => el.scrollWidth <= el.clientWidth), true, 'the form does not scroll sideways');
   });
