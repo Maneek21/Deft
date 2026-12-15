@@ -5,6 +5,9 @@
 //             message, the side menu folding (motion-reduced: the same with reduced motion, where all is instant)
 //   dm-switch quick switches between conversations, Defty → Scout → Forge → Jonah, a reload, again, then the launch
 //             channel's approval cards: "Could not load approvals." must never show (170 retest, Q06)
+//   dm-switch-429  the same switches, but the browser answers the first read of each approvals list of each conversation
+//             after each switch and after each reload with 429 + Retry-After: 2 (simulated, and captioned on screen);
+//             later reads reach the real server. The result notes the 429s, whether the error ever showed, and the card
 // The agent is a script that uses the public MCP calls. What the app does not offer is written down, not hidden.
 // Usage: node look170/journeys.mjs --base <url> --private <dir> --out <dir>   (env JOB)
 import fs from 'node:fs';
@@ -234,13 +237,66 @@ const motionSteps = async (page, note, device) => {
 // side menu, a reload, and again, three rounds; then the launch channel and its approval cards. After each switch the
 // film notes whether "Could not load approvals." shows; every answer of the two approval lists is counted by status,
 // and a read the app cancelled on a switch is counted apart.
-const dmSwitch = async (page, note, device) => {
+// With `simulate` (the dm-switch-429 film) the browser, not the server, refuses reads: after each switch, each reload
+// and the last move to the launch channel, the first read of each approvals list (pending, settled) for each
+// conversation is answered 429 with Retry-After: 2; every later read passes through to the real server. A caption on
+// screen says so for the whole film. The film then records and does not stop on the error, so the build before the
+// fix still plays to its end.
+const SIMULATED_CAPTION = "The server's 'too many requests' answers are simulated in this film.";
+const putCaption = (text) => {
+  const put = () => {
+    if (!document.body || document.getElementById('look170-simulated')) return;
+    const d = document.createElement('div');
+    d.id = 'look170-simulated';
+    d.setAttribute('aria-hidden', 'true');
+    d.textContent = text;
+    Object.assign(d.style, {
+      position: 'fixed', left: '8px', bottom: '8px', zIndex: '2147483647', maxWidth: '70vw', padding: '4px 8px',
+      borderRadius: '4px', background: 'rgba(0,0,0,0.75)', color: '#fff', font: '12px/1.3 system-ui, sans-serif',
+      pointerEvents: 'none',
+    });
+    document.body.appendChild(d);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', put); else put();
+  // The app may redraw the page body; put it back if it goes.
+  setInterval(put, 500);
+};
+
+const dmSwitchWith = (simulate) => async (page, note, device) => {
   const phone = (page.viewportSize()?.width ?? 1440) < 768;
   const lists = /\/api\/agent\/actions\/(pending|settled)-by-space/;
   note.answers = {}; note.cancelled = 0; note.switches = []; note.error_seen = [];
   page.on('response', (s) => { if (lists.test(s.url())) note.answers[s.status()] = (note.answers[s.status()] ?? 0) + 1; });
   page.on('requestfailed', (q) => { if (lists.test(q.url())) note.cancelled += 1; });
   const banner = () => page.getByText('Could not load approvals.', { exact: true });
+  // Which (list, conversation) reads were already refused since the last switch or reload.
+  let refused = new Set();
+  let phase = 'start';
+  const fresh = (name) => { refused = new Set(); phase = name; };
+  let watch;
+  if (simulate) {
+    note.simulated = 'browser answers 429 + Retry-After: 2 to the first read of each approvals list (pending, settled) for each conversation after each switch, each reload and the move to the launch channel';
+    note.simulated_429 = 0; note.simulated_at = []; note.error_ever_seen = false;
+    await page.addInitScript(putCaption, SIMULATED_CAPTION);
+    await page.evaluate(putCaption, SIMULATED_CAPTION);
+    await page.route(lists, async (route) => {
+      const u = new URL(route.request().url());
+      const key = `${u.pathname.includes('settled') ? 'settled' : 'pending'}:${u.searchParams.get('space_id') ?? ''}`;
+      if (refused.has(key)) return route.continue();
+      refused.add(key);
+      note.simulated_429 += 1;
+      note.simulated_at.push(`${phase} ${key}`);
+      return route.fulfill({
+        status: 429,
+        headers: { 'Retry-After': '2', 'content-type': 'application/json' },
+        body: JSON.stringify({ error: 'Too many requests', code: 'RATE_LIMITED' }),
+      });
+    });
+    // Look for the error often, not only after each pause, so a short showing is not missed.
+    watch = setInterval(() => {
+      banner().first().isVisible().then((v) => { if (v) note.error_ever_seen = true; }, () => {});
+    }, 250);
+  }
   const first = async (locators) => {
     for (const l of locators) if (await l.count()) { const one = l.first(); if (await one.isVisible()) return one; }
     throw new Error('not on this screen');
@@ -255,16 +311,19 @@ const dmSwitch = async (page, note, device) => {
   for (let round = 1; round <= 3; round += 1) {
     for (const name of ['Defty', 'Scout', 'Forge', 'Jonah']) {
       const at = `${round}:${name}`;
+      fresh(at);
       try { await open(name); note.switches.push(at); } catch (e) { note.switches.push(`${at} not shown: ${String(e.message ?? e).split('\n')[0].slice(0, 100)}`); }
       // A person's quick glance, then on to the next.
       await pause(1100);
       if (await banner().count() && await banner().first().isVisible()) note.error_seen.push(at);
     }
+    fresh(`${round}:reload`);
     await page.reload({ waitUntil: 'load' });
     await pause(2500);
     if (await banner().count() && await banner().first().isVisible()) note.error_seen.push(`${round}:after reload`);
   }
   // The approvals area: the launch channel's waiting card, read after all of that.
+  fresh('launch');
   await page.goto(new URL(`/chat?space=${state.ids.spaces.launch}`, BASE).toString(), { waitUntil: 'load' });
   const card = page.getByRole('button', { name: /^(Approve|Review)/ }).last();
   await card.waitFor({ timeout: 30_000 }).then(async () => { await card.scrollIntoViewIfNeeded(); note.approval_card = true; }, () => { note.approval_card = false; });
@@ -272,6 +331,14 @@ const dmSwitch = async (page, note, device) => {
   await pause(8000);
   note.error_at_end = Boolean(await banner().count() && await banner().first().isVisible());
   if (note.error_at_end) note.error_seen.push('end');
+  if (simulate) {
+    clearInterval(watch);
+    if (note.error_seen.length) note.error_ever_seen = true;
+    note.approval_card_at_end = note.approval_card;
+    await page.unroute(lists);
+    void device;
+    return;
+  }
   if (note.error_seen.length) throw new Error(`"Could not load approvals." showed at ${note.error_seen.join(', ')}`);
   void device;
 };
@@ -370,7 +437,8 @@ const journeys = {
   },
   motion: { path: '/settings/agent-employees', play: motionSteps },
   'motion-reduced': { path: '/settings/agent-employees', reducedMotion: 'reduce', play: motionSteps },
-  'dm-switch': { path: '/chat?space={space}', play: dmSwitch },
+  'dm-switch': { path: '/chat?space={space}', play: dmSwitchWith(false) },
+  'dm-switch-429': { path: '/chat?space={space}', play: dmSwitchWith(true) },
 };
 
 const which = journeys[job.journey];

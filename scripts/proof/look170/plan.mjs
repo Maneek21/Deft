@@ -27,7 +27,7 @@ const out = jobs.map((j) => {
   if (!/^[a-z0-9-]{1,40}$/.test(j.name ?? '')) stop('a job name is not lower-case letters, digits and dashes');
   const kind = j.kind ?? 'pictures';
   if (!['pictures', 'sweep', 'video'].includes(kind)) stop('a job is pictures, sweep or video');
-  if (kind === 'video' && !['approval', 'theme', 'motion', 'motion-reduced', 'dm-switch'].includes(j.journey)) stop('a video names the journey approval, theme, motion, motion-reduced or dm-switch');
+  if (kind === 'video' && !['approval', 'theme', 'motion', 'motion-reduced', 'dm-switch', 'dm-switch-429'].includes(j.journey)) stop('a video names the journey approval, theme, motion, motion-reduced, dm-switch or dm-switch-429');
   if (![undefined, 'hard'].includes(j.content)) stop('content is hard, or left out');
   return {
     kind, journey: j.journey ?? '', content: j.content ?? '',

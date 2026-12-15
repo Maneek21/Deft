@@ -86,5 +86,5 @@ and `accents`, and can be another `kind`:
   11px, small or covered touch targets, serious accessibility findings, console
   errors, and controls the "before" commit has and this one has not. The job is red
   when it finds something. `content: "hard"` adds long names, other scripts and big counts.
-- `video`: `journeys.mjs` films the journey `approval`, `theme`, `motion`, `motion-reduced` or `dm-switch`
+- `video`: `journeys.mjs` films the journey `approval`, `theme`, `motion`, `motion-reduced`, `dm-switch` or `dm-switch-429` (the same switches with the approvals reads' 429s simulated in the browser, captioned on screen)
   (quick switches between conversations, then the approval cards, with no "Could not load approvals.") on "after".
