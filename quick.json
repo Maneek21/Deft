@@ -1,8 +1,8 @@
 {
-  "lane": "measure-attn26-final",
-  "sha": "5099adb4e1a29c8ae45b4b37dc86901563c115ec",
-  "base": "5099adb4e1a29c8ae45b4b37dc86901563c115ec",
+  "lane": "measure-attn26-final2",
+  "sha": "3f976d7a9c874cf839ee7098314b4d60f77a4648",
+  "base": "3f976d7a9c874cf839ee7098314b4d60f77a4648",
   "api": true,
   "only": "attn",
-  "at": "2026-12-15T18:47:10.680154+00:00"
+  "at": "2026-12-15T19:07:31.487554+00:00"
 }
