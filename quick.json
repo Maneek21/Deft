@@ -1,7 +1,7 @@
 {
-  "lane": "chat9",
-  "sha": "e11ce1ddd6bd1a3d4f148b149f422c26a9473e89",
+  "lane": "kmap",
+  "sha": "24ae0ecdcb7684360e18eadbe1c3bb297bfc5cc3",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-  "api": false,
-  "at": "2026-12-14T21:21:08.511Z"
+  "api": true,
+  "at": "2026-12-15T05:07:34.415Z"
 }
