@@ -139,10 +139,14 @@ test('the picker follows its button when the window is resized', async (t) => {
   await page.getByRole('button', { name: 'Emoji', exact: true }).click();
   const picker = page.getByRole('dialog', { name: 'Emoji' });
   await picker.waitFor();
-  await page.setViewportSize({ width: 1000, height: 500 });
+  // Shorter than the picker's own 400 px, so it has to become shorter too.
+  await page.setViewportSize({ width: 1000, height: 300 });
   // The picker is placed again when the window's resize reaches it.
-  await page.waitForFunction(() => (document.querySelector('[role="dialog"][aria-label="Emoji"]') as HTMLElement | null)!.getBoundingClientRect().height <= 500 - 16);
+  await page.waitForFunction(() => {
+    const at = (document.querySelector('[role="dialog"][aria-label="Emoji"]') as HTMLElement | null)!.getBoundingClientRect();
+    return at.top >= 0 && at.bottom <= 300 && at.height <= 300 - 16;
+  });
   const box = await picker.boundingBox();
-  assert.ok(box!.y >= 0 && box!.y + box!.height <= 500, 'inside the shorter window');
-  assert.ok(box!.height <= 500 - 16, 'and not taller than it');
+  assert.ok(box!.y >= 0 && box!.y + box!.height <= 300, 'inside the shorter window');
+  assert.ok(box!.height <= 300 - 16, 'and not taller than it');
 });

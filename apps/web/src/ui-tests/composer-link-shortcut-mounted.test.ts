@@ -78,9 +78,6 @@ for (const modifier of ['Control', 'Meta']) {
       // The cursor is in the composer but nothing is selected: Search.
       await editor.click();
       await tab.keyboard.press('End');
-      // A character in and out: the editor has taken the cursor into its own state before the key is pressed.
-      await tab.keyboard.type('x');
-      await tab.keyboard.press('Backspace');
       assert.equal(await tab.evaluate(() => getSelection()?.isCollapsed), true, 'the cursor is in the composer with nothing selected');
       assert.equal(await tab.evaluate(() => document.activeElement?.closest('.deft-editor') !== null), true, 'and the composer has the focus');
       await tab.keyboard.press(`${modifier}+K`);

@@ -600,8 +600,8 @@ export function AnchoredOverlay({
         right: (visual?.offsetLeft ?? 0) + (visual?.width ?? window.innerWidth) };
       const content = panelRef.current?.scrollHeight ?? 0;
       const { up, ...measured } = placeChatMenu(anchorRef.current.getBoundingClientRect(), viewportRef.current.getBoundingClientRect(), viewport, width, content, sideRef.current ?? undefined);
-      // The side it opened on stays when its content grows or shrinks (the first measure has no content yet).
-      if (sideRef.current === null && content > 0) sideRef.current = up ? 'up' : 'down';
+      // The side it is on stays when its content grows or shrinks, while that side has room (the first measure has no content yet).
+      if (content > 0) sideRef.current = up ? 'up' : 'down';
       setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain', ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}) });
       return;
     }
@@ -647,12 +647,13 @@ export function AnchoredOverlay({
   const placed = style !== null;
   useEffect(() => {
     const panel = panelRef.current;
-    if (!open || !placed || !panel || typeof ResizeObserver === 'undefined') return;
+    // The chat menus (placed inside the conversation) are the ones that place again for their content.
+    if (!open || !placed || !panel || !viewportRef || typeof ResizeObserver === 'undefined') return;
     const watched = new ResizeObserver(updatePosition);
     watched.observe(panel);
     Array.from(panel.children).forEach((child) => watched.observe(child));
     return () => watched.disconnect();
-  }, [open, placed, updatePosition]);
+  }, [open, placed, updatePosition, viewportRef]);
 
   useEffect(() => { if (panelRef.current) openedBy.set(panelRef.current, () => anchorRef.current); });
 

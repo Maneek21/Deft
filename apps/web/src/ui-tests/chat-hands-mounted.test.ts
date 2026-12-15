@@ -534,3 +534,33 @@ for (const [phone, width] of [[false, 1440], [true, 390]] as const) {
     }
   });
 }
+
+test('More opened below a message, then the window gets shorter: the menu is not squeezed to nothing, and an action can be reached', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await page.setViewportSize({ width: 1440, height: 560 });
+    const row = page.locator('[data-message-id="m2"]');
+    await row.hover();
+    const more = row.getByRole('button', { name: 'More message actions' });
+    await more.click();
+    const menu = page.getByRole('menu', { name: 'More message actions' });
+    await menu.waitFor();
+    await page.waitForTimeout(250);
+    // Shorter and shorter: the room under the button goes first.
+    for (const height of [440, 360]) {
+      await page.setViewportSize({ width: 1440, height });
+      await page.waitForTimeout(300);
+      const [m, b] = await Promise.all([menu.boundingBox(), more.boundingBox()]);
+      assert.ok(m.height >= 60, `${height}px: the menu keeps a height of its own (${Math.round(m.height)})`);
+      assert.ok(m.y >= 0 && m.y + m.height <= height, `${height}px: and is inside the window: ${JSON.stringify({ m, b })}`);
+      const reachable = await menu.getByRole('menuitem').evaluateAll((items: Element[], limit: number) => items.some((item) => {
+        const at = item.getBoundingClientRect();
+        const menuAt = item.closest('[role="menu"]')!.getBoundingClientRect();
+        return at.top >= menuAt.top - 1 && at.bottom <= menuAt.bottom + 1 && at.top >= 0 && at.bottom <= limit;
+      }), height);
+      assert.equal(reachable, true, `${height}px: at least one action is fully on the screen`);
+      assert.equal(await menu.evaluate((el: Element) => el.contains(document.activeElement)), true, `${height}px: the focus is still inside the menu`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});

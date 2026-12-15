@@ -588,7 +588,8 @@ export function RichComposer({
   // phase: Search listens on the same document, was set up first, and would otherwise open before this ran.
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
-      if (!editor?.isFocused || !isComposerLinkShortcut(e, editor.state.selection.empty)) return;
+      // Empty when either the editor or the browser says so: the editor takes the browser's selection a moment later.
+      if (!editor?.isFocused || !isComposerLinkShortcut(e, editor.state.selection.empty || Boolean(window.getSelection()?.isCollapsed))) return;
       e.preventDefault();
       const existing = editor.getAttributes('link').href;
       setLinkUrl(existing || '');

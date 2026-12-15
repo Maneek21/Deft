@@ -50,7 +50,7 @@ const SPACES = [
 ];
 
 const ENTRY = `
-import { createElement } from 'react';
+import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api } from '@/lib/api';
 import { AuthContext, useAuth } from '@/lib/auth-context';
@@ -75,7 +75,11 @@ const context = { spaces: [{ id: 's1', name: 'launch', type: 'public', descripti
 const surface = globalThis.__senders.surface === 'thread'
   ? createElement(ThreadPanel, { parentMessage: messages[0], spaceId: 's1', spaceName: 'launch', isDm: false, broadcasts: false, onClose() {} })
   : globalThis.__senders.surface === 'side menu'
-  ? createElement(Sidebar, { spaces, activeSpaceId: 's1', onSelectSpace() {}, presence, mobileOpen: false, setMobileOpen(open) { (globalThis.__senders.drawer ??= []).push(open); } })
+  ? createElement(function Drawer() {
+      // The phone's menu: open or shut as the page keeps it, and every change written down.
+      const [open, setOpen] = useState(Boolean(globalThis.__senders.mobileOpen));
+      return createElement(Sidebar, { spaces, activeSpaceId: 's1', onSelectSpace() {}, presence, mobileOpen: open, setMobileOpen(next) { (globalThis.__senders.drawer ??= []).push(next); setOpen(next); } });
+    })
   : globalThis.__senders.surface === 'members'
   ? createElement(SpaceMembersPanel, { spaceId: 's1', spaceName: 'launch', spaceType: 'public', onClose() {} })
   : globalThis.__senders.surface === 'preview'
@@ -124,10 +128,12 @@ before(async () => {
 const open: Array<() => Promise<void>> = [];
 after(async () => { for (const close of open) await close(); });
 
-async function show(surface: 'channel' | 'thread' | 'side menu' | 'members' | 'names' | 'preview', extra: { unread?: Array<[string, number]>; employees?: object[] } = {}) {
+async function show(surface: 'channel' | 'thread' | 'side menu' | 'members' | 'names' | 'preview', extra: { unread?: Array<[string, number]>; employees?: object[]; mobileOpen?: boolean } = {}) {
   const window = new Window({ url: 'http://127.0.0.1/chat?space=s1', settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
   window.document.body.innerHTML = '<div id="root"></div>';
-  window.__senders = { surface, messages: MESSAGES, members: MEMBERS, spaces: SPACES, unread: extra.unread };
+  // The phone's menu closes by itself in a window wide enough for the menu beside the page.
+  if (extra.mobileOpen) window.happyDOM.setViewport({ width: 360, height: 780 });
+  window.__senders = { surface, messages: MESSAGES, members: MEMBERS, spaces: SPACES, unread: extra.unread, mobileOpen: extra.mobileOpen };
   window.__deftApiOverride = (_method: string, bare: string) => {
     if (bare === '/api/messages/s1') return { body: { messages: MESSAGES, next_cursor: null } };
     if (bare === '/api/spaces/s1') return { body: { id: 's1', name: 'launch', type: 'public' } };
@@ -353,4 +359,16 @@ test('an agent employee row: the chat is an ordinary link with its counts named;
   // The test's openDmWith fails: the phone's menu and its scrim lie over the notice column, so it closes first and the error can be read.
   assert.deepEqual([...sideMenu.defaultView.__senders.drawer].slice(closedBefore), [false], 'the menu closes, also when the chat could not be opened');
   assert.deepEqual([...sideMenu.defaultView.__senders.dms], ['u-over'], 'pressing it opens the chat with that agent');
+});
+
+test('on a phone, a first chat with an agent that cannot be opened (360 px) leaves the menu: no menu and no dimmed ground over the notice', async () => {
+  const sideMenu = await show('side menu', { mobileOpen: true });
+  assert.ok(sideMenu.querySelector('.deft-scrim'), 'the dimmed ground is there while the menu is open');
+  assert.ok(sideMenu.querySelector('[role="dialog"][aria-label="Navigation"]'), 'and the menu is a dialog');
+  const flint = [...sideMenu.querySelectorAll('button')].find((button: any) => button.textContent.includes('Flint')) as any;
+  flint.click();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The test's chat cannot be opened; the failure is told in the notice column, which these two would cover (z 80 over 70).
+  assert.equal(sideMenu.querySelector('.deft-scrim'), null, 'the dimmed ground is gone');
+  assert.equal(sideMenu.querySelector('[role="dialog"][aria-label="Navigation"]'), null, 'and so is the open menu');
 });
