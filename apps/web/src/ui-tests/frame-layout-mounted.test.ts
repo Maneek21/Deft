@@ -28,7 +28,8 @@ after(async () => { await browser?.close(); });
 type Options = { at?: string; width?: number; height?: number; folded?: boolean; dnd?: boolean; context?: string; theme?: 'light' | 'dark'; touch?: boolean; phone?: boolean; scale?: number; from?: any; notch?: number; data?: Record<string, unknown> };
 /** `phone`: a touch screen also where it is wide (held sideways), so the touch sizes apply. */
 async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, folded = false, dnd = false, context = '', theme = 'light', touch = false, phone = false, scale = 1, from = browser, notch = 0, data = {} }: Options = {}) {
-  const session = await from.newContext({ viewport: { width, height }, hasTouch: touch || phone, isMobile: phone, deviceScaleFactor: scale });
+  // Layout checks measure where sheets, menus and screens come to rest, so the page asks for reduced motion (motion 170).
+  const session = await from.newContext({ reducedMotion: 'reduce', viewport: { width, height }, hasTouch: touch || phone, isMobile: phone, deviceScaleFactor: scale });
   t.after(() => session.close());
   const page = await session.newPage();
   page.setDefaultTimeout(8000);

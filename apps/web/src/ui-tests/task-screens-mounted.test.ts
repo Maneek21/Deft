@@ -490,8 +490,11 @@ test('on a phone the row of statuses slides its pill to the status that opens', 
   const row = page.getByRole('group', { name: 'Statuses' });
   await row.getByRole('button', { name: 'In Progress, 1 task', pressed: true }).waitFor();
   // Pressed and read in one step, the slide paused: a slow runner cannot miss it.
-  const flight = await row.evaluate((el: HTMLElement) => {
+  const flight = await row.evaluate(async (el: HTMLElement) => {
     el.querySelector<HTMLElement>('[aria-label="Done, 0 tasks"]')!.click();
+    // React applies a click's update in a microtask: let it commit, then read before a frame passes.
+    await Promise.resolve();
+    await Promise.resolve();
     const pill = el.querySelector<HTMLElement>('.deft-tab-indicator')!;
     const run = pill.getAnimations()[0];
     run?.pause();

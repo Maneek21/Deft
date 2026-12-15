@@ -39,7 +39,7 @@ function Screen() {
     <button onClick={() => setTick(n => n + 1)}>Re-render</button>
     <button onClick={() => setFixed(f => !f)}>Toggle fixed panel</button>
     <button onClick={() => { setRoute((r) => r + '/next'); setTimeout(() => setFixed(true), 40); }}>Go and open a panel</button>
-    <div ref={box} data-probe="screen" style={{ overflow: 'hidden' }}>{route}{fixed && <div data-fixed="" className="fixed inset-0" style={{ background: 'transparent' }}/>}</div>
+    <div ref={box} data-probe="screen" style={{ overflow: 'hidden' }}>{route}{fixed && <div data-fixed="" className="fixed inset-0" style={{ background: 'transparent', pointerEvents: 'none' }}/>}</div>
   </section>;
 }
 function Messages() {
@@ -66,6 +66,7 @@ function Harness() {
     </button>
     <button className="deft-btn deft-btn-secondary" onClick={() => setOpen(true)}>Open dialog</button>
     <button className="deft-icon-button" aria-label="Icon">+</button>
+    <button className="deft-btn deft-btn-secondary">Press me</button>
     <button className="deft-pill" data-active="false">Filter</button>
     <div className="skeleton" data-skeleton="" style={{ width: 120, height: 16 }}/>
     <AppDialog open={open} onClose={() => setOpen(false)} title="Rename"><button className="deft-btn deft-btn-primary" onClick={() => setOpen(false)}>Save</button></AppDialog>
@@ -123,9 +124,12 @@ test('the tab pill slides to the chosen tab by translate and width, then hands t
   const track = page.getByRole('tablist', { name: 'Pair' });
   assert.equal(await track.evaluate((el: Element) => el.hasAttribute('data-sliding')), false, 'nothing slides on the first render');
   // Clicked and read in one step, with the slide paused: a slow runner cannot miss it.
-  const flight = await track.evaluate((el: HTMLElement) => {
+  const flight = await track.evaluate(async (el: HTMLElement) => {
     const tabs = el.querySelectorAll<HTMLElement>('[role="tab"]');
     tabs[1]!.click();
+    // React applies a click's update in a microtask: let it commit, then read before a frame passes.
+    await Promise.resolve();
+    await Promise.resolve();
     const pill = el.querySelector<HTMLElement>('.deft-tab-indicator')!;
     const [run] = pill.getAnimations();
     run?.pause();
@@ -169,8 +173,10 @@ test('with something fixed inside, the screen only fades, and what is fixed keep
   const screens = async () => (await played(page)).filter((run) => run.on === 'screen');
   await page.getByRole('button', { name: 'Toggle fixed panel' }).click();
   // Moved and read in one step, with the entrance paused halfway.
-  const during = await page.evaluate(() => {
+  const during = await page.evaluate(async () => {
     [...document.querySelectorAll('button')].find((b) => b.textContent === 'Go elsewhere')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
     const run = document.querySelector('[data-probe="screen"]')!.getAnimations()[0]!;
     run.pause();
     run.currentTime = 120;
@@ -184,20 +190,24 @@ test('with something fixed inside, the screen only fades, and what is fixed keep
   assert.deepEqual([box.x, box.y, box.width, box.height], [0, 0, ...during.viewport], 'and after');
   await page.getByRole('button', { name: 'Toggle fixed panel' }).click();
   // A panel that opens while the screen rises: from then on only the fade.
-  const late = await page.evaluate(() => new Promise<{ frames: string[]; box: number[] }>((done) => {
+  const late = await page.evaluate(async () => {
     [...document.querySelectorAll('button')].find((b) => b.textContent === 'Go and open a panel')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
     const run = document.querySelector('[data-probe="screen"]')!.getAnimations()[0]!;
     run.pause();
-    new MutationObserver((_records, observer) => {
-      if (!document.querySelector('[data-fixed]')) return;
-      observer.disconnect();
-      queueMicrotask(() => {
-        const frames = (run.effect as KeyframeEffect).getKeyframes().flatMap((frame) => Object.keys(frame).filter((key) => !['offset', 'easing', 'composite', 'computedOffset'].includes(key)));
-        const rect = document.querySelector('[data-fixed]')!.getBoundingClientRect();
-        done({ frames: [...new Set(frames)].sort(), box: [rect.left, rect.top, rect.width, rect.height] });
-      });
-    }).observe(document.body, { subtree: true, childList: true });
-  }));
+    return new Promise<{ frames: string[]; box: number[] }>((done) => {
+      new MutationObserver((_records, observer) => {
+        if (!document.querySelector('[data-fixed]')) return;
+        observer.disconnect();
+        queueMicrotask(() => {
+          const frames = (run.effect as KeyframeEffect).getKeyframes().flatMap((frame) => Object.keys(frame).filter((key) => !['offset', 'easing', 'composite', 'computedOffset'].includes(key)));
+          const rect = document.querySelector('[data-fixed]')!.getBoundingClientRect();
+          done({ frames: [...new Set(frames)].sort(), box: [rect.left, rect.top, rect.width, rect.height] });
+        });
+      }).observe(document.body, { subtree: true, childList: true });
+    });
+  });
   assert.deepEqual(late.frames, ['opacity'], 'the rise was dropped when the panel came');
   assert.deepEqual(late.box, [0, 0, ...during.viewport]);
 });
@@ -229,7 +239,7 @@ test('a menu grows from its button and a dialog grows in; both leave at once and
   assert.deepEqual(await menu.evaluate((el: Element) => { const s = getComputedStyle(el); return [s.animationName, s.animationDuration, s.transformOrigin.split(' ')[1]]; }), ['deft-pop-in', '0.18s', '0px'], 'from the top, at the button');
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('[role="menu"]').count(), 0, 'gone at once');
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Owner: Anyone');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Owner: Anyone');
   await page.getByRole('button', { name: 'Open dialog' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.waitFor();
@@ -254,7 +264,7 @@ test('a switch slides its thumb, a checkbox and a radio grow their marks, a butt
   assert.match(await thumb.evaluate((el: Element) => getComputedStyle(el).transitionProperty), /transform/);
   await page.getByRole('switch', { name: 'Active' }).click();
   await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-thumb]')!).transform === 'matrix(1, 0, 0, 1, 14, 0)');
-  for (const name of ['Open dialog', 'Filter']) {
+  for (const name of ['Press me', 'Filter']) {
     const press = page.getByRole('button', { name, exact: true });
     const timing = await press.evaluate((el: Element) => { const s = getComputedStyle(el); const list = s.transitionProperty.split(', '); return s.transitionDuration.split(', ')[list.indexOf('scale')]; });
     assert.equal(timing, '0.12s', `${name}: the press eases over the fast token`);
