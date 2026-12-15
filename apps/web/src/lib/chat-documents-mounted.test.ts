@@ -1145,9 +1145,9 @@ test('170 piece 20 r2: a private channel’s folder defaults to the viewer’s o
     // While the viewer's own drive is being made, nothing else stands in for it and nothing can be submitted.
     await form.getByTestId('link-drive-preparing').waitFor({ state: 'attached' });
     assert.match(await goesIn.innerText(), /Preparing your drive…/);
-    const widths = await form.getByText('Preparing your drive…', { exact: true }).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
-    assert.equal(widths.filter((width) => width > 1).length, 1, 'said once on screen, by the picker; the live status is screen-reader only');
-    assert.equal(await form.getByTestId('link-drive-preparing').evaluate((el) => el.getBoundingClientRect().width <= 1), true);
+    const widths = await form.getByText('Preparing your drive…', { exact: true }).evaluateAll((els: Element[]) => els.map((el) => el.getBoundingClientRect().width));
+    assert.equal(widths.filter((width: number) => width > 1).length, 1, 'said once on screen, by the picker; the live status is screen-reader only');
+    assert.equal(await form.getByTestId('link-drive-preparing').evaluate((el: Element) => el.getBoundingClientRect().width <= 1), true);
     assert.equal(await goesIn.isDisabled(), true);
     assert.equal(await form.getByRole('button', { name: 'Create folder and link' }).isDisabled(), true);
     assert.equal(await form.getByTestId('link-drive-warning').count(), 0);
