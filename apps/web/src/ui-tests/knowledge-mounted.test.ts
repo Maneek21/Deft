@@ -976,7 +976,8 @@ test('with a page open, every line stays 3:1 and can be pressed; its own lines a
   await page.locator('svg [role="button"]').nth(11).waitFor();
   await page.locator('svg [role="button"]').nth(3).click();
   await page.locator('aside[data-map-panel]').waitFor();
-  const read = await page.evaluate(() => ({
+  type Read = { lines: { stroke: string; opacity: string; active: boolean; width: number }[]; spots: string[]; ground: string };
+  const read: Read = await page.evaluate((): Read => ({
     lines: [...document.querySelectorAll('line[data-line-kind]')].map((el) => ({ stroke: getComputedStyle(el).stroke, opacity: getComputedStyle(el).strokeOpacity, active: el.hasAttribute('data-line-active'), width: parseFloat(getComputedStyle(el).strokeWidth) * (el as SVGLineElement).getScreenCTM()!.a })),
     spots: [...document.querySelectorAll('line[data-line-spot]')].map((el) => getComputedStyle(el).display),
     ground: getComputedStyle(document.querySelector('[data-graph-card]')!).backgroundColor,
