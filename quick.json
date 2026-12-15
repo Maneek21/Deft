@@ -1,7 +1,8 @@
 {
-  "lane": "kfold",
-  "sha": "44c7ae9471e41776d84a8f1234eaf328f7d320e1",
-  "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
+  "lane": "measure-attn",
+  "sha": "1bbf3681392610e68ef632ec19a9304b37f591d2",
+  "base": "1bbf3681392610e68ef632ec19a9304b37f591d2",
   "api": true,
-  "at": "2026-12-15T13:35:31.503Z"
+  "only": "attn",
+  "at": "2026-12-15T14:30:28.436557+00:00"
 }

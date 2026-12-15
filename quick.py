@@ -43,23 +43,31 @@ elif part == 'apps':
     res += [run(*s) for s in browser + [s for s in steps if app.search(s[0])]]
 elif part == 'chat':
     res += [run(*s) for s in browser + [s for s in steps if chat.search(s[0]) and 'playwright install' not in s[1] and not app.search(s[0])]]
-elif part.startswith('api'):
+elif part.startswith('api') or part.startswith('attn'):
     shard = jobs['test-shard']; env = {k: str(v) for k, v in shard['env'].items()}
     env.update(DEFT_APPS_ENABLED='true', DEFT_APP_DEVELOPER_PAIRING_ENABLED='true')
     img = shard['services']['postgres']['image']
     up = run('Start the database', f'docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=deft_test {img} && for i in $(seq 40); do docker exec pg pg_isready -U postgres -d deft_test && exit 0; sleep 2; done; exit 1')
     res.append(up)
     res.append(run('Prepare the database', 'sleep 3; psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;" && npm exec --yes --package=pnpm@10.33.1 -- pnpm --dir examples/apps/email install --ignore-workspace --frozen-lockfile && pnpm --filter @deft/db push-full && pnpm db:seed && pnpm --filter @deft/api exec tsx src/scripts/seed-test-fixtures.ts', env))
-    subprocess.run(['git', 'fetch', '-q', '--depth=1', 'origin', base], check=True)
-    ch = subprocess.run(['git', 'diff', '--name-only', '--diff-filter=d', base, 'HEAD', '--', 'apps/api', 'packages'], capture_output=True, text=True).stdout.split('\n')
-    tests = {f[9:] for f in ch if re.match(r'apps/api/.*\.test\.ts$', f)}
-    # every test that names a changed source file counts too
-    names = {re.sub(r'\.ts$', '', f.split('/')[-1]) for f in ch if re.match(r'apps/api/src/.*\.ts$', f) and not f.endswith('.test.ts')}
-    for n in names:
-        g = subprocess.run(['git', 'grep', '-lE', r"/%s(\.js|\.ts)?['\"]" % re.escape(n), '--', 'apps/api/test/*.test.ts', 'apps/api/src/*.test.ts'], capture_output=True, text=True).stdout.split()
-        if len(g) <= 60: tests |= {f[9:] for f in g}
-    tests = sorted(t for t in tests if not re.search(r'email-(mailbox|stage)|automation-renewal', t))
-    tests = tests[int(part[3]) - 1::3]
+    if part.startswith('attn'):
+        n, c, o = run('Attention planning test', 'cd apps/api && pnpm exec tsx --experimental-test-module-mocks --test --test-concurrency=1 --test-force-exit test/attention-visibility-narrowing-db.test.ts', env, 900)
+        res.append((n, c, o))
+        for l in ansi.sub('', o).split('\n'):
+            if 'backend growth planning' in l or l.lstrip().startswith(('ok ', 'not ok ')): print('ATTN', l, flush=True)
+        open('quick-out/' + part + '-attention.log', 'w').write(ansi.sub('', o))
+        tests = []
+    else:
+      subprocess.run(['git', 'fetch', '-q', '--depth=1', 'origin', base], check=True)
+      ch = subprocess.run(['git', 'diff', '--name-only', '--diff-filter=d', base, 'HEAD', '--', 'apps/api', 'packages'], capture_output=True, text=True).stdout.split('\n')
+      tests = {f[9:] for f in ch if re.match(r'apps/api/.*\.test\.ts$', f)}
+      # every test that names a changed source file counts too
+      names = {re.sub(r'\.ts$', '', f.split('/')[-1]) for f in ch if re.match(r'apps/api/src/.*\.ts$', f) and not f.endswith('.test.ts')}
+      for n in names:
+          g = subprocess.run(['git', 'grep', '-lE', r"/%s(\.js|\.ts)?['\"]" % re.escape(n), '--', 'apps/api/test/*.test.ts', 'apps/api/src/*.test.ts'], capture_output=True, text=True).stdout.split()
+          if len(g) <= 60: tests |= {f[9:] for f in g}
+      tests = sorted(t for t in tests if not re.search(r'email-(mailbox|stage)|automation-renewal', t))
+      tests = tests[int(part[3]) - 1::3]
     print(len(tests), 'API test files', flush=True)
     for i in range(0, len(tests), 25):
         res.append(run(f'API tests {i + 1}–{min(len(tests), i + 25)}', 'cd apps/api && pnpm exec tsx --experimental-test-module-mocks --test --test-concurrency=1 --test-force-exit ' + ' '.join(tests[i:i + 25]), env, 600))
