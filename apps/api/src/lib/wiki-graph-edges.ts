@@ -4,7 +4,7 @@
  * and only for the pages it draws. This file only decides which pairs to join and says why in plain words.
  *
  * Kinds, strongest first. One line per pair (either way round); the strongest kind wins.
- * - link: a stored wiki_links row, made by a person (Related pages) or by AI.
+ * - link: a stored wiki_links row, saved with a page (the API's related_slugs) or made by AI. The page shows them under Linked Pages.
  * - mention: a page's text holds a page mention of the other ([[deft:wiki_page:<id>]] or its chip).
  * - same_message: both pages come from the same chat message, or from the same thread.
  * - same_source: both pages cite the same source.
@@ -120,7 +120,7 @@ export function buildWikiGraphEdges(input: {
   /** The strongest fact a and b share, strongest kind first. */
   const strongest = (a: WikiGraphNodeFacts, b: WikiGraphNodeFacts): Omit<WikiGraphEdge, 'source' | 'target' | 'context'> | null => {
     const key = pairKey(a.id, b.id);
-    if (linked.has(key)) return { kind: 'link', reason: 'One page lists the other as a related page.' };
+    if (linked.has(key)) return { kind: 'link', reason: 'One page links to the other.' };
     if (mentioned.has(key)) return { kind: 'mention', reason: 'One page mentions the other.' };
     if (a.origin && b.origin && a.origin.message === b.origin.message) {
       const place = a.origin.place;

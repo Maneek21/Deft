@@ -101,15 +101,16 @@ async function page(input: {
   originMessageId?: string | null;
   originSpaceId?: string | null;
   confidence?: number;
+  deleted?: boolean;
 }) {
   made += 1;
   const id = `wge-page-${RUN}-${made}`;
   await withClient((c) => c.query(
     `INSERT INTO wiki_pages (id, org_id, scope, space_id, origin_space_id, origin_message_id, origin_user_id, created_via,
        type, title, slug, content, confidence, tags, is_deleted, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'test', 'fact', $8, $9, $10, $11, $12, false, NOW(), NOW())`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'test', 'fact', $8, $9, $10, $11, $12, $13, NOW(), NOW())`,
     [id, ORG_ID, input.scope ?? 'org', input.spaceId ?? MAP_SPACE, input.originSpaceId ?? null, input.originMessageId ?? null, INSIDER,
-      input.title, `wge-${RUN}-${made}`, input.content ?? `${input.title} body`, input.confidence ?? 1, input.tags ?? []],
+      input.title, `wge-${RUN}-${made}`, input.content ?? `${input.title} body`, input.confidence ?? 1, input.tags ?? [], input.deleted ?? false],
   ));
   pageIds.push(id);
   return id;
@@ -221,6 +222,9 @@ test('each kind of line, the strongest per pair, the tag cap, and lines only bet
   assert.equal(edgeOf(graph, rareA, rareB)?.kind, 'shared_tag');
   for (const a of common) for (const b of common) if (a !== b) assert.equal(edgeOf(graph, a, b), undefined, 'a tag on six pages joins nothing');
   assert.equal(edgeOf(graph, strongA, strongB)?.kind, 'link');
+  const nodeOf = (id: string) => graph.nodes.find((n: any) => n.id === id);
+  assert.equal(nodeOf(fromMessageA)?.origin_message_id, sourceMessage, 'a live origin is still named');
+  assert.equal(nodeOf(fromReply)?.origin_message_id, reply, 'a live reply with a live root is still named');
   assert.equal(graph.edges.filter((e: any) => [e.source, e.target].includes(pointsOut)).length, 0);
   assert.equal(graph.total, graph.nodes.length);
 });
@@ -252,12 +256,20 @@ test('privacy: a hidden channel gives no line and is never named; a member of it
 });
 
 test('total counts the pages the viewer could see in this scope when the limit cuts', async () => {
-  for (let i = 0; i < 27; i++) await page({ title: `Cut ${i}`, spaceId: TOTAL_SPACE, confidence: 0.5 });
+  const cut: string[] = [];
+  for (let i = 0; i < 27; i++) cut.push(await page({ title: `Cut ${i}`, spaceId: TOTAL_SPACE, confidence: 0.5 }));
+  // A deleted page, linked both ways with a drawn one, mentioning it and mentioned by it, at the top of the order.
+  const gone = await page({ title: 'Deleted page', spaceId: TOTAL_SPACE, confidence: 1, deleted: true, content: `See [[deft:wiki_page:${cut[0]}]].` });
+  await link(gone, cut[0]!);
+  await link(cut[1]!, gone);
   const graph = await mapOf(VIEWER, TOTAL_SPACE, 25);
   assert.equal(graph.nodes.length, 25);
-  assert.equal(graph.total, 27);
+  assert.equal(graph.total, 27, 'the deleted page is not counted');
   const ids = new Set(graph.nodes.map((n: any) => n.id));
+  assert.ok(!ids.has(gone), 'the deleted page is not drawn');
   for (const edge of graph.edges) assert.ok(ids.has(edge.source) && ids.has(edge.target));
+  // Ids are matched whole (quoted), so one id that starts another does not count.
+  assert.ok(!JSON.stringify(graph).includes(JSON.stringify(gone)), 'the deleted page is in no node or line');
 });
 
 test('a deleted or purged message, or a reply whose root is gone, gives no line and no reason', async () => {
@@ -288,12 +300,32 @@ test('a deleted or purged message, or a reply whose root is gone, gives no line 
   const fromStrayA = await page({ title: 'From stray A', originMessageId: strayA, originSpaceId: MAP_SPACE });
   const fromStrayB = await page({ title: 'From stray B', originMessageId: strayB, originSpaceId: MAP_SPACE });
 
+  // Two pages cite one live reply whose root is deleted; two cite one live reply whose root is in another channel.
+  const citeReplyA = await page({ title: 'Cites reply A' });
+  const citeReplyB = await page({ title: 'Cites reply B' });
+  await cite(citeReplyA, replyA, MAP_SPACE);
+  await cite(citeReplyB, replyA, MAP_SPACE);
+  const citeStrayA = await page({ title: 'Cites stray A' });
+  const citeStrayB = await page({ title: 'Cites stray B' });
+  await cite(citeStrayA, strayA, MAP_SPACE);
+  await cite(citeStrayB, strayA, MAP_SPACE);
+
   const graph = await mapOf(VIEWER);
   const ids = new Set(graph.nodes.map((n: any) => n.id));
   for (const [a, b] of [[fromDeletedA, fromDeletedB], [citeDeletedA, citeDeletedB],
-    [citePurgedA, citePurgedB], [fromReplyA, fromReplyB], [fromStrayA, fromStrayB]]) {
+    [citePurgedA, citePurgedB], [fromReplyA, fromReplyB], [fromStrayA, fromStrayB],
+    [citeReplyA, citeReplyB], [citeStrayA, citeStrayB]]) {
     assert.ok(ids.has(a!) && ids.has(b!), 'the pages are drawn');
     assert.equal(edgeOf(graph, a!, b!), undefined, `no line between ${a} and ${b}`);
+  }
+  // No node, line or reason carries the id of a message that failed those checks.
+  const whole = JSON.stringify(graph);
+  for (const id of [deleted, deletedRoot, replyA, replyB, strayA, strayB, purged]) {
+    assert.ok(!whole.includes(JSON.stringify(id)), `the map does not carry ${id}`);
+  }
+  const byId = new Map(graph.nodes.map((n: any) => [n.id, n]));
+  for (const id of [fromDeletedA, fromDeletedB, fromReplyA, fromReplyB, fromStrayA, fromStrayB]) {
+    assert.equal((byId.get(id) as any).origin_message_id, null, 'a failed origin is not named on the node');
   }
 });
 
