@@ -14,8 +14,12 @@
 //   d  a full import of each sample through runImportWorker
 // Parts c and d run once per worker entry: the `.ts` source under tsx, and the
 // prebuilt bundle (if `dist/import-worker/` holds a fresh one) with no hooks.
-// The import work itself is (d) - (c). This prints numbers only and never fails
-// on them: timing varies with the machine.
+// The import work itself is (d) - (c). Each part also gives the main thread's
+// own CPU (`process.threadCpuUsage()`, when this Node has it); the rest is the
+// worker side (the Worker and any loader-hook thread), which is what the
+// runner's terminate timeout has to cover. `x16` projects CPU onto a process
+// that gets 6.25% of one core. This prints numbers only and never fails on
+// them: timing varies with the machine.
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +37,9 @@ const TAG = '[import-worker-cost]';
 const SETTLE_MS = 250;
 const RESOURCE_LIMITS = { maxOldGenerationSizeMb: 200, maxYoungGenerationSizeMb: 32 };
 
-type Sample = { cpuMs: number; wallMs: number };
+type Sample = { cpuMs: number; mainCpuMs: number | null; wallMs: number };
+type CpuUsage = { user: number; system: number };
+const threadCpuUsage = (process as unknown as { threadCpuUsage?: (previous?: CpuUsage) => CpuUsage }).threadCpuUsage?.bind(process);
 
 function argNumber(name: string, fallback: number): number {
   const i = process.argv.indexOf(name);
@@ -46,13 +52,15 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function measure(fn: () => Promise<unknown>): Promise<Sample> {
   await sleep(SETTLE_MS);
   const cpu0 = process.cpuUsage();
+  const main0 = threadCpuUsage?.();
   const t0 = performance.now();
   await fn();
   const wallMs = performance.now() - t0;
   // Let the worker thread finish tearing down so its exit cost lands in this run.
   await sleep(SETTLE_MS);
   const cpu = process.cpuUsage(cpu0);
-  return { cpuMs: (cpu.user + cpu.system) / 1000, wallMs };
+  const main = main0 && threadCpuUsage ? threadCpuUsage(main0) : null;
+  return { cpuMs: (cpu.user + cpu.system) / 1000, mainCpuMs: main ? (main.user + main.system) / 1000 : null, wallMs };
 }
 
 function workerUntilExit(url: URL, execArgv: string[]): Promise<void> {
@@ -77,9 +85,16 @@ async function part(label: string, runs: number, fn: () => Promise<unknown>): Pr
   for (let i = 0; i < runs; i += 1) samples.push(await measure(fn));
   const cpu = stats(samples.map((s) => s.cpuMs));
   const wall = stats(samples.map((s) => s.wallMs));
+  const hasMain = samples.every((s) => s.mainCpuMs !== null);
+  const main = hasMain ? stats(samples.map((s) => s.mainCpuMs!)) : null;
+  const workerSide = hasMain ? stats(samples.map((s) => s.cpuMs - s.mainCpuMs!)) : null;
   const f = (n: number) => n.toFixed(0);
-  console.log(`${TAG} part=${label} runs=${runs} cpu_ms median=${f(cpu.median)} min=${f(cpu.min)} max=${f(cpu.max)} wall_ms median=${f(wall.median)} min=${f(wall.min)} max=${f(wall.max)} first_cpu_ms=${f(first.cpuMs)} first_wall_ms=${f(first.wallMs)}`);
-  rows.push(`| ${label} | ${f(cpu.median)} | ${f(cpu.min)}–${f(cpu.max)} | ${f(wall.median)} | ${f(wall.min)}–${f(wall.max)} | ${f(first.cpuMs)} |`);
+  const x16 = (ms: number) => ((ms * 16) / 1000).toFixed(1);
+  const split = main && workerSide
+    ? ` main_cpu_ms median=${f(main.median)} min=${f(main.min)} max=${f(main.max)} worker_side_cpu_ms median=${f(workerSide.median)} min=${f(workerSide.min)} max=${f(workerSide.max)}`
+    : ' main_cpu_ms=unavailable';
+  console.log(`${TAG} part=${label} runs=${runs} cpu_ms median=${f(cpu.median)} min=${f(cpu.min)} max=${f(cpu.max)} wall_ms median=${f(wall.median)} min=${f(wall.min)} max=${f(wall.max)} first_cpu_ms=${f(first.cpuMs)} first_wall_ms=${f(first.wallMs)}${split} x16_s=${x16(cpu.median)}${workerSide ? ` worker_side_x16_s=${x16(workerSide.median)}` : ''}`);
+  rows.push(`| ${label} | ${f(cpu.median)} | ${f(cpu.min)}–${f(cpu.max)} | ${f(wall.median)} | ${f(wall.min)}–${f(wall.max)} | ${f(first.cpuMs)} | ${main ? f(main.median) : 'n/a'} | ${workerSide ? `${f(workerSide.median)} (${f(workerSide.min)}–${f(workerSide.max)})` : 'n/a'} | ${x16(cpu.median)} | ${workerSide ? x16(workerSide.median) : 'n/a'} |`);
 }
 
 async function main(): Promise<void> {
@@ -135,8 +150,8 @@ async function main(): Promise<void> {
     }
 
     console.log(`${TAG} table`);
-    console.log('| Part | CPU ms median | CPU ms range | Wall ms median | Wall ms range | First run CPU ms |');
-    console.log('|---|---|---|---|---|---|');
+    console.log('| Part | CPU ms median | CPU ms range | Wall ms median | Wall ms range | First run CPU ms | Main-thread CPU ms | Worker-side CPU ms (range) | x16 s (all) | x16 s (worker side) |');
+    console.log('|---|---|---|---|---|---|---|---|---|---|');
     for (const row of rows) console.log(row);
   } finally {
     await rm(dir, { recursive: true, force: true });
