@@ -433,17 +433,17 @@ test('Q06: inside a Retry-After no list is read, whatever asks; then the room re
 
 test('Q06 (round 3, point 3): a read waiting out a Retry-After does not run in a tab hidden by then, for either list', async (t) => {
   const { tab, server, errors, shows, go, event } = await openRooms(t);
-  // The page's visibility, as the test sets it.
-  await tab.evaluate(() => {
-    (window as any).__visibility = 'visible';
-    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (window as any).__visibility });
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => (window as any).__visibility === 'hidden' });
-  });
-  const visibility = (state: 'visible' | 'hidden') => tab.evaluate((s: string) => {
-    (window as any).__visibility = s;
+  // The page's visibility, as the test sets it. Scripts as text: tsx names the functions it compiles with a helper the page lacks.
+  await tab.evaluate(`
+    window.__visibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get() { return window.__visibility; } });
+    Object.defineProperty(document, 'hidden', { configurable: true, get() { return window.__visibility === 'hidden'; } });
+  `);
+  const visibility = (state: 'visible' | 'hidden') => tab.evaluate(`
+    window.__visibility = ${JSON.stringify(state)};
     document.dispatchEvent(new Event('visibilitychange'));
-    if (s === 'visible') window.dispatchEvent(new Event('focus'));
-  }, state);
+    if (window.__visibility === 'visible') window.dispatchEvent(new Event('focus'));
+  `);
   server.pending.c = ['y'];
   server.limited['pending c'] = 4;
   await go('c');
@@ -580,11 +580,11 @@ test('Q23: when company pages do come from the channel, no note says otherwise, 
   const { tab, errors } = await openGraph(t, true);
   await tab.getByText('2 pages', { exact: false }).waitFor();
   // Round 3, point 6: the graph of the toggle off is still held for a moment after the press; nothing may read it as the answer.
-  await tab.evaluate(() => {
-    (window as any).__noteSeen = false;
-    new MutationObserver(() => { if (document.querySelector('[data-graph-company-note]')) (window as any).__noteSeen = true; })
+  await tab.evaluate(`
+    window.__noteSeen = false;
+    new MutationObserver(function () { if (document.querySelector('[data-graph-company-note]')) window.__noteSeen = true; })
       .observe(document.body, { childList: true, subtree: true, characterData: true });
-  });
+  `);
   await tab.getByRole('button', { name: 'Include company memory' }).click();
   await tab.getByText('3 pages', { exact: false }).waitFor();
   assert.equal(await tab.locator('[data-graph-company-note]').count(), 0);
