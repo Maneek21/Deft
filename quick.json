@@ -1,7 +1,7 @@
 {
   "lane": "kdot",
-  "sha": "1cdeff9673ff997e9b705270bc7f46cd6af93bcc",
+  "sha": "1f13d3601750daa38ab91529bddf99e14d2b0acd",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-  "api": false,
-  "at": "2026-12-15T10:00:26.274Z"
+  "api": true,
+  "at": "2026-12-15T10:31:06.160Z"
 }
