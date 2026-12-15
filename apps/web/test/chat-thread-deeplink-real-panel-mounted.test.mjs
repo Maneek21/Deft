@@ -84,9 +84,20 @@ async function at(page, url) {
   await flush(page);
 }
 
+// The address a navigation pushes, read in the page as it is pushed: the panel may tidy a link's
+// address on the next frame, sooner than a look from here could see it.
 async function navigate(page, url) {
-  await page.evaluate(url => window.real.navigate(url, 'push'), url);
-  await at(page, url);
+  const pushed = await page.evaluate(url => new Promise(resolve => {
+    const push = window.history.pushState;
+    window.history.pushState = function (...args) {
+      window.history.pushState = push;
+      push.apply(this, args);
+      resolve(location.pathname + location.search);
+    };
+    window.real.navigate(url, 'push');
+  }), url);
+  assert.equal(pushed, url);
+  await flush(page);
 }
 
 const panel = page => page.getByRole('heading', { name: 'Thread', exact: true });
