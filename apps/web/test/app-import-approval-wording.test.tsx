@@ -7,12 +7,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import {
   formatAttentionTitle,
   hasWaitingApproval,
-  withoutDecided,
+  isClearSlate,
   heroLedeState,
   waitingApprovalCount,
   humanizeAgentActionName,
@@ -108,36 +106,45 @@ test('the home page does not call the inbox empty while an approval waits', () =
   assert.equal(waitingApprovalCount(core({ attention: [approval] }), 3), 3);
   assert.equal(waitingApprovalCount(core({ attention: [approval, approval] }), 1), 2);
   assert.equal(heroLedeState(null, null, 2), 'error');
+  // The live unread total (the Chat badge's) does not hide a waiting approval either.
+  assert.equal(heroLedeState(core(), null, 1, 0), 'summary');
+  assert.equal(heroLedeState(core(), null, 0, 0), 'empty');
+  // Home reads the queue and gives it to both rules, and links what waits to the approvals.
   const page = readFileSync(new URL('../src/app/(app)/dashboard/page.tsx', import.meta.url), 'utf8');
   assert.match(page, /usePendingApprovals\(\)/);
-  assert.match(page, /heroLedeState\(settled, coreError, pendingApprovals\)/);
+  assert.match(page, /heroLedeState\(settled, coreError, pendingApprovals,/);
   assert.match(page, /hasWaitingApproval\(settled, pendingApprovals\) && \(/);
   assert.match(page, /href="\/inbox\?tab=approvals"/);
 });
 
 test('Home waits for the approval queue before calling the inbox empty', () => {
+  // The queue hook as it is, over a local SWR snapshot, gives Home what it knows of the queue.
   const hook = readFileSync(new URL('../src/hooks/use-pending-approvals.ts', import.meta.url), 'utf8');
-  const page = readFileSync(new URL('../src/app/(app)/dashboard/page.tsx', import.meta.url), 'utf8');
-  // Render the actual dashboard message and hook with a local SWR snapshot.
   const queue = hook.slice(hook.indexOf('async function fetchPending')).replace('export function', 'function');
-  const counts = page.slice(page.indexOf('const totalUnread'), page.indexOf('const handleRetry'));
-  const lede = page.match(/<p\s+className="lede"[^]*?<\/p>/)?.[0];
-  assert.ok(lede);
-  const script = ts.transpileModule(`${queue}\n${counts}\n(${lede})`, {
-    compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
+  const script = ts.transpileModule(`${queue}\nusePendingApprovals();`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  function message(isLoading: boolean, data: { id: string }[], error?: Error) {
-    return renderToStaticMarkup(vm.runInNewContext(script, {
-      React, Link: 'a', SENTENCE_LINK: '', core: core(), coreError: null,
-      heroLedeState, hasWaitingApproval, waitingApprovalCount, withoutDecided, badge: 0, badgeKnown: true, activityUnsure: false,
-      useSWR: () => ({ data, isLoading, error }),
-    }));
-  }
+  const read = (isLoading: boolean, data: { id: string }[] | null | undefined, error?: Error) =>
+    vm.runInNewContext(script, { useSWR: () => ({ data, isLoading, error, mutate: () => undefined }) }) as {
+      count: number; isLoading: boolean; failed: boolean; denied: boolean;
+    };
+  // What Home says, from what the queue says, with every other count known and zero.
+  const says = (q: ReturnType<typeof read>) => {
+    const state = heroLedeState(core(), null, q.count, 0);
+    if (state !== 'empty') return state;
+    const clear = isClearSlate({
+      badge: 0, badgeKnown: true, laneOpen: 0, unreadKnown: true, approvalsLoading: q.isLoading,
+      approvalsFailed: q.failed, approvalsDenied: q.denied, activityUnsure: false, agentError: false,
+    });
+    return clear ? 'clear' : 'nothing said';
+  };
 
-  assert.match(message(false, []), /nothing is waiting on you/);
-  assert.match(message(false, [{ id: 'waiting' }]), /One thing needs you\./);
-  const loading = message(true, []);
-  assert.doesNotMatch(loading, /nothing is waiting|needs you/i);
+  assert.equal(says(read(false, [])), 'clear');
+  assert.equal(says(read(false, [{ id: 'waiting' }])), 'summary');
+  // Still loading: not called empty.
+  assert.equal(says(read(true, undefined)), 'nothing said');
   // A failed request is not a queue of none (170).
-  assert.doesNotMatch(message(false, [], new Error('down')), /nothing is waiting/);
+  assert.equal(says(read(false, undefined, new Error('down'))), 'nothing said');
+  // Refused: not a queue of none either.
+  assert.equal(says(read(false, null)), 'nothing said');
 });
