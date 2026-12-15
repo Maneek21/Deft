@@ -1,7 +1,7 @@
 {
-  "lane": "kmap",
-  "sha": "104311d220a34eac4b853769fcb6cd85d2a6f91a",
+  "lane": "kdot",
+  "sha": "9f2bdd4913cd9ea199700726e069b1bdde8f8fae",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-  "api": false,
-  "at": "2026-12-15T06:30:31.618Z"
+  "api": true,
+  "at": "2026-12-15T06:34:22.520Z"
 }
