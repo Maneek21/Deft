@@ -218,7 +218,8 @@ function shareGrants(userId: UserRef, documentId: SQL, drive: DriveRefs): GrantG
  * two copies of the document check (document items, and mentions in
  * documents), and attention-visibility-narrowing-db.test.ts holds that
  * rule's budget. A walk up from the document rather than down from the
- * linked folders: it is the same few reads whatever the folder holds.
+ * linked folders: it is the same few reads whatever the folder holds. The
+ * folder grant reads it as an array (folderGrantOn), not as a table.
  */
 function folderAncestorsSql(start: { documentId: SQL } | { folderId: SQL }): SQL {
   const node = 'documentId' in start ? start.documentId : start.folderId;
@@ -243,11 +244,20 @@ function folderAncestorsSql(start: { documentId: SQL } | { folderId: SQL }): SQL
  * (the group's guard), as through its own members. Never full. The chat's
  * workspace and the person's seat are one-row lookups, not joins, for the
  * planner's sake (folderAncestorsSql).
+ *
+ * The links are matched against the walk as an array (`folder_id =
+ * ANY(ARRAY(walk))`): the same links as joining the walk (it is one column
+ * of ids, never null), read through the (drive_id, folder_id) index. As an
+ * array the walk is a subplan of its own, not a relation of the EXISTS, so
+ * PostgreSQL plans no joins over it: in the Inbox's whole rule that took the
+ * peak planning memory from 74.2 MB to 66.6 MB, and private memory from
+ * 49.4 MB to 48.2 MB (measured locally; see the report of piece 20).
  */
 function folderGrantOn(userId: UserRef, drive: DriveRefs, ancestors: SQL, chat?: SQL): Grant {
   return {
-    from: sql`${ancestors} access_up_node(node_id) JOIN doc_folder_links access_folder_link ON access_folder_link.folder_id = access_up_node.node_id`,
-    where: sql`access_folder_link.drive_id = ${drive.id} AND access_folder_link.principal_type = 'space'${
+    from: sql`doc_folder_links access_folder_link`,
+    where: sql`access_folder_link.drive_id = ${drive.id} AND access_folder_link.folder_id = ANY(ARRAY${ancestors})
+      AND access_folder_link.principal_type = 'space'${
         chat === undefined ? sql`` : sql` AND access_folder_link.principal_id = ${chat}`}
       AND (SELECT access_folder_chat.org_id FROM spaces access_folder_chat WHERE access_folder_chat.id = access_folder_link.principal_id) = ${drive.org}
       AND (SELECT true FROM space_members access_folder_seat
