@@ -179,7 +179,12 @@ test('pop-ups: a leaving card is inert at once, and under reduced motion it goes
     const still = cards(calm.page).first();
     await still.waitFor();
     assert.equal(await still.evaluate((el) => getComputedStyle(el).transitionDuration), '0s', 'no fade under reduced motion');
-    for (let spent = 0; spent < 7000 && await cards(calm.page).count() > 0 && await still.getAttribute('inert') === null; spent += 250) await calm.page.clock.runFor(250);
+    // One read that never waits: the card can go between two separate reads.
+    const shown = () => calm.page.evaluate(() => {
+      const card = document.querySelector('[data-notification-toast]');
+      return Boolean(card) && !card.hasAttribute('inert');
+    });
+    for (let spent = 0; spent < 7000 && await shown(); spent += 250) await calm.page.clock.runFor(250);
     // The clock stands still now: a card that waited for its 200 ms fade would stay.
     await still.waitFor({ state: 'detached' });
     assert.deepEqual(calm.errors, []);
