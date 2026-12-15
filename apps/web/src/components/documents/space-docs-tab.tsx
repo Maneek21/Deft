@@ -395,7 +395,7 @@ function UnlinkFolderDialog({ folder, where, busy, onConfirm, onClose }: {
       footer={(
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-ghost">Cancel</button>
-          <button type="button" onClick={onConfirm} disabled={busy} className="deft-btn font-semibold text-white" style={{ background: 'var(--danger-fill)' }}>
+          <button type="button" onClick={onConfirm} disabled={busy} className="deft-btn deft-btn-danger">
             {busy ? 'Unlinking…' : 'Unlink'}
           </button>
         </div>
