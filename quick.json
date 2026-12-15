@@ -1,7 +1,7 @@
 {
-  "lane": "kfold",
-  "sha": "8bcfd43d4ceb4dd9577b648fa15ce2fb532b0c44",
+  "lane": "kmap",
+  "sha": "27289dff5a297689ffc97161058d6903d7775397",
   "base": "6690aa1c384affc16d79bd8d2bb15c92ee82d46c",
-  "api": true,
-  "at": "2026-12-15T07:02:35.948Z"
+  "api": false,
+  "at": "2026-12-15T07:18:25.778Z"
 }
