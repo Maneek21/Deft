@@ -2001,7 +2001,7 @@ export function SpaceChat({
 
                   {grouped ? (
                     <div data-knowledge-row="" className={`flex gap-3 py-[2px] ${clearInFocus}`}>
-                      <div className="w-8 flex-shrink-0 flex items-start justify-center">
+                      <div className="relative w-8 flex-shrink-0 flex items-start justify-center">
                         <div className="flex items-center justify-center gap-1 pt-[3px]">
                           {isHovered && (
                             <span className="deft-num whitespace-nowrap text-[11px]" style={{ color: 'var(--outline)' }}
@@ -2010,9 +2010,10 @@ export function SpaceChat({
                               {formatMessageTime(msg.created_at).replace(/\s*[AP]M$/i, '')}
                             </span>
                           )}
-                          {/* With a mouse, the dot of a message whose end takes none (a clip, a list, code). */}
-                          <span data-knowledge-time="" className="inline-flex empty:hidden max-md:hidden pointer-coarse:hidden" />
                         </div>
+                        {/* With a mouse, the dot of a message whose end takes none (a clip, a list, code): a place of its
+                            own in the gutter, under the hover time's digits, so the time coming and going never moves it. */}
+                        <span data-knowledge-time="" className="absolute left-2 top-3 inline-flex empty:hidden max-md:hidden pointer-coarse:hidden" />
                       </div>
                       <div className="flex-1 min-w-0">
                         {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it.
@@ -2051,7 +2052,7 @@ export function SpaceChat({
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
-                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${msg.content}`} />
+                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContentForMessage(msg)}`} />
                                   <KnowledgeDotLine mark={knowledgeMark} />
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
@@ -2231,7 +2232,7 @@ export function SpaceChat({
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
-                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${msg.content}`} />
+                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContentForMessage(msg)}`} />
                                   <KnowledgeDotLine mark={knowledgeMark} />
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (

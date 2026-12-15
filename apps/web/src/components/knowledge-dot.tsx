@@ -116,34 +116,62 @@ export function endOfWordsBlock(words: Element): Element | null {
 }
 
 /**
+ * The node the slot goes before in `block`, so the dot follows the last word: past a trailing line break or
+ * blank text it would sit alone on the next line. Null: at the very end.
+ */
+function endOfWordsBefore(block: Element, slot: Node): Node | null {
+  let last = block.lastChild;
+  while (last && (last === slot || (last.nodeType === Node.ELEMENT_NODE && (last as Element).tagName === 'BR')
+    || (last.nodeType === Node.TEXT_NODE && !last.textContent?.trim()))) last = last.previousSibling;
+  let before = last ? last.nextSibling : block.firstChild;
+  if (before === slot) before = slot.nextSibling;
+  return before;
+}
+
+type DotPlace = { slot: HTMLElement; afterWord: boolean };
+
+/**
  * The dot with a mouse, placed once the words are on the page: after the last
  * word (endOfWordsBlock), with a space before it so a full line wraps it like a
  * word; otherwise beside the time (the row's [data-knowledge-time]). It finds
  * its row ([data-knowledge-row]) and the words ([data-knowledge-words]) from
  * where it is rendered. `inline` false (a clip) goes beside the time at once.
- * `words` changes when the words do, so the place is found again.
+ * `words` is the text drawn, so a new text is placed again; and any later change
+ * inside the words (a link or a chip drawn again after the slot, a paragraph
+ * rewritten) is watched, and the slot put back after the last word.
  */
 export function MessageEndDot({ mark, words, inline = true }: { mark: KnowledgeMark | null | undefined; words: string; inline?: boolean }) {
   const anchor = useRef<HTMLSpanElement>(null);
-  const [place, setPlace] = useState<{ slot: HTMLElement; afterWord: boolean } | null>(null);
+  const [place, setPlace] = useState<DotPlace | null>(null);
   const shown = Boolean(mark);
   useLayoutEffect(() => {
     const row = anchor.current?.closest('[data-knowledge-row]');
     if (!shown || !row) { setPlace(null); return undefined; }
     const wordsEl = row.querySelector('[data-knowledge-words]');
-    const block = inline && wordsEl ? endOfWordsBlock(wordsEl) : null;
-    if (block) {
-      const slot = document.createElement('span');
-      slot.setAttribute('data-knowledge-end', '');
-      // Mouse only: on a phone or by touch the space and the dot leave nothing in the words (no width, no copied space).
-      slot.className = END_SLOT;
-      block.appendChild(slot);
-      setPlace({ slot, afterWord: true });
-      return () => { slot.remove(); };
-    }
     const time = row.querySelector<HTMLElement>('[data-knowledge-time]');
-    setPlace(time ? { slot: time, afterWord: false } : null);
-    return undefined;
+    const slot = document.createElement('span');
+    slot.setAttribute('data-knowledge-end', '');
+    // Mouse only: on a phone or by touch the space and the dot leave nothing in the words (no width, no copied space).
+    slot.className = END_SLOT;
+    let current: DotPlace | null = null;
+    const settle = () => {
+      const block = inline && wordsEl ? endOfWordsBlock(wordsEl) : null;
+      let next: DotPlace | null;
+      if (block) {
+        const before = endOfWordsBefore(block, slot);
+        if (slot.parentNode !== block || slot.nextSibling !== before) block.insertBefore(slot, before);
+        next = { slot, afterWord: true };
+      } else {
+        slot.remove();
+        next = time ? { slot: time, afterWord: false } : null;
+      }
+      if (next?.slot !== current?.slot) { current = next; setPlace(next); }
+    };
+    settle();
+    // The slot's own moves and the dot drawn into it settle to the same place, so this never loops.
+    const watch = wordsEl ? new MutationObserver(settle) : null;
+    if (wordsEl) watch?.observe(wordsEl, { childList: true, subtree: true, characterData: true });
+    return () => { watch?.disconnect(); slot.remove(); };
   }, [shown, inline, words]);
   return (
     <>

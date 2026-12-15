@@ -1,5 +1,6 @@
 'use client';
-import { Component, type ReactNode } from 'react';
+import { Component, useMemo, type ReactNode } from 'react';
+import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
@@ -113,9 +114,9 @@ class PlainTextIfFormattingFails extends Component<{ content: string; children: 
 export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, resolveHref }: {
   content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; resolveHref?: (href: string) => string | null;
 }) {
-  return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
-    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema]]}
-    components={{
+  // The same components while their inputs stay: a new `a` each render would be a new kind of element, so every link
+  // and chip would be drawn again on any re-render of the list (a hover), losing what was placed after it.
+  const components = useMemo<Components>(() => ({
       table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
       a: ({ href, children }) => {
       if (chat && href?.startsWith('/deft-display/')) return <span
@@ -129,5 +130,8 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
       const safe = target && (isSafeChatHref(target) || (!chat && !resolveHref && /^#[^\\\u0000-\u0020]*$/.test(target)));
       return safe ? <a href={target} target={chat && !target.startsWith('/') ? '_blank' : undefined}
         rel={chat && !target.startsWith('/') ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
-    } }}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
+    } }), [chat, resolveHref]);
+  return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
+    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema]]}
+    components={components}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
 }
