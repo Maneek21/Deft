@@ -46,6 +46,7 @@ export const scroller = (page) => page.evaluate(() => {
 
 // Opens a state that has no address of its own (a dialog, a menu, a side panel). One step is one of
 //   { "click" | "hover" | "focus": "New" }     focus shows the ring a keyboard gives
+//   { "scroll": "Agent employees" }          brings that text into view (a drawer or panel that scrolls)
 //   { "fill": "name@company.com", "with": "..." }
 //   { "press": "ArrowDown" }
 //   { "type": "words, key by key, where the caret is" }
@@ -86,6 +87,7 @@ async function doStep(page, written, say) {
     else if (step.attach) await page.locator('input[type="file"]').first().setInputFiles({ name: step.attach, mimeType: 'text/csv', buffer: Buffer.from('Day,Colour\nAmber,#b45309\n'.repeat(40)) });
     else if (step.fill) await (await find(page, step.fill, BY_LABEL, look)).fill(step.with);
     else if (step.hover) await (await find(page, step.hover, any, look)).hover({ timeout: 8000 });
+    else if (step.scroll) await (await find(page, step.scroll, BY_TEXT, look)).scrollIntoViewIfNeeded({ timeout: 8000 });
     else if (step.focus) {
       await page.keyboard.press('Shift'); // the browser shows the ring only after a key
       await (await find(page, step.focus, any, look)).focus();
