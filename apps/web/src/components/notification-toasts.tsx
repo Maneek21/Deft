@@ -107,7 +107,10 @@ function ToastCard({
         boxShadow: 'var(--shadow-pop)',
         color: 'var(--foreground)',
         opacity: leaving ? 0 : 1,
+        // Leaving (motion 170): the quicker easing, and nothing on it can be pressed while it fades.
+        pointerEvents: leaving ? 'none' : undefined,
         transitionDuration: `${FADE_MS}ms`,
+        transitionTimingFunction: 'var(--ease-leave)',
       }}
     >
       <button type="button" onClick={() => onOpen(card)} className="min-w-0 flex-1 rounded-lg px-1.5 py-1 text-left">
