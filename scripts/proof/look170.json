@@ -1,29 +1,20 @@
 {
-  "asked_at": "2026-12-15T17:10:44.047Z",
+  "asked_at": "2026-12-15T17:11:07.220Z",
   "jobs": [
     {
-      "name": "k25-retest-1",
+      "name": "k25-retest-w820",
       "before": "d6d09d6a74080c9918e7e3c005bb1d341e9a9e22",
       "after": "c3ed5cdb3bb6932bcddef2992dc95b9821917837",
       "pages": [
         "retest-q01-home-unread",
-        "retest-q01-home-unread-narrow",
-        "retest-q21-drive-recent",
-        "retest-q21-drive-folder",
-        "retest-q21-chat-docs",
-        "retest-q21-doc-dot",
-        "retest-n03-people-detail",
-        "retest-n02-knowledge-pages",
-        "retest-n04-knowledge-loading-graph",
-        "retest-n04-knowledge-loading-pages"
+        "retest-q01-home-unread-narrow"
       ],
       "modes": [
         "light",
         "dark"
       ],
       "devices": [
-        "laptop",
-        "phone"
+        "w820"
       ],
       "accents": [
         "violet"
