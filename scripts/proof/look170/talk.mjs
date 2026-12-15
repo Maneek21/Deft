@@ -79,6 +79,8 @@ export async function talk({ base, nadia, as, state, sql, lit, step, newId }) {
   await step('talk: a public channel Nadia has not joined', async () => {
     const made = await kai.post('/api/spaces', { name: 'cycling', type: 'public', description: 'Rides on Sunday, parts on Monday', user_ids: [mei.userId] });
     vars.club = (made.space ?? made).id;
+    // user_ids names the members of a DM only: Mei joins the public channel herself, as a person would.
+    await mei.post(`/api/spaces/${vars.club}/join`);
     const say = async (who, content, parent_id) => { const r = await who.post(`/api/messages/${vars.club}`, { content: html(content), ...(parent_id ? { parent_id } : {}) }); return (r.message ?? r).id; };
     await say(kai, 'Sunday, 9:00, the long way round the lake. About 60 km, two coffee stops.');
     vars.clubThread = await say(mei, 'Is the gravel part dry again?');

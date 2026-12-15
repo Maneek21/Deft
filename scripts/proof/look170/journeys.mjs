@@ -325,8 +325,15 @@ const dmSwitchWith = (simulate) => async (page, note, device) => {
   // The approvals area: the launch channel's waiting card, read after all of that.
   fresh('launch');
   await page.goto(new URL(`/chat?space=${state.ids.spaces.launch}`, BASE).toString(), { waitUntil: 'load' });
-  const card = page.getByRole('button', { name: /^(Approve|Review)/ }).last();
-  await card.waitFor({ timeout: 30_000 }).then(async () => { await card.scrollIntoViewIfNeeded(); note.approval_card = true; }, () => { note.approval_card = false; });
+  // The waiting card itself, whatever its decision button says ("Post message", "Create task", "Approve", …).
+  const card = page.locator('[data-approval-card]').last();
+  await card.waitFor({ timeout: 30_000 }).then(async () => {
+    await card.scrollIntoViewIfNeeded();
+    note.approval_card_label = await card.getAttribute('aria-label');
+    note.approval_card_buttons = (await card.getByRole('button').allInnerTexts()).map((t) => t.trim()).filter(Boolean).slice(0, 8);
+    note.approval_card = note.approval_card_buttons.length > 0;
+  }, () => { note.approval_card = false; });
+  note.approval_card_at_end = note.approval_card;
   // Long enough for a quiet retry after a Retry-After to have run.
   await pause(8000);
   note.error_at_end = Boolean(await banner().count() && await banner().first().isVisible());
@@ -334,7 +341,6 @@ const dmSwitchWith = (simulate) => async (page, note, device) => {
   if (simulate) {
     clearInterval(watch);
     if (note.error_seen.length) note.error_ever_seen = true;
-    note.approval_card_at_end = note.approval_card;
     await page.unroute(lists);
     void device;
     return;
