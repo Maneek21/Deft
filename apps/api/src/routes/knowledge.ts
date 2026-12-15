@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import { eq, and, desc, ilike, ne, or, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiCitations, messages, users, spaces } from '@deft/db/schema';
@@ -11,6 +12,7 @@ import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js'
 import { toPlainText } from '../lib/plain-text.js';
 import { createNativeKnowledge } from '../lib/native-context-create.js';
 import { peopleViewer } from '../lib/people-visibility.js';
+import { messageKnowledgeSources } from '../lib/message-knowledge-sources.js';
 import {
   guardedOriginMessageIdSql,
   guardedPersonFieldSql,
@@ -22,6 +24,8 @@ import {
 
 export const knowledgeRoutes = new Hono();
 export const knowledgeAggRoutes = new Hono();
+
+const knowledgeSpaceIdSchema = z.string().trim().min(1).max(200);
 
 // Wiki's 7 canonical types
 const WIKI_TYPES = ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'] as const;
@@ -179,6 +183,25 @@ knowledgeAggRoutes.get('/', async (c) => {
   } catch (err) {
     console.error('Failed to fetch knowledge:');
     return c.json({ error: 'Failed to fetch knowledge', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// GET /api/spaces/:spaceId/knowledge/sources — the green dot (170): which
+// messages of this chat, thread replies included, are the source of a live
+// Knowledge page the caller can open, as { sources: [{ message_id, page_id,
+// slug, title }] } (lib/message-knowledge-sources.ts). Read like the list below.
+knowledgeRoutes.get('/:spaceId/knowledge/sources', async (c) => {
+  try {
+    const user = c.get('user');
+    const spaceId = knowledgeSpaceIdSchema.safeParse(c.req.param('spaceId'));
+    if (!spaceId.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    if (!(await canReadSpace(spaceId.data, user.id, user.org_id))) {
+      return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+    }
+    return c.json({ sources: await messageKnowledgeSources(user.org_id, user.id, spaceId.data) });
+  } catch (err) {
+    console.error('Failed to list knowledge sources:');
+    return c.json({ error: 'Failed to list knowledge sources', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 

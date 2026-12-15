@@ -11,6 +11,7 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { queueDeftyKnowledgeCapture } from '../../lib/defty-capture.js';
 import { llm } from '../../lib/llm.js';
+import { parseModelJsonObject } from '../../lib/model-json.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../../lib/org-ai-config.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { hasNoKnowledgeDirective } from '../../lib/chat-observation.js';
@@ -501,12 +502,8 @@ Rules:
       maxTokens: 700,
       orgConfig,
     });
-    const cleaned = response.text
-      .trim()
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```\s*$/, '')
-      .trim();
-    const parsed = JSON.parse(cleaned) as Partial<EpisodeClassification>;
+    // Any model: a fence, a line around the object or a <think> block is read past (lib/model-json.ts).
+    const parsed = parseModelJsonObject(response.text) as Partial<EpisodeClassification>;
     return coerceEpisodeClassification(parsed, fallback, episode);
   } catch (err) {
     console.warn('[chat-knowledge-batch] Episode classifier failed, using deterministic fallback:');
