@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useCallback, useState } from 'react';
 import {
   forceSimulation, forceLink, forceManyBody, forceCollide, forceX, forceY,
   type SimulationNodeDatum, type SimulationLinkDatum,
@@ -29,8 +29,11 @@ interface GraphEdge extends SimulationLinkDatum<GraphNode>, Omit<GraphEdgeData, 
   target: string | GraphNode;
 }
 
-/** What the readout under the map says: a line's reason, or the lines of the page with the keyboard focus. */
-type Readout = { kind: 'line'; text: string } | { kind: 'page'; title: string; lines: string[]; more: number } | null;
+/**
+ * What the readout under the map says: a line's reason, or the lines of the page with the keyboard focus. `shown` is how
+ * many of the page's lines fit in the strip; the rest are counted, and the panel lists them all once the page is open.
+ */
+type Readout = { kind: 'line'; text: string } | { kind: 'page'; title: string; lines: string[]; shown: number } | null;
 
 /** A circle grows with its page's links, up to 64 px across. */
 const radius = (node: GraphNode) => Math.min(32, 12 + node.linkCount * 4);
@@ -38,8 +41,10 @@ const radius = (node: GraphNode) => Math.min(32, 12 + node.linkCount * 4);
 const onScreen = (node: GraphNode, zoom: number) => Math.max(6, Math.min(32, radius(node) * zoom));
 /** Half of the 44 px a finger needs. */
 const PRESS = 22;
-/** What is pressed for a line, in px on screen: wider for a finger. It lies under the pages' own 44 px circles. */
-const LINE_PRESS = { fine: 18, coarse: 32 };
+/** The halo under a page's name, in px on screen: lines pass behind the words. */
+const NAME_HALO = 4;
+/** What is pressed for a line, in px on screen: 44 px for a finger. It lies under the pages' own 44 px circles. */
+const LINE_PRESS = { fine: 18, coarse: 44 };
 
 interface Props {
   nodes: { id: string; slug: string; title: string; type: string; confidence: number }[];
@@ -62,6 +67,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
   const selectedRef = useRef(selectedSlug);
   selectedRef.current = selectedSlug;
   const [readout, setReadout] = useState<Readout>(null);
+  const readoutRef = useRef<HTMLDivElement>(null);
   const graphRef = useRef<{ refit: () => void; stop: () => void; highlight: () => void } | null>(null);
 
   const render = useCallback(() => {
@@ -115,6 +121,12 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
     /** The line under the pointer, and the one pressed last (touch has no hover): their reason shows. */
     let pointedLine: GraphEdge | null = null;
     let pressedLine: GraphEdge | null = null;
+    /**
+     * What was used last. After a key moves the focus, the page with the focus wins over whatever lies under a pointer
+     * that has not moved (the map may even slide under it); a pointer that moves takes over again.
+     */
+    let lastInput: 'key' | 'pointer' = 'pointer';
+    let pointerAt: [number, number] | null = null;
     let zoom = 1;
 
     const selectedNode = () => (selectedRef.current ? simNodes.find(n => n.slug === selectedRef.current) ?? null : null);
@@ -124,7 +136,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
      * beside the map lists all of its lines there, so it does not fill the readout.
      */
     function speak() {
-      const line = pointedLine ?? pressedLine;
+      const line = lastInput === 'key' && focused ? null : pointedLine ?? pressedLine;
       if (line) {
         setReadout({ kind: 'line', text: lineWords(plain(line), titleOf) });
         return;
@@ -138,8 +150,8 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
       setReadout({
         kind: 'page',
         title: page.title,
-        lines: lines.slice(0, READOUT_LINES).map(({ edge, other }) => `${titleOf(other)}: ${reasonOf(edge)}`),
-        more: Math.max(0, lines.length - READOUT_LINES),
+        lines: lines.map(({ edge, other }) => `${titleOf(other)}: ${reasonOf(edge)}`),
+        shown: Math.min(lines.length, READOUT_LINES),
       });
     }
 
@@ -160,6 +172,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
       .on('mouseleave', () => { pointedLine = null; speak(); })
       .on('click', (event: MouseEvent, d) => {
         event.stopPropagation();
+        lastInput = 'pointer';
         pressedLine = pressedLine === d ? null : d;
         showLine();
       });
@@ -167,6 +180,15 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
     function showLine() { speak(); }
     // A press on the empty map lets go of a pressed line.
     svgEl.on('click.lines', () => { if (!pressedLine) return; pressedLine = null; speak(); });
+    // Only a pointer that really moves takes over from the keyboard: a browser may report a pointer over what slid under it.
+    svgEl.on('pointermove.input', (event: PointerEvent) => {
+      const moved = !pointerAt || pointerAt[0] !== event.clientX || pointerAt[1] !== event.clientY;
+      pointerAt = [event.clientX, event.clientY];
+      if (!moved || lastInput === 'pointer') return;
+      lastInput = 'pointer';
+      highlight();
+      speak();
+    });
 
     // What is pressed, unseen and behind every drawn circle, so that a circle under the pointer always wins: each
     // page's 44 px circle, and over those the places of the names. Each is pressed, pointed at and dragged as its page is.
@@ -203,8 +225,10 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
         const node = this as SVGGElement;
         if (!node.matches(':focus-visible')) return;
         focused = d;
-        // The keyboard has moved on: a line pressed before no longer speaks over the page with the focus.
+        // The keyboard has moved on: no line pressed or pointed at before speaks over the page with the focus.
+        lastInput = 'key';
         pressedLine = null;
+        pointedLine = null;
         select(node).select('[data-focus-ring]').attr('opacity', 1);
         highlight();
         speak();
@@ -260,7 +284,8 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
 
     // The names are drawn above every circle, so that no circle hides one; what is pressed for a name lies behind the
     // circles (above). The page's own element carries the name for a screen reader. Their size is set against the zoom,
-    // so that on screen it is always 12 px; the edge in the card's colour keeps a name readable where it lies over a line.
+    // so that on screen it is always 12 px. A halo in the card's own colour, 4 px on screen whatever the zoom (set with
+    // the size below), lies under each name's ink: a line passes behind the words, in light and dark alike.
     const names = g.append('g')
       .attr('aria-hidden', 'true')
       .selectAll('text')
@@ -275,13 +300,13 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
       .style('fill', 'var(--on-surface-variant)')
       .style('stroke', 'var(--surface-container)')
       .style('paint-order', 'stroke')
-      .attr('stroke-width', 3)
-      .attr('vector-effect', 'non-scaling-stroke')
+      .attr('stroke-width', NAME_HALO)
+      .attr('stroke-linejoin', 'round')
       .attr('font-family', 'inherit')
       .each(function (d) { d.wide = this.getComputedTextLength(); });
 
-    /** The page whose lines are shown: pointed at, else with the focus, else open beside the map. */
-    const active = () => pointed ?? focused ?? selectedNode();
+    /** The page whose lines are shown: pointed at, else with the focus, else open beside the map; after a key, the focus first. */
+    const active = () => (lastInput === 'key' ? focused ?? pointed : pointed ?? focused) ?? selectedNode();
     /** The pages at the other end of the active page's lines. */
     let neighbours = new Set<GraphNode>();
 
@@ -333,7 +358,7 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
         .attr('y', d => (onScreen(d, zoom) + 2) / zoom)
         .attr('width', d => d.wide! / zoom)
         .attr('height', 16 / zoom);
-      names.attr('font-size', 12 / zoom).attr('dy', d => (onScreen(d, zoom) + 14) / zoom);
+      names.attr('font-size', 12 / zoom).attr('stroke-width', NAME_HALO / zoom).attr('dy', d => (onScreen(d, zoom) + 14) / zoom);
       paintLines();
       giveNames();
     }
@@ -545,6 +570,14 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
 
   useEffect(() => { graphRef.current?.highlight(); }, [selectedSlug]);
 
+  // A page's lines are listed only as far as the strip shows them, so nothing in it needs scrolling (the keyboard
+  // could not scroll it without leaving the page): the rest are counted, one line fewer at a time until it fits.
+  useLayoutEffect(() => {
+    const strip = readoutRef.current;
+    if (!strip || readout?.kind !== 'page' || readout.shown === 0) return;
+    if (strip.scrollHeight > strip.clientHeight + 1) setReadout({ ...readout, shown: readout.shown - 1 });
+  }, [readout]);
+
   return (
     <>
       <div ref={containerRef} data-graph-drawing className="relative min-h-[200px] w-full flex-1 overflow-hidden">
@@ -555,9 +588,9 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
         own strip under the drawing, of one height, so it never lies over a page and the map's size never changes with it.
       */}
       {edges.length > 0 && (
-        <div data-graph-readout className="h-14 flex-shrink-0 overflow-y-auto border-t border-[var(--ghost-border)] px-3 py-1.5 text-[13px] [overflow-wrap:anywhere]">
+        <div ref={readoutRef} data-graph-readout className="h-20 flex-shrink-0 overflow-y-auto border-t border-[var(--ghost-border)] px-3 py-1.5 text-[13px] [overflow-wrap:anywhere]">
           {!readout && (
-            <p style={{ color: 'var(--on-surface-variant)' }}>Point at, tap or focus a line or a page to see why it is drawn.</p>
+            <p style={{ color: 'var(--on-surface-variant)' }}>Point at or tap a line, or focus a page, to see its connections.</p>
           )}
           <div data-graph-reason role="status" aria-live="polite" style={{ color: 'var(--on-surface)' }}>
             {readout?.kind === 'line' && readout.text}
@@ -568,8 +601,8 @@ export default function KnowledgeGraph({ nodes, edges, onNodeClick, selectedSlug
                   <span style={{ color: 'var(--on-surface-variant)' }}>: no lines yet.</span>
                 ) : (
                   <ul className="mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
-                    {readout.lines.map((line, i) => <li key={i}>{line}</li>)}
-                    {readout.more > 0 && <li>and {readout.more} more: open the page to see them all.</li>}
+                    {readout.lines.slice(0, readout.shown).map((line, i) => <li key={i}>{line}</li>)}
+                    {readout.lines.length > readout.shown && <li>and {readout.lines.length - readout.shown} more: open the page to see them all.</li>}
                   </ul>
                 )}
               </>

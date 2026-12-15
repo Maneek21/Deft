@@ -32,7 +32,7 @@ import {
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
 import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';
-import { viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
+import { graphKeyOf, scopeOfAddress, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 
 const WIKI_SCOPES = ['org', 'space', 'user'] as const;
@@ -365,12 +365,14 @@ export default function KnowledgePage() {
   const [selectedVersion, setSelectedVersion] = useState<any>(null);
   // Knowledge opens on the map; the address says otherwise (viewOfAddress).
   const [showGraph, setShowGraph] = useState(() => viewOfAddress(searchParams) === 'graph');
-  const [graphData, setGraphData] = useState<{ nodes: any[]; edges: GraphEdgeData[]; total?: number; mode?: string; scope_label?: string; space_id?: string | null } | null>(null);
+  /** `key` says which scope the map was fetched for (graphKeyOf). */
+  const [graphData, setGraphData] = useState<{ key: string; nodes: any[]; edges: GraphEdgeData[]; total?: number; mode?: string; scope_label?: string; space_id?: string | null } | null>(null);
   // The map starts as loading, never as an empty map before its first answer.
   const [graphLoading, setGraphLoading] = useState(() => viewOfAddress(searchParams) === 'graph');
-  const [graphMode, setGraphMode] = useState<'org' | 'space'>('org');
-  const [graphSpaceId, setGraphSpaceId] = useState<string>('');
-  const [graphIncludeOrg, setGraphIncludeOrg] = useState(true);
+  // The map's scope starts from the address, so a link to a channel's map fetches only that map.
+  const [graphMode, setGraphMode] = useState<'org' | 'space'>(() => scopeOfAddress(searchParams).mode ?? 'org');
+  const [graphSpaceId, setGraphSpaceId] = useState<string>(() => scopeOfAddress(searchParams).spaceId ?? '');
+  const [graphIncludeOrg, setGraphIncludeOrg] = useState(() => scopeOfAddress(searchParams).includeOrg ?? true);
   const [spaces, setSpaces] = useState<SpaceOption[]>([]);
   const [spacesLoading, setSpacesLoading] = useState(false);
   const [spacesFailed, setSpacesFailed] = useState(false);
@@ -395,17 +397,31 @@ export default function KnowledgePage() {
   const focusPanel = useRef(false);
   // Only what is on screen is fetched: the map unless a page covers it, the list on the Pages tab.
   const graphShown = showGraph && !(selectedSlug !== null && !mapPanel);
-  const pagesShown = !showGraph && viewMode === 'pages';
+  const pagesShown = !showGraph && viewMode === 'pages' && selectedSlug === null;
   const shown = useRef({ graph: graphShown, pages: pagesShown });
   shown.current = { graph: graphShown, pages: pagesShown };
   const graphScope = useRef<GraphScope>({ mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg });
   graphScope.current = { mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg };
-  /** The map's scope as it is fetched: the channel and company memory matter only for a channel's map. */
-  const graphKey = graphMode === 'org' ? 'org' : `space|${graphSpaceId}|${graphIncludeOrg}`;
+  /** The map's scope as it is fetched. */
+  const graphKey = graphKeyOf(graphScope.current);
+  /**
+   * The scope chosen while a page the map opened stood beside it. That page's step in the history sits on the map as it
+   * was, so whichever Back closes the page lands there; the address is then set to this scope.
+   */
+  const scopeAfterBack = useRef<GraphScope | null>(null);
   const mentionsOn = useNativeMentionsCapability();
-  const mapArea = useRef<HTMLDivElement>(null);
   /** Under 1052 px the page lies over the map (as the container query in the markup says). */
   const [panelOver, setPanelOver] = useState(false);
+  // Watched from whenever the map's box is in the page, however the map came to be shown.
+  const mapObserver = useRef<ResizeObserver | null>(null);
+  const mapArea = useCallback((area: HTMLDivElement | null) => {
+    mapObserver.current?.disconnect();
+    mapObserver.current = null;
+    if (!area || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setPanelOver(entry!.contentRect.width < 1052));
+    observer.observe(area);
+    mapObserver.current = observer;
+  }, []);
   const [activityLog, setActivityLog] = useState<any[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
   const [stats, setStats] = useState<any>(null);
@@ -499,20 +515,18 @@ export default function KnowledgePage() {
       setViewMode(addressView);
     }
 
-    const graphModeParam = searchParams.get('graphMode') ?? searchParams.get('graph');
-    const spaceParam = searchParams.get('space_id') ?? searchParams.get('space') ?? searchParams.get('graph_space_id');
-    const includeOrgParam = searchParams.get('include_org') ?? searchParams.get('includeOrg');
-    // With no ?view=, a graph mode or a channel in the address already meant the map (viewOfAddress).
-    if (graphModeParam === 'org' || graphModeParam === 'space') {
-      setGraphMode(graphModeParam);
-    } else if (spaceParam) {
-      setGraphMode('space');
-    }
-    if (spaceParam) {
-      setGraphSpaceId(spaceParam);
-    }
-    if (includeOrgParam !== null) {
-      setGraphIncludeOrg(!['0', 'false', 'no'].includes(includeOrgParam.toLowerCase()));
+    // Back from a page beside the map, after the map's scope was changed: the map stays as chosen, and the address
+    // says so. Otherwise the address sets the scope.
+    const held = scopeAfterBack.current;
+    const landed = held !== null && !searchParams.get('slug');
+    if (landed) scopeAfterBack.current = null;
+    if (held && landed && addressView === 'graph') {
+      router.replace(`/knowledge?${withGraphScope(searchParams, held).toString()}`);
+    } else {
+      const scope = scopeOfAddress(searchParams);
+      if (scope.mode) setGraphMode(scope.mode);
+      if (scope.spaceId) setGraphSpaceId(scope.spaceId);
+      if (scope.includeOrg !== undefined) setGraphIncludeOrg(scope.includeOrg);
     }
 
     const slugParam = searchParams.get('slug');
@@ -532,7 +546,7 @@ export default function KnowledgePage() {
       }, 0);
     }
     addressSlug.current = slugParam;
-  }, [searchParams]);
+  }, [router, searchParams]);
 
   useEffect(() => {
     const handle = window.setTimeout(() => {
@@ -641,12 +655,17 @@ export default function KnowledgePage() {
     setSelectedSlug(slug);
   };
 
-  /** A change of the map's scope is written to the address, so that Back and a page opened from the map keep it. */
+  /**
+   * A change of the map's scope is written to the address, so that Back and a page opened from the map keep it. With a
+   * page the map opened beside it, the step under that page still holds the old scope: either Back lands there and is
+   * set to this scope (scopeAfterBack).
+   */
   const changeGraphScope = (patch: Partial<GraphScope>) => {
     const scope = { ...graphScope.current, ...patch };
     if (patch.mode !== undefined) setGraphMode(patch.mode);
     if (patch.spaceId !== undefined) setGraphSpaceId(patch.spaceId);
     if (patch.includeOrg !== undefined) setGraphIncludeOrg(patch.includeOrg);
+    if (mapPanel && pushedPanel.current) scopeAfterBack.current = scope;
     router.replace(`/knowledge?${withGraphScope(searchParams, scope).toString()}`);
   };
 
@@ -656,15 +675,6 @@ export default function KnowledgePage() {
     focusPanel.current = false;
     document.querySelector<HTMLElement>('[data-map-panel] [data-panel-back]')?.focus();
   }, [mapPanel, isPhone, selectedSlug]);
-
-  // Where the page lies over the map, the map behind it is out of reach until the page closes.
-  useEffect(() => {
-    const area = mapArea.current;
-    if (!area || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => setPanelOver(entry!.contentRect.width < 1052));
-    observer.observe(area);
-    return () => observer.disconnect();
-  }, [showGraph]);
 
   // Fetch page detail when selected
   useEffect(() => {
@@ -794,8 +804,9 @@ export default function KnowledgePage() {
 
   const fetchGraph = useCallback(async (mode: 'org' | 'space', spaceId: string, includeOrg: boolean) => {
     const request = ++graphRequest.current;
+    const key = graphKeyOf({ mode, spaceId, includeOrg });
     if (mode === 'space' && !spaceId) {
-      setGraphData({ nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null });
+      setGraphData({ key, nodes: [], edges: [], mode, scope_label: 'Channel', space_id: null });
       setGraphError(false);
       setGraphLoading(false);
       return;
@@ -814,7 +825,7 @@ export default function KnowledgePage() {
         return;
       }
       const data = await res.json();
-      if (request === graphRequest.current) setGraphData(data);
+      if (request === graphRequest.current) setGraphData({ ...data, key });
     } catch {
       if (request === graphRequest.current) setGraphError(true);
     } finally {
@@ -979,11 +990,15 @@ export default function KnowledgePage() {
     setPage(1);
   };
 
-  /** The lines of the page open beside the map, with the page at the other end and the reason for each. */
+  /**
+   * The lines of the page open beside the map, with the page at the other end and the reason for each. Only from a map
+   * that loaded for the scope chosen now: while it loads or after it fails, no lines of an older map are offered.
+   */
   const renderConnections = (slug: string) => {
-    const nodes: Array<{ id: string; slug: string; title: string; type: string }> = graphData?.nodes ?? [];
+    if (!graphData || graphData.key !== graphKey || graphLoading || graphError) return null;
+    const nodes: Array<{ id: string; slug: string; title: string; type: string }> = graphData.nodes;
     const self = nodes.find(n => n.slug === slug);
-    if (!graphData || !self) return null;
+    if (!self) return null;
     const byId = new Map(nodes.map(n => [n.id, n]));
     const rows = linesOf(graphData.edges, self.id).flatMap(({ edge, other }) => {
       const page = byId.get(other);
@@ -1738,7 +1753,7 @@ export default function KnowledgePage() {
                   <select
                     aria-label="Channel to ask about"
                     value={graphSpaceId}
-                    onChange={e => changeGraphScope({ spaceId: e.target.value })}
+                    onChange={e => setGraphSpaceId(e.target.value)}
                     disabled={spacesLoading || spaces.length === 0}
                     className="deft-input !w-auto max-w-[180px]"
                   >
@@ -1748,7 +1763,7 @@ export default function KnowledgePage() {
                       <option key={space.id} value={space.id}>{space.name}</option>
                     ))}
                   </select>
-                  <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => changeGraphScope({ includeOrg: !graphIncludeOrg })} className="deft-pill">
+                  <button type="button" aria-pressed={graphIncludeOrg} data-active={graphIncludeOrg} onClick={() => setGraphIncludeOrg(!graphIncludeOrg)} className="deft-pill">
                     Include company
                   </button>
                 </>

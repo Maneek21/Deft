@@ -37,3 +37,20 @@ export function withGraphScope(params: URLSearchParams, scope: GraphScope): URLS
   }
   return next;
 }
+
+/** The parts of the map's scope an address sets (the names written now, else the older ones); the rest is left as is. */
+export function scopeOfAddress(params: URLSearchParams): Partial<GraphScope> {
+  const scope: Partial<GraphScope> = {};
+  const mode = params.get('graphMode') ?? params.get('graph');
+  const space = params.get('space_id') ?? params.get('space') ?? params.get('graph_space_id');
+  const includeOrg = params.get('include_org') ?? params.get('includeOrg');
+  // With no mode, a channel in the address means that channel's map.
+  if (mode === 'org' || mode === 'space') scope.mode = mode;
+  else if (space) scope.mode = 'space';
+  if (space) scope.spaceId = space;
+  if (includeOrg !== null) scope.includeOrg = !['0', 'false', 'no'].includes(includeOrg.toLowerCase());
+  return scope;
+}
+
+/** What a fetched map is for: the channel and company memory matter only for a channel's map. */
+export const graphKeyOf = (scope: GraphScope) => (scope.mode === 'org' ? 'org' : `space|${scope.spaceId}|${scope.includeOrg}`);

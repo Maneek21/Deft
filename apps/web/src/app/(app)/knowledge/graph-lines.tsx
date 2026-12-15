@@ -31,7 +31,7 @@ export const KEY_MADE = 'Linked by a person or AI';
 export const KEY_FOUND = 'Found by Deft: a mention, the same source or a tag';
 
 /** The reason a line is drawn, for one that came without one. */
-export const reasonOf = (edge: GraphEdgeData) => edge.reason || 'One page lists the other as a related page.';
+export const reasonOf = (edge: GraphEdgeData) => edge.reason || 'One page links to the other.';
 
 /** The words for a line: the two pages and why they are joined. */
 export function lineWords(edge: GraphEdgeData, titleOf: (id: string) => string) {
