@@ -2314,7 +2314,7 @@ test('170: on a phone with three people here the title can be read in the bar: t
 
 // At 1024 px: the narrowest width where the side panel sits beside the document (below it, the panel is a sheet);
 // the page is not squeezed there, so what is checked is that the title stays whole and goes back as it was.
-test('170: a long title is shown whole when a side panel makes the page narrow, and closes up again after it', async () => {
+test('170: at 1024 px a long title stays whole beside the side panel, and is as it was once the panel closes', async () => {
   const browser = await launch();
   try {
     const { doc } = serverDoc('A spec with a long name');

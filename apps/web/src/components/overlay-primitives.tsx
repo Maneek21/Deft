@@ -588,6 +588,7 @@ export function AnchoredOverlay({
 }) {
   const mounted = useMounted();
   const panelRef = useRef<HTMLDivElement>(null);
+  const sideRef = useRef<'up' | 'down' | null>(null);
   const [style, setStyle] = useState<CSSProperties | null>(null);
 
   const updatePosition = useCallback(() => {
@@ -597,7 +598,10 @@ export function AnchoredOverlay({
       const viewport = { top: visual?.offsetTop ?? 0, left: visual?.offsetLeft ?? 0,
         bottom: (visual?.offsetTop ?? 0) + (visual?.height ?? window.innerHeight),
         right: (visual?.offsetLeft ?? 0) + (visual?.width ?? window.innerWidth) };
-      const measured = placeChatMenu(anchorRef.current.getBoundingClientRect(), viewportRef.current.getBoundingClientRect(), viewport, width, panelRef.current?.scrollHeight ?? 0);
+      const content = panelRef.current?.scrollHeight ?? 0;
+      const { up, ...measured } = placeChatMenu(anchorRef.current.getBoundingClientRect(), viewportRef.current.getBoundingClientRect(), viewport, width, content, sideRef.current ?? undefined);
+      // The side it opened on stays when its content grows or shrinks (the first measure has no content yet).
+      if (sideRef.current === null && content > 0) sideRef.current = up ? 'up' : 'down';
       setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain', ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}) });
       return;
     }
@@ -618,6 +622,7 @@ export function AnchoredOverlay({
 
   useEffect(() => {
     if (!open) return;
+    sideRef.current = null;
     updatePosition();
     const frame = viewportRef ? window.requestAnimationFrame(updatePosition) : null;
     if (viewportRef) {
@@ -626,12 +631,7 @@ export function AnchoredOverlay({
     }
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
-    // A menu whose content grows or shrinks (a row that opens its choices) is placed again for its new height.
-    const watched = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updatePosition);
-    const panel = panelRef.current;
-    if (watched && panel) { watched.observe(panel); Array.from(panel.children).forEach((child) => watched.observe(child)); }
     return () => {
-      watched?.disconnect();
       if (frame !== null) window.cancelAnimationFrame(frame);
       if (viewportRef) {
         window.visualViewport?.removeEventListener('resize', updatePosition);
@@ -641,6 +641,18 @@ export function AnchoredOverlay({
       window.removeEventListener('scroll', updatePosition, true);
     };
   }, [open, updatePosition, viewportRef, mounted]);
+
+  // A menu whose content grows or shrinks (a row that opens its choices) is placed again for its new height. The panel
+  // exists only once it has a place, so this attaches then (the first time it opens too), not in the effect above.
+  const placed = style !== null;
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!open || !placed || !panel || typeof ResizeObserver === 'undefined') return;
+    const watched = new ResizeObserver(updatePosition);
+    watched.observe(panel);
+    Array.from(panel.children).forEach((child) => watched.observe(child));
+    return () => watched.disconnect();
+  }, [open, placed, updatePosition]);
 
   useEffect(() => { if (panelRef.current) openedBy.set(panelRef.current, () => anchorRef.current); });
 

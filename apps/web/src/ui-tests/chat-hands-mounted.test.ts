@@ -42,7 +42,7 @@ if (typeof window !== 'undefined') { const column = document.createElement('div'
 after(() => browser?.close());
 
 /** Lee's three messages in a row, then Rahul's. `room` is the width the page has beside the sidebar. */
-async function open({ width = 1440, room = width, phone = false, thread = false }: { width?: number; room?: number; phone?: boolean; thread?: boolean } = {}) {
+async function open({ width = 1440, room = width, phone = false, thread = false, fileOn = '' }: { width?: number; room?: number; phone?: boolean; thread?: boolean; fileOn?: string } = {}) {
   const context = await browser.newContext({ viewport: { width, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   // tsx wraps named functions in this helper, also the ones sent to the page.
   await context.addInitScript('globalThis.__name = (value) => value;');
@@ -52,12 +52,13 @@ async function open({ width = 1440, room = width, phone = false, thread = false 
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css: `${css}\n#root{width:${room}px}` }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=m1' : ''}`);
-  await page.evaluate(() => {
+  await page.evaluate((fileOn: string) => {
     const said = ['Morning', 'Ok', `${'The crates are at the north door now and the plan is here: '.slice(0, 44)}<a href="https://deft.test/plan">the plan for Friday</a>`, 'Thanks'];
     const all = said.map((content, index) => ({
       id: `m${index + 1}`, space_id: 's1', content: `<p>${content}</p>`, user_id: index < 3 ? 'u-lee' : 'u-rahul', user_name: index < 3 ? 'Lee Moreau' : 'Rahul Mehta', user_kind: 'human',
       user_avatar: null, is_deleted: false, is_pinned: false, edited_at: index === 3 ? '2026-10-22T10:01:00.000Z' : null, created_at: new Date(Date.UTC(2026, 9, 22, 10, 0, index)).toISOString(),
-      reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [],
+      reactions: [], reply_count: 0, latest_reply_at: null, file_ids: fileOn === `m${index + 1}` ? ['f1'] : [],
+      ...(fileOn === `m${index + 1}` ? { files: [{ id: 'f1', name: 'plan.pdf', type: 'application/pdf', size: 2048, url: '/api/files/f1' }] } : {}),
     }));
     const pin = (id: string) => ({ id: `p-${id}`, message_id: id, content: `Pinned ${id}`, author_name: 'Lee Moreau', created_at: all[0]!.created_at, pinned_at: all[0]!.created_at });
     (window as any).__pinned = ['m1'];
@@ -73,7 +74,7 @@ async function open({ width = 1440, room = width, phone = false, thread = false 
       if (unpinned) { (window as any).__pinned = pins.filter((id) => id !== unpinned); return { body: { success: true } }; }
       return undefined;
     };
-  });
+  }, fileOn);
   await page.addScriptTag({ content: js });
   await page.locator('[data-message-id="m4"]').getByText('Thanks').waitFor();
   return { page, errors, close: () => context.close() };
@@ -447,6 +448,7 @@ test('the emoji picker of a message stays open while the pointer crosses to it; 
     await row.hover();
     await react.click();
     await picker.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Search emoji');
     // From the real button, across the gap, onto the picker: the row's tools are still there at every step.
     const [from, to] = await Promise.all([react.boundingBox(), picker.boundingBox()]);
     const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
@@ -460,7 +462,7 @@ test('the emoji picker of a message stays open while the pointer crosses to it; 
     // Escape closes it, and the focus goes back to the button.
     await page.keyboard.press('Escape');
     await picker.waitFor({ state: 'detached' });
-    await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.getAttribute('title') === 'React' || document.activeElement === document.body);
+    await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.getAttribute('title') === 'React');
 
     // Pick one: the reaction is sent, the picker goes, and so do the tools once the pointer is away.
     await row.hover();
@@ -485,6 +487,9 @@ for (const [size, height] of [['a tall window', 844], ['a short window', 430]] a
       await row.getByRole('button', { name: 'More message actions' }).click();
       const menu = page.getByRole('menu', { name: 'More message actions' });
       await menu.waitFor();
+      await page.waitForTimeout(250);
+      const [more, shut] = await Promise.all([row.getByRole('button', { name: 'More message actions' }).boundingBox(), menu.boundingBox()]);
+      const openedBelow = shut.y >= more.y + more.height - 1;
       await menu.getByRole('menuitem', { name: 'Remind me' }).click();
       const first = menu.getByRole('menuitem', { name: 'In 20 minutes' });
       await first.waitFor();
@@ -492,6 +497,8 @@ for (const [size, height] of [['a tall window', 844], ['a short window', 430]] a
       const [m, f] = await Promise.all([menu.boundingBox(), first.boundingBox()]);
       assert.ok(m.y >= 0 && m.y + m.height <= height, `the menu is on the screen: ${JSON.stringify(m)}`);
       assert.ok(f.y >= m.y - 1 && f.y + f.height <= m.y + m.height + 1, `and the first time is inside it: ${JSON.stringify({ m, f })}`);
+      // The side it opened on is the side it stays on: it does not jump over the button when it grows.
+      assert.equal(m.y >= more.y + more.height - 1, openedBelow, `still ${openedBelow ? 'below' : 'above'} the button: ${JSON.stringify({ more, shut, m })}`);
 
       // A refusal says why; a request that never arrives says so too; a success confirms.
       await answer(page, [{ method: 'POST', url: '/api/reminders', reply: 'network-error' }]);
@@ -505,5 +512,25 @@ for (const [size, height] of [['a tall window', 844], ['a short window', 430]] a
       await page.getByText('Reminder set: in 1 hour').waitFor();
       assert.deepEqual(errors, []);
     } finally { await close(); }
+  });
+}
+
+for (const [phone, width] of [[false, 1440], [true, 390]] as const) {
+  test(`${phone ? 'the phone sheet' : 'the menu'} of a message names Save to Knowledge for words alone, and for words with a file`, async () => {
+    for (const [fileOn, label] of [['', 'Save to Knowledge'], ['m4', 'Save message text to Knowledge']] as const) {
+      const { page, errors, close } = await open({ width, phone, fileOn });
+      try {
+        const row = page.locator('[data-message-id="m4"]');
+        if (phone) {
+          await row.getByRole('button', { name: 'Open message actions' }).click();
+          await page.getByRole('dialog').getByText(label, { exact: true }).waitFor();
+        } else {
+          await row.hover();
+          await row.getByRole('button', { name: 'More message actions' }).click();
+          await page.getByRole('menu', { name: 'More message actions' }).getByRole('menuitem', { name: label, exact: true }).waitFor();
+        }
+        assert.deepEqual(errors, []);
+      } finally { await close(); }
+    }
   });
 }

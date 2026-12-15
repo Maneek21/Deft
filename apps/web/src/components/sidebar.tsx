@@ -445,7 +445,10 @@ function ChatSidebarContent({
                 />
                 <span className="min-w-0 flex-1 truncate">{employee.name}</span>
                 <RowCount count={mentions || unread} forYou exact={mentions > 0} title={`${mentions || unread} unread ${(mentions || unread) === 1 ? 'message' : 'messages'}`} />
+                {/* A title on a span is not part of the row's name: the words are there for a screen reader. */}
+                {(mentions || unread) > 0 && <span className="sr-only">{(mentions || unread) === 1 ? 'unread message' : 'unread messages'}</span>}
                 <RowCount count={approvals} exact title={`${approvals} awaiting approval`} />
+                {approvals > 0 && <span className="sr-only">awaiting approval</span>}
                 {agentState ? <AgentStateNote state={agentState} /> : !hasUnread && <AIBadge />}
               </>
             );
@@ -467,8 +470,9 @@ function ChatSidebarContent({
                 type="button"
                 onClick={async () => {
                   const opened = await openDmWith(employee.user_id, employee.name).catch(() => false);
-                  if (opened) onChatOpened?.();
-                  else toast({ tone: 'error', message: `Could not open a chat with ${employee.name}. Try again.` });
+                  // On a phone the menu and its scrim lie over the notice column: it closes first, so the failure can be read.
+                  onChatOpened?.();
+                  if (!opened) toast({ tone: 'error', message: `Could not open a chat with ${employee.name}. Try again.` });
                 }}
                 title={agentConnectionStatus(employee).label}
                 className="deft-nav-row"

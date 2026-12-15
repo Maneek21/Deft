@@ -56,7 +56,8 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 async function open(t: TestContext) {
-  const context = await browser.newContext({ viewport: { width: 1000, height: 900 } });
+  // No entrance animation: the boxes are measured where they stay.
+  const context = await browser.newContext({ viewport: { width: 1000, height: 900 }, reducedMotion: 'reduce' });
   t.after(() => context.close());
   const page = await context.newPage();
   await page.setContent(appHtml({ theme: 'light', css }));
@@ -76,8 +77,11 @@ test('Q07: the picker opens on emoji, against the button, and not inside the cli
   const gap = button!.y - (box!.y + box!.height);
   assert.ok(gap >= 0 && gap <= 16, `the picker ends ${gap}px above its button`);
   assert.ok(Math.abs(box!.x - button!.x) <= 4, 'and starts at its left edge');
+  // The search field takes the focus first; Escape gives it back to the button that opened the picker.
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Search emoji');
   await page.keyboard.press('Escape');
   await picker.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('title') === 'React');
 });
 
 test('Q07: searching rocket lists one rocket, and picking it works', async (t) => {
@@ -136,6 +140,8 @@ test('the picker follows its button when the window is resized', async (t) => {
   const picker = page.getByRole('dialog', { name: 'Emoji' });
   await picker.waitFor();
   await page.setViewportSize({ width: 1000, height: 500 });
+  // The picker is placed again when the window's resize reaches it.
+  await page.waitForFunction(() => (document.querySelector('[role="dialog"][aria-label="Emoji"]') as HTMLElement | null)!.getBoundingClientRect().height <= 500 - 16);
   const box = await picker.boundingBox();
   assert.ok(box!.y >= 0 && box!.y + box!.height <= 500, 'inside the shorter window');
   assert.ok(box!.height <= 500 - 16, 'and not taller than it');

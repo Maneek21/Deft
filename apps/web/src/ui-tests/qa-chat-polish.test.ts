@@ -70,9 +70,7 @@ test('Q24: the phone sheet has the laptop menu\'s actions under the same names',
     assert.ok(sheet.includes(`label="${label}"`), `phone sheet: ${label}`);
   }
   for (const label of ['Save for later', 'Pin message']) assert.ok(sheet.includes(`'${label}'`), `phone sheet: ${label}`);
-  // The two words for saving a message, on the laptop menu and on the phone sheet (the lines are the base's own).
-  assert.equal(chat.match(/'Save message text to Knowledge'/g)?.length, 2, 'laptop menu and phone sheet say it the same');
-  assert.equal(chat.match(/'Save to Knowledge'/g)?.length, 2);
+  // What the two menus say for Save to Knowledge is checked as drawn, in chat-hands-mounted.test.ts.
   // Quote has its own icon, not Reply's.
   assert.match(chat, /<Quote size=\{16\}[^>]*\/> Quote/);
   assert.match(sheet, /icon=\{<Quote size=\{18\}[^>]*\/>\}\s+label="Quote"/);

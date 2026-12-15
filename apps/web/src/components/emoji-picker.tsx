@@ -62,14 +62,18 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
     const place = () => {
       const rect = anchor.getBoundingClientRect();
       setHeight(pickerHeight(window.innerHeight));
-      setPos(placePicker(rect, { width: window.innerWidth, height: window.innerHeight }));
+      const next = placePicker(rect, { width: window.innerWidth, height: window.innerHeight });
+      // The same place is the same object: nothing is drawn again.
+      setPos((now) => (now && now.top === next.top && now.left === next.left && now.above === next.above ? now : next));
     };
+    // What scrolls inside the picker (its own list) does not move the button.
+    const onScroll = (event: Event) => { if (!(event.target instanceof Node && ref.current?.contains(event.target))) place(); };
     place();
     window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [anchorRef]);
 

@@ -75,7 +75,7 @@ const context = { spaces: [{ id: 's1', name: 'launch', type: 'public', descripti
 const surface = globalThis.__senders.surface === 'thread'
   ? createElement(ThreadPanel, { parentMessage: messages[0], spaceId: 's1', spaceName: 'launch', isDm: false, broadcasts: false, onClose() {} })
   : globalThis.__senders.surface === 'side menu'
-  ? createElement(Sidebar, { spaces, activeSpaceId: 's1', onSelectSpace() {}, presence, mobileOpen: false, setMobileOpen() {} })
+  ? createElement(Sidebar, { spaces, activeSpaceId: 's1', onSelectSpace() {}, presence, mobileOpen: false, setMobileOpen(open) { (globalThis.__senders.drawer ??= []).push(open); } })
   : globalThis.__senders.surface === 'members'
   ? createElement(SpaceMembersPanel, { spaceId: 's1', spaceName: 'launch', spaceType: 'public', onClose() {} })
   : globalThis.__senders.surface === 'preview'
@@ -340,11 +340,17 @@ test('an agent employee row: the chat is an ordinary link with its counts named;
   assert.equal(forge.querySelector('[title="2 awaiting approval"]')?.textContent.trim(), '2', 'the approvals count says what it counts');
   assert.ok(![...forge.querySelectorAll('span')].some((span: any) => span.textContent.trim() === 'Agent'), 'new messages take the place of the Agent tag');
   assert.equal(forge.querySelector('[title$="awaiting approval"]') !== forge.querySelector('[title$="unread messages"]'), true, 'the two counts are two marks');
+  // A title on a span is not part of a link's name: the words are in the row for a screen reader too.
+  const readers = [...forge.querySelectorAll('.sr-only')].map((one: any) => one.textContent.trim());
+  assert.deepEqual(readers, ['unread messages', 'awaiting approval']);
 
   const rows = [...sideMenu.querySelectorAll('button')].filter((button: any) => button.textContent.includes('Flint'));
   assert.equal(rows.length, 1, 'no chat yet: one button');
   assert.equal(sideMenu.querySelector('a[href*="u-over"]'), null);
+  const closedBefore = (sideMenu.defaultView.__senders.drawer ?? []).length;
   (rows[0] as any).click();
   await new Promise((resolve) => setTimeout(resolve, 50));
+  // The test's openDmWith fails: the phone's menu and its scrim lie over the notice column, so it closes first and the error can be read.
+  assert.deepEqual([...sideMenu.defaultView.__senders.drawer].slice(closedBefore), [false], 'the menu closes, also when the chat could not be opened');
   assert.deepEqual([...sideMenu.defaultView.__senders.dms], ['u-over'], 'pressing it opens the chat with that agent');
 });

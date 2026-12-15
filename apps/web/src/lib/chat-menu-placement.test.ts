@@ -13,3 +13,17 @@ test('measured chat menu flips to full above fit and clamps small visual viewpor
   const small = placeChatMenu({ top: 140, bottom: 160, left: 0, right: 20 }, { top: 0, bottom: 300, left: 0, right: 150 }, { top: 50, bottom: 250, left: 10, right: 140 }, 176, 371);
   assert.equal(small.width, 114); assert.equal(small.left, 18); assert.ok(small.top >= 58); assert.ok(small.top + small.maxHeight <= 242);
 });
+
+test('a menu keeps the side it opened on when it grows, and shifts within that side', () => {
+  const anchor = { top: 330, bottom: 352, left: 1000, right: 1022 };
+  const chat = { top: 90, bottom: 481, left: 220, right: 1159 };
+  const view = { top: 0, bottom: 612, left: 0, right: 1159 };
+  // 100 px fits below; 200 px does not (115 px) and fits above (226 px), so left to itself the grown menu jumps over the button.
+  assert.equal(placeChatMenu(anchor, chat, view, 176, 100).up, false);
+  assert.equal(placeChatMenu(anchor, chat, view, 176, 200).up, true, 'left to itself it would jump');
+  const kept = placeChatMenu(anchor, chat, view, 176, 200, 'down');
+  assert.equal(kept.up, false);
+  assert.ok(kept.top >= anchor.bottom, 'still under the button');
+  assert.equal(kept.maxHeight, 115, 'it scrolls in the room that is there');
+  assert.equal(placeChatMenu(anchor, chat, view, 176, 100, 'up').up, true);
+});

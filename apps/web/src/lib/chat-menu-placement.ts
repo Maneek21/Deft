@@ -1,7 +1,9 @@
 type Rect = { top: number; bottom: number; left: number; right: number };
 
-/** Place a measured menu inside the visible conversation, excluding its composer. */
-export function placeChatMenu(anchor: Rect, chat: Rect, viewport: Rect, desiredWidth: number, contentHeight: number) {
+/**
+ * Place a measured menu inside the visible conversation, excluding its composer. `side` keeps the side a menu opened on when it grows or shrinks: it moves within that side, it does not jump over the button.
+ */
+export function placeChatMenu(anchor: Rect, chat: Rect, viewport: Rect, desiredWidth: number, contentHeight: number, side?: 'up' | 'down') {
   const margin = 8, gap = 6;
   const topEdge = Math.max(chat.top, viewport.top) + margin;
   const bottomEdge = Math.max(topEdge, Math.min(chat.bottom, viewport.bottom) - margin);
@@ -10,10 +12,10 @@ export function placeChatMenu(anchor: Rect, chat: Rect, viewport: Rect, desiredW
   const width = Math.min(desiredWidth, Math.max(0, rightEdge - leftEdge));
   const below = Math.max(0, bottomEdge - Math.max(topEdge, anchor.bottom + gap));
   const above = Math.max(0, Math.min(bottomEdge, anchor.top - gap) - topEdge);
-  const up = contentHeight > below && (contentHeight <= above || above > below);
+  const up = side ? side === 'up' : contentHeight > below && (contentHeight <= above || above > below);
   const maxHeight = up ? above : below;
   const height = Math.min(contentHeight, maxHeight);
   const rawTop = up ? anchor.top - gap - height : anchor.bottom + gap;
   return { width, left: Math.max(leftEdge, Math.min(anchor.right - width, rightEdge - width)),
-    top: Math.max(topEdge, Math.min(rawTop, bottomEdge - height)), maxHeight };
+    top: Math.max(topEdge, Math.min(rawTop, bottomEdge - height)), maxHeight, up };
 }
