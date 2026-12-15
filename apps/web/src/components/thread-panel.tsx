@@ -16,7 +16,7 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
-import { KnowledgeBadge, KnowledgeDot } from './knowledge-dot';
+import { KnowledgeBadge, MessageEndDot } from './knowledge-dot';
 import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { MenuKeys } from './message-tools';
@@ -757,7 +757,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
     const hasFiles = Boolean(msg.file_ids?.length || messageFiles.length);
     const knowledgeMark = msg.is_deleted ? null : knowledgeMarks[msg.id];
     return (
-      <div className={`flex gap-3 ${isParent ? 'py-3' : 'py-2'}`}>
+      <div data-knowledge-row="" className={`flex gap-3 ${isParent ? 'py-3' : 'py-2'}`}>
         <div className="flex-shrink-0">
           <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
         </div>
@@ -818,8 +818,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
             </span>
             {sender.isAgent && <AIBadge />}
             {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
-            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
-              {formatMessageTime(msg.created_at)}
+            {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
+            <span className="inline-flex items-baseline whitespace-nowrap">
+              <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}>
+                {formatMessageTime(msg.created_at)}
+              </span>
+              <span data-knowledge-time="" className="ml-2 inline-flex self-center empty:hidden max-md:hidden pointer-coarse:hidden" />
             </span>
           </div>
           {msg.is_deleted ? (
@@ -829,18 +833,19 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, broadcast
           ) : (
             <>
               <div
+                data-knowledge-words=""
                 className={MESSAGE_TEXT}
                 style={{ color: 'var(--on-surface)' }}
               >
                 <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} />
-                {/* With a mouse the dot ends the words, as "(edited)" does; by touch it is the badge on the "…". */}
-                <KnowledgeDot mark={knowledgeMark} className="ml-1 max-md:hidden pointer-coarse:hidden" />
                 {msg.edited_at && (
                   <span className="text-[12px] ml-1.5" style={{ color: 'var(--outline)' }}>
                     (edited)
                   </span>
                 )}
               </div>
+              {/* With a mouse the dot follows the last word (or stands by the time); by touch it is the badge on the "…". */}
+              <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContent}`} />
 
               <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })}
                 // A picture that leaves the thread (its reply deleted or edited) closes its preview.

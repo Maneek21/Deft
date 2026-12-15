@@ -14,9 +14,14 @@
 // keeps free with or without a dot, so a capture never moves a word; the "…"
 // names it and its first action opens the page. By touch on a wider screen
 // (a tablet) the dot takes a line of its own under the words, its 44px
-// target over nothing else (KnowledgeDotLine); with a mouse it ends the words,
-// as "(edited)" does.
+// target over nothing else (KnowledgeDotLine). With a mouse it follows the
+// last word of the message's last paragraph, like one more word, and never has
+// a line of its own; where that is not safe (a message ending in a list, a
+// quote, code or a table, or a clip) it stands beside the time
+// (MessageEndDot).
 
+import { useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { documentKnowledgeMark, knowledgeDotLabel, knowledgeHref, type DocumentKnowledgePage, type KnowledgeMark } from '@/lib/knowledge-dot';
 
 export const KNOWLEDGE_DOT_COLOR = 'var(--success)';
@@ -78,4 +83,73 @@ export function KnowledgeDotLine({ mark }: { mark: KnowledgeMark | null | undefi
 /** The dot by a document's title: the newest page made from it, when there is one the viewer can open. */
 export function DocumentKnowledgeDot({ pages, className = '' }: { pages: readonly DocumentKnowledgePage[] | undefined; className?: string }) {
   return <KnowledgeDot mark={documentKnowledgeMark(pages)} className={className} />;
+}
+
+/** The blocks a dot may end: a paragraph or a heading, not inside a list, a quote, code or a table. */
+const ENDABLE = 'p, h1, h2, h3, h4, h5, h6';
+const NOT_INLINE = 'li, blockquote, pre, code, table';
+
+/**
+ * Where the dot may follow the last word in a message's words: the block holding
+ * the last text, when that block is a paragraph or a heading (or the words are
+ * bare text), and nothing that is not safe holds it. Null: not safe here.
+ */
+export function endOfWordsBlock(words: Element): Element | null {
+  const content = [...words.querySelectorAll('.message-content')].pop();
+  if (!content) return null;
+  const walker = content.ownerDocument.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+  let last: Node | null = null;
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (node.textContent?.trim() && !node.parentElement?.closest('[data-knowledge-end]')) last = node;
+  }
+  const holder = last?.parentElement;
+  if (!holder || !content.contains(holder)) return null;
+  const unsafe = holder.closest(NOT_INLINE);
+  if (unsafe && content.contains(unsafe)) return null;
+  const block = holder.closest(ENDABLE);
+  if (block && content.contains(block)) return block;
+  // Bare words: the text sits in the content itself, with no block around it.
+  return [...content.children].some((child) => getComputedStyle(child).display === 'block') ? null : content;
+}
+
+/**
+ * The dot with a mouse, placed once the words are on the page: after the last
+ * word (endOfWordsBlock), with a space before it so a full line wraps it like a
+ * word; otherwise beside the time (the row's [data-knowledge-time]). It finds
+ * its row ([data-knowledge-row]) and the words ([data-knowledge-words]) from
+ * where it is rendered. `inline` false (a clip) goes beside the time at once.
+ * `words` changes when the words do, so the place is found again.
+ */
+export function MessageEndDot({ mark, words, inline = true }: { mark: KnowledgeMark | null | undefined; words: string; inline?: boolean }) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [place, setPlace] = useState<{ slot: HTMLElement; afterWord: boolean } | null>(null);
+  const shown = Boolean(mark);
+  useLayoutEffect(() => {
+    const row = anchor.current?.closest('[data-knowledge-row]');
+    if (!shown || !row) { setPlace(null); return undefined; }
+    const wordsEl = row.querySelector('[data-knowledge-words]');
+    const block = inline && wordsEl ? endOfWordsBlock(wordsEl) : null;
+    if (block) {
+      const slot = document.createElement('span');
+      slot.setAttribute('data-knowledge-end', '');
+      block.appendChild(slot);
+      setPlace({ slot, afterWord: true });
+      return () => { slot.remove(); };
+    }
+    const time = row.querySelector<HTMLElement>('[data-knowledge-time]');
+    setPlace(time ? { slot: time, afterWord: false } : null);
+    return undefined;
+  }, [shown, inline, words]);
+  return (
+    <>
+      <span ref={anchor} hidden />
+      {mark && place && createPortal(
+        place.afterWord
+          ? <>{' '}<KnowledgeDot mark={mark} className="max-md:hidden pointer-coarse:hidden" /></>
+          : <KnowledgeDot mark={mark} className="max-md:hidden pointer-coarse:hidden" />,
+        place.slot,
+      )}
+    </>
+  );
 }

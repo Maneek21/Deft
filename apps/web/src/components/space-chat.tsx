@@ -18,7 +18,7 @@ import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
-import { KnowledgeBadge, KnowledgeDot, KnowledgeDotLine } from './knowledge-dot';
+import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot';
 import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { onMemberJoined } from '@/lib/public-spaces';
@@ -2000,7 +2000,7 @@ export function SpaceChat({
                   )}
 
                   {grouped ? (
-                    <div className={`flex gap-3 py-[2px] ${clearInFocus}`}>
+                    <div data-knowledge-row="" className={`flex gap-3 py-[2px] ${clearInFocus}`}>
                       <div className="w-8 flex-shrink-0 flex items-start justify-center">
                         <div className="flex items-center justify-center gap-1 pt-[3px]">
                           {isHovered && (
@@ -2010,6 +2010,8 @@ export function SpaceChat({
                               {formatMessageTime(msg.created_at).replace(/\s*[AP]M$/i, '')}
                             </span>
                           )}
+                          {/* With a mouse, the dot of a message whose end takes none (a clip, a list, code). */}
+                          <span data-knowledge-time="" className="inline-flex empty:hidden max-md:hidden pointer-coarse:hidden" />
                         </div>
                       </div>
                       <div className="flex-1 min-w-0">
@@ -2026,7 +2028,7 @@ export function SpaceChat({
                               const clipInfo = parseClipMarker(msg.content);
                               const meta = (msg as any).metadata;
                               if (clipInfo) {
-                                // A saved clip has its dot too: after the card with a mouse, on a line under it by touch.
+                                // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
                                 return (
                                   <>
                                     <ClipCard
@@ -2037,18 +2039,19 @@ export function SpaceChat({
                                       clipUserName={meta?.clip_user_name}
                                       clipHasTranscript={meta?.clip_has_transcript}
                                     />
-                                    <KnowledgeDot mark={knowledgeMark} className="mt-1 max-md:hidden pointer-coarse:hidden" />
+                                    <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
                                     <KnowledgeDotLine mark={knowledgeMark} />
                                   </>
                                 );
                               }
                               return (
                                 <>
-                                  <div className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                                  <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
                                     {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
-                                    <KnowledgeDot mark={knowledgeMark} className="ml-1 max-md:hidden pointer-coarse:hidden" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
+                                  {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
+                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${msg.content}`} />
                                   <KnowledgeDotLine mark={knowledgeMark} />
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
@@ -2143,7 +2146,7 @@ export function SpaceChat({
                       </div>
                     </div>
                   ) : (
-                    <div className={`flex gap-3 py-1.5 ${clearInFocus}`}>
+                    <div data-knowledge-row="" className={`flex gap-3 py-1.5 ${clearInFocus}`}>
                       <div className="relative h-8 w-8 flex-shrink-0 self-start">
                         <div
                           className="cursor-pointer hover:opacity-80"
@@ -2181,9 +2184,13 @@ export function SpaceChat({
                           </button>
                           {sender.isAgent && <AIBadge />}
                           {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
-                          <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
-                            title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
-                            {formatMessageTime(msg.created_at)}
+                          {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
+                          <span className="inline-flex items-baseline whitespace-nowrap">
+                            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
+                              title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
+                              {formatMessageTime(msg.created_at)}
+                            </span>
+                            <span data-knowledge-time="" className="ml-2 inline-flex self-center empty:hidden max-md:hidden pointer-coarse:hidden" />
                           </span>
                           {msg.is_pinned && (
                             <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
@@ -2201,7 +2208,7 @@ export function SpaceChat({
                               const clipInfo = parseClipMarker(msg.content);
                               const meta = (msg as any).metadata;
                               if (clipInfo) {
-                                // A saved clip has its dot too: after the card with a mouse, on a line under it by touch.
+                                // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
                                 return (
                                   <>
                                     <ClipCard
@@ -2212,18 +2219,19 @@ export function SpaceChat({
                                       clipUserName={meta?.clip_user_name}
                                       clipHasTranscript={meta?.clip_has_transcript}
                                     />
-                                    <KnowledgeDot mark={knowledgeMark} className="mt-1 max-md:hidden pointer-coarse:hidden" />
+                                    <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
                                     <KnowledgeDotLine mark={knowledgeMark} />
                                   </>
                                 );
                               }
                               return (
                                 <>
-                                  <div className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                                  <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
                                     {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
-                                    <KnowledgeDot mark={knowledgeMark} className="ml-1 max-md:hidden pointer-coarse:hidden" />
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
+                                  {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
+                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${msg.content}`} />
                                   <KnowledgeDotLine mark={knowledgeMark} />
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                                   {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (

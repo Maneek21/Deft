@@ -13,9 +13,11 @@
  *   for a line that just fits; the menu's first item opens the page.
  * - A touch tablet with Knowledge lying over the chat and a message's tools
  *   showing: the dot's 44px line lies clear of both and a tap there opens it.
- * - A mouse: the dot ends the words, 16px, just before "(edited)" (both after
- *   the words' block), and the words do not move. A saved clip has its dot
- *   after the card; by touch on a tablet, on a 44px line under it.
+ * - A mouse: the dot follows the last word on its line, 16px, like one more
+ *   word, and the words do not move; never a line of its own. A saved clip,
+ *   and a message ending in a list, have it beside the time (the hover time's
+ *   place for a grouped message). The same in the thread panel. By touch on a
+ *   tablet a saved clip has it on a 44px line under the card.
  * - A notice from another chat reads nothing; a removed page's dot goes at
  *   once, before the read comes back; a capture receipt alone and a deleted
  *   message never show a dot.
@@ -64,10 +66,15 @@ const SERVER = `(() => {
     { ...base, id: 'after', created_at: at(20), user_id: 'u-asha', user_name: 'Asha Rao', content: text.after },
     { ...base, id: 'fit', created_at: at(21), user_id: 'u-asha', user_name: 'Asha Rao', content: text.fit },
     { ...base, id: 'last', created_at: at(22), user_id: 'u-asha', user_name: 'Asha Rao', content: text.last },
+  ];
+  // Only the tests that ask for them (with a window tall enough that the chat never scrolls) get these two.
+  if (window.__clipAndList) channel.push(
     // A recorded clip, its summary already in the message (so the card reads nothing).
     { ...base, id: 'clip', created_at: at(30), user_id: 'u-rahul', user_name: 'Rahul Mehta', content: '[[clip:clip-1:ready]]',
       metadata: { clip_status: 'ready', clip_summary: { tldr: 'Standup recap', decisions: [], actions: [], blockers: [] }, clip_duration_s: 42, clip_user_name: 'Rahul Mehta', clip_has_transcript: false } },
-  ];
+    // Grouped under the clip, ending in a list.
+    { ...base, id: 'list', created_at: at(31), user_id: 'u-rahul', user_name: 'Rahul Mehta', content: '<p>Steps for Friday:</p><ul><li>Pack the crates</li><li>Load the van</li></ul>' },
+  );
   const replies = [
     { ...base, id: 'reply', parent_id: 'root', created_at: at(5), user_id: 'u-asha', user_name: 'Asha Rao', content: text.reply },
     { ...base, id: 'reply2', parent_id: 'root', created_at: at(6), user_id: 'u-max', user_name: 'Max Field', content: text.reply2 },
@@ -195,11 +202,15 @@ before(async () => {
 });
 after(() => browser?.close());
 
-/** The chat page: a phone by default; `room` is the width the page has. */
-async function openChat({ theme = 'light', query = '', width = 390, room, touch = true }: { theme?: 'light' | 'dark'; query?: string; width?: number; room?: number; touch?: boolean } = {}) {
-  const context = await browser.newContext({ viewport: { width, height: 844 }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
+/**
+ * The chat page: a phone by default; `room` is the width the page has. `clipAndList` adds a clip and a
+ * message ending in a list; pass a `height` that keeps the chat from scrolling with them.
+ */
+async function openChat({ theme = 'light', query = '', width = 390, height = 844, room, touch = true, clipAndList = false }: { theme?: 'light' | 'dark'; query?: string; width?: number; height?: number; room?: number; touch?: boolean; clipAndList?: boolean } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   // tsx wraps named functions in this helper, also the ones sent to the page.
   await context.addInitScript('globalThis.__name = (value) => value;');
+  if (clipAndList) await context.addInitScript('globalThis.__clipAndList = true;');
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
@@ -332,7 +343,7 @@ for (const theme of ['light', 'dark'] as const) {
 }
 
 test('a touch tablet, Knowledge lying over the chat and the message\'s tools showing: the dot\'s 44px line lies clear of both', async () => {
-  const { context, page, errors } = await openChat({ width: 1024, room: 774 });
+  const { context, page, errors } = await openChat({ width: 1024, height: 1400, room: 774, clipAndList: true });
   try {
     const root = page.getByText(TEXT.root).last();
     await root.waitFor();
@@ -384,8 +395,11 @@ test('a touch tablet, Knowledge lying over the chat and the message\'s tools sho
   } finally { await context.close(); }
 });
 
-test('a mouse: the dot ends the words, 16px, and the words do not move', async () => {
-  const { context, page, errors } = await openChat({ width: 1280, touch: false });
+/** Whether two boxes share a line: their middles are less than half a line apart. */
+const sameLine = (a: Box, b: Box) => Math.abs((a.top + a.bottom) / 2 - (b.top + b.bottom) / 2) < 6;
+
+test('a mouse: the dot follows the last word on its line, 16px, and the words do not move; a clip and a list have it by the time', async () => {
+  const { context, page, errors } = await openChat({ width: 1280, height: 1400, touch: false, clipAndList: true });
   try {
     const root = page.getByText(TEXT.root).last();
     await root.waitFor();
@@ -397,32 +411,60 @@ test('a mouse: the dot ends the words, 16px, and the words do not move', async (
     });
     const dot = page.getByRole('link', { name: `Captured in Knowledge: ${PAGE.title}` });
     await dot.waitFor();
-    assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 1, 'the inline dot only');
+    assert.equal(await page.locator('[data-knowledge-dot]:visible').count(), 1, 'one dot');
     assert.equal(await dot.getAttribute('data-knowledge-line'), null);
     const at = await box(dot);
     assert.deepEqual([Math.round(at.right - at.left), Math.round(at.bottom - at.top)], [16, 16]);
     assert.deepEqual(await lastWord(root), word, 'the words do not move');
-    // The words are a block, so the dot ends them as "(edited)" does: after the last word, on its line or the next.
-    assert.ok(at.left >= word.right || at.top >= word.bottom - 1, 'after the last word');
+    assert.ok(sameLine(at, word) && at.left >= word.right, `on the last word's line, after it (dot ${JSON.stringify(at)}, word ${JSON.stringify(word)})`);
+    assert.ok(at.left - word.right < 12, 'right after it, a space apart');
     const edited = await box(page.getByRole('button', { name: '(edited)' }).first());
-    assert.ok(edited.left >= at.right && overlaps({ ...at, left: edited.left, right: edited.right }, edited), 'just before "(edited)", on its line');
+    assert.ok(edited.top >= at.top - 1, '"(edited)" stays after it');
     // The badge is on the phone's "…", which a wider screen does not show.
     assert.equal(await page.locator('[data-knowledge-badge]:visible').count(), 0, 'no badge seen with a mouse in the channel');
 
-    // A saved clip: its dot comes after the card.
+    // A saved clip (a name row): beside its time. A message ending in a list (grouped): where its hover time shows.
     await page.evaluate(() => {
       const w = window as any;
       w.__pages.clip = [w.__row('clip', 'p-clip')];
+      w.__pages.list = [w.__row('list', 'p-list')];
       w.__deftDeliver('knowledge:created', { id: 'p-clip', space_id: 's1', source_message_id: 'clip' });
     });
     const clipDot = page.getByRole('link', { name: 'Captured in Knowledge: Page p-clip' });
+    const listDot = page.getByRole('link', { name: 'Captured in Knowledge: Page p-list' });
     await clipDot.waitFor();
-    assert.equal(await clipDot.getAttribute('data-knowledge-line'), null, 'the inline dot');
+    await listDot.waitFor();
     const clipAt = await box(clipDot);
     assert.deepEqual([Math.round(clipAt.right - clipAt.left), Math.round(clipAt.bottom - clipAt.top)], [16, 16]);
-    const card = await box(page.getByText('Standup recap').last());
-    assert.ok(clipAt.top >= card.bottom - 1, 'under the card\'s words, not over them');
+    const clipTime = await box(page.locator('[data-message-id="clip"] .deft-num').first());
+    assert.ok(sameLine(clipAt, clipTime) && clipAt.left >= clipTime.right, 'the clip\'s dot is beside its time');
     assert.equal(await hitsDot(page, centre(clipAt)), true, 'a click on it opens the page');
+    const listAt = await box(listDot);
+    const lastItem = await box(page.getByText('Load the van').last());
+    assert.ok(listAt.right <= lastItem.left, 'the list\'s dot is in the time\'s place, left of the words, not in the list');
+    assert.equal(await hitsDot(page, centre(listAt)), true);
+    assert.equal(await page.locator('[data-message-id="list"] li [data-knowledge-dot]').count(), 0, 'never inside the list');
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('a mouse, the thread panel: a reply saved there shows its dot after its last word', async () => {
+  const { context, page, errors } = await openChat({ width: 1280, touch: false, query: '&thread=root' });
+  try {
+    const text = page.getByText(TEXT.reply).last();
+    await text.waitFor();
+    const word = await lastWord(text);
+    await page.evaluate(() => { (window as any).__saveFor = 'reply'; });
+    const row = text.locator('xpath=ancestor::div[.//button[starts-with(@aria-label, "More message actions")]][1]');
+    await row.getByRole('button', { name: 'More message actions' }).click();
+    await page.getByRole('menuitem', { name: 'Save to Knowledge' }).click();
+    const dot = page.getByRole('link', { name: `Captured in Knowledge: ${PAGE.title}` });
+    await dot.waitFor();
+    const at = await box(dot);
+    assert.deepEqual([Math.round(at.right - at.left), Math.round(at.bottom - at.top)], [16, 16]);
+    assert.deepEqual(await lastWord(text), word, 'the words do not move');
+    assert.ok(sameLine(at, word) && at.left >= word.right && at.left - word.right < 12, 'on the last word\'s line, right after it');
+    assert.equal(await page.locator('[data-knowledge-badge]:visible').count(), 0, 'no badge with a mouse at this width');
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
