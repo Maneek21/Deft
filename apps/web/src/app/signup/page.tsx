@@ -4,8 +4,7 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { useLinkToken } from '@/lib/use-link-token';
 import Link from 'next/link';
-import { Eye, EyeOff } from 'lucide-react';
-import { Logo } from '@/components/brand/logo';
+import { AuthAlert, AuthCard, AuthScreen, RevealButton, LINK_TARGET } from '@/components/auth-screen';
 
 export default function SignupPage() {
   const { signup } = useAuth();
@@ -67,199 +66,117 @@ export default function SignupPage() {
     }
   };
 
-  const inputStyle = {
-    background: 'var(--surface-container-low)',
-    border: '1px solid var(--outline-variant)',
-    borderRadius: '0.5rem',
-    color: 'var(--on-surface)',
-  };
-
-  const inputDisabledStyle = {
-    ...inputStyle,
-    opacity: 0.45,
-    cursor: 'not-allowed',
-  };
-
-  const labelStyle = {
-    color: 'var(--on-surface-variant)',
-    letterSpacing: '0.05em',
-  };
-
   return (
-    <div
-      className="min-h-screen flex items-center justify-center p-4 relative overflow-hidden"
-      style={{ background: 'var(--surface-lowest)' }}
-    >
-      {/* Decorative backdrop gradients */}
-      <div className="fixed top-0 left-1/4 w-[500px] h-[500px] rounded-full pointer-events-none -z-10"
-        style={{ background: 'var(--accent-muted)', filter: 'blur(120px)', opacity: 0.3 }} />
-      <div className="fixed bottom-0 right-1/4 w-[600px] h-[600px] rounded-full pointer-events-none -z-10"
-        style={{ background: 'var(--accent-muted)', filter: 'blur(140px)', opacity: 0.2 }} />
+    <AuthScreen width="md">
+      <AuthCard>
+        <h1 className="deft-page-title text-[var(--on-surface)]">Create your workspace</h1>
 
-      <main className="w-full max-w-[400px] flex flex-col items-center gap-8">
-        {/* Brand identity */}
-        <div className="flex flex-col items-center gap-4 text-center">
-          <Logo variant="wordmark" className="h-12 w-auto" priority />
-          <p className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>
-            Create your workspace
-          </p>
-        </div>
+        {/* Workspace-exists banner */}
+        {/* Opened from a hosted setup link: the self-hosted wording below would be wrong. */}
+        {workspaceCheck === 'exists' && setupToken && (
+          <AuthAlert tone="info">
+            <strong className="text-[var(--on-surface)]">This workspace has already been set up.</strong>
+            {' '}If you set it up, <Link href="/login" className={`underline underline-offset-4 ${LINK_TARGET}`}>sign in</Link>.
+            {' '}Otherwise, ask the workspace owner for an invite.
+          </AuthAlert>
+        )}
+        {workspaceCheck === 'exists' && !setupToken && (
+          <AuthAlert tone="info">
+            <strong className="text-[var(--on-surface)]">This Deft workspace is already set up.</strong>
+            {' '}Ask the workspace owner or an admin for an invite link.
+          </AuthAlert>
+        )}
 
-        {/* Auth card */}
-        <div className="w-full p-8 flex flex-col gap-6"
-          style={{
-            background: 'var(--surface-container)',
-            borderRadius: '0.75rem',
-            boxShadow: 'var(--shadow-card)',
-            outline: '1px solid var(--ghost-border)',
-          }}>
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          {error && <AuthAlert role="alert">{error}</AuthAlert>}
 
-          {/* Workspace-exists banner */}
-          {/* Opened from a hosted setup link: the self-hosted wording below would be wrong. */}
-          {workspaceCheck === 'exists' && setupToken && (
-            <div className="px-4 py-3 text-[0.8125rem] rounded-lg leading-relaxed"
-              style={{ background: 'rgba(80,80,120,0.25)', color: 'var(--on-surface-variant)', border: '1px solid var(--ghost-border)' }}>
-              <strong style={{ color: 'var(--on-surface)' }}>This workspace has already been set up.</strong>
-              {' '}If you set it up, <Link href="/login" className="underline underline-offset-4">sign in</Link>.
-              {' '}Otherwise, ask the workspace owner for an invite.
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="signup-name" className="deft-label">
+              Your name
+            </label>
+            <input id="signup-name" type="text" value={name} onChange={e => setName(e.target.value)}
+              placeholder="Full name"
+              autoComplete="name"
+              autoFocus
+              className="deft-input"
+              disabled={isDisabled}
+              required />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="signup-email" className="deft-label">
+              Email address
+            </label>
+            <input id="signup-email" type="email" value={email} onChange={e => setEmail(e.target.value)}
+              placeholder="name@company.com"
+              autoComplete="email"
+              inputMode="email"
+              className="deft-input"
+              disabled={isDisabled}
+              required />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="signup-password" className="deft-label">
+              Password
+            </label>
+            <div className="relative">
+              <input id="signup-password" type={showPw ? 'text' : 'password'} value={password} onChange={e => { setPassword(e.target.value); setPasswordError(''); }}
+                autoComplete="new-password"
+                className="deft-input pr-12"
+                aria-invalid={passwordError ? true : undefined}
+                disabled={isDisabled}
+                minLength={8}
+                required />
+              <RevealButton shown={showPw} onToggle={() => setShowPw(s => !s)} />
             </div>
-          )}
-          {workspaceCheck === 'exists' && !setupToken && (
-            <div className="px-4 py-3 text-[0.8125rem] rounded-lg leading-relaxed"
-              style={{ background: 'rgba(80,80,120,0.25)', color: 'var(--on-surface-variant)', border: '1px solid var(--ghost-border)' }}>
-              <strong style={{ color: 'var(--on-surface)' }}>This Deft workspace is already set up.</strong>
-              {' '}Ask the workspace owner or an admin for an invite link.
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-            {error && (
-              <div className="px-4 py-3 text-[0.8125rem] rounded-lg"
-                style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
-                {error}
-              </div>
+            {passwordError && (
+              <AuthAlert role="alert">{passwordError}</AuthAlert>
             )}
+          </div>
 
-            <div className="flex flex-col gap-2">
-              <label className="text-[0.6875rem] font-semibold uppercase" style={labelStyle}>
-                Your Name
-              </label>
-              <input type="text" value={name} onChange={e => setName(e.target.value)}
-                placeholder="Full name"
-                autoComplete="name"
-                autoFocus
-                className="w-full h-11 px-4 text-[0.875rem] outline-none"
-                style={isDisabled ? inputDisabledStyle : inputStyle}
-                disabled={isDisabled}
-                required />
-            </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="signup-workspace" className="deft-label">
+              Workspace name
+            </label>
+            <input id="signup-workspace" type="text" value={orgName} onChange={e => setOrgName(e.target.value)}
+              placeholder="Your team or company"
+              autoComplete="organization"
+              className="deft-input"
+              disabled={isDisabled}
+              required />
+          </div>
 
-            <div className="flex flex-col gap-2">
-              <label className="text-[0.6875rem] font-semibold uppercase" style={labelStyle}>
-                Email Address
-              </label>
-              <input type="email" value={email} onChange={e => setEmail(e.target.value)}
-                placeholder="name@company.com"
-                autoComplete="email"
-                inputMode="email"
-                className="w-full h-11 px-4 text-[0.875rem] outline-none"
-                style={isDisabled ? inputDisabledStyle : inputStyle}
-                disabled={isDisabled}
-                required />
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <label className="text-[0.6875rem] font-semibold uppercase" style={labelStyle}>
-                Password
-              </label>
-              <div className="relative">
-                <input type={showPw ? 'text' : 'password'} value={password} onChange={e => { setPassword(e.target.value); setPasswordError(''); }}
-                  placeholder="••••••••"
-                  autoComplete="new-password"
-                  className="w-full h-11 px-4 pr-10 text-[0.875rem] outline-none"
-                  style={{
-                    ...(isDisabled ? inputDisabledStyle : inputStyle),
-                    ...(passwordError ? { borderColor: 'var(--error)' } : {}),
-                  }}
-                  disabled={isDisabled}
-                  minLength={8}
-                  required />
-                <button type="button" onClick={() => setShowPw(s => !s)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center"
-                  aria-label={showPw ? 'Hide password' : 'Show password'}
-                  style={{ color: 'var(--on-surface-variant)' }}>
-                  {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-              {passwordError && (
-                <span className="text-[0.75rem]" style={{ color: 'var(--error)' }}>{passwordError}</span>
-              )}
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <label className="text-[0.6875rem] font-semibold uppercase" style={labelStyle}>
-                Workspace Name
-              </label>
-              <input type="text" value={orgName} onChange={e => setOrgName(e.target.value)}
-                placeholder="Your team or company"
-                autoComplete="organization"
-                className="w-full h-11 px-4 text-[0.875rem] outline-none"
-                style={isDisabled ? inputDisabledStyle : inputStyle}
-                disabled={isDisabled}
-                required />
-            </div>
-
-            <button type="submit" disabled={isDisabled}
-              className="w-full h-11 font-semibold text-[0.875rem] mt-2 disabled:opacity-50 active:scale-[0.98]"
-              style={{
-                background: 'var(--accent-fill)',
-                color: '#FFFFFF',
-                borderRadius: '0.5rem',
-                border: 'none',
-                cursor: isDisabled ? 'not-allowed' : 'pointer',
-              }}>
-              {workspaceCheck === 'loading' ? (
-                <span className="flex items-center justify-center gap-2">
-                  <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none">
-                    <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeOpacity="0.3" />
-                    <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-                  </svg>
-                  Checking...
-                </span>
-              ) : workspaceCheck === 'exists' ? (
-                'Workspace already exists'
-              ) : loading ? (
-                'Creating workspace...'
-              ) : (
-                'Create workspace'
-              )}
-            </button>
-            {workspaceCheck === 'free' && (installPing === 'on' || (installPing === 'unknown' && !setupToken)) && (
-              <p className="text-[0.75rem] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
-                Deft sends an anonymous ping when it&apos;s installed and when someone joins: no names, emails or content.
-                {' '}Turn it off with <code className="font-mono">DEFT_TELEMETRY=off</code>.
-              </p>
+          <button type="submit" disabled={isDisabled} aria-busy={workspaceCheck === 'loading' || loading}
+            className="deft-btn deft-btn-primary mt-2 w-full">
+            {workspaceCheck === 'loading' ? (
+              'Checking...'
+            ) : workspaceCheck === 'exists' ? (
+              'Workspace already exists'
+            ) : loading ? (
+              'Creating workspace...'
+            ) : (
+              'Create workspace'
             )}
-          </form>
+          </button>
+          {workspaceCheck === 'free' && (installPing === 'on' || (installPing === 'unknown' && !setupToken)) && (
+            <p className="text-[12px] leading-5 text-[var(--on-surface-variant)]">
+              Deft sends an anonymous ping when it&apos;s installed and when someone joins: no names, emails or content.
+              {' '}Turn it off with <code className="font-mono">DEFT_TELEMETRY=off</code>.
+            </p>
+          )}
+        </form>
+      </AuthCard>
 
-
-
-
-
-        </div>
-
-        {/* Footer */}
-        <div className="flex flex-col items-center gap-2 text-[0.875rem]" style={{ color: 'var(--outline)' }}>
-          <p>
-            Already have an account?{' '}
-            <Link href="/login" className="underline underline-offset-4"
-              style={{ color: 'var(--primary)', textDecorationColor: 'color-mix(in srgb, var(--primary) 40%, transparent)' }}>
-              Sign in
-            </Link>
-          </p>
-          <Link href="/license" className="text-[0.75rem] underline underline-offset-4">License &amp; source</Link>
-        </div>
-      </main>
-    </div>
+      <div className="flex flex-col items-center gap-2 text-[14px] text-[var(--outline)]">
+        <p>
+          Already have an account?{' '}
+          <Link href="/login" className={`text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>
+            Sign in
+          </Link>
+        </p>
+        <Link href="/license" className={`text-[12px] underline underline-offset-4 ${LINK_TARGET}`}>License &amp; source</Link>
+      </div>
+    </AuthScreen>
   );
 }

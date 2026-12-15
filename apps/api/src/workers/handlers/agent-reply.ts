@@ -6,6 +6,7 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
+import { normalizeApprovalSurfaceCopy } from '../../lib/agent-approval-copy.js';
 import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
@@ -1339,26 +1340,6 @@ function buildWriteIntentClarification(content: string, replyText: string): stri
     return 'I could not create a valid approval card for that draft. Please restate the action with the exact target and I will try again.';
   }
   return '';
-}
-
-export function normalizeApprovalSurfaceCopy(text: string): string {
-  const inlineApprovalCopy =
-    'Use the approval card below this message to approve or dismiss it. It is also mirrored in Inbox under Needs you.';
-  let normalized = text
-    .replace(
-      /(?:Please\s+)?(?:check|open|go to)\s+(?:your\s+)?Inbox\s+(?:under|in)\s+the\s+["']?Approvals["']?\s+tab\s+to\s+approve\s+or\s+reject[^.\n]*(?:\.|$)/gi,
-      inlineApprovalCopy,
-    )
-    .replace(
-      /You can also manage this in your Inbox under the Approvals tab\.?/gi,
-      'It is also mirrored in Inbox under Needs you.',
-    );
-
-  const mentionsInlineCard = /\b(?:approval card|approve\/reject button|approve or dismiss|below this message|here to finalize)\b/i.test(normalized);
-  if (!mentionsInlineCard) {
-    normalized = `${normalized.trim()}\n\n${inlineApprovalCopy}`;
-  }
-  return normalized;
 }
 
 async function resolveProjectNameForMentionFallback(

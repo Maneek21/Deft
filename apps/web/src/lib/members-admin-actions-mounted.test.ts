@@ -206,7 +206,7 @@ async function controlsFor(viewerRole: 'admin' | 'owner') {
       const controls = await tab.waitForFunction(({ name, roleLabel }: { name: string; roleLabel: string }) => {
         const aside = document.querySelector('aside');
         if (aside?.querySelector('h3')?.textContent?.trim() !== name) return null;
-        const panel = Array.from(aside.querySelectorAll('div.rounded-md')).find((el) => el.textContent?.includes('Admin actions'));
+        const panel = Array.from(aside.querySelectorAll('div')).find((el) => el.firstElementChild?.textContent?.trim() === 'Admin actions');
         if (!panel) return null;
         // Only buttons a person can see count.
         const labels = Array.from(panel.querySelectorAll('button')).filter((button) => button.getClientRects().length > 0).map((button) => button.textContent?.trim());

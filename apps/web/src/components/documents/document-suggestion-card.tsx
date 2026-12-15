@@ -13,7 +13,9 @@
 // drops the review, the title and the summary, from the screen and from the
 // cache (M9 fix rounds 1 and 2, I1). "Accept {n} of {m}" goes to the
 // requester-only apply route; "Accept all" and "Reject" are the card's own
-// approval and rejection.
+// approval and rejection. Past three changes the main button is "Review",
+// which shows the rest; nothing is accepted before all of it was on screen or
+// when the review could not be read.
 
 import { useEffect, useRef, useState, type JSX } from 'react';
 import Link from 'next/link';
@@ -21,17 +23,22 @@ import useSWR, { useSWRConfig } from 'swr';
 import { ExternalLink, FilePen } from 'lucide-react';
 import { api } from '@/lib/api';
 import { HttpError } from '@/lib/drive-actions';
-import { formatDateTime, formatRelative } from '@/lib/time';
 import { getAgentActionProposerName } from '@/lib/agent-action-presentation';
 import { ACCEPT_ALL, acceptLabel, REJECT, REVIEW_IN_DOCUMENT, SUGGESTED_EDIT, WAITING_FOR_REVIEW } from '@/lib/document-copy';
 import { applySuggestionBlocks, suggestionReviewHref, type SuggestionReview } from '@/lib/suggestion-review';
 import { Callout } from '@/components/controls/callout';
+import { pressedAction, usePassFocusOn } from '@/components/action-receipt';
+import { ApprovalTime, OPENED_GUARD_MS } from '@/components/approval-content-view';
+import { PersonAvatar } from '@/components/person-avatar';
 import { SuggestionChangeList } from './suggestion-change-list';
 import { documentKey, documentSuggestionKey, fetchScopedJson, type SessionScope } from './document-keys';
 import { NEUTRAL_DOCUMENT_EDIT } from './document-edit-preview';
 
 /** What the card says when the document moved on since the suggestion (a 409 on "Accept {n} of {m}"). */
 export const SUGGESTION_CHANGED_NOTICE = 'The document changed since this was suggested. Review it in the document.';
+
+/** The rest wait behind "Show more", and the main button opens them before it accepts anything. */
+const SHOWN_FIRST = 3;
 
 const isRefusal = (error: unknown) => error instanceof HttpError && (error.status === 403 || error.status === 404);
 
@@ -88,6 +95,9 @@ export function DocumentSuggestionCard({
 
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(() => new Set());
   const [applying, setApplying] = useState(false);
+  const [open, setOpen] = useState(false);
+  const openedAt = useRef(0);
+  const listRef = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState<{ tone: 'warn' | 'error'; text: string } | null>(null);
   // The parent's error, hidden by a newer partial accept (the newer message wins); a new Accept all or Reject shows it again.
   const [hiddenError, setHiddenError] = useState<string | null>(null);
@@ -103,7 +113,16 @@ export function DocumentSuggestionCard({
   const agent = action.proposer === 'user' ? '' : proposer;
   const summary = typeof action.params.summary === 'string' && action.params.summary.trim() ? action.params.summary : NEUTRAL_DOCUMENT_EDIT;
   const title = requester ? summary : NEUTRAL_DOCUMENT_EDIT;
+  const headline = requester && agent ? `${agent} suggests a change.` : SUGGESTED_EDIT;
+  const hidden = open ? 0 : Math.max(0, blocks.length - SHOWN_FIRST);
   const disabled = busy || applying;
+  // Accepted only with both on screen: what changes, and in which document.
+  const ready = suggestion !== undefined && documentTitle !== null;
+  const failedRead = review.error && !suggestion ? review : doc.error && documentTitle === null ? doc : null;
+  const cardRef = useRef<HTMLElement>(null);
+  usePassFocusOn(cardRef);
+  // One decision at a time, also before React has drawn the disabled buttons.
+  const deciding = useRef(false);
   const shownError = notice ? null : error && error !== hiddenError ? error : null;
 
   const toggle = (blockId: string) => setUnticked((current) => {
@@ -112,8 +131,15 @@ export function DocumentSuggestionCard({
     return next;
   });
 
-  const accept = async () => {
-    if (disabled) return;
+  const once = async (decide: () => Promise<void>) => {
+    if (disabled || deciding.current) return;
+    deciding.current = true;
+    pressedAction(action.id);
+    try { await decide(); } finally { deciding.current = false; }
+  };
+
+  const accept = () => once(async () => {
+    if (!ready) return;
     setNotice(null);
     if (!suggestion || selected.size === blocks.length) {
       setHiddenError(null);
@@ -135,103 +161,105 @@ export function DocumentSuggestionCard({
     } else {
       setNotice({ tone: 'error', text: outcome.message });
     }
+  });
+
+  const openAll = () => {
+    openedAt.current = Date.now();
+    setOpen(true);
+    listRef.current?.focus({ preventScroll: true });
   };
 
-  const reject = async () => {
-    if (disabled) return;
+  // Nobody accepts changes they have not been shown, or by a second press meant for "Review".
+  const pressMain = () => {
+    if (hidden > 0) openAll();
+    else if (Date.now() - openedAt.current >= OPENED_GUARD_MS) void accept();
+  };
+
+  const reject = () => once(async () => {
     setNotice(null);
     setHiddenError(null);
     await onReject();
-  };
-
-  const time = action.created_at ? (
-    <time dateTime={action.created_at} title={formatDateTime(action.created_at)}
-      className="flex-shrink-0 whitespace-nowrap text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-      {formatRelative(action.created_at)}
-    </time>
-  ) : null;
+  });
 
   return (
-    <div className={`w-full min-w-0 ${variant === 'compact' ? 'mt-2.5 max-w-[500px]' : 'mt-2 max-w-[460px]'}`} style={{ color: 'var(--foreground)' }}>
-      <div className="min-w-0 rounded-[18px] px-3.5 py-3"
-        style={{
-          background: 'linear-gradient(180deg, color-mix(in srgb, var(--bg-elevated) 96%, var(--primary) 4%), var(--bg-elevated))',
-          border: '1px solid color-mix(in srgb, var(--border) 72%, var(--primary) 28%)',
-          boxShadow: '0 12px 30px rgba(0,0,0,0.14)',
-        }}>
-        <div className="flex min-w-0 items-start gap-2.5">
-          <div className="mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-xl"
-            style={{ background: 'color-mix(in srgb, var(--primary) 16%, transparent)', color: 'var(--primary)' }} aria-hidden="true">
-            <FilePen size={14} strokeWidth={1.9} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-start justify-between gap-2">
-              <p className="min-w-0 text-[11px] font-semibold uppercase tracking-[0.035em]" style={{ color: 'var(--primary)' }}>{SUGGESTED_EDIT}</p>
-              {time}
-            </div>
-            <p className="mt-1 line-clamp-2 text-[14px] font-semibold leading-snug break-words [overflow-wrap:anywhere]" style={{ color: 'var(--text-primary)' }}>
-              {title}
-            </p>
-            {requester && documentTitle !== null && (
-              <p className="mt-0.5 text-[12px] break-words [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
-                In {documentTitle}{agent ? ` · ${agent} for you` : ''}
-              </p>
-            )}
-            {!requester && (
-              <p role="status" className="mt-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{WAITING_FOR_REVIEW}</p>
-            )}
-          </div>
+    <section ref={cardRef} tabIndex={-1} data-approval-card="" aria-label={headline} className="outline-none deft-soft-card mt-2.5 w-full min-w-0 max-w-[460px] px-4 py-3.5 sm:max-w-[540px]"
+      style={{ color: 'var(--on-surface)', background: 'var(--agent-edit-bg)', boxShadow: 'inset 3px 0 0 var(--agent-edit-bar), var(--shadow-card)' }}>
+      <div className="flex min-w-0 items-start gap-2.5">
+        {requester && agent
+          ? <PersonAvatar name={agent} kind="agent" isDefty={action.proposer === 'defty'} size={32} />
+          : <FilePen className="mt-0.5 shrink-0" size={18} strokeWidth={1.9} aria-hidden="true" />}
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-[13px] leading-[18px] [overflow-wrap:anywhere]">
+            <b className="font-semibold">{headline}</b>{' '}
+            <span style={{ color: 'var(--on-surface-variant)' }}>
+              {requester && agent ? 'You asked' : ''}{requester && agent && action.created_at ? ', ' : ''}
+              {action.created_at && <ApprovalTime at={action.created_at} />}
+            </span>
+          </p>
+          <p className="mt-1 break-words text-[14px] font-semibold leading-5 [overflow-wrap:anywhere]">{title}</p>
+          {requester && documentTitle !== null && (
+            <p className="mt-0.5 break-words text-[12px] leading-4 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>In {documentTitle}</p>
+          )}
+          {!requester && (
+            <p role="status" className="mt-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{WAITING_FOR_REVIEW}</p>
+          )}
         </div>
+      </div>
 
-        {requester && ids && (
-          <>
-            <div className="mt-3 min-w-0 border-t pt-1" style={{ borderColor: 'color-mix(in srgb, var(--border) 72%, transparent)' }}>
-              {suggestion ? (
-                // The first three changes, then "Show {k} more"; past that the list scrolls inside the card.
-                <div role="region" aria-label="Changes in this suggestion" tabIndex={0}
-                  className="max-h-80 min-w-0 overflow-y-auto overscroll-contain pr-1">
-                  {/* Polish2 r1 (review I2): no change numbers here; the card can't place the changes in the document, so a
-                      number could disagree with the document's. Each change is named by its text. */}
-                  <SuggestionChangeList blocks={blocks} selected={selected} onToggle={toggle} density="compact" limit={3} disabled={disabled}
-                    numbered={false} />
-                </div>
-              ) : (
-                <p className="py-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-                  {review.error ? 'Could not load the changes. Open the review in the document.' : 'Loading the changes…'}
-                </p>
-              )}
-            </div>
-
-            {(notice || shownError) && (
-              <div className="mt-2 min-w-0 break-words [overflow-wrap:anywhere]">
-                {notice
-                  ? <Callout tone={notice.tone} urgent>{truncate(notice.text)}</Callout>
-                  : <Callout tone="error" urgent>{truncate(shownError!)}</Callout>}
+      {requester && ids && (
+        <>
+          <div ref={listRef} role="region" aria-label="Changes in this suggestion" tabIndex={-1}
+            className="mt-3 min-w-0 border-t pt-1 outline-none" style={{ borderColor: 'var(--ghost-border)' }}>
+            {suggestion ? (
+              <>
+                {/* Polish2 r1 (review I2): no change numbers here; the card can't place the changes in the document, so a
+                    number could disagree with the document's. Each change is named by its text. */}
+                <SuggestionChangeList blocks={open ? blocks : blocks.slice(0, SHOWN_FIRST)} selected={selected} onToggle={toggle} density="compact"
+                  disabled={disabled} numbered={false} />
+                {hidden > 0 && (
+                  <button type="button" className="deft-btn deft-btn-sm deft-btn-ghost" disabled={disabled} onClick={openAll}>Show {hidden} more</button>
+                )}
+              </>
+            ) : !failedRead && (
+              <p className="py-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Loading the changes…</p>
+            )}
+            {failedRead && (
+              <div className="flex flex-wrap items-center gap-2 py-2 text-[12px]">
+                <p role="status">{failedRead === review ? 'Could not load the changes. Open the review in the document.' : 'Could not load which document this changes.'}</p>
+                <button type="button" className="deft-btn deft-btn-sm deft-btn-secondary" disabled={review.isValidating || doc.isValidating}
+                  onClick={() => { if (review.error) void review.mutate(); if (doc.error) void doc.mutate(); }}>Retry</button>
               </div>
             )}
+          </div>
 
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-              <button type="button" onClick={() => { void accept(); }}
-                disabled={disabled || (!suggestion && !review.error) || (suggestion !== undefined && selected.size === 0)}
-                className="deft-btn deft-btn-primary min-w-0 whitespace-normal text-center">
-                {suggestion ? acceptLabel(selected.size, blocks.length) : ACCEPT_ALL}
-              </button>
-              <button type="button" onClick={() => { void reject(); }} disabled={disabled}
-                className="deft-btn deft-btn-secondary min-w-0 whitespace-normal text-center">
-                {REJECT}
-              </button>
+          {(notice || shownError) && (
+            <div className="mt-2 min-w-0 break-words [overflow-wrap:anywhere]">
+              {notice
+                ? <Callout tone={notice.tone} urgent>{truncate(notice.text)}</Callout>
+                : <Callout tone="error" urgent>{truncate(shownError!)}</Callout>}
             </div>
-            <div className="mt-1">
-              <Link href={suggestionReviewHref(ids.documentId, ids.suggestionId)}
-                className="inline-flex min-h-[44px] items-center gap-1 text-[12px] font-medium underline-offset-2 hover:underline"
-                style={{ color: 'var(--primary)' }}>
-                {REVIEW_IN_DOCUMENT}
-                <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
-              </Link>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
+          )}
+
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+            <button type="button" onClick={pressMain}
+              disabled={disabled || !ready || (hidden === 0 && selected.size === 0)}
+              className="deft-btn deft-btn-primary min-w-0 whitespace-normal text-center">
+              {hidden > 0 ? 'Review' : suggestion ? acceptLabel(selected.size, blocks.length) : ACCEPT_ALL}
+            </button>
+            <button type="button" onClick={() => { void reject(); }} disabled={disabled}
+              className="deft-btn deft-btn-secondary min-w-0 whitespace-normal text-center">
+              {REJECT}
+            </button>
+          </div>
+          <div className="mt-1">
+            <Link href={suggestionReviewHref(ids.documentId, ids.suggestionId)}
+              className="inline-flex min-h-[44px] items-center gap-1 text-[12px] font-medium underline underline-offset-2">
+              {REVIEW_IN_DOCUMENT}
+              <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
+            </Link>
+          </div>
+        </>
+      )}
+    </section>
   );
 }

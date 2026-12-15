@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import {
   Clock, CheckSquare, Smile, BellOff, Bell, Moon, Search, FileText,
 } from 'lucide-react';
@@ -74,15 +74,11 @@ export function SlashCommandAutocomplete({
 
   return (
     <div ref={containerRef}
-      className="absolute bottom-full mb-1 left-0 w-[320px] max-h-[280px] overflow-y-auto rounded-xl z-50"
-      style={{
-        background: 'var(--card-bg, var(--surface-container-low))',
-        border: '1px solid var(--border-default, var(--outline-variant))',
-        boxShadow: '0 8px 32px rgba(0,0,0,0.15)',
-      }}
+      className="absolute bottom-full mb-1 left-0 w-[320px] max-w-full max-h-[280px] overflow-y-auto deft-menu-surface p-1 z-50"
+      // Above the message box, it grows from the box's edge (motion 170).
+      style={{ '--motion-origin': 'bottom left' } as CSSProperties}
     >
-      <div className="px-3 py-2 text-[10px] font-semibold uppercase tracking-wider"
-        style={{ color: 'var(--text-tertiary, var(--outline))' }}>
+      <div className="deft-label px-2 py-1.5">
         Commands
       </div>
       {filtered.map((cmd, i) => {
@@ -91,21 +87,19 @@ export function SlashCommandAutocomplete({
           <button key={cmd.name}
             onClick={() => onSelect(cmd)}
             onMouseEnter={() => setSelectedIndex(i)}
-            className="w-full text-left px-3 py-2 flex items-center gap-3 transition-colors"
-            style={{
-              background: i === selectedIndex ? 'var(--bg-active, var(--surface-container-highest))' : 'transparent',
-            }}
+            type="button"
+            className={`deft-menu-item flex w-full items-center gap-3 px-2 py-1.5 text-left font-medium${i === selectedIndex ? ' deft-option-chosen' : ''}`}
           >
-            <Icon size={15} strokeWidth={1.5} style={{ color: 'var(--text-tertiary, var(--outline))', flexShrink: 0 }} />
+            <Icon size={16} strokeWidth={1.5} style={{ flexShrink: 0 }} />
             <div className="flex-1 min-w-0">
-              <div className="text-[13px] font-medium" style={{ color: 'var(--text-primary, var(--on-surface))' }}>
+              <div className="text-[13px]" style={{ color: 'var(--on-surface)' }}>
                 /{cmd.name}
               </div>
-              <div className="text-[11px]" style={{ color: 'var(--text-tertiary, var(--outline))' }}>
+              <div className="text-[12px] font-normal leading-4" style={{ color: 'var(--outline)' }}>
                 {cmd.description}
               </div>
             </div>
-            <span className="text-[10px] flex-shrink-0 hidden md:inline" style={{ color: 'var(--text-tertiary, var(--outline))', fontFamily: 'var(--font-mono)' }}>
+            <span className="hidden flex-shrink-0 text-[11px] font-normal md:inline" style={{ color: 'var(--outline)', fontFamily: 'var(--font-mono)' }}>
               {cmd.usage}
             </span>
           </button>

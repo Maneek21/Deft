@@ -1,5 +1,5 @@
 type RecordValue = Record<string, unknown>;
-export type TaskReviewTarget = { kind: 'members' | 'projects'; id: string };
+export type TaskReviewTarget = { kind: 'members' | 'projects' | 'tasks'; id: string };
 export type TaskReviewLabels = { key: string; names: Record<string, string> };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const object = (value: unknown): RecordValue => value && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : {};
@@ -16,6 +16,44 @@ export function taskReviewTargets(params: RecordValue): TaskReviewTarget[] {
   for (const subtask of Array.isArray(params.subtasks) ? params.subtasks : []) add('members', id(object(subtask), 'assignee_id'));
   // Presentation lookups are bounded; remaining targets still show their exact IDs.
   return targets.slice(0, 32);
+}
+
+/** As many as the tasks of one bulk change. One that was not looked up is said by its id. */
+const LOOK_UPS = 50;
+
+/** Which of an action's fields hold a task by its raw id, each task once. */
+export type TaskIdField = { key: string; id: string };
+type MayHoldTasks = { action: string; params: RecordValue; connected_tool?: boolean; content_redacted?: boolean; content_withheld?: boolean };
+const TASK_FIELD = /(?:^|_)task_(?:id|identifier)s?$/;
+
+export const isRawId = (value: unknown): value is string => typeof value === 'string' && UUID.test(value.trim());
+export const isTaskField = (key: string) => TASK_FIELD.test(key);
+/** A step of a plan that goes to a connected tool: its input is the tool's, whatever its fields are called. */
+export const isConnectedStep = (step: RecordValue) => [step.tool, step.action].some(name => text(name).startsWith('mcp__'));
+
+/** An App's own fields and what a connected tool is sent can be called the same, and are not Deft's tasks. */
+export function namesDeftTasks({ action, connected_tool }: Pick<MayHoldTasks, 'action' | 'connected_tool'>) {
+  return connected_tool !== true && !/^(?:mcp__|module_record|app_run)/.test(action);
+}
+
+export function taskIdFields(action: MayHoldTasks): TaskIdField[] {
+  const found: TaskIdField[] = [];
+  if (!namesDeftTasks(action) || action.content_redacted || action.content_withheld) return found;
+  const add = (key: string, value: unknown) => {
+    if (isRawId(value) && !found.some(field => field.id === value.trim())) found.push({ key, id: value.trim() });
+  };
+  const read = (value: unknown) => {
+    if (Array.isArray(value)) { value.forEach(read); return; }
+    const fields = object(value);
+    for (const [key, next] of Object.entries(fields)) {
+      if (key === 'metadata' || key === 'data' || (key === 'params' && isConnectedStep(fields))) continue;
+      if (isTaskField(key)) (Array.isArray(next) ? next : [next]).forEach(item => add(key, item));
+      else read(next);
+    }
+  };
+  if (/(?:^|_)task(?:_|$)/.test(action.action)) add('id', action.params.id);
+  read(action.params);
+  return found;
 }
 
 export function taskReviewTargetLabel(kind: TaskReviewTarget['kind'], targetId: string, labels?: TaskReviewLabels | null) {
@@ -48,6 +86,12 @@ export function taskReviewDisplayParams(params: RecordValue, labels?: TaskReview
   return display;
 }
 
+/** "BCN-11, Press embargo list", or nothing when the answer does not say which one it is. */
+function taskName({ project_prefix, number, title }: RecordValue) {
+  const prefix = text(project_prefix), words = text(title).replace(/\s+/g, ' ');
+  return prefix && Number.isSafeInteger(number) && words ? `${prefix}-${number}, ${words}` : '';
+}
+
 export function loadTaskReviewLabels(options: {
   key: string;
   targets: TaskReviewTarget[];
@@ -60,7 +104,7 @@ export function loadTaskReviewLabels(options: {
   const finished = (async () => {
     const names: Record<string, string> = {};
     const targets = options.targets.filter((target, index, all) => UUID.test(target.id)
-      && all.findIndex(other => other.kind === target.kind && other.id === target.id) === index).slice(0, 32);
+      && all.findIndex(other => other.kind === target.kind && other.id === target.id) === index).slice(0, LOOK_UPS);
     await Promise.all(targets.map(async target => {
       try {
         if (!current()) return;
@@ -68,7 +112,7 @@ export function loadTaskReviewLabels(options: {
         if (!current() || !response.ok) return;
         const value = object(await response.json());
         if (!current() || value.id !== target.id || value.is_deleted === true || value.is_active === false) return;
-        const name = text(value.name);
+        const name = target.kind === 'tasks' ? taskName(value) : text(value.name);
         if (name) names[`${target.kind}:${target.id}`] = name;
       } catch { /* Names are optional display metadata; canonical targets stay reviewable. */ }
     }));

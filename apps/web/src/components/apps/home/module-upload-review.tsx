@@ -39,18 +39,17 @@ export function ModuleUploadReview({
   return (
     <section
       aria-labelledby="app-upload-review-title"
-      className="rounded-xl p-4 md:p-5"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--primary-container)' }}
+      className="deft-soft-card border-[var(--primary-container)]! p-4 md:p-5"
     >
       <div className="flex items-start gap-3">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg" style={{ color: 'var(--primary)', background: 'var(--bg-active)' }}>
           <FileCheck2 size={18} aria-hidden />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="text-[0.6875rem] font-medium uppercase tracking-wide" style={{ color: 'var(--primary)' }}>
+          <p className="deft-label text-[var(--primary)]">
             {upgrade ? 'Check the update' : 'Check before installing'}
           </p>
-          <h2 id="app-upload-review-title" ref={headingRef} tabIndex={-1} className="mt-0.5 break-words text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)', outline: 'none' }}>
+          <h2 id="app-upload-review-title" ref={headingRef} tabIndex={-1} className="deft-section-title mt-0.5 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)', outline: 'none' }}>
             {preview.name}{' '}
             <span className="font-normal" style={{ color: 'var(--on-surface-variant)' }}>
               {upgrade && fromVersion ? `v${fromVersion} → v${preview.version}` : `v${preview.version}`}
@@ -62,8 +61,7 @@ export function ModuleUploadReview({
           onClick={onCancel}
           disabled={busy}
           aria-label="Cancel this upload"
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg disabled:opacity-50 md:h-9 md:w-9"
-          style={{ color: 'var(--on-surface-variant)', background: 'var(--surface-container-high)' }}
+          className="deft-icon-button shrink-0"
         >
           <X size={15} aria-hidden />
         </button>
@@ -74,7 +72,7 @@ export function ModuleUploadReview({
           <ul className="space-y-1.5" aria-label="Record types in this app">
             {preview.manifest.collections.map((collection) => (
               <li key={collection.key} className="flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-[0.8125rem]" style={{ background: 'var(--surface-container-high)' }}>
-                <span className="min-w-0 truncate font-medium" style={{ color: 'var(--on-surface)' }}>{collection.name}</span>
+                <span className="min-w-0 font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{collection.name}</span>
                 <span className="shrink-0 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
                   {plural(collection.fields.length, 'field')} · {plural(collection.views?.length ?? 0, 'view')}
                 </span>
@@ -107,8 +105,7 @@ export function ModuleUploadReview({
             type="button"
             onClick={onCancel}
             disabled={busy}
-            className="min-h-11 rounded-lg px-4 text-[0.8125rem] font-medium disabled:opacity-50"
-            style={{ color: 'var(--on-surface)', background: 'var(--surface-container-high)' }}
+            className="deft-btn deft-btn-secondary"
           >
             Cancel
           </button>
@@ -117,8 +114,7 @@ export function ModuleUploadReview({
               type="button"
               onClick={onConfirm}
               disabled={busy || locked}
-              className="flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium text-white disabled:opacity-50"
-              style={{ background: 'var(--accent-fill)' }}
+              className="deft-btn deft-btn-primary whitespace-normal"
             >
               {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : upgrade ? <RefreshCw size={14} aria-hidden /> : <Download size={14} aria-hidden />}
               {upgrade ? `Update to v${preview.version}` : `Install ${preview.name}`}

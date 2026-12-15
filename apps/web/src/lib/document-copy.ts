@@ -13,6 +13,7 @@ export const CHANGED_SINCE = 'Changed since the suggestion';
 export const CHANGED_SINCE_LONG = 'Changed since the suggestion. Accepting replaces that change.';
 export const WAITING_FOR_REVIEW = 'Waiting for review';
 export const SUGGESTION_ACCEPTED = 'Suggested edit accepted';
+export const SUGGESTION_ACCEPTED_IN_PART = 'Part of it accepted';
 export const SUGGESTION_REJECTED = 'Suggested edit rejected';
 export const SUGGESTION_EXPIRED = 'Suggested edit expired before review.';
 export const acceptedSome = (n: number, m: number) => `Accepted ${n} of ${m} changes`;

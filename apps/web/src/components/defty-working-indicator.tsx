@@ -120,11 +120,11 @@ export function useDeftyWorking(spaceId: string, sessionCacheScope: string | nul
 
 export function DeftyWorkingIndicator() {
   return (
-    <div role="status" className="flex flex-shrink-0 items-center gap-2 px-6 py-1 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+    <div role="status" className="flex flex-shrink-0 items-center gap-2 px-6 py-1 text-[12px]" style={{ color: 'var(--outline)' }}>
       <span aria-hidden="true" className="flex-shrink-0 animate-pulse motion-reduce:animate-none">
         <PersonAvatar name="Defty" isDefty size={20} />
       </span>
-      <span><span style={{ color: 'var(--foreground-secondary)' }}>Defty</span> is reading the conversation…</span>
+      <span><span style={{ color: 'var(--on-surface-variant)' }}>Defty</span> is reading the conversation…</span>
     </div>
   );
 }

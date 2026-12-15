@@ -44,31 +44,30 @@ export function NewDriveDialog({ onClose, onCreated }: { onClose: () => void; on
             onChange={(e) => setName(e.target.value)}
             maxLength={200}
             autoFocus
-            className="mt-1 w-full rounded-lg px-3 py-2 text-[0.875rem]"
-            style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--on-surface)' }}
+            className="deft-input mt-1"
           />
         </label>
         <fieldset className="flex flex-col gap-1 text-[0.8125rem]" style={{ color: 'var(--on-surface)' }}>
           <legend className="font-medium mb-1">Who can open it</legend>
-          <label className="flex items-center gap-2">
-            <input type="radio" checked={kind === 'private'} onChange={() => setKind('private')} />
+          <label className="flex items-center gap-2 max-[721px]:min-h-11 pointer-coarse:min-h-11">
+            <input type="radio" name="drive-access" className="accent-[var(--accent-fill)]" checked={kind === 'private'} onChange={() => setKind('private')} />
             Only people you add
           </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" checked={kind === 'open'} onChange={() => setKind('open')} />
+          <label className="flex items-center gap-2 max-[721px]:min-h-11 pointer-coarse:min-h-11">
+            <input type="radio" name="drive-access" className="accent-[var(--accent-fill)]" checked={kind === 'open'} onChange={() => setKind('open')} />
             Everyone in the workspace
           </label>
         </fieldset>
-        {error && <p role="alert" className="text-[0.8125rem]" style={{ color: 'var(--error)' }}>{error}</p>}
+        {error && <p role="alert" className="text-[0.8125rem]" style={{ color: 'var(--danger)' }}>{error}</p>}
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="px-3 py-1.5 rounded-lg text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>
+          <button type="button" onClick={onClose} className="deft-btn deft-btn-ghost">
             Cancel
           </button>
           <button
             type="submit"
             disabled={!name.trim() || busy}
-            className="px-3 py-1.5 rounded-lg text-[0.8125rem] font-medium text-white disabled:opacity-50"
-            style={{ background: 'var(--accent-fill)' }}
+            aria-busy={busy}
+            className="deft-btn deft-btn-primary"
           >
             {busy ? 'Creating...' : 'Create drive'}
           </button>

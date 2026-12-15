@@ -1,17 +1,20 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { CalendarView } from '@/lib/calendar';
 import { ChevronLeft, ChevronRight, Link as LinkIcon, Plus } from 'lucide-react';
 import Link from 'next/link';
+import { SegmentedTabs } from '@/components/segmented-tabs';
+import { PageHeader } from '@/components/page-header';
 
-const VIEW_LABELS: { value: CalendarView; label: string }[] = [
-  { value: 'month', label: 'Month' },
-  { value: 'week', label: 'Week' },
-  { value: 'day', label: 'Day' },
+const VIEWS: { id: CalendarView; label: string }[] = [
+  { id: 'month', label: 'Month' },
+  { id: 'week', label: 'Week' },
+  { id: 'day', label: 'Day' },
 ];
 
 export function CalendarHeader({
-  view, anchor, onPrev, onNext, onToday, onViewChange, onNewEvent,
+  view, anchor, onPrev, onNext, onToday, onViewChange, onNewEvent, panelId,
 }: {
   view: CalendarView;
   anchor: Date;
@@ -20,73 +23,65 @@ export function CalendarHeader({
   onToday: () => void;
   onViewChange: (v: CalendarView) => void;
   onNewEvent?: () => void;
+  /** The id of the element that holds the open view. */
+  panelId?: string;
 }) {
-  const title = getTitle(view, anchor);
-
+  const narrow = useNarrow();
   return (
-    <div className="flex flex-col gap-3 px-1 pb-4 md:flex-row md:items-center md:justify-between">
-      {/* Left: navigation */}
-      <div className="flex w-full min-w-0 items-center gap-2 md:w-auto">
-        <button onClick={onPrev} aria-label="Previous calendar period" title="Previous calendar period" className="deft-control flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
-          style={{ color: 'var(--text-secondary)', background: 'var(--surface-container-low)' }}>
-          <ChevronLeft size={16} />
-        </button>
-        <button onClick={onNext} aria-label="Next calendar period" title="Next calendar period" className="deft-control flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
-          style={{ color: 'var(--text-secondary)', background: 'var(--surface-container-low)' }}>
-          <ChevronRight size={16} />
-        </button>
-        <h1 className="ml-1 min-w-0 flex-1 truncate text-[15px] font-semibold md:flex-none md:text-[16px]" style={{ color: 'var(--text-primary)' }}>
-          {title}
-        </h1>
-        {/* Polish2 P9: a quiet secondary; New event is the header's one filled primary. */}
-        <button onClick={onToday}
-          className="deft-control h-9 flex-shrink-0 rounded-full px-3 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8"
-          style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant)' }}>
-          Today
-        </button>
-      </div>
-
-      {/* Right: actions + view toggle + connection */}
-      <div className="flex w-full items-center gap-2 overflow-x-auto pb-0.5 md:w-auto md:justify-start md:gap-2 md:overflow-visible md:pb-0">
-        {/* New event button */}
-        {onNewEvent && (
-          <button onClick={onNewEvent}
-            className="deft-control flex h-9 flex-shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition hover:brightness-90 md:h-8"
-            style={{ background: 'var(--accent-fill)', color: 'white' }}>
-            <Plus size={13} />
-            <span className="hidden sm:inline">New event</span>
-            <span className="sm:hidden">New</span>
-          </button>
-        )}
-
-        <Link href="/settings/calendar" className="hidden md:flex items-center gap-1 text-[11px] hover:underline"
-          style={{ color: 'var(--accent)' }}>
-          <LinkIcon size={11} />
-          Calendar feeds
-        </Link>
-
-        {/* Polish2 P9: a segmented switcher, not violet pills. The chosen view is marked by aria-pressed, its surface and
-            an --outline border (3:1 against the switcher). */}
-        <div role="group" aria-label="Calendar view" className="flex flex-shrink-0 items-center gap-0.5 rounded-full p-0.5"
-          style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)' }}>
-          {VIEW_LABELS.map(({ value, label }) => (
-            <button key={value} onClick={() => onViewChange(value)} aria-pressed={view === value}
-              className="deft-control h-9 rounded-full px-4 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8 md:px-3.5"
-              style={{
-                background: view === value ? 'var(--surface)' : 'transparent',
-                color: view === value ? 'var(--on-surface)' : 'var(--text-secondary)',
-                border: view === value ? '1px solid var(--outline)' : '1px solid transparent',
-              }}>
-              {label}
+    // Two rows on a phone: the title beside New, then the views beside Previous, Today and Next (tighter below 420 px).
+    <PageHeader
+      title={getTitle(view, anchor, narrow)}
+      actions={
+        <>
+          <Link href="/settings/calendar" className="deft-btn deft-btn-secondary hidden md:inline-flex">
+            <LinkIcon size={13} aria-hidden="true" />
+            Calendar feeds
+          </Link>
+          {onNewEvent && (
+            <button type="button" onClick={onNewEvent} className="deft-btn deft-btn-primary deft-control">
+              <Plus size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">New event</span>
+              <span className="sm:hidden">New</span>
             </button>
-          ))}
+          )}
+        </>
+      }
+      // The views, and moving through time.
+      tabs={
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <SegmentedTabs label="Calendar view" items={VIEWS} value={view} onChange={onViewChange} panelId={panelId} className="max-[420px]:[&_.deft-tab]:px-2" />
+          <div className="ml-auto flex items-center">
+            <button type="button" onClick={onPrev} aria-label="Previous calendar period" title="Previous calendar period" className="deft-icon-button deft-control flex-shrink-0">
+              <ChevronLeft size={16} aria-hidden="true" />
+            </button>
+            <button type="button" onClick={onToday} className="deft-btn deft-btn-secondary deft-control flex-shrink-0 max-[420px]:px-2">
+              Today
+            </button>
+            <button type="button" onClick={onNext} aria-label="Next calendar period" title="Next calendar period" className="deft-icon-button deft-control flex-shrink-0">
+              <ChevronRight size={16} aria-hidden="true" />
+            </button>
+          </div>
         </div>
-      </div>
-    </div>
+      }
+    />
   );
 }
 
-function getTitle(view: CalendarView, anchor: Date): string {
+/** A phone's width: the day's title is written short there. */
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia?.('(max-width: 767px)');
+    if (!query) return;
+    const update = () => setNarrow(query.matches);
+    update();
+    query.addEventListener?.('change', update);
+    return () => query.removeEventListener?.('change', update);
+  }, []);
+  return narrow;
+}
+
+export function getTitle(view: CalendarView, anchor: Date, narrow: boolean): string {
   if (view === 'month') {
     return anchor.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   }
@@ -96,11 +91,12 @@ function getTitle(view: CalendarView, anchor: Date): string {
     const sat = new Date(sun);
     sat.setDate(sat.getDate() + 6);
     const opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
-    const yearSuffix = sun.getFullYear() !== sat.getFullYear()
-      ? `, ${sat.getFullYear()}`
-      : '';
-    return `${sun.toLocaleDateString('en-US', opts)} – ${sat.toLocaleDateString('en-US', opts)}${yearSuffix}, ${sat.getFullYear()}`;
+    // A week across two years names each year beside its own day.
+    const startYear = sun.getFullYear() !== sat.getFullYear() ? `, ${sun.getFullYear()}` : '';
+    return `${sun.toLocaleDateString('en-US', opts)}${startYear} – ${sat.toLocaleDateString('en-US', opts)}, ${sat.getFullYear()}`;
   }
   // day
-  return anchor.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  return anchor.toLocaleDateString('en-US', narrow
+    ? { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }
+    : { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 }

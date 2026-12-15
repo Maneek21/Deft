@@ -35,7 +35,7 @@ function QuickNoteWidget({ config, onConfigChange }: WidgetProps<QuickNoteConfig
         background: 'transparent',
         border: 'none', outline: 'none', resize: 'none',
         fontFamily: 'var(--font-sans)',
-        fontSize: 13, lineHeight: 1.55,
+        fontSize: 14, lineHeight: 1.55,
         color: 'var(--text-primary)',
         padding: 0,
       }}

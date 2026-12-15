@@ -24,18 +24,12 @@ export function useDriveTree(driveId: string | null) {
   return useSWR<{ folders: FolderDto[]; documents: DocumentDto[] }>(driveId ? driveTreeKey(driveId) : null, fetchJson);
 }
 
-/** A tree row: 32 px on a desktop pointer, the shared 44 px floor on touch and below 720 px (any width). */
-const rowClass = 'deft-control deft-control-sm w-full text-left px-2 flex items-center gap-1.5 relative';
-
-function rowStyle(active: boolean) {
-  return {
-    background: active ? 'var(--bg-active)' : 'transparent',
-    color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)',
-    fontWeight: active ? 500 : 500,
-    fontSize: '0.8125rem',
-    borderRadius: '999px',
-  } as const;
-}
+/** A tree row is a place in the side menu: 32 px on a desktop pointer, the 44 px floor on touch and below 720 px. */
+const rowClass = 'deft-nav-row';
+/** A folder is not a place to go to, so it has no hover or pressed state. */
+const folderClass = 'flex min-h-8 w-full items-center gap-2.5 pe-2.5 text-[13px] leading-[18px] text-[var(--on-surface-variant)]';
+const indent = (depth: number) => ({ paddingLeft: `${0.5 + depth * 0.75}rem` });
+const note = 'px-2.5 py-1 text-[0.75rem] text-[var(--outline)]';
 
 export function TreeNodes({ nodes, depth, pathname, onNav }: { nodes: DriveTreeNode[]; depth: number; pathname: string; onNav?: () => void }) {
   return (
@@ -46,18 +40,18 @@ export function TreeNodes({ nodes, depth, pathname, onNav }: { nodes: DriveTreeN
         const label = node.title || 'Untitled';
         const Icon = node.type === 'folder' ? Folder : FileText;
         const icon = node.type === 'file' && node.file
-          ? <span className="inline-flex" style={{ opacity: 0.5 }}><DriveFileIcon name={node.title} mimeType={node.file.mimeType} size={13} /></span>
-          : node.icon ?? <Icon size={13} strokeWidth={1.5} style={{ opacity: 0.5 }} />;
+          ? <DriveFileIcon name={node.title} mimeType={node.file.mimeType} size={14} />
+          : node.icon ? <span className="shrink-0 leading-none">{node.icon}</span> : <Icon size={14} strokeWidth={1.5} />;
         return (
           <div key={`${node.type}:${node.id}`}>
             {href ? (
-              <Link href={href} onClick={onNav} className={rowClass} style={{ ...rowStyle(active), paddingLeft: `${0.5 + depth * 0.75}rem` }}>
-                <span className="flex-shrink-0 text-[13px] leading-none">{icon}</span>
+              <Link href={href} onClick={onNav} aria-current={active ? 'page' : undefined} className={rowClass} style={indent(depth)}>
+                {icon}
                 <span className="truncate flex-1">{label}</span>
               </Link>
             ) : (
-              <div className={rowClass} style={{ ...rowStyle(false), paddingLeft: `${0.5 + depth * 0.75}rem` }}>
-                <Icon size={13} strokeWidth={1.5} className="flex-shrink-0" style={{ opacity: 0.5 }} />
+              <div className={folderClass} style={indent(depth)}>
+                <Icon size={14} strokeWidth={1.5} className="shrink-0" />
                 <span className="truncate flex-1">{label}</span>
               </div>
             )}
@@ -113,33 +107,33 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`}
-          className="deft-control inline-flex items-center justify-center p-1 rounded flex-shrink-0"
+          className="deft-control inline-flex items-center justify-center p-1 rounded-sm flex-shrink-0"
           style={{ color: 'var(--outline)' }}
         >
           <ChevronRight size={12} strokeWidth={1.5} style={{ transform: open ? 'rotate(90deg)' : undefined }} />
         </button>
-        <Link href={href} onClick={onNav} className={rowClass} style={rowStyle(active)}>
-          <span className="flex-shrink-0 text-[13px] leading-none">{drive.icon ?? <FolderOpen size={14} strokeWidth={1.5} style={{ opacity: 0.5 }} />}</span>
+        <Link href={href} onClick={onNav} aria-current={active ? 'page' : undefined} className={rowClass}>
+          {drive.icon ? <span className="shrink-0 leading-none">{drive.icon}</span> : <FolderOpen size={14} strokeWidth={1.5} />}
           <span className="truncate flex-1">{label}</span>
         </Link>
       </div>
       {open && (
         <div className="pl-3">
           {tree.error ? (
-            <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Could not load this drive.</p>
+            <p className={note}>Could not load this drive.</p>
           ) : !tree.data || (nodes.length === 0 && filesPending) ? (
-            <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Loading...</p>
+            <p className={note}>Loading...</p>
           ) : nodes.length === 0 ? (
-            <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>{filesFailed ? FILES_FAILED : 'Nothing here yet.'}</p>
+            <p className={note}>{filesFailed ? FILES_FAILED : 'Nothing here yet.'}</p>
           ) : (
             <>
               <TreeNodes nodes={nodes.slice(0, SIDEBAR_BRANCH_LIMIT)} depth={0} pathname={pathname} onNav={onNav} />
               {nodes.length > SIDEBAR_BRANCH_LIMIT && (
-                <Link href={href} onClick={onNav} className={rowClass} style={{ ...rowStyle(false), color: 'var(--primary)' }}>
+                <Link href={href} onClick={onNav} className={rowClass} style={{ color: 'var(--primary)' }}>
                   <span className="truncate flex-1">{`Show all ${nodes.length}`}</span>
                 </Link>
               )}
-              {filesFailed && <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>{FILES_FAILED}</p>}
+              {filesFailed && <p className={note}>{FILES_FAILED}</p>}
             </>
           )}
         </div>
@@ -148,28 +142,33 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
   );
 }
 
-const sectionLabel = 'text-[0.6875rem] font-semibold uppercase tracking-[0.05em]';
+/** The name above a list, as in the rest of the side menu. */
+function GroupName({ children }: { children: string }) {
+  return (
+    <div className="mt-1 flex min-h-8 items-center ps-2.5">
+      <span className="deft-label">{children}</span>
+    </div>
+  );
+}
 
 /** Quick access (Drive Home, Wireframe 01): Drive home, ★ Favourites with their count, and Shared with me. */
 function QuickAccess({ pathname, onNav }: { pathname: string; onNav?: () => void }) {
   const favorites = useDriveFavorites();
   const count = favorites.ready ? favorites.items.length : null;
   const links = [
-    { href: '/drive', label: 'Drive home', icon: <Home size={13} strokeWidth={1.5} style={{ opacity: 0.6 }} /> },
-    { href: '/drive/favorites', label: 'Favourites', icon: <Star size={13} strokeWidth={1.5} style={{ color: 'var(--warning)' }} />, count },
-    { href: '/drive/shared', label: 'Shared with me', icon: <Users size={13} strokeWidth={1.5} style={{ opacity: 0.6 }} /> },
+    { href: '/drive', label: 'Drive home', icon: <Home size={14} strokeWidth={1.5} /> },
+    { href: '/drive/favorites', label: 'Favourites', icon: <Star size={14} strokeWidth={1.5} style={pathname === '/drive/favorites' ? undefined : { color: 'var(--warning)' }} />, count },
+    { href: '/drive/shared', label: 'Shared with me', icon: <Users size={14} strokeWidth={1.5} /> },
   ];
   return (
     <nav aria-label="Quick access" className="mb-3">
-      <div className="flex items-center justify-between px-2 mb-2">
-        <span className={sectionLabel} style={{ color: 'var(--outline)' }}>Quick access</span>
-      </div>
+      <GroupName>Quick access</GroupName>
       {links.map((link) => (
         <Link key={link.href} href={link.href} onClick={onNav} aria-current={pathname === link.href ? 'page' : undefined}
-          className={rowClass} style={rowStyle(pathname === link.href)}>
-          <span aria-hidden="true" className="flex-shrink-0 inline-flex w-[14px] justify-center">{link.icon}</span>
+          className={rowClass}>
+          {link.icon}
           <span className="truncate flex-1">{link.label}</span>
-          {link.count ? <span className="text-[0.75rem]" style={{ color: 'var(--outline)' }}>{link.count}</span> : null}
+          {link.count ? <span className="deft-count">{link.count}</span> : null}
         </Link>
       ))}
     </nav>
@@ -196,16 +195,12 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
     });
   }, [data, mutate]);
   return (
-    <div className="px-3 pt-5 pb-1">
+    <div className="px-2 pb-1">
       <QuickAccess pathname={pathname} onNav={onNav} />
-      <div className="flex items-center justify-between px-2 mb-2">
-        <span className={sectionLabel} style={{ color: 'var(--outline)' }}>
-          {DRIVES}
-        </span>
-      </div>
-      {error && !data && <p role="alert" className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Could not load your drives.</p>}
-      {!data && !error && <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Loading drives...</p>}
-      {mineFailed && !mine && <p role="alert" className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Could not open My drive.</p>}
+      <GroupName>{DRIVES}</GroupName>
+      {error && !data && <p role="alert" className={note}>Could not load your drives.</p>}
+      {!data && !error && <p className={note}>Loading drives...</p>}
+      {mineFailed && !mine && <p role="alert" className={note}>Could not open My drive.</p>}
       {mine && <DriveBranch drive={mine} label="My drive" pathname={pathname} onNav={onNav} />}
       {others.map((drive) => <DriveBranch key={drive.id} drive={drive} label={driveLabel(drive)} pathname={pathname} onNav={onNav} />)}
       {!isGuest && (
@@ -213,9 +208,9 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
           type="button"
           onClick={() => setCreating(true)}
           className={rowClass}
-          style={{ ...rowStyle(false), color: 'var(--outline)' }}
+          style={{ color: 'var(--outline)' }}
         >
-          <Plus size={13} strokeWidth={1.5} className="flex-shrink-0" />
+          <Plus size={14} strokeWidth={1.5} />
           <span className="truncate flex-1">New drive</span>
         </button>
       )}

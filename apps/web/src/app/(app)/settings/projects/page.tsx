@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { read } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
 import { Archive, RotateCcw, Loader2, FolderX, Clock3, ShieldCheck } from 'lucide-react';
 import { formatRelative } from '@/lib/time';
 
@@ -18,23 +20,16 @@ export default function ProjectsRecoveryPage() {
   const [loading, setLoading] = useState(true);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const res = await api.get('/api/projects/recently-deleted');
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
-        setError(j?.error || `Failed to load (HTTP ${res.status})`);
-        return;
-      }
-      setProjects(await res.json());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load');
-    } finally {
-      setLoading(false);
-    }
+    const answer = await read<typeof projects>(api.get('/api/projects/recently-deleted'));
+    setLoadFailed(answer.ok ? null : { refused: answer.refused });
+    if (answer.ok) setProjects(answer.data);
+    else if (answer.refused) setProjects([]);
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -67,12 +62,12 @@ export default function ProjectsRecoveryPage() {
     <div className="max-w-4xl mx-auto px-6 py-8">
       <div className="mb-5">
         <span
-          className="text-[10px] font-semibold uppercase tracking-[0.16em]"
+          className="text-[11px] font-semibold"
           style={{ color: 'var(--muted)' }}
         >
           Recovery
         </span>
-        <h1 className="text-[22px] font-semibold mt-2" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+        <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere] mt-2">
           Deleted projects
         </h1>
         <p className="text-[13px] mt-1 max-w-[620px]" style={{ color: 'var(--muted)' }}>
@@ -92,14 +87,19 @@ export default function ProjectsRecoveryPage() {
         </div>
       )}
 
+      {!loading && loadFailed && projects.length > 0 && (
+        <LoadFailed what="deleted projects" refused={loadFailed.refused} onRetry={() => void load()} className="mb-2" />
+      )}
+
       {loading ? (
         <div className="flex items-center gap-2 text-[13px]" style={{ color: 'var(--muted)' }}>
           <Loader2 size={14} className="animate-spin" /> Loading…
         </div>
+      ) : loadFailed && projects.length === 0 ? (
+        <LoadFailed what="deleted projects" refused={loadFailed.refused} onRetry={() => void load()} />
       ) : projects.length === 0 ? (
         <div
-          className="flex flex-col items-center justify-center py-16 px-6 rounded-lg text-center"
-          style={{ background: 'var(--surface-container-low)', border: '1px dashed var(--border-default, var(--outline-variant))' }}
+          className="flex flex-col items-center justify-center py-16 px-6 rounded-lg text-center border border-dashed border-[var(--outline-variant)]"
         >
           <FolderX size={32} strokeWidth={1.25} style={{ color: 'var(--muted)' }} />
           <p className="text-[13px] mt-3 font-medium" style={{ color: 'var(--foreground)' }}>Nothing is in recovery.</p>
@@ -112,16 +112,15 @@ export default function ProjectsRecoveryPage() {
           {projects.map((p) => (
             <div
               key={p.id}
-              className="flex items-center gap-3 px-3 py-3 rounded-lg"
-              style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default, var(--outline-variant))' }}
+              className="deft-soft-card flex items-center gap-3 px-3 py-3 "
             >
               <div className="w-8 h-8 rounded-md flex items-center justify-center flex-shrink-0" style={{ background: p.color ?? 'var(--surface-container)' }}>
                 <Archive size={14} strokeWidth={1.5} style={{ color: 'var(--on-primary, white)' }} />
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-[13px] font-medium truncate" style={{ color: 'var(--foreground)' }}>{p.name}</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{ background: 'var(--surface-container)', color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>
+                  <span title={p.name} className="text-[13px] font-medium truncate" style={{ color: 'var(--foreground)' }}>{p.name}</span>
+                  <span className="text-[11px] px-1.5 py-0.5 rounded-full" style={{ background: 'var(--surface-container)', color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>
                     {p.prefix}
                   </span>
                 </div>
@@ -132,8 +131,7 @@ export default function ProjectsRecoveryPage() {
               <button
                 onClick={() => handleRestore(p.id)}
                 disabled={restoringId === p.id}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium disabled:opacity-50"
-                style={{ background: 'var(--surface-container-high, var(--accent-muted))', color: 'var(--on-surface)' }}
+                className="deft-btn deft-btn-secondary"
               >
                 {restoringId === p.id ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} strokeWidth={1.75} />}
                 {restoringId === p.id ? 'Restoring…' : 'Restore'}
@@ -158,10 +156,9 @@ function RecoveryNote({
 }) {
   return (
     <div
-      className="rounded-xl p-4"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default, var(--outline-variant))' }}
+      className="deft-soft-card p-4"
     >
-      <Icon size={16} strokeWidth={1.75} style={{ color: 'var(--accent)' }} />
+      <Icon size={16} strokeWidth={1.75} style={{ color: 'var(--primary)' }} />
       <p className="text-[13px] font-semibold mt-3" style={{ color: 'var(--foreground)' }}>{title}</p>
       <p className="text-[12px] leading-relaxed mt-1" style={{ color: 'var(--muted)' }}>{body}</p>
     </div>

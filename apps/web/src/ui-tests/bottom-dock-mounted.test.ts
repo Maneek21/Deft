@@ -223,8 +223,8 @@ for (const shape of SHAPES) {
       await draft(f.page);
       // Where each stands in its list, and how far the list is scrolled.
       const places = () => f.page.evaluate(() => [...document.querySelectorAll('.message-content, .deft-editor')]
-        .map((element) => Math.round(element.getBoundingClientRect().top + (element.closest('.overflow-y-auto:has(> .deft-call-room)')?.scrollTop ?? 0))));
-      const scrolled = () => f.page.evaluate(() => [...document.querySelectorAll('.deft-call-room')].map((room) => Math.round(room.parentElement!.scrollTop)));
+        .map((element) => Math.round(element.getBoundingClientRect().top + (element.closest('.overflow-y-auto:has(.deft-call-room)')?.scrollTop ?? 0))));
+      const scrolled = () => f.page.evaluate(() => [...document.querySelectorAll('.deft-call-room')].map((room) => Math.round(room.closest('.overflow-y-auto')!.scrollTop)));
       const start = await places();
       assert.ok(start.length >= 2);
       let reading = await scrolled();
@@ -336,7 +336,7 @@ for (const shape of SHAPES.slice(0, 2)) {
       try {
         const said = f.page.getByText(thread ? 'The last reply' : 'The last message').last();
         const atEnd = () => f.page.waitForFunction((words: string) => {
-          const found = [...document.querySelectorAll('.deft-call-room')].map((room) => room.parentElement!).find((list) => list.textContent!.includes(words));
+          const found = [...document.querySelectorAll('.deft-call-room')].map((room) => room.closest('.overflow-y-auto')!).find((list) => list.textContent!.includes(words));
           return found && found.scrollHeight - found.scrollTop - found.clientHeight <= 2;
         }, thread ? 'The last reply' : 'The last message');
         await atEnd();
@@ -403,8 +403,9 @@ for (const shape of SHAPES.slice(0, 2)) {
   });
 }
 
-test('1024×768 by touch: the call strip, wider than the thread, keeps off a tall draft in the channel beside it', async () => {
-  const f = await open({ width: 1024, height: 768 }, { thread: true, touch: true });
+// The thread stands beside the channel at 1100px and over it at 1024px: the channel's message box keeps clear of it either way (components/side-panel-place.tsx).
+for (const width of [1100, 1024]) test(`${width}×768 by touch: the call strip, wider than the thread, keeps off a tall draft in the channel beside it`, async () => {
+  const f = await open({ width, height: 768 }, { thread: true, touch: true });
   try {
     await f.page.locator('.deft-editor').first().click();
     for (let line = 1; line <= 6; line++) {
@@ -417,6 +418,7 @@ test('1024×768 by touch: the call strip, wider than the thread, keeps off a tal
     const seen = await look(f.page);
     assert.equal(seen.boxes.length, 2, 'the channel and the thread side by side');
     const [channel, thread] = seen.boxes;
+    assert.ok(channel.right <= thread.left + 0.5, `beside each other: ${JSON.stringify(seen.boxes)}`);
     assert.ok(channel.top < thread.top - 40, `the channel's draft is the taller one: ${JSON.stringify(seen.boxes)}`);
     assert.ok(seen.call.length === 1 && seen.call[0].left < channel.right, `the strip reaches into the channel: ${JSON.stringify(seen.call)}`);
     nothingCovered(seen, 'unequal drafts');

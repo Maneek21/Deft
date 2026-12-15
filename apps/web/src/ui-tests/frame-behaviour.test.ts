@@ -51,7 +51,7 @@ async function open(t: any, { user = {}, folded = false, width = 1280, ...data }
   const moons = () => aside().querySelectorAll('[data-dnd-sign]').length;
   const menuItem = (name: string) => [...document.querySelectorAll('[role="menuitem"]')].find((el: any) => el.textContent.trim() === name) as any;
   const userMenu = async () => { click(named('More options')); await until('the menu', () => menuItem('Log out')); };
-  const list = () => document.querySelector('[role="dialog"][aria-label="Needs your attention"]');
+  const list = () => document.querySelector('[role="dialog"][aria-label="Notifications"]');
   const bell = () => [...document.querySelectorAll('aside button')].find((el: any) => /^Notifications/.test(el.getAttribute('aria-label') ?? '')) as any;
   const openBell = async () => { bell().focus(); bell().click(); await until('the list', () => list()?.querySelector('a[href^="/tasks"], [data-approval]')); };
   await until('the frame', () => aside() && bell());
@@ -304,10 +304,10 @@ test('in the bell, the keyboard moves on when its control is switched off or goe
   await settle();
   stays('after Mark seen');
   assert.ok(app.active() !== seen, 'not on a control that is off');
-  assert.ok(app.active().matches('a[href]'), 'on the next thing in the list');
+  assert.equal(app.active().getAttribute('aria-label'), 'What the buttons do', 'on the next thing in the list');
 
   const firstRow = () => [...app.list().querySelectorAll('a[href^="/tasks"]')][0] as any;
-  const clear = () => [...firstRow().querySelectorAll('button')].find((el: any) => el.textContent.trim() === 'Clear') as any;
+  const clear = () => [...firstRow().closest('[data-notification]').querySelectorAll('button')].find((el: any) => el.textContent.trim() === 'Clear') as any;
   const before = firstRow();
   clear().focus(); clear().click();
   await app.until('the row goes', () => !before.isConnected);
@@ -389,7 +389,7 @@ test('a window that is on the page but hidden (the phone sheet of an open call, 
 test('an approval given in the bell sends one request, and the keyboard stays in the list', async (t) => {
   const app = await open(t, { items: bellItems(3), unseen: 3 });
   await app.openBell();
-  const card = app.list().querySelector('[data-approval]');
+  const card = app.list().querySelector('[data-approval] [data-approval-card]');
   const yes = [...card.querySelectorAll('button')].find((el: any) => /^(Approve|Run|Yes|Allow)/.test(el.textContent.trim())) as any;
   const sent = () => app.window.__deftApiCalls.filter((call: any) => call.method === 'POST' && call.path === '/api/agent/actions/action-1/approve').length;
   app.click(yes);

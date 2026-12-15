@@ -30,8 +30,7 @@ export function ModuleResourceRelations({
   if (fields.length === 0) return null;
   return (
     <section
-      className="overflow-hidden rounded-xl"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
+      className="deft-soft-card overflow-hidden"
       aria-labelledby="module-resource-relations-heading"
     >
       <header className="flex items-center gap-2 px-4 py-3" style={{ borderBottom: '1px solid var(--ghost-border)' }}>
@@ -122,8 +121,8 @@ function ResourceReferenceField({
     <div className="p-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="text-[0.6875rem] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--on-surface-variant)' }}>{field.label}</h3>
-          <p className="mt-0.5 truncate text-[0.625rem]" style={{ color: 'var(--on-surface-variant)' }}>
+          <h3 className="deft-label">{field.label}</h3>
+          <p className="mt-0.5 truncate text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
             {field.multiple ? 'Multiple' : 'One'} · {humanizeIdentifier(field.targetResourceType ?? '')}
           </p>
         </div>
@@ -135,8 +134,7 @@ function ResourceReferenceField({
               setIntentKey(createResourceRelationIntentKey());
               setEditing(true);
             }}
-            className="flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-[0.6875rem] font-medium"
-            style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
+            className="deft-btn deft-btn-secondary"
           >
             <Pencil size={12} /> Edit
           </button>
@@ -156,8 +154,8 @@ function ResourceReferenceField({
               <Link
                 key={resourceRefKey(item.ref)}
                 href={item.resource.href ?? '#'}
-                className="flex min-h-10 items-center gap-2 rounded-lg px-2.5"
-                style={{ background: 'var(--surface-container)' }}
+                className="flex min-h-10 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-2 rounded-lg px-2.5 hover:bg-[var(--bg-hover)]!"
+                style={{ background: 'var(--surface-container-low)' }}
               >
                 <span className="min-w-0 flex-1 truncate text-[0.75rem] font-medium" style={{ color: 'var(--on-surface)' }}>{item.resource.label}</span>
                 <ChevronRight size={13} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
@@ -166,7 +164,7 @@ function ResourceReferenceField({
               <div
                 key={resourceRefKey(item.ref)}
                 className="flex min-h-10 items-center rounded-lg px-2.5 text-[0.75rem]"
-                style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}
+                style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)' }}
               >
                 Unavailable resource
               </div>
@@ -176,7 +174,7 @@ function ResourceReferenceField({
       ) : (
         <div className="mt-3">
           {selectedUnavailable.length > 0 && (
-            <div className="mb-2 space-y-1 rounded-lg p-2" style={{ background: 'var(--surface-container)' }}>
+            <div className="mb-2 space-y-1 rounded-lg p-2" style={{ background: 'var(--surface-container-low)' }}>
               {selectedUnavailable.map((item) => (
                 <div key={resourceRefKey(item.ref)} className="flex min-h-9 items-center gap-2 px-1">
                   <span className="min-w-0 flex-1 truncate text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
@@ -185,7 +183,7 @@ function ResourceReferenceField({
                   <button
                     type="button"
                     onClick={() => toggle(item.ref)}
-                    className="flex min-h-8 items-center gap-1 rounded-md px-2 text-[0.625rem] font-medium"
+                    className="flex min-h-8 max-[720px]:min-h-11! pointer-coarse:min-h-11! items-center gap-1 rounded-md px-2 text-[0.6875rem] font-medium"
                     style={{ color: 'var(--error)' }}
                   >
                     <X size={11} /> Remove
@@ -201,11 +199,11 @@ function ResourceReferenceField({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={`Search ${humanizeIdentifier(field.targetResourceType ?? 'resources').toLowerCase()}`}
-              className="min-h-10 w-full rounded-lg pl-9 pr-3 text-[0.75rem] outline-none focus:ring-2 focus:ring-[var(--input-focus)]"
-              style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant)' }}
+              className="deft-input pl-9! pr-3!"
+             
             />
           </label>
-          <div className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-1" style={{ background: 'var(--surface-container)' }}>
+          <div className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg p-1" style={{ background: 'var(--surface-container-low)' }}>
             {optionsState.isLoading ? (
               <div className="flex min-h-20 items-center justify-center gap-2 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>
                 <Loader2 size={14} className="animate-spin" /> Loading options…
@@ -241,8 +239,7 @@ function ResourceReferenceField({
               type="button"
               onClick={() => { setIntentKey(null); setQuery(''); setEditing(false); }}
               disabled={busy}
-              className="flex min-h-10 items-center justify-center gap-1.5 rounded-lg text-[0.75rem] font-medium disabled:opacity-50"
-              style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
+              className="deft-btn deft-btn-secondary"
             >
               <X size={13} /> Cancel
             </button>
@@ -250,8 +247,7 @@ function ResourceReferenceField({
               type="button"
               onClick={() => void save()}
               disabled={busy || optionsState.isLoading}
-              className="flex min-h-10 items-center justify-center gap-1.5 rounded-lg text-[0.75rem] font-medium text-white disabled:opacity-50"
-              style={{ background: 'var(--accent-fill)' }}
+              className="deft-btn deft-btn-primary"
             >
               {busy ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Save
             </button>

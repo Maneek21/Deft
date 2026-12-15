@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
+import { keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
 import { getSocket } from '@/lib/socket';
 import { useAuth } from '@/lib/auth-context';
 import type { ApprovalFacts } from '@/lib/approval-action';
@@ -72,12 +73,18 @@ async function fetchAttention(key: string): Promise<AttentionResponse> {
   if (!isActiveSessionCacheKey(key)) { await response.body?.cancel(); throw new Error('Attention access changed.'); }
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
-    throw new Error(body?.error ?? `Failed to load attention (${response.status})`);
+    throw new LoadError(response.status, body?.error ?? 'Failed to load attention');
   }
   const value = await response.json();
   if (!isActiveSessionCacheKey(key)) throw new Error('Attention access changed.');
   return { ...value, session_scope: sessionSWRScope(key)! } as AttentionResponse;
 }
+/** The page's lists and the bell's read the same thing: a refusal of one holds for the others. */
+const feedOf = (scope: string | null) => `attention ${scope}`;
+const readAttention = (key: string) => {
+  const [list, cursor] = sessionSWRPath(key).split('&cursor=');
+  return keepingRefusal(feedOf(sessionSWRScope(key)), list!, () => fetchAttention(key), cursor !== undefined);
+};
 
 export function useAttention(options: {
   lane?: AttentionLane;
@@ -97,9 +104,14 @@ export function useAttention(options: {
     if (pageIndex > 0 && previousPage?.next_cursor) pageQuery.set('cursor', previousPage.next_cursor);
     return sessionSWRKey(sessionCacheScope, `/api/attention?${pageQuery.toString()}`);
   };
-  const { data, error, isLoading, isValidating, mutate, size, setSize } = useSWRInfinite<AttentionResponse>(getKey, fetchAttention, {
+  const [reads, setReads] = useState(0);
+  const { data, error, isLoading, isValidating, mutate, size, setSize } = useSWRInfinite<AttentionResponse>(getKey, readAttention, {
     refreshInterval: 30_000,
     revalidateOnFocus: true,
+    onSuccess: () => {
+      listWorked(feedOf(sessionCacheScope), `/api/attention?${baseQuery}`);
+      setReads((read) => read + 1);
+    },
   });
   const pages = data?.filter((page) => page.session_scope === sessionCacheScope) ?? [];
   const firstPage = pages[0];
@@ -181,6 +193,8 @@ export function useAttention(options: {
     isLoadingMore: isValidating && Boolean(data) && (data?.length ?? 0) < size,
     error,
     isLoading,
+    /** Counts the reads that worked: the items alone do not say that they were read again. */
+    reads,
     refresh: mutate,
     markSeen: (id: string) => transition(id, 'seen'),
     acknowledge: (id: string) => transition(id, 'acknowledge'),

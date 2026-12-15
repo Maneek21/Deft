@@ -47,6 +47,6 @@ export function ExperienceBackgroundAccess({target,disabled,onBusy}:{target:AppC
   <h4 className="font-medium">Background access</h4>
   <p>Trusted compatible updates keep your existing approvals. If an approved background action or refresh stops working, restore its current access here. This does not add permissions or extend their expiry.</p>
   {notice&&<AppRequestNotice message={notice} role="status"/>}
-  <button type="button" className="deft-pill min-h-11" disabled={busy||disabled} onClick={()=>void reestablish()}>{busy?'Re-establishing…':'Re-establish background access'}</button>
+  <button type="button" className="deft-btn deft-btn-secondary" disabled={busy||disabled} onClick={()=>void reestablish()}>{busy?'Re-establishing…':'Re-establish background access'}</button>
  </section>;
 }

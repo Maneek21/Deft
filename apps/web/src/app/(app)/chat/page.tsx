@@ -3,6 +3,7 @@
 import { useEffect,useRef,useState } from 'react';
 import { useRouter,useSearchParams } from 'next/navigation';
 import { SpaceChat } from '@/components/space-chat';
+import { SidePanelPlace, type PanelLies } from '@/components/side-panel-place';
 import { ThreadPanel } from '@/components/thread-panel';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 import { PublicSpacePreview } from '@/components/public-space-preview';
@@ -12,12 +13,15 @@ import { threadParamId } from '@/components/message-link-navigation';
 import { api, isSameWebSession } from '@/lib/api';
 import { messageDeepLinkDestination } from '@/lib/message-deep-link';
 import { useChatContext } from '@/lib/chat-context';
+import { useAnnounceScreen } from '@/lib/motion';
 
 export default function ChatPage() {
   const searchParams = useSearchParams();
   const router=useRouter();
   const currentSearch=useRef(searchParams.toString());currentSearch.current=searchParams.toString();
   const { activeSpaceId, syncActiveSpaceIdFromUrl, spaces, threadMessage, setThreadMessage, accessLostSpaceId = null, clearAccessLost } = useChatContext();
+
+  const [threadLies, setThreadLies] = useState<PanelLies>('beside');
 
   const urlSpaceId = searchParams.get('space');
   const urlMessageId = searchParams.get('message');
@@ -152,6 +156,9 @@ export default function ChatPage() {
   }, [urlThreadId, urlSpaceId, searchKey, threadMessage?.id, activeSpaceId, spaces, syncActiveSpaceIdFromUrl, setThreadMessage]);
 
   const effectiveSpaceId = urlSpaceId || threadMessage?.space_id || activeSpaceId;
+  // The screen enters once per channel shown here (motion 170): a deep link, a reload, a preview or Back. A link that
+  // names only a message has no channel yet (the lookup above replaces the URL with it), so it plays once, for that one.
+  useAnnounceScreen(effectiveSpaceId && !(urlMessageId && !urlSpaceId) ? `/chat#${effectiveSpaceId}` : null);
   const activeSpace = spaces.find((s) => s.id === effectiveSpaceId);
   // A space named in the URL that is not in the joined list is shown read-only
   // (a public space may be read before joining). Wait for the joined list
@@ -179,7 +186,7 @@ export default function ChatPage() {
   </div>;
 
   return (
-    <div className="flex h-full">
+    <div className="relative flex h-full">
       <div className="flex-1 min-w-0">
         {view === 'chat' && effectiveSpaceId && activeSpace ? (
           <SpaceChat
@@ -189,6 +196,7 @@ export default function ChatPage() {
             spaceTopic={activeSpace.topic}
             spaceDescription={activeSpace.description}
             highlightMessageId={urlMessageId || undefined}
+            threadLies={threadLies}
           />
         ) : view === 'preview' && urlSpaceId ? (
           <PublicSpacePreview key={urlSpaceId} spaceId={urlSpaceId} ready={spaces.length > 0 || spacesSettled}
@@ -204,14 +212,16 @@ export default function ChatPage() {
       </div>
       {/* The thread panel has a reply box, so it is only for a space the viewer has joined. */}
       {threadMessage && effectiveSpaceId && activeSpace && view === 'chat' && showThread && (
-        <ThreadPanel
-          parentMessage={threadMessage}
-          spaceId={effectiveSpaceId}
-          spaceName={activeSpace.name}
-          isDm={activeSpace.type === 'dm' || activeSpace.type === 'group_dm'}
-          broadcasts={supportsChatBroadcasts(activeSpace.type)}
-          onClose={() => setThreadMessage(null)}
-        />
+        <SidePanelPlace onLies={setThreadLies}>
+          <ThreadPanel
+            parentMessage={threadMessage}
+            spaceId={effectiveSpaceId}
+            spaceName={activeSpace.name}
+            isDm={activeSpace.type === 'dm' || activeSpace.type === 'group_dm'}
+            broadcasts={supportsChatBroadcasts(activeSpace.type)}
+            onClose={() => setThreadMessage(null)}
+          />
+        </SidePanelPlace>
       )}
     </div>
   );

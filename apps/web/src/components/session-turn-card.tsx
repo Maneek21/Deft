@@ -54,12 +54,12 @@ const RESULT_STYLES: Record<
   string,
   { bg: string; fg: string; label: string }
 > = {
-  success: { bg: 'rgba(16,185,129,0.15)', fg: '#10b981', label: 'success' },
-  timeout: { bg: 'rgba(234,179,8,0.15)', fg: '#eab308', label: 'timeout' },
-  error: { bg: 'rgba(239,68,68,0.15)', fg: '#ef4444', label: 'error' },
+  success: { bg: 'var(--status-done-bg)', fg: 'var(--status-done-fg)', label: 'success' },
+  timeout: { bg: 'var(--status-review-bg)', fg: 'var(--status-review-fg)', label: 'timeout' },
+  error: { bg: 'var(--danger-subtle)', fg: 'var(--danger)', label: 'error' },
   rejected_approval: {
-    bg: 'rgba(148,163,184,0.18)',
-    fg: '#94a3b8',
+    bg: 'var(--status-neutral-bg)',
+    fg: 'var(--status-neutral-fg)',
     label: 'rejected',
   },
 };
@@ -145,8 +145,8 @@ export function SessionTurnCard({
 
   const resultStyle =
     RESULT_STYLES[turn.result] ?? {
-      bg: 'rgba(148,163,184,0.18)',
-      fg: 'var(--muted)',
+      bg: 'var(--status-neutral-bg)',
+      fg: 'var(--status-neutral-fg)',
       label: turn.result,
     };
 
@@ -167,14 +167,14 @@ export function SessionTurnCard({
         aria-expanded={expanded}
       >
         <span
-          className="px-1.5 py-0.5 rounded text-[9px] font-medium"
+          className="px-1.5 py-0.5 rounded text-[11px] font-medium"
           style={{ background: resultStyle.bg, color: resultStyle.fg }}
           data-testid={`turn-result-${turn.id}`}
         >
           {resultStyle.label}
         </span>
         <span
-          className="font-mono text-[10px]"
+          className="font-mono text-[11px]"
           style={{ color: 'var(--foreground)' }}
         >
           {turn.trigger_kind}
@@ -217,12 +217,8 @@ export function SessionTurnCard({
                 <button
                   key={t}
                   onClick={() => setTab(t)}
-                  className="px-2 py-0.5 rounded text-[10px] font-medium"
-                  style={{
-                    background: active ? 'var(--accent-fill)' : 'var(--surface-container)',
-                    color: active ? 'white' : 'var(--foreground-secondary)',
-                    border: '1px solid var(--border)',
-                  }}
+                  className="deft-chip"
+                  aria-pressed={active}
                   data-testid={`turn-tab-${t}-${turn.id}`}
                 >
                   {t === 'messages'
@@ -256,13 +252,13 @@ export function SessionTurnCard({
                       }}
                     >
                       <span
-                        className="text-[9px] font-medium uppercase tracking-wide"
+                        className="text-[11px] font-medium"
                         style={{ color: 'var(--muted)' }}
                       >
                         {role}
                       </span>
                       <pre
-                        className="text-[10px] whitespace-pre-wrap mt-1"
+                        className="text-[11px] whitespace-pre-wrap mt-1"
                         style={{
                           color: 'var(--foreground-secondary, var(--foreground))',
                           fontFamily: isSystem
@@ -297,7 +293,7 @@ export function SessionTurnCard({
             <>
               {turn.raw_reply_text ? (
                 <pre
-                  className="text-[10px] whitespace-pre-wrap p-2 rounded"
+                  className="text-[11px] whitespace-pre-wrap p-2 rounded"
                   style={{
                     background: 'var(--surface-container)',
                     color: 'var(--foreground-secondary)',
@@ -314,7 +310,7 @@ export function SessionTurnCard({
           )}
 
           {tab === 'metrics' && (
-            <table className="w-full text-[10px]">
+            <table className="w-full text-[11px]">
               <tbody>
                 <MetricRow label="model" value={turn.model_name ?? '—'} />
                 <MetricRow label="tokens in" value={String(turn.tokens_in ?? '—')} />
@@ -327,7 +323,7 @@ export function SessionTurnCard({
                   valueColor={resultStyle.fg}
                 />
                 {turn.error && (
-                  <MetricRow label="error" value={turn.error} valueColor="#ef4444" />
+                  <MetricRow label="error" value={turn.error} valueColor="var(--danger)" />
                 )}
               </tbody>
             </table>
@@ -337,12 +333,7 @@ export function SessionTurnCard({
           {receiptAvailable && onViewReceipt && (
             <button
               onClick={onViewReceipt}
-              className="mt-3 text-[10px] px-2 py-1 rounded"
-              style={{
-                background: 'var(--surface-container)',
-                color: 'var(--foreground-secondary)',
-                border: '1px solid var(--border)',
-              }}
+              className="deft-btn deft-btn-secondary deft-btn-sm mt-3"
               data-testid={`turn-view-receipt-${turn.id}`}
             >
               View receipt
@@ -366,7 +357,7 @@ function MetricRow({
   return (
     <tr>
       <td
-        className="py-0.5 pr-3 uppercase tracking-wide"
+        className="py-0.5 pr-3"
         style={{ color: 'var(--muted)', width: 80 }}
       >
         {label}
@@ -386,18 +377,18 @@ function ToolCallBlock({ call }: { call: ToolCallShape }) {
   const [showOutput, setShowOutput] = useState(false);
   const name = call.name ?? call.tool_name ?? 'tool';
   const hasError = Boolean(call.error);
-  const fg = hasError ? '#ef4444' : '#10b981';
+  const fg = hasError ? 'var(--danger)' : 'var(--status-done-fg)';
   return (
     <div
       className="rounded p-2"
       style={{
         background: 'var(--surface-container)',
-        border: `1px solid ${hasError ? 'rgba(239,68,68,0.35)' : 'var(--border)'}`,
+        border: `1px solid ${hasError ? 'var(--danger-subtle)' : 'var(--border)'}`,
       }}
     >
       <div className="flex items-center gap-2">
         <span
-          className="text-[9px] font-medium"
+          className="text-[11px] font-medium"
           style={{ color: fg, fontFamily: 'var(--font-mono, monospace)' }}
         >
           {name}
@@ -405,22 +396,20 @@ function ToolCallBlock({ call }: { call: ToolCallShape }) {
         <span className="flex-1" />
         <button
           onClick={() => setShowInput((v) => !v)}
-          className="text-[9px]"
-          style={{ color: 'var(--muted)' }}
+          className="deft-btn deft-btn-ghost deft-btn-sm"
         >
           {showInput ? 'hide input' : 'input'}
         </button>
         <button
           onClick={() => setShowOutput((v) => !v)}
-          className="text-[9px]"
-          style={{ color: 'var(--muted)' }}
+          className="deft-btn deft-btn-ghost deft-btn-sm"
         >
           {showOutput ? 'hide output' : 'output'}
         </button>
       </div>
       {showInput && (
         <pre
-          className="text-[9px] mt-1 p-1.5 rounded whitespace-pre-wrap"
+          className="text-[11px] mt-1 p-1.5 rounded whitespace-pre-wrap"
           style={{
             background: 'var(--surface)',
             color: 'var(--foreground-secondary)',
@@ -433,7 +422,7 @@ function ToolCallBlock({ call }: { call: ToolCallShape }) {
       )}
       {showOutput && (
         <pre
-          className="text-[9px] mt-1 p-1.5 rounded whitespace-pre-wrap"
+          className="text-[11px] mt-1 p-1.5 rounded whitespace-pre-wrap"
           style={{
             background: 'var(--surface)',
             color: 'var(--foreground-secondary)',

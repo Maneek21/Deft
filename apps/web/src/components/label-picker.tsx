@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
 import { Plus, X } from 'lucide-react';
+import { AnchoredOverlay } from './overlay-primitives';
+import { TaskLabelChip } from './task-label-chip';
 
 type Label = {
   id: string;
@@ -29,32 +31,25 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
   const [query, setQuery] = useState('');
   const [allLabels, setAllLabels] = useState<Label[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadCount, setLoadCount] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setLoading(true);
+    setLoadFailed(false);
     api.get('/api/tasks/labels').then(async res => {
       if (res.ok) {
         const data = await res.json();
         setAllLabels(data.map((l: any) => ({ id: l.id, name: l.name, color: l.color })));
+      } else {
+        setLoadFailed(true);
       }
-      setLoading(false);
-    });
+    }).catch(() => setLoadFailed(true)).finally(() => setLoading(false));
     setTimeout(() => inputRef.current?.focus(), 50);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [open]);
+  }, [open, loadCount]);
 
   const appliedIds = new Set(appliedLabels.map(l => l.id));
   const trimmed = query.trim();
@@ -62,7 +57,7 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
     l.name.toLowerCase().includes(trimmed.toLowerCase()) && !appliedIds.has(l.id)
   );
   const exactExists = allLabels.some(l => l.name.toLowerCase() === trimmed.toLowerCase());
-  const canCreate = trimmed.length > 0 && !exactExists;
+  const canCreate = !loadFailed && trimmed.length > 0 && !exactExists;
 
   const applyLabel = async (label: Label) => {
     const res = await api.post(`/api/tasks/${taskId}/labels`, { label_id: label.id });
@@ -94,82 +89,57 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
   };
 
   return (
-    <div className="relative" ref={containerRef}>
-      <div className="flex flex-wrap gap-1 items-center">
-        {appliedLabels.map(label => (
-          <span
-            key={label.id}
-            className="text-[11px] font-medium px-2 py-0.5 rounded-full inline-flex items-center gap-1"
-            style={{ background: `${label.color}20`, color: label.color }}
-          >
-            {label.name}
-            <button onClick={() => removeLabel(label)} className="hover:opacity-70" aria-label={`Remove ${label.name}`}>
-              <X size={10} />
-            </button>
-          </span>
-        ))}
-        <button
-          onClick={() => setOpen(!open)}
-          className="inline-flex items-center gap-1 rounded-full transition-colors px-2 py-0.5 text-[11px]"
-          style={{ color: 'var(--muted)', border: open ? '1px solid var(--accent)' : '1px dashed var(--border)' }}
-        >
-          <Plus size={10} />
-          Label
-        </button>
-      </div>
+    <div className="flex flex-wrap items-center gap-1">
+      {appliedLabels.map((label) => (
+        <TaskLabelChip key={label.id} name={label.name} color={label.color}>
+          <button type="button" onClick={() => removeLabel(label)} className="-mr-1 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full hover:bg-[var(--surface-container-highest)] [@media(hover:none)]:-mr-2 [@media(hover:none)]:h-11 [@media(hover:none)]:w-11" aria-label={`Remove ${label.name}`}>
+            <X size={12} aria-hidden="true" />
+          </button>
+        </TaskLabelChip>
+      ))}
+      <button ref={anchorRef} type="button" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)} className="deft-btn deft-btn-ghost deft-btn-sm">
+        <Plus size={14} aria-hidden="true" />
+        Label
+      </button>
 
-      {open && (
-        <div
-          className="absolute top-full left-0 mt-1 w-56 rounded-lg py-1 z-50"
-          style={{ background: 'var(--surface-container-highest)', boxShadow: 'var(--glass-shadow)' }}
-        >
-          <div className="px-2 py-1">
-            <input
-              ref={inputRef}
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && canCreate) createAndApply();
-                if (e.key === 'Escape') setOpen(false);
-              }}
-              placeholder="Search or create label..."
-              className="w-full h-7 px-2 text-[12px] rounded outline-none"
-              style={{ background: 'var(--input-bg)', color: 'var(--foreground)', border: '1px solid var(--input-border)' }}
-            />
-          </div>
-
-          <div className="max-h-40 overflow-y-auto">
-            {filtered.map(label => (
-              <button
-                key={label.id}
-                onClick={() => { void applyLabel(label); setQuery(''); }}
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-[12px] text-left hover:bg-[var(--bg-hover)]"
-                style={{ color: 'var(--foreground-secondary)' }}
-              >
-                <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: label.color }} />
-                {label.name}
-              </button>
-            ))}
-
-            {canCreate && (
-              <button
-                onClick={createAndApply}
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-[12px] text-left hover:bg-[var(--bg-hover)]"
-                style={{ color: 'var(--accent)' }}
-              >
-                <Plus size={12} />
-                Create &ldquo;{trimmed}&rdquo;
-              </button>
-            )}
-
-            {filtered.length === 0 && !canCreate && (
-              <p className="px-3 py-2 text-[11px]" style={{ color: 'var(--muted)' }}>
-                {loading ? 'Loading...' : 'No labels found'}
-              </p>
-            )}
-          </div>
+      <AnchoredOverlay open={open} onClose={() => setOpen(false)} anchorRef={anchorRef} width={240} align="start" ariaLabel="Labels">
+        <div className="px-2 pb-1">
+          <input
+            ref={inputRef}
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && canCreate) createAndApply(); }}
+            aria-label="Search or create label"
+            placeholder="Search or create label..."
+            className="deft-input min-h-8 px-2 text-[13px]"
+          />
         </div>
-      )}
+
+        <div className="max-h-56 overflow-y-auto">
+          {filtered.map(label => (
+            <button key={label.id} type="button" onClick={() => { void applyLabel(label); setQuery(''); }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-1.5 text-left text-[13px]">
+              <span aria-hidden="true" className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: label.color }} />
+              <span className="min-w-0 truncate">{label.name}</span>
+            </button>
+          ))}
+
+          {canCreate && (
+            <button type="button" onClick={createAndApply} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-1.5 text-left text-[13px] text-[var(--primary)]">
+              <Plus size={14} aria-hidden="true" className="flex-shrink-0" />
+              <span className="min-w-0 truncate">Create &ldquo;{trimmed}&rdquo;</span>
+            </button>
+          )}
+
+          {loadFailed ? (
+            <div role="alert" className="flex items-center justify-between gap-2 px-3 py-1.5 text-[13px] text-[var(--on-surface-variant)]">
+              Labels could not load.
+              <button type="button" onClick={() => setLoadCount((count) => count + 1)} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>
+            </div>
+          ) : filtered.length === 0 && !canCreate && (
+            <p className="px-3 py-2 text-[13px] text-[var(--outline)]">{loading ? 'Loading...' : 'No labels found'}</p>
+          )}
+        </div>
+      </AnchoredOverlay>
     </div>
   );
 }

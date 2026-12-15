@@ -9,6 +9,7 @@ import { nativeMentionsAvailable, searchNativeReferences, type NativeProjection 
 import { NativeReferenceChip } from '@/components/native-reference-chip';
 import { NativeMentionPopup, type NativeMentionPopupRef, type NativeMentionPopupProps } from '@/components/editor/native-mention-popup';
 import { broadcastMentionOptions } from '@/lib/mention-suggestions';
+import { endOnWholeRow } from './whole-rows';
 import type { EditorSurface } from './commands';
 
 function View({ node }: NodeViewProps) {
@@ -77,6 +78,7 @@ export const NativeMention = Node.create<{
         let renderer: ReactRenderer<NativeMentionPopupRef, NativeMentionPopupProps> | null = null;
         let popup: Instance[] = [];
         let sizeObserver: ResizeObserver | null = null;
+        let rowObserver: MutationObserver | null = null;
         const update = (props: SuggestionProps<NativeProjection, NativeProjection>, loading: boolean) => {
           renderer?.updateProps({ items: props.items, command: props.command, loading, error: loading ? undefined : searchError });
           if (props.clientRect) popup[0]?.setProps({ getReferenceClientRect: props.clientRect as () => DOMRect });
@@ -97,6 +99,10 @@ export const NativeMention = Node.create<{
             // React commits search results after Popper's initial measurement.
             sizeObserver = new ResizeObserver(() => { void popup[0]?.popperInstance?.update(); });
             sizeObserver.observe(renderer.element);
+            const element = renderer.element;
+            rowObserver = new MutationObserver(() => endOnWholeRow(element));
+            rowObserver.observe(element, { childList: true, subtree: true, characterData: true });
+            endOnWholeRow(element);
           },
           onBeforeUpdate: props => update(props, true),
           onUpdate: props => update(props, false),
@@ -104,7 +110,7 @@ export const NativeMention = Node.create<{
             if (event.key === 'Escape') { exitSuggestion(this.editor.view, pluginKey); return true; }
             return renderer?.ref?.onKeyDown(event) ?? event.key === 'Enter';
           },
-          onExit: () => { onMenuStateChange?.(false); sizeObserver?.disconnect(); popup[0]?.destroy(); renderer?.destroy(); },
+          onExit: () => { onMenuStateChange?.(false); sizeObserver?.disconnect(); rowObserver?.disconnect(); popup[0]?.destroy(); renderer?.destroy(); },
         };
       },
     })];

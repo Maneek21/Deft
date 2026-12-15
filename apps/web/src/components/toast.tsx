@@ -124,10 +124,10 @@ function ToastCard({ toast, before }: { toast: Toast; before: RefObject<HTMLElem
       onMouseLeave={() => mark(id, { pointed: false })}
       onFocus={() => { setFocused(true); if (!toast.kept) mark(id, { kept: true }); }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}
-      className="pointer-events-auto flex items-center gap-2 rounded-xl py-1.5 pl-3.5 pr-1.5 text-[13px]"
+      className="deft-motion-rise pointer-events-auto flex items-center gap-2 rounded-xl py-1.5 pl-3.5 pr-1.5 text-[13px]"
       style={{
-        background: 'var(--surface-container-highest, var(--card-bg))',
-        border: `1px solid ${wrong ? 'var(--status-red)' : 'var(--border)'}`,
+        background: 'var(--surface-container)',
+        border: '1px solid var(--ghost-border)',
         boxShadow: 'var(--shadow-pop)',
         color: 'var(--on-surface)',
       }}

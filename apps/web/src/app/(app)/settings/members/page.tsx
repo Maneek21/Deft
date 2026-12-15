@@ -32,6 +32,8 @@ import { PersonAvatar } from '@/components/person-avatar';
 import { AIBadge } from '@/components/ai-badge';
 import { useAgentStates } from '@/hooks/use-agent-states';
 import { currentAgentState } from '@/lib/agent-state';
+import { read } from '@/lib/settings-request';
+import { LoadFailed } from '@/components/load-failed';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
 const FILTERS = ['all', 'humans', 'agents', 'pending', 'inactive'] as const;
@@ -213,9 +215,9 @@ function relativeTime(iso: string | null): string {
 }
 
 function lifecycleTone(status: LifecycleStatus) {
-  if (status === 'active') return { label: 'Active', color: 'var(--success)', bg: 'rgba(34,197,94,0.12)' };
-  if (status === 'pending') return { label: 'Pending', color: 'var(--warning)', bg: 'rgba(234,179,8,0.12)' };
-  return { label: 'Inactive', color: 'var(--muted)', bg: 'var(--surface)' };
+  if (status === 'active') return { label: 'Active', color: 'var(--status-done-fg)', bg: 'var(--status-done-bg)' };
+  if (status === 'pending') return { label: 'Pending', color: 'var(--status-review-fg)', bg: 'var(--status-review-bg)' };
+  return { label: 'Inactive', color: 'var(--on-surface-variant)', bg: 'var(--surface)' };
 }
 
 /**
@@ -249,44 +251,44 @@ function Avatar({ member, deftyUserId, size = 'md' }: { member: Pick<DirectoryMe
 
 function StatCard({ icon: Icon, label, value }: { icon: any; label: string; value: number | string }) {
   return (
-    <div className="rounded-lg p-2.5" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
-      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--muted)' }}>
+    <div className="deft-soft-card min-w-0 p-2.5">
+      <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
         <Icon size={12} />
         {label}
       </div>
-      <div className="mt-1 text-[19px] font-semibold" style={{ color: 'var(--foreground)' }}>{value}</div>
+      <div className="mt-1 text-[19px] font-semibold" style={{ color: 'var(--on-surface)' }}>{value}</div>
     </div>
   );
 }
 
-function SummaryCard({ icon: Icon, label, value }: { icon: any; label: string; value: number }) {
+function SummaryCard({ icon: Icon, label, value }: { icon: any; label: string; value: number | string }) {
   return (
     <div
-      className="flex min-h-[62px] items-center justify-between gap-2 rounded-lg px-3 py-2"
-      style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
+      className="deft-soft-card flex min-h-[62px] items-center justify-between gap-2 px-3 py-2"
     >
       <div className="min-w-0">
-        <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--muted)' }}>
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
           <Icon size={12} />
           <span className="truncate">{label}</span>
         </div>
-        <div className="mt-1 text-[22px] font-semibold leading-none" style={{ color: 'var(--foreground)' }}>{value}</div>
+        <div className="mt-1 text-[22px] font-semibold leading-none" style={{ color: 'var(--on-surface)' }}>{value}</div>
       </div>
     </div>
   );
 }
 
 function Pill({ children, tone, className = '' }: { children: React.ReactNode; tone?: { color: string; bg: string }; className?: string }) {
-  const displayClass = /(^|\s)(hidden|inline-flex|flex|grid|block)(\s|$)/.test(className) ? '' : 'inline-flex';
   return (
     <span
-      className={`${displayClass} items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${className}`}
-      style={{ color: tone?.color ?? 'var(--foreground-secondary)', background: tone?.bg ?? 'var(--surface)' }}
+      className={`deft-chip min-w-0 whitespace-normal [overflow-wrap:anywhere] ${className}`}
+      style={tone ? { color: tone.color, background: tone.bg } : undefined}
     >
       {children}
     </span>
   );
 }
+
+const stateTone = (state: string | null) => state === 'Stopped' ? { color: 'var(--status-blocked-fg)', bg: 'var(--status-blocked-bg)' } : undefined;
 
 type SeatStatus = {
   hosted: boolean;
@@ -339,6 +341,7 @@ export default function MembersPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MemberDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailFailed, setDetailFailed] = useState<{ refused: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('all');
@@ -373,6 +376,7 @@ export default function MembersPage() {
   const [recoveringId, setRecoveringId] = useState<string | null>(null);
   const [seatStatus, setSeatStatus] = useState<SeatStatus | null>(null);
   const [roleError, setRoleError] = useState('');
+  const [directoryFailed, setDirectoryFailed] = useState<{ refused: boolean } | null>(null);
   const [roleSeatsHref, setRoleSeatsHref] = useState<string | null>(null);
 
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
@@ -382,23 +386,51 @@ export default function MembersPage() {
     setInviteSeatsHref(seatsHref);
   };
 
+  // Only the latest directory request writes, the bulk check's too: an older answer that lands late (the one
+  // asked before the viewer was known) never moves the selection.
+  const directoryRequest = useRef(0);
+  // Someone who may no longer see the directory keeps none of it on screen: people, or invitations, their addresses
+  // and a link just made. The refusals are counted, so a link asked for before one is not shown after it.
+  const refusals = useRef(0);
+  /** Call before sending: what it returns shows the link that comes back. */
+  const linkAsked = () => {
+    const sentAt = refusals.current;
+    return (link: ShareLink) => { if (sentAt === refusals.current) setShareLink(link); };
+  };
+  const clearDirectory = () => {
+    refusals.current++;
+    setShareLink(null);
+    setMembers([]);
+    setInvites([]);
+    setSummary({ active: 0, pending: 0, inactive: 0, agents: 0 });
+    setSelectedId(null);
+  };
+
   const refreshBulkPreflight = async () => {
     if (!isAdmin) return null;
+    const request = ++directoryRequest.current;
+    const latest = () => request === directoryRequest.current;
+    // Asked at the same time, but the directory's answer is judged as soon as it is in: a seat read that fails or
+    // hangs must not keep what a refusal takes away on screen.
+    const seats = api.get('/api/members/seats').catch(() => null);
     try {
-      const [dirRes, seatsRes] = await Promise.all([
-        api.get('/api/members/directory'),
-        api.get('/api/members/seats'),
-      ]);
-      if (!dirRes.ok || !seatsRes.ok) {
-        if (!seatsRes.ok) setSeatStatus(null);
+      const dirRes = await api.get('/api/members/directory');
+      if (latest()) setDirectoryFailed(dirRes.ok ? null : { refused: dirRes.status === 403 });
+      if (dirRes.status === 403) {
+        if (latest()) clearDirectory();
         return null;
       }
-      const dirData = await dirRes.json() as DirectoryResponse;
-      const nextSeats = await seatsRes.json() as SeatStatus;
-      setMembers(dirData.members);
-      setInvites(dirData.invites);
-      setSummary(dirData.summary);
-      setSeatStatus(nextSeats);
+      const dirData = dirRes.ok ? await dirRes.json() as DirectoryResponse : null;
+      if (dirData && latest()) {
+        setMembers(dirData.members);
+        setInvites(dirData.invites);
+        setSummary(dirData.summary);
+      }
+      const seatsRes = await seats;
+      const nextSeats = seatsRes?.ok ? await seatsRes.json() as SeatStatus : null;
+      if (latest()) setSeatStatus(nextSeats);
+      // A check that was overtaken gives no plan to send.
+      if (!latest() || !dirData || !nextSeats) return null;
       return {
         seatStatus: nextSeats,
         existingActiveEmails: dirData.members
@@ -406,15 +438,15 @@ export default function MembersPage() {
           .map((member) => member.email!),
       };
     } catch {
-      setSeatStatus(null);
+      if (latest()) setSeatStatus(null);
       return null;
+    } finally {
+      // It may have taken over from a load still on its way.
+      if (latest()) setLoading(false);
     }
   };
 
-  // Only the latest directory request writes: an older answer that lands late
-  // (the one asked before the viewer was known) never moves the selection.
-  // Its caller still gets the invites that answer listed.
-  const directoryRequest = useRef(0);
+  // A superseded answer's caller still gets the invites that answer listed.
   const fetchDirectory = async (removedId?: string): Promise<InviteRow[]> => {
     const request = ++directoryRequest.current;
     const latest = () => request === directoryRequest.current;
@@ -422,6 +454,8 @@ export default function MembersPage() {
     let latestInvites: InviteRow[] = [];
     try {
       const res = await api.get('/api/members/directory');
+      if (latest()) setDirectoryFailed(res.ok ? null : { refused: res.status === 403 });
+      if (res.status === 403 && latest()) clearDirectory();
       if (res.ok) {
         const data = await res.json() as DirectoryResponse;
         latestInvites = data.invites;
@@ -435,6 +469,9 @@ export default function MembersPage() {
             : data.members[0]?.id ?? null);
         }
       }
+    } catch (error) {
+      if (latest()) setDirectoryFailed({ refused: false });
+      throw error;
     } finally {
       if (latest()) setLoading(false);
     }
@@ -459,25 +496,27 @@ export default function MembersPage() {
     // A late action must not start a newer request for the previous member.
     if (id !== detailMemberId.current) return;
     const request = ++detailRequest.current;
+    setDetailFailed(null);
     if (!id) {
       setDetail(null);
       setDetailLoading(false);
       return;
     }
     setDetailLoading(true);
-    const res = await api.get(`/api/members/${id}/detail`);
+    const answer = await read<MemberDetail>(api.get(`/api/members/${id}/detail`));
     if (request !== detailRequest.current) return;
-    const next = res.ok ? await res.json() as MemberDetail : null;
-    if (request !== detailRequest.current) return;
-    setDetail(next);
+    setDetail(answer.ok ? answer.data : null);
+    setDetailFailed(answer.ok ? null : { refused: answer.refused });
     setDetailLoading(false);
   };
 
-  useEffect(() => { fetchDirectory(); }, [isAdmin]);
+  useEffect(() => { fetchDirectory().catch(() => {}); }, [isAdmin]);
   useEffect(() => {
     detailMemberId.current = selectedId;
     fetchDetail(selectedId);
   }, [selectedId]);
+
+  const countsUnknown = members.length === 0 && (loading || directoryFailed);
 
   const filteredMembers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -550,6 +589,7 @@ export default function MembersPage() {
     setShareLink(null);
     setInviteLoading(true);
     try {
+      const showLink = linkAsked();
       const res = await api.post('/api/members/invite', { email: inviteEmail, role: inviteRole });
       const data = await res.json();
       if (!res.ok) {
@@ -559,7 +599,7 @@ export default function MembersPage() {
         showInviteError(message, buySeatsHrefForRefusal(data));
         return;
       }
-      setShareLink({
+      showLink({
         url: data.invite_url,
         expiresAt: data.expires_at,
         context: `Invite link for ${inviteEmail}`,
@@ -657,10 +697,11 @@ export default function MembersPage() {
     setShareLink(null);
     showInviteError('');
     try {
+      const showLink = linkAsked();
       const res = await api.post(`/api/members/${m.id}/recovery-url`, {});
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to generate recovery link');
-      setShareLink({
+      showLink({
         url: data.recovery_url,
         expiresAt: data.expires_at,
         context: `Password recovery link for ${m.name}`,
@@ -677,10 +718,11 @@ export default function MembersPage() {
     setShareLink(null);
     showInviteError('');
     try {
+      const showLink = linkAsked();
       const res = await api.post(`/api/members/invites/${invite.id}/reissue`, {});
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to reissue invite');
-      setShareLink({
+      showLink({
         url: data.invite_url,
         expiresAt: data.expires_at,
         context: `Fresh invite link for ${invite.email}`,
@@ -722,8 +764,8 @@ export default function MembersPage() {
       <div className="mx-auto max-w-[1180px] space-y-4 p-4 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
-            <h1 className="section-title" style={{ fontFamily: 'var(--font-heading)' }}>People</h1>
-            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+            <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">People</h1>
+            <p className="mt-1 max-w-2xl text-[13px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
               Manage humans, agent employees, pending invites, access recovery, and workspace offboarding from one place.
             </p>
           </div>
@@ -739,8 +781,7 @@ export default function MembersPage() {
                   setShareLink(null);
                   showInviteError('');
                 }}
-                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold disabled:opacity-50"
-                style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)', fontFamily: 'var(--font-heading)' }}
+                className="deft-btn deft-btn-secondary shrink-0"
               >
                 <Users size={14} />
                 Bulk invite
@@ -754,8 +795,7 @@ export default function MembersPage() {
                   setShareLink(null);
                   showInviteError('');
                 }}
-                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold disabled:opacity-50"
-                style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
+                className="deft-btn deft-btn-primary shrink-0"
               >
                 <UserPlus size={14} />
                 <span className="lg:hidden">Invite</span>
@@ -766,21 +806,21 @@ export default function MembersPage() {
         </div>
 
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <SummaryCard icon={Users} label="Active" value={summary.active} />
-          <SummaryCard icon={MailPlus} label="Pending" value={summary.pending} />
-          <SummaryCard icon={Bot} label="Agents" value={summary.agents} />
-          <SummaryCard icon={UserMinus} label="Inactive" value={summary.inactive} />
+          <SummaryCard icon={Users} label="Active" value={countsUnknown ? '—' : summary.active} />
+          <SummaryCard icon={MailPlus} label="Pending" value={countsUnknown ? '—' : summary.pending} />
+          <SummaryCard icon={Bot} label="Agents" value={countsUnknown ? '—' : summary.agents} />
+          <SummaryCard icon={UserMinus} label="Inactive" value={countsUnknown ? '—' : summary.inactive} />
         </div>
 
         {isAdmin && seatStatus?.hosted && (
-          <p className="text-[12px]" style={{ color: seatStatus.growth_frozen ? 'var(--error)' : 'var(--muted)' }}>
+          <p className="text-[12px]" style={{ color: seatStatus.growth_frozen ? 'var(--error)' : 'var(--on-surface-variant)' }}>
             {seatLine(seatStatus)}
             <BuySeatsLink href={buySeatsHref(seatStatus.buy_seats_url)} />
           </p>
         )}
 
         {roleError && (
-          <div className="rounded px-3 py-2 text-[12px]" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
+          <div role="alert" className="rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)]">
             {roleError}
             <BuySeatsLink href={roleSeatsHref} />
           </div>
@@ -798,20 +838,20 @@ export default function MembersPage() {
         )}
 
         {isAdmin && showInvite && (
-          <form onSubmit={handleInvite} className="rounded-lg p-4" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
+          <form onSubmit={handleInvite} className="deft-soft-card p-4">
             <div className="mb-3 flex items-start justify-between gap-3">
               <div>
-                <p className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Create an invite link</p>
-                <p className="mt-1 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                <p className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>Create an invite link</p>
+                <p className="mt-1 text-[12px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
                   Links expire in 7 days. New teammates appear as pending until they accept and set a password.
                 </p>
               </div>
-              <button type="button" onClick={() => setShowInvite(false)} style={{ color: 'var(--muted)' }} aria-label="Close invite form">
+              <button className="deft-icon-button" type="button" onClick={() => setShowInvite(false)} aria-label="Close invite form">
                 <X size={16} />
               </button>
             </div>
             {inviteError && (
-              <div className="mb-3 rounded px-3 py-2 text-[12px]" style={{ background: 'var(--danger-subtle)', color: 'var(--error)' }}>
+              <div className="mb-3 rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)]">
                 {inviteError}
                 <BuySeatsLink href={inviteSeatsHref} />
               </div>
@@ -822,23 +862,20 @@ export default function MembersPage() {
                 value={inviteEmail}
                 onChange={e => setInviteEmail(e.target.value)}
                 placeholder="name@company.com"
-                className="h-9 min-w-0 rounded-md px-3 text-[13px] outline-none"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                className="deft-input min-w-0"
                 required
               />
               <select
                 value={inviteRole}
                 onChange={e => setInviteRole(e.target.value)}
-                className="h-9 rounded-md px-2 text-[12px] outline-none"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                className="deft-input"
               >
                 {ROLE_OPTIONS.map(r => <option key={r} value={r}>{roleLabel(r)}</option>)}
               </select>
               <button
                 type="submit"
                 disabled={inviteLoading}
-                className="h-9 rounded-md px-4 text-[12px] font-semibold disabled:opacity-50"
-                style={{ background: 'var(--accent-fill)', color: 'white' }}
+                className="deft-btn deft-btn-primary"
               >
                 {inviteLoading ? 'Generating...' : 'Generate'}
               </button>
@@ -847,13 +884,13 @@ export default function MembersPage() {
         )}
 
         {shareLink && (
-          <div className="rounded-lg p-4" style={{ background: 'var(--card-bg)', border: '1px solid var(--accent)' }}>
+          <div className="deft-soft-card p-4" style={{ borderColor: 'var(--primary)' }}>
             <div className="mb-2 flex items-start justify-between gap-3">
               <div>
-                <p className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>{shareLink.context}</p>
-                {shareLink.expiresAt && <p className="mt-0.5 text-[11px]" style={{ color: 'var(--muted)' }}>{formatExpiry(shareLink.expiresAt)}</p>}
+                <p className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{shareLink.context}</p>
+                {shareLink.expiresAt && <p className="mt-0.5 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{formatExpiry(shareLink.expiresAt)}</p>}
               </div>
-              <button onClick={() => setShareLink(null)} style={{ color: 'var(--muted)' }} aria-label="Dismiss">
+              <button className="deft-icon-button" onClick={() => setShareLink(null)} aria-label="Dismiss">
                 <X size={14} />
               </button>
             </div>
@@ -863,14 +900,12 @@ export default function MembersPage() {
                 readOnly
                 value={shareLink.url}
                 onFocus={e => e.currentTarget.select()}
-                className="h-9 min-w-0 rounded-md px-3 font-mono text-[12px] outline-none"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                className="deft-input min-w-0 font-mono"
               />
               <button
                 type="button"
                 onClick={copyShareLink}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-3 text-[12px] font-semibold"
-                style={{ background: copied ? 'var(--accent-fill)' : 'var(--surface)', color: copied ? 'white' : 'var(--foreground)', border: '1px solid var(--border)' }}
+                className={`deft-btn ${copied ? 'deft-btn-primary' : 'deft-btn-secondary'}`}
               >
                 {copied ? <Check size={12} /> : <Copy size={12} />}
                 {copied ? 'Copied' : 'Copy'}
@@ -880,29 +915,27 @@ export default function MembersPage() {
         )}
 
         <div className="grid gap-4 lg:grid-cols-[minmax(360px,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_390px]">
-          <section className="min-w-0 overflow-hidden rounded-lg" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
+          <section className="deft-soft-card min-w-0 overflow-hidden">
             <div className="border-b p-3" style={{ borderColor: 'var(--border-default)' }}>
               <div className="space-y-2">
                 <div className="relative min-w-0">
-                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--muted)' }} />
+                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--on-surface-variant)' }} />
                   <input
                     value={search}
                     onChange={e => setSearch(e.target.value)}
                     placeholder="Search people, roles, expertise..."
-                    className="h-9 w-full min-w-0 rounded-md pl-9 pr-3 text-[13px] outline-none"
-                    style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                    className="deft-input w-full min-w-0 pl-9"
                   />
                 </div>
-                <div className="flex gap-1 overflow-x-auto rounded-lg p-1" style={{ background: 'var(--surface)' }}>
+                <div className="flex flex-wrap gap-1 p-0.5">
                   {FILTERS.map((f) => (
                     <button
                       key={f}
                       onClick={() => setFilter(f)}
-                      className="shrink-0 rounded-md px-2.5 py-1.5 text-[12px] font-semibold transition"
-                      style={{
-                        background: filter === f ? 'var(--accent-fill)' : 'transparent',
-                        color: filter === f ? 'white' : 'var(--foreground-secondary)',
-                      }}
+                      type="button"
+                      className="deft-pill shrink-0"
+                      data-active={filter === f}
+                      aria-pressed={filter === f}
                     >
                       {f.charAt(0).toUpperCase() + f.slice(1)}
                     </button>
@@ -912,10 +945,15 @@ export default function MembersPage() {
             </div>
 
             <div>
+              {!loading && directoryFailed && members.length > 0 && (
+                <LoadFailed what="people" refused={directoryFailed.refused} onRetry={() => { fetchDirectory().catch(() => {}); }} className="m-3" />
+              )}
               {loading ? (
-                <div className="p-6 text-[13px]" style={{ color: 'var(--muted)' }}>Loading people...</div>
+                <div className="p-6 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Loading people...</div>
+              ) : directoryFailed && members.length === 0 ? (
+                <LoadFailed what="people" refused={directoryFailed.refused} onRetry={() => { fetchDirectory().catch(() => {}); }} className="m-3" />
               ) : filteredMembers.length === 0 ? (
-                <div className="p-6 text-[13px]" style={{ color: 'var(--muted)' }}>No people match this filter.</div>
+                <div className="p-6 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No people match this filter.</div>
               ) : filteredMembers.map((m) => {
                 const tone = lifecycleTone(m.lifecycle_status);
                 const selected = selectedId === m.id;
@@ -923,27 +961,27 @@ export default function MembersPage() {
                   <button
                     key={m.id}
                     onClick={() => setSelectedId(m.id)}
-                    className="group flex w-full min-w-0 items-start gap-3 border-b px-3 py-2 text-left transition last:border-b-0 hover:bg-[var(--bg-hover)]"
-                    style={{ background: selected ? 'var(--hover-tint)' : 'transparent', borderColor: 'var(--border-default)' }}
+                    className="deft-list-row group flex w-full min-w-0 items-start gap-3 rounded-none border-b border-[var(--ghost-border)] px-3 py-2 text-left font-normal last:border-b-0"
+                    data-selected={selected}
                   >
                     <Avatar member={m} deftyUserId={deftyUserId} />
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <p className="truncate text-[14px] font-semibold" style={{ color: 'var(--foreground)' }}>
+                        <p title={m.name} className="truncate text-[14px] font-semibold" style={{ color: 'var(--on-surface)' }}>
                           {m.name}
-                          {m.id === user?.id && <span className="ml-1 text-[11px] font-normal" style={{ color: 'var(--muted)' }}>(you)</span>}
+                          {m.id === user?.id && <span className="ml-1 text-[11px] font-normal" style={{ color: 'var(--on-surface-variant)' }}>(you)</span>}
                         </p>
                         <Pill tone={tone}>{tone.label}</Pill>
                         {m.kind === 'agent' && <AIBadge />}
                       </div>
-                      <p className="mt-0.5 truncate text-[12px]" style={{ color: 'var(--muted)' }}>
+                      <p className="mt-0.5 truncate text-[12px] font-normal text-[var(--on-surface-variant)]">
                         {m.title || m.email || 'No role title yet'}
                       </p>
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
                         <Pill>{roleLabel(m.role)}</Pill>
-                        <Pill>{m.stats.assigned_tasks_open} open tasks</Pill>
-                        <Pill className="hidden sm:inline-flex">{m.stats.spaces} spaces</Pill>
-                        {agentStateOf(m) && <Pill tone={agentStateOf(m) === 'Stopped' ? { color: 'var(--error)', bg: 'var(--danger-subtle)' } : undefined}>{agentStateOf(m)}</Pill>}
+                        <Pill>{m.stats.assigned_tasks_open} open {m.stats.assigned_tasks_open === 1 ? 'task' : 'tasks'}</Pill>
+                        <Pill className="hidden sm:inline-flex">{m.stats.spaces} {m.stats.spaces === 1 ? 'space' : 'spaces'}</Pill>
+                        {agentStateOf(m) && <Pill tone={stateTone(agentStateOf(m))}>{agentStateOf(m)}</Pill>}
                       </div>
                     </div>
                     <ChevronDown size={14} className="-rotate-90 opacity-40" />
@@ -954,7 +992,7 @@ export default function MembersPage() {
 
             {isAdmin && pendingInvites.length > 0 && (
               <div className="border-t p-3" style={{ borderColor: 'var(--border)' }}>
-                <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wide" style={{ color: 'var(--muted)' }}>
+                <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
                   <MailPlus size={13} />
                   Pending invites
                 </div>
@@ -962,8 +1000,8 @@ export default function MembersPage() {
                   {pendingInvites.map((invite) => (
                     <div key={invite.id} className="grid gap-2 rounded-md p-3 md:grid-cols-[minmax(0,1fr)_auto]" style={{ background: 'var(--surface)' }}>
                       <div className="min-w-0">
-                        <p className="truncate text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>{invite.email}</p>
-                        <p className="mt-0.5 text-[11px]" style={{ color: 'var(--muted)' }}>
+                        <p className="truncate text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{invite.email}</p>
+                        <p className="mt-0.5 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                           {roleLabel(invite.role)} - {formatExpiry(invite.expires_at)} - invited by {invite.inviter_name || 'Unknown'}
                         </p>
                       </div>
@@ -971,8 +1009,7 @@ export default function MembersPage() {
                         <button
                           onClick={() => handleReissueInvite(invite)}
                           disabled={workingInviteId === invite.id}
-                          className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-[11px] font-semibold disabled:opacity-50"
-                          style={{ color: 'var(--foreground)', border: '1px solid var(--border)' }}
+                          className="deft-btn deft-btn-secondary deft-btn-sm"
                         >
                           <RefreshCw size={12} />
                           Reissue
@@ -980,8 +1017,7 @@ export default function MembersPage() {
                         <button
                           onClick={() => handleRevokeInvite(invite)}
                           disabled={workingInviteId === invite.id}
-                          className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-[11px] font-semibold disabled:opacity-50"
-                          style={{ color: 'var(--error)', border: '1px solid var(--border)' }}
+                          className="deft-btn deft-btn-ghost text-[var(--danger)] hover:!text-[var(--danger)] deft-btn-sm"
                         >
                           <Trash2 size={12} />
                           Revoke
@@ -994,31 +1030,33 @@ export default function MembersPage() {
             )}
           </section>
 
-          <aside className="min-w-0 rounded-lg p-4 xl:sticky xl:top-4 xl:self-start" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
+          <aside className="deft-soft-card min-w-0 p-4 xl:sticky xl:top-4 xl:self-start">
             {detailLoading ? (
-              <div className="py-8 text-center text-[13px]" style={{ color: 'var(--muted)' }}>Loading member detail...</div>
+              <div className="py-8 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Loading member detail...</div>
+            ) : detailFailed ? (
+              <LoadFailed what="this person" refused={detailFailed.refused} onRetry={() => void fetchDetail(selectedId)} />
             ) : !detail ? (
-              <div className="py-8 text-center text-[13px]" style={{ color: 'var(--muted)' }}>Select a person to inspect access and work context.</div>
+              <div className="py-8 text-center text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Select a person to inspect access and work context.</div>
             ) : (
               <div className="space-y-4">
                 <div className="flex min-w-0 items-start gap-3">
                   <Avatar member={detail.member} deftyUserId={deftyUserId} size="lg" />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="truncate text-[18px] font-semibold" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+                      <h3 title={detail.member.name} className="deft-section-title min-w-0 max-w-full truncate text-[var(--on-surface)]">
                         {detail.member.name}
                       </h3>
                       <Pill tone={lifecycleTone(detail.member.lifecycle_status)}>{lifecycleTone(detail.member.lifecycle_status).label}</Pill>
                       {detail.member.kind === 'agent' && <AIBadge />}
-                      {agentStateOf(detail.member) && <Pill>{agentStateOf(detail.member)}</Pill>}
+                      {agentStateOf(detail.member) && <Pill tone={stateTone(agentStateOf(detail.member))}>{agentStateOf(detail.member)}</Pill>}
                     </div>
-                    <p className="mt-1 truncate text-[12px]" style={{ color: 'var(--muted)' }}>{detail.member.email || 'Agent employee'}</p>
-                    <p className="mt-1 text-[13px]" style={{ color: 'var(--foreground-secondary)' }}>{detail.member.title || 'No title set'}</p>
+                    <p title={detail.member.email ?? undefined} className="mt-1 truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{detail.member.email || 'Agent employee'}</p>
+                    <p className="mt-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{detail.member.title || 'No title set'}</p>
                   </div>
                 </div>
 
                 {detail.member.profile_summary && (
-                  <p className="rounded-md p-3 text-[12px] leading-relaxed" style={{ background: 'var(--surface)', color: 'var(--foreground-secondary)' }}>
+                  <p className="rounded-md p-3 text-[12px] leading-relaxed" style={{ background: 'var(--surface)', color: 'var(--on-surface-variant)' }}>
                     {detail.member.profile_summary}
                   </p>
                 )}
@@ -1036,12 +1074,12 @@ export default function MembersPage() {
                   <StatCard icon={PlugZap} label="AI access" value={detail.member.stats.active_mcp_tokens + detail.member.stats.active_oauth_grants} />
                 </div>
 
-                <div className="rounded-md p-3" style={{ background: 'var(--surface)' }}>
-                  <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold" style={{ color: 'var(--foreground)' }}>
+                <div className="rounded-xl bg-[var(--surface-container-low)] p-3">
+                  <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold" style={{ color: 'var(--on-surface)' }}>
                     <Clock size={13} />
                     Presence
                   </div>
-                  <div className="space-y-1 text-[12px]" style={{ color: 'var(--muted)' }}>
+                  <div className="space-y-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
                     <p>Joined {relativeTime(detail.member.joined_at)}</p>
                     <p>Last seen {relativeTime(detail.member.last_seen_at)}</p>
                     <p>Email {detail.member.email_verified ? 'verified' : 'not verified'}</p>
@@ -1049,14 +1087,14 @@ export default function MembersPage() {
                 </div>
 
                 {detail.member.agent && (
-                  <div className="rounded-md p-3" style={{ background: 'var(--surface)' }}>
-                    <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold" style={{ color: 'var(--foreground)' }}>
+                  <div className="rounded-xl bg-[var(--surface-container-low)] p-3">
+                    <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold" style={{ color: 'var(--on-surface)' }}>
                       <Bot size={13} />
                       Agent employee
                     </div>
-                    <div className="space-y-1 text-[12px]" style={{ color: 'var(--muted)' }}>
+                    <div className="space-y-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
                       <p>{detail.member.agent.runtime_kind || 'custom'} - {detail.member.agent.trust_level || 'standard'} trust</p>
-                      <p>{detail.member.agent.unhealthy ? 'Unhealthy' : 'Healthy'} - {detail.member.agent.certification_status || 'uncertified'}</p>
+                      <p>{agentStateOf(detail.member) ?? 'Healthy'} - {detail.member.agent.certification_status || 'uncertified'}</p>
                       <p>Last MCP call {relativeTime(detail.member.agent.last_mcp_call_at)}</p>
                       <p>Last heartbeat {relativeTime(detail.member.agent.last_heartbeat_at)}</p>
                     </div>
@@ -1064,8 +1102,8 @@ export default function MembersPage() {
                 )}
 
                 {isAdmin && (
-                  <div className="rounded-md p-3" style={{ background: 'var(--surface)' }}>
-                    <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold" style={{ color: 'var(--foreground)' }}>
+                  <div className="rounded-xl bg-[var(--surface-container-low)] p-3">
+                    <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold" style={{ color: 'var(--on-surface)' }}>
                       <Shield size={13} />
                       Admin actions
                     </div>
@@ -1076,8 +1114,7 @@ export default function MembersPage() {
                         <button
                           onClick={() => handleRecoveryLink(detail.member)}
                           disabled={recoveringId === detail.member.id}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-[11px] font-semibold disabled:opacity-50"
-                          style={{ color: 'var(--foreground)', border: '1px solid var(--border)' }}
+                          className="deft-btn deft-btn-secondary deft-btn-sm"
                         >
                           <KeyRound size={12} />
                           Recovery link
@@ -1088,8 +1125,7 @@ export default function MembersPage() {
                         <div className="relative">
                           <button
                             onClick={() => setRoleDropdown(roleDropdown === detail.member.id ? null : detail.member.id)}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-[11px] font-semibold"
-                            style={{ color: 'var(--foreground)', border: '1px solid var(--border)' }}
+                            className="deft-btn deft-btn-secondary deft-btn-sm"
                           >
                             {roleLabel(detail.member.role)}
                             <ChevronDown size={11} />
@@ -1097,13 +1133,14 @@ export default function MembersPage() {
                           {roleDropdown === detail.member.id && (
                             <>
                               <div className="fixed inset-0 z-10" onClick={() => setRoleDropdown(null)} />
-                              <div className="absolute left-0 top-full z-20 mt-1 w-32 rounded-lg py-1" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-lg)' }}>
+                              <div className="deft-menu-surface absolute left-0 top-full z-20 mt-1 w-32 p-1">
                                 {ROLE_OPTIONS.map((r) => (
                                   <button
                                     key={r}
                                     onClick={() => handleRoleChange(detail.member.id, r)}
-                                    className="w-full px-3 py-1.5 text-left text-[12px]"
-                                    style={{ color: detail.member.role === r ? 'var(--accent)' : 'var(--foreground)' }}
+                                    className="deft-menu-item flex w-full items-center px-3 text-left text-[12px]"
+                                    aria-current={detail.member.role === r ? 'true' : undefined}
+                                    style={detail.member.role === r ? { color: 'var(--primary)' } : undefined}
                                   >
                                     {roleLabel(r)}
                                   </button>
@@ -1117,36 +1154,35 @@ export default function MembersPage() {
                       {detail.member.role !== 'owner' && (user?.role === 'owner' || !ownerOnly(detail.member)) && detail.member.id !== user?.id && detail.member.is_active && (
                         confirmRemove === detail.member.id ? (
                           <div
-                            className="w-full rounded-lg p-3 sm:w-[420px]"
-                            style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                            data-testid="remove-question"
+                          className="w-full min-w-0 rounded-xl border border-[var(--outline-variant)] bg-[var(--surface-container-low)] p-3 [overflow-wrap:anywhere] max-w-[420px]"
                           >
                             <div className="flex items-start justify-between gap-3">
-                              <div>
-                                <p className="text-[12px] font-semibold" style={{ color: 'var(--foreground)' }}>Remove {detail.member.name}?</p>
-                                <p className="mt-1 text-[11px] leading-relaxed" style={{ color: 'var(--muted)' }}>
+                              <div className="min-w-0">
+                                <p className="text-[12px] font-semibold" style={{ color: 'var(--on-surface)' }}>Remove {detail.member.name}?</p>
+                                <p className="mt-1 text-[11px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
                                   Deft will revoke workspace access, tokens, app grants, team memberships, group mentions, and secondary task assignments.
                                 </p>
                               </div>
-                              <button onClick={closeRemovePreview} style={{ color: 'var(--muted)' }} aria-label="Cancel removal">
+                              <button className="deft-icon-button" onClick={closeRemovePreview} aria-label="Cancel removal">
                                 <X size={14} />
                               </button>
                             </div>
 
                             {offboardingLoading ? (
-                              <p className="mt-3 text-[12px]" style={{ color: 'var(--muted)' }}>Loading offboarding preview...</p>
+                              <p className="mt-3 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Loading offboarding preview...</p>
                             ) : (
                               <>
                               {/* A refused removal keeps the loaded choices, so another can be picked. */}
                               {offboardingError && (
-                              <div className="mt-3 grid gap-2">
-                                <p className="rounded px-2 py-1.5 text-[12px]" style={{ color: 'var(--error)', background: 'var(--danger-subtle)' }}>{offboardingError}</p>
+                              <div className="mt-3 grid grid-cols-[minmax(0,1fr)] gap-2">
+                                <p role="alert" className="rounded-[10px] bg-[var(--danger-subtle)] px-2 py-1.5 text-[12px] text-[var(--on-surface)]">{offboardingError}</p>
                                 {!offboardingPreview && (
                                   <button
                                     type="button"
                                     data-testid="offboarding-preview-retry"
                                     onClick={() => loadOffboardingPreview(detail.member.id)}
-                                    className="h-8 justify-self-start rounded-md px-2 text-[11px] font-semibold"
-                                    style={{ color: 'var(--foreground)', border: '1px solid var(--border)' }}
+                                    className="deft-btn deft-btn-secondary deft-btn-sm justify-self-start"
                                   >
                                     Try again
                                   </button>
@@ -1154,22 +1190,22 @@ export default function MembersPage() {
                               </div>
                               )}
                               {offboardingPreview && (
-                              <div className="mt-3 grid gap-2">
+                              <div className="mt-3 grid grid-cols-[minmax(0,1fr)] gap-2">
                                 <div className="grid grid-cols-3 gap-2">
                                   <StatCard icon={Users} label="Spaces" value={offboardingPreview.counts.spaces} />
                                   <StatCard icon={Briefcase} label="Teams" value={offboardingPreview.counts.teams} />
                                   <StatCard icon={Activity} label="Groups" value={offboardingPreview.counts.groups} />
                                 </div>
                                 {hiddenOffboardingSummary(offboardingPreview) && (
-                                  <p data-testid="offboarding-hidden-summary" className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                                  <p data-testid="offboarding-hidden-summary" className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                                     {hiddenOffboardingSummary(offboardingPreview)}
                                   </p>
                                 )}
-                                <div className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--muted)' }}>
+                                <div className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
                                   Also revokes {offboardingPreview.counts.active_mcp_tokens} MCP token(s), {offboardingPreview.counts.active_api_keys} API key(s), {offboardingPreview.counts.active_oauth_grants} app grant(s), and {offboardingPreview.counts.secondary_task_assignments} secondary task assignment(s).
                                 </div>
                                 {(offboardingHandoffCount > 0 || offboardingHasDrive || offboardingChannelOnly) && (
-                                  <div className="grid gap-2 rounded-md px-2 py-2 text-[11px]" style={{ background: 'rgba(234,179,8,0.12)', color: 'var(--warning)' }}>
+                                  <div className="grid grid-cols-[minmax(0,1fr)] gap-2 rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
                                     {offboardingHandoffCount > 0 && (
                                       <p>
                                         Transfer ownership for {offboardingPreview.counts.primary_open_tasks} open primary task(s), {offboardingPreview.counts.led_projects} led project(s), and {offboardingPreview.counts.led_teams} team lead role(s).
@@ -1186,8 +1222,7 @@ export default function MembersPage() {
                                       aria-label={offboardingChannelOnly ? 'Channel manager' : 'Replacement'}
                                       value={offboardingSelected?.id ?? ''}
                                       onChange={(e) => setOffboardingReplacementId(e.target.value)}
-                                      className="h-8 rounded-md px-2 text-[12px] outline-none"
-                                      style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
+                                      className="deft-input w-full min-w-0"
                                       disabled={offboardingPickerOptions.length === 0}
                                     >
                                       {offboardingChannelOnly && offboardingPickerOptions.length > 0 && <option value="">No channel handoff</option>}
@@ -1200,8 +1235,8 @@ export default function MembersPage() {
                                       ))}
                                     </select>
                                     {offboardingHasDrive && (
-                                      <div role="radiogroup" aria-label="Their personal drive" className="grid gap-1">
-                                        <label className="flex items-center gap-2">
+                                      <div role="radiogroup" aria-label="Their personal drive" className="grid grid-cols-[minmax(0,1fr)] gap-1">
+                                        <label className="deft-control deft-control-sm flex items-center gap-2">
                                           <input
                                             type="radio"
                                             name="offboarding-personal-drive"
@@ -1215,7 +1250,7 @@ export default function MembersPage() {
                                           />
                                           <span>Hand My drive to {offboardingDriveHeir?.name ?? 'the replacement'}</span>
                                         </label>
-                                        <label className="flex items-center gap-2">
+                                        <label className="deft-control deft-control-sm flex items-center gap-2">
                                           <input
                                             type="radio"
                                             name="offboarding-personal-drive"
@@ -1240,12 +1275,11 @@ export default function MembersPage() {
                               </>
                             )}
 
-                            <div className="mt-3 grid grid-cols-2 gap-2">
+                            <div className="mt-3 flex flex-wrap gap-2">
                               <button
                                 type="button"
                                 onClick={closeRemovePreview}
-                                className="h-8 rounded-md px-2 text-[11px] font-semibold"
-                                style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
+                                className="deft-btn deft-btn-secondary deft-btn-sm flex-1"
                               >
                                 Cancel
                               </button>
@@ -1257,8 +1291,7 @@ export default function MembersPage() {
                                   || (offboardingHasDrive && !offboardingDriveChoice)
                                   || (offboardingHasDrive && offboardingDriveChoice === 'hand_over' && !offboardingSelected)
                                 }
-                                className="h-8 rounded-md px-2 text-[11px] font-semibold disabled:opacity-50"
-                                style={{ background: 'var(--danger-fill)', color: 'white' }}
+                                className="deft-btn deft-btn-danger deft-btn-sm flex-1"
                               >
                                 {removingId === detail.member.id ? 'Removing...' : offboardingHandoffCount > 0 ? 'Transfer and remove' : 'Confirm remove'}
                               </button>
@@ -1267,8 +1300,7 @@ export default function MembersPage() {
                         ) : (
                           <button
                             onClick={() => openRemovePreview(detail.member.id)}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-[11px] font-semibold"
-                            style={{ color: 'var(--error)', border: '1px solid var(--border)' }}
+                            className="deft-btn deft-btn-ghost text-[var(--danger)] hover:!text-[var(--danger)] deft-btn-sm"
                           >
                             <Trash2 size={12} />
                             Remove
@@ -1279,34 +1311,34 @@ export default function MembersPage() {
                   </div>
                 )}
 
-                <div className="rounded-md p-3" style={{ background: 'var(--surface)' }}>
-                  <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold" style={{ color: 'var(--foreground)' }}>
+                <div className="rounded-xl bg-[var(--surface-container-low)] p-3">
+                  <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold" style={{ color: 'var(--on-surface)' }}>
                     <UserRound size={13} />
                     Work context
                   </div>
                   <div className="space-y-3">
                     <div>
-                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--muted)' }}>Spaces</p>
+                      <p className="mb-1 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>Spaces</p>
                       <div className="flex flex-wrap gap-1.5">
-                        {detail.spaces.length ? detail.spaces.map((space) => <Pill key={space.id}>#{space.name}</Pill>) : <span className="text-[12px]" style={{ color: 'var(--muted)' }}>No spaces</span>}
+                        {detail.spaces.length ? detail.spaces.map((space) => <Pill key={space.id}>#{space.name}</Pill>) : <span className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>No spaces</span>}
                       </div>
                     </div>
                     <div>
-                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--muted)' }}>Open tasks</p>
+                      <p className="mb-1 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>Open tasks</p>
                       <div className="space-y-1">
                         {detail.open_tasks.length ? detail.open_tasks.slice(0, 4).map((task) => (
-                          <div key={task.id} className="rounded px-2 py-1.5 text-[12px]" style={{ background: 'var(--card-bg)', color: 'var(--foreground-secondary)' }}>
+                          <div key={task.id} className="rounded px-2 py-1.5 text-[12px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
                             {task.title}
                           </div>
-                        )) : <span className="text-[12px]" style={{ color: 'var(--muted)' }}>No open assigned tasks</span>}
+                        )) : <span className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>No open assigned tasks</span>}
                       </div>
                     </div>
                     {detail.mcp_tokens.length > 0 && (
                       <div>
-                        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--muted)' }}>MCP tokens</p>
+                        <p className="mb-1 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>MCP tokens</p>
                         <div className="space-y-1">
                           {detail.mcp_tokens.map((token) => (
-                            <div key={token.id} className="rounded px-2 py-1.5 text-[12px]" style={{ background: 'var(--card-bg)', color: 'var(--foreground-secondary)' }}>
+                            <div key={token.id} className="rounded px-2 py-1.5 text-[12px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
                               {token.name} - {token.token_prefix} - used {relativeTime(token.last_used_at)}
                             </div>
                           ))}
@@ -1315,10 +1347,10 @@ export default function MembersPage() {
                     )}
                     {detail.oauth_grants.length > 0 && (
                       <div>
-                        <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--muted)' }}>Connected AI apps</p>
+                        <p className="mb-1 text-[11px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>Connected AI apps</p>
                         <div className="space-y-1">
                           {detail.oauth_grants.map((grant) => (
-                            <div key={grant.id} className="rounded px-2 py-1.5 text-[12px]" style={{ background: 'var(--card-bg)', color: 'var(--foreground-secondary)' }}>
+                            <div key={grant.id} className="rounded px-2 py-1.5 text-[12px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
                               {grant.app_name} - {grant.connector_profile}
                             </div>
                           ))}

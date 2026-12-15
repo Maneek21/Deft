@@ -12,13 +12,14 @@ test('V21 review: the composer\'s active controls use --primary on --accent-subt
   // The composer's active controls use the pair measured above.
   assert.equal((composer.match(/editor\.isActive\('[A-Za-z]+'\) \? 'var\(--primary\)'/g) ?? []).length, 9, 'the sheet\'s active labels');
   assert.equal((composer.match(/editor\.isActive\('[A-Za-z]+'\) \? 'var\(--accent-subtle\)'/g) ?? []).length, 9, 'the sheet\'s active tint');
-  assert.match(composer, /color: active \? 'var\(--primary\)' : 'var\(--outline\)',\s*background: active \? 'var\(--accent-subtle\)'/, 'the toolbar button');
+  assert.match(composer, /style=\{active \? \{ color: 'var\(--primary\)', background: 'var\(--accent-subtle\)' \} : undefined\}/, 'the toolbar button');
 });
 
 test('DOCS-UI verify2 V21: the composer sheet\'s section labels are --outline at full opacity', () => {
-  // The composer sheet's section labels are --outline at full opacity.
+  // They are the shared quiet label.
+  assert.match(read('../app/globals.css'), /\.deft-label \{[^}]*color: var\(--outline\);[^}]*\}/);
   const composer = read('../components/rich-composer.tsx');
   for (const label of ['Work', 'Insert', 'Format']) {
-    assert.match(composer, new RegExp(`className="px-1 pb-2 text-\\[0\\.6875rem\\] font-semibold uppercase tracking-wider" style=\\{\\{ color: 'var\\(--outline\\)' \\}\\}>${label}</div>`), label);
+    assert.match(composer, new RegExp(`className="deft-label px-1 pb-2">${label}</div>`), label);
   }
 });

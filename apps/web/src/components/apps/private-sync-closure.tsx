@@ -74,25 +74,25 @@ export function PrivateSyncClosure({ context, target, actorId }: {
       if (current(s)) { setReceipt(value); setUnconfirmed(false); setPendingReceipt(null); try { if (storageKey) sessionStorage.removeItem(storageKey); } catch {} }
     } catch { if (s.id === generation.current) setError('The closure receipt could not be confirmed. No activation or retry was sent.'); }
     finally { if (s.id === generation.current) setBusy(false); } };
-  return <section aria-label="Historical private sync recovery" className="mt-4 space-y-3 border-t pt-3 text-sm">
+  return <section aria-label="Historical private sync recovery" className="mt-4 space-y-3 border-t border-[var(--ghost-border)] pt-3 text-sm">
     <h3 className="font-semibold">Historical private sync recovery</h3>
     <p>A prior sync may have reached its provider without a confirmed Host result. Review one obligation at a time. Closing it preserves the unknown outcome and never retries it.</p>
     {error && <p role="alert" className="break-words">{error}</p>}{busy && <p role="status">Checking private sync recovery…</p>}
-    {!review && !pendingReceipt && <button className="deft-pill min-h-11" disabled={busy} onClick={() => void load()}>Check prior sync obligations</button>}
-    {pendingReceipt && <div><p>Acknowledgement for Run {pendingReceipt.run_id} is unconfirmed. Checking its signed receipt does not activate closure.</p><button className="deft-pill min-h-11" disabled={busy} onClick={() => void checkReceipt()}>Check signed closure receipt</button></div>}
+    {!review && !pendingReceipt && <button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => void load()}>Check prior sync obligations</button>}
+    {pendingReceipt && <div><p>Acknowledgement for Run {pendingReceipt.run_id} is unconfirmed. Checking its signed receipt does not activate closure.</p><button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => void checkReceipt()}>Check signed closure receipt</button></div>}
     {runs?.length === 0 && <p>No unknown sync obligations are listed for this target.</p>}
     {!review && !pendingReceipt && runs?.map(run => <div key={run.run_id} className="space-y-1"><p>{run.operation_name} · {new Date(run.created_at).toLocaleString()}</p>
-      <code className="block break-all text-xs">{run.run_id}</code><button className="deft-pill min-h-11" disabled={busy} onClick={() => void prepare(run)}>Review this obligation</button></div>)}
+      <code className="block break-all text-xs">{run.run_id}</code><button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => void prepare(run)}>Review this obligation</button></div>)}
     {review && selected && <div className="space-y-3"><p className="font-semibold">{review.historical_closure.operation_name} · {target.target_key} / {target.resource_key}</p>
       <p>Run {review.run_id}, created {new Date(review.historical_closure.run_created_at).toLocaleString()}. Provider outcome: UNKNOWN. This records the local obligation as failed with unavailable result. It does not prove provider failure or successful ingestion. No retry, provider call, credential or access grant is issued.</p>
-      <details><summary className="cursor-pointer py-2">Original and current review pins</summary><div className="max-h-80 overflow-auto rounded border p-2"><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify({ original: {
+      <details><summary className="cursor-pointer py-2">Original and current review pins</summary><div className="max-h-80 overflow-auto rounded border border-[var(--ghost-border)] p-2"><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify({ original: {
         app_version_id: review.app_version_id, grant_snapshot_id: review.grant_snapshot_id, package_digest: review.package_digest,
         lifecycle_epoch: review.lifecycle_epoch, grant_epoch: review.grant_epoch, runtime_epoch: review.runtime_epoch,
         resource_binding_id: review.resource_binding_id, runtime_registration_id: review.runtime_registration_id,
         consent_expires_at: review.consent_expires_at, consent_lifetime: review.consent_lifetime }, current: review.historical_closure,
         owner_user_id: review.owner_user_id, operator_user_id: review.operator_user_id, review_digest: review.review_digest }, null, 2)}</pre></div></details>
-      {!receipt && !pendingReceipt && !unconfirmed && <button className="deft-pill min-h-11" disabled={busy} onClick={() => void acknowledge()}>Acknowledge unknown outcome; close local obligation</button>}
-      {!receipt && !pendingReceipt && !unconfirmed && <button className="deft-pill ml-2 min-h-11" disabled={busy} onClick={() => { setReview(null); setSelected(null); }}>Cancel review</button>}
+      {!receipt && !pendingReceipt && !unconfirmed && <button className="deft-btn deft-btn-primary" disabled={busy} onClick={() => void acknowledge()}>Acknowledge unknown outcome; close local obligation</button>}
+      {!receipt && !pendingReceipt && !unconfirmed && <button className="deft-btn deft-btn-secondary ml-2" disabled={busy} onClick={() => { setReview(null); setSelected(null); }}>Cancel review</button>}
       {receipt && <div role="status"><p>Local obligation closed. Provider outcome remains UNKNOWN; no retry.</p><p>Signed receipt verified by Host.</p><code className="block break-all text-xs">{receipt.receipt.receipt_id}</code><code className="block break-all text-xs">{receipt.receipt.envelope_digest}</code></div>}
     </div>}
     {receipt && !review && <div role="status"><p>Local obligation closed. Provider outcome remains UNKNOWN; no retry. Signed receipt verified by Host.</p><code className="block break-all text-xs">{receipt.receipt.receipt_id}</code><code className="block break-all text-xs">{receipt.receipt.envelope_digest}</code></div>}

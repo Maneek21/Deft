@@ -295,6 +295,8 @@ spaceRoutes.get('/', async (c) => {
     const enriched = orgSpaces.map(({ created_by, ...s }) => ({
       ...s,
       can_rename: (s.type === 'public' || s.type === 'private') && created_by === user.id,
+      // Not for a direct message of two: it would leave a conversation with nobody.
+      can_remove_members: (s.type === 'public' || s.type === 'private' || s.type === 'group_dm') && created_by === user.id,
       member_ids: memberIdsBySpace.get(s.id),
     }));
 

@@ -1,7 +1,7 @@
 'use client';
 
 import { useId, useState } from 'react';
-import { ArrowRight, Loader2, Sparkles, X } from 'lucide-react';
+import { ArrowRight, LayoutTemplate, Loader2, X } from 'lucide-react';
 import { ModuleIcon } from '@/components/modules/module-primitives';
 
 export type GalleryTemplate = { key: string; name: string; description: string; icon: string };
@@ -39,15 +39,14 @@ export function TemplateGallery<T extends GalleryTemplate>({
   return (
     <section aria-labelledby="template-gallery-title">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h2 id="template-gallery-title" className="flex items-center gap-2 text-[0.8125rem] font-semibold" style={{ color: 'var(--on-surface)' }}>
-          <Sparkles size={14} aria-hidden style={{ color: 'var(--primary)' }} /> Start from a template
+        <h2 id="template-gallery-title" className="deft-section-title flex items-center gap-2" style={{ color: 'var(--on-surface)' }}>
+          <LayoutTemplate size={14} aria-hidden style={{ color: 'var(--primary)' }} /> Start from a template
         </h2>
         <p className="text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>Installs as your own app, so you can change it later.</p>
       </div>
       {chosen ? (
         <form
-          className="rounded-xl p-4 md:p-5"
-          style={{ background: 'var(--surface-container-low)', border: '1px solid var(--primary-container)' }}
+          className="deft-soft-card border-[var(--primary-container)]! p-4 md:p-5"
           onSubmit={(event) => { event.preventDefault(); if (!trimmed) return; void Promise.resolve(onInstall(chosen, trimmed, withSamples)).then((ok) => { if (ok) setChosen(null); }); }}
           aria-label={`Install the ${chosen.name} template`}
         >
@@ -56,11 +55,11 @@ export function TemplateGallery<T extends GalleryTemplate>({
               <ModuleIcon token={chosen.icon} size={20} />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-[0.6875rem] font-medium uppercase tracking-wide" style={{ color: 'var(--primary)' }}>Template</p>
-              <h3 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>{chosen.name}</h3>
+              <p className="deft-label text-[var(--primary)]">Template</p>
+              <h3 className="deft-section-title [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{chosen.name}</h3>
               <p className="mt-0.5 text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>{chosen.description}</p>
             </div>
-            <button type="button" onClick={close} disabled={busy} aria-label="Choose a different template" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg md:h-9 md:w-9" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+            <button type="button" onClick={close} disabled={busy} aria-label="Choose a different template" className="deft-icon-button shrink-0">
               <X size={15} aria-hidden />
             </button>
           </div>
@@ -74,8 +73,7 @@ export function TemplateGallery<T extends GalleryTemplate>({
                 maxLength={80}
                 required
                 autoFocus
-                className="mt-1.5 block min-h-11 w-full rounded-lg border px-3 text-[0.875rem] font-normal md:min-h-10"
-                style={{ background: 'var(--surface-container-high)', borderColor: 'var(--ghost-border)', color: 'var(--on-surface)' }}
+                className="deft-input mt-1.5 block font-normal"
               />
             </label>
             <label className="flex min-h-11 items-center gap-2.5 text-[0.8125rem]" style={{ color: 'var(--on-surface)' }}>
@@ -83,8 +81,8 @@ export function TemplateGallery<T extends GalleryTemplate>({
               Add a few sample records so you can see how it works
             </label>
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button type="button" onClick={close} disabled={busy} className="min-h-11 rounded-lg px-4 text-[0.8125rem] font-medium" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}>Cancel</button>
-              <button type="submit" disabled={busy || locked || !trimmed} className="flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium text-white disabled:opacity-50" style={{ background: 'var(--accent-fill)' }}>
+              <button type="button" onClick={close} disabled={busy} className="deft-btn deft-btn-secondary">Cancel</button>
+              <button type="submit" disabled={busy || locked || !trimmed} className="deft-btn deft-btn-primary whitespace-normal">
                 {busy && <Loader2 size={14} className="animate-spin" aria-hidden />} Install {trimmed || chosen.name}
               </button>
             </div>
@@ -99,15 +97,14 @@ export function TemplateGallery<T extends GalleryTemplate>({
                 type="button"
                 onClick={() => choose(template)}
                 disabled={busy || locked}
-                className="group flex h-full w-full flex-col rounded-xl p-4 text-left disabled:opacity-60"
-                style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
+                className="deft-soft-card group flex h-full w-full flex-col p-4 text-left"
                 aria-label={`Use the ${template.name} template`}
               >
                 <span className="flex items-center gap-2.5">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg" style={{ color: 'var(--primary)', background: 'var(--bg-active)' }}>
                     <ModuleIcon token={template.icon} size={16} />
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-semibold" style={{ color: 'var(--on-surface)' }}>{template.name}</span>
+                  <span className="min-w-0 flex-1 text-[0.8125rem] font-semibold [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{template.name}</span>
                   <ArrowRight size={14} aria-hidden className="shrink-0 opacity-50 transition-transform group-hover:translate-x-0.5" />
                 </span>
                 <span className="mt-2 line-clamp-2 text-[0.75rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>{template.description}</span>

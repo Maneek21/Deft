@@ -138,6 +138,34 @@ export function applyCellBatchToYDoc(
   return { ok: true };
 }
 
+/**
+ * Writes only if every cell in `expected` is still there and still holds what it held. The check and the write run
+ * in one go, against the shared sheet itself, so nobody else's change can come between them.
+ */
+export function applyCellBatchToYDocIfUnchanged(
+  ydoc: Y.Doc,
+  updates: Record<string, CellRawValue | null>,
+  expected: Record<string, CellRawValue | null>,
+  origin: unknown = LOCAL_UNDO_ORIGIN,
+): { ok: true } | { ok: false; changed: true } | { ok: false; changed: false; message: string } {
+  // Only the named cells are read: reading the whole sheet refuses one that has grown past its limits.
+  const rows = new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray());
+  const cols = new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray());
+  const deletedRows = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedRows);
+  const deletedCols = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedCols);
+  const cells = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
+  const moved = Object.entries(expected).some(([key, was]) => {
+    const [rowId, colId] = key.split(':') as [string, string];
+    if (!rows.has(rowId) || deletedRows.get(rowId) === true) return true;
+    if (!cols.has(colId) || deletedCols.get(colId) === true) return true;
+    const now = cells.get(key);
+    return (now === undefined || now === '' ? null : now) !== was;
+  });
+  if (moved) return { ok: false, changed: true };
+  const res = applyCellBatchToYDoc(ydoc, updates, origin);
+  return res.ok ? res : { ...res, changed: false };
+}
+
 /** Atomically deletes rows from `sheet_rows` and writes `sheet_deleted_rows` tombstones (spec §1.3). */
 export function deleteRowsInYDoc(
   ydoc: Y.Doc,
@@ -235,7 +263,13 @@ export type SheetModel = {
   showNotice: (message: string) => void;
   clearNotice: () => void;
   getCellDisplayFormulaOrRaw: (rowId: string, colId: string) => string;
-  setCellInput: (rowId: string, colId: string, input: string) => void;
+  /** Saves typed text. False when the cell has changed or gone since it held `was`; nothing is written then. */
+  setCellInputIfUnchanged: (rowId: string, colId: string, input: string, was: CellRawValue | null) => boolean;
+  /** The same for several cells at once. */
+  applyCellBatchIfUnchanged: (
+    updates: Record<string, CellRawValue | null>,
+    expected: Record<string, CellRawValue | null>,
+  ) => boolean;
   setCellRaw: (rowId: string, colId: string, raw: CellRawValue | null) => void;
   applyCellBatch: (updates: Record<string, CellRawValue | null>) => void;
   clearSelectionCells: () => void;
@@ -473,21 +507,28 @@ export function useSheetModel(args: {
     [applyCellBatch],
   );
 
-  const setCellInput = useCallback(
-    (rowId: string, colId: string, input: string) => {
-      if (!canEdit || !ydoc) return;
-      const col = snapshot.colMeta[colId];
-      const parsed = parseUserInputToRaw(input, col);
-      if (parsed === null) {
-        setCellRaw(rowId, colId, null);
-        return;
-      }
+  const applyCellBatchIfUnchanged = useCallback(
+    (updates: Record<string, CellRawValue | null>, expected: Record<string, CellRawValue | null>) => {
+      if (!canEdit || !ydoc) return true;
+      const res = applyCellBatchToYDocIfUnchanged(ydoc, updates, expected, LOCAL_UNDO_ORIGIN);
+      if (res.ok) return true;
+      if (res.changed) return false;
+      setNotice(res.message);
+      return true;
+    },
+    [canEdit, ydoc],
+  );
+
+  const setCellInputIfUnchanged = useCallback(
+    (rowId: string, colId: string, input: string, was: CellRawValue | null) => {
+      const parsed = parseUserInputToRaw(input, snapshot.colMeta[colId]);
       const finalVal = typeof parsed === 'string' && parsed.startsWith('=')
         ? a1ToCanonical(parsed, snapshot.rows, snapshot.cols)
         : parsed;
-      setCellRaw(rowId, colId, finalVal);
+      const key = cellKey(rowId, colId);
+      return applyCellBatchIfUnchanged({ [key]: finalVal }, { [key]: was });
     },
-    [canEdit, ydoc, snapshot.colMeta, snapshot.rows, snapshot.cols, setCellRaw],
+    [snapshot.colMeta, snapshot.rows, snapshot.cols, applyCellBatchIfUnchanged],
   );
 
   const clearSelectionCells = useCallback(() => {
@@ -682,7 +723,8 @@ export function useSheetModel(args: {
     showNotice: setNotice,
     clearNotice: () => setNotice(null),
     getCellDisplayFormulaOrRaw,
-    setCellInput,
+    setCellInputIfUnchanged,
+    applyCellBatchIfUnchanged,
     setCellRaw,
     applyCellBatch,
     clearSelectionCells,

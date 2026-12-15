@@ -1259,30 +1259,30 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
             <div className="space-y-2 pb-3 text-xs"><p>Screen: {review.snapshot.experience_label}</p><p className="break-all font-mono">{review.snapshot.artifact_digest}</p>
               <p>Access is limited to this verified app version and the listed fields. Provider credentials and internal provider metadata are excluded. Changed permissions require a new review.</p></div></details>
           <div className="sticky bottom-0 -mx-5 flex flex-wrap items-center gap-2 border-t px-5 py-3" style={{ borderColor: 'var(--ghost-border)', background: 'var(--surface)' }}>
-            <button className="deft-pill min-h-11 font-semibold" style={{ minHeight: 44 }} disabled={exposureBusy} onClick={() => void acceptExposure()}>Allow listed private access</button>
-            <button className="deft-pill min-h-11" style={{ minHeight: 44 }} disabled={exposureBusy} onClick={() => { reviewGeneration.current += 1; setReview(null); }}>Cancel private access review</button>
+            <button className="deft-btn deft-btn-primary" disabled={exposureBusy} onClick={() => void acceptExposure()}>Allow listed private access</button>
+            <button className="deft-btn deft-btn-secondary" disabled={exposureBusy} onClick={() => { reviewGeneration.current += 1; setReview(null); }}>Cancel private access review</button>
             {exposureBusy && <p role="status" className="text-xs">Checking private access…</p>}</div></>
           : <div className="space-y-3 pb-6"><h2 className="text-lg font-semibold">Private access needed</h2>
             <p>This app needs your approval before it can show your saved data. Review exactly which fields and records it can use. You can revoke access at any time.</p>
-            <button className="deft-pill min-h-11 font-semibold" style={{ minHeight: 44 }} disabled={exposureBusy || !!error} onClick={() => void prepareExposure()}>Review private access</button>
+            <button className="deft-btn deft-btn-secondary" disabled={exposureBusy || !!error} onClick={() => void prepareExposure()}>Review private access</button>
             {exposureBusy && <p role="status">Checking private access…</p>}</div>}
     </section> : null;
 
   return <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden">
     <style>{EXPERIENCE_RENDERER_CSS}</style>
     <h1 className="sr-only">{session?.experience.label ?? 'Account setup'}</h1>
-    {renewalNotice && <AppRequestNotice message={renewalNotice} action={<button type="button" className="deft-pill min-h-11" disabled={renewalBusy||connectionSetupBusy||!!composer} onClick={()=>{if(!document.hidden)setOpening(value=>value+1);}}>Check app status</button>}/>}
+    {renewalNotice && <AppRequestNotice message={renewalNotice} action={<button type="button" className="deft-btn deft-btn-secondary" disabled={renewalBusy||connectionSetupBusy||!!composer} onClick={()=>{if(!document.hidden)setOpening(value=>value+1);}}>Check app status</button>}/>}
     {sourceOpening&&!error&&!nominatedSource&&<div role="status" className="shrink-0 px-6 py-3 text-sm">{sourceOpening==='pending'?'Opening the original source…':<>The original source could not open. <button type="button" className="underline" onClick={()=>retrySourceNomination.current?.()}>Retry source</button></>}</div>}
     {connectionUnavailable && !error && <p role="status" className="shrink-0 px-6 py-4 text-sm">Connection interrupted. Reconnecting... Your saved work is kept. {resumeUnavailable&&<button type="button" className="underline" onClick={()=>retryResume.current?.()}>Retry connection</button>}</p>}
     {suspended && !connectionUnavailable && !error && <p role="status" className="shrink-0 px-6 py-4 text-sm">{resumeUnavailable?<>The app could not resume. <button type="button" className="underline" onClick={()=>retryResume.current?.()}>Retry connection</button></>:'Resuming app…'}</p>}
-    {session&&!error&&!exposure&&!settingsOpen&&<div className="shrink-0 px-5 py-2"><button type="button" className="deft-pill min-h-11" disabled={connectionSetupBusy||!!composer}
+    {session&&!error&&!exposure&&!settingsOpen&&<div className="shrink-0 px-5 py-2"><button type="button" className="deft-btn deft-btn-secondary" disabled={connectionSetupBusy||!!composer}
       onClick={()=>void showSettings(true)}>Account settings</button></div>}
-    {error && !accountSetupOpen ? <div data-experience-startup-phase={startupPhase ?? undefined} data-experience-startup-diagnostic={startupPhase ? startupDiagnostic ?? undefined : undefined}><AppRequestNotice message={error} action={<button className="deft-pill min-h-11" disabled={renewalBusy} onClick={()=>{if(!document.hidden)setOpening(value=>value+1);}}>Retry app</button>}/></div>
+    {error && !accountSetupOpen ? <div data-experience-startup-phase={startupPhase ?? undefined} data-experience-startup-diagnostic={startupPhase ? startupDiagnostic ?? undefined : undefined}><AppRequestNotice message={error} action={<button className="deft-btn deft-btn-secondary" disabled={renewalBusy} onClick={()=>{if(!document.hidden)setOpening(value=>value+1);}}>Retry app</button>}/></div>
       : !ready && !error && !accountSetupOpen ? <p role="status" className="shrink-0 px-6 py-4 text-sm" style={{ background: 'var(--surface-container-low)' }}>Opening app…</p>
       : null}
     {!session && !error && user && user.role !== 'guest' && org && sessionCacheScope && !accountSetupOpen && <section className="shrink-0 space-y-3 px-5 py-4 text-sm">
       <p>Set up your own account to use this app.</p>
-      <button type="button" className="deft-pill" style={{ minHeight: 44 }} disabled={connectionSetupBusy}
+      <button type="button" className="deft-btn deft-btn-secondary" disabled={connectionSetupBusy}
         onClick={() => { if (!document.hidden) setAccountSetupOpen(true); }}>Set up account</button>
     </section>}
     {!session && accountSetupOpen && user && user.role !== 'guest' && <div className="min-h-0 flex-1 overflow-hidden">
@@ -1294,7 +1294,7 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
             ensureAuthority={composerAuthority} disabled={renewalBusy || accountSetupPending} onBusy={connectionBusy} onConnectionNavigation={onConnectionNavigation} onSetupComplete={completeAccountSetup} /></>} />
     </div>}
     {!settingsOpen&&privateAccessReview}
-    {restoreAccess && !settingsOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="presentation"
+    {restoreAccess && !settingsOpen && <div className="deft-scrim fixed inset-0 z-50 flex items-center justify-center p-4" role="presentation"
       onClick={event => { if (event.target === event.currentTarget) setRestoreAccess(null); }}>
       <div className="max-h-full w-full max-w-xl overflow-y-auto rounded-2xl p-4" role="dialog" aria-modal="true" aria-label="Restore access"
         style={{ background: 'var(--surface)', color: 'var(--foreground)' }}>
@@ -1333,14 +1333,14 @@ export function InstalledAppExperience({ installationId, experienceKey }: {
             targetKey={session.resource_target_key??resourceTarget} storeKeys={session.bundle.record_store_keys} scopeKey={`${session.pin.session_id}/${exposure.exposure_id}/${exposure.exposure_epoch}`}
             onChanged={()=>setOpening(value=>value+1)}/>}
           {exposure&&!error&&!suspended&&!connectionUnavailable&&!!session.bundle.record_store_keys?.length&&<CurrentIntegrationAccessSettings installationId={installationId} targetKey={session.resource_target_key??resourceTarget??''} storeKeys={session.bundle.record_store_keys} scopeKey={session.pin.session_id+'/'+exposure.exposure_id+'/'+exposure.exposure_epoch}/>}
-          {APP_ATTACHMENT_BROKER_ENABLED && <Link className="deft-pill" href="/settings/apps/private-resources" style={{ minHeight: 44 }}>Manage private resources</Link>}
-          <Link className="deft-pill" href="/settings/apps" style={{ minHeight: 44 }}>Manage installed apps</Link>
+          {APP_ATTACHMENT_BROKER_ENABLED && <Link className="deft-btn deft-btn-secondary" href="/settings/apps/private-resources">Manage private resources</Link>}
+          <Link className="deft-btn deft-btn-secondary" href="/settings/apps">Manage installed apps</Link>
         </div>}
         agentPolicy={exposure && !error && !connectionUnavailable && !suspended ? <ExperienceAgentPolicy
           sessionId={session.pin.session_id} actions={session.bundle.action_keys} ensureAuthority={composerAuthority} /> : undefined} />
     </div>}
     {source && exposure && !error && <section className="flex min-h-0 flex-1 flex-col" aria-label="Selected App resource">
-      <div className="shrink-0 border-b px-4 py-2" style={{ borderColor: 'var(--ghost-border)' }}><button ref={sourceBack} className="deft-pill min-h-11" onClick={closeSource}>Back to {session?.experience.label ?? 'app'}</button></div>
+      <div className="shrink-0 border-b px-4 py-2" style={{ borderColor: 'var(--ghost-border)' }}><button ref={sourceBack} className="deft-btn deft-btn-secondary" onClick={closeSource}>Back to {session?.experience.label ?? 'app'}</button></div>
       {source.resourceKey&&session?<ExperienceSourceFiles sessionId={session.pin.session_id} resourceKey={source.resourceKey} recordId={source.recordId} exposure={exposure} ensureAuthority={composerAuthority} disabled={suspended||connectionUnavailable}/>:<AttachmentParentView bindingId={source.bindingId} projectionId={source.recordId} compact />}
     </section>}
     <ExperienceRecordIntake prepare={suggestion=>{if(!intakePrepare.current)return Promise.reject(Error('Review account access'));return intakePrepare.current(suggestion);}}/>

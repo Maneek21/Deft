@@ -160,7 +160,7 @@ export function formatRelativeCompact(iso: string): string {
   return `${days}d`;
 }
 
-// "TODAY" / "YESTERDAY" / "FRIDAY, MAR 28"
+// "Today" / "Yesterday" / "Friday, Mar 28"
 export function formatDayLabel(iso: string): string {
   const date = parseDate(iso);
   const now = new Date();
@@ -185,7 +185,7 @@ export function formatDayLabel(iso: string): string {
     month: 'short',
     day: 'numeric',
     timeZone: userTimezone,
-  }).format(date).toUpperCase();
+  }).format(date);
 }
 
 // "2:30 PM EDT" — with explicit timezone abbreviation

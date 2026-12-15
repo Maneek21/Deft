@@ -258,8 +258,9 @@ test('branchFilesKey: a branch asks for its files only while open with files on'
 test('the file row for the open file page is highlighted', () => {
   const nodes = buildDriveTree({ folders: [], documents: [], files: [fileRow('f1', 'one.txt', 'text/plain'), fileRow('f2', 'two.txt', 'text/plain')] as never });
   const markup = renderToStaticMarkup(createElement(TreeNodes, { nodes, depth: 0, pathname: '/f/f1' }));
-  assert.match(tagOf(markup, '/f/f1'), /style="background:var\(--bg-active\)/);
-  assert.match(tagOf(markup, '/f/f2'), /style="background:transparent/);
+  // 170: the open row is the side menu's raised row, which also says so to assistive technology.
+  assert.match(tagOf(markup, '/f/f1'), /aria-current="page"/);
+  assert.doesNotMatch(tagOf(markup, '/f/f2'), /aria-current/);
 });
 
 function CapsProbe() {

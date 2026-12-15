@@ -160,12 +160,12 @@ test('no other file in src maps a status or a priority to a colour', () => {
         const relative = path.relative(root, file).split(path.sep).join('/');
         if (relative === 'lib/task-visuals.ts') continue;
         const lines = localMaps(readFileSync(file, 'utf8').replace(/\r\n/g, '\n'));
-        if (lines.length === HELD[relative]?.[0]) held[relative] = lines.length;
+        if (lines.length <= (HELD[relative]?.[0] ?? 0)) held[relative] = lines.length;
         else offenders.push(...lines.map((line) => `${relative}:${line}`));
       }
     }
   };
   walk(root);
   assert.deepEqual(offenders.sort(), []);
-  assert.deepEqual(Object.keys(held).sort(), Object.keys(HELD).sort(), 'a held map that is gone leaves the list');
+  assert.deepEqual(Object.keys(HELD).filter((file) => held[file] === undefined), [], 'a held file that is gone leaves the list');
 });

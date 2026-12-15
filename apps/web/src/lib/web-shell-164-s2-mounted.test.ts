@@ -1,3 +1,4 @@
+// Layout checks measure where overlays and screens come to rest, so these pages ask for reduced motion (motion 170).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
@@ -84,7 +85,7 @@ type Api = (url: URL, request: any) => unknown | undefined;
 
 async function mount(pathname: string, script: string, answer: Api, options: { role?: string; viewport?: { width: number; height: number }; userAgent?: string } = {}) {
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
-  const tab = await browser.newPage({ ...(options.viewport ? { viewport: options.viewport } : {}), ...(options.userAgent ? { userAgent: options.userAgent } : {}) });
+  const tab = await browser.newPage({ reducedMotion: 'reduce', ...(options.viewport ? { viewport: options.viewport } : {}), ...(options.userAgent ? { userAgent: options.userAgent } : {}) });
   tab.setDefaultTimeout(8000);
   // tsx keeps function names in page.evaluate callbacks with an __name helper.
   await tab.addInitScript('window.__name = (fn) => fn;');

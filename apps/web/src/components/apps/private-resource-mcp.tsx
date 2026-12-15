@@ -15,7 +15,6 @@ type Review = { review_token: string; review_digest: string; custody_notice: str
     destination: { kind: 'personal_mcp' | 'employee_mcp'; token_id: string }; expires_at: string; review_expires_at: string;
   } };
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
-const control = 'min-h-11 rounded border border-border px-3 py-2 text-sm';
 const notice = 'Anyone holding this exact credential may receive these fields in an external MCP client. Revocation stops future Deft access and cannot recall copies already delivered.';
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Private MCP access unavailable.');
@@ -142,22 +141,22 @@ function McpReviewView(identity: Identity) {
     <main className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-3 md:px-6"><div className="max-w-2xl space-y-4">
       <p>Review one saved record for one exact personal or employee MCP credential. Human sharing, Worker access and action authority remain separate.</p>
       {busy && <p role="status">Checking private access...</p>}{error && <p role="alert">{error}</p>}
-      {!!fields.length && <><label className="block">Credential destination<select className={`${control} mt-1 block w-full`} value={kind} onChange={e => { change(); setKind(e.target.value as typeof kind); }}><option value="personal_mcp">Personal MCP credential</option><option value="employee_mcp">Employee MCP credential</option></select></label>
-        <label className="block">Exact credential ID (not its secret)<input className={`${control} mt-1 block w-full`} value={tokenId} onChange={e => { change(); setTokenId(e.target.value.trim()); }} /></label>
+      {!!fields.length && <><label className="block">Credential destination<select className="deft-input mt-1 block" value={kind} onChange={e => { change(); setKind(e.target.value as typeof kind); }}><option value="personal_mcp">Personal MCP credential</option><option value="employee_mcp">Employee MCP credential</option></select></label>
+        <label className="block">Exact credential ID (not its secret)<input className="deft-input mt-1 block" value={tokenId} onChange={e => { change(); setTokenId(e.target.value.trim()); }} /></label>
         <p className="text-sm">Personal credential IDs appear in <Link className="underline" href="/settings/mcp-access">MCP access settings</Link>. Enter the credential ID, never the bearer secret.</p>
         {kind === 'employee_mcp' && <p className="text-sm">Use the mcp_token_id returned when the owner creates or regenerates this employee credential. Older credentials must be rotated to obtain this ID.</p>}
         <fieldset><legend>Selected fields</legend>{fields.map(field => <label className="flex min-h-11 items-center gap-2 break-all" key={field}><input type="checkbox" checked={selected.includes(field)} onChange={e => { change(); setSelected(value => e.target.checked ? [...value, field] : value.filter(v => v !== field)); }} />{field}</label>)}</fieldset>
         <fieldset><legend>Selected MCP operations</legend>{(['read', 'search', 'cite'] as Operation[]).map(op => <label className="flex min-h-11 items-center gap-2" key={op}><input type="checkbox" checked={operations.includes(op)} onChange={e => { change(); setOperations(value => e.target.checked ? [...value, op] : value.filter(v => v !== op)); }} />{op}</label>)}</fieldset>
-        <label className="block">Maximum minutes (owner consent may end sooner)<input className={`${control} mt-1 block w-full`} type="number" min={1} max={15} value={minutes} onChange={e => { change(); setMinutes(Math.max(1, Math.min(15, Number(e.target.value) || 1))); }} /></label>
-        <button className={control} disabled={busy || !uuid.test(tokenId) || !selected.length || !operations.length} onClick={() => void prepare()}>Review exact MCP access</button></>}
-      {review && expiry.current > Date.now() && Date.parse(review.snapshot.review_expires_at) > Date.now() && Date.parse(review.snapshot.expires_at) > Date.now() && <section className="space-y-3 rounded border border-border p-4" aria-label="Exact MCP access review"><h2 className="font-semibold">Review external MCP disclosure</h2>
+        <label className="block">Maximum minutes (owner consent may end sooner)<input className="deft-input mt-1 block" type="number" min={1} max={15} value={minutes} onChange={e => { change(); setMinutes(Math.max(1, Math.min(15, Number(e.target.value) || 1))); }} /></label>
+        <button className="deft-btn deft-btn-primary" disabled={busy || !uuid.test(tokenId) || !selected.length || !operations.length} onClick={() => void prepare()}>Review exact MCP access</button></>}
+      {review && expiry.current > Date.now() && Date.parse(review.snapshot.review_expires_at) > Date.now() && Date.parse(review.snapshot.expires_at) > Date.now() && <section className="space-y-3 rounded border border-[var(--ghost-border)] p-4" aria-label="Exact MCP access review"><h2 className="font-semibold">Review external MCP disclosure</h2>
         <p className="break-words">{review.snapshot.app_label}</p><p className="break-words">Credential: {review.snapshot.token_label} · {review.snapshot.subject_label}</p>
         <p className="break-all">Exact credential ID: {review.snapshot.destination.token_id}</p><p>Fields: {review.snapshot.field_keys.join(', ')}</p><p>Operations: {review.snapshot.operations.join(', ')}</p>
         <p>Access ends: {new Date(review.snapshot.expires_at).toLocaleString()}</p><p>Review ends: {new Date(review.snapshot.review_expires_at).toLocaleString()}</p><p>{review.custody_notice}</p><p>Changed saved content or lost current authority makes this grant unavailable. This does not authorize any action.</p>
         <dl className="space-y-3" aria-label="Exact selected values">{Object.entries(review.selected_data).map(([key, value]) => <div key={key}><dt className="font-semibold">{key}</dt><dd className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{String(value)}</dd></div>)}</dl>
         <Link className="inline-flex min-h-11 items-center underline" href={`/private-app-resources/mcp/${review.snapshot.app_installation_id}`}>Manage this App’s MCP access</Link>
-        {!grant ? <div className="flex flex-wrap gap-2"><button className={control} disabled={busy} onClick={() => void accept()}>Accept exact MCP access</button><button className={control} disabled={busy} onClick={() => { abort(); generation.current++; setReview(null); }}>Cancel review</button></div>
-          : <><p className="break-all">Accepted grant ID: {grant}</p><button className={control} disabled={busy} onClick={() => void revoke()}>Revoke MCP access</button></>}
+        {!grant ? <div className="flex flex-wrap gap-2"><button className="deft-btn deft-btn-primary" disabled={busy} onClick={() => void accept()}>Accept exact MCP access</button><button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => { abort(); generation.current++; setReview(null); }}>Cancel review</button></div>
+          : <><p className="break-all">Accepted grant ID: {grant}</p><button className="deft-btn deft-btn-ghost text-[var(--danger)] disabled:text-[var(--outline)]" disabled={busy} onClick={() => void revoke()}>Revoke MCP access</button></>}
       </section>}
     </div></main></div>;
 }
@@ -218,9 +217,9 @@ function McpInventoryView({ appId }: { appId: string }) {
   return <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden"><PageHeader title="Owned private MCP access" /><main className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-3 md:px-6"><div className="max-w-2xl space-y-4">
     <p>Only generic grant metadata is shown. Revocation remains available after the App, saved content or credential becomes unavailable.</p>
     {busy && <p role="status">Checking owned MCP access...</p>}{error && <p role="alert">{error}</p>}
-    <button className={control} disabled={busy} onClick={() => void load()}>Refresh owned MCP access</button>
-    {items.map(item => <article className="space-y-2 rounded border border-border p-4" key={item.grant_id}><h2 className="font-semibold">{item.label}</h2><p>{item.destination.kind === 'employee_mcp' ? 'Employee MCP credential' : 'Personal MCP credential'}</p><p className="break-all">Credential ID: {item.destination.token_id}</p><p>State: {item.state}. Ends: {new Date(item.expires_at).toLocaleString()}</p>
-      {item.state !== 'revoked' && <button className={control} disabled={busy} onClick={() => void revoke(item.grant_id)}>Revoke MCP access</button>}</article>)}
-    {cursor && <button className={control} disabled={busy} onClick={() => void load(cursor)}>Next 25 grants</button>}
+    <button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => void load()}>Refresh owned MCP access</button>
+    {items.map(item => <article className="space-y-2 rounded border border-[var(--ghost-border)] p-4" key={item.grant_id}><h2 className="font-semibold">{item.label}</h2><p>{item.destination.kind === 'employee_mcp' ? 'Employee MCP credential' : 'Personal MCP credential'}</p><p className="break-all">Credential ID: {item.destination.token_id}</p><p>State: {item.state}. Ends: {new Date(item.expires_at).toLocaleString()}</p>
+      {item.state !== 'revoked' && <button className="deft-btn deft-btn-ghost text-[var(--danger)] disabled:text-[var(--outline)]" disabled={busy} onClick={() => void revoke(item.grant_id)}>Revoke MCP access</button>}</article>)}
+    {cursor && <button className="deft-btn deft-btn-secondary" disabled={busy} onClick={() => void load(cursor)}>Next 25 grants</button>}
   </div></main></div>;
 }

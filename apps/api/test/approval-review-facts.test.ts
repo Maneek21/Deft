@@ -17,6 +17,7 @@ import {
   approvalReviewLevel,
   approvalTargetRef,
   cachedToolAnnotations,
+  firstWords,
   isConnectedToolAction,
   type ApprovalTargetRef,
 } from '../src/lib/approval-review-facts.js';
@@ -347,4 +348,12 @@ test('every place that signs an action as a person’s is one that knows it is',
     "routes/agent-employees.ts proposer: 'user',",
     "routes/agent.ts proposer: hasHumanMcpBulkProvenance(action) ? 'user' : action.agent_employee_id ? 'employee' : proposerWithoutEmployee(action.source),",
   ], 'a new place needs the proof of hasHumanMcpBulkProvenance, or a person acting as it is signed');
+});
+
+test('a thread is told by how it begins: whole when short, else cut after a word', () => {
+  assert.equal(firstWords('<p>When do we launch?</p>'), 'When do we launch?');
+  assert.equal(firstWords('<p><@u-1|Bo> when do we launch the new site, and who tells the printer about it?</p>'), '@Bo when do we launch the new site, and who tells the…');
+  assert.equal(firstWords('&lt;@u-1|Bo&gt; hello'), '@Bo hello');
+  assert.equal(firstWords('a'.repeat(80)), `${'a'.repeat(60)}…`);
+  for (const nothing of [null, '', '<p></p>', '  ']) assert.equal(firstWords(nothing), null);
 });

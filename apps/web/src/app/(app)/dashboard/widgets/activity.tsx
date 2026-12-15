@@ -1,50 +1,36 @@
 'use client';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
-import { fmtActivityParts, initials } from '../lib/shared';
+import { fmtActivityParts, HOME_NOTE, HOME_ROW } from '../lib/shared';
+import { PersonAvatar } from '@/components/person-avatar';
+import { RecordKey } from '@/components/record-key';
 import { formatRelativeCompact } from '@/lib/time';
 
 function ActivityWidget(_props: WidgetProps) {
   const { core, coreError } = useDashboardData();
   if (coreError || !core) {
     return (
-      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+      <p role="alert" className={HOME_NOTE}>
         Couldn’t load activity.
       </p>
     );
   }
   if (core.recent_activity.length === 0) {
-    return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>No recent activity.</p>;
+    return <p className={HOME_NOTE}>No recent activity.</p>;
   }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div className="flex flex-col">
       {core.recent_activity.slice(0, 8).map(a => {
         const { who, verb, task } = fmtActivityParts(a);
         return (
-          <div key={a.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-            <span style={{
-              display: 'grid', placeItems: 'center', width: 20, height: 20,
-              borderRadius: 5, flexShrink: 0,
-              background: 'var(--bg-hover)',
-              color: 'var(--text-secondary)',
-              fontSize: 9, fontWeight: 700,
-            }}>{initials(who)}</span>
-            <span style={{
-              fontSize: 12, color: 'var(--text-secondary)', flex: 1, lineHeight: 1.4,
-              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-            }}>
-              <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{who}</span>
+          <div key={a.id} className={HOME_ROW}>
+            <PersonAvatar name={a.user_name ?? who} kind={a.user_kind} size={22} />
+            <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--on-surface-variant)]">
+              <span className="font-medium text-[var(--on-surface)]">{who}</span>
               {' '}{verb}{' '}
-              {task && (
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--text-primary)' }}>
-                  {task}
-                </span>
-              )}
+              {task && <RecordKey value={task} />}
             </span>
-            <span style={{
-              fontSize: 10, color: 'var(--text-tertiary)',
-              fontFamily: 'var(--font-mono)', flexShrink: 0,
-            }}>{formatRelativeCompact(a.created_at)}</span>
+            <span className="deft-label deft-num shrink-0">{formatRelativeCompact(a.created_at)}</span>
           </div>
         );
       })}

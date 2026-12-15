@@ -106,9 +106,9 @@ export default function AppConnectionCallbackPage() {
   }, [sessionCacheScope,user,org]);
   return <main className="mx-auto w-full max-w-xl p-6 sm:p-10">
     <section className="deft-soft-card space-y-4 p-6">
-      <h1 className="text-xl font-semibold">Account setup</h1>
+      <h1 className="deft-page-title [overflow-wrap:anywhere]">Account setup</h1>
       <p role="status" className="text-sm text-[var(--on-surface-variant)]">{result?.message ?? 'Checking your account connection…'}</p>
-      {result && <Link className="deft-pill inline-flex items-center" style={{ minHeight: 44 }} href={result.href}>Back to app</Link>}
+      {result && <Link className="deft-btn deft-btn-secondary inline-flex items-center" href={result.href}>Back to app</Link>}
     </section>
   </main>;
 }

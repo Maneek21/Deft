@@ -23,16 +23,17 @@ test('V20: every calendar header button (Previous, Next, Today, New event, Month
   }));
   const buttons = classesOf(html, 'button');
   assert.equal(buttons.length, 7);
-  for (const classes of buttons) assert.ok(classes.split(/\s+/).includes('deft-control'), `button class "${classes}"`);
+  // The shared tabs (170) take the floor through .deft-tab, which the floor rule lists.
+  for (const classes of buttons) assert.ok(classes.split(/\s+/).some((name) => name === 'deft-control' || name === 'deft-tab'), `button class "${classes}"`);
 });
 
-test('V20: the composer\'s phone buttons ("Open composer actions", the inline send or "Record voice memo") take the touch floor', () => {
+test('V20: the composer\'s phone buttons ("Open composer actions", attach, emoji, voice and Send) take the touch floor', () => {
   const source = read('../components/rich-composer.tsx');
-  for (const label of ['aria-label="Open composer actions"', "aria-label={hasContent ? 'Send message' : 'Record voice memo'}"]) {
+  for (const label of ['aria-label="Open composer actions"', 'title="Attach file"', 'title="Emoji"', 'title="Record audio clip"', 'aria-label={label}']) {
     const at = source.indexOf(label);
     assert.ok(at > 0, label);
     const element = source.slice(source.lastIndexOf('<button', at), source.indexOf('</button>', at));
-    assert.match(element, /className="[^"]*\bdeft-control\b/, `${label} has deft-control`);
+    assert.match(element, /className=(?:"|\{`)[^"`]*\bdeft-(?:icon-button|btn)\b/, `${label} takes the floor`);
   }
 });
 
