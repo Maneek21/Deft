@@ -164,6 +164,8 @@ test('a live message rises in once; behind Docs it is passed over, and showing t
   await page.waitForFunction(() => (window as any).__played.some((run: any) => run.message === 'live1'));
   const rise = (await played(page)).find((run) => run.message === 'live1')!;
   assert.deepEqual(rise.props, ['opacity', 'translate']);
+  // Its own rise ends first, so whatever runs later is a replay.
+  await row(page, 'live1').evaluate((el: Element) => Promise.all(el.getAnimations().map((run) => run.finished)));
 
   await page.getByRole('tab', { name: 'Docs' }).click();
   await deliver(page, 'live2', 's1');

@@ -221,6 +221,8 @@ test('a message that arrives rises in once; the list at load, older pages and a 
   assert.deepEqual(await rows(), ['m4']);
   const rise = (await played(page)).find((run) => run.on === 'm4')!;
   assert.deepEqual([props(rise.frames), rise.duration], [['opacity', 'translate'], 180]);
+  // Its own rise ends first, so whatever runs later is a replay.
+  await page.locator('li[data-message-id="m4"]').evaluate((el: Element) => Promise.all(el.getAnimations().map((run) => run.finished)));
   await page.getByRole('button', { name: 'Older messages' }).click();
   await page.getByRole('button', { name: 'Toggle list' }).click();
   await page.getByRole('button', { name: 'New message' }).click();
