@@ -25,7 +25,7 @@ import { WidgetShell, needsKeyboardScroll } from '@/app/(app)/dashboard/grid/wid
 import { buildDefaultLayout } from '@/app/(app)/dashboard/grid/default-layout';
 import * as presentation from '@/lib/agent-action-presentation';
 import * as time from '@/lib/time';
-import { attentionPreview, unreadPreview } from '@/lib/attention-preview';
+import { attentionPreview } from '@/lib/attention-preview';
 
 const html = (element: React.ReactElement) => renderToStaticMarkup(element);
 const plain = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -376,7 +376,7 @@ function widget(file: string, name: string, data: unknown, queue = approvals()) 
     '../lib/use-dialog-a11y': { useDialogA11y: () => {} },
     '@/lib/time': time,
     '@/lib/strip-html': { stripHtml: (value: string) => value },
-    '@/lib/attention-preview': { attentionPreview, unreadPreview },
+    '@/lib/attention-preview': { attentionPreview },
     '@/lib/agent-action-presentation': presentation,
     '@/components/person-avatar': { PersonAvatar },
     '@/components/status-mark': { StatusMark },
@@ -403,6 +403,20 @@ test('a person on a card is their round avatar, silent beside the written name',
     const markup = html(React.createElement(component, {}));
     assert.match(markup, /<div aria-hidden="true" data-avatar="person" class="rounded-full/);
   }
+});
+
+test('the Unread card shows the server\'s preview exactly as sent: it is plain text, never read as markup again (Q01)', () => {
+  // The server's preview (the push alert's plain text): what looks like markup here is what the person typed.
+  const sent = 'Q&A at 5, AT&T says a<b and <3, use &lt;br&gt; **not bold** [link](x) 👨‍👩‍👧 今日の会…';
+  const unread = widget('unread', 'unreadDefinition', {
+    core: core({ unread_spaces: [{ space_id: 's', space_name: 'launch', space_type: 'channel', unread_count: 1, last_message: sent, last_message_by: 'Kai Lund' }] }),
+    coreError: null,
+  });
+  const markup = html(React.createElement(unread, {}));
+  const line = /<div class="truncate text-\[12px\][^"]*">([^<]*)<\/div>/.exec(markup);
+  assert.ok(line, 'the preview line is one text node');
+  const shown = line[1]!.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, '&');
+  assert.equal(shown, `Kai: ${sent}`);
 });
 
 test('an agent on the Agent card is the agent square, Defty the reversed one', () => {
@@ -859,9 +873,10 @@ test('Q18: Home\u2019s unread total is the Chat badge\u2019s, not the sum of the
   assert.deepEqual(plain(helpers.unreadSummary(chatCounts)), { total: 63, spaces: 10 });
 });
 
-test('Q01: the unread preview reads as plain words, never Markdown marks', () => {
+test('Q01: the unread preview reads as plain words: the server takes the Markdown marks out, the card shows its text', () => {
+  // The server sends "**Daily standup** \u2014 **In progress:** ship the notes" as below (apps/api lib/message-preview-text.ts).
   const unread = widget('unread', 'unreadDefinition', {
-    core: core({ unread_spaces: [{ space_id: 's', space_name: 'general', space_type: 'public', unread_count: 3, last_message: '**Daily standup** \u2014 **In progress:** ship the _notes_', last_message_by: 'Nadia Ali' }] }), coreError: null,
+    core: core({ unread_spaces: [{ space_id: 's', space_name: 'general', space_type: 'public', unread_count: 3, last_message: 'Daily standup \u2014 In progress: ship the notes', last_message_by: 'Nadia Ali' }] }), coreError: null,
   });
   const markup = html(React.createElement(unread, {}));
   assert.match(markup, /Nadia: Daily standup \u2014 In progress: ship the notes/);

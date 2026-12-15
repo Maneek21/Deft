@@ -25,8 +25,9 @@ import { db } from './db.js';
 import { env } from './env.js';
 import { toPlainText } from './plain-text.js';
 import { mentionSafeEnd } from './preview-cut.js';
-import { nativeMentionChipsToTokens, wholeCharacterEnd } from '@deft/shared';
+import { wholeCharacterEnd } from '@deft/shared';
 import type { MentionLabelResolver } from './mention-preview-text.js';
+import { messagePreviewText, withoutMarkdown } from './message-preview-text.js';
 import { revealPushSubscription } from './push-subscription.js';
 import { pushAgentFor } from './push-endpoint.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
@@ -194,16 +195,6 @@ export function pushPreviewText(content: string): string {
   return withoutMarkdown(toPlainText(content).replace(/\[\[deft:[a-z_]+:[^\]]*\]\]/g, ' '));
 }
 
-/** `text` without common Markdown marks, on one line. */
-function withoutMarkdown(text: string): string {
-  return text
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/(\*\*|__|~~|`+)/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^(#{1,6}|>)\s+/, '');
-}
-
 /** `value` cut to at most `max` characters, ending in "…"; never inside a mention token (lib/preview-cut.ts). */
 export function cutAlertText(value: string, max: number): string {
   const chars = Array.from(value);
@@ -222,12 +213,8 @@ export function cutAlertText(value: string, max: number): string {
 export async function alertMessageText(
   reader: { orgId: string; userId: string }, content: string, resolve?: MentionLabelResolver,
 ): Promise<string> {
-  const { mentionPreviewStarts, mentionPreviewTexts } = await import('./mention-preview-text.js');
-  const plain = withoutMarkdown(toPlainText(nativeMentionChipsToTokens(content)));
-  const whole = (await mentionPreviewTexts(reader, [plain], resolve))[0] ?? '';
-  if (Array.from(whole).length <= PUSH_PREVIEW_MAX_CHARS) return whole;
-  const start = (await mentionPreviewStarts(reader, [plain], PUSH_PREVIEW_MAX_CHARS - 1, resolve))[0] ?? '';
-  return `${start.trimEnd()}…`;
+  // The same plain-text preview as Home's Unread card (lib/message-preview-text.ts).
+  return messagePreviewText(reader, content, PUSH_PREVIEW_MAX_CHARS, resolve);
 }
 
 /** The body of a chat alert for a person who turned "Show message text in alerts" off. */
