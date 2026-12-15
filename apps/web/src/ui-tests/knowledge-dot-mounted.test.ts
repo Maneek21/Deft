@@ -97,7 +97,9 @@ const SERVER = `(() => {
   }
   // The agent reply's approval, pending until a test resolves it.
   window.__pending = window.__endings ? [{ id: 'act-agent', message_id: 'agent', action: 'create_task', params: { title: 'Pack the crates', description: 'For Friday.' },
-    approval_status: 'pending', approval_tier: 'quick', created_at: at(56), proposer: 'defty' }] : [];
+    approval_status: 'pending', approval_tier: 'quick', created_at: at(56), proposer: 'defty',
+    // Everything a card needs to be approved from the chat itself.
+    review_level: 'card', connected_tool: false, content_withheld: false, content_redacted: false, target: null }] : [];
   const row = (messageId, pageId) => ({ message_id: messageId, page_id: pageId, slug: 'page-' + pageId, title: 'Page ' + pageId });
   // A deleted message's page: the chat never asks about it, so it never shows.
   window.__pages = { gone: [row('gone', 'p-gone')] };
@@ -115,6 +117,18 @@ const SERVER = `(() => {
     if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: channel } };
     if (method === 'GET' && path === '/api/messages/root/thread') return { body: { parent: channel[0], replies } };
     if (method === 'GET' && path === '/api/agent/actions/pending-by-space') return { body: window.__pending };
+    // The agent reply's card, pressed: an approval captures the message (its page exists from then on), or fails
+    // with its reason; a dismissal captures nothing. Either way the card no longer waits.
+    if (method === 'POST' && path === '/api/agent/actions/act-agent/approve') {
+      window.__pending = [];
+      if (window.__approveFails) return { body: { success: false, status: 'failed', error: 'The calendar refused the event.' } };
+      window.__pages.agent = [row('agent', 'p-agent')];
+      return { body: { status: 'approved' } };
+    }
+    if (method === 'POST' && path === '/api/agent/actions/act-agent/reject') {
+      window.__pending = [];
+      return { body: { status: 'rejected', success: true } };
+    }
     if (method === 'GET' && path === '/api/spaces/s1/knowledge/sources') {
       window.__sourceReads += 1;
       const asked = new Set((full.split('?ids=')[1] || '').split(',').map(decodeURIComponent));
@@ -205,7 +219,8 @@ let js = '';
 let css = '';
 before(async () => {
   const result = await build({
-    stdin: { contents: "import './test/mounted/defty-chat-harness';", resolveDir: web, loader: 'tsx' }, bundle: true, write: false, platform: 'browser',
+    // A signed-in session, as in the app: a decided approval is kept on its card only for one (lib/approval-decision.ts).
+    stdin: { contents: "import { setActiveSessionCacheScope } from './src/lib/session-cache';\nimport './test/mounted/defty-chat-harness';\nsetActiveSessionCacheScope('mounted-session');", resolveDir: web, loader: 'tsx' }, bundle: true, write: false, platform: 'browser',
     format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"test"' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
     alias: {
@@ -567,6 +582,35 @@ test('a mouse: an agent reply whose approval resolves keeps its dot after the la
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+for (const press of ['approve', 'dismiss', 'failed approve'] as const) {
+  test(`a mouse, the channel's own approval card: ${press} reads the dots again at once, with the socket silent`, async () => {
+    const { context, page, errors } = await openChat({ width: 1280, height: 1600, touch: false, endings: true });
+    try {
+      if (press === 'failed approve') await page.evaluate(() => { (window as any).__approveFails = true; });
+      await page.getByText('I drafted the update. Review the approval card below.').waitFor();
+      const dot = page.locator('[data-message-id="agent"] [data-knowledge-dot]:not([data-knowledge-line])');
+      const reads = await page.evaluate(() => (window as any).__sourceReads);
+      // No notice is delivered: only the card's own refresh can read the dots again.
+      await page.getByRole('button', { name: press === 'dismiss' ? 'Dismiss' : 'Create task' }).click();
+      await page.waitForFunction((before: number) => (window as any).__sourceReads > before, reads);
+      if (press === 'approve') {
+        await dot.waitFor();
+        assert.equal(await dot.count(), 1, 'the approved message has its dot');
+      } else {
+        await page.waitForFunction(() => (window as any).__pending.length === 0);
+        await page.waitForTimeout(300);
+        assert.equal(await dot.count(), 0, 'no dot');
+      }
+      if (press === 'failed approve') {
+        await page.getByText('The calendar refused the event.').waitFor();
+        await page.waitForTimeout(300);
+        assert.equal(await page.getByText('The calendar refused the event.').count(), 1, 'the card keeps the reason after the pending list empties');
+      }
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
 
 test('a mouse, the thread panel: replies ending in a mention or a hard break keep their dot after the last word through hovers', async () => {
   const { context, page, errors } = await openChat({ width: 1280, height: 1600, touch: false, query: '&thread=root', endings: true });

@@ -78,7 +78,7 @@ import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent
 import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, roomReceiptsKey, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
-import useSWR, { mutate as swrMutate } from 'swr';
+import { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
 import { PersonAvatar } from './person-avatar';
@@ -643,7 +643,6 @@ export function SpaceChat({
   const refreshApprovals = () => {
     if (receiptsKey) swrMutate(receiptsKey);
     if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-    if (workIntentBySpaceKey) swrMutate(workIntentBySpaceKey);
     // An approved Knowledge card shows its dot at once (170).
     refreshKnowledgeDots();
   };
