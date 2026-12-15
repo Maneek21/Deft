@@ -62,12 +62,13 @@ const motionSteps = async (page, note, device) => {
     for (const l of locators) if (await l.count()) { const one = l.first(); if (await one.isVisible()) return one; }
     throw new Error('not on this screen');
   };
-  // What each screen shows once it is there.
+  // What each screen shows once it is there, at this width. Tasks: its title (a phone has no Select). Chat: on a phone
+  // the Chat and Docs tabs sit in "More", so the More button is what shows.
   const LANDMARK = {
-    '/tasks': () => page.getByRole('button', { name: 'Select', exact: true }),
+    '/tasks': () => page.getByRole('heading', { level: 1 }),
     '/knowledge': () => page.getByRole('tablist', { name: 'Knowledge views' }),
     '/drive': () => page.getByRole('main'),
-    '/chat': () => page.getByRole('tablist', { name: 'Chat and documents' }),
+    '/chat': () => (phone ? page.getByRole('button', { name: 'More channel actions', exact: true }) : page.getByRole('tablist', { name: 'Chat and documents' })),
   };
   const arrived = async (to) => {
     const where = to.split('?')[0];
@@ -87,7 +88,8 @@ const motionSteps = async (page, note, device) => {
   const nav = async (name, to) => {
     try {
       await openDrawer();
-      await press(page, await first([page.getByRole('navigation').getByRole('link', { name, exact: true }), page.getByRole('link', { name, exact: true })]));
+      // By its address: a link's name can carry a count ("Chat" with unread messages).
+      await press(page, await first([page.locator(`nav a[href="${to}"] >> visible=true`), page.getByRole('navigation').getByRole('link', { name, exact: true }), page.getByRole('link', { name, exact: true })]));
       await arrived(to);
       await pause(1400);
       return 'shown';
@@ -113,6 +115,7 @@ const motionSteps = async (page, note, device) => {
   await step('to-tasks', async () => { await goTo('/tasks'); return 'reached by address (Settings has its own side menu)'; });
   // 2. A task's checkbox: Select, then one task.
   await step('checkbox', async () => {
+    if (phone) return 'a phone has no Select on Tasks; the checkbox plays in the laptop film';
     await press(page, await first([page.getByRole('button', { name: 'Select', exact: true })]));
     await pause(900);
     const box = await first([page.getByRole('checkbox', { name: /^Select / })]);
@@ -155,7 +158,7 @@ const motionSteps = async (page, note, device) => {
   await step('channels', async () => {
     for (const key of ['general', 'eng', 'launch']) {
       await openDrawer();
-      await press(page, await first([page.locator(`a[href="/chat?space=${state.ids.spaces[key]}"]`)]));
+      await press(page, await first([page.locator(`a[href="/chat?space=${state.ids.spaces[key]}"] >> visible=true`)]));
       await page.waitForURL((u) => u.searchParams.get('space') === state.ids.spaces[key], { timeout: 15_000 });
       await LANDMARK['/chat']().first().waitFor({ timeout: 15_000 });
       await pause(1600);
@@ -163,6 +166,16 @@ const motionSteps = async (page, note, device) => {
   });
   // 3. The Chat and Docs tabs.
   await step('chat-docs-tabs', async () => {
+    if (phone) {
+      // On a phone: More, Docs, then the "Docs" chip that goes back to Chat.
+      await press(page, page.getByRole('button', { name: 'More channel actions', exact: true }));
+      await pause(900);
+      await press(page, page.getByRole('menu').getByText('Docs', { exact: true }).first());
+      await pause(1500);
+      await press(page, page.getByRole('button', { name: 'Back to chat', exact: true }));
+      await pause(1200);
+      return 'shown (More, Docs, back by the chip)';
+    }
     const tabs = page.getByRole('tablist', { name: 'Chat and documents' });
     await press(page, tabs.getByRole('tab', { name: 'Docs', exact: true }));
     await pause(1500);
