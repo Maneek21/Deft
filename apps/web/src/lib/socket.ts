@@ -1,7 +1,7 @@
 import { io, Socket } from 'socket.io-client';
 import { refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError } from './api';
 import { reportPausedRefusal } from './paused-notice';
-import { noteRoomApprovalEventsConnected } from './room-approvals-read';
+import { noteRoomApprovalEventsDown, noteRoomApprovalEventsReady } from './room-approvals-read';
 
 const WS_URL = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';
 
@@ -80,15 +80,23 @@ export function getSocket(token: string): Socket {
 
   createdSocket.on('connect', () => {
     if (socket !== createdSocket) return;
-    // Before any conversation's catch-up runs on this connect: room approval reads out from before it may have missed an event.
-    noteRoomApprovalEventsConnected();
+    // Connected is not ready: the server joins the room approval events go to only after its checks, then says
+    // so with presence:init. Until then every conversation's catch-up reads its approval lists afresh.
+    noteRoomApprovalEventsDown();
     if (authRetry) clearTimeout(authRetry);
     authRetry = null;
     notifyConnectionChange(true);
   });
 
+  // Sent once the server has joined this connection's rooms, approval events' included (apps/api/src/socket.ts).
+  createdSocket.on('presence:init', () => {
+    if (socket !== createdSocket) return;
+    noteRoomApprovalEventsReady();
+  });
+
   createdSocket.on('disconnect', (reason) => {
     if (socket !== createdSocket) return;
+    noteRoomApprovalEventsDown();
     notifyConnectionChange(false);
     if (reason === 'io server disconnect') {
       // Server forced disconnect — likely auth failure, don't auto-reconnect
@@ -145,6 +153,7 @@ export function getSocket(token: string): Socket {
 
 export function disconnectSocket() {
   refusedWhilePaused = false;
+  noteRoomApprovalEventsDown();
   if (socket) {
     socket.disconnect();
     socket = null;

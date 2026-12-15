@@ -166,26 +166,79 @@ export function markRoomApprovalsStale(key: string): void {
   stale.set(key, (stale.get(key) ?? 0) + 1);
 }
 
-/** When the socket the approval events come on last connected (lib/socket.ts); 0 until it has. */
-let eventsConnectedAt = 0;
+/**
+ * When the viewer's approval events started to flow on the current
+ * connection: the server joins the room they go to (`org-user:<org>:<user>`)
+ * only after its access checks, well after Socket.IO's own CONNECT, and sends
+ * `presence:init` once it has (apps/api/src/socket.ts). Null until that
+ * arrives on this connection, and again from a disconnect on.
+ */
+let eventsReadyAt: number | null = null;
 
-/** The socket the approval events come on connected, or connected again (lib/socket.ts). */
-export function noteRoomApprovalEventsConnected(at: number = Date.now()): void {
-  eventsConnectedAt = at;
+/** `presence:init` arrived on this connection: approval events reach this tab from now on (lib/socket.ts). */
+export function noteRoomApprovalEventsReady(at: number = Date.now()): void {
+  if (eventsReadyAt === null) eventsReadyAt = at;
+}
+
+/** A new connection that is not ready yet, a disconnect, or a logout: approval events may not arrive (lib/socket.ts). */
+export function noteRoomApprovalEventsDown(): void {
+  eventsReadyAt = null;
 }
 
 /**
- * A conversation's catch-up (a join, or a reconnect after the socket was
- * down): a read of `key` that went out after the socket last connected missed
- * no event, since every event after it marks it stale on its own; one that
- * went out before (while the socket was down, or before it first connected)
- * may have, so it is marked stale and one more read follows it. Every join
- * marked it before, so each switch to a conversation read both lists twice.
+ * A conversation's catch-up on a join: a read of `key` that went out after
+ * the approval events started to flow on this connection missed none, since
+ * every event after it marks it stale on its own, so the catch-up joins it
+ * (one read per list on a switch). Any other read is marked stale and one
+ * more read follows it: one from before readiness (a reload, a reconnect,
+ * the gap between CONNECT and the server's room joins), from while the
+ * socket was down, or from an earlier connection. Until readiness this is
+ * the plain markRoomApprovalsStale.
  */
 export function markRoomApprovalsStaleAfterOutage(key: string): void {
   const flight = flights.get(key);
-  if (flight?.sent && flight.sentAt !== undefined && flight.sentAt > eventsConnectedAt) return;
+  if (eventsReadyAt !== null && flight?.sent && flight.sentAt !== undefined && flight.sentAt > eventsReadyAt) return;
   markRoomApprovalsStale(key);
+}
+
+type CatchUpSocket = {
+  connected?: boolean;
+  on: (event: string, listener: (event?: { space_id?: unknown; user_id?: unknown }) => void) => unknown;
+  off: (event: string, listener: (event?: { space_id?: unknown; user_id?: unknown }) => void) => unknown;
+};
+
+/**
+ * How a conversation's catch-up marks its two lists (components/space-chat.tsx).
+ * A catch-up that is a plain join on a live connection uses
+ * markRoomApprovalsStaleAfterOutage. A catch-up after the viewer was added to
+ * the conversation again (`space:member_joined`: a read sent before the
+ * membership took effect must not answer it), its Retry (`force`), and any
+ * catch-up while the socket is down always mark the lists stale.
+ */
+export function watchRoomApprovalsCatchUp(socket: CatchUpSocket, spaceId: string, userId: string | null | undefined) {
+  let fresh = false;
+  const onAdded = (event?: { space_id?: unknown; user_id?: unknown }) => {
+    if (userId && event?.space_id === spaceId && event.user_id === userId) fresh = true;
+  };
+  socket.on('space:member_joined', onAdded);
+  return {
+    /** The next catch-up reads both lists afresh, whatever is in flight. */
+    force(): void {
+      fresh = true;
+    },
+    /** Marks `keys` for the catch-up about to read them. */
+    mark(keys: readonly string[]): void {
+      const plain = fresh || !socket.connected;
+      fresh = false;
+      for (const key of keys) {
+        if (plain) markRoomApprovalsStale(key);
+        else markRoomApprovalsStaleAfterOutage(key);
+      }
+    },
+    dispose(): void {
+      socket.off('space:member_joined', onAdded);
+    },
+  };
 }
 
 /**
@@ -413,7 +466,7 @@ export function watchRoomApprovals(key: string, clock: Clock = browserClock): ()
 /** For tests: forget the cooldown, the reads, the asks for fresh data and the retries. */
 export function resetRoomApprovalsReads(clock: Clock = browserClock): void {
   cooldownUntil = 0;
-  eventsConnectedAt = 0;
+  eventsReadyAt = null;
   for (const key of [...flights.keys()]) cancelReads(key);
   flights.clear();
   stale.clear();

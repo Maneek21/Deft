@@ -78,7 +78,7 @@ import { AgentMessageBlocks, type AgentBlock, type AgentCitation } from './agent
 import { AgentActionCard } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { roomActions, roomReceiptsKey, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
-import { markRoomApprovalsStale, markRoomApprovalsStaleAfterOutage } from '@/lib/room-approvals-read';
+import { markRoomApprovalsStale, watchRoomApprovalsCatchUp } from '@/lib/room-approvals-read';
 import { mutate as swrMutate } from 'swr';
 import { ClipRecorder } from './clip-recorder';
 import { UserProfileCard } from './user-profile-card';
@@ -1225,18 +1225,19 @@ export function SpaceChat({
     // Messages sent while the socket was down never arrive as events. After a
     // reconnect, read the history again and merge it by id: nothing already
     // shown moves or doubles, and the composer and scroll are left alone.
+    // How each catch-up marks the room's approval lists: a re-add, a Retry or no connection reads them afresh.
+    const approvalsCatchUp = watchRoomApprovalsCatchUp(socket, spaceId, user?.id);
     const catchUp = async (): Promise<CatchUpResult> => {
       const reads = historyReadsRef.current;
       const ticket = reads.begin();
       const releaseCatchUp = trackReplacingRead(reads);
       void reloadPins();
-      // Fresh lists after an outage: no read from before the socket connected again answers these; a read
-      // out since then (this join's own) does, so a switch reads each list once (lib/room-approvals-read.ts).
-      for (const key of [`/api/agent/actions/pending-by-space?space_id=${spaceId}`, roomReceiptsKey(spaceId)]) {
-        if (!key) continue;
-        markRoomApprovalsStaleAfterOutage(key);
-        void swrMutate(key).catch(() => undefined);
-      }
+      // Fresh lists: a read from before the approval events flowed on this connection, from before a re-add, or
+      // any read for a Retry or while disconnected never answers these; on a plain switch on a ready
+      // connection this join's own read does, so a switch reads each list once (lib/room-approvals-read.ts).
+      const approvalKeys = [`/api/agent/actions/pending-by-space?space_id=${spaceId}`, roomReceiptsKey(spaceId)].filter((key): key is string => Boolean(key));
+      approvalsCatchUp.mark(approvalKeys);
+      for (const key of approvalKeys) void swrMutate(key).catch(() => undefined);
       try {
         // Page back until the read reaches the oldest shown message (bounded by
         // CATCH_UP_MAX_PAGES), so a long outage leaves no hole and older shown
@@ -1277,11 +1278,17 @@ export function SpaceChat({
     // starts from its real connection state and remembers drops across
     // effect re-runs.
     const catchUpWatch = watchCatchUp(socket, `space:${spaceId}`, catchUp, () => spaceJoined(spaceId));
-    catchUpRetryRef.current = catchUpWatch.retry;
+    // The Retry reads the approval lists afresh too, whatever read is out.
+    const retryCatchUp = () => {
+      approvalsCatchUp.force();
+      return catchUpWatch.retry();
+    };
+    catchUpRetryRef.current = retryCatchUp;
 
     return () => {
       catchUpWatch.dispose();
-      if (catchUpRetryRef.current === catchUpWatch.retry) catchUpRetryRef.current = null;
+      approvalsCatchUp.dispose();
+      if (catchUpRetryRef.current === retryCatchUp) catchUpRetryRef.current = null;
       visit.dispose();
       unsubscribeFromSpace();
       socket.off('message:new', onNewAndNote);

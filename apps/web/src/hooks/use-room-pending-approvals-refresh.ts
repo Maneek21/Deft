@@ -123,6 +123,12 @@ export function scheduleRoomPendingApprovalsRefresh(key: string, refresh: () => 
   const entry: RoomRefresh = { refresh, reading: false, again: false };
   rooms.set(key, entry);
   const read = () => timers.set(() => {
+    // Already covered: a read that went out after every event so far has answered (a hidden tab's return, a
+    // quiet retry after a 429), so this re-read would only read the same list again.
+    if (roomApprovalsUpToDate(key)) {
+      rooms.delete(key);
+      return;
+    }
     entry.reading = true;
     let released = false;
     const release = () => {
